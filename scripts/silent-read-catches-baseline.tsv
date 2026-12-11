@@ -456,7 +456,6 @@ src/commands/migrations/v0_29_1.ts#phaseCVerify	capability_refusal_swallowed	1
 src/commands/migrations/v0_31_0.ts#phaseASchema	capability_refusal_swallowed	1
 src/commands/migrations/v0_32_2.ts#getEngine	catch_empty	1
 src/commands/migrations/v0_32_2.ts#phaseASchema	capability_refusal_swallowed	1
-src/commands/migrations/v0_32_2.ts#phaseCVerify	capability_refusal_swallowed	1
 src/commands/notability-eval.ts#classifyBatch	catch_empty	1
 src/commands/notability-eval.ts#mineNotabilityCandidates	catch_empty	1
 src/commands/pages-status.ts#readGitView	catch_empty	1
@@ -893,7 +892,6 @@ src/core/core-memory.ts#readCoreSettings	promise_catch_empty	3
 src/core/creds/providers/google.ts#fetchSendAsAliases	catch_empty	1
 src/core/cycle.ts#acquireFileLock	catch_empty	1
 src/core/cycle.ts#acquireFileLock>release	catch_empty	1
-src/core/cycle.ts#resolveSourceForDir	capability_refusal_swallowed	1
 src/core/cycle.ts#resolveSourceForDir	catch_empty	1
 src/core/cycle.ts#runCycleUnscoped	promise_catch_empty	1
 src/core/cycle/atom-source-date.ts#transcriptAtomSourceDate	promise_catch_empty	1
@@ -985,7 +983,6 @@ src/core/embed-concurrency.ts#resolveStaleEmbedConcurrency	catch_empty	1
 src/core/embed-consent.ts#embeddingProviderIsFree	catch_empty	1
 src/core/embed-consent.ts#estimateEmbedBackfillUsd	capability_refusal_swallowed	1
 src/core/embed-consent.ts#estimateEmbedBackfillUsd	catch_empty	1
-src/core/embed-facts.ts#embedStaleFacts	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/embed-stale-images.ts#embedStaleImages	promise_catch_empty	1
 src/core/embed-stale.ts#embedStalePages	capability_refusal_swallowed	1
 src/core/embedding-ann-build.ts#buildDeferredAnnIndexes<anon@2>	capability_refusal_swallowed	1
@@ -1050,7 +1047,6 @@ src/core/facts/absorb-log.ts#pendingReceipt	catch_empty	1
 src/core/facts/capture-dedup.ts#collapseFactReads	capability_refusal_swallowed	1
 src/core/facts/capture-dedup.ts#entityNames	capability_refusal_swallowed	1
 src/core/facts/capture-dedup.ts#entityNames	catch_empty	1
-src/core/facts/contested-claims.ts#withDecideContested	capability_refusal_swallowed	1
 src/core/facts/dead-absorb-retry.ts#loadMaxResubmits	promise_catch_empty	1
 src/core/facts/dead-absorb-retry.ts#readState	catch_empty	1
 src/core/facts/drain.ts#estimateBacklogUsd	capability_refusal_swallowed	1
@@ -1063,10 +1059,7 @@ src/core/facts/extract.ts#isJunkFilterEnabled	promise_catch_empty	1
 src/core/facts/extract.ts#readFlag	promise_catch_empty	1
 src/core/facts/extraction-availability.ts#extractionConfigFingerprint	catch_empty	1
 src/core/facts/facts-home.ts#nearestPage	promise_catch_empty	1
-src/core/facts/fence-write.ts#writeFactsToFence<anon@2>	capability_refusal_swallowed	1
 src/core/facts/forget.ts#forgetFactInFence>mirrorWithdrawal<anon@1>	catch_empty	1
-src/core/facts/held-fact-move.ts#holdingPageFor	capability_refusal_swallowed	1
-src/core/facts/held-fact-move.ts#moveHeldFacts	capability_refusal_swallowed	1
 src/core/facts/held-fact-move.ts#planningView>boundedRaw	capability_refusal_swallowed	1	kept: the bounded executor only reaches the store's own member, and #6318 caps its runtime; the catch there rethrows typed refusals
 src/core/facts/meta-hook.ts#getBrainHotMemoryMeta	promise_catch_empty	1
 src/core/facts/meta-hook.ts#readHotMemorySessionOnly	promise_catch_empty	1
@@ -1075,8 +1068,6 @@ src/core/facts/purge-verify.ts#boundedCount	capability_refusal_swallowed	1	seen 
 src/core/facts/purge-verify.ts#onDiskReports>carrying	catch_empty	1
 src/core/facts/question-recall.ts#admissionRule	promise_catch_empty	1
 src/core/facts/recall-config.ts#readRecallSwitches	promise_catch_empty	2
-src/core/facts/reconcile-watermark.ts#readFactsReconcileBacklog	capability_refusal_swallowed	1
-src/core/facts/reconcile-watermark.ts#readFactsReconcileBacklog	promise_catch_empty	1
 src/core/facts/supersession-threshold.ts#readSupersessionThreshold	promise_catch_empty	1
 src/core/facts/unfenced-facts.ts#fenceDatabaseOnlyPage	capability_refusal_swallowed	1
 src/core/facts/write-single.ts#expireSuperseded	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -1748,7 +1739,6 @@ src/core/search/exact-lookup.ts#structuralExactLookup	catch_empty	2
 src/core/search/exact-scan.ts#runExactScan	capability_refusal_swallowed	1
 src/core/search/fact-relevance.ts#wordStems	capability_refusal_swallowed	1
 src/core/search/fact-relevance.ts#wordStems	catch_empty	1
-src/core/search/facts-arm.ts#applyFactSourcePages	capability_refusal_swallowed	1
 src/core/search/facts-arm.ts#factSourcePagesEnabled	catch_empty	1
 src/core/search/facts-arm.ts#observedDates	promise_catch_empty	1
 src/core/search/facts-arm.ts#queryFactsArmEnabled	catch_empty	1

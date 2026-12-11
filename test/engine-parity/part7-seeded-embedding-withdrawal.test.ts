@@ -17,17 +17,17 @@
  * The facts exist before the withdrawal, so a passing result cannot be explained by insertFact's
  * withdrawal write guard expiring the fact on insertion; each case asserts both facts stay active.
  */
-import { expect } from 'bun:test';
+import { afterAll, expect } from 'bun:test';
 import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { embedStaleFacts } from '../../src/core/embed-facts.ts';
 import { readFactsEmbeddingDim } from '../../src/core/embedding-dim-check.ts';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { parityArms } from './harness.ts';
-import { isCapabilityRefusal } from './arm-capabilities.ts';
+import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
 import { RustEngine } from '../../src/core/rust-engine.ts';
+import { registerLocalWriterValue, withVerifiedLocalRegistration } from '../../src/core/persistence/identity.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 
 // Fail, never skip, when a lane asks for the Rust arm and the addon is missing.
@@ -39,7 +39,18 @@ if (!haveAddon && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process
   throw new Error(`GBRAIN_TEST_RUST_ARM=1 (or GBRAIN_TEST_REQUIRE_RUST_ADDON=1) needs the Rust addon, and ${addonPath} does not exist; run bun run rust:build`);
 }
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, selected } = parityArms(testBackends());
+// The end-to-end case below must run the whole command on every selected arm: a typed refusal is a failure, not a pass.
+const backfillReached = new Set<string>();
+const BACKFILL_CASES = ['one install', 'registered writer', 'oversized'] as const;
+async function strictBackfill<T>(label: typeof BACKFILL_CASES[number], backend: string, body: () => Promise<T>): Promise<T> {
+  try { const result = await body(); backfillReached.add(`${backend}:${label}`); return result; }
+  catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`embedStaleFacts: typed refusal is a parity failure (${(error as Error).message})`);
+    throw error;
+  }
+}
+afterAll(() => { for (const backend of selected()) for (const label of BACKFILL_CASES) expect(backfillReached.has(`${backend}:${label}`), `${backend}: embedStaleFacts case "${label}" not reached`).toBe(true); });
 const ENTITY = 'people/seeded-withdrawal';
 const WITHDRAWN = 'Alpha\u0085Beta.';
 const CONTROL = 'Unwithdrawn control fact';
@@ -161,14 +172,24 @@ parityTest('an unbacked-name withdrawal under another subject keeps the fact out
   return out;
 });
 
+/** A stubbed embedding provider of the column's width; `sent` collects every text it was given. */
+function stubProvider(dims: number): { sent: string[]; restore: () => void } {
+  configureGateway({ embedding_model: E2E_MODEL, embedding_dimensions: dims, env: { OPENAI_API_KEY: 'test-key' } });
+  const sent: string[] = [];
+  __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+    sent.push(...values);
+    return { values, usage: { tokens: values.length }, warnings: [], embeddings: values.map(() => Array(dims).fill(0.25)) };
+  }) as never);
+  return { sent, restore: () => { __setEmbedTransportForTests(null); resetGateway(); } };
+}
+
 /**
  * The real caller, end to end (gbrain embed --stale --facts): embedStaleFacts on each arm with a stubbed provider, a
  * withdrawn fact and two eligible stale controls. The eligible facts embed, the withdrawn one is skipped (never sent to
  * the provider, still stale), and the batch installs through ONE installFactEmbeddings call, so the install's config
  * and source checks run once per batch, not once per fact (p3 outside-voice #6).
  */
-parityTest('embedStaleFacts embeds the eligible stale facts in one install call and skips a withdrawn one (the Rust arm stops on raw_sql)', { methods: ['readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch', 'installFactEmbeddings', 'insertFactWithdrawal'] }, async (e, backend) => {
-  if (backend === 'rust') return rustBackfillStop(e);
+parityTest('embedStaleFacts embeds the eligible stale facts in one install call and skips a withdrawn one', { methods: ['readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch', 'installFactEmbeddings', 'insertFactWithdrawal', 'readSourceMembership', 'readFactsEmbeddingColumn', 'listOversizedStaleFacts', 'lockFactEmbeddingConfig'] }, async (e, backend) => strictBackfill('one install', backend, async () => {
   const dims = (await readFactsEmbeddingDim(e)).dims!;
   configureGateway({ embedding_model: E2E_MODEL, embedding_dimensions: dims, env: { OPENAI_API_KEY: 'test-key' } });
   const sent: string[] = [];
@@ -207,45 +228,69 @@ parityTest('embedStaleFacts embeds the eligible stale facts in one install call 
     __setEmbedTransportForTests(null);
     resetGateway();
   }
-});
+}));
 
 /**
- * The Rust arm of the end-to-end case (p6/outside-voice#8). Not converted in this PR: embedStaleFacts reads the source,
- * the writer grant, the column shape and the config locks with `engine.executeRaw` (src/core/embed-facts.ts), as
- * master's command did, so the Rust engine refuses its first raw read before any provider call or install. The harness
- * would count any typed refusal as a pass, including one from a fixture read, so this arm seeds with typed members only
- * and owns the stop: the refusal must be the typed raw_sql one, raised inside embedStaleFacts, with nothing sent to the
- * provider and no install. A Rust arm that completes the command fails here, so converting it updates this case.
+ * The same command under a registered CLI writer (the CLI's own path): the writer grant is read through
+ * readLocalWriterRow (no raw read), the source through readSourceMembership. A source-wide grant embeds the eligible
+ * facts; a grant restricted to slug prefixes is refused before any provider call.
  */
-async function rustBackfillStop(e: BrainEngine): Promise<never> {
-  const sent: string[] = [];
-  const installs: number[] = [];
-  const counted = new Proxy(e, { get: (t, k) => {
-    const v = Reflect.get(t, k, t);
-    if (k === 'installFactEmbeddings') return (q: { rows: unknown[] }) => { installs.push(q.rows.length); return (v as (q: unknown) => Promise<unknown>).call(t, q); };
-    return typeof v === 'function' ? v.bind(t) : v;
-  } });
-  configureGateway({ embedding_model: E2E_MODEL, embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'test-key' } });
-  __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
-    sent.push(...values);
-    return { values, usage: { tokens: values.length }, warnings: [], embeddings: values.map(() => Array(1536).fill(0.25)) };
-  }) as never);
+const WRITER = { id: '7b71b000-0000-4000-8000-00000000e3b1', credential: 'embed-facts-writer-credential-0123456789', lane: 'cli' as const };
+const RESTRICTED = { id: '7b71b000-0000-4000-8000-00000000e3b2', credential: 'embed-facts-restricted-credential-012345', lane: 'cli' as const };
+parityTest('embedStaleFacts under a registered CLI writer embeds with a source-wide grant and is refused with slug prefixes', { methods: ['readLocalWriterRow', 'readSourceMembership', 'installFactEmbeddings', 'lockFactEmbeddingConfig', 'insertLocalWriterRow'] }, async (e, backend) => strictBackfill('registered writer', backend, async () => {
+  const dims = (await readFactsEmbeddingDim(e)).dims!;
+  const provider = stubProvider(dims);
   try {
     await e.setConfig('embedding_model', E2E_MODEL);
-    await e.setConfig('embedding_dimensions', '1536');
-    await e.insertFact({ fact: WITHDRAWN, entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'default' });
+    await e.setConfig('embedding_dimensions', String(dims));
     await e.insertFact({ fact: CONTROL, entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'default' });
-    expect(await e.insertFactWithdrawal('default', 'private', WITHDRAWN, '*', WITHDRAWN_AT)).toBe(true);
-    await embedStaleFacts(counted, { sourceId: 'default', yes: true, maxCostUsd: 1 });
-    throw new Error('[rust] embedStaleFacts completed, but the command still reads with engine.executeRaw and must stop on the typed raw_sql refusal');
-  } catch (error) {
-    const frames = String((error as Error | null)?.stack ?? '').split('\n').slice(1);
-    expect({ code: (error as { code?: unknown } | null)?.code, namesRawSql: isCapabilityRefusal(error, 'raw_sql'),
-      raisedInCommand: frames.some(frame => /\bat embedStaleFacts \(.*embed-facts\.ts:/.test(frame)), sent, installs })
-      .toEqual({ code: 'engine_capability_missing', namesRawSql: true, raisedInCommand: true, sent: [], installs: [] });
-    throw error;
+    await registerLocalWriterValue(e, WRITER, { sourceIds: ['*'], scopes: ['read', 'write'], operations: null, slugPrefixes: null });
+    await registerLocalWriterValue(e, RESTRICTED, { sourceIds: ['*'], scopes: ['read', 'write'], operations: null, slugPrefixes: ['notes/'] });
+    const refusal = await withVerifiedLocalRegistration(e, RESTRICTED, () => embedStaleFacts(e, { sourceId: 'default', yes: true, maxCostUsd: 1 }))
+      .then(() => null, (error: unknown) => error as { code?: string; message?: string });
+    expect({ code: refusal?.code, message: refusal?.message }).toEqual({ code: 'permission_denied', message: 'Fact backfill requires a trusted source-wide CLI grant' });
+    expect(provider.sent).toEqual([]); // the refused writer never reaches the provider
+    const result = await withVerifiedLocalRegistration(e, WRITER, () => embedStaleFacts(e, { sourceId: 'default', yes: true, maxCostUsd: 1 }));
+    expect(result.embedded).toBe(1);
+    expect(provider.sent).toEqual([CONTROL]);
+    return { embedded: result.embedded, failures: result.failures, stopped: result.stopped, sent: provider.sent };
   } finally {
-    __setEmbedTransportForTests(null);
-    resetGateway();
+    provider.restore();
   }
-}
+}));
+
+/**
+ * The oversized read and the config lock, called directly and through the command: a stale fact longer than the limit
+ * is listed (by id, with its source and page slug), a withdrawn one and a short control are not, and `sourceId` narrows.
+ * The command's preview counts the oversized fact as refused, not as embeddable.
+ */
+parityTest('listOversizedStaleFacts lists the stale facts over the limit, not a withdrawn or short one, and the command skips them', { methods: ['listOversizedStaleFacts', 'lockFactEmbeddingConfig', 'insertFactWithdrawal', 'insertFacts'] }, async (e, backend) => strictBackfill('oversized', backend, async () => {
+  await createSource(e, backend, 'other');
+  const long = (word: string) => `${word} claim `.repeat(60);
+  const { ids } = await e.insertFacts([
+    { fact: long('Oversized'), source: 'chat', visibility: 'private', row_num: 1, source_markdown_slug: 'memory/oversized', entity_slug: ENTITY },
+    { fact: long('Withdrawn oversized'), source: 'chat', visibility: 'private', row_num: 2, source_markdown_slug: 'memory/oversized', entity_slug: ENTITY },
+    { fact: 'Short control', source: 'chat', visibility: 'private', row_num: 3, source_markdown_slug: 'memory/oversized', entity_slug: ENTITY },
+  ], { source_id: 'default' });
+  expect(ids).toHaveLength(3);
+  await e.insertFact({ fact: long('Other source oversized'), entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'other' });
+  expect(await e.insertFactWithdrawal('default', 'private', long('Withdrawn oversized'), '*', WITHDRAWN_AT)).toBe(true);
+  const shape = (rows: Array<{ id: string; source_id: string; slug: string | null; fact: string }>) =>
+    rows.map(row => ({ fact: row.fact.split(' claim ')[0], source_id: row.source_id, slug: row.slug, idIsText: typeof row.id === 'string' })).sort((a, b) => a.fact.localeCompare(b.fact));
+  const scoped = await e.listOversizedStaleFacts({ sourceId: 'default', model: 'm1', dims: 2, maxTokens: 100 });
+  const all = await e.listOversizedStaleFacts({ model: 'm1', dims: 2, maxTokens: 100 });
+  const none = await e.listOversizedStaleFacts({ sourceId: 'default', model: 'm1', dims: 2, maxTokens: 100_000 });
+  expect(shape(scoped)).toEqual([{ fact: 'Oversized', source_id: 'default', slug: 'memory/oversized', idIsText: true }]);
+  expect(shape(all)).toEqual([{ fact: 'Other source oversized', source_id: 'other', slug: null, idIsText: true },
+    { fact: 'Oversized', source_id: 'default', slug: 'memory/oversized', idIsText: true }]);
+  expect(none).toEqual([]);
+  await e.transaction(async tx => { await tx.lockFactEmbeddingConfig(); });
+  await e.setConfig('embedding_model', E2E_MODEL);
+  await e.setConfig('embedding_dimensions', String((await readFactsEmbeddingDim(e)).dims!));
+  // No `yes`: a preview. The 64-token floor makes the long fact oversized for the command too; the short control stays embeddable.
+  const before = process.env.GBRAIN_MAX_CHUNK_TOKENS;
+  process.env.GBRAIN_MAX_CHUNK_TOKENS = '64';
+  const preview = await embedStaleFacts(e, { sourceId: 'default' }).finally(() => { if (before === undefined) delete process.env.GBRAIN_MAX_CHUNK_TOKENS; else process.env.GBRAIN_MAX_CHUNK_TOKENS = before; });
+  expect({ dryRun: preview.dryRun, total: preview.total_stale, refused: preview.refused_oversized, wouldEmbed: preview.would_embed }).toEqual({ dryRun: true, total: 2, refused: 1, wouldEmbed: 1 });
+  return { scoped: shape(scoped), all: shape(all), none, preview: { total: preview.total_stale, refused: preview.refused_oversized, samples: preview.refused_samples.length, wouldEmbed: preview.would_embed } };
+}));

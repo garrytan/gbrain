@@ -33,6 +33,7 @@
  * said, never the event date think shows as content date.
  */
 import { computeEffectiveDate, formatBrainDay } from '../effective-date.ts';
+import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope } from '../types.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 
@@ -122,7 +123,7 @@ export async function loadPageDateHeaders(
  * the caller's page read policy for the observation dates; a failed read renders `unknown` and calls `onUnavailable`.
  */
 export async function withFactDateHeaders<T extends { id: number; valid_from: string | null; valid_until: string | null; created_at?: string | null; entity_slug?: string | null; source_id?: string }>(
-  engine: { getConfig(key: string): Promise<string | null>; executeRaw<R>(sql: string, params?: unknown[]): Promise<R[]> },
+  engine: Pick<BrainEngine, 'listFactHoldingRefs'> & { getConfig(key: string): Promise<string | null>; executeRaw<R>(sql: string, params?: unknown[]): Promise<R[]> },
   facts: T[],
   scope: PageReadScope | undefined,
   onUnavailable: () => void,
@@ -143,7 +144,7 @@ export async function withFactDateHeaders<T extends { id: number; valid_from: st
  * Throws on a database error; the caller marks the response degraded.
  */
 export async function factObservationDates(
-  engine: { executeRaw<R>(sql: string, params?: unknown[]): Promise<R[]> },
+  engine: Pick<BrainEngine, 'listFactHoldingRefs'> & { executeRaw<R>(sql: string, params?: unknown[]): Promise<R[]> },
   facts: Array<{ id: number; entity_slug?: string | null; source_id?: string; source_markdown_slug?: string | null }>,
   timeZone: string | null,
   scope: PageReadScope | undefined,
@@ -155,8 +156,7 @@ export async function factObservationDates(
   const missing = valid.filter(f => !carried.includes(f)).map(f => f.id);
   const rows = [
     ...carried.map(f => ({ id: f.id, source_id: f.source_id!, slug: f.source_markdown_slug ?? null, entity_slug: f.entity_slug ?? null })),
-    ...(missing.length ? await engine.executeRaw<{ id: number; source_id: string; slug: string | null; entity_slug: string | null }>(
-      'SELECT id, source_id, source_markdown_slug AS slug, entity_slug FROM facts WHERE id = ANY($1::bigint[])', [missing]) : []),
+    ...(missing.length ? await engine.listFactHoldingRefs(missing) : []),
   ];
   const wanted = rows.filter(r => r.slug && r.slug !== r.entity_slug);
   if (!wanted.length) return out;

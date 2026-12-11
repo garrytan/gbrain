@@ -18,6 +18,7 @@ import type { Check } from '../src/commands/doctor.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { factTakeVectorsEntry } from '../src/commands/doctor/checks/vector-coverage.ts';
 import { notWithdrawnEmbeddingFactSql, readOversizedStaleFacts } from '../src/core/facts/embedding-identity.ts';
+import { listOversizedStaleFacts } from '../src/core/engine-sql/part7b-71b.ts';
 import { planMigrationWorstCase } from '../src/core/embedding-migration-worst-case.ts';
 import { planEmbeddingMigration } from '../src/core/embedding-migration.ts';
 import { readFactsEmbeddingDim } from '../src/core/embedding-dim-check.ts';
@@ -47,6 +48,14 @@ function recording(engine: BrainEngine, calls: Call[]): BrainEngine {
           calls.push({ sql, params: params ?? [], rows });
           return rows;
         };
+      }
+      // The oversized read is a typed member now; run its statement through the same recorded executeRaw.
+      if (key === 'listOversizedStaleFacts') {
+        return (opts: Parameters<typeof listOversizedStaleFacts>[1]) => listOversizedStaleFacts(async <R>(sql: string, params?: unknown[]) => {
+          const rows = await target.executeRaw<Record<string, unknown>>(sql, params as never);
+          calls.push({ sql, params: params ?? [], rows });
+          return rows as R[];
+        }, opts);
       }
       const value = Reflect.get(target, key, target);
       return typeof value === 'function' ? value.bind(target) : value;

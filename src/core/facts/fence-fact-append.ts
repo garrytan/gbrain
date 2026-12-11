@@ -131,10 +131,10 @@ export function requestReceiptFix(row: WriteRequest): Action {
 async function insertFenceFactRow(tx: BrainEngine, row: WriteRequest, rowNum: number, indexed: NewFact): Promise<number> {
   const inserted = await tx.insertFacts([{ ...indexed, row_num: rowNum, source_markdown_slug: row.slug }], { source_id: row.source_id }); // gbrain-allow-direct-insert: coordinator publication of a fence row this request's page file holds, after the file
   if (inserted.ids.length === 1) return inserted.ids[0];
-  const [occupant] = await tx.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num=$3', [row.source_id, row.slug, rowNum]);
+  const occupant = await tx.readFenceRowOccupant(row.source_id, row.slug, rowNum);
   throw opError('storage_error', 'The new canonical fact row was not indexed.',
     `The fact row for request ${row.request_id} in source ${row.source_id} was not indexed, so its transaction rolled back.`
-    + (occupant ? ` Row ${rowNum} of ${row.slug} is already held by fact ${occupant.id}.` : '')
+    + (occupant !== null ? ` Row ${rowNum} of ${row.slug} is already held by fact ${occupant}.` : '')
     + ' Inspect the request before submitting it again; if it repeats, run gbrain doctor --json and report it to the user.',
     { fix: requestReceiptFix(row) });
 }

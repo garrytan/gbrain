@@ -18,7 +18,7 @@ export class Part7b71bSqlMembers {
   /** master's `engine.executeRaw`, still guarded for abort refusal; the generic survives (a plain `.bind` erases it). */
   private get part7b71bRaw(): EngineRawRead {
     const exec = this._part7bSql;
-    return (<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }) => exec.executeRaw<R>(sql, params, opts)) as EngineRawRead;
+    return (<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }) => exec.executeRaw<R>(sql, params, opts as Parameters<typeof exec.executeRaw>[2])) as EngineRawRead;
   }
   listFreshExtractionOutcomes(sourceId: string, slugs: string[], sources: string[], preferred: string) { return cycle.listFreshExtractionOutcomes(this.part7b71bRaw, sourceId, slugs, sources, preferred); }
   listFenceRowGroups() { return cycle.listFenceRowGroups(this.part7b71bRaw); }
@@ -34,18 +34,18 @@ export class Part7b71bSqlMembers {
   listDeletedPageSlugsWithActiveFacts(sourceId: string) { return cycle.listDeletedPageSlugsWithActiveFacts(this.part7b71bRaw, sourceId); }
   listHeldFactRows(sourceId: string, days: string) { return cycle.listHeldFactRows(this.part7b71bRaw, sourceId, days); }
   listFencedFactsOfMissingPages(sourceId: string) { return cycle.listFencedFactsOfMissingPages(this.part7b71bRaw, sourceId); }
-  listFactsReconcileBacklog() { return purge.listFactsReconcileBacklog(this.part7b71bRaw); }
+  listFactsReconcileBacklog() { return cycle.listFactsReconcileBacklog(this.part7b71bRaw); }
   readHeldAccessState(sourceId: string, entity: string) { return purge.readHeldAccessState(this.part7b71bRaw, sourceId, entity); }
-  listHeldMoveRows(sourceId: string) { return purge.listHeldMoveRows(this.part7b71bRaw, sourceId); }
-  listStruckHeldRows(sourceId: string) { return purge.listStruckHeldRows(this.part7b71bRaw, sourceId); }
+  listHeldMoveRows(sourceId: string) { return cycle.listHeldMoveRows(this.part7b71bRaw, sourceId); }
+  listStruckHeldRows(sourceId: string) { return cycle.listStruckHeldRows(this.part7b71bRaw, sourceId); }
   readHeldRowVisibility(sourceId: string, slug: string) { return purge.readHeldRowVisibility(this.part7b71bRaw, sourceId, slug); }
   readHeldConfigValue(name: string) { return purge.readHeldConfigValue(this.part7b71bRaw, name); }
   readHeldPageLocation(sourceId: string, slug: string, opts?: { timeoutMs?: number }) { return purge.readHeldPageLocation(this.part7b71bRaw, sourceId, slug, opts); }
   readHeldVersionsEdited(requestId: string) { return purge.readHeldVersionsEdited(this.part7b71bRaw, requestId); }
   listClaimConflictPairs(sourceId: string, auditSources: string[], cap: number) { return trust.listClaimConflictPairs(this.part7b71bRaw, sourceId, auditSources, cap); }
   countClaimConflictPairs(sourceId: string, auditSources: string[]) { return trust.countClaimConflictPairs(this.part7b71bRaw, sourceId, auditSources); }
-  listUnarchivedSourceRows() { return trust.listUnarchivedSourceRows(this.part7b71bRaw); }
-  listAllUnarchivedSourceIds() { return trust.listAllUnarchivedSourceIds(this.part7b71bRaw); }
+  listUnarchivedSourceRows() { return cycle.listUnarchivedSourceRows(this.part7b71bRaw); }
+  listAllUnarchivedSourceIds() { return cycle.listAllUnarchivedSourceIds(this.part7b71bRaw); }
   readLiveFactEntityPage(sourceId: string, slug: string, excludePrivate?: boolean) { return trust.readLiveFactEntityPage(this.part7b71bRaw, sourceId, slug, excludePrivate); }
   listContestedProposalPairs(ids: number[], policy: trust.ContestedReadPolicy) { return trust.listContestedProposalPairs(this.part7b71bRaw, ids, policy); }
   listFactSourcePages(ids: readonly number[]) { return cycle.listFactSourcePages(this.part7b71bRaw, ids); }

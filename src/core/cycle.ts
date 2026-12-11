@@ -62,6 +62,7 @@ import { acquireLeaseSet, maintenanceLockBusySkip, MAINTENANCE_LEASE_ID } from '
 import { assertEmbedNotStalled } from './embed-stall.ts'; import { embedBackfillFix } from './embed-consent.ts';
 import { anyAbortSignal } from './abort-signals.ts'; import { urlClonePullBlock, urlClonePullBlockSummary } from './url-clone.ts';
 import { maybeRefreshPlannerStats } from './planner-stats.ts'; import { listSourceChangedPages, sourceCycleWindowStamp, unionSlugSets, type SourceCycleWindow } from './cycle/source-window.ts';
+import { isRustEngineKind } from './sql-engine-kind.ts';
 
 export { PHASE_SCOPE, SOURCE_FRESHNESS_PHASES, type PhaseScope } from './cycle/phase-scope.ts';
 export { anyAbortSignal } from './abort-signals.ts';
@@ -1211,14 +1212,10 @@ export async function resolveSourceForDir(
     // order deterministically so a duplicate registration of the same path
     // can't shadow the active source on whichever row the engine scans first.
     // Ordering matches listAllSources/sources-ops for operator-output parity.
-    const rows = await engine.executeRaw<{ id: string }>(
-      `SELECT id FROM sources
-        WHERE local_path = $1 AND archived = false
-        ORDER BY (id = 'default') DESC, id
-        LIMIT 1`,
-      [brainDir],
-    );
-    if (rows[0]) return rows[0].id;
+    const sources = (await engine.listLocalPathSources()).filter(r => r.archived === false)
+      .sort((a, b) => Number(b.id === 'default') - Number(a.id === 'default') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const exact = sources.find(r => r.local_path === brainDir);
+    if (exact) return exact.id;
 
     // #2540: the exact match above compares two path SPELLINGS. `--dir` is
     // resolved via `resolve()` and `sources.local_path` stores the spelling
@@ -1247,13 +1244,8 @@ export async function resolveSourceForDir(
     // already refuses to stamp them (writing last_full_cycle_at to an
     // archived source masks staleness when it is later restored), so an
     // archived alias must not win a path match either.
-    const candidates = await engine.executeRaw<{ id: string; local_path: string }>(
-      `SELECT id, local_path FROM sources
-        WHERE local_path IS NOT NULL AND archived = false
-        ORDER BY (id = 'default') DESC, id`,
-    );
     const matched: string[] = [];
-    for (const row of candidates) {
+    for (const row of sources) {
       try {
         if (isAbsolute(row.local_path) && realpathSync(row.local_path) === realDir) matched.push(row.id);
       } catch {
@@ -1410,6 +1402,13 @@ async function runPhaseSync(
   }
 }
 
+/** The extract phase's stale-relationship sweep; a Rust brain has no SQL to run it, so the phase reports it unavailable. */
+async function sweepRelationshipsStep(engine: BrainEngine): Promise<Record<string, unknown>> {
+  if (isRustEngineKind(engine.kind)) return { relationship_sweep_unavailable: 'raw_sql' };
+  const { sweepStaleRelationships } = await import('./link-relationships.ts');
+  return sweepStaleRelationships(engine);
+}
+
 async function runPhaseExtract(
   engine: BrainEngine,
   brainDir: string,
@@ -1502,8 +1501,7 @@ async function runPhaseExtract(
       // The breaker stopped a source-scoped drain because most of its pages failed: warn, not a hiccup.
       if ((e as { code?: unknown } | null)?.code === 'item_failures_systemic') staleWarning = `; the stale drain stopped: ${staleDetails.stale_drain_error}`;
     }
-    const { sweepStaleRelationships } = await import('./link-relationships.ts');
-    staleDetails = { ...staleDetails, ...(await sweepStaleRelationships(engine)) };
+    staleDetails = { ...staleDetails, ...(await sweepRelationshipsStep(engine)) };
     staleDetails = { ...staleDetails, ...(await (await import('./belief/coverage-report.ts')).cycleBeliefReconcile(engine, sourceId)) };
     return {
       phase: 'extract',
@@ -3374,5 +3372,5 @@ export function deriveStatus(phases: PhaseResult[], totals: CycleReport['totals'
 // behavior at function granularity without going through a full runCycle.
 // Not part of the runtime contract.
 export const __testing = {
-  deriveStatus,
+  deriveStatus, sweepRelationshipsStep,
 };

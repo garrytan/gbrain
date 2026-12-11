@@ -9,6 +9,8 @@ import { holdingSlugSql } from '../facts-fence.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import type { PageReadScope } from '../types.ts';
 import type { UnfencedFactRow } from '../facts/unfenced-facts.ts';
+import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
+import { DUE, OWNS_FENCE_ROWS, type FactsReconcileBacklogRows, type HeldFactRow, type StruckHeldRow } from './facts-purge.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding, OVERSIZED_SCAN_CAP } from '../facts/embedding-identity.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
@@ -264,4 +266,45 @@ export async function listOversizedStaleFacts(raw: EngineRawRead, opts: { source
 /** Master's embed-facts.ts lock (509054b0be): the three config keys a fact vector install depends on, share-locked in key order. */
 export async function lockFactEmbeddingConfig(raw: EngineRawRead): Promise<void> {
   await raw("SELECT key FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE");
+}
+
+/* The five reads below keep their master CALLER text, with no COLLATE "C" (the 7a helpers of the same name add one). */
+const HELD_ON_HOLDING = `f.source_id = $1 AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = $1 AND ${holdingSlugSql('hp.slug')})
+    AND f.row_num IS NOT NULL AND f.dimension IS NULL AND f.entity_slug IS NOT NULL AND NOT ${holdingSlugSql('f.entity_slug')}`;
+export async function listHeldMoveRows(raw: EngineRawRead, sourceId: string): Promise<HeldFactRow[]> {
+  return raw<HeldFactRow>(
+    `SELECT id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, source, confidence,
+            claim_metric, claim_value, claim_unit, claim_period, attributed_to, true AS page_exists, source_markdown_slug AS from_slug
+       FROM facts f WHERE ${HELD_ON_HOLDING} AND f.expired_at IS NULL ORDER BY f.source_markdown_slug, f.entity_slug, f.id`, [sourceId]);
+}
+export async function listStruckHeldRows(raw: EngineRawRead, sourceId: string): Promise<StruckHeldRow[]> {
+  return raw<StruckHeldRow>(
+    `SELECT DISTINCT ON (f.source_markdown_slug, f.row_num) f.source_markdown_slug AS from_slug, f.entity_slug, f.row_num, f.fact FROM facts f
+      WHERE ${HELD_ON_HOLDING} AND f.expired_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM facts a WHERE a.source_id = f.source_id
+        AND a.source_markdown_slug = f.source_markdown_slug AND a.row_num = f.row_num AND a.expired_at IS NULL)
+      ORDER BY f.source_markdown_slug, f.row_num, f.id DESC`, [sourceId]);
+}
+export async function listUnarchivedSourceRows(raw: EngineRawRead): Promise<Array<{ id: string }>> {
+  return raw<{ id: string }>('SELECT id FROM sources WHERE NOT archived ORDER BY id');
+}
+export const listAllUnarchivedSourceIds = listUnarchivedSourceRows;
+export async function listFactsReconcileBacklog(raw: EngineRawRead): Promise<FactsReconcileBacklogRows> {
+  const rows = await raw<{ source_id: string; slug: string; invalid: boolean }>(
+    `WITH due AS MATERIALIZED (
+       SELECT p.id, p.source_id, p.slug, p.knowledge_revision, r.outcome, r.attempted_revision
+         FROM pages p LEFT JOIN page_facts_reconcile r ON r.page_id = p.id
+        WHERE p.deleted_at IS NULL AND ${DUE}
+     )
+     SELECT d.source_id, d.slug,
+            COALESCE(d.outcome = 'invalid' AND d.attempted_revision IS NOT DISTINCT FROM d.knowledge_revision, false) AS invalid
+       FROM due d JOIN pages p ON p.id = d.id
+      WHERE p.compiled_truth LIKE $1 OR p.timeline LIKE $1 OR ${OWNS_FENCE_ROWS}
+      ORDER BY d.source_id, d.slug`,
+    [`%${FACTS_FENCE_BEGIN}%`],
+  );
+  const [segmented] = await raw<{ n: number }>(
+    `SELECT COUNT(*)::int AS n FROM pages p LEFT JOIN page_facts_reconcile r ON r.page_id = p.id
+      WHERE p.deleted_at IS NULL AND ${DUE} AND p.body_storage = 'segmented' AND NOT ${OWNS_FENCE_ROWS}`,
+  ).catch(() => []);
+  return { rows, segmented: Number(segmented?.n ?? 0) };
 }
