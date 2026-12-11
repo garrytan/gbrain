@@ -13,6 +13,7 @@ test/engine-parity/admin-counts.test.ts	served
 test/engine-parity/admin-http.test.ts	served
 test/engine-parity/admin-unowned-http.test.ts	served
 test/engine-parity/alias-trust.test.ts	served
+test/engine-parity/as-preview-takes-holders-questions.test.ts	served
 test/engine-parity/attest-rights.test.ts	served
 test/engine-parity/belief-ledger.test.ts	served
 test/engine-parity/belief-purge-probes.test.ts	served
@@ -187,6 +188,8 @@ test/engine-parity/purge-verify.test.ts	served
 test/engine-parity/purge-writes.test.ts	served
 test/engine-parity/put-page-missing-link.test.ts	served
 test/engine-parity/query-filters.test.ts	served
+test/engine-parity/quote-as-preview-as-of.test.ts	served
+test/engine-parity/quote-quarantine-as-preview.test.ts	served
 test/engine-parity/read-shared-revision.test.ts	served
 test/engine-parity/read-shared-sources.test.ts	served
 test/engine-parity/refusal-swallow-health.test.ts	served
@@ -220,6 +223,7 @@ test/engine-parity/repair-twin-merge.test.ts	served
 test/engine-parity/request-tools-persist.test.ts	served
 test/engine-parity/resident-projection.test.ts	served
 test/engine-parity/retrieval-coverage.test.ts	served
+test/engine-parity/saved-facts-as-preview-entity-reads.test.ts	served
 test/engine-parity/search-caller-refusals.test.ts	served
 test/engine-parity/segment-pending-stamp.test.ts	served
 test/engine-parity/segmented-body.test.ts	served
@@ -311,6 +315,7 @@ test/engine-parity/take-trust-reads.test.ts	served
 test/engine-parity/take-vector-search.test.ts	served
 test/engine-parity/takes-prepare.test.ts	served
 test/engine-parity/takes.test.ts	served
+test/engine-parity/think-as-preview.test.ts	served
 test/engine-parity/tie-purge-files-links-facts.test.ts	served
 test/engine-parity/timeline-add.test.ts	served
 test/engine-parity/timeline-held-rows.test.ts	served

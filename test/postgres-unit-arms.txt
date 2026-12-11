@@ -55,6 +55,7 @@ test/adopt-local-edit.test.ts
 test/agent-noise-scrubber-extraction.test.ts
 test/agent-policy.test.ts
 test/alias-source-cascade-5094.test.ts
+test/as-preview-source-scope.test.ts
 test/atom-retirement-keeps-trust-9456.test.ts
 test/attribution-backfill-history.test.ts
 test/auth-create-member-scopes.test.ts
@@ -192,6 +193,7 @@ test/engine-parity/admin-unowned-http.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
 test/engine-parity/alias-trust.test.ts
 test/engine-parity/apple-contacts-connector-sync-end-to-end.test.ts
+test/engine-parity/as-preview-takes-holders-questions.test.ts
 test/engine-parity/attendance-pages.test.ts
 test/engine-parity/attest-rights.test.ts
 test/engine-parity/attested-actor-link.test.ts
@@ -599,6 +601,8 @@ test/engine-parity/put-page-reason.test.ts
 test/engine-parity/put-source-fork.test.ts
 test/engine-parity/query-filters.test.ts
 test/engine-parity/question-reads.test.ts
+test/engine-parity/quote-as-preview-as-of.test.ts
+test/engine-parity/quote-quarantine-as-preview.test.ts
 test/engine-parity/raw-sql.test.ts
 test/engine-parity/read-shared-revision.test.ts
 test/engine-parity/read-shared-sources.test.ts
@@ -658,6 +662,7 @@ test/engine-parity/restriction-flag-reads.test.ts
 test/engine-parity/retention-purge.test.ts
 test/engine-parity/retrieval-coverage.test.ts
 test/engine-parity/retrieval-reflex.test.ts
+test/engine-parity/saved-facts-as-preview-entity-reads.test.ts
 test/engine-parity/schema-detect.test.ts
 test/engine-parity/search-caller-refusals.test.ts
 test/engine-parity/search-cjk.test.ts
@@ -800,6 +805,7 @@ test/engine-parity/takes.test.ts
 test/engine-parity/telemetry.test.ts
 test/engine-parity/text-mention-cap-oracle.test.ts
 test/engine-parity/text-mention-pages-bounded.test.ts
+test/engine-parity/think-as-preview.test.ts
 test/engine-parity/think-gather-takes.test.ts
 test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts
 test/engine-parity/tie-purge-files-links-facts.test.ts
@@ -872,6 +878,7 @@ test/engine-swap-refresh-drain.test.ts
 test/engine-swap-run-postgres.serial.test.ts
 test/engine-swap-two-host-pg.serial.test.ts
 test/enrich-owner-contact.test.ts
+test/entity-card-as-preview-open-loops.test.ts
 test/entity-company-auto-link.test.ts
 test/entity-dedupe-decisions.test.ts
 test/entity-dedupe-person-confirm.test.ts
@@ -903,6 +910,7 @@ test/fact-fingerprint-v3.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
 test/fact-reads-page-access.test.ts
 test/facts-absorb-stalled-receipt-7439.test.ts
+test/facts-as-preview-recall-redaction.test.ts
 test/facts-embedding-refusal-heal-8526.test.ts
 test/facts-entity-moved-7602.test.ts
 test/facts-future-valid-from-gst3170.test.ts
@@ -1018,6 +1026,7 @@ test/keyword-timeout-negative-cache-6495.test.ts
 test/keyword-timeout-rerun-7082.test.ts
 test/known-as-of-as-preview-coverage.test.ts
 test/known-as-of-as-preview-fences.test.ts
+test/known-as-of-as-preview-quote.test.ts
 test/known-as-of-as-preview.test.ts
 test/known-as-of-hidden-citation.test.ts
 test/known-as-of-owner-r94.test.ts
@@ -1240,6 +1249,7 @@ test/owner-private-fact-reads-gst3064.test.ts
 test/owner-reads-restricted.test.ts
 test/owner-refusal.test.ts
 test/owner-remote-private-writes-gst2091.test.ts
+test/pack-brief-as-preview-open-loops.test.ts
 test/pack-relation-direction-engine.test.ts
 test/page-change-reason-gbra217.test.ts
 test/page-change-reason-git-gbra217.test.ts
@@ -1453,6 +1463,7 @@ test/readers-label-setter.test.ts
 test/readers-noncanonical-owner-reads.test.ts
 test/readers-noncanonical.test.ts
 test/reason-trailers-gbra217.test.ts
+test/recall-as-preview-contested.test.ts
 test/recall-page-fill.test.ts
 test/receipt-compaction-newest-sync-gbra130.test.ts
 test/reconcile-clears-stalled-hold-7364.test.ts
