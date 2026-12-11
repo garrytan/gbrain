@@ -92,16 +92,17 @@ if [ -z "$FILES" ]; then
   exit 0
 fi
 
+ALL_FILES="$FILES"
+
 SCAN_PATTERNS=(-iF -e "$BANNED_NAME")
 for path in "${BANNED_PATHS[@]}"; do
   SCAN_PATTERNS+=(-e "$path")
 done
-FILES="$(guard_candidates "${SCAN_PATTERNS[@]}" <<< "$FILES")"
+FILES="$(guard_candidates "${SCAN_PATTERNS[@]}" <<< "$ALL_FILES")"
 
 # Allow-list: files in which the banned name is legitimate.
 # Meta-rule docs (define the rule itself), auto-generated LLM indexes,
-# historical upgrade guides, and the test that enforces the rule
-# against recipes/ all reference the banned name by necessity.
+# and historical upgrade guides reference the banned name by necessity.
 ALLOW_LIST=(
   'scripts/check-privacy.sh'
   # v0.41.16.0: sibling rule-enforcement script for test/fixtures/
@@ -112,7 +113,6 @@ ALLOW_LIST=(
   'CLAUDE.md'
   'llms-full.txt'
   'docs/UPGRADING_DOWNSTREAM_AGENTS.md'
-  'test/integrations.test.ts'
   # v0.25.1 (codex T7) BANNED_PATHS allow-list:
   # Historical docs, frozen migration files, test fixtures, and env-var
   # fallbacks where /data/brain/ or /data/.openclaw/ appears legitimately.
@@ -222,10 +222,114 @@ while IFS= read -r file; do
   esac
 done <<< "$FILES"
 
+# Regression guard (GST-6391): block hardcoded non-synthetic US/NANP phone
+# numbers in tracked test/ and recipes/ files (all non-binary files, including
+# .jsonl/.ndjson fixtures). Synthetic NANP placeholders (NPA-555-0100 through
+# NPA-555-0199, or non-assignable area code 555) and known-bad guard self-test
+# fixtures under test/fixtures/guards/*/bad* are exempt. In --staged mode,
+# reads staged git index blobs rather than working-tree copies.
+PHONE_FOUND=0
+PHONE_SCOPE=$(awk '
+  /^test\/fixtures\/guards\/[^\/]+\/bad(-[^\/]+)?\// { next }
+  tolower($0) ~ /\.(png|jpe?g|gif|webp|avif|pdf|tar|gz|tgz|zip|wasm|bin|sqlite|db|mp3|wav|m4a|ogg|ico|woff2?|ttf|otf)$/ { next }
+  /^(test|recipes)\// { print }
+' <<< "$ALL_FILES")
+
+if [ -n "$PHONE_SCOPE" ]; then
+  PHONE_AWK='
+    BEGIN {
+      p_e164 = "[+]1[ .-]?[(]?[2-9][0-9][0-9][)]?[ .-]?[2-9][0-9][0-9][ .-]?[0-9][0-9][0-9][0-9]"
+      p_pref = "[+]1[2-9][0-9][0-9][2-9][0-9][0-9][0-9]?[0-9]?[0-9]?"
+      p_fmt  = "(1[ .-])?([(][2-9][0-9][0-9][)][ .-]?[2-9][0-9][0-9][ .-][0-9][0-9][0-9][0-9]|[2-9][0-9][0-9][.-][2-9][0-9][0-9][.-][0-9][0-9][0-9][0-9])"
+      p_c11  = "1[2-9][0-9][0-9][2-9][0-9][0-9][0-9][0-9][0-9][0-9]"
+      pat = "(" p_e164 "|" p_pref "|" p_fmt "|" p_c11 ")"
+    }
+    function is_nonword(ch) { return ch == "" || ch !~ /[A-Za-z0-9_]/ }
+    function is_violation(tok,    digits, area, exch, line4) {
+      digits = tok
+      gsub(/[^0-9]/, "", digits)
+      if (substr(tok, 1, 2) == "+1" && length(digits) >= 7 && length(digits) <= 10) {
+        area = substr(digits, 2, 3)
+        exch = substr(digits, 5, 3)
+        if (area == "555") return 0
+        if (exch == "555" && (length(digits) == 7 || substr(digits, 8) ~ /^0(1[0-9]?)?$/)) return 0
+        return 1
+      }
+      if (length(digits) == 11 && substr(digits, 1, 1) == "1") {
+        area = substr(digits, 2, 3)
+        exch = substr(digits, 5, 3)
+        line4 = substr(digits, 8, 4)
+      } else if (length(digits) == 10) {
+        area = substr(digits, 1, 3)
+        exch = substr(digits, 4, 3)
+        line4 = substr(digits, 7, 4)
+      } else {
+        return 0
+      }
+      if (area == "555") return 0
+      if (exch == "555" && line4 ~ /^01[0-9][0-9]$/) return 0
+      return 1
+    }
+    {
+      rest = $0
+      prev = ""
+      while (match(rest, pat)) {
+        before = (RSTART > 1) ? substr(rest, RSTART - 1, 1) : prev
+        after = substr(rest, RSTART + RLENGTH, 1)
+        tok = substr(rest, RSTART, RLENGTH)
+        if (is_nonword(before) && is_nonword(after)) {
+          if (is_violation(tok)) {
+            print NR
+            next
+          }
+          prev = substr(rest, RSTART + RLENGTH - 1, 1)
+          rest = substr(rest, RSTART + RLENGTH)
+        } else {
+          prev = substr(rest, RSTART, 1)
+          rest = substr(rest, RSTART + 1)
+        }
+      }
+    }
+  '
+  if [ "$MODE" = staged ]; then
+    while IFS= read -r file; do
+      [ -z "$file" ] && continue
+      phone_lines=$(git show ":$file" | LC_ALL=C awk "$PHONE_AWK")
+      if [ -n "$phone_lines" ]; then
+        phone_lines_csv=$(printf '%s' "$phone_lines" | tr '\n' ',' | sed 's/,$//')
+        echo "[check-privacy] HARDCODED US PHONE NUMBER in $file (line(s): $phone_lines_csv)" >&2
+        PHONE_FOUND=1
+      fi
+    done <<< "$PHONE_SCOPE"
+  else
+    PHONE_CANDIDATE_ERE='(^|[^A-Za-z0-9_])(\+1[ .-]?\(?[2-9][0-9]{2}\)?[ .-]?[2-9][0-9]{2}[ .-]?[0-9]{4}|\+1[2-9][0-9]{2}[2-9][0-9]{2}[0-9]{0,3}|(1[ .-])?(\([2-9][0-9]{2}\)[ .-]?[2-9][0-9]{2}[ .-][0-9]{4}|[2-9][0-9]{2}[.-][2-9][0-9]{2}[.-][0-9]{4})|1[2-9][0-9]{2}[2-9][0-9]{2}[0-9]{4})([^A-Za-z0-9_]|$)'
+    PHONE_CANDIDATES="$(guard_candidates -IE -e "$PHONE_CANDIDATE_ERE" <<< "$PHONE_SCOPE")"
+    while IFS= read -r file; do
+      [ -z "$file" ] && continue
+      [ ! -f "$file" ] && continue
+      phone_lines=$(LC_ALL=C awk "$PHONE_AWK" "$file")
+      if [ -n "$phone_lines" ]; then
+        phone_lines_csv=$(printf '%s' "$phone_lines" | tr '\n' ',' | sed 's/,$//')
+        echo "[check-privacy] HARDCODED US PHONE NUMBER in $file (line(s): $phone_lines_csv)" >&2
+        PHONE_FOUND=1
+      fi
+    done <<< "$PHONE_CANDIDATES"
+  fi
+fi
+
 if [ "$FOUND" -eq 1 ]; then
   echo "" >&2
   echo "The private OpenClaw fork name is banned in public artifacts." >&2
   echo "CLAUDE.md:550. Replace with 'your OpenClaw', 'OpenClaw reference deployment', or 'openclaw-reference'." >&2
+fi
+
+if [ "$PHONE_FOUND" -eq 1 ]; then
+  echo "" >&2
+  echo "Hardcoded non-synthetic US phone numbers are banned in test/ and recipes/." >&2
+  echo "Replace with a NANP synthetic placeholder (555-0100 through 555-0199, or area code 555)." >&2
+fi
+
+if [ "$FOUND" -eq 1 ] || [ "$PHONE_FOUND" -eq 1 ]; then
   exit 1
 fi
 
