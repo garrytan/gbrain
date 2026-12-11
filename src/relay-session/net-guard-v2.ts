@@ -370,6 +370,9 @@ export function classifyOutboundIp(rawIp: string, policy: NetGuardV2Policy = {})
     }
     for (const extra of extraBlocked) {
       if (ip6MatchesCidr(v6Big, extra)) return { allowed: false, canonicalIp, family: 6, reason: 'extra_blocked_cidr' };
+      for (const embV4 of extractEmbeddedIpv4Candidates(v6Words)) {
+        if (ip4MatchesCidr(embV4, extra)) return { allowed: false, canonicalIp, family: 6, reason: 'extra_blocked_cidr' };
+      }
     }
     if (allowCidrs.some((c) => ip6MatchesCidr(v6Big, c))) {
       return { allowed: true, canonicalIp, family: 6, matchedAllowlist: true };

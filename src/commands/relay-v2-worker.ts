@@ -216,11 +216,15 @@ async function runWorkerRepo(args: string[]): Promise<void> {
           pinnedPushRemotes[rName] = rUrl;
         } else if (sepIdx === -1 && spec.trim().length > 0) {
           const rName = spec.trim();
-          const urlRes = runHardenedGit(rootPath, ['remote', 'get-url', '--', rName]);
-          const resolvedUrl = urlRes.stdout.toString('utf8').trim();
-          if (!urlRes.ok || !resolvedUrl) {
-            throw new Error(`Could not resolve git remote '${rName}' in ${rootPath}; pass --push-remote ${rName}=<url> explicitly`);
+          const urlRes = runHardenedGit(rootPath, ['remote', 'get-url', '--push', '--all', '--', rName]);
+          const pushUrls = urlRes.stdout.toString('utf8').split('\n').map((s) => s.trim()).filter(Boolean);
+          if (!urlRes.ok || pushUrls.length === 0) {
+            throw new Error(`Could not resolve git push remote '${rName}' in ${rootPath}; pass --push-remote ${rName}=<url> explicitly`);
           }
+          if (pushUrls.length > 1) {
+            throw new Error(`Git remote '${rName}' has multiple push URLs (${pushUrls.length}); pass --push-remote ${rName}=<url> explicitly`);
+          }
+          const resolvedUrl = pushUrls[0]!;
           const urlCheck = validatePinnedGitRemoteUrl(resolvedUrl);
           if (!urlCheck.ok) {
             throw new Error('Invalid resolved git remote URL for ' + rName + ' (' + urlCheck.reason + '): embedded credentials, queries, and file:// remotes are forbidden');

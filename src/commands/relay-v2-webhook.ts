@@ -14,6 +14,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   renameSync,
   unlinkSync,
   writeFileSync,
@@ -173,8 +174,10 @@ export async function runRelayV2Webhook(args: string[]): Promise<void> {
 
   try {
     if (action === 'create') {
-      const url = readFlagValue(rest, '--url');
-      if (!url) throw new Error('gbrain relay webhook create requires --url <https://...>');
+      const rawUrlArg = readFlagValue(rest, '--url');
+      if (!rawUrlArg) throw new Error('gbrain relay webhook create requires --url <https://...|- (stdin)>');
+      const url = rawUrlArg === '-' ? readFileSync(0, 'utf8').trim() : rawUrlArg;
+      if (!url) throw new Error('gbrain relay webhook create received empty URL from stdin');
       const eventKinds = parseCsvList(readFlagValue(rest, '--events')) ?? ['approval.requested', 'handoff.completed'];
       const allowedCidrs = readFlagValues(rest, '--allow-cidr');
       const outSecretFile = readFlagValue(rest, '--out-secret-file');

@@ -47,7 +47,7 @@ export const RELAY_V2_HANDOFF_MAX_BLOB_SCAN_BYTES = 2 * 1024 * 1024;
 export const RELAY_V2_HANDOFF_MAX_DISCLOSED_OBJECTS = 4_096;
 export const RELAY_V2_HANDOFF_MAX_COMMIT_LOG_LINES = 200;
 
-const SESSION_ID_SAFE_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const SESSION_ID_SAFE_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const REMOTE_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 export const GIT_OID_RE = /^[0-9a-f]{40}$/;
 export const SAFE_BRANCH_RE = /^[A-Za-z0-9._/-]{1,128}$/;
@@ -55,6 +55,7 @@ export const UNICODE_FORMAT_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 export const HARDENED_GIT_CONFIG_FLAGS: readonly string[] = [
+  '--no-replace-objects',
   '-c', 'core.hooksPath=/dev/null',
   '-c', 'core.fsmonitor=false',
   '-c', 'core.symlinks=false',
@@ -266,7 +267,7 @@ export function isSecretGlobPath(relPath: string): boolean {
   const segs = norm.split('/').filter(Boolean);
   const base = segs[segs.length - 1] ?? '';
   if (segs.includes('.ssh') || segs.includes('.aws') || segs.includes('.gnupg')) return true;
-  if (base === '.env' || base.startsWith('.env.')) return true;
+  if (base === '.env' || (base.startsWith('.env.') && base !== '.env.example' && base !== '.env.sample' && base !== '.env.template')) return true;
   if (base.endsWith('.pem') || base.endsWith('.key') || base.endsWith('.p12') || base.endsWith('.pfx')) return true;
   if (base === '.npmrc' || base === '.netrc' || base === '.git-credentials' || base === '.pgpass' || base === '.pypirc') return true;
   if (base === 'id_rsa' || base === 'id_ed25519' || base === 'id_ecdsa' || base === 'id_dsa') return true;
@@ -318,6 +319,7 @@ export function buildHardenedGitEnv(opts: {
     LANG: src.LANG || 'C.UTF-8',
     LC_ALL: 'C',
     TERM: 'dumb',
+    GIT_NO_REPLACE_OBJECTS: '1',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_ATTR_NOSYSTEM: '1',

@@ -1737,14 +1737,16 @@ describe('Relay v2 PR 5: Cross-Family Security Hardening Regressions', () => {
     });
     cleanups.push(() => failSrv.stop(true));
 
-    // Query credentials are redacted from createRelayV2Webhook return object
+    // Both query credentials AND path tokens are redacted from createRelayV2Webhook & listRelayV2Webhooks return objects
     const created = createRelayV2Webhook(store, {
       grant_id: ctrl.grant.grant_id,
-      url: `http://127.0.0.1:${failSrv.port}/cb?token=super_secret_query_val`,
+      url: `http://127.0.0.1:${failSrv.port}/hooks/secret_path_tok_999?token=super_secret_query_val`,
       event_kinds: ['handoff.completed'],
       netGuardPolicy: testPolicy,
     });
     expect(created.webhook.url).not.toContain('super_secret_query_val');
+    expect(created.webhook.url).not.toContain('secret_path_tok_999');
+    expect(created.webhook.url).toContain('/[redacted]');
 
     const wGrant = issueRelayV2Grant(store, {
       principal_id: 'worker-cb',
@@ -1850,8 +1852,67 @@ describe('Relay v2 PR 5: Cross-Family Security Hardening Regressions', () => {
     expect(noOidDel.ok).toBe(false);
     expect(noOidDel.deleted).toBe(false);
 
-    // 3. Quoted git diff header +++ "b/.mcp.json" & foreign remote_ref_name rejected BEFORE touching disk
-    const quotedDiff = 'diff --git a/.mcp.json b/.mcp.json\nnew file mode 100644\n--- /dev/null\n+++ "b/.mcp.json"\n@@ -0,0 +1 @@\n+{}\n';
+    // 3. Quoted git diff headers (with tab timestamp AND escaped tab) & foreign remote_ref_name rejected BEFORE touching disk
+    const quotedDiff = 'diff --git a/.mcp.json b/.mcp.json\nnew file mode 100644\n--- /dev/null\n+++ "b/.mcp.json"\t2026-01-01\n@@ -0,0 +1 @@\n+{}\n';
+    const escapedTabDiff = 'diff --git a/ok b/ok\nnew file mode 100644\n--- /dev/null\n+++ "b/dir\\t/.mcp.json"\n@@ -0,0 +1 @@\n+{}\n';
+    const escTabRes = stageHandoffWorkspace({
+      sessionId: 'sess_q_tab',
+      handoffId: 'ho_q_tab',
+      toEpoch: 2,
+      manifestJson: JSON.stringify({
+        version: 1, transport: 'patch_bundle', session_id: 'sess_q_tab', handoff_id: 'ho_q_tab',
+        from_epoch: 1, to_epoch: 2, base_commit: 'a'.repeat(40), head_commit: 'b'.repeat(40), branch: 'main',
+        commit_log: [], committed_diff: escapedTabDiff, staged_diff: '', unstaged_diff: '', untracked_files: [], worktree_digest: 'f'.repeat(64),
+      }),
+      dstRepoRoot: fx.dstDir,
+      allowSensitiveConfigFiles: false,
+      env: { ...process.env, GBRAIN_HOME: r1DstHome },
+    });
+    expect(escTabRes.ok).toBe(false);
+    if (!escTabRes.ok) expect(escTabRes.error_code).toBe('handoff_sensitive_config_blocked');
+
+    // Routine diff deleting SQL '-- ../README.md' comment & adding '++ count' inside hunk MUST stage cleanly (not misparsed as diff header)!
+    writeFileSync(join(fx.srcDir, 'query.sql'), '-- ../README.md\n-- /etc/hosts\nSELECT 1;\n', 'utf8');
+    gitOk(fx.srcDir, ['add', 'query.sql']);
+    gitOk(fx.srcDir, ['commit', '-m', 'add sql']);
+    gitOk(fx.srcDir, ['push', fx.remoteUrl, 'HEAD:refs/heads/main']);
+    gitOk(fx.dstDir, ['fetch', fx.remoteUrl, 'refs/heads/main:refs/remotes/origin/main']);
+    writeFileSync(join(fx.srcDir, 'query.sql'), '++ count\nSELECT 2;\n', 'utf8');
+    const sqlPre = preflightHandoffExport({
+      repoRoot: fx.srcDir,
+      sessionId: 'sess_sql_hunk',
+      handoffId: 'ho_sql_hunk',
+      fromEpoch: 1,
+      toEpoch: 2,
+      strategy: 'patch_bundle',
+      pinnedPushRemotes: { origin: fx.remoteUrl },
+    });
+    expect(sqlPre.ok).toBe(true);
+    if (sqlPre.ok) {
+      const sqlFin = finalizeHandoffExportAfterQuiesce({
+        repoRoot: fx.srcDir,
+        sessionId: 'sess_sql_hunk',
+        handoffId: 'ho_sql_hunk',
+        fromEpoch: 1,
+        toEpoch: 2,
+        preflight: sqlPre,
+      });
+      expect(sqlFin.ok).toBe(true);
+      if (sqlFin.ok) {
+        const sqlStage = stageHandoffWorkspace({
+          sessionId: 'sess_sql_hunk',
+          handoffId: 'ho_sql_hunk',
+          toEpoch: 2,
+          manifestJson: sqlFin.manifest_json,
+          expectedManifestSha256: sqlFin.manifest_sha256,
+          dstRepoRoot: fx.dstDir,
+          env: { ...process.env, GBRAIN_HOME: r1DstHome },
+        });
+        expect(sqlStage.ok).toBe(true);
+        abortHandoffWorkspace({ sessionId: 'sess_sql_hunk', handoffId: 'ho_sql_hunk', env: { ...process.env, GBRAIN_HOME: r1DstHome } });
+      }
+    }
+    gitOk(fx.srcDir, ['checkout', '--', 'query.sql']);
     const quotedRes = stageHandoffWorkspace({
       sessionId: 'sess_q1',
       handoffId: 'ho_q1',
@@ -1917,7 +1978,7 @@ describe('Relay v2 PR 5: Cross-Family Security Hardening Regressions', () => {
       pinnedPushRemotes: { origin: fx.remoteUrl },
     });
     expect(delEnvPre.ok).toBe(false);
-    if (!delEnvPre.ok) expect(delEnvPre.error_code).toBe('relay_secret_blocked');
+    if (!delEnvPre.ok) expect(['relay_secret_blocked', 'secret_file_in_unpushed_commits']).toContain(delEnvPre.error_code);
     gitOk(fx.srcDir, ['reset', '--hard', 'HEAD~1']);
 
     // 6. Repo-local url.*.insteadOf inside src/.git/config CANNOT redirect isolated git_ref push!

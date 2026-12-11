@@ -1233,9 +1233,33 @@ function applyFenceDReconcileAckInTx(
       .run(ctx.outcome, ctx.cleanReceipt ? JSON.stringify(ctx.cleanReceipt) : null, ctx.errorCode ?? 'reconcile_incomplete', ctx.nowIso, ctx.commandId);
     return { ok: true, sessionStatus: session.status, wakeTargets };
   }
+  const validRecOutcomes = new Set(['native_running', 'native_idle_applied', 'native_idle_not_applied', 'native_not_found', 'native_unconfirmable']);
+  if (!validRecOutcomes.has(recOutcome)) {
+    return { ok: false, status: 400, code: 'invalid_reconcile_outcome', message: `Unknown reconcile outcome: ${recOutcome}` };
+  }
+  const uncHo = store.prepareStatement("SELECT handoff_id, to_target_id, to_epoch, remote_ref_name, source_quiesce_receipt_json FROM relay_v2_handoffs WHERE session_id = ? AND to_target_id = ? AND to_epoch = ? AND phase = 'failed_uncertain' LIMIT 1").get(ctx.sessionId, ctx.targetId, session.lease_epoch) as { handoff_id: string; to_target_id: string; to_epoch: number; remote_ref_name: string | null; source_quiesce_receipt_json: string | null } | null;
+  let expectedActReceipt: string | null = null;
+  if (uncHo) {
+    const actRow = store
+      .prepareStatement("SELECT json_extract(payload_json, '$.expected_activation_receipt_id') AS exp_id FROM relay_v2_commands WHERE session_id = ? AND target_id = ? AND kind = 'handoff_activate' AND expected_epoch = ? ORDER BY created_at DESC LIMIT 1")
+      .get(ctx.sessionId, ctx.targetId, uncHo.to_epoch) as { exp_id: string | null } | null;
+    if (typeof actRow?.exp_id === 'string' && actRow.exp_id.length > 0) expectedActReceipt = actRow.exp_id;
+  }
+  const suppliedActReceipt = typeof rec?.activation_receipt_id === 'string' && rec.activation_receipt_id.trim() ? rec.activation_receipt_id.trim() : null;
+  const receiptVerified = !expectedActReceipt || suppliedActReceipt === expectedActReceipt;
+  const canCloseUncertainHandoff =
+    Boolean(recNativeId) &&
+    receiptVerified &&
+    (recOutcome === 'native_running' || recOutcome === 'native_idle_applied' || (recOutcome === 'native_idle_not_applied' && rec?.activation_confirmed === true));
+
   const confirmedCmdId = typeof rec?.confirmed_command_id === 'string' && rec.confirmed_command_id.trim() ? rec.confirmed_command_id.trim() : null;
+  const aliveOutcome = recOutcome === 'native_running' || recOutcome === 'native_idle_applied' || recOutcome === 'native_idle_not_applied';
+  const blockedByUncertainReceipt = Boolean(uncHo) && aliveOutcome && !canCloseUncertainHandoff;
+
   let nextStatus: RelayV2SessionStatus = 'reconciling';
-  if (recOutcome === 'native_running') {
+  if (blockedByUncertainReceipt) {
+    nextStatus = 'reconciling';
+  } else if (recOutcome === 'native_running') {
     nextStatus = session.stop_requested_at ? 'stopping' : 'running';
     if (confirmedCmdId) store.prepareStatement("UPDATE relay_v2_commands SET status = 'applied', updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'outcome_unknown'").run(ctx.nowIso, ctx.sessionId, confirmedCmdId);
   } else if (recOutcome === 'native_idle_applied') {
@@ -1249,13 +1273,9 @@ function applyFenceDReconcileAckInTx(
   } else if (recOutcome === 'native_not_found') {
     nextStatus = session.stop_requested_at ? 'cancelled' : 'failed';
     store.prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE bound_session_id = ? AND revoked_at IS NULL').run(ctx.nowIso, ctx.sessionId);
-  } else if (recOutcome === 'native_unconfirmable') {
-    nextStatus = 'reconciling';
-  } else {
-    return { ok: false, status: 400, code: 'invalid_reconcile_outcome', message: `Unknown reconcile outcome: ${recOutcome}` };
   }
 
-  const shouldRenewLease = recOutcome === 'native_running' || recOutcome === 'native_idle_applied' || recOutcome === 'native_idle_not_applied';
+  const shouldRenewLease = aliveOutcome && !blockedByUncertainReceipt;
   if (shouldRenewLease && nextStatus === 'stopping') {
     const nextStopDeadlineIso = new Date(ctx.nowMs + RELAY_V2_WORKER_LEASE_TTL_MS).toISOString();
     store.prepareStatement('UPDATE relay_v2_sessions SET status = ?, lease_expires_at = ?, stop_deadline_at = ?, native_session_id = COALESCE(?, native_session_id), updated_at = ? WHERE session_id = ?').run(nextStatus, renewedLeaseIso, nextStopDeadlineIso, recNativeId, ctx.nowIso, ctx.sessionId);
@@ -1271,28 +1291,9 @@ function applyFenceDReconcileAckInTx(
     store.prepareStatement('UPDATE relay_v2_sessions SET status = ?, native_session_id = COALESCE(?, native_session_id), updated_at = ? WHERE session_id = ?').run(nextStatus, recNativeId, ctx.nowIso, ctx.sessionId);
   }
 
-  const uncHo = store.prepareStatement("SELECT handoff_id, to_target_id, to_epoch, remote_ref_name, source_quiesce_receipt_json FROM relay_v2_handoffs WHERE session_id = ? AND to_target_id = ? AND to_epoch = ? AND phase = 'failed_uncertain' LIMIT 1").get(ctx.sessionId, ctx.targetId, session.lease_epoch) as { handoff_id: string; to_target_id: string; to_epoch: number; remote_ref_name: string | null; source_quiesce_receipt_json: string | null } | null;
-  let expectedActReceipt: string | null = null;
-  if (uncHo) {
-    const actRow = store
-      .prepareStatement("SELECT json_extract(payload_json, '$.expected_activation_receipt_id') AS exp_id FROM relay_v2_commands WHERE session_id = ? AND target_id = ? AND kind = 'handoff_activate' AND expected_epoch = ? ORDER BY created_at DESC LIMIT 1")
-      .get(ctx.sessionId, ctx.targetId, uncHo.to_epoch) as { exp_id: string | null } | null;
-    if (typeof actRow?.exp_id === 'string' && actRow.exp_id.length > 0) expectedActReceipt = actRow.exp_id;
-  }
-  const suppliedActReceipt = typeof rec?.activation_receipt_id === 'string' && rec.activation_receipt_id.trim() ? rec.activation_receipt_id.trim() : null;
-  const receiptVerified = !expectedActReceipt || suppliedActReceipt === expectedActReceipt;
-  const canCloseUncertainHandoff =
-    Boolean(recNativeId) &&
-    receiptVerified &&
-    (recOutcome === 'native_running' || recOutcome === 'native_idle_applied' || (recOutcome === 'native_idle_not_applied' && rec?.activation_confirmed === true));
-  if (uncHo && recOutcome === 'native_idle_not_applied' && !canCloseUncertainHandoff) {
-    // Keep session reconciling rather than flipping idle while an uncertain handoff remains unverified.
-    nextStatus = 'reconciling';
-    store.prepareStatement("UPDATE relay_v2_sessions SET status = 'reconciling', updated_at = ? WHERE session_id = ?").run(ctx.nowIso, ctx.sessionId);
-  }
   if (canCloseUncertainHandoff && recNativeId && uncHo) {
     {
-      store.prepareStatement("UPDATE relay_v2_handoffs SET phase = 'completed', activation_receipt_json = COALESCE(activation_receipt_json, ?), updated_at = ? WHERE handoff_id = ?").run(JSON.stringify({ reconciled_native_session_id: recNativeId, activation_receipt_id: suppliedActReceipt, command_id: ctx.commandId }), ctx.nowIso, uncHo.handoff_id);
+      store.prepareStatement("UPDATE relay_v2_handoffs SET phase = 'completed', activation_receipt_id = COALESCE(activation_receipt_id, ?), activation_receipt_json = COALESCE(activation_receipt_json, ?), updated_at = ? WHERE handoff_id = ?").run(suppliedActReceipt, JSON.stringify({ reconciled_native_session_id: recNativeId, activation_receipt_id: suppliedActReceipt, command_id: ctx.commandId }), ctx.nowIso, uncHo.handoff_id);
       const seqRow = store.prepareStatement('SELECT last_seq FROM relay_v2_sessions WHERE session_id = ?').get(ctx.sessionId) as { last_seq: number };
       const nextSeq = seqRow.last_seq + 1;
       const evId = `ho_done_${uncHo.handoff_id}`;

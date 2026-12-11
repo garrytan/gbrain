@@ -218,10 +218,13 @@ function scanDisclosedGitObjects(params: {
     const objPath = sp === -1 ? '' : line.slice(sp + 1);
     if (objPath) {
       if (isSecretGlobPath(objPath)) {
-        return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Secret file path found in newly disclosed commits: ' + objPath };
+        return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Secret file path found in newly disclosed commits' };
       }
       if (!allowSensitive && isSensitiveConfigPath(objPath)) {
-        return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file found in newly disclosed commits: ' + objPath };
+        return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file found in newly disclosed commits' };
+      }
+      if (!scanHandoffTextNoRewrite(objPath, sanOpts)) {
+        return { ok: false, error_code: 'relay_secret_blocked', message: 'Credential detected in newly disclosed git tree entry name' };
       }
     }
     if (GIT_OID_RE.test(oid) && !seenOids.has(oid)) {
@@ -783,16 +786,83 @@ function unescapeGitQuotedPath(raw: string): string {
 }
 
 function stripDiffSidePrefix(rawPath: string): string {
-  const unq = unescapeGitQuotedPath(rawPath).replace(/\t.*$/, '');
+  // Strip optional trailing tab-delimited timestamp BEFORE unquoting so quoted paths containing escaped \t keep their full path!
+  const beforeTab = rawPath.replace(/\t.*$/, '').trim();
+  const unq = unescapeGitQuotedPath(beforeTab);
   if (unq === '/dev/null') return '';
   if (unq.startsWith('a/') || unq.startsWith('b/')) return unq.slice(2);
   return unq;
 }
 
+function parseDiffGitHeaderPaths(rest: string): string[] {
+  if (rest.includes('"')) {
+    const tokens: string[] = [];
+    let i = 0;
+    while (i < rest.length && tokens.length < 2) {
+      while (i < rest.length && rest[i] === ' ') i++;
+      if (i >= rest.length) break;
+      if (rest[i] === '"') {
+        let j = i + 1;
+        while (j < rest.length) {
+          if (rest[j] === '\\') { j += 2; continue; }
+          if (rest[j] === '"') { j++; break; }
+          j++;
+        }
+        tokens.push(rest.slice(i, j));
+        i = j;
+      } else {
+        const nextB = rest.indexOf(' b/', i);
+        const nextQ = rest.indexOf(' "', i);
+        const stop = nextB !== -1 && (nextQ === -1 || nextB < nextQ) ? nextB : nextQ;
+        const end = stop === -1 ? rest.length : stop;
+        tokens.push(rest.slice(i, end));
+        i = end;
+      }
+    }
+    return tokens.map(stripDiffSidePrefix).filter(Boolean);
+  }
+  // Unquoted git diff header: split safely on ' b/' even when filenames contain spaces!
+  if (rest.startsWith('a/')) {
+    const sepB = rest.lastIndexOf(' b/');
+    if (sepB > 2) {
+      return [rest.slice(2, sepB), rest.slice(sepB + 3)].filter(Boolean);
+    }
+  }
+  return [];
+}
+
 function extractPatchPaths(diffText: string): { ok: true; paths: string[] } | HandoffFailure {
   const paths = new Set<string>();
   const lines = diffText.split('\n');
+  let oldRem = 0;
+  let newRem = 0;
   for (const line of lines) {
+    if (oldRem > 0 || newRem > 0) {
+      // Inside a unified diff hunk: NEVER parse content lines (e.g. deleted '-- comment' or added '++ x') as file headers!
+      if (line.startsWith(' ')) {
+        if (oldRem > 0) oldRem--;
+        if (newRem > 0) newRem--;
+        continue;
+      }
+      if (line.startsWith('-')) {
+        if (oldRem > 0) oldRem--;
+        continue;
+      }
+      if (line.startsWith('+')) {
+        if (newRem > 0) newRem--;
+        continue;
+      }
+      if (line.startsWith('\\ No newline at end of file')) continue;
+      // Fallback: if a malformed patch exits the hunk early with diff --git, fall through to header parsing.
+      oldRem = 0;
+      newRem = 0;
+    }
+    const mHunk = line.match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/);
+    if (mHunk) {
+      oldRem = mHunk[1] !== undefined ? Number.parseInt(mHunk[1], 10) : 1;
+      newRem = mHunk[2] !== undefined ? Number.parseInt(mHunk[2], 10) : 1;
+      continue;
+    }
     if (/^(?:new|old) file mode 120000\b/.test(line) || /^new mode 120000\b/.test(line)) {
       return { ok: false, error_code: 'handoff_symlink_not_supported', message: 'Patch contains symlink mode 120000' };
     }
@@ -803,31 +873,8 @@ function extractPatchPaths(diffText: string): { ok: true; paths: string[] } | Ha
       return { ok: false, error_code: 'handoff_binary_not_supported', message: 'Binary patch rejected during staging' };
     }
     if (line.startsWith('diff --git ')) {
-      const rest = line.slice('diff --git '.length).trim();
-      const tokens: string[] = [];
-      let i = 0;
-      while (i < rest.length && tokens.length < 2) {
-        while (i < rest.length && rest[i] === ' ') i++;
-        if (i >= rest.length) break;
-        if (rest[i] === '"') {
-          let j = i + 1;
-          while (j < rest.length) {
-            if (rest[j] === '\\') { j += 2; continue; }
-            if (rest[j] === '"') { j++; break; }
-            j++;
-          }
-          tokens.push(rest.slice(i, j));
-          i = j;
-        } else {
-          let j = i;
-          while (j < rest.length && rest[j] !== ' ') j++;
-          tokens.push(rest.slice(i, j));
-          i = j;
-        }
-      }
-      for (const tok of tokens) {
-        const p = stripDiffSidePrefix(tok);
-        if (p) paths.add(p);
+      for (const p of parseDiffGitHeaderPaths(line.slice('diff --git '.length).trim())) {
+        paths.add(p);
       }
       continue;
     }
@@ -859,6 +906,9 @@ function auditGitTreeBeforeCheckout(
     }
     if (entry.mode === '160000') {
       return { ok: false, error_code: 'handoff_submodule_not_supported', message: 'Submodule entry blocked in git tree: ' + entry.path };
+    }
+    if (isSecretGlobPath(entry.path)) {
+      return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Secret file blocked in git tree: ' + entry.path };
     }
     if (!allowSensitive && isSensitiveConfigPath(entry.path)) {
       return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file blocked in destination tree: ' + entry.path };
@@ -1058,6 +1108,7 @@ export function stageHandoffWorkspace(opts: StageHandoffWorkspaceOpts): StageHan
       if (!extracted.ok) return extracted;
       for (const p of extracted.paths) {
         if (!isSafeRelativeRepoPath(p)) return { ok: false, error_code: 'handoff_unsafe_path', message: 'Unsafe patch target path: ' + p };
+        if (isSecretGlobPath(p)) return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret file blocked in patch: ' + p };
         if (!allowSensitive && isSensitiveConfigPath(p)) {
           return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file blocked in patch: ' + p };
         }

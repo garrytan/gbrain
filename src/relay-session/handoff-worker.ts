@@ -521,6 +521,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
     if (
       (!staged || staged.handoffId !== handoffId || staged.toEpoch !== cmd.expected_epoch) &&
       diskOwner &&
+      diskOwner.state === 'staging' &&
       diskOwner.handoff_id === handoffId &&
       diskOwner.to_epoch === cmd.expected_epoch
     ) {
@@ -581,7 +582,12 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
           await ctx.ackCmd(cmd, { outcome: 'rejected', error_code: 'staged_worktree_owner_mismatch' });
           return;
         }
-        cwd = realpathSync(staged.worktreeDir);
+        try {
+          cwd = realpathSync(staged.worktreeDir);
+        } catch {
+          await ctx.ackCmd(cmd, { outcome: 'rejected', error_code: 'staged_worktree_missing' });
+          return;
+        }
       } else {
         cwd = ws?.root ?? null;
       }
