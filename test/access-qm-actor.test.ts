@@ -586,3 +586,32 @@ describe('serverInfo.description (GST-359 item 6)', () => {
     expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('f0ae78a12bcd55922d1d5e513352524b5d761a6beb50472073805bed29716b43');
   });
 });
+
+
+describe('attestedCallerAccess native-store flag (the attested record fails closed like the caller record)', () => {
+  const actor = { system: 'qm', external_id: 'U1', member: 'alice-example' };
+  const engineLike = (openStoreIfOpen: unknown) => ({
+    executeRaw: async () => [],
+    readFolderAccess: async () => ({ rules: [], coverage: [] }),
+    readAccessMembers: async () => [],
+    getConfig: async () => null,
+    openStoreIfOpen,
+  }) as never;
+
+  test('a Rust engine whose store is not open fails closed: the attested record carries nativeStore false', async () => {
+    const record = await attestedCallerAccess(engineLike(() => null), actor, ['member:alice-example']);
+    expect(record.nativeStore).toBe(false);
+  });
+
+  test('a failed seed-id read fails closed the same way', async () => {
+    const record = await attestedCallerAccess(engineLike(() => ({ brain: { storedSeedId: async () => { throw new Error('unreadable'); } } })), actor, ['member:alice-example']);
+    expect(record.nativeStore).toBe(false);
+  });
+
+  test('an open native store carries true, and a SQL engine (no store handle) carries true', async () => {
+    const native = await attestedCallerAccess(engineLike(() => ({ brain: { storedSeedId: async () => null } })), actor, ['member:alice-example']);
+    expect(native.nativeStore).toBe(true);
+    const sql = await attestedCallerAccess(engineLike(undefined), actor, ['member:alice-example']);
+    expect(sql.nativeStore).toBe(true);
+  });
+});

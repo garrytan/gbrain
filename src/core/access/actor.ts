@@ -17,6 +17,7 @@ import { opError, type OperationError } from '../ops/contract.ts';
 import { hostOnlyError } from '../ops/op-fix.ts';
 import { catalogueError, ERROR_CATALOGUE } from '../error-catalogue.ts';
 import { schemaVersionNow, type CallerAccess } from '../search/private-visibility.ts';
+import { nativeStoreOf } from './caller.ts';
 import { identityFor } from './principals.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { memberByEmail, memberIdentity } from './members.ts';
@@ -212,14 +213,9 @@ export async function storedActorIdentity(engine: Pick<BrainEngine, 'executeRaw'
  * may_act_for path, which relaxes privacy for a one-member audience.
  */
 export async function attestedCallerAccess(engine: Pick<BrainEngine, 'executeRaw' | 'readFolderAccess' | 'readAccessMembers' | 'getConfig'>, actor: AttestedActor, identity: string[]): Promise<Partial<CallerAccess>> {
-  // The attested record carries the native-store flag too (a native store serves its form; a seeded copy refuses):
-  // read once here, the same way remoteCallerAccess does (the store is open whenever this runs).
-  let open: ((member: string) => { brain: { storedSeedId(): Promise<string | null> } } | null) | undefined;
-  try { open = (engine as { openStoreIfOpen?: (member: string) => { brain: { storedSeedId(): Promise<string | null> } } | null }).openStoreIfOpen; }
-  catch { open = undefined; } // an engine that guards its members: only the Rust policy reads the flag
-  const store = typeof open === 'function' ? open.call(engine, 'nativeStore') : null;
-  let nativeStore = true; // a SQL engine: only the Rust store's policy reads the flag
-  if (store) { try { nativeStore = (await store.brain.storedSeedId()) === null; } catch { nativeStore = false; } }
+  // The attested record carries the native-store flag too (a native store serves its form; a seeded copy or an
+  // engine that is not open fails closed): one shared lookup, the same one remoteCallerAccess reads per request.
+  const nativeStore = await nativeStoreOf(engine as BrainEngine);
   return {
     nativeStore,
     identity,

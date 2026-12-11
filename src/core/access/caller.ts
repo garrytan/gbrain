@@ -299,7 +299,7 @@ export async function resolveAudienceIdentities(engine: AudienceEngine, caller: 
  * serves its caller's form; a seeded copy or an unreadable seed id fails closed. Structural on purpose (a typed
  * import of the engine would cycle).
  */
-async function nativeStoreOf(engine: BrainEngine): Promise<boolean> {
+export async function nativeStoreOf(engine: BrainEngine): Promise<boolean> {
   let open: ((member: string) => { brain: Pick<StoreBrain, 'storedSeedId'> } | null) | undefined;
   try { open = (engine as { openStoreIfOpen?: (member: string) => { brain: Pick<StoreBrain, 'storedSeedId'> } | null }).openStoreIfOpen; }
   catch { return true; } // an engine that guards its members (a test double, a closed proxy): only the Rust policy reads the flag
