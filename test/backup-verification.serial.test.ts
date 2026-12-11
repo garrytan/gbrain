@@ -422,3 +422,98 @@ test('a local git probe that times out keeps an established bad verdict and neve
     expect(await assessBackupRepository(root, 'source_repo', 'source-id', now)).toMatchObject({ state: 'unknown', detail: 'probe_failed' });
   } finally { slow.mockRestore(); }
 });
+
+test('#9112: a detached-HEAD linked worktree on a commit backed up on origin verifies as ok', async () => {
+  const { root } = await repository('detached-origin');
+  const worktree = join(tmp, 'detached-wt');
+  git(root, 'worktree', 'add', '--detach', worktree, 'HEAD');
+  const head = git(worktree, 'rev-parse', 'HEAD');
+
+  const result = await computeBackupCoverage(engine([worktree]), verified);
+  expect(result.overall).toBe('ok');
+  expect(result.totals.recoverable_repos).toBe(1);
+  expect(result.assets[0]).toMatchObject({
+    state: 'ok',
+    configured_remote: true,
+    verification: { state: 'verified', local_commit: head, remote_commit: head },
+  });
+
+  // Still verified when origin/main advances and the worktree sits on a backed-up ancestor commit
+  // whose descendant remote commit is present locally.
+  git(root, 'commit', '--allow-empty', '-m', 'newer commit on main');
+  git(root, 'push', 'origin', 'main');
+  const remoteHead = git(root, 'rev-parse', 'HEAD');
+  const ancestorResult = await computeBackupCoverage(engine([worktree]), verified);
+  expect(ancestorResult.overall).toBe('ok');
+  expect(ancestorResult.totals.recoverable_repos).toBe(1);
+  expect(ancestorResult.assets[0]).toMatchObject({
+    state: 'ok',
+    verification: { state: 'verified', local_commit: head, remote_commit: remoteHead },
+  });
+
+  // An unpushed commit on the detached worktree is never certified as recoverable.
+  git(worktree, 'commit', '--allow-empty', '-m', 'local-only detached commit');
+  const unpushedResult = await computeBackupCoverage(engine([worktree]), verified);
+  expect(unpushedResult.overall).toBe('warn');
+  expect(unpushedResult.totals.recoverable_repos).toBe(0);
+  expect(unpushedResult.totals.unpushed).toBe(1);
+  expect(unpushedResult.assets[0].verification?.state).toBe('mismatch');
+
+  // When another checkout pushes a descendant to origin that this repo has not fetched yet,
+  // ancestry is unknown -> report unavailable rather than a false mismatch.
+  git(worktree, 'reset', '--hard', head);
+  const remoteUrl = git(root, 'remote', 'get-url', 'origin');
+  const peer = join(tmp, 'detached-peer');
+  git(tmp, 'clone', remoteUrl, peer);
+  git(peer, 'config', 'user.email', 'test@example.com');
+  git(peer, 'config', 'user.name', 'Test');
+  git(peer, 'commit', '--allow-empty', '-m', 'unfetched peer commit on origin');
+  git(peer, 'push', 'origin', 'main');
+  const unknownResult = await computeBackupCoverage(engine([worktree]), verified);
+  expect(unknownResult.assets[0].verification?.state).toBe('unavailable');
+
+  // Local refs/replace grafts must never certify an unbacked-up detached commit as reachable on origin.
+  git(root, 'fetch', 'origin');
+  const originTip = git(root, 'rev-parse', 'origin/main');
+  git(worktree, 'commit', '--allow-empty', '-m', 'unpushed local commit');
+  const localOnly = git(worktree, 'rev-parse', 'HEAD');
+  git(worktree, 'replace', '--graft', originTip, localOnly);
+  try {
+    const graftedResult = await computeBackupCoverage(engine([worktree]), verified);
+    expect(graftedResult.totals.recoverable_repos).toBe(0);
+    expect(graftedResult.assets[0].verification?.state).toBe('mismatch');
+  } finally {
+    git(worktree, 'replace', '-d', originTip);
+    git(worktree, 'reset', '--hard', head);
+  }
+
+  // A dirty detached worktree is flagged dirty and not recoverable.
+  writeFileSync(join(worktree, 'note.md'), '# dirty detached edit\n');
+  const dirtyResult = await computeBackupCoverage(engine([worktree]), verified);
+  expect(dirtyResult.overall).toBe('warn');
+  expect(dirtyResult.totals.recoverable_repos).toBe(0);
+  expect(dirtyResult.assets[0].state).toBe('dirty');
+});
+
+test('detached-HEAD verification streams ls-remote --heads beyond 64 KiB and verifies a matching tip at the tail', async () => {
+  const { root, remote } = await repository('many-branches');
+  const firstCommit = git(root, 'rev-parse', 'HEAD');
+  writeFileSync(join(root, 'second.md'), '# Second commit\n');
+  git(root, 'add', 'second.md');
+  git(root, 'commit', '-m', 'second');
+  const targetHead = git(root, 'rev-parse', 'HEAD');
+  git(root, 'push', 'origin', 'HEAD:refs/heads/zzz-target');
+  // Populate >1100 remote branch refs (>75 KiB ls-remote stdout) pointing to firstCommit, with zzz-target matching targetHead at the end.
+  const refCommands = Array.from({ length: 1150 }, (_, i) => `create refs/heads/branch-${String(i).padStart(4, '0')}-padding-ref-name ${firstCommit}`).join('\n') + '\n';
+  execFileSync('git', ['-C', remote, 'update-ref', '--stdin'], { input: refCommands, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+  git(root, 'checkout', '--detach', targetHead);
+
+  const result = await computeBackupCoverage(engine([root]), verified);
+  expect(result.overall).toBe('ok');
+  expect(result.totals.recoverable_repos).toBe(1);
+  expect(result.assets[0].verification).toMatchObject({
+    state: 'verified',
+    local_commit: targetHead,
+    remote_commit: targetHead,
+  });
+}, 20_000);

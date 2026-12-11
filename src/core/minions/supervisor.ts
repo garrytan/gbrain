@@ -47,7 +47,7 @@ import { dirname, resolve } from 'path';
 import { hostname } from 'os';
 import type { BrainEngine } from '../engine.ts';
 import { tryAcquireDbLock, waitForDbLockTakeover, inspectLock, isLockHolderLive, type DbLockHandle } from '../db-lock.ts';
-import { currentBrainId, readWorkers, workerRegistryReadFailure } from './worker-registry.ts';
+import { currentBrainId, legacyBrainId, readWorkers, workerRegistryReadFailure } from './worker-registry.ts';
 import { autopilotOperatorPauseMarkerPath, autopilotPaused } from '../autopilot-paths.ts';
 import { gbrainPath } from '../config.ts';
 import { registerSignalOwner, triggerCleanupAndExit } from '../process-cleanup.ts';
@@ -143,9 +143,14 @@ export interface SupervisorOpts {
   _backoffFloorMs?: number;
 }
 
-export const DEFAULT_PID_FILE: string = (() => {
+function defaultSupervisorPidOverride(): string | undefined {
   const envOverride = process.env.GBRAIN_SUPERVISOR_PID_FILE;
-  if (envOverride && envOverride.length > 0) return envOverride;
+  return envOverride && envOverride.length > 0 ? envOverride : undefined;
+}
+
+export const DEFAULT_PID_FILE: string = (() => {
+  const envOverride = defaultSupervisorPidOverride();
+  if (envOverride) return envOverride;
   // #1849: key the default pidfile on the brain id so two DIFFERENT brains
   // under one HOME don't share `supervisor.pid` and falsely block each other's
   // pidfile guard. Derived from config (no DB connect), so it's safe to
@@ -156,6 +161,28 @@ export const DEFAULT_PID_FILE: string = (() => {
   try { brainId = currentBrainId(); } catch { /* fallback 'default' */ }
   return gbrainPath(`supervisor-${brainId}.pid`);
 })();
+
+/**
+ * Resolve the active default supervisor PID file for lifecycle readers (`status`, `stop`, `jobs stats`).
+ * Prefers the canonical #9229 path, falling back to an existing pre-upgrade raw-URL PID file while a
+ * pre-upgrade supervisor is still running.
+ */
+export function resolveExistingSupervisorPidFile(): string {
+  const envOverride = defaultSupervisorPidOverride();
+  if (envOverride) return envOverride;
+  let canonical = 'default';
+  let legacy = 'default';
+  try {
+    canonical = currentBrainId();
+    legacy = legacyBrainId();
+  } catch { /* fallback 'default' */ }
+  const canonicalPath = gbrainPath(`supervisor-${canonical}.pid`);
+  if (canonical !== legacy && !existsSync(canonicalPath)) {
+    const legacyPath = gbrainPath(`supervisor-${legacy}.pid`);
+    if (existsSync(legacyPath)) return legacyPath;
+  }
+  return canonicalPath;
+}
 
 const DEFAULTS: Omit<SupervisorOpts, 'cliPath'> = {
   concurrency: 2,

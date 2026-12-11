@@ -14,6 +14,7 @@ import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { loadConfig } from '../config.ts';
 import { resolveDefaultVisibility } from '../facts/visibility.ts';
 import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
+import { assertSkillBundleGitConsumers } from './journal.ts';
 import { claimOwner, EXPIRED_PREPARING_CHARGE_SQL } from './claim-phase.ts';
 import { refreshFenceClear } from './worktree-refresh-schema.ts';
 import { pageBatchChildRequestIds } from './page-batch-id.ts';
@@ -32,7 +33,46 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
   opts: { deferBatchReconcile?: boolean; /** G2 (git-door.ts): the file is already committed; its Git effect only pushes. */ pushOnly?: boolean;
     /** GBRA-190 G4 (D2): every page a multi-page publication wrote, sorted by slug; its Git and embedding effects walk them (effect-targets.ts). */
     pageTargets?: readonly { slug: string; page_id: number; revision: string }[] } = {}): Promise<void> {
-  if (prepared?.noop || prepared?.target === 'skill_bundle') return;
+  if (prepared?.noop) return;
+  if (prepared?.target === 'skill_bundle') {
+    if (!prepared.gitCommit || !row.worktree_id || !prepared.files.length) return;
+    await declarePersistenceProtocol(tx);
+    await assertSkillBundleGitConsumers(tx, row.worktree_id, row.source_id);
+    const ownerPath = await (await tx.publicationJournalStore()).ownerPath(row.worktree_id);
+    if (!ownerPath) throw opError('owner_unavailable', 'Cannot record the canonical Git target without its owner binding.',
+      `Worktree ${row.worktree_id} of source ${row.source_id} has no host binding for its owner, so request ${row.id} could not record its Git target. Read the request's receipt; the owner host's binding is restored by its claim or transfer.`,
+      row.principal_kind === 'local_cli' ? { fix: readFix(`Reads request ${row.id}'s durable receipt, read-only.`, { argv: ['gbrain', 'write-request', '--', row.id] }) } : {});
+    const byPath = new Map<string, string | null>();
+    for (const file of prepared.files) {
+      byPath.set(relative(ownerPath, file.path).split(sep).join('/'), file.content === null ? null : fileContentHash(file.content));
+    }
+    const bundleFiles = [...byPath.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([relative_path, expected_hash]) => ({ relative_path, expected_hash }));
+    const commit = prepared.gitCommit;
+    await tx.insertPublicationEffects({
+      requestId: row.id,
+      revision: null,
+      sourceId: row.source_id,
+      sourceIncarnation: row.source_incarnation,
+      worktreeId: row.worktree_id,
+      effects: [{
+        kind: 'git',
+        data: {
+          slug: row.slug,
+          skill_bundle: true,
+          bundle_files: bundleFiles,
+          commit_subject: commit.subject,
+          commit_line: commit.line,
+          ...(commit.trailers?.length ? { commit_trailers: commit.trailers } : {}),
+          ...(commit.headPins && Object.keys(commit.headPins).length ? { head_pins: commit.headPins } : {}),
+        },
+      }],
+    });
+    if (outcome.persistence && typeof outcome.persistence === 'object') {
+      Object.assign(outcome.persistence, { git_state: 'queued' });
+    }
+    return;
+  }
   await declarePersistenceProtocol(tx);
   const revision = snapshot?.revision;
   const data = { slug: row.slug, page_id: snapshot?.page.id };

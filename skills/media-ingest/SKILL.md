@@ -8,6 +8,9 @@ description: |
 triggers:
   - "watch this video"
   - "process this YouTube link"
+  - "ingest this YouTube channel"
+  - "ingest this playlist"
+  - "ingest all videos from"
   - "ingest this PDF"
   - "save this podcast"
   - "process this book"
@@ -39,6 +42,7 @@ Ingest video, audio, PDF, book, screenshot, and GitHub repo content into the bra
 
 > **Filing rule:** Read `skills/_brain-filing-rules.md` before creating any new page.
 > **First-party catalog:** If the user wants to catalog their OWN published YouTube channel, playlists, podcast RSS, talks, or archive continuously (keyless, deterministic, zero-AI), use `gbrain sources add <id> --kind published-works` and `gbrain works` instead of manual single-item scraping — see `docs/guides/published-works.md`.
+> **Bulk third-party channels, playlists, or >20 media items:** Keep `media-ingest` as the per-item page template and extraction schema, and pair it with `bulk-ingestion` for manifest, trial, and shard orchestration instead of inventing a custom video schema.
 
 ## Input
 

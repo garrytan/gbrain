@@ -1,5 +1,5 @@
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -63,6 +63,8 @@ import { segmentWriteScope } from '../page-body/ingest.ts';
 import { publicationBeliefOptions, withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { commitThroughDoor, doorCommitLanded, doorMarker, replayAfterDoorCommit, sourceCanonicalGit, strictChanged } from './git-door.ts';
+import { captureGitHeadPins } from './effect-git.ts';
+import { assertSkillBundleGitConsumers } from './journal.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
 
 interface PreparedMutationBase {
@@ -141,7 +143,7 @@ export interface CompanionPage {
 }
 export type PreparedMutation = PreparedMutationBase & (
   | { target?: 'page'; file?: PageMutationFile; files?: never; companions?: readonly CompanionPage[] }
-  | { target: 'skill_bundle'; file?: never; files: MutationFile[]; validate(tx: BrainEngine): Promise<void> }
+  | { target: 'skill_bundle'; file?: never; files: MutationFile[]; gitCommit?: GitCommitNote & { headPins?: Record<string, GitHeadPin> }; validate(tx: BrainEngine): Promise<void> }
 );
 export interface PublicationHooks {
   boundary?(name: 'prepared' | 'before_publication' | 'after_publication' | 'before_commit' | 'after_commit', request: WriteRequest): Promise<void>;
@@ -524,6 +526,25 @@ function largeRecoveryRecord(row: WriteRequest, file: PageMutationFile, binding:
   return { record, bytes: Buffer.byteLength(JSON.stringify(record)) + prior.bytes + nextBytes + 4096 };
 }
 
+async function attachSkillBundleHeadPins(
+  engine: BrainEngine,
+  prepared: PreparedMutation,
+  files: readonly MutationFile[],
+  binding: WorktreeBinding,
+  row: WriteRequest,
+): Promise<void> {
+  if (prepared.target !== 'skill_bundle' || !prepared.gitCommit || !binding.local_path || !files.length) return;
+  if (row.worktree_id) await assertSkillBundleGitConsumers(engine, row.worktree_id, row.source_id);
+  const relPaths = files.map(file => relative(binding.local_path!, file.path).split(sep).join('/'));
+  const headPins = await captureGitHeadPins(binding.local_path, relPaths);
+  if (!headPins) {
+    throw opError('source_changed', 'Could not verify Git HEAD baseline before skill publication.',
+      `Git HEAD for source ${row.source_id} could not be read before publishing ${row.slug}, so no skill file was written. Inspect git status on the brain host, then retry with a new request_id.`,
+      { fix: ownerStatusFix(row.source_id) });
+  }
+  prepared.gitCommit = { ...prepared.gitCommit, headPins };
+}
+
 export async function publishMutation(engine: BrainEngine, row: WriteRequest, prepared: PreparedMutation,
   hostId = hostIdFor(engine), callerHooks: PublicationHooks = {}, clock?: ClaimPhaseClock): Promise<WriteRequest> {
   const hooks = withFaultPoints(callerHooks);
@@ -594,6 +615,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       if (!binding || !lock) throw opError('storage_error', 'Skill publication requires a canonical owner.',
         `Shared-skill request ${row.request_id} reached publication without this host holding source ${row.source_id}'s canonical worktree, so no skill file was written. Inspect the owner; the skill publishes only on the host that owns the source.`,
         { fix: ownerStatusFix(row.source_id) });
+      await attachSkillBundleHeadPins(engine, prepared, files, binding, row);
       const bundle = prepareBundleRecovery(files, binding, row);
       await prepareRecovery(engine, row, bundle.record, bundle.bytes);
       recovery = bundle.record;

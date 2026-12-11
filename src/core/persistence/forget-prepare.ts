@@ -188,9 +188,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       ...(companionFile ? { file: companionFile } : {}), apply: async () => undefined });
   }
   let pages: string[] = [];
-  return { observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
-    // #8636: forget_fact on an already-expired fact still publishes its withdrawal, then answers fact_already_expired.
-    ...(row.operation === 'forget_fact' && fact.expired_at !== null ? { failure: { code: 'fact_already_expired', message: `Fact id ${id} already expired.` } } : {}),
+  const prepared: PreparedMutation = { observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
     validate: async tx => {
       // Under the publication's locks: the fact is still visible, no more trusted than a remote caller, and reaches no other copy.
       const current = await readForgetTarget(tx, id, sourceId, worldOnly, excludePrivate, true, ownPage);
@@ -202,16 +200,21 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
     },
     apply: async (tx, preimage) => {
       if (held) await held.apply(tx, preimage ?? null);
-      // Even an expired legacy fact acquires a ledger row (forget_fact then finishes failed), so a stale import cannot reactivate it.
+      // Even an expired-only legacy fact acquires a ledger row (forget_fact then finishes failed), so a stale import cannot reactivate it.
       const publication = { withdrawnAt, expectedSlugs: plan.slugs };
-      const commitMeta: { subject?: string; visibility?: string } = {};
+      const commitMeta: { subject?: string; visibility?: string; expiredIds?: number[] } = {};
       const commit = await recordFactWithdrawal(tx, id, sourceId, worldOnly, ownPage
         ? { requestId: row.id, semanticReview: false, memberPage: ownPage, publication, commitMeta }
         : { requestId: row.id, semanticReview: p.semantic_review !== false, excludePrivate, publication, commitMeta });
       pages = commit.pages.map(page => page.slug);
-      // #9739: the reason annotates the withdrawal and authors no claim, so the fact keeps its stored trust tier.
-      if (reason) await withTrustKeep(tx, ['facts'], () => tx.executeRaw(`UPDATE facts SET context=concat_ws(' | ',NULLIF(context,''),$3::text)
-        WHERE id=$1 AND source_id=$2`, [id, sourceId, `forgotten: ${reason}`]));
+      const expiredIds = commitMeta.expiredIds ?? [];
+      const expiredAny = expiredIds.length > 0;
+      prepared.failure = row.operation === 'forget_fact' && !expiredAny
+        ? { code: 'fact_already_expired', message: `Fact id ${id} already expired.` }
+        : undefined;
+      // #9739 / #8638: only annotate rows expired by this transaction so retries never grow facts.context; keeps stored trust tier.
+      if (reason && expiredAny) await withTrustKeep(tx, ['facts'], () => tx.executeRaw(`UPDATE facts SET context=concat_ws(' | ',NULLIF(context,''),$3::text)
+        WHERE source_id=$1 AND id=ANY($2::bigint[])`, [sourceId, expiredIds, `forgotten: ${reason}`]));
       // Internal post-commit signal for local-only compiled-summary staleness warnings;
       // receiptFor() strips _affected_withdrawal unconditionally so remote/public receipts never see it.
       // Pages are capped at 32 slugs (~2 KiB max) to stay strictly inside the 16 KiB journal outcome reservation.
@@ -225,8 +228,8 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
           }
         : undefined;
       return row.operation === 'forget'
-        ? { id: rawId, expired: fact.expired_at === null, reason, protocol_version: 1, ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) }
-        : { id, expired: true, path: 'legacy_db', reason: reason ?? 'forgotten', ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) };
+        ? { id: rawId, expired: expiredAny, reason, protocol_version: 1, ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) }
+        : { id, expired: expiredAny, path: 'legacy_db', reason: reason ?? 'forgotten', ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) };
     },
     // The publication removed the withdrawn pages' chunks; rebuild them now, as a CLI process exits without a
     // resident projection worker. A failed rebuild stays queued as durable projection work.
@@ -235,4 +238,5 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
         await rebuildPendingPageProjections(committed, 100, { pages: { sourceId, slugs: pages.slice(start, start + 100) } }).catch(() => undefined);
       }
     } };
+  return prepared;
 }

@@ -162,7 +162,7 @@ for (const [name, url] of backends) {
       const OTHER = 'skills/conventions/other.md';
       await publishBoth(f);
       committed(await put(f, f.local, 'beta', [prose('beta', 'Use the other guide.', [OTHER]), shared(OTHER)]));
-      const [request] = await f.engine.executeRaw<Record<string, any>>("SELECT * FROM persistence_requests WHERE operation='put_skill' ORDER BY sequence DESC LIMIT 1");
+      const [request] = await f.engine.executeRaw<Record<string, any>>("SELECT * FROM persistence_requests WHERE operation IN ('put_skill','put_skill_git') ORDER BY sequence DESC LIMIT 1");
       const [pack] = await f.engine.executeRaw<{ revision: string }>('SELECT revision::text AS revision FROM shared_skill_packs WHERE source_id=$1', ['default']);
       const intent = typeof request.intent === 'string' ? JSON.parse(request.intent) : request.intent;
       const current = Object.fromEntries((await heads(f)).map(head => [head.name, head.revision]));
