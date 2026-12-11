@@ -571,6 +571,10 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
         else results.set(requested, { git: 'unchanged' });
       }
     }
+    if (atomic && [...results.values()].some(v => v instanceof OperationError)) {
+      await restoreIndex(session, prefix, paths, indexBefore);
+      return;
+    }
     if (!changed.length) return;
     // Only these paths are committed; unrelated staged paths stay staged. After a lost
     // database acknowledgment the same HEAD/file state is an exact no-op.

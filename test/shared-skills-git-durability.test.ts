@@ -98,14 +98,15 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
           expect(git(remote, 'ls-tree', '-r', '--name-only', 'main')).toContain('skills/alpha/SKILL.md');
           expect(git(remote, 'ls-tree', '-r', '--name-only', 'main')).toContain('LICENSE');
 
-          // put_skill update commits & pushes cleanly.
+          // put_skill update stamps persistence.git_state === 'queued' and commits & pushes cleanly.
           const [headRow] = await engine.executeRaw<{ revision: string }>("SELECT revision FROM shared_skill_heads WHERE name='alpha'");
-          await submitSharedSkillMutation(ctx, 'put_skill', {
+          const putRes = await submitSharedSkillMutation(ctx, 'put_skill', {
             pack_id: 'brain-skills',
             name: 'alpha',
             expected_revision: headRow!.revision,
             files: [{ path: 'skills/alpha/SKILL.md', content: skillBody('v2'), file_class: 'prose' }],
           });
+          expect((putRes as { persistence?: { git_state?: string } }).persistence?.git_state).toBe('queued');
           for (let i = 0; i < 4; i++) {
             if (!(await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 }))) break;
           }
@@ -174,15 +175,20 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
           await adoptSharedSkillpack(ctx, 'default', {
             pack_id: 'brain-skills',
             policy: POLICY,
-            skills: [{ pack_id: 'brain-skills', name: 'beta', expected_revision: null, files: [{ path: 'skills/beta/SKILL.md', content: '---\nname: beta\ndescription: Beta\ntriggers: [beta]\n---\n\n# Beta\n', file_class: 'prose' }] }],
+            skills: [
+              { pack_id: 'brain-skills', name: 'beta', expected_revision: null, files: [{ path: 'skills/beta/SKILL.md', content: '---\nname: beta\ndescription: Beta v1\ntriggers: [beta]\n---\n\n# Beta v1\n', file_class: 'prose' }] },
+              { pack_id: 'brain-skills', name: 'gamma', expected_revision: null, files: [{ path: 'skills/gamma/SKILL.md', content: '---\nname: gamma\ndescription: Gamma\ntriggers: [gamma]\n---\n\n# Gamma\n', file_class: 'prose' }] },
+            ],
             initial_files: { LICENSE: 'MIT\n' },
           });
-          // Second sequential publication while durability is still disabled: catch-up must keep BOTH effects.
+          // Update one adopted skill while durability is off (superseding BOTH beta and skillpack.json, leaving gamma + LICENSE intact):
+          // catch-up must commit unchanged siblings from adoption AND the updated beta + latest manifest.
+          const [betaHead] = await engine.executeRaw<{ revision: string }>("SELECT revision FROM shared_skill_heads WHERE name='beta'");
           await submitSharedSkillMutation(ctx, 'put_skill', {
             pack_id: 'brain-skills',
-            name: 'gamma',
-            expected_revision: null,
-            files: [{ path: 'skills/gamma/SKILL.md', content: '---\nname: gamma\ndescription: Gamma\ntriggers: [gamma]\n---\n\n# Gamma\n', file_class: 'prose' }],
+            name: 'beta',
+            expected_revision: betaHead!.revision,
+            files: [{ path: 'skills/beta/SKILL.md', content: '---\nname: beta\ndescription: Beta v2\ntriggers: [beta]\n---\n\n# Beta v2\n', file_class: 'prose' }],
           });
 
           const hostId = localHostId();

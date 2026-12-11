@@ -107,10 +107,12 @@ export function canonicalBrainKey(cfg: { database_url?: string; database_path?: 
     try {
       const parsed = new URL(url);
       if (parsed.protocol === 'postgres:' || parsed.protocol === 'postgresql:') {
-        const user = parsed.username ? `${parsed.username}@` : '';
+        const rawUser = parsed.searchParams.get('user') ?? parsed.searchParams.get('username') ?? parsed.username;
+        const user = rawUser ? `${encodeURIComponent(rawUser)}@` : '';
         const host = parsed.hostname.toLowerCase();
         const port = parsed.port || '5432';
-        const db = parsed.pathname.replace(/\/+$/, '') || '/';
+        const dbParam = parsed.searchParams.get('database');
+        const db = dbParam !== null ? `/${encodeURIComponent(dbParam)}` : (parsed.pathname || '/');
         const behaviorParams = [...parsed.searchParams.entries()]
           .filter(([k]) => k === 'options' || k === 'search_path' || k === 'currentSchema' || (!host && k === 'host'))
           .sort(([a, av], [b, bv]) => (a === b ? av.localeCompare(bv) : a.localeCompare(b)));

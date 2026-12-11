@@ -77,6 +77,9 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
         },
       }],
     });
+    if (outcome.persistence && typeof outcome.persistence === 'object') {
+      Object.assign(outcome.persistence, { git_state: 'queued' });
+    }
     return;
   }
   await declarePersistenceProtocol(tx);

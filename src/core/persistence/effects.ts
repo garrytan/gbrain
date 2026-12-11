@@ -387,21 +387,38 @@ async function publishSkillBundleGitEffect(
     await completeEffect(engine, effect, { git: 'superseded', ...(pushed ?? {}) });
     return;
   }
+  const manifestRel = relative(root, join(sourceRoot, 'skillpack.json')).split(sep).join('/');
   if (mismatchedPaths.length > 0) {
-    const manifestRel = relative(root, join(sourceRoot, 'skillpack.json')).split(sep).join('/');
-    const onlyManifestSuperseded = mismatchedPaths.every((p) => p === manifestRel);
-    const newerBundle = onlyManifestSuperseded
-      ? await engine.executeRaw<{ id: string }>(
-        `SELECT id::text AS id FROM persistence_effects
-          WHERE source_id=$1 AND source_incarnation=$2::uuid AND kind='git'
-            AND COALESCE((data->>'skill_bundle')::boolean,false)=true AND id>$3::bigint LIMIT 1`,
-        [effect.source_id, effect.source_incarnation, String(effect.id)],
-      )
-      : [];
-    if (!newerBundle.length) {
+    const newerRows = await engine.executeRaw<{ bundle_files: Array<{ relative_path?: string }> | null }>(
+      `SELECT data->'bundle_files' AS bundle_files FROM persistence_effects
+        WHERE source_id=$1 AND source_incarnation=$2::uuid AND kind='git'
+          AND COALESCE((data->>'skill_bundle')::boolean,false)=true AND id>$3::bigint`,
+      [effect.source_id, effect.source_incarnation, String(effect.id)],
+    );
+    const supersededPaths = new Set(
+      newerRows.flatMap((r) => Array.isArray(r.bundle_files)
+        ? r.bundle_files.map((f) => typeof f?.relative_path === 'string' ? f.relative_path : '').filter(Boolean) : []),
+    );
+    const unexplained = mismatchedPaths.filter((p) => !supersededPaths.has(p));
+    if (unexplained.length > 0 || matchingPaths.includes(manifestRel)) {
       throw opError('git_target_changed', 'A skill bundle file changed before its Git commit.',
-        `Part of skill bundle request ${effect.request_id} in source ${effect.source_id} no longer matches its published bytes (${mismatchedPaths.join(', ')}), so nothing was committed. Inspect git status and gbrain sources writer status --json on the brain host.`,
+        `Part of skill bundle request ${effect.request_id} in source ${effect.source_id} no longer matches its published bytes (${(unexplained.length ? unexplained : mismatchedPaths).join(', ')}), so nothing was committed. Inspect git status and gbrain sources writer status --json on the brain host.`,
         { detail: 'bundle_partial_mismatch', fix: effectStatusFix(effect) });
+    }
+  }
+  if (matchingPaths.includes(manifestRel)) {
+    const earlier = await engine.executeRaw<{ state: string }>(
+      `SELECT state FROM persistence_effects
+        WHERE source_id=$1 AND source_incarnation=$2::uuid AND kind='git'
+          AND COALESCE((data->>'skill_bundle')::boolean,false)=true AND id<$3::bigint AND state<>'committed'
+        ORDER BY id LIMIT 1`,
+      [effect.source_id, effect.source_incarnation, String(effect.id)],
+    );
+    if (earlier.length > 0) {
+      throw opError(earlier[0]!.state === 'failed' ? 'git_target_changed' : 'writer_busy',
+        'An earlier skill-bundle Git effect has not completed yet.',
+        `Skill bundle request ${effect.request_id} in source ${effect.source_id} will not commit skillpack.json while an earlier skill-bundle Git effect is still ${earlier[0]!.state}.`,
+        { fix: effectStatusFix(effect) });
     }
   }
   const note: GitCommitNote | undefined = typeof effect.data.commit_subject === 'string' && typeof effect.data.commit_line === 'string'

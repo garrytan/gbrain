@@ -387,10 +387,10 @@ export async function buildWorkersSnapshot(
   opts: { pidFile?: string; queue?: string } = {},
 ): Promise<RemoteWorkersSnapshot> {
   const { readSupervisorPid } = await import('../core/minions/supervisor-pid.ts');
-  const { DEFAULT_PID_FILE, supervisorLockId, SUPERVISOR_LOCK_TTL_MIN } = await import(
+  const { resolveExistingSupervisorPidFile, supervisorLockId, SUPERVISOR_LOCK_TTL_MIN } = await import(
     '../core/minions/supervisor.ts'
   );
-  const pidStatus = readSupervisorPid(opts.pidFile ?? DEFAULT_PID_FILE);
+  const pidStatus = readSupervisorPid(opts.pidFile ?? resolveExistingSupervisorPidFile());
 
   let lockLive = false;
   try {

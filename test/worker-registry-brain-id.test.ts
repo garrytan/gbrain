@@ -45,7 +45,7 @@ describe('#9229: canonical currentBrainId()', () => {
       const variants = [
         buildPgUrl({ scheme: 'postgres', user: 'alice', pw: 'pw-two', host: 'DB.EXAMPLE.COM', port: 5432, db: 'brain' }),
         buildPgUrl({ user: 'alice', pw: 'pw-one', host: 'db.example.com', port: 5432, db: 'brain', query: 'connect_timeout=10&sslmode=require' }),
-        buildPgUrl({ user: 'alice', host: 'db.example.com', db: 'brain/', query: 'sslmode=verify-full&pgbouncer=true' }),
+        buildPgUrl({ user: 'alice', host: 'db.example.com', db: 'brain', query: 'sslmode=verify-full&pgbouncer=true' }),
       ];
       for (const variant of variants) {
         writeDbUrl(variant);
@@ -75,11 +75,16 @@ describe('#9229: canonical currentBrainId()', () => {
       writeDbUrl(buildPgUrl({ user: 'alice', pw: 'rotated', host: 'DB.EXAMPLE.COM', port: 5432, db: 'shared', query: 'prepare=false&options=-c%20search_path%3Dtenant_a' }));
       expect(currentBrainId()).toBe(schemaA);
 
-      // Direct search_path query parameter (honored by vendored Postgres StartupMessage) MUST also stay distinct.
+      // Direct search_path, database, and user query parameters (honored by vendored Postgres StartupMessage) MUST stay distinct.
       writeDbUrl(buildPgUrl({ user: 'alice', pw: 'pw', host: 'db.example.com', db: 'shared', query: 'search_path=schema_one&sslmode=require' }));
       const spA = currentBrainId();
       writeDbUrl(buildPgUrl({ user: 'alice', pw: 'pw', host: 'db.example.com', db: 'shared', query: 'search_path=schema_two&sslmode=require' }));
       expect(currentBrainId()).not.toBe(spA);
+
+      writeDbUrl(buildPgUrl({ user: 'alice', pw: 'pw', host: 'db.example.com', db: 'shared', query: 'database=db_one' }));
+      const dbOne = currentBrainId();
+      writeDbUrl(buildPgUrl({ user: 'alice', pw: 'pw', host: 'db.example.com', db: 'shared', query: 'database=db_two' }));
+      expect(currentBrainId()).not.toBe(dbOne);
     });
   });
 

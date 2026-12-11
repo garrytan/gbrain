@@ -140,6 +140,7 @@ function matchRemoteCommit(
   output: string,
   head: string,
   ref: string | null,
+  deadline?: number,
 ): { remoteHead: string | undefined; backedUp: boolean; unknown: boolean } {
   const entries = output
     .trim()
@@ -154,7 +155,11 @@ function matchRemoteCommit(
   const exact = entries.find((e) => e.sha === head);
   if (exact) return { remoteHead: exact.sha, backedUp: true, unknown: false };
   let sawUnknown = false;
+  const seen = new Set<string>();
   for (const entry of entries) {
+    if (seen.has(entry.sha)) continue;
+    seen.add(entry.sha);
+    if (deadline !== undefined && Date.now() >= deadline) return { remoteHead: entries[0]?.sha, backedUp: false, unknown: true };
     const rel = gitAncestry(root, head, entry.sha);
     if (rel === 'yes') return { remoteHead: entry.sha, backedUp: true, unknown: false };
     if (rel === 'unknown') sawUnknown = true;
@@ -267,7 +272,7 @@ export async function assessBackupRepository(
       return null;
     });
     if (output === null) return asset;
-    const match = matchRemoteCommit(root, output, head, ref);
+    const match = matchRemoteCommit(root, output, head, ref, budget.deadline);
     if (!match.remoteHead) {
       asset.verification = { state: 'unavailable', checked_at: now.toISOString(), repository_fingerprint: fingerprint };
       return asset;
