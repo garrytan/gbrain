@@ -166,9 +166,7 @@ async function keepRowsDatabaseOnly(engine: BrainEngine, file: ClonedFile, added
     let moved = 0;
     let inserted = 0;
     for (const row of added) {
-      const updated = await tx.executeRaw<{ id: number }>(
-        'UPDATE facts SET row_num = NULL, source_markdown_slug = NULL WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num = $3 RETURNING id',
-        [file.source_id, file.slug, row.rowNum]);
+      const updated = await tx.detachFenceRowFacts(file.source_id, file.slug, row.rowNum);
       moved += updated.length;
       if (updated.length) continue;
       const kept = await tx.executeRaw<{ id: number }>(

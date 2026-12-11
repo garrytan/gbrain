@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const CONTENT_MEMBERS = {
+  // The chronicle activation stamp's insert (engine-sql/chronicle-ledger.ts CHRONICLE_ACTIVATION_SQL).
+  insertConfigIfAbsent: 'config',
   readChatUsage: 'telemetry',
   renameSource: 'sources',
 writeManualLinkTransitions: 'links',
@@ -45,6 +47,7 @@ readPageReferenceDate: 'links',
 readSoleSourceId: 'sources',
 readSourceChunkerVersion: 'sources',
 readTakeRowTrust: 'takes',
+setTakeSupersededBy: 'takes', // Exact-21 (7.5): the take supersession repair's stored-pointer write.
 readVolunteerUsage: 'telemetry',
 removeManualLinkTransitions: 'links',
 replaceSearchVectorTriggerFunction: 'keyword_search',
@@ -88,6 +91,7 @@ writeSourceUpstreamObservation: 'sources',
   hasSegmentStorage: 'page_body',
   readLatestVersionId: 'page_versions',
   stampVersionChangeReason: 'page_versions',
+  pruneHoldingPageVersions: 'page_versions',
   readStoredConfigValue: 'pages', // held: no Rust store member yet; served later as 'config'
   readSegmentedEmbedPage: 'page_body',
   deleteRewrittenSegmentDerivations: 'page_body',

@@ -38,8 +38,10 @@ import { RELEASABLE_HELD_REASONS, type GenerationAdapter, type GenerationKey, ty
 import { listOrphanCandidates, listPendingMembers, planManagedGeneration, requestUuid } from './managed.ts';
 import { admitInPlaceGeneration } from './managed-retire.ts';
 import { SYNTHESIS_CLEANUP_RETIRED_BY } from './adapters/synthesis.ts';
+import { deleteOrphanedFenceHoldRow, listOrphanedFenceHoldRows, lockGenerationKey } from '../engine-sql/fence-holds.ts';
+import { fenceSlugOf } from './fence.ts';
 import { applyFenceRestore, planFenceRestore } from './fence-restore.ts';
-import { activateGeneration, assertItemsLive, itemSetHash, lockGeneration, publishGeneration, readLiveGeneration, type LedgerItem } from './publish.ts';
+import { activateGeneration, assertItemsLive, generationKeyLock, itemSetHash, lockGeneration, publishGeneration, readLiveGeneration, type LedgerItem } from './publish.ts';
 
 export const GENERATION_MODES = ['restore', 'release-held', 'cleanup'] as const;
 export type GenerationMode = typeof GENERATION_MODES[number];
@@ -56,8 +58,9 @@ export function generationsSelectionArgv(selection: GenerationsSelection): strin
 
 /** The read-only preview a notice prints for a kind (and optionally one key): the restore window, or the held set. */
 export function generationsPreviewArgv(target: { kind: string; ownerKey?: string; sourceId?: string }, mode: GenerationMode = 'restore'): string[] {
+  const useHeld = mode === 'release-held' || (mode === 'cleanup' && Boolean(generationAdapter(target.kind)?.fence));
   return ['gbrain', 'repair', 'generations', '--kind', target.kind, '--mode', mode, ...(target.sourceId ? ['--source', target.sourceId] : []),
-    ...(target.ownerKey ? ['--key', target.ownerKey] : mode === 'release-held' ? ['--held'] : ['--since', `${restoreDaysHint()}d`]), '--json'];
+    ...(target.ownerKey ? ['--key', target.ownerKey] : useHeld ? ['--held'] : ['--since', `${restoreDaysHint()}d`]), '--json'];
 }
 
 const usage = (message: string, suggestion: string, selection: Partial<GenerationsSelection>) => opError('invalid_params', message, suggestion,
@@ -77,7 +80,8 @@ export function generationsSelectionRefusal(selection: Partial<GenerationsSelect
   if (!selection.run && !selection.since && !selection.key && selection.generation === undefined && !selection.held) {
     return usage('gbrain repair generations needs a selector: --run, --since, --key, --generation or --held.', `Bound the set, e.g. ${example(selection.mode === 'release-held' ? 'release-held' : 'restore')}.`, selection);
   }
-  if (selection.held && selection.mode !== 'release-held') return usage('--held selects held results, which only --mode release-held publishes.', `Run ${example('release-held')}.`, selection);
+  const fenceCleanup = selection.mode === 'cleanup' && Boolean(generationAdapter(selection.kind)?.fence);
+  if (selection.held && selection.mode !== 'release-held' && !fenceCleanup) return usage('--held selects held results, which only --mode release-held (or --mode cleanup for fence kinds) uses.', `Run ${example('release-held')}.`, selection);
   return null;
 }
 
@@ -91,9 +95,10 @@ interface ReleaseEntry {
 }
 interface CleanupEntry {
   mode: 'cleanup'; id: number; source_id: string; owner_key: string; slug: string; activation_id: string;
-  state: 'pending_overwrite' | 'retire_pending' | 'orphan_candidate' | 'unmatched_predecessor'; refused: string[];
-  /** unmatched_predecessor: the live generation that left it, its identity at preview, why it was not matched and what it holds alone. */
+  state: 'pending_overwrite' | 'retire_pending' | 'orphan_candidate' | 'unmatched_predecessor' | 'orphaned_fence_hold'; refused: string[];
+  /** unmatched_predecessor / orphaned_fence_hold: generation row id and preview-bound identity/hold metadata. */
   generation_id?: number; identity?: string; why?: string; missing?: { claims: number; quotes: number; citations: number } | null;
+  hold_id?: string; reason?: HeldReason;
 }
 type Entry = RestoreEntry | ReleaseEntry | CleanupEntry;
 interface EntryItem extends RepairItem { entry: Entry; hash: string; last: boolean; selection: GenerationsSelection }
@@ -171,11 +176,26 @@ async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown
       .filter(row => selection.generation === undefined || row.generation_id === selection.generation);
     const orphans = selection.generation !== undefined ? [] : (await listOrphanCandidates(db, sources, adapter.kind)).filter(keyed)
       .filter(row => since === null || Date.parse(row.created_at) >= since);
+    const orphanedFences = adapter.fence
+      ? (await listOrphanedFenceHoldRows(db.executeRaw.bind(db), sources, [adapter.kind], {
+          ownerKey: selection.key, runId: selection.run, since: selection.since, id: selection.generation,
+        })).map(row => ({
+          source_id: row.source_id,
+          owner_key: row.owner_key,
+          slug: fenceSlugOf(row.owner_key) ?? row.owner_key,
+          activation_id: `hold:${row.hold_id}`,
+          state: 'orphaned_fence_hold' as const,
+          generation_id: row.id,
+          hold_id: row.hold_id,
+          reason: row.held_reason as HeldReason,
+        }))
+      : [];
     return [
       ...pending.map(row => ({ source_id: row.source_id, owner_key: row.owner_key, slug: row.slug, activation_id: row.activation_id,
         state: row.action === 'retire' ? 'retire_pending' as const : 'pending_overwrite' as const })),
       ...orphans.map(row => ({ source_id: row.source_id, owner_key: row.owner_key, slug: row.slug, activation_id: row.activation_id, state: 'orphan_candidate' as const })),
       ...(adapter.publishesInPlace ? await unmatchedPredecessors(db, adapter, sources, selection) : []),
+      ...orphanedFences,
     ].map((row, index) => ({ mode: 'cleanup' as const, id: index + 1, ...row, refused: [] }));
   }
   if (selection.mode === 'restore') {
@@ -213,6 +233,9 @@ async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown
 
 function describeEntry(entry: Entry): string {
   const refused = entry.refused.length ? `; refused: ${entry.refused.join(', ')}` : '';
+  if (entry.mode === 'cleanup' && entry.state === 'orphaned_fence_hold') {
+    return `orphaned fence hold for purged page ${entry.slug} (generation ${entry.generation_id}, reason ${entry.reason ?? 'unknown'}, no page row and no active rows remain)`;
+  }
   if (entry.mode === 'cleanup' && entry.state === 'unmatched_predecessor') {
     const missing = entry.missing ? `; holds alone ${entry.missing.claims} claim(s), ${entry.missing.quotes} quote(s), ${entry.missing.citations} citation(s)` : '';
     return `unmatched predecessor ${entry.slug} (generation ${entry.generation_id}, ${entry.why === 'no_subject' ? 'no successor on the same subject' : entry.why === 'unreadable' ? 'its body was not compared (segmented)' : 'the successor does not cover it'}${missing}), live until you retire it`;
@@ -259,7 +282,7 @@ export const generationsRepair: RepairHandler = {
         listing: entries.map(entry => ({ item: `${entry.source_id}:${entry.mode === 'cleanup' ? entry.slug : entry.owner_key}`,
           class: entry.mode === 'cleanup' ? entry.state : entry.refused.length ? 'refused' : entry.mode, detail: describeEntry(entry) })) };
     }
-    if (selection.mode === 'cleanup' && !adapter.publishesInPlace) {
+    if (selection.mode === 'cleanup' && !adapter.publishesInPlace && !adapter.fence) {
       throw new OperationError('invalid_params', `gbrain repair generations --mode cleanup only lists pending members and orphan candidates for --kind ${selection.kind}; there is nothing to apply.`,
         `Pending members resume on the next extraction run of their source. An orphan candidate is never retired automatically: show the user ${command} and delete one only if they decide to.`,
         'docs/guides/repair.md#generations');
@@ -293,6 +316,7 @@ export const generationsRepair: RepairHandler = {
 
 async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unknown>, approved: Entry, selection: GenerationsSelection): Promise<RepairItemOutcome> {
   const changed = (reason: string): RepairItemOutcome => ({ applied: false, outcome: 'changed_since_preview', reason });
+  if (approved.mode === 'cleanup' && approved.state === 'orphaned_fence_hold') return dropOrphanedFenceHold(ctx.engine, adapter, approved);
   if (approved.mode === 'cleanup' && approved.state === 'unmatched_predecessor') return retireUnmatched(ctx.engine, adapter, approved);
   if (approved.mode === 'cleanup') return { applied: false, outcome: 'listed', reason: `${approved.slug}: ${approved.state.replace('_', ' ')} entries are listed, never applied` };
   if (approved.refused.length) return { applied: false, outcome: 'refused', reason: approved.refused.join(', ') };
@@ -333,6 +357,29 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
  * (versioned, `retired_by: synthesis-cleanup`, bound to the identity the preview showed). Unmanaged: one transaction, its
  * file removed after when the database holds everything in it; managed: one activation and its retire member through the writer.
  */
+/** #10669: drops one verified orphaned fence hold under its generation key lock; refuses if the page, facts, or hold changed since preview. */
+async function dropOrphanedFenceHold(engine: BrainEngine, adapter: GenerationAdapter<unknown>, approved: CleanupEntry): Promise<RepairItemOutcome> {
+  const key = keyOf(adapter.kind, approved.source_id, approved.owner_key);
+  if (approved.generation_id === undefined || !approved.hold_id) {
+    return { applied: false, outcome: 'changed_since_preview', reason: `${approved.slug}: orphaned hold metadata missing from preview` };
+  }
+  const dropped = await engine.transaction(async tx => {
+    const raw = tx.executeRaw.bind(tx);
+    await lockGenerationKey(raw, generationKeyLock(key));
+    return deleteOrphanedFenceHoldRow(raw, {
+      id: approved.generation_id!,
+      sourceId: approved.source_id,
+      kind: adapter.kind,
+      ownerKey: approved.owner_key,
+      holdId: approved.hold_id!,
+    });
+  });
+  if (!dropped) {
+    return { applied: false, outcome: 'changed_since_preview', reason: `${approved.slug}: the page, its active rows, or the held generation changed since the preview` };
+  }
+  return { applied: true, outcome: 'dropped', detail: { generation_id: approved.generation_id, hold_id: approved.hold_id, reason: approved.reason } };
+}
+
 async function retireUnmatched(engine: BrainEngine, adapter: GenerationAdapter<unknown>, approved: CleanupEntry): Promise<RepairItemOutcome> {
   const key = keyOf(adapter.kind, approved.source_id, approved.owner_key);
   const changed = (why: string): RepairItemOutcome => ({ applied: false, outcome: 'changed_since_preview', reason: `${approved.slug}: ${why}` });

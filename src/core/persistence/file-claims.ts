@@ -20,6 +20,8 @@ import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { listAbsentAliasClaimCandidates, type FileClaimCandidateRow } from '../engine-sql/file-claims.ts';
 import { resolveRecordedSourceFilePath, resolveSourceLocalFilePath } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -30,8 +32,15 @@ export interface FileClaimTarget {
   path: string; canonicalPath: string; recordedUri: string | null;
   /** #6712 wave: the target file is gone (`absentCanonicalPath`), so a candidate whose recorded file is gone too claims it by path. */
   absent?: true;
+  /** #11404: match case and Unicode NFC/NFD aliases on absent overlong targets (APFS safety). */
+  matchAliases?: true;
   /** #11057: also resolve non-Markdown recorded paths (code/image files) when checking absent hold claimants. */
   includeNonMarkdown?: boolean;
+}
+
+function claimPathsEqual(a: string, b: string, matchAliases?: boolean): boolean {
+  if (a === b) return true;
+  return matchAliases === true && a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase();
 }
 export interface FileClaimant { id: number; slug: string }
 
@@ -54,30 +63,91 @@ export function recordedReconcilePath(root: string, page: { slug: string; source
 }
 export { fileClaimCandidatesQuery, type FileClaimCandidatesWindow } from '../engine-sql/file-claims.ts';
 /** Every other live page of the source whose recorded origin resolves to the target's canonical file, in id order. */
-export async function findLiveFileClaimants(engine: Pick<BrainEngine, 'readSourceMaxPageId' | 'listFileClaimCandidates'>, target: FileClaimTarget): Promise<FileClaimant[]> {
+async function readAliasFallbackCandidates(
+  engine: Pick<BrainEngine, 'readSourceMaxPageId' | 'listFileClaimCandidates'> & Partial<Pick<BrainEngine, 'listPagesByOriginPath'>>,
+  target: FileClaimTarget,
+  maxId: number,
+  fileName: string,
+  uriNames: string[],
+): Promise<FileClaimCandidateRow[]> {
+  const normName = fileName.normalize('NFC').toLowerCase();
+  const byId = new Map<number, FileClaimCandidateRow>();
+  if (typeof engine.listPagesByOriginPath === 'function') {
+    for (const row of await engine.listPagesByOriginPath(target.sourceId)) {
+      if (row.id === target.pageId || row.id > maxId) continue;
+      const base = row.source_path.trim().replace(/\\/g, '/').replace(/^.*\//, '');
+      if (base.normalize('NFC').toLowerCase() === normName) {
+        byId.set(row.id, { id: row.id, slug: row.slug, source_path: row.source_path, source_uri: null });
+      }
+    }
+  }
+  const nfcName = fileName.normalize('NFC'), nfdName = fileName.normalize('NFD');
+  const expandedUriNames = [...new Set([...uriNames, nfcName, nfdName, encodeURIComponent(nfcName), encodeURIComponent(nfdName)])];
+  for (let afterId = 0; ;) {
+    const batch = await engine.listFileClaimCandidates({ sourceId: target.sourceId, pageId: target.pageId, afterId, maxId, fileName, uriNames: expandedUriNames, win32: process.platform === 'win32' });
+    for (const row of batch) byId.set(row.id, row);
+    if (batch.length < 100) break;
+    afterId = Number(batch[batch.length - 1]!.id);
+  }
+  return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
+export async function findLiveFileClaimants(
+  engine: Pick<BrainEngine, 'readSourceMaxPageId' | 'listFileClaimCandidates'> & Partial<Pick<BrainEngine, 'executeRaw' | 'listPagesByOriginPath'>>,
+  target: FileClaimTarget,
+): Promise<FileClaimant[]> {
   const { sourceId, slug, root, mode, canonicalPath } = target;
   const fileName = basename(target.path), uriName = pathToFileURL(target.path).pathname.split('/').pop()!;
   const uriNames = [...new Set([fileName, uriName, ...(target.recordedUri ? [target.recordedUri.replace(/^.*\//s, '')] : [])])];
   const maxId = await engine.readSourceMaxPageId(sourceId);
   const claimants: FileClaimant[] = [];
-  for (let afterId = 0; ;) {
-    const candidates = await engine.listFileClaimCandidates({ sourceId, pageId: target.pageId, afterId, maxId, fileName, uriNames, win32: process.platform === 'win32' });
+  const evalBatch = (candidates: FileClaimCandidateRow[]) => {
     for (const candidate of candidates) {
       const candidatePath = recordedReconcilePath(root, candidate, mode, target.includeNonMarkdown);
       if (!candidatePath || !isWriteTargetContained(candidatePath, root)) continue;
       let canonicalCandidate: string;
       try { canonicalCandidate = realpathSync(candidatePath); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          if (target.absent && absentCanonicalPath(candidatePath) === canonicalPath) claimants.push({ id: Number(candidate.id), slug: candidate.slug });
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || (target.absent && code === 'ENAMETOOLONG')) {
+          if (target.absent && claimPathsEqual(absentCanonicalPath(candidatePath), canonicalPath, target.matchAliases)) {
+            claimants.push({ id: Number(candidate.id), slug: candidate.slug });
+          }
           continue;
         }
         throw opError('source_changed', 'A candidate canonical file origin could not be verified.',
           `Nothing changed. Page ${candidate.slug} in '${sourceId}' records a file that could not be resolved; check that the source checkout is readable, then preview ${slug} again.`);
       }
-      if (canonicalCandidate === canonicalPath) claimants.push({ id: Number(candidate.id), slug: candidate.slug });
+      if (claimPathsEqual(canonicalCandidate, canonicalPath, target.matchAliases)) claimants.push({ id: Number(candidate.id), slug: candidate.slug });
     }
+  };
+  if (target.matchAliases) {
+    if (typeof engine.executeRaw === 'function' && !lacksRawSql(engine as BrainEngine)) {
+      const normalizedFileName = fileName.normalize('NFC').toLowerCase();
+      for (let afterId = 0; ;) {
+        const candidates = await listAbsentAliasClaimCandidates({ executeRaw: engine.executeRaw.bind(engine) }, { sourceId, pageId: target.pageId, afterId, maxId, normalizedFileName });
+        evalBatch(candidates);
+        if (candidates.length < 100) return claimants;
+        afterId = Number(candidates[candidates.length - 1]!.id);
+      }
+    }
+    evalBatch(await readAliasFallbackCandidates(engine, target, maxId, fileName, uriNames));
+    return claimants;
+  }
+  for (let afterId = 0; ;) {
+    const candidates = await engine.listFileClaimCandidates({ sourceId, pageId: target.pageId, afterId, maxId, fileName, uriNames, win32: process.platform === 'win32' });
+    evalBatch(candidates);
     if (candidates.length < 100) return claimants;
     afterId = Number(candidates[candidates.length - 1]!.id);
   }
+}
+
+/** #11404: check live recorded claimants for an absent overlong path (including APFS case/NFC aliases) before allowing destructive owner purge. */
+export async function findAbsentOverlongClaimants(
+  engine: Pick<BrainEngine, 'readSourceMaxPageId' | 'listFileClaimCandidates'> & Partial<Pick<BrainEngine, 'executeRaw' | 'listPagesByOriginPath'>>,
+  opts: Omit<FileClaimTarget, 'canonicalPath' | 'absent' | 'matchAliases'>,
+): Promise<{ target: FileClaimTarget; claimants: FileClaimant[] } | null> {
+  const target: FileClaimTarget = { ...opts, canonicalPath: absentCanonicalPath(opts.path), absent: true, matchAliases: true };
+  const claimants = await findLiveFileClaimants(engine, target);
+  return claimants.length ? { target, claimants } : null;
 }

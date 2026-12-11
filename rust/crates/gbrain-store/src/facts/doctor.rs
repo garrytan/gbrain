@@ -514,8 +514,10 @@ impl Store {
     /// superseded, not past `valid_until`, not an audit row, in a source that exists and is not
     /// archived, its page (`source_markdown_slug`) is not soft-deleted, and it has no
     /// withdrawal of its claim (`eligibleFactEmbedding`: the row's source and visibility, either
-    /// fingerprint, subject `*` or the row's entity, or only the page's own subject on a member
-    /// page). Rows come by source id.
+    /// fingerprint, and a subject that covers the row by `purge.rs` `earliest_covering`'s
+    /// rule: only the page's own subject on a member page; else `*`, the row's entity, the owned
+    /// memory page it sits on (the scope page), or, on an unbacked name key, any subject but an
+    /// owned memory page). Rows come by source id.
     pub fn count_fact_embedding_coverage(&self, q: &CoverageQuery) -> Result<Vec<Value>> {
         let mut groups: BTreeMap<String, [u64; 3]> = BTreeMap::new();
         self.for_each_embeddable_fact("countFactEmbeddingCoverage", q, &mut |row, stale| {
@@ -555,8 +557,10 @@ impl Store {
     /// `q.model` and `q.dims`. Embeddable is `eligibleFactEmbedding`: the fact is not expired,
     /// superseded, past `valid_until` or an audit row, its source is not archived, and its page
     /// (`source_markdown_slug`) is not soft-deleted, and no withdrawal covers it (`retainedFactEmbedding`:
-    /// a withdrawal of its source and visibility under either fingerprint, whose subject is the
-    /// fact's member page for a fact on `memory/members/...`, else `*` or the fact's entity).
+    /// a withdrawal of its source and visibility under either fingerprint whose subject covers the
+    /// fact by `purge.rs` `earliest_covering`'s rule: the fact's member page for a fact on
+    /// `memory/members/...`; else `*`, the fact's entity, the owned memory page it sits on (the
+    /// scope page), or, on an unbacked name key, any subject but an owned memory page).
     pub(crate) fn for_each_embeddable_fact(
         &self,
         op: &str,
@@ -580,6 +584,7 @@ impl Store {
             Some(id) => read_source(&*read, id)?.into_iter().collect(),
             None => all_sources(&*read)?,
         };
+        let mut ledgers = crate::trust::withdrawals::LedgerCache::default();
         for source in sources.iter().filter(|s| !s.archived) {
             for row in source_rows(&*read, &source.id)? {
                 if row.expired_at_us.is_some()
@@ -595,7 +600,7 @@ impl Store {
                 {
                     continue;
                 }
-                if withdrawn_for_embedding(&*read, &row)? {
+                if super::embed_backfill::embedding_withdrawn(&*read, &row, &mut ledgers)? {
                     continue;
                 }
                 let stale = row.embedding.is_none()
@@ -607,26 +612,4 @@ impl Store {
         }
         Ok(())
     }
-}
-/// `eligibleFactEmbedding`'s withdrawal anti-join: a withdrawal of the row's claim (either fingerprint) in its source and
-/// visibility whose subject is `*` or the row's entity, or, on a member page (`memory/members/..`), the page's own slug.
-/// It is narrower than the write-time guard: an unbacked name key gets no extra subjects here.
-fn withdrawn_for_embedding(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    let member = row
-        .source_markdown_slug
-        .as_deref()
-        .filter(|s| s.starts_with("memory/members/"));
-    Ok(
-        crate::trust::withdrawals::withdrawals_of(
-            read,
-            &row.source_id,
-            &row.visibility,
-            &row.fact,
-        )?
-        .iter()
-        .any(|(subject, _)| match member {
-            Some(slug) => subject == slug,
-            None => subject == "*" || row.entity_slug.as_deref() == Some(subject.as_str()),
-        }),
-    )
 }

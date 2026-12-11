@@ -587,4 +587,21 @@ for (const kind of testBackends()) describe(`owned folder (${kind})`, () => {
     expect(spawnSync('ls', ['-A', outside], { encoding: 'utf8' }).stdout).toBe('');
     expect((await stateOf(id)).record_status).toMatchObject({ record: 'database', reason: 'conflict' });
   });
+
+  test('deleting a chat\'s only recent message while older messages remain removes its owned file and page', async () => {
+    const { repo, id, cfg, folder } = await setup();
+    const fake = mac();
+    await run(id, cfg, fake);
+    const groupFile = join(folder, dayFile(GROUP, 1));
+    expect(existsSync(groupFile)).toBe(true);
+    expect(await pageCount(id)).toBe(3);
+    // Replace GROUP's recent message with an old message outside the active_since window so the active catalog omits GROUP.
+    fake.chats[1]!.messages = [{ rowid: 1, at: at(60, 9), text: 'Ancient message outside window', from: 'Bob Example' }];
+    const c1 = commits(repo);
+    const res = await run(id, cfg, fake, { now: NOW + 60_000 });
+    expect(res.deleted).toBe(1);
+    expect(existsSync(groupFile)).toBe(false);
+    expect(await pageCount(id)).toBe(2);
+    expect(commits(repo)).toBe(c1 + 1);
+  });
 });

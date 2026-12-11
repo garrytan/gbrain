@@ -751,7 +751,8 @@ async function runCorpusIngestPass(
 
   // #6268: source-stamped files live in the spool subdirectory (listed
   // first); top-level files are the legacy, unstamped corpus.
-  const { CORPUS_SPOOL_SUBDIR, corpusSpoolDir, parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusTextForExtraction, corpusFileCompletion, corpusFileFinished, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
+  const { CORPUS_SPOOL_SUBDIR, corpusSpoolDir, parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
+  const { extractableCorpusText } = await import('./context/ambient-recall-strip.ts');
   const spoolDir = corpusSpoolDir(dir);
   const windows = await import('./context/corpus-windows.ts');
   type Candidate = { base: string; name: string; location: 'spool' | 'legacy'; label: string };
@@ -930,7 +931,7 @@ async function runCorpusIngestPass(
       // at turn boundaries (#5887) and may finish over several sweeps.
       let r: Awaited<ReturnType<typeof runFactsPipeline>>;
       if (wbMeta) {
-        const wbText = corpusTextForExtraction(name, raw, { scrubberMode });
+        const wbText = extractableCorpusText(name, raw, { scrubberMode });
         if (!wbText.trim()) { await writeCorpusSkipSidecar(full, 'agent_envelope_only'); skip('agent_envelope_only'); continue; }
         const turn = await windows.runCorpusTurn({
           full, signal, incarnation: fileSource.incarnation, failures: { fingerprint, now }, attempted,

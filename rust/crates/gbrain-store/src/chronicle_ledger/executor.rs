@@ -7,12 +7,13 @@
 //! stored (an ISO instant); a comparison with now parses it. A statement whose SQL has no `ORDER BY` answers in key
 //! order here.
 
-use super::{LedgerRecord, decode, page_prefix, row_key, row_prefix};
+use super::{LedgerRecord, decode, page_prefix, row_key, row_prefix, supersedes_extraction};
 use crate::chronicle_state::ChronicleLedgerRow;
-use crate::cli_reads::entities::arrow_text;
 use crate::env::iso;
 use crate::error::{PAGE_NOT_FOUND, Result, SOURCE_NOT_FOUND, StoreError};
+use crate::jsonb::arrow_text;
 use crate::kv::{KvRead, scan_prefix};
+use crate::pages::is_retired;
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
 use crate::persistence::projection_queue::parse_timestamptz;
 use crate::sources::read_source;
@@ -71,6 +72,7 @@ pub struct ChronicleDiscovery {
     pub slug_patterns: Vec<String>,
     pub extractor_version: i32,
     pub limit: i64,
+    pub retire_reasons: Vec<String>,
 }
 
 /// The arguments of `candidates`.
@@ -268,7 +270,7 @@ impl Store {
                         .iter()
                         .any(|n| {
                             n.record.content_hash != c.content_hash
-                                && n.record.state == "extracted"
+                                && supersedes_extraction(&n.record)
                                 && n.record.updated_at > c.updated_at
                         });
                 if open_backfill || held || !newer {
@@ -387,17 +389,43 @@ impl Store {
             })
             .filter(|(_, p)| p.page_type != "event" && !p.slug.starts_with("life/"))
             .filter(|(rescued, p)| {
-                q.types.contains(&p.page_type)
-                    || *rescued
+                (!is_retired(p) && (q.types.contains(&p.page_type) || *rescued))
                     || all_rows_with_page(&rows, p.id)
                         .any(|r| r.record.state == "extracted" && !r.record.event_hashes.is_empty())
             })
             .map(|(_, p)| p)
             .filter(|p| {
-                !all_rows_with_page(&rows, p.id).any(|r| {
-                    Some(&r.record.content_hash) == p.content_hash.as_ref()
-                        && r.version == q.extractor_version
-                })
+                all_rows_with_page(&rows, p.id)
+                    .filter(|r| {
+                        Some(&r.record.content_hash) == p.content_hash.as_ref()
+                            && r.version == q.extractor_version
+                    })
+                    .all(|current| {
+                        let superseded = all_rows_with_page(&rows, p.id).any(|row| {
+                            row.record.content_hash != current.record.content_hash
+                                && supersedes_extraction(&row.record)
+                                && row.record.updated_at > current.record.updated_at
+                        });
+                        let reopened_retirement = current.record.state == "skipped"
+                            && current.record.next_attempt_at.is_none()
+                            && current
+                                .record
+                                .reason
+                                .as_ref()
+                                .is_some_and(|reason| q.retire_reasons.contains(reason))
+                            && all_rows_with_page(&rows, p.id).any(|row| {
+                                row.record.content_hash != current.record.content_hash
+                                    && row.record.state == "extracted"
+                                    && !row.record.event_hashes.is_empty()
+                                    && row.record.updated_at > current.record.updated_at
+                            });
+                        ((current.record.state == "extracted"
+                            || (current.record.state == "skipped"
+                                && current.record.reason.as_deref()
+                                    == Some("judge_input_unchanged")))
+                            && superseded)
+                            || reopened_retirement
+                    })
             })
             .collect();
         pages.sort_by_key(|p| (p.updated_at_us, p.id));

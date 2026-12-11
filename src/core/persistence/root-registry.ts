@@ -70,6 +70,29 @@ export function hasOwnGitFile(root: string): boolean {
 export function belongsToGitCheckout(root: string): boolean {
   return checkoutGitMetadata(root) !== null;
 }
+/**
+ * #9546/#8886: true only when a registered local root is a readable directory with no recorded Git history
+ * (`last_commit` null), no own `.git` entry (valid or broken), and no enclosing Git checkout that tracks it.
+ * Missing roots, broken `.git` markers, and previously synced sources return false so callers keep their error paths.
+ */
+export function isPlainUnindexedDirectory(localPath: string | null, lastCommit: string | null): boolean {
+  if (lastCommit || !localPath || !isAbsolute(localPath)) return false;
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(localPath);
+    if (!statSync(realRoot).isDirectory()) return false;
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+    throw error;
+  }
+  try {
+    lstatSync(join(realRoot, '.git'));
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+  }
+  return !belongsToGitCheckout(realRoot);
+}
 /** True when an enclosing Git repository holds `commit` (a source previously synced from that enclosing repo before upgrade). */
 export function enclosingRepoHasCommit(root: string, commit: string | null | undefined): boolean {
   if (!commit || !/^[0-9a-f]{7,64}$/i.test(commit) || !enclosingGitMetadata(dirname(root))) return false;

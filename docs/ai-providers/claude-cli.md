@@ -214,6 +214,11 @@ check, removal and hosted brains. Two points are specific to `claude-cli`:
 - Every call still tries the claude-cli model first, so during the limit
   window each call pays one failed CLI spawn before the fallback runs.
 
+## Self-update spawn race (npm installs) and expired-login paging
+
+- **npm self-update window:** a native Claude Code install swaps a symlink atomically, whereas an npm global install (`@anthropic-ai/claude-code`) rewrites the binary in place. Spawns that land mid-update can hit transient `ENOENT` or `ENOEXEC`. `ClaudeCliLanguageModel` automatically retries retryable `ENOENT`/`ENOEXEC` spawn failures with bounded backoff (1 s, 2 s, 5 s, 10 s). On hosts that see longer reinstalls, set `DISABLE_AUTOUPDATER=1` in `~/.gbrain/.env` so gbrain's own subprocesses never start an update, or point `GBRAIN_CLAUDE_CLI_BIN` at a pinned binary or wrapper.
+- **Expired login alerting:** repeated recent `provider_auth` halts (>= 2 in the last 2 UTC days with 0 completed rounds) escalate `extract_health` to `fail` (`code: extract_provider_auth_outage`), which is P0 and pages through `gbrain doctor --alert`. Ordinary non-auth halt-rate warnings stay non-paging `warn`, and `extract_health` clears back to non-paging once you sign in again (e.g. `claude auth login`) and an extraction round completes.
+
 ## Troubleshooting
 
 <a id="claude-cli-troubleshooting"></a>

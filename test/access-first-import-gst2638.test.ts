@@ -19,7 +19,9 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runAccessRules } from '../src/commands/access-rules.ts';
-import { coverageRows, policySeams, readAccessStore } from '../src/core/access/policy.ts';
+import { coverageRows, policySeams, readAccessStore, writeAccessStore } from '../src/core/access/policy.ts';
+import { folderAccessEntry } from '../src/commands/doctor/checks/folder-access.ts';
+import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { OWNER_MEMBER_KEY, OWNER_READS_RESTRICTED_KEY } from '../src/core/search/private-visibility.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -150,6 +152,70 @@ for (const kind of testBackends()) {
         .toEqual({ store: 'database', journal: [{ direction: 'to_database', phase: 'switched' }], head, dir: false });
       const edit = await cli(['rule', 'import', '--file', policyFile(), '--source', id, '--yes']);
       expect({ store: edit.store, state: edit.state, head: git(root, 'rev-parse', 'HEAD') }).toEqual({ store: 'database', state: 'applied', head });
+    }, 120_000);
+
+    test('#10906: a Git policy migration refuses an ignored target before any commit or to_git journal row', async () => {
+      const root = repo();
+      const id = await source(root);
+      await cli(['rule', 'migrate', '--to', 'database', '--source', id, '--yes']);
+      await cli(['rule', 'import', '--file', policyFile(), '--source', id, '--yes']);
+      writeFileSync(join(root, '.gitignore'), '/.gbrain/access.yml\n');
+      const head = git(root, 'rev-parse', 'HEAD');
+      for (const flags of [[], ['--yes']]) {
+        await expect(cli(['rule', 'migrate', '--to', 'git', '--source', id, ...flags])).rejects.toMatchObject({ code: 'commit_paths_invalid' });
+        expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
+        expect(existsSync(join(root, '.gbrain/access.approved'))).toBe(false);
+        expect(await readAccessStore(engine, id)).toBe('database');
+        expect(await engine.executeRaw('SELECT direction, phase FROM access_policy_migrations WHERE source_id = $1', [id]))
+          .toEqual([{ direction: 'to_database', phase: 'switched' }]);
+      }
+      writeFileSync(join(root, '.gitignore'), '/.gbrain/*\n!/.gbrain/access.yml\n!/.gbrain/access.approved\n');
+      const result = await cli(['rule', 'migrate', '--to', 'git', '--source', id, '--yes']);
+      expect(result.phase).toBe('switched');
+      expect(git(root, 'ls-files', '--', '.gbrain/access.yml', '.gbrain/access.approved').split('\n')).toEqual(['.gbrain/access.approved', '.gbrain/access.yml']);
+      await cli(['rule', 'migrate', '--to', 'database', '--source', id, '--yes']);
+      writeFileSync(join(root, '.gitignore'), '/.gbrain/\n');
+      expect((await cli(['rule', 'migrate', '--to', 'git', '--source', id, '--yes'])).phase).toBe('switched');
+    }, 120_000);
+
+    test('#10906: doctor access_policy_store_mismatch respects explicit database store on existing git work tree but warns on genuine topology changes', async () => {
+      const runMismatch = async () => {
+        const checks = await folderAccessEntry.run({ engine } as unknown as DoctorContext) as Array<{ name: string; status: string; details?: { sources?: Array<{ source: string }> } }>;
+        return checks.find(c => c.name === 'access_policy_store_mismatch')!;
+      };
+      const existingGitRoot = repo();
+      const intentionalId = await source(existingGitRoot);
+      await cli(['rule', 'migrate', '--to', 'database', '--source', intentionalId, '--yes']);
+      await cli(['rule', 'import', '--file', policyFile(), '--source', intentionalId, '--yes']);
+      const [migRow] = await engine.executeRaw<{ receipts: Record<string, unknown> | string }>(
+        "SELECT receipts FROM access_policy_migrations WHERE source_id = $1 AND phase = 'switched' ORDER BY updated_at DESC LIMIT 1", [intentionalId]);
+      const parsedReceipts = typeof migRow!.receipts === 'string' ? JSON.parse(migRow!.receipts) : migRow!.receipts;
+      expect(parsedReceipts.git_work_tree_present).toBe(true);
+      const mismatch1 = await runMismatch();
+      expect((mismatch1.details?.sources ?? []).map(s => s.source)).not.toContain(intentionalId);
+
+      const gainedGitId = await source(null);
+      await cli(['rule', 'migrate', '--to', 'database', '--source', gainedGitId, '--yes']);
+      await cli(['rule', 'import', '--file', policyFile(), '--source', gainedGitId, '--yes']);
+      expect(((await runMismatch()).details?.sources ?? []).map(s => s.source)).not.toContain(gainedGitId);
+      const attachedRoot = repo();
+      await engine.executeRaw('UPDATE sources SET local_path = $2 WHERE id = $1', [gainedGitId, attachedRoot]);
+      const mismatch2 = await runMismatch();
+      expect(mismatch2.status).toBe('warn');
+      expect((mismatch2.details?.sources ?? []).map(s => s.source)).toContain(gainedGitId);
+
+      const legacyRoot = repo();
+      writeFileSync(join(legacyRoot, '.gitignore'), '/.gbrain/\n');
+      const legacyId = await source(legacyRoot);
+      await cli(['rule', 'migrate', '--to', 'database', '--source', legacyId, '--yes']);
+      await cli(['rule', 'import', '--file', policyFile(), '--source', legacyId, '--yes']);
+      await engine.executeRaw("UPDATE access_policy_migrations SET receipts = '{}'::jsonb WHERE source_id = $1", [legacyId]);
+      expect(((await runMismatch()).details?.sources ?? []).map(s => s.source)).not.toContain(legacyId);
+
+      const lostGitId = await source(null);
+      await cli(['rule', 'import', '--file', policyFile(), '--source', lostGitId, '--yes']);
+      await writeAccessStore(engine, lostGitId, 'git');
+      expect(((await runMismatch()).details?.sources ?? []).map(s => s.source)).toContain(lostGitId);
     }, 120_000);
 
     test('with owner reads restricted, the preview says the owner loses the narrowed pages while the narrowing is pending', async () => {

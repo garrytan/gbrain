@@ -14,7 +14,7 @@
 
 import { VERSION } from '../version.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { gbrainPath, loadConfig } from '../core/config.ts';
+import { gbrainPath, isThinClient, loadConfig } from '../core/config.ts';
 import { LiveServeLockError, PgliteBusyError, peekLock } from '../core/pglite-lock.ts';
 import {
   acquireMigrationOrchestrationLock,
@@ -24,7 +24,7 @@ import {
   type MigrationOrchestrationLock,
 } from '../core/migration-orchestration-lock.ts';
 import { loadCompletedMigrations, appendCompletedMigration, type CompletedMigrationEntry } from '../core/preferences.ts';
-import { migrations, compareVersions, type Migration, type OrchestratorOpts } from './migrations/index.ts';
+import { migrations, compareVersions, type Migration, type OrchestratorOpts, type OrchestratorResult } from './migrations/index.ts';
 import { setRunEngineSharing, withRunEngineSession } from './migrations/run-engine.ts';
 import { migrationDeclinedError, readDeclinedMigrations, readHostWorkMigrations } from './migrations/opt-out.ts';
 import {
@@ -40,6 +40,7 @@ import {
   hostWorkOwedForVersion,
   hostWorkOwedMessage,
   MAX_CONSECUTIVE_PARTIALS,
+  trailingPartialCount,
   wedgedLedgerHint,
   type OwedConflict,
 } from '../core/migration-ledger.ts';
@@ -663,6 +664,50 @@ async function applyParsed(cli: ApplyMigrationsArgs, args: string[]): Promise<{ 
     return { exitCode: undefined };
   }
 
+  if (isThinClient(config)) {
+    let cleared = false;
+    if (!cli.list && !cli.dryRun) {
+      try {
+        cleared = clearThinClientStaleV06031(loadCompletedMigrations());
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const failure = opError(
+          'storage_error',
+          `Could not clear stale thin-client v0.60.31 migration ledger state: ${msg}`,
+          'Check write permissions on your local ~/.gbrain/migrations/completed.jsonl file, then re-run: gbrain post-upgrade',
+        );
+        if (cli.json) {
+          await writeJsonDocument(JSON.stringify({ status: 'repair_failed', installed, error: failure.message, recover: failure.suggestion }));
+        } else {
+          console.error(failure.message);
+          console.error(failure.suggestion);
+        }
+        return { exitCode: 1, failure };
+      }
+    }
+    const message = 'Thin-client install (no local database); host brain manages migrations.';
+    const sharedPreview = cli.dryRun && cli.specificMigration === '0.53.0'
+      ? await migrations.find(m => m.version === '0.53.0')?.preview?.({ dryRun: true, yes: cli.yes, noAutopilotInstall: cli.noAutopilotInstall })
+      : null;
+    if (cli.json) {
+      await writeJsonDocument(JSON.stringify({
+        status: 'skipped_thin_client',
+        installed,
+        previews: sharedPreview ? [{ version: '0.53.0', report: sharedPreview }] : [],
+        ...(cleared ? { cleared_stale_migrations: ['0.60.31'] } : {}),
+        message,
+      }));
+    } else {
+      if (cleared) console.error('Cleared stale thin-client partial ledger state for v0.60.31 (no local database on thin clients).');
+      if (sharedPreview && typeof sharedPreview === 'object' && 'pending_actions' in sharedPreview && Array.isArray((sharedPreview as { pending_actions?: unknown }).pending_actions)) {
+        for (const action of (sharedPreview as { pending_actions: string[] }).pending_actions) console.log(action);
+      } else {
+        console.log(message);
+      }
+    }
+    return { exitCode: 0 };
+  }
+
   if (cli.dryRun && (cli.forceRetry || cli.forceOrchestrator || cli.forceSchema || cli.forceAll)) {
     const would: string[] = [];
     if (cli.forceRetry) {
@@ -971,11 +1016,9 @@ async function runLockedMigrations(
         break;
       }
 
-      // Persist the terminal outcome. appendCompletedMigration no-ops when
-      // the last entry for this version is already 'complete' (idempotency
-      // guard), so repeated clean runs don't spam the ledger.
+      // Persist the terminal outcome (idempotent on 'complete'; thin-client skips stay unrecorded).
       try {
-        if (recordCheckpoint) appendCompletedMigration({
+        if (recordCheckpoint && !isThinClientSkip(result)) appendCompletedMigration({
           version: m.version,
           status: result.status, // 'complete' | 'partial'
           phases: result.phases,
@@ -1218,6 +1261,24 @@ function migrationConsentRequest(cli: ApplyMigrationsArgs, toRun: readonly Migra
     argv: ['gbrain', COMMAND, ...args.filter(a => a !== '--json')],
     preview_argv: ['gbrain', COMMAND, '--dry-run'],
   };
+}
+
+function isThinClientSkip(result: OrchestratorResult): boolean {
+  return result.phases.length > 0 && result.phases.every(p => p.status === 'skipped' && p.detail === 'thin_client');
+}
+
+function clearThinClientStaleV06031(completed: readonly CompletedMigrationEntry[]): boolean {
+  const byVersion = indexCompletedEntries([...completed]);
+  const status = ledgerStatusForVersion('0.60.31', byVersion);
+  if (status !== 'partial' && status !== 'wedged') return false;
+  const history = byVersion.get('0.60.31') ?? [];
+  const trailing = history.slice(history.length - trailingPartialCount(history));
+  const staleThinClient = trailing.length > 0 && trailing.every(
+    entry => !entry.phases?.length || entry.phases.every(p => p.status !== 'failed' || p.name === 'connect' || /No database URL|ECONNREFUSED|cannot connect|no local database/i.test(p.detail ?? '')),
+  );
+  if (!staleThinClient) return false;
+  appendCompletedMigration({ version: '0.60.31', status: 'retry', reason: 'thin_client_no_local_db' });
+  return true;
 }
 
 /** Exported for unit tests only. Do not use from production code. */

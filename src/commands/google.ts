@@ -226,6 +226,7 @@ interface PendingConnect {
    */
   client_secret?: string;
   client_mode?: 'personal' | 'byo';
+  account_scoped?: boolean;
   account_hint?: string;
   /** The account's grant generation when consent started (null: none on file). */
   prior_generation?: number | null;
@@ -335,7 +336,7 @@ function parseConnectFlags(args: string[]): ConnectFlags {
 async function resolveClientCreds(
   vault: CredentialVault,
   f: ConnectFlags,
-): Promise<{ client_id: string; client_secret: string } | null> {
+): Promise<{ client_id: string; client_secret: string; mode?: 'personal' | 'byo'; accountScoped?: boolean } | null> {
   // 1. Explicit JSON file / stdin contents.
   if (f.clientJson) {
     let raw: string;
@@ -364,8 +365,18 @@ async function resolveClientCreds(
       : undefined;
     return own ? { client_id: own.client_id, client_secret: own.client_secret } : null;
   }
+  const account = typeof f.reauth === 'string' ? f.reauth : f.account;
+  const existingEntry = account ? await vault.get(credentialId(GOOGLE_PROVIDER, account)) : null;
+  if (existingEntry?.meta.client_id && isGrantVault(vault)) {
+    const byId = await vault.getClientById(GOOGLE_PROVIDER, existingEntry.meta.client_id, account);
+    if (byId && (!byId.account || byId.account === account!.toLowerCase())) {
+      const mode: 'personal' | 'byo' = byId.mode ?? (existingEntry.meta.client_mode === 'personal' ? 'personal' : 'byo');
+      const accountScoped = Boolean(byId.account) || mode === 'personal';
+      return { client_id: byId.client_id, client_secret: byId.client_secret, mode, accountScoped };
+    }
+  }
   const existing = await vault.getClient(GOOGLE_PROVIDER);
-  if (existing) return { client_id: existing.client_id, client_secret: existing.client_secret };
+  if (existing) return { client_id: existing.client_id, client_secret: existing.client_secret, mode: 'byo', accountScoped: false };
   // 5. TTY prompt (readLineSafe returns '' immediately on non-TTY).
   const pastedId = await readLineSafe('Google OAuth client ID (or Enter to see setup steps): ', '', 120_000);
   if (pastedId.trim() !== '') {
@@ -379,6 +390,7 @@ interface ConsentClient {
   client_id: string;
   client_secret: string;
   mode: 'personal' | 'byo';
+  accountScoped?: boolean;
 }
 
 /**
@@ -402,7 +414,8 @@ async function finishConnect(
 ): Promise<CredentialEntry> {
   const clientId = client?.client_id;
   const email = knownEmail ?? (await proveGrantIdentity(tokens, clientId, fetchImpl));
-  if (f.account && email !== f.account) {
+  const expectedAccount = f.account ?? (typeof f.reauth === 'string' ? f.reauth : undefined);
+  if (expectedAccount && email !== expectedAccount) {
     // handleCredError is the single connect_error funnel emission point.
     throw new CredentialError('wrong_account_consented', undefined, `consented: ${email}`);
   }
@@ -448,7 +461,7 @@ async function finishConnect(
         client_id: client.client_id,
         client_secret: client.client_secret,
         created_at: nowIso,
-        ...(client.mode === 'personal' ? { account: email, mode: 'personal' as const } : {}),
+        ...(client.mode === 'personal' || client.accountScoped ? { account: email, mode: client.mode } : {}),
       }
     : undefined;
   let saved = entry;
@@ -555,6 +568,9 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
     if (f.importStdin) return await runGoogleImport(vault, f, fetchImpl, readFileSync(0, 'utf-8'));
     if (f.personal && !f.account) throw new CredentialError('personal_account_required');
     if (f.personal && f.via) throw new CredentialError('personal_account_required', ' (Personal mode uses your own client, never the gbrain.io relay; drop --via)');
+    if (typeof f.reauth === 'string' && f.account && f.reauth !== f.account) {
+      throw new CredentialError('wrong_account_consented', undefined, `--account ${f.account} conflicts with --reauth ${f.reauth}`);
+    }
     // Relay fast path (hosted verified client; tokens still stored locally).
     if (f.via) {
       // Token custody rides this URL: whatever host it names brokers the
@@ -605,7 +621,11 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
       // The consent is bound to the client it started with: its secret rides
       // in the pending record (older pending records fall back to the stored
       // provider-wide client, which then must be that same client).
-      const stored = pending.client_secret ? null : await vault.getClient(GOOGLE_PROVIDER);
+      const stored = pending.client_secret
+        ? null
+        : isGrantVault(vault)
+          ? await vault.getClientById(GOOGLE_PROVIDER, pending.client_id, pending.account_hint)
+          : await vault.getClient(GOOGLE_PROVIDER);
       const client = pending.client_secret
         ? { client_id: pending.client_id, client_secret: pending.client_secret }
         : stored && stored.client_id === pending.client_id ? stored : null;
@@ -627,9 +647,10 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
       // finishConnect's identity check unexamined.
       const fBound = !f.account && pending.account_hint ? { ...f, account: pending.account_hint } : f;
       const mode = pending.client_mode ?? 'byo';
+      const accountScoped = pending.account_scoped ?? (Boolean(stored?.account) || mode === 'personal');
       const fMode = mode === 'personal' ? { ...fBound, personal: true } : fBound;
       const entry = await finishConnect(
-        vault, fMode, tokens, { client_id: client.client_id, client_secret: client.client_secret, mode }, 'byo', fetchImpl,
+        vault, fMode, tokens, { client_id: client.client_id, client_secret: client.client_secret, mode, accountScoped }, 'byo', fetchImpl,
         undefined,
         // Step 1's (possibly narrowed) scope request is the fallback when the
         // token response carries no `scope`; never this invocation's default
@@ -670,12 +691,19 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
       setCliExitVerdict(2);
       return;
     }
-    const client: ConsentClient = { ...creds, mode: f.personal ? 'personal' : 'byo' };
+    const resolvedMode: 'personal' | 'byo' = f.personal ? 'personal' : (creds.mode ?? 'byo');
+    const client: ConsentClient = {
+      client_id: creds.client_id,
+      client_secret: creds.client_secret,
+      mode: resolvedMode,
+      accountScoped: f.personal || creds.accountScoped === true,
+    };
     // Refresh tokens are bound to the client that minted them: silently
     // replacing the stored client (stale env vars suffice) breaks every
     // sibling account's refresh with a misleading "revoked" diagnosis.
     // Warn loudly; proceeding is still legal (BYO users rotate clients).
-    const priorClient = f.personal ? null : await vault.getClient(GOOGLE_PROVIDER);
+    // GrantVault retains sibling accounts' issuing BYO clients; only legacy single-slot vaults replace them.
+    const priorClient = f.personal || isGrantVault(vault) ? null : await vault.getClient(GOOGLE_PROVIDER);
     if (priorClient && priorClient.client_id !== creds.client_id) {
       const accounts = await vault.list({ provider: GOOGLE_PROVIDER });
       if (accounts.length > 0) {
@@ -715,6 +743,7 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
         client_id: creds.client_id,
         client_secret: creds.client_secret,
         client_mode: client.mode,
+        ...(client.accountScoped ? { account_scoped: true } : {}),
         ...(accountHint ? { account_hint: accountHint } : {}),
         ...(priorGeneration !== undefined ? { prior_generation: priorGeneration } : {}),
         created_at: new Date().toISOString(),
@@ -1022,32 +1051,53 @@ export async function runGoogleDisconnect(args: string[]): Promise<void> {
     process.exit(2);
   }
   const vault = openVault();
-  const deleted = await vault.delete(credentialId(GOOGLE_PROVIDER, email));
-  if (purgeClient) {
-    // A Personal-mode account's own client goes with it; --purge-client also
-    // removes the provider-wide client, as before.
-    const fileVault = vault as { deleteAccountClient?: (provider: string, account: string) => Promise<boolean> };
-    if (fileVault.deleteAccountClient) await fileVault.deleteAccountClient(GOOGLE_PROVIDER, email);
-    await vault.deleteClient(GOOGLE_PROVIDER);
+  const credId = credentialId(GOOGLE_PROVIDER, email);
+  const atomicVault = vault as {
+    disconnectAccount?: (
+      id: string,
+      provider: string,
+      account: string,
+      purgeClient: boolean,
+    ) => Promise<{ disconnected: boolean; purgedClient: boolean }>;
+    deleteAccountClient?: (provider: string, account: string) => Promise<boolean>;
+  };
+  let disconnected: boolean;
+  let purgedClient = false;
+  if (atomicVault.disconnectAccount) {
+    ({ disconnected, purgedClient } = await atomicVault.disconnectAccount(credId, GOOGLE_PROVIDER, email, purgeClient));
+  } else {
+    disconnected = await vault.delete(credId);
+    if (purgeClient) {
+      const removedAccount = atomicVault.deleteAccountClient
+        ? await atomicVault.deleteAccountClient(GOOGLE_PROVIDER, email)
+        : false;
+      const removedWide = await vault.deleteClient(GOOGLE_PROVIDER);
+      purgedClient = removedAccount || removedWide;
+    }
   }
+  const ok = disconnected || purgedClient;
+  const status = disconnected ? 'disconnected' : purgedClient ? 'client_purged' : 'not_found';
+  const userMessage = disconnected
+    ? `Disconnected ${email}. To also revoke gbrain's access on Google's side: https://myaccount.google.com/permissions`
+    : purgedClient
+      ? `No active connection for ${email}; removed its saved OAuth client.`
+      : `No connection found for ${email}.`;
   emit(
     json,
     {
-      ok: deleted,
-      status: deleted ? 'disconnected' : 'not_found',
-      next_action: {
-        user_message: deleted
-          ? `Disconnected ${email}. To also revoke gbrain's access on Google's side: https://myaccount.google.com/permissions`
-          : `No connection found for ${email}.`,
-      },
+      ok,
+      status,
+      next_action: { user_message: userMessage },
     },
     [
-      deleted
+      disconnected
         ? `Disconnected ${email}. Tokens removed locally.\nTo revoke on Google's side too: https://myaccount.google.com/permissions`
-        : `No connection found for ${email}.`,
+        : purgedClient
+          ? `No active connection for ${email}; removed its saved OAuth client.`
+          : `No connection found for ${email}.`,
     ],
   );
-  if (!deleted) setCliExitVerdict(1);
+  if (!ok) setCliExitVerdict(1);
 }
 
 // ── entry ────────────────────────────────────────────────────────────────────

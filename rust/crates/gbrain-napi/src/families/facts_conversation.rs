@@ -48,6 +48,19 @@ impl Brain {
         })
     }
 
+    /// `lockPageById(pageId)`: holds the page lock through the serialized store write.
+    #[napi]
+    pub fn lock_page_by_id<'env>(
+        &self,
+        env: &'env Env,
+        page_id: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let page_id: u64 = required(page_id, "lockPageById pageId")?;
+            s.lock_page_by_id(page_id)
+        })
+    }
+
     /// `listHeldFactSlots`: resolves `{ entity_slug, dimension, value_hash, valid_from }` rows.
     #[napi]
     pub fn list_held_fact_slots<'env>(
@@ -165,7 +178,7 @@ impl Brain {
         })
     }
 
-    /// `narrowConversationExpiredCopies`: resolves once the page's wider expired extractor copies of the named claims are private.
+    /// `narrowConversationExpiredCopies`: resolves once every wider extractor copy of the named claims is private.
     #[napi]
     pub fn narrow_conversation_expired_copies<'env>(
         &self,

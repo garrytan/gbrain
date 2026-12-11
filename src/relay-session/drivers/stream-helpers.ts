@@ -48,7 +48,7 @@ export interface RelayV2DriverApprovalEvent {
 export interface RelayV2DriverDescriptor {
   driver_id: string;
   harness_id: string;
-  protocol: 'acp-stdio' | 'claude-cli' | 'codex-app-server';
+  protocol: 'acp-stdio' | 'claude-cli' | 'codex-app-server' | 'opencode-v2' | 'hermes-gateway-v1' | 'openclaw-gateway-v4';
   acp_protocol_version?: '1' | '2';
   protocol_version?: string;
   schema_hash?: string;
@@ -90,6 +90,7 @@ export interface RelayV2SessionReconcileReport {
   pid: number | null;
   active_turn_id: string | null;
   last_stop_reason: string | null;
+  confirmed_command_id?: string;
 }
 
 export interface RelayV2ApprovalResolveInput {
@@ -103,6 +104,7 @@ export interface RelayV2ApprovalResolveInput {
 
 export interface RelayV2ApprovalResolveOutcome {
   ok: boolean;
+  outcomeUnknown?: boolean;
   error?: string;
 }
 
@@ -127,9 +129,11 @@ export interface RelayV2ManagedSession {
     opts?: { waitForTurnCompletion?: boolean; turnId?: string; expectedTurnId?: string; timeoutMs?: number },
   ): Promise<RelayV2SessionSteerResult>;
   interruptTurn(timeoutMs?: number): Promise<boolean>;
-  resolveApprovalDetailed(input: RelayV2ApprovalResolveInput): RelayV2ApprovalResolveOutcome;
+  resolveApprovalDetailed(input: RelayV2ApprovalResolveInput): RelayV2ApprovalResolveOutcome | Promise<RelayV2ApprovalResolveOutcome>;
   reconcile(): RelayV2SessionReconcileReport;
+  reconcileWithServer?(commandIdempotencyKey?: string | null): Promise<{ outcome: RelayV2SessionReconcileReport['outcome']; native_session_id?: string | null; command_confirmed?: boolean; detail?: string }>;
   stopGraceful(graceMs?: number): Promise<{ stopped: boolean; exitCode: number | null; signal: NodeJS.Signals | null }>;
+  disposeLocalTransport?(): void;
   killImmediateSync(reason?: string): void;
 }
 

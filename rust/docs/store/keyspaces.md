@@ -2,7 +2,7 @@
 
 `gbrain_store::keyspaces` lists every top-level key tag of `keys.rs`: the tag, the family that owns
 every byte after it, what its records are and, for the families whose next byte names a record kind
-(`A` takes, `R` keyword, `a` telemetry), those kinds. The addon returns it from `brain.keyspaces()`
+(`F` facts, `A` takes, `R` keyword, `a` telemetry), those kinds. The addon returns it from `brain.keyspaces()`
 as `{ format_version, keyspaces: [{ tag, family, records, kinds: [{ kind, name }] }] }`.
 
 It describes what kinds of record this store format keeps, not what one brain holds. It changes
@@ -31,7 +31,7 @@ under the family `core`.
 ## Record kinds added inside a tag
 
 A new record kind under an existing tag changes no catalog entry: the catalog lists tags, and a kind byte only for
-`A`, `R` and `a`. Each such kind is registered here with the format it came in at.
+`F`, `A`, `R` and `a`. Each such kind is registered here with the format it came in at.
 
 | Tag | Kind | Records | Since |
 | --- | --- | --- | --- |

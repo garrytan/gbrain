@@ -8,7 +8,8 @@ import { isAbsolute } from 'node:path';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, OperationError, verbError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { enforceClientSlugFence, enforceSubagentSlugFence, validatePageSlug } from '../ops/context.ts';
+import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope, validatePageSlug } from '../ops/context.ts';
+import { hasScope } from '../scope.ts';
 import { isNullLikeEntity } from '../facts/write-single.ts';
 import { isFactWithdrawn, planFactWithdrawal } from '../facts/withdrawal.ts';
 import { inferFactSubject, isEntityInferenceEnabled, type InferredVia } from '../facts/subject-infer.ts';
@@ -32,12 +33,13 @@ import { prepareMemoryMutation } from './memory-prepare.ts';
 import { ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies } from './forget-prepare.ts';
 import { callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { resolveReadEligibility } from '../eligibility/policy.ts';
+import { READ_POLICY_KEY, resolveReadEligibility } from '../eligibility/policy.ts';
 import { callerMember, factVisibilitySql, memberFactPage, memberPageIsOwn, memberPageNotOwned, memberPageSlug, ownMemberFactIds, scopePageIsShared, scopePageNotShared, SCOPE_PAGE_SLUG } from '../access/member-facts.ts';
 import { perCallWriteSource } from '../access/attest-sources.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { isGitCheckoutRoot } from '../git-checkout.ts';
-import { entityPageMissingNotice } from '../interop-notices.ts';
+import { crossEntityDuplicateNotice, entityPageMissingNotice } from '../interop-notices.ts';
+import { findCrossEntityDuplicates } from '../facts/cross-entity-duplicate.ts';
 
 import { otherMemberSubject, ownerSpeaksForItself, peoplePageMember } from '../access/member-facts.ts';
 import { isDerivationPrivate } from '../search/private-visibility.ts';
@@ -243,7 +245,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   params = screened.params;
   const { visibility: _defaulted, ...withoutDefault } = params;
   const sub = await submission(ctx, 'remember', params, opts.visibilityDefaulted ? withoutDefault : params);
-  if (sub.prior) { const prior = sub.prior; const settled = await waitForWrite(ctx.engine, prior, ctx.config, waitMs ?? ctx.writeWaitMs); return rememberLanded(ctx, settled, throwIfHeld(withRememberTarget(prior, () => writeResponse(settled)))); }
+  if (sub.prior) { const prior = sub.prior; const settled = await waitForWrite(ctx.engine, prior, ctx.config, waitMs ?? ctx.writeWaitMs); return rememberLanded(ctx, settled, throwIfHeld(withRememberTarget(prior, () => writeResponse(settled))), { replay: true }); }
   const { p, sourceId, principal, callerIntent, requestId, clientRequestId } = sub;
   const [source] = await ctx.engine.executeRaw<RememberSource & { role: string | null }>(
     "SELECT incarnation,archived,local_path,config->>'kind' AS kind,config->>'role' AS role FROM sources WHERE id=$1", [sourceId]);
@@ -339,8 +341,27 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
  * GST-2492: on a strict git-canonical source the fact is held on memory/unattributed instead (`authority.heldFor`), so
  * the reply names that page and the notice says it is committed and when it moves.
  */
-async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationContext, row: WriteRequest, response: T): Promise<T> {
-  const intent = row.intent as { visibility?: unknown; fence?: unknown; entity_slug?: unknown } | null;
+function callerCanReadWriteSource(ctx: OperationContext, sourceId: string): boolean {
+  if (ctx.remote === false) return true;
+  const auth = ctx.auth;
+  if (auth) {
+    if (auth.grantProjectionDegraded || auth.fenceProjectionDegraded || auth.sourceActive === false) return false;
+    if (!hasScope(auth.scopes, 'read')) return false;
+    if (auth.allowedOperations != null && !auth.allowedOperations.includes('recall')) return false;
+  }
+  if (currentCallerAccess().actor && !auth?.attest?.ops.includes('recall')) return false;
+  try {
+    const scope = federatedSearchScope(ctx, sourceId);
+    if (scope.sourceIds) return scope.sourceIds.includes(sourceId);
+    return scope.sourceId === sourceId;
+  // silent-read-ok: fail closed when source scope cannot be resolved
+  } catch {
+    return false;
+  }
+}
+
+async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationContext, row: WriteRequest, response: T, opts: { replay?: boolean } = {}): Promise<T> {
+  const intent = row.intent as { visibility?: unknown; fence?: unknown; entity_slug?: unknown; fact?: unknown; member_page?: unknown } | null;
   if (row.authority.heldFor) ctx.emitNotice?.(entityPageMissingNotice(row.source_id, row.authority.heldFor,
     { slug: row.slug, committed: (response.persistence as { mode?: unknown } | undefined)?.mode === 'filesystem' }));
   if ((response.write_through as { skipped?: unknown } | undefined)?.skipped === 'entity_page_missing' && typeof intent?.entity_slug === 'string') {
@@ -350,6 +371,35 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
     // The checkout itself must be the repository: a folder that merely sits under one (a home directory kept in Git) is not.
     if (binding?.canonical_git === true || binding?.git_durability === 'enabled' || root && isGitCheckoutRoot(root)) {
       ctx.emitNotice?.(entityPageMissingNotice(row.source_id, intent.entity_slug));
+    }
+  }
+  const savedStatus = response.status;
+  const savedId = Number(response.id);
+  const effectiveVisibility: 'world' | 'private' = response.held || intent?.visibility === 'private' ? 'private' : 'world';
+  if (!opts.replay && ctx.emitNotice && !response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string' && callerCanReadWriteSource(ctx, row.source_id)) {
+    const savedEntity = typeof response.entity_slug === 'string' ? response.entity_slug : null;
+    const eligibility = await ctx.engine.getConfig(READ_POLICY_KEY)
+      .then(raw => resolveReadEligibility(ctx, { config: { mode: raw?.trim().toLowerCase() === 'filter' ? 'filter' : 'label', activation: 'allow' } }))
+      // silent-read-ok: fail closed (skip advisory lookup) if trust read policy cannot be read strictly so filter mode and caller trust floor are never dropped
+      .catch(() => null);
+    const dupes = eligibility === null ? [] : await findCrossEntityDuplicates(ctx.engine, {
+      sourceId: row.source_id,
+      savedId,
+      fact: intent.fact,
+      entitySlug: savedEntity,
+      visibility: effectiveVisibility,
+      remote: ctx.remote !== false,
+      memberPageSlug: intent.member_page === true ? row.slug : null,
+      slugPrefixes: ctx.auth?.boundSlugPrefixes ?? row.authority.slugPrefixes ?? null,
+      eligibility,
+    });
+    if (dupes.length > 0) {
+      ctx.emitNotice(crossEntityDuplicateNotice({
+        sourceId: row.source_id,
+        savedId: response.id as string | number,
+        savedEntity,
+        matches: dupes,
+      }));
     }
   }
   return { ...response, ...(intent?.fence === true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };

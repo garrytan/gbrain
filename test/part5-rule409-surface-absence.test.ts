@@ -10,6 +10,17 @@ import { interfaceMethods } from './engine-parity/coverage.ts';
 
 const historicalNames = fixture.names;
 const PART6_ALLOWED = ['readChatUsage', 'renameSource'];
+// Part 7a's Chronicle typed members, exposed on BrainEngine with the retirement mirrors: the judge
+// slot reservation and its counters, the pending-auto row read, the activation stamp insert, the
+// backfill page batch, and the truth-lead read (each served on all three engines).
+const PART7A_CHRONICLE_ALLOWED = [
+  'countRecentChronicleReservations',
+  'hasPendingAutoChronicleRow',
+  'insertConfigIfAbsent',
+  'readChronicleBackfillBatch',
+  'readPageTruthLead',
+  'reserveChronicleJudgeSlot',
+];
 const C1A_ALLOWED = [
   'admitJob',
   'advanceEffectRow',
@@ -62,5 +73,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED])].sort());
 });

@@ -136,7 +136,7 @@ async function eachStaleFactBatch(engine: BrainEngine, plan: EmbeddingMigrationP
     const rows = await engine.executeRaw<FactRow>(`SELECT f.id::text AS id, f.source_id, f.fact FROM facts f
       ${factFingerprintsLateralSql('f', 'fp')}
       WHERE ($1::text IS NULL OR f.source_id=$1) AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
-        AND ${notWithdrawnEmbeddingFactSql('fp')}
+        AND ${notWithdrawnEmbeddingFactSql('fp', { sourceParam: '$1' })}
         AND (f.source_id > $5 OR (f.source_id = $5 AND f.id > $6::bigint))
       ORDER BY f.source_id, f.id LIMIT ${SCAN_PAGE}`,
     [null, [...AUDIT_ROW_SOURCES], plan.to_model, plan.to_dims, after.source, after.id]);

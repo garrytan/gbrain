@@ -1,4 +1,10 @@
 import * as segmentedReads from './segmented-reads.ts';
+import * as factsTrustReads from './facts-trust-reads.ts';
+import * as repairApplies from './repair-applies.ts';
+import * as part7Facts from './part7-facts.ts';
+import * as chronicleReads from './chronicle-reads.ts';
+import * as chronicleLedger from './chronicle-ledger.ts';
+import * as track2Repair from './track2-repair.ts';
 import * as catalogHoldTriple from './catalog-hold-triple.ts';
 import * as poolPairs from './pool-pairs.ts';
 import * as originPurgeReads from './origin-purge-reads.ts';
@@ -147,6 +153,13 @@ import * as contentSetup from './content-setup.ts';
 const initSchema: StoreMember<[], void> = async (brain) => markSchemaInitialised(brain);
 
 const BASE_STORE_MEMBERS = {
+  ...part7Facts,
+  ...chronicleReads,
+  ...chronicleLedger,
+  ...track2Repair,
+  ...factsTrustReads,
+  ...repairApplies,
+
   ...segmentedReads,
   ...catalogHoldTriple,
   initSchema,

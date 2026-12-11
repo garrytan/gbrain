@@ -17,7 +17,7 @@
  * `--json` prints one document on stdout; progress goes to stderr.
  */
 import { cliRenderContext, shellQuote, type Effect } from '../core/agent-output.ts';
-import { buildConsentRefusal, isConsentRefusal, printConsentRefusal, requireConsent, type ConsentRequest } from '../core/consent.ts';
+import { buildConsentRefusal, isConsentRefusal, printConsentRefusal, recordConfirmedDestructiveConsent, requireConsent, type ConsentRequest } from '../core/consent.ts';
 import { loadConfigFileOnly, type GBrainConfig } from '../core/config.ts';
 import { cliOptsToProgressOptions, getCliOptions } from '../core/cli-options.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
@@ -277,6 +277,7 @@ function orchestratorOptions(a: GraduationArgs, url: string | undefined, extra: 
 }
 
 function successDoc(receipt: GraduationReceipt) {
+  const { alreadyGraduated: _alreadyGraduated, ...publicReceipt } = receipt;
   return {
     schema_version: 1 as const,
     status: 'graduated' as const,
@@ -285,7 +286,7 @@ function successDoc(receipt: GraduationReceipt) {
     target: receipt.targetDisplayUrl ?? null,
     retained_path: receipt.retainedPath ?? null,
     doctor: receipt.doctor ?? null,
-    receipt,
+    receipt: publicReceipt,
     credentials: CREDENTIALS_NOTE,
     next_steps: [{ argv: ['gbrain', 'mcp', 'expose'], command: 'gbrain mcp expose', why: 'Share this brain with agents on other machines (multi-machine use).' }],
     ...(receipt.serveHandoff ? { mcp_client_restart: MCP_RESTART_NOTE } : {}),
@@ -397,6 +398,9 @@ export async function runMigrateGraduation(args: readonly string[], deps: Gradua
       emit({ schema_version: 1, status: 'rolled_back', state: 'rolled_back', run_id: receipt.runId, receipt },
         `Rolled back (run ${receipt.runId}): the interrupted rollback finished and the PGLite brain is authoritative again.\n`);
       return 0;
+    }
+    if (receipt.state === 'authoritative' && !receipt.alreadyGraduated) {
+      recordConfirmedDestructiveConsent('migrate', ['egress', 'destructive']);
     }
     emit(successDoc(receipt), successLines(receipt));
     return 0;

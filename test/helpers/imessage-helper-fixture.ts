@@ -29,6 +29,12 @@ export interface FakeHelper {
   down?: boolean;
   /** Rewrites each /v1/imessage/threads row, to exercise a helper whose wire shape drifted. */
   threadRow?: (row: Record<string, unknown>) => Record<string, unknown>;
+  /** Simulates an older helper that ignores active_since and enforces the limit cap. */
+  legacy?: boolean;
+  /** Recorded query params for /v1/imessage/threads requests. */
+  listQueries?: URLSearchParams[];
+  /** Recorded query params for /v1/imessage/thread requests. */
+  detailQueries?: URLSearchParams[];
 }
 
 export const HELPER_TEST_TOKEN = 'helper-test-token-0001';
@@ -60,21 +66,34 @@ export function helperFetch(fake: FakeHelper) {
     if (fake.problem) return problem(fake.problem);
     const p = u.searchParams;
     if (u.pathname === '/v1/imessage/threads') {
-      const limit = Number(p.get('limit') ?? 30);
-      const last = (c: FakeChat) => Math.max(0, ...c.messages.map(m => m.at));
-      const data = [...fake.chats].sort((a, b) => last(b) - last(a)).slice(0, limit).map(c => ({
+      fake.listQueries?.push(p);
+      const bound = fake.legacy ? null : p.get('active_since');
+      const activeSince = bound === null ? null : Date.parse(bound);
+      const limit = Number(p.get('limit') ?? (activeSince === null ? 30 : 200));
+      const afterKey = activeSince === null ? null : p.get('after_key')?.toLowerCase() ?? null;
+      const last = (c: FakeChat) => c.messages.reduce((max, m) => Math.max(max, m.at), -Infinity);
+      const recent = activeSince === null
+        ? [...fake.chats].sort((a, b) => last(b) - last(a))
+        : fake.chats.filter(c => last(c) >= activeSince && (afterKey === null || c.threadId.toLowerCase() > afterKey))
+          .sort((a, b) => a.threadId.toLowerCase().localeCompare(b.threadId.toLowerCase()));
+      const listed = recent.slice(0, limit);
+      const hasMore = activeSince !== null && listed.length < recent.length;
+      const nextCursor = hasMore ? listed.at(-1)!.threadId.toLowerCase() : undefined;
+      const data = listed.map(c => ({
         thread_id: c.threadId, chat_rowids: [1], chat_guids: [`chat-${c.threadId}`], display_name: c.displayName, participant_count: c.participants.length,
-        participants: c.participants, is_group: !!c.isGroup, service: 'iMessage', ...(c.messages.length ? { last_message_at: iso(last(c)) } : {}) })).map(row => fake.threadRow?.(row) ?? row);
-      return json({ data, meta: { count: data.length, undecodable: 0 } });
+        participants: c.participants, is_group: !!c.isGroup, service: 'iMessage', ...(c.messages.length ? { last_message_at: iso(last(c)) } : {}),
+        ...(activeSince === null ? {} : { first_active_rowid: c.messages.reduce((min, m) => m.at >= activeSince ? Math.min(min, m.rowid) : min, Infinity) }) })).map(row => fake.threadRow?.(row) ?? row);
+      return json({ data, meta: { count: data.length, undecodable: 0, ...(activeSince === null ? {} : { active_since: iso(activeSince), has_more: hasMore, ...(nextCursor ? { next_cursor: nextCursor } : {}) }) } });
     }
     if (u.pathname === '/v1/imessage/thread') {
+      fake.detailQueries?.push(p);
       const chat = fake.chats.find(c => c.threadId === p.get('thread_id'));
       if (!chat) return problem('not_found');
       const sinceRowid = p.has('since_rowid') ? Number(p.get('since_rowid')) : null;
       const since = p.has('since_iso') ? Date.parse(p.get('since_iso')!) : null;
       const limit = Math.min(Number(p.get('limit') ?? 50), fake.pageSize ?? 500);
       const all = [...chat.messages].sort((a, b) => a.rowid - b.rowid)
-        .filter(m => (sinceRowid === null || m.rowid > sinceRowid) && (since === null || m.at >= since));
+        .filter(m => (sinceRowid === null || m.rowid > sinceRowid) && (since === null || m.at > since));
       const page = all.slice(0, limit);
       const hasMore = all.length > limit;
       return json({ data: { contact: chat.displayName, thread_id: chat.threadId, is_group: !!chat.isGroup, messages: page.map(m => wire(m, chat)) },

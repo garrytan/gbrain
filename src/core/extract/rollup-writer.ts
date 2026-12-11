@@ -27,6 +27,7 @@
  * (UPSERT is atomic per row).
  */
 
+import type { Action } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 
@@ -83,11 +84,15 @@ export function haltReasonsWithUnknown(haltCount: number, recorded: Record<strin
  * whose schema is behind v239 has no column: every halt then reads as
  * `unknown` (a backfill never runs; `unknown` is computed on read).
  */
-export async function readRecordedHaltReasons7d(engine: Pick<BrainEngine, 'executeRaw'>): Promise<Map<string, Record<string, number>>> {
+export async function readRecordedHaltReasons7d(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  recent?: Map<string, Record<string, number>>,
+): Promise<Map<string, Record<string, number>>> {
   const recorded = new Map<string, Record<string, number>>();
   try {
-    const rows = await engine.executeRaw<{ kind: string; reason: string; n: number | string }>(
-      `SELECT r.kind, e.key AS reason, SUM(e.value::int) AS n
+    const rows = await engine.executeRaw<{ kind: string; reason: string; n: number | string; recent_n?: number | string }>(
+      `SELECT r.kind, e.key AS reason, SUM(e.value::int) AS n,
+              COALESCE(SUM(e.value::int) FILTER (WHERE r.day >= (now() AT TIME ZONE 'UTC')::date - 1), 0) AS recent_n
          FROM extract_rollup_7d r, jsonb_each_text(r.halt_reasons) e
         WHERE r.day >= (now() AT TIME ZONE 'UTC')::date - 7
         GROUP BY r.kind, e.key`, []);
@@ -95,11 +100,59 @@ export async function readRecordedHaltReasons7d(engine: Pick<BrainEngine, 'execu
       const perKind = recorded.get(row.kind) ?? {};
       perKind[row.reason] = Number(row.n) || 0;
       recorded.set(row.kind, perKind);
+      const recentCount = Number(row.recent_n) || 0;
+      if (recent && recentCount > 0) {
+        const recentKind = recent.get(row.kind) ?? {};
+        recentKind[row.reason] = recentCount;
+        recent.set(row.kind, recentKind);
+      }
     }
   } catch (err) {
     if (!isMissingSchemaObject(err, 'column', 'halt_reasons')) throw err;
   }
   return recorded;
+}
+
+/**
+ * #10892: returns a paging `fail` extract_health check when any extraction kind has repeated recent
+ * `provider_auth` halts (>=2 in the last 2 UTC days) with zero completed rounds in that window.
+ * Ordinary halt-rate warnings, single transient auth blips, historical outages, and recovered kinds
+ * return null so callers keep their non-paging `warn` / `ok` verdict.
+ */
+export function activeProviderAuthOutageCheck(
+  kinds: ReadonlyArray<{ kind: string; halt_rate: number; [key: string]: unknown }>,
+  recentReasons: ReadonlyMap<string, Record<string, number>>,
+  recentCompletedByKind: ReadonlyMap<string, number>,
+  totalRollupFailures: number,
+  verify: Action['verify'],
+) {
+  const outages = kinds
+    .map(k => ({ kind: k.kind, recent_auth_halts: recentReasons.get(k.kind)?.provider_auth ?? 0, recent_completed: recentCompletedByKind.get(k.kind) ?? 0 }))
+    .filter(k => k.recent_auth_halts >= 2 && k.recent_completed === 0);
+  if (!outages.length) return null;
+  const summary = outages.map(o => `${o.kind}=${o.recent_auth_halts} provider_auth halt(s)`).join(', ');
+  return {
+    name: 'extract_health',
+    status: 'fail' as const,
+    message: `Extraction halted on provider authentication errors (${summary}; 0 completed rounds in the last 2 UTC days). Re-authenticate the configured provider (for claude-cli, run claude auth login or sign in to claude) and verify with gbrain models doctor --json.`,
+    details: {
+      schema_version: 1,
+      code: 'extract_provider_auth_outage',
+      auth_outage_kinds: outages.map(o => ({ kind: o.kind, provider_auth_halts_recent: o.recent_auth_halts })),
+      kinds,
+      rollup_write_failures_7d: totalRollupFailures,
+    },
+    fix: {
+      argv: ['gbrain', 'models', 'doctor', '--json'],
+      consent: [],
+      actor: 'user',
+      requires_exclusive: false,
+      why: 'Probes configured model providers (read-only) to confirm which login or API key expired; for claude-cli, sign back in to the claude CLI.',
+      user_message: `Extraction is halted on provider authentication errors (${summary}) with zero completed rounds recently. Sign back in to the configured provider (for claude-cli, run claude auth login) or refresh its API key, then run gbrain models doctor --json.`,
+      verify,
+      docs: 'docs/ai-providers/claude-cli.md',
+    } satisfies Action,
+  };
 }
 
 /** The most frequent halt reason, `unknown` included, or null without halts. */

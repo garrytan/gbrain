@@ -54,7 +54,7 @@ export async function holdingHome(engine: BrainEngine, sourceId: string, entity:
   if ((await getWorktreeBinding(engine, sourceId))?.canonical_git !== true) return null;
   if (/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true')) return null;
   if (entity !== null && entity !== UNATTRIBUTED_MEMORY_SLUG
-    && (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NOT NULL', [sourceId, entity])).length) return null;
+    && await engine.heldEntityPageDeleted(sourceId, entity)) return null;
   return holdingPageFor(engine, sourceId, entity);
 }
 
@@ -83,7 +83,7 @@ export async function holdingPageFor(engine: BrainEngine, sourceId: string, enti
  * the candidates are named. Null: no page yet.
  */
 export async function heldFactTarget(engine: BrainEngine, sourceId: string, key: string): Promise<{ slug: string } | { ambiguous: string[] } | null> {
-  if ((await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, key])).length) return { slug: key };
+  if (await engine.heldTargetPageLive(sourceId, key)) return { slug: key };
   if (key.includes('/')) return null;
   const { entityReferenceCandidates, resolveStrictEntityReference } = await import('../entities/resolve.ts');
   const strict = await resolveStrictEntityReference(engine, sourceId, key, { sameName: true });
@@ -220,12 +220,8 @@ export function heldMoveIncomplete(held: Pick<HeldFactMoveOutcome, 'segmented_pa
 export async function moveRuledSharedHeld(engine: BrainEngine, sourceId: string): Promise<HeldFactMoveOutcome | null> {
   const budget = await syncPreparationBudgetMs(engine);
   const planning = planningView(engine, Date.now() + budget);
-  const [due] = await planning.executeRaw<{ due: boolean }>(`SELECT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1
-      AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = $1 AND ${holdingSlugSql('hp.slug')})
-      AND f.row_num IS NOT NULL AND f.dimension IS NULL AND f.entity_slug IS NOT NULL AND NOT ${holdingSlugSql('f.entity_slug')}
-      AND (NOT COALESCE(gbrain_access_folder_rules(f.source_id, f.entity_slug), '{}') <@ COALESCE(gbrain_access_folder_rules(f.source_id, f.source_markdown_slug), '{}')
-        OR (gbrain_access_pending_covers(f.source_id, f.entity_slug) AND NOT gbrain_access_pending_covers(f.source_id, f.source_markdown_slug)))) AS due`, [sourceId]);
-  return due?.due ? moveHeldFacts(engine, sourceId, { planning, timeoutMs: budget }) : null;
+  const due = await planning.heldMoveDue(sourceId);
+  return due ? moveHeldFacts(engine, sourceId, { planning, timeoutMs: budget }) : null;
 }
 
 /**
@@ -237,19 +233,33 @@ function planningView(engine: BrainEngine, deadlineAt: number): BrainEngine {
   if (engine.kind !== 'postgres') return engine;
   // #6040: the deadline also ends the wait for a free connection, which reads queued on the same lock can hold (#8155).
   const deadline = AbortSignal.timeout(Math.max(1, deadlineAt - Date.now()));
+  // The bounded raw read every planned statement runs through: the pre-check, the statement timeout and the signal.
+  const boundedRaw = async (sql: string, params?: unknown[], opts?: Parameters<BrainEngine['executeRaw']>[2]) => {
+    if (Date.now() >= deadlineAt) throw new PreparationDeadlineError('held_move_plan', null);
+    const signal = opts?.signal ?? deadline;
+    try { return await engine.executeRaw(sql, params, { ...opts, timeoutMs: Math.max(1, deadlineAt - Date.now()), signal }); } catch (error) {
+      if (isStatementTimeout(error)) throw new PreparationDeadlineError('held_move_plan', error.code, error);
+      if (!opts?.signal && (signal.aborted || (isConnectionEnd(error) && Date.now() >= deadlineAt))) throw new PreparationDeadlineError('held_move_plan', null, error);
+      throw error;
+    }
+  };
   const view: BrainEngine = registerEngineView(new Proxy(engine, { get(target, key) {
-    if (key === 'executeRaw') return async (sql: string, params?: unknown[], opts?: Parameters<BrainEngine['executeRaw']>[2]) => {
-      if (Date.now() >= deadlineAt) throw new PreparationDeadlineError('held_move_plan', null);
-      const signal = opts?.signal ?? deadline;
-      try { return await target.executeRaw(sql, params, { ...opts, timeoutMs: Math.max(1, deadlineAt - Date.now()), signal }); } catch (error) {
-        if (isStatementTimeout(error)) throw new PreparationDeadlineError('held_move_plan', error.code, error);
-        if (!opts?.signal && (signal.aborted || (isConnectionEnd(error) && Date.now() >= deadlineAt))) throw new PreparationDeadlineError('held_move_plan', null, error);
-        throw error;
-      }
-    };
+    if (key === 'executeRaw') return boundedRaw;
     const value = Reflect.get(target, key, target);
     // The alias read runs on the engine's own executeRaw: bound to the view, it takes the deadline too.
     if (key === 'resolveAliases') return value.bind(view);
+    // A typed member the planner calls (the due check, holdingHome's deleted-entity check, heldFactTarget's live-page
+    // check) runs its statement on the engine's own executor (`engineSql`), which the `executeRaw` branch above does
+    // not see. Give the member a view whose executor is the bounded raw read, so each check keeps the deadline exactly
+    // as its master `executeRaw` did (#6318).
+    if (key === 'heldMoveDue' || key === 'heldEntityPageDeleted' || key === 'heldTargetPageLive') {
+      const bounded = Object.create(target) as BrainEngine;
+      const boundedSql = () => ({ ...Reflect.get(target, 'engineSql', target), executeRaw: boundedRaw });
+      // The facade prefers Postgres's read-write retry executor (`autocommitSql`) when the engine has one; bound both.
+      Object.defineProperty(bounded, 'engineSql', { get: boundedSql });
+      Object.defineProperty(bounded, 'autocommitSql', { get: boundedSql });
+      return (value as (...args: unknown[]) => unknown).bind(bounded);
+    }
     if (key === 'getConfig') return async (name: string) => {
       const held = await requestConfigValue(target, name);
       if (held !== undefined) return held;

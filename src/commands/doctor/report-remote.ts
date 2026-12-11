@@ -11,7 +11,7 @@
  */
 import type { BrainEngine } from '../../core/engine.ts';
 import { LATEST_VERSION } from '../../core/migrate.ts';
-import { loadConfig } from '../../core/config.ts';
+import { isThinClient, loadConfig } from '../../core/config.ts';
 import { loadCompletedMigrations } from '../../core/preferences.ts';
 import { hostWorkOwedForVersion, hostWorkOwedMessage, indexCompletedEntries, isFreshInstallStamp, migrationLedgerSummary, trailingPartialCount } from '../../core/migration-ledger.ts';
 import { VERSION } from '../../version.ts';
@@ -246,8 +246,12 @@ export async function doctorReportRemote(
       if (partialCount >= 3) wedged.push(v);
     }
     const newestRun = completedVersions.reduce<string | null>((a, v) => (a === null || compareVersions(v, a) > 0 ? v : a), null);
-    const pending = completed.length === 0 ? [] : migrationLedgerSummary(VERSION).pending.filter(v =>
-      (newestRun !== null && compareVersions(v, newestRun) < 0) || history.get(v)?.at(-1)?.status === 'retry');
+    const thinNow = isThinClient(loadConfig());
+    const pending = completed.length === 0 ? [] : migrationLedgerSummary(VERSION).pending.filter(v => {
+      const last = history.get(v)?.at(-1);
+      if (thinNow && last?.status === 'retry' && last.reason === 'thin_client_no_local_db') return false;
+      return (newestRun !== null && compareVersions(v, newestRun) < 0) || last?.status === 'retry';
+    });
     if (wedged.length > 0) {
       const cmd = wedged.map(v => `gbrain apply-migrations --force-retry ${v}`).join(' && ');
       checks.push({

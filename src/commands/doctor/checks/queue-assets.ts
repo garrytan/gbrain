@@ -113,36 +113,64 @@ async function runIndexAudit(ctx: DoctorContext): Promise<Check[]> {
       });
     } else {
       try {
-        // #9966: an index backing a PRIMARY KEY or UNIQUE constraint enforces it on every write, which
-        // pg_stat_user_indexes never counts as a scan, so it is not a zero-read candidate. #10413: only one ready for writes
-        // enforces it; a CREATE UNIQUE INDEX CONCURRENTLY that failed before then keeps indisunique, enforces nothing and is listed.
-        // #10512: an unusable index (a failed or dropping build) is usually tiny, so it sorts first and is marked; the size cap must not bury it.
-        const rows = await engine.executeRaw<{ index: string; size: string; usable: boolean }>(`
-          SELECT s.schemaname, s.relname AS table, s.indexrelname AS index,
-                 s.idx_scan, pg_size_pretty(pg_relation_size(s.indexrelid)) AS size,
-                 (i.indisvalid AND i.indisready AND i.indislive) AS usable
-            FROM pg_stat_user_indexes s
-            JOIN pg_index i ON i.indexrelid = s.indexrelid
-           WHERE s.schemaname = 'public'
-             AND s.idx_scan = 0
-             AND NOT ((i.indisprimary OR i.indisunique) AND i.indisready AND i.indislive)
-           ORDER BY (i.indisvalid AND i.indisready AND i.indislive), pg_relation_size(s.indexrelid) DESC
-           LIMIT 21
+        // #9966/#10413/#10510/#10512: separate PostgreSQL index health (invalid or unready
+        // live public indexes, including partitioned parents without pg_stat_user_indexes rows)
+        // from workload usage (healthy zero-scan plain indexes). Unusable indexes sort first so
+        // the 20-name display limit never buries a failed build behind larger unread indexes.
+        const rows = await engine.executeRaw<{
+          name: string;
+          size: string | null;
+          unusable: boolean;
+          zero_scan_count: number;
+          unusable_count: number;
+        }>(`
+          WITH candidates AS (
+            SELECT idx.relname AS name, pg_relation_size(i.indexrelid) AS bytes,
+                   NOT (i.indisvalid AND i.indisready) AS unusable
+              FROM pg_catalog.pg_index i
+              JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+              JOIN pg_catalog.pg_namespace ns ON ns.oid = idx.relnamespace
+              LEFT JOIN pg_catalog.pg_stat_user_indexes s ON s.indexrelid = i.indexrelid
+             WHERE ns.nspname = 'public' AND i.indislive
+               AND (NOT (i.indisvalid AND i.indisready)
+                 OR (s.idx_scan = 0 AND NOT (i.indisprimary OR i.indisunique)))
+          )
+          SELECT name, pg_size_pretty(bytes) AS size, unusable,
+                 (count(*) FILTER (WHERE NOT unusable) OVER ())::int AS zero_scan_count,
+                 (count(*) FILTER (WHERE unusable) OVER ())::int AS unusable_count
+            FROM candidates
+           ORDER BY unusable DESC, bytes DESC NULLS LAST, name
+           LIMIT 20
         `);
-        if (rows.length === 0) {
-          checks.push({ name: 'index_audit', status: 'ok', message: 'All public indexes have recorded scans (indexes backing PRIMARY KEY or UNIQUE constraints are not listed)' });
-        } else {
-          // #7145: 21 rows means more than the 20 listed.
-          const list = rows.slice(0, 20).map(r => `${r.index}(${r.size}${r.usable ? '' : ', not usable: invalid, not ready or being dropped'})`).join(', ');
-          checks.push({
-            name: 'index_audit',
-            status: 'warn',
-            details: { exact: rows.length <= 20 },
-            message: `${rows.length > 20 ? '20+' : rows.length} zero-scan index(es): ${list} (indexes backing PRIMARY KEY or UNIQUE constraints are not listed). ` +
-                     `Consider investigating whether they're used on YOUR workload (fresh brains naturally show zero scans until queries accumulate). ` +
-                     `Do not drop without confirming.`,
-          });
+        const zeroScanCount = Number(rows[0]?.zero_scan_count ?? 0);
+        const unusableCount = Number(rows[0]?.unusable_count ?? 0);
+        const formatSample = (wantUnusable: boolean) => {
+          const listed = rows
+            .filter((row) => row.unusable === wantUnusable)
+            .map((row) => (row.size ? `${row.name}(${row.size})` : row.name));
+          return listed.length ? ` Sample: ${listed.join(', ')}.` : '';
+        };
+        const messages = [
+          unusableCount > 0
+            ? `${unusableCount} invalid or unready public index(es).${formatSample(true)} Check for in-progress index builds before repairing.`
+            : 'No invalid or unready public indexes.',
+        ];
+        if (zeroScanCount > 0) {
+          messages.push(
+            `${zeroScanCount} healthy zero-scan index(es), workload advisory.${formatSample(false)} ` +
+            'Confirm usage on your workload before dropping any index.',
+          );
         }
+        checks.push({
+          name: 'index_audit',
+          status: unusableCount > 0 ? 'warn' : 'ok',
+          details: {
+            exact: zeroScanCount + unusableCount === rows.length,
+            zero_scan_count: zeroScanCount,
+            unusable_count: unusableCount,
+          },
+          message: messages.join(' '),
+        });
       } catch (e) { // capability-refusal-ok: an opt-in audit reports any failed read, a refusal included, as a warn naming it
         const msg = e instanceof Error ? e.message : String(e);
         checks.push({ name: 'index_audit', status: 'warn', message: `Index audit failed: ${msg}` });

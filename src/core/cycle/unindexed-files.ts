@@ -25,7 +25,7 @@ import type { SyncOpts } from '../../commands/sync.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { resolveManagedSyncContext } from '../persistence/sync-discovery.ts';
 import { companyBrainProfile } from '../company-brain/policy.ts';
-import { findUnindexedFiles, readUnindexedFiles, refreshUnindexedFiles, unindexedScanBudgetMs, UNINDEXED_SCAN_MAX_BUDGET_MS, UNINDEXED_SCHEDULE_CAP, type UnindexedScan } from '../persistence/unindexed-files.ts';
+import { findUnindexedFiles, plainUnindexedSource, readUnindexedFiles, refreshUnindexedFiles, unindexedScanBudgetMs, UNINDEXED_SCAN_MAX_BUDGET_MS, UNINDEXED_SCHEDULE_CAP, type UnindexedScan } from '../persistence/unindexed-files.ts';
 import { isUncontainedPhaseError } from './phase-containment.ts';
 
 export interface UnindexedFilesPhaseOpts {
@@ -50,8 +50,8 @@ export async function runUnindexedFilesPhase(engine: BrainEngine | null, opts: U
   const timeBudgetMs = opts.deadlineAtMs == null ? UNINDEXED_SCAN_MAX_BUDGET_MS : Math.min(UNINDEXED_SCAN_MAX_BUDGET_MS, Math.floor((opts.deadlineAtMs - start) / 3));
   if (timeBudgetMs <= 0) return { ...base, status: 'skipped', summary: 'no maintenance-job time left to look for unindexed files; the next run continues', details: { reason: 'deadline' } };
   const deadlineAt = start + timeBudgetMs;
-  const rows = await engine.executeRaw<{ id: string; config: Record<string, unknown> | null; incarnation: string; last_commit: string | null }>(
-    "SELECT id, config, incarnation::text AS incarnation, last_commit FROM sources WHERE archived IS NOT TRUE AND local_path IS NOT NULL AND (config->>'kind') IS NULL ORDER BY id");
+  const rows = await engine.executeRaw<{ id: string; config: Record<string, unknown> | null; incarnation: string; local_path: string | null; last_commit: string | null }>(
+    "SELECT id, config, incarnation::text AS incarnation, local_path, last_commit FROM sources WHERE archived IS NOT TRUE AND local_path IS NOT NULL AND (config->>'kind') IS NULL ORDER BY id");
   const stored = await readUnindexedFiles(engine, rows.map(row => row.id));
   const scannedAt = (row: { id: string; incarnation: string }) => { const record = stored.get(row.id); return record?.incarnation === row.incarnation ? record.computed_at : ''; };
   rows.sort((a, b) => scannedAt(a).localeCompare(scannedAt(b)));
@@ -69,7 +69,7 @@ export async function runUnindexedFilesPhase(engine: BrainEngine | null, opts: U
         if (['owner_unavailable', 'source_changed', 'writer_coordinator_required'].includes(code)) return code;
         // Skip genuine plain/content directories (never synced via Git); keep warning when a previously synced
         // Git checkout (non-null last_commit) lost its .git directory.
-        if (code === 'sync_not_applicable' && row.last_commit === null && ['plain_directory', 'content_directory'].includes(errorReason(error) ?? '')) return code;
+        if (code === 'sync_not_applicable' && plainUnindexedSource(row) && ['plain_directory', 'content_directory'].includes(errorReason(error) ?? '')) return code;
         throw error;
       });
       if (typeof context === 'string') { skipped.push({ source_id: row.id, reason: context }); continue; }

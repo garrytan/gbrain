@@ -352,6 +352,8 @@ export interface ParitySuite {
   arms(): readonly ParityArm[];
   /** Reset one arm's brain (its engine and directory) for a direct store read. */
   resetArm(arm: ParityArm): Promise<void>;
+  /** The backends this file registered arms for (fixed at registration; valid in a file's own afterAll). */
+  selected(): readonly ParityBackend[];
 }
 
 /**
@@ -458,7 +460,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
     }, opts.timeout ?? 60_000);
   }
 
-  return { parityTest, arms: () => arms, resetArm };
+  return { parityTest, arms: () => arms, resetArm, selected: () => selected };
 }
 
 /**

@@ -140,7 +140,6 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listArchivedSourceRows',
   'countSourcePages',
   'listFactsForRelevance',
-  'listFactQuotedPageMatches',
   'readGraduationGateRow',
   'readAccessStoreConfig',
   'listRekeyLosers',
@@ -173,11 +172,9 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'nextLivePageAfter',
   'readDerivationPurgeState',
   'readDatabaseClock',
-  'hasStoredVectors', 'listEmbeddingStores', 'readChunkVectorColumn', 'readEmbeddingIdentity', 'readFreshContentDatabase', 'readContentSetupSource',
   'hasSegmentStorage', 'listRevivalPages',
   'readSyncAdmissionSettingRow',
   'listActiveFactsForEntity', 'readFactSubject',
-  'selectClaimableEffect', 'readMirrorGateRows', 'probeNoopEmbeddingSettle', 'readNoopEmbeddingCandidates', 'maxFenceRowNum', 'readStoredPageTier',
   'listFenceHoldRows',
   'readFactPreimages', 'listFactIdsBySourcePrefix',
   'readRemirrorEffects',
@@ -215,6 +212,11 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listMalformedReaderPages', 'listPageAccessKeys', 'listPendingRoster', 'listRecentReaderNarrowings', 'listStaleSyncSourceIds',
   'listTakeRowsForPage', 'listTrustClaimTargets', 'listUnknownReaders', 'readDoctorSources', 'readSoleSourceId',
   'readSourceChunkerVersion', 'readTakeRowTrust', 'staleLinkRelationshipKeys',
+  // Own-33 facts reads remain local-only because their source/fact scope is not carried by owner IPC authority.
+  'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
+  'maxConversationRowNum', 'scanUnfencedFactRows',
+  // Exact-21 (7.1b) held-move reads: SELECTs over facts and pages, the same local scope.
+  'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
   // The import path's source, resolver, guest, privacy-label and writer-state reads: SELECTs only.
   'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listSourceRecords', 'listActiveSourceConfigs', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow', 'ownsSchemaTables', 'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'readWriterAdminState', 'readSourceRow',
   // Typed reads that land ahead of their callers (Rust engine landing parts), as main classes them.
@@ -248,7 +250,49 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readAdmissionSource', 'readEntityOpenLoops', 'readHealthMemoClock', 'readMaxTimelineEntryId',
   'readMemoryProposal', 'readOpCheckpointKeys', 'readPendingProposalSummary', 'readSourceState',
   'sampleEffectiveDateSources', 'sampleEffectiveDates', 'sharedSkillPackTablePresent', 'storedTimelineRowsByPageIds',
-  'listQuarantinedSlugs', 'readReasonPurgeTombstones', 'readSyncDispatchRow', 'isSourceClaimed', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readStoredPageHead', 'readPageDatabaseOnlyReason', 'listMentionSourceIds', 'readPageStampTimes', 'readPageFileOrigin', 'readSourceLocalPath',
+  'readChronicleBackfillBatch', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations', 'readPageTruthLead',
+  'readSourceLocalPath', 'countPageVersionRows', 'probeNoopEmbeddingSettle', 'readNoopEmbeddingCandidates',
+
+
+  'listQuarantinedSlugs',
+  'readReasonPurgeTombstones',
+  'readSyncDispatchRow',
+  'isSourceClaimed',
+  'readSourceMaxPageId',
+  'listFileClaimCandidates',
+  'readStoredPageHead',
+  'readPageDatabaseOnlyReason',
+  'listMentionSourceIds',
+  'readPageStampTimes',
+  'readStoredPageTier',
+  'readRetirementHop',
+  'findPagesByTitles',
+  'probeTargetRows',
+  'readFreshContentDatabase',
+  'readContentSetupSource',
+  'hasGuestSource',
+  'readExactSnippetChunks',
+  'listExactRescanChunks',
+  'hasStoredVectors',
+  'listEmbeddingStores',
+  'readChunkVectorColumn',
+  'readEmbeddingIdentity',
+  'resolveFrozenHits',
+  'readPageFileOrigin',
+  'maxFenceRowNum',
+  'readClaimWithdrawal',
+  'listLexicalContestCandidates',
+  'listRestatedPrivateCopies',
+  'readPendingWriteReceipt',
+  'listFactsToRetireFromPage',
+  'readMemberPageWithdrawal',
+  'readFactVisibility',
+  'readReplacementTarget',
+  'readFactForForget',
+  'readPeoplePromotionReceipt',
+  'listPendingPeoplePromotions',
+  'selectClaimableEffect',
+  'readMirrorGateRows',
 ]);
 
 const page = 'getPage for that slug and source';
@@ -263,9 +307,6 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
-  recordNotifierSyncerHost: 'readNotifierStatusRows for that source',
-  pruneSatisfiedWantedMarkers: 'readNotifierStatusRows for that source',
-  admitJob: 'listWaitingByQueue for that queue; an idempotent submission coalesces onto the row a first attempt inserted',
   readWriteWatermarkRow: 'readWriteWatermarkRow for that source',
   readLedgerSource: 'readLedgerSource for that source',
   readSharedSkillCatalogIdentity: 'readPersistenceBrainId and readSharedSkillServingEpoch; the secret creation is idempotent, so retry only after those reads answer',
@@ -535,13 +576,6 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   completeEffectRow: 'readRequestEffects for that request',
   failEffectRow: 'readRequestEffects for that request',
   lockEffectGuard: 'nothing: the lock is released when the call ends, so running it again repeats no write',
-  lockNoopEmbeddingWindow: 'nothing: the lock is released when the call ends, so running it again repeats no write',
-  advanceEffectRow: 'readRequestEffects for that request',
-  retryEffectRow: 'readRequestEffects for that request',
-  retryBusyEffectRow: 'readRequestEffects for that request',
-  requeueEffectRow: 'readRequestEffects for that request',
-  parkEffectRow: 'readRequestEffects for that request',
-  settleNoopEmbeddingRows: 'readNoopEmbeddingCandidates',
   deleteProjectionJob: 'hasDrainableProjectionJob',
   clearUnkeptChunkVectors: 'readChunkKeepState',
   setProjectionChunkerVersion: 'readProjectionHead',
@@ -626,9 +660,141 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   // The write-side members (engine-sql/open-loops.ts, timeline-reads.ts, write-misc.ts).
   upsertOpenLoop: 'listOpenLoops for that loop\'s source', closeOpenLoop: 'listOpenLoops for that loop\'s source',
   deleteTimelineRows: 'storedTimelineRowsByPageIds for the pages the call named', attachSourcePath: 'readSourceState for that source',
+  upsertChronicleRow: 'readChronicleRow for that page, content hash and extractor version',
+  // The 24-hour reservation count moves while the caller waits (others reserve, old rows age out), so no count
+  // confirms one lost reservation, and a rerun can take a second slot for the page.
+  reserveChronicleJudgeSlot: 'operator inspection required',
+  chronicleStore: 'nothing: creating the store repeats no write',
   expireMemoryProposals: 'listMemoryProposalRows for that source', purgeMemoryProposals: 'listMemoryProposalRows for that source',
   // The applied-capture purge (engine-sql/op-checkpoint.ts).
   purgeStaleAppliedCaptures: 'nothing: a purge removes only records past the retention, so running it again removes nothing more',
+  // Own-33 typed caller conversions. The owner socket can lose an answer after the store call began, so every
+  // mutation/lock has either a stable confirming read or a documented idempotent/ephemeral retry rule.
+  // A newer purge of the same source and content hash can land before a rerun, which would overwrite its slug and
+  // request id; no public read confirms this request's tombstone.
+  replayPagePurges: 'operator inspection required',
+  restoreArchivedSource: 'getSource for that source id',
+  writeReasonPurgeTombstones: 'nothing: duplicate source, commit and path rows conflict-do-nothing',
+  expireCapturedFacts: 'operator inspection required',
+  insertImpactLogRow: 'operator inspection required',
+  reattributeSessionFacts: 'operator inspection required',
+  rehomeEntityFacts: 'operator inspection required',
+  replaceOpCheckpointAtVersion: 'operator inspection required',
+  restoreOntologyFact: 'operator inspection required',
+  retireSessionTakes: 'operator inspection required',
+  deriveAccessReaders: 'operator inspection required',
+  rewriteTimelineRow: 'operator inspection required',
+  clearConversationPageFacts: 'operator inspection required',
+  deleteConversationOutcomeRows: 'operator inspection required',
+  expireAndDetachFact: 'operator inspection required',
+  expireFactInPlace: 'operator inspection required',
+  expireFactsByIds: 'operator inspection required',
+  installFactEmbeddings: 'operator inspection required',
+  linkConversationFact: 'operator inspection required',
+  lockPageById: 'nothing: the lock is released when the call ends, so running it again repeats no write',
+  moveConversationSourceWindows: 'operator inspection required',
+  narrowConversationExpiredCopies: 'operator inspection required',
+  placeRelinkedFact: 'operator inspection required',
+  setFactSupersededBy: 'operator inspection required',
+  stampConversationSourceWindows: 'operator inspection required',
+  updateFenceFactCells: 'operator inspection required',
+  adoptFactIntoFence: 'operator inspection required',
+  clearFenceHoldRows: 'operator inspection required',
+  moveKeptFactRows: 'operator inspection required',
+  setRowTrustTier: 'operator inspection required',
+  settleFactsReconcile: 'operator inspection required',
+  lockReconcileRevision: 'nothing: the FOR SHARE lock is released when the call ends, so running it again repeats no write',
+  selectFactsReconcileDrain: 'operator inspection required',
+  expireFactsOfGonePages: 'operator inspection required',
+  lockSourceShared: 'nothing: the shared row lock is released when the call ends, so running it again repeats no write',
+  lockAgentWritebackSetting: 'nothing: the advisory lock is released when the transaction ends, so running it again repeats no write',
+  linkSupersededFact: 'operator inspection required',
+  expireFactsByWithdrawal: 'operator inspection required',
+  setPurgeEffectData: 'operator inspection required',
+  lockApprovedFacts: 'nothing: the lock writes nothing (the store serializes its writers), so running it again repeats no write',
+  expireApprovedFacts: 'operator inspection required',
+  replaceVersionChangeReasons: 'operator inspection required',
+
+  insertConfigIfAbsent: 'readStoredConfigValue for that key',
+  setTakeSupersededBy: 'operator inspection required',
+  pruneHoldingPageVersions: 'nothing: no rerun is needed. A prune deletes only the oldest excess versions, at most 100 versions a call and never one of the newest 5, and the next save of the holding page prunes again, so a lost prune is drained there',
+  supersedeDuplicateFacts: 'operator inspection required',
+  linkStruckDuplicateFacts: 'operator inspection required',
+  restoreExtractorFact: 'operator inspection required',
+  moveFactClaimDates: 'operator inspection required',
+  detachFenceRowFacts: 'operator inspection required',
+  recordNotifierSyncerHost: 'readNotifierStatusRows for that source',
+  pruneSatisfiedWantedMarkers: 'readNotifierStatusRows for that source',
+  advanceEffectRow: 'readRequestEffects for that request',
+  retryEffectRow: 'readRequestEffects for that request',
+  retryBusyEffectRow: 'readRequestEffects for that request',
+  requeueEffectRow: 'readRequestEffects for that request',
+  parkEffectRow: 'readRequestEffects for that request',
+  admitJob: 'listWaitingByQueue for that queue; an idempotent submission coalesces onto the row a first attempt inserted',
+  pruneChronicleReservations: 'nothing: it deletes only reservations older than 48 hours, so running it again deletes nothing more',
+
+  bumpPageRetrievals: 'getPage for each affected page; retrieval counts are additive, so do not repeat an uncertain increment',
+
+
+  insertPeoplePromotionReceipt: 'operator inspection required',
+  patchPeoplePromotionReceipt: 'operator inspection required',
+  acquirePeoplePromotionLease: 'operator inspection required',
+  releasePeoplePromotionLease: 'operator inspection required',
+  settleNoopEmbeddingRows: 'operator inspection required',
+  lockNoopEmbeddingWindow: 'operator inspection required',
+};
+
+/**
+ * Own-33 writes whose output cannot be truthfully checked through the public Rust engine surface. Keep them in the
+ * ordinary confirmation map above so the complete forwarded-write inventory remains mechanically checked, but route
+ * their advice away from the generic "run a read" wording. These are intentionally conservative: listFactsByEntity
+ * cannot represent deleted/null-entity rows or all embedding fields, and the needed checkpoint, timeline, impact and
+ * held-row readers are not served Rust members.
+ *
+ * The Exact-21 lock members (lockPageById, lockReconcileRevision, lockSourceShared, lockAgentWritebackSetting,
+ * lockApprovedFacts) stay OUT of this set: their reruns repeat nothing, so their `nothing:` advice rows are the truth
+ * and no operator inspection is required.
+ */
+export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new Set([
+  'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts',
+  'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders',
+  'rewriteTimelineRow', 'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact',
+  'expireFactInPlace', 'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact',
+  'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact', 'setFactSupersededBy',
+  'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence', 'clearFenceHoldRows',
+  'moveKeptFactRows', 'setRowTrustTier',
+  'settleFactsReconcile', 'selectFactsReconcileDrain',
+  'expireFactsOfGonePages',
+  'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'expireApprovedFacts', 'replaceVersionChangeReasons',
+
+
+  'replayPagePurges', 'reserveChronicleJudgeSlot',
+  'detachFenceRowFacts',
+  'linkStruckDuplicateFacts',
+  'moveFactClaimDates',
+  'restoreExtractorFact',
+  'setTakeSupersededBy',
+  'supersedeDuplicateFacts',
+  // The people-promotion receipt writes and the no-op embedding settle: no public Rust member
+  // verifies their lost response yet (the people-promotion receipt reads are a named backlog
+  // item), so their advice stays the operator-inspection wording and they join the set that
+  // wording describes.
+  'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt',
+  'acquirePeoplePromotionLease', 'releasePeoplePromotionLease',
+  'settleNoopEmbeddingRows', 'lockNoopEmbeddingWindow',
+]);
+
+/**
+ * Operator-inspection writes whose rows a served read member still shows. Their advice stays the operator wording
+ * (no member verifies the lost response), but while one of them runs the owner holds back that read, as master did
+ * when the read was their confirming read, so it never answers "not there" for a write that is about to commit.
+ */
+const OWNER_IPC_OPERATOR_HELD_READS: Readonly<Record<string, readonly string[]>> = {
+  insertPeoplePromotionReceipt: ['readPeoplePromotionReceipt'],
+  patchPeoplePromotionReceipt: ['readPeoplePromotionReceipt'],
+  acquirePeoplePromotionLease: ['readPeoplePromotionReceipt'],
+  releasePeoplePromotionLease: ['readPeoplePromotionReceipt'],
+  settleNoopEmbeddingRows: ['readNoopEmbeddingCandidates'],
 };
 
 /**
@@ -649,6 +815,8 @@ export const OWNER_IPC_WHOLE_OP_CONFIRMING_READS: Readonly<Record<string, string
  * rows (`next_attempt_at <= now()` and fewer than 5 attempts).
  */
 export const OWNER_IPC_CONFIRMING_NOTES: Readonly<Record<string, string>> = {
+  writeReasonPurgeTombstones: 'A rerun safely leaves duplicate rows unchanged, but the lost call\'s returned new-insert count is not recoverable.',
+  restoreArchivedSource: 'getSource confirms the archived state and source configuration, but not the lost call\'s changed boolean.',
   applyDecideReviewQueue: 'That read lists only due rows: a defer or clear that committed takes the row out of it, so a row still listed means the call did not commit, and an enqueue that committed shows its row.',
   applyDecideSweepDeferred: 'That read lists only due rows: a defer or clear that committed takes the row out of it, so a row still listed means the call did not commit. A defer of a fact that had no row is never listed, so the read cannot tell; a rerun of a defer that did commit only adds one attempt and pushes the next try back.',
 };
@@ -661,6 +829,10 @@ const MEMBER_TOKEN = /\b[a-z]+[A-Z]\w*\b/g;
  * (executeRaw's SELECT). A write whose rerun repeats nothing (`nothing:`) holds nothing back.
  */
 export function membersWaitingFor(write: string): ReadonlySet<string> {
+  // Operator-only Own-33 advice names no Rust member to hold back. The operator must wait for the earlier owner call
+  // to end before inspecting the durable store, rather than issue a pretend confirming read over IPC. A few of these
+  // writes still have a served read that shows their row; that read keeps the hold it had on master.
+  if (OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.has(write)) return new Set(OWNER_IPC_OPERATOR_HELD_READS[write] ?? []);
   const read = OWNER_IPC_CONFIRMING_READS[write] ?? OWNER_IPC_WHOLE_OP_CONFIRMING_READS[write];
   if (read === undefined || read.startsWith('nothing:')) return new Set();
   const named = read.match(MEMBER_TOKEN) ?? [];

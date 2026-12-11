@@ -397,6 +397,15 @@ and `near_duplicates_shadow_7d` under `memory_writeback`. Hot memory and the
 `context_pack`/`delta` facts show one line per duplicate group (the newest
 row, with every entity in `entity_slugs`).
 
+Explicit `remember` also checks for active, caller-visible matching or
+near-identical claims on other entities in the same source and emits a
+non-blocking `cross_entity_duplicate` info notice naming only the existing fact
+id(s) and entity slug(s) without skipping the save (warning against `forget(id)`
+when an exact match has no entity or an unbacked name whose withdrawal would
+expire the new copy too). The ambient writeback instructions tell agents to
+`recall` without an entity first and skip only when the target write source
+already holds the claim.
+
 Two limits remain. Two capture writers racing on the same claim can both
 insert it (the check runs outside the write transaction). A `remember` saved
 after an automatic copy of the same claim leaves two rows; hot memory shows

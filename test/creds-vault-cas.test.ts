@@ -92,6 +92,31 @@ describe('vault file versions', () => {
     await v.deleteClient('google');
     expect((await v.listClients('google')).map((c) => c.account)).toEqual(['a@example.com']);
   });
+
+  test('multiple provider-wide issuers for one provider write version 3 so v1/v2 readers refuse; pruning drops version back to 1', async () => {
+    const v = new FileVaultBackend(path);
+    await v.commitGrant({
+      entry: entry('a@example.com', { client_id: '111-aaa.apps.googleusercontent.com' }),
+      client: client(undefined, '111-aaa.apps.googleusercontent.com'),
+      expectedGeneration: null,
+    });
+    expect(JSON.parse(readFileSync(path, 'utf-8')).version).toBe(1);
+
+    await v.commitGrant({
+      entry: entry('b@example.com', { client_id: '222-bbb.apps.googleusercontent.com' }),
+      client: client(undefined, '222-bbb.apps.googleusercontent.com'),
+      expectedGeneration: null,
+    });
+    const rawV3 = readFileSync(path, 'utf-8');
+    expect(JSON.parse(rawV3).version).toBe(3);
+    expect(() => v1Parse(rawV3)).toThrow('Unsupported credentials.json version: 3');
+    expect(parseVaultFile(rawV3).clients).toHaveLength(2);
+
+    const disc = await v.disconnectAccount('google:a@example.com', 'google', 'a@example.com', true);
+    expect(disc).toEqual({ disconnected: true, purgedClient: true });
+    expect(JSON.parse(readFileSync(path, 'utf-8')).version).toBe(1);
+    expect((await v.listClients('google')).map((c) => c.client_id)).toEqual(['222-bbb.apps.googleusercontent.com']);
+  });
 });
 
 describe('grant generations (compare-and-swap)', () => {

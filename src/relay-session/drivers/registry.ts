@@ -2,8 +2,9 @@
  * Unified southbound DriverRegistry for GBrain Agent Relay v2.
  *
  * Wires all 7 ACP stdio drivers, zero-dep ClaudeCliDriver (default + optional
- * `--bare` profile), and flag-gated CodexAppServerDriver into one registry used
- * by RelayV2WorkerDaemon and `gbrain relay worker probe|start`.
+ * `--bare` profile), flag-gated CodexAppServerDriver, and ecosystem drivers
+ * (OpenCode V2 HTTP+SSE, Hermes Gateway WS, OpenClaw Gateway WS v4) into one
+ * registry used by RelayV2WorkerDaemon and `gbrain relay worker probe|start`.
  *
  * Strictly engine-free; zero imports from src/relay/** or external npm deps.
  */
@@ -30,6 +31,31 @@ import {
   probeCodexAppServerDriver,
   startCodexAppServerSession,
 } from './codex-app-server.ts';
+import type { GatewayTransportPolicyOptions } from './gateway-transport.ts';
+import {
+  HERMES_GATEWAY_DRIVER_ID,
+  HERMES_GATEWAY_URL_ENV_VAR,
+  HermesGatewayDriver,
+  probeHermesGatewayDriver,
+  startHermesGatewaySession,
+  type HermesGatewayDriverOptions,
+} from './hermes-gateway.ts';
+import {
+  OPENCLAW_GATEWAY_DRIVER_ID,
+  OPENCLAW_GATEWAY_URL_ENV_VAR,
+  OpenClawGatewayDriver,
+  probeOpenClawGatewayDriver,
+  startOpenClawGatewaySession,
+  type OpenClawGatewayDriverOptions,
+} from './openclaw-gateway.ts';
+import {
+  OPENCODE_V2_DRIVER_ID,
+  OPENCODE_V2_URL_ENV_VAR,
+  OpenCodeV2Driver,
+  probeOpenCodeV2Driver,
+  startOpenCodeV2Session,
+  type OpenCodeV2DriverOptions,
+} from './opencode-v2.ts';
 import type {
   RelayV2DriverApprovalEvent,
   RelayV2DriverDescriptor,
@@ -37,6 +63,41 @@ import type {
   RelayV2ManagedSession,
 } from './stream-helpers.ts';
 import type { SessionDriverAdapter } from './types.ts';
+
+export interface EcosystemDriversConfig {
+  opencode_v2?: {
+    base_url?: string;
+    username?: string;
+    password?: string;
+    password_file?: string;
+    disable_env_credential_fallback?: boolean;
+    policy?: GatewayTransportPolicyOptions;
+    timeout_ms?: number;
+  };
+  hermes_gateway?: {
+    url?: string;
+    token?: string;
+    token_file?: string;
+    disable_env_credential_fallback?: boolean;
+    use_attach_cli?: boolean;
+    override_bin?: string;
+    policy?: GatewayTransportPolicyOptions;
+    timeout_ms?: number;
+  };
+  openclaw_gateway?: {
+    url?: string;
+    token?: string;
+    token_file?: string;
+    disable_env_credential_fallback?: boolean;
+    device_id?: string;
+    private_key_pem?: string;
+    private_key_file?: string;
+    role?: string;
+    scopes?: readonly string[];
+    policy?: GatewayTransportPolicyOptions;
+    timeout_ms?: number;
+  };
+}
 
 export interface DriverRegistryOptions {
   env?: Record<string, string | undefined>;
@@ -54,6 +115,11 @@ export interface DriverRegistryOptions {
   enableCodexAppServer?: boolean;
   codexListenUrl?: string;
   codexPinnedSchemaHashes?: readonly string[];
+  /** Ecosystem gateway drivers (OpenCode V2, Hermes Gateway, OpenClaw Gateway). */
+  opencodeV2?: OpenCodeV2DriverOptions;
+  hermesGateway?: HermesGatewayDriverOptions;
+  openclawGateway?: OpenClawGatewayDriverOptions;
+  ecosystemDrivers?: EcosystemDriversConfig;
 }
 
 export interface StartManagedSessionRequest {
@@ -67,6 +133,7 @@ export interface StartManagedSessionRequest {
   workerIncarnationId?: string;
   initialPrompt?: string;
   nativeSessionIdToLoad?: string;
+  idempotencyKey?: string;
   approvalPolicy?: string;
   extraAllowedEnvKeys?: readonly string[];
   mcpPassthrough?: { sessionId: string; sessionToken: string; mcpUrl: string };
@@ -75,7 +142,7 @@ export interface StartManagedSessionRequest {
   onEvent: (event: RelayV2DriverEmittedEvent) => void;
   onApprovalRequest?: (req: RelayV2DriverApprovalEvent) => void;
   onApprovalConflict?: (info: { native_request_id: string; reason: string }) => void;
-  onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; fenced: boolean }) => void;
+  onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; fenced: boolean; transportOnly?: boolean }) => void;
 }
 
 function acpToUnifiedDescriptor(d: AcpDriverDescriptor): RelayV2DriverDescriptor {
@@ -107,6 +174,67 @@ export class RelayV2DriverRegistry {
 
   constructor(opts: DriverRegistryOptions = {}) {
     this.opts = opts;
+  }
+
+  private getOpenCodeV2Options(): OpenCodeV2DriverOptions | null {
+    const env = this.opts.env ?? process.env;
+    const cfg = this.opts.ecosystemDrivers?.opencode_v2;
+    const direct = this.opts.opencodeV2;
+    const baseUrl = direct?.baseUrl ?? cfg?.base_url ?? env[OPENCODE_V2_URL_ENV_VAR]?.trim();
+    if (!direct && !cfg && !baseUrl) return null;
+    return {
+      baseUrl,
+      username: direct?.username ?? cfg?.username,
+      password: direct?.password ?? cfg?.password,
+      passwordFile: direct?.passwordFile ?? cfg?.password_file,
+      disableEnvCredentialFallback: direct?.disableEnvCredentialFallback ?? cfg?.disable_env_credential_fallback,
+      policy: direct?.policy ?? cfg?.policy,
+      timeoutMs: direct?.timeoutMs ?? cfg?.timeout_ms,
+      env: this.opts.env,
+    };
+  }
+
+  private getHermesGatewayOptions(): HermesGatewayDriverOptions | null {
+    const env = this.opts.env ?? process.env;
+    const cfg = this.opts.ecosystemDrivers?.hermes_gateway;
+    const direct = this.opts.hermesGateway;
+    const url = direct?.url ?? cfg?.url ?? env[HERMES_GATEWAY_URL_ENV_VAR]?.trim();
+    if (!direct && !cfg && !url) return null;
+    return {
+      url,
+      token: direct?.token ?? cfg?.token,
+      tokenFile: direct?.tokenFile ?? cfg?.token_file,
+      disableEnvCredentialFallback: direct?.disableEnvCredentialFallback ?? cfg?.disable_env_credential_fallback,
+      useAttachCli: direct?.useAttachCli ?? cfg?.use_attach_cli,
+      overrideBin: direct?.overrideBin ?? cfg?.override_bin,
+      policy: direct?.policy ?? cfg?.policy,
+      timeoutMs: direct?.timeoutMs ?? cfg?.timeout_ms,
+      approvalTimeoutMs: direct?.approvalTimeoutMs ?? this.opts.approvalTimeoutMs,
+      env: this.opts.env,
+    };
+  }
+
+  private getOpenClawGatewayOptions(): OpenClawGatewayDriverOptions | null {
+    const env = this.opts.env ?? process.env;
+    const cfg = this.opts.ecosystemDrivers?.openclaw_gateway;
+    const direct = this.opts.openclawGateway;
+    const url = direct?.url ?? cfg?.url ?? env[OPENCLAW_GATEWAY_URL_ENV_VAR]?.trim();
+    if (!direct && !cfg && !url) return null;
+    return {
+      url,
+      token: direct?.token ?? cfg?.token,
+      tokenFile: direct?.tokenFile ?? cfg?.token_file,
+      disableEnvCredentialFallback: direct?.disableEnvCredentialFallback ?? cfg?.disable_env_credential_fallback,
+      deviceId: direct?.deviceId ?? cfg?.device_id,
+      privateKeyPem: direct?.privateKeyPem ?? cfg?.private_key_pem,
+      privateKeyFile: direct?.privateKeyFile ?? cfg?.private_key_file,
+      role: direct?.role ?? cfg?.role,
+      scopes: direct?.scopes ?? cfg?.scopes,
+      policy: direct?.policy ?? cfg?.policy,
+      timeoutMs: direct?.timeoutMs ?? cfg?.timeout_ms,
+      approvalTimeoutMs: direct?.approvalTimeoutMs ?? this.opts.approvalTimeoutMs,
+      env: this.opts.env,
+    };
   }
 
   async probeAll(opts: { liveHandshake?: boolean; harnessFilter?: string } = {}): Promise<RelayV2DriverDescriptor[]> {
@@ -155,6 +283,19 @@ export class RelayV2DriverRegistry {
       }));
     }
 
+    const ocOpts = this.getOpenCodeV2Options();
+    if (ocOpts && (!filter || filter === 'opencode')) {
+      out.push(await probeOpenCodeV2Driver({ ...ocOpts, live: opts.liveHandshake }));
+    }
+    const hgOpts = this.getHermesGatewayOptions();
+    if (hgOpts && (!filter || filter === 'hermes')) {
+      out.push(await probeHermesGatewayDriver({ ...hgOpts, live: opts.liveHandshake }));
+    }
+    const clawOpts = this.getOpenClawGatewayOptions();
+    if (clawOpts && (!filter || filter === 'openclaw')) {
+      out.push(await probeOpenClawGatewayDriver({ ...clawOpts, live: opts.liveHandshake }));
+    }
+
     if (this.opts.allowedDrivers && this.opts.allowedDrivers.length > 0) {
       const allow = new Set(this.opts.allowedDrivers);
       return out.filter((d) => allow.has(d.driver_id));
@@ -187,6 +328,18 @@ export class RelayV2DriverRegistry {
       if (reqId === CODEX_APP_SERVER_DRIVER_ID) {
         if (harnessId !== 'codex') return { ok: false, error_code: 'driver_harness_mismatch' };
         return this.opts.enableCodexAppServer ? { ok: true, driverId: reqId } : { ok: false, error_code: 'codex_app_server_disabled' };
+      }
+      if (reqId === OPENCODE_V2_DRIVER_ID) {
+        if (harnessId !== 'opencode') return { ok: false, error_code: 'driver_harness_mismatch' };
+        return this.getOpenCodeV2Options() ? { ok: true, driverId: reqId } : { ok: false, error_code: 'opencode_v2_not_configured' };
+      }
+      if (reqId === HERMES_GATEWAY_DRIVER_ID) {
+        if (harnessId !== 'hermes') return { ok: false, error_code: 'driver_harness_mismatch' };
+        return this.getHermesGatewayOptions() ? { ok: true, driverId: reqId } : { ok: false, error_code: 'hermes_gateway_not_configured' };
+      }
+      if (reqId === OPENCLAW_GATEWAY_DRIVER_ID) {
+        if (harnessId !== 'openclaw') return { ok: false, error_code: 'driver_harness_mismatch' };
+        return this.getOpenClawGatewayOptions() ? { ok: true, driverId: reqId } : { ok: false, error_code: 'openclaw_gateway_not_configured' };
       }
       if (reqId.startsWith('acp-stdio:')) {
         const sub = reqId.slice('acp-stdio:'.length);
@@ -273,6 +426,73 @@ export class RelayV2DriverRegistry {
       });
     }
 
+    if (resolved.driverId === OPENCODE_V2_DRIVER_ID) {
+      if (req.mcpPassthrough) throw new Error('mcp_passthrough_unsupported_on_gateway_driver');
+      const ocOpts = this.getOpenCodeV2Options();
+      if (!ocOpts) throw new Error('opencode_v2_not_configured');
+      return await startOpenCodeV2Session({
+        ...ocOpts,
+        sessionId: req.sessionId,
+        cwd: req.cwd,
+        initialPrompt: req.initialPrompt,
+        nativeSessionIdToLoad: req.nativeSessionIdToLoad,
+        idempotencyKey: req.idempotencyKey ?? 'oc_create_' + req.sessionId,
+        sanitizeOpts: req.sanitizeOpts,
+        beforeEmitStdout: req.beforeEmitStdout,
+        onEvent: req.onEvent,
+        onExit: req.onExit,
+      });
+    }
+
+    if (resolved.driverId === HERMES_GATEWAY_DRIVER_ID) {
+      if (req.mcpPassthrough) throw new Error('mcp_passthrough_unsupported_on_gateway_driver');
+      const hgOpts = this.getHermesGatewayOptions();
+      if (!hgOpts) throw new Error('hermes_gateway_not_configured');
+      return await startHermesGatewaySession({
+        ...hgOpts,
+        sessionId: req.sessionId,
+        cwd: req.cwd,
+        targetId: req.targetId,
+        workspaceHandle: req.workspaceHandle,
+        leaseEpoch: req.leaseEpoch,
+        workerIncarnationId: req.workerIncarnationId,
+        initialPrompt: req.initialPrompt,
+        nativeSessionIdToLoad: req.nativeSessionIdToLoad,
+        idempotencyKey: req.idempotencyKey ?? 'hgw_create_' + req.sessionId,
+        extraAllowedEnvKeys: req.extraAllowedEnvKeys,
+        sanitizeOpts: req.sanitizeOpts,
+        beforeEmitStdout: req.beforeEmitStdout,
+        onEvent: req.onEvent,
+        onApprovalRequest: req.onApprovalRequest,
+        onApprovalConflict: req.onApprovalConflict,
+        onExit: req.onExit,
+      });
+    }
+
+    if (resolved.driverId === OPENCLAW_GATEWAY_DRIVER_ID) {
+      if (req.mcpPassthrough) throw new Error('mcp_passthrough_unsupported_on_gateway_driver');
+      const clawOpts = this.getOpenClawGatewayOptions();
+      if (!clawOpts) throw new Error('openclaw_gateway_not_configured');
+      return await startOpenClawGatewaySession({
+        ...clawOpts,
+        sessionId: req.sessionId,
+        cwd: req.cwd,
+        targetId: req.targetId,
+        workspaceHandle: req.workspaceHandle,
+        leaseEpoch: req.leaseEpoch,
+        workerIncarnationId: req.workerIncarnationId,
+        initialPrompt: req.initialPrompt,
+        nativeSessionIdToLoad: req.nativeSessionIdToLoad,
+        idempotencyKey: req.idempotencyKey ?? 'ocgw_create_' + req.sessionId,
+        sanitizeOpts: req.sanitizeOpts,
+        beforeEmitStdout: req.beforeEmitStdout,
+        onEvent: req.onEvent,
+        onApprovalRequest: req.onApprovalRequest,
+        onApprovalConflict: req.onApprovalConflict,
+        onExit: req.onExit,
+      });
+    }
+
     const harnessId = req.harnessId as RelayV2AcpHarnessId;
     return await startAcpStdioSession({
       sessionId: req.sessionId,
@@ -314,6 +534,15 @@ export class RelayV2DriverRegistry {
         env: this.opts.env,
         targetId: opts.targetId,
       });
+    }
+    if (driverId === OPENCODE_V2_DRIVER_ID) {
+      return new OpenCodeV2Driver(this.getOpenCodeV2Options() ?? { env: this.opts.env });
+    }
+    if (driverId === HERMES_GATEWAY_DRIVER_ID) {
+      return new HermesGatewayDriver(this.getHermesGatewayOptions() ?? { env: this.opts.env, approvalTimeoutMs: this.opts.approvalTimeoutMs });
+    }
+    if (driverId === OPENCLAW_GATEWAY_DRIVER_ID) {
+      return new OpenClawGatewayDriver(this.getOpenClawGatewayOptions() ?? { env: this.opts.env, approvalTimeoutMs: this.opts.approvalTimeoutMs });
     }
     return null;
   }

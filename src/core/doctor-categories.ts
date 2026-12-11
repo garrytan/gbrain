@@ -674,6 +674,7 @@ export const PAGE_CHECK_LEVELS: ReadonlyMap<string, 'warn' | 'fail'> = new Map([
   ['dream_paid_loop', 'warn'],
   ['dream_write_deferred', 'warn'],
   ['embedding_restamp_stalled', 'warn'],
+  ['extract_health', 'fail'],
 ]);
 
 export const PAGE_CHECK_NAMES: ReadonlySet<string> = new Set(PAGE_CHECK_LEVELS.keys());

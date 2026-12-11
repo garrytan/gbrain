@@ -391,9 +391,7 @@ async function restorePageFacts(tx: BrainEngine, page: ExtractorFactsPage, manag
     const current = live.get(approved.id);
     const same = !!snapshot && !!current && (['class', 'reason', 'expired_at', 'receipt', 'receipt_consumer', 'fact_hash'] as const)
       .every(field => current[field] === approved[field]);
-    const updated = same ? await tx.executeRaw(`UPDATE facts SET expired_at=NULL, row_num=$3
-      WHERE source_id=$1 AND id=$2 AND row_num IS NULL AND superseded_by IS NULL AND ${EXPIRY_TEXT('expired_at')}=$4 RETURNING id`,
-    [page.source_id, approved.id, next, approved.expired_at]) : [];
+    const updated = same && await tx.restoreExtractorFact(page.source_id, approved.id, next, approved.expired_at) ? [{ id: approved.id }] : [];
     if (updated.length) { result.restored.push(approved.id); next++; } else result.changed.push(approved.id);
   }
   return result;

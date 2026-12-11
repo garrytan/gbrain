@@ -114,16 +114,46 @@ export async function runIMessageSync(engine: BrainEngine, sourceId: string, cfg
     async (managed, options) => options.dryRun ? connectorDryRunResult('iMessage', sourceId) : runIMessageSyncInner(engine, sourceId, cfg, options, managed, deps, await sourceSpeakerOwnerStamp(engine, sourceId)), pendingConnectorResult);
 }
 
-async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: IMessageSourceConfig, opts: SyncOpts,
-  managed: ManagedConnectorSync | null, deps: IMessageSyncDeps, ownerStamp: SpeakerOwnerStamp | null): Promise<SyncResult> {
-  const now = deps.now ?? Date.now;
-  const runStart = now();
-  const runId = randomUUID();
-  let helper = deps.helper;
-  const signal = opts.signal;
-  // With --full and no helper on this Mac, the run rebuilds the database pages from the owned folder (below).
-  let unreachable: OperationError | null = null;
-  let threads: IMessageThread[] = [];
+async function readSyncState(engine: BrainEngine, sourceId: string, managed: ManagedConnectorSync | null) {
+  const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(
+    'SELECT incarnation::text AS incarnation,local_path,config FROM sources WHERE id=$1', [sourceId]);
+  const cursorKey = connectorDbCursorKey(sourceId, source.incarnation, connectorIdentity('imessage', source.config, source.local_path));
+  const state: IMessageState = managed ? { ...emptyState(), ...managed.state<IMessageState>(emptyState()) }
+    : { ...emptyState(), ...(await readConnectorDbCursor(engine, cursorKey)).state as IMessageState | null, owned: await readOwnedState(engine, sourceId, source.incarnation, 'imessage') };
+  return { source, cursorKey, state };
+}
+
+const chatWindow = (ch: Pick<IMessageChatState, 'committed_to' | 'window'>, cfg: IMessageSourceConfig, runStart: number) =>
+  openCoverageWindow(ch, { runStart, historyDays: cfg.historyDays, lookbackDays: cfg.lookbackDays, alignFrom: ms => slackAlignToDay(ms, cfg.timezone) });
+
+function heldDaysByChat(keys: string[]): Map<string, Set<string>> {
+  const days = new Map<string, Set<string>>();
+  for (const key of keys) {
+    const match = /^([^/]+)\/(\d{4}-\d{2}-\d{2})$/.exec(key);
+    if (!match) continue;
+    const chat = match[1]!;
+    if (!days.has(chat)) days.set(chat, new Set());
+    days.get(chat)!.add(match[2]!);
+  }
+  return days;
+}
+
+function earliestWindowStart(state: IMessageState, cfg: IMessageSourceConfig, runStart: number, full: boolean | undefined,
+  dueDays: Iterable<ReadonlySet<string>>): string {
+  let earliest = chatWindow({ committed_to: null, window: null }, cfg, runStart).from;
+  if (!full) for (const { committed_to, window } of Object.values(state.chats)) {
+    const from = chatWindow({ committed_to, window }, cfg, runStart).from;
+    if (from < earliest) earliest = from;
+  }
+  for (const days of dueDays) for (const day of days) {
+    const from = new Date(slackDayStartMs(day, cfg.timezone)).toISOString();
+    if (from < earliest) earliest = from;
+  }
+  return earliest;
+}
+
+async function readChatCatalog(engine: BrainEngine, sourceId: string, cfg: IMessageSourceConfig, activeSince: string,
+  opts: Pick<SyncOpts, 'full' | 'signal'>, helper: IMessageHelper | undefined) {
   try {
     if (!helper) {
       const port = await helperPort(engine);
@@ -132,22 +162,27 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       if (!key) throw imessageAuthRequired(sourceId, cfg);
       helper = imessageHelper({ sourceId, port, token: key.token });
     }
-    threads = await helper.threads(signal);
+    return { helper, ...await helper.threads(activeSince, opts.signal), unreachable: null };
   } catch (error) {
     if (!opts.full || !(error instanceof OperationError) || error.code !== 'apple_helper_not_running') throw error;
-    unreachable = error;
+    return { helper, threads: [] as IMessageThread[], complete: false, unreachable: error };
   }
+}
 
-  const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> }>(
-    'SELECT incarnation::text AS incarnation,local_path,config FROM sources WHERE id=$1', [sourceId]);
-  const identity = connectorIdentity('imessage', source.config, source.local_path);
-  const cursorKey = connectorDbCursorKey(sourceId, source.incarnation, identity);
-  const state: IMessageState = managed ? { ...emptyState(), ...managed.state<IMessageState>(emptyState()) }
-    : { ...emptyState(), ...(await readConnectorDbCursor(engine, cursorKey)).state as IMessageState | null, owned: await readOwnedState(engine, sourceId, source.incarnation, 'imessage') };
+async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: IMessageSourceConfig, opts: SyncOpts,
+  managed: ManagedConnectorSync | null, deps: IMessageSyncDeps, ownerStamp: SpeakerOwnerStamp | null): Promise<SyncResult> {
+  const now = deps.now ?? Date.now;
+  const runStart = now();
+  const runId = randomUUID();
+  const signal = opts.signal;
+  const { source, cursorKey, state } = await readSyncState(engine, sourceId, managed);
+  const holds = await ConnectorHoldSession.open(engine, sourceId, managed, emptyState(), state.item_holds, { full: opts.full });
+  const dueDays = heldDaysByChat(holds.dueHeldKeys());
+  const activeSince = earliestWindowStart(state, cfg, runStart, opts.full, dueDays.values());
+  const { helper, threads, complete, unreachable } = await readChatCatalog(engine, sourceId, cfg, activeSince, opts, deps.helper);
 
   const chatsBefore = structuredClone(state.chats);
   const summary: Summary = { status: 'synced', added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0, failedFiles: 0 };
-  const holds = await ConnectorHoldSession.open(engine, sourceId, managed, emptyState(), state.item_holds, { full: opts.full });
   const newest = () => Object.values(state.chats).map(c => c.committed_to).filter((v): v is string => !!v).sort().at(-1) ?? null;
   const save = async (final: boolean) => {
     if (managed) {
@@ -243,28 +278,35 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
 
   const pageExists = async (slug: string) => (await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]))[0]!.n > 0;
 
+  const deleteDayIfPresent = async (chatKey: string, day: string, positive: boolean) => {
+    if (state.chats[chatKey]!.days[day] || await pageExists(slugifyPath(imessagePagePath(chatKey, day)))) deleteDay(chatKey, day, positive);
+  };
   const dayOf = (m: IMessageMessage) => slackDayKey(Date.parse(m.timestamp), cfg.timezone);
+  const readMessages = (thread: IMessageThread, since: string) => helper!.messages(thread.threadId, since, signal,
+    thread.firstActiveRowid === undefined ? undefined : thread.firstActiveRowid - 1);
 
   /** One day read again on its own (a day an earlier run held). */
   const rebuildDay = async (thread: IMessageThread, chatKey: string, day: string) => {
     const start = slackDayStartMs(day, cfg.timezone);
     const end = slackDayStartMs(nextSlackDay(day), cfg.timezone);
-    const messages = (await helper!.messages(thread.threadId, new Date(start).toISOString(), signal)).filter(m => Date.parse(m.timestamp) < end && dayOf(m) === day);
+    const messages = (await readMessages(thread, new Date(start).toISOString())).filter(m => Date.parse(m.timestamp) < end && dayOf(m) === day);
     if (shownMessages(messages).length) publishDay(thread, chatKey, day, messages, imessageDayFingerprint(thread, day, messages));
-    else if (state.chats[chatKey]!.days[day] || await pageExists(slugifyPath(imessagePagePath(chatKey, day)))) deleteDay(chatKey, day, true);
+    else await deleteDayIfPresent(chatKey, day, true);
   };
 
   const syncChat = async (thread: IMessageThread | null, chatKey: string) => {
     const ch = state.chats[chatKey] ??= { committed_to: null, window: null, days: {} };
     if (opts.full) Object.assign(ch, { committed_to: null, window: null });
-    const window = openCoverageWindow(ch, { runStart, historyDays: cfg.historyDays, lookbackDays: cfg.lookbackDays, alignFrom: ms => slackAlignToDay(ms, cfg.timezone) });
+    const window = chatWindow(ch, cfg, runStart);
     const from = Date.parse(window.from);
     const to = Date.parse(window.to);
-    // A chat whose newest message is older than the window is not read: its days in the window have no messages. A chat
-    // the helper lists with no newest-message time is read, so its days are never deleted on a guess.
-    const recent = !!thread && (thread.lastMessageAt === null || Date.parse(thread.lastMessageAt) >= from);
+    // When the helper confirmed active_since (computing lastMessageAt from message.date), a chat whose newest message is
+    // older than the window is not read. On a legacy helper that ignored active_since, never treat a previewless join-table
+    // lastMessageAt as proof of absence.
+    const recent = !!thread && (!complete || thread.lastMessageAt === null || Date.parse(thread.lastMessageAt) >= from);
+    const retries = dueDays.get(chatKey);
     const byDay = new Map<string, IMessageMessage[]>();
-    for (const m of recent ? await helper!.messages(thread!.threadId, window.from, signal) : []) {
+    for (const m of recent ? await readMessages(thread!, window.from) : []) {
       const at = Date.parse(m.timestamp);
       if (at < from || at >= to) continue;
       const day = dayOf(m);
@@ -275,21 +317,19 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       if (!holds.shouldAttempt(key) || slackDayStartMs(day, cfg.timezone) < from) continue;
       if (!shownMessages(messages).length) { byDay.delete(day); continue; }
       const fp = imessageDayFingerprint(thread!, day, messages);
-      if (!opts.full && ch.days[day]?.fp === fp && !heldPaths.has(imessagePagePath(chatKey, day))) continue;
+      if (!opts.full && ch.days[day]?.fp === fp && !retries?.has(day) && !heldPaths.has(imessagePagePath(chatKey, day))) continue;
       await handle(key, async () => publishDay(thread!, chatKey, day, messages, fp), slugifyPath(imessagePagePath(chatKey, day)));
     }
     for (const day of Object.keys(ch.days)) {
       const start = slackDayStartMs(day, cfg.timezone);
-      if (byDay.has(day) || start < from || start >= to) continue;
-      deleteDay(chatKey, day, !!thread);
+      if (byDay.has(day) || retries?.has(day) || start < from || start >= to) continue;
+      deleteDay(chatKey, day, !!thread || complete);
     }
-    if (thread) {
-      // Days held by an earlier run and now outside the window are read again on their own.
-      for (const key of holds.dueHeldKeys()) {
-        const day = key.startsWith(`${chatKey}/`) ? key.slice(chatKey.length + 1) : null;
-        if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day) || byDay.has(day)) continue;
-        await handle(key, () => rebuildDay(thread, chatKey, day), slugifyPath(imessagePagePath(chatKey, day)));
-      }
+    for (const day of retries ?? []) {
+      const key = `${chatKey}/${day}`;
+      if (byDay.has(day) || !holds.shouldAttempt(key)) continue;
+      await handle(key, () => thread ? rebuildDay(thread, chatKey, day) : deleteDayIfPresent(chatKey, day, complete),
+        slugifyPath(imessagePagePath(chatKey, day)));
     }
     horizons.set(chatKey, closeCoverageWindow(ch, cfg.lookbackDays));
   };
@@ -379,11 +419,12 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
       if (!holds.shouldAttempt(chatKey)) continue;
       await handle(chatKey, () => syncChat(thread, chatKey), null);
     }
-    // A chat the helper no longer lists (deleted on the Mac) has no messages left; when the list was cut at its limit, an
-    // unlisted chat may only be older, so it is left alone.
-    if (threads.length < IMESSAGE_THREADS_LIMIT) {
-      for (const chatKey of Object.keys(state.chats)) {
-        if (listed.has(chatKey) || !Object.keys(state.chats[chatKey]!.days).length || !holds.shouldAttempt(chatKey)) continue;
+    // A chat the helper does not list has no message since the run's earliest window start, so none in its own window:
+    // its window closes and its days there go. An older helper ignores the bound and lists recent chats only; when that
+    // list was cut at its limit, an unlisted chat may only be older, so it is left alone.
+    if (complete || threads.length < IMESSAGE_THREADS_LIMIT) {
+      for (const chatKey of new Set([...Object.keys(state.chats), ...dueDays.keys()])) {
+        if (listed.has(chatKey) || (!complete && !dueDays.has(chatKey) && !Object.keys(state.chats[chatKey]!.days).length) || !holds.shouldAttempt(chatKey)) continue;
         await handle(chatKey, () => syncChat(null, chatKey), null);
       }
     }

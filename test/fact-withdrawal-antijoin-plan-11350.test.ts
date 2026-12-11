@@ -386,7 +386,8 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
     const withdrawalScans = collectNodes(plan).filter(n =>
       (n['Node Type'] === 'Index Scan' || n['Node Type'] === 'Index Only Scan') && n['Relation Name'] === 'fact_withdrawals',
     );
-    expect(withdrawalScans.length).toBe(2);
+    // Two probes per fingerprint: the keyed subjects, and any non-owned subject for an unbacked entity (withdrawalCoversRowSplitSql).
+    expect(withdrawalScans.length).toBe(4);
     for (const scan of withdrawalScans) {
       const cond = String(scan['Index Cond'] ?? '');
       expect(cond).toContain('source_id');
@@ -461,7 +462,8 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
     const withdrawalScans = collectNodes(plan).filter(n =>
       (n['Node Type'] === 'Index Scan' || n['Node Type'] === 'Index Only Scan') && n['Relation Name'] === 'fact_withdrawals',
     );
-    expect(withdrawalScans.length).toBe(2);
+    // Two probes per fingerprint: the keyed subjects, and any non-owned subject for an unbacked entity (withdrawalCoversRowSplitSql).
+    expect(withdrawalScans.length).toBe(4);
     for (const scan of withdrawalScans) {
       const cond = String(scan['Index Cond'] ?? '');
       expect(cond).toContain('source_id');

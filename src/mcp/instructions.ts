@@ -191,7 +191,7 @@ export function buildMcpInstructions(opts?: { writeback?: AmbientWritebackOpts |
     : '';
   let text = `GBrain agent operating contract (apply on every cold start):\n${hidden}${clauses.map((c, i) => `${i + 1}. ${c}`).join('\n')}`;
   if (tools?.statusLine) text += `\n${tools.statusLine}`;
-  if (opts?.writeback) text += `\n\n${buildAmbientWritebackSection(opts.writeback)}`;
+  if (opts?.writeback) text += `\n\n${buildAmbientWritebackSection({ ...opts.writeback, recallAvailable: opts.writeback.recallAvailable ?? (tools ? tools.callable('recall') : true) })}`;
   const tail = tools?.readiness ? readinessTail(tools.readiness, tools.callable) : null;
   if (tail) text += `\n\n${tail}`;
   return text;

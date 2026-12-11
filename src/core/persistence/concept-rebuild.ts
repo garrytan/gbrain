@@ -82,7 +82,7 @@ const CARRY_LINKS_SQL = `WITH fresh AS (SELECT id FROM pages WHERE source_id = $
   SELECT id, (SELECT count(*)::int FROM carried) AS carried FROM fresh`;
 
 /** Frontmatter keys synthesis and its write path set on a concept (synthesize-concepts.ts, serializeMarkdown, the trust stamp); any other key keeps it hidden. */
-const SYNTHESIS_KEYS: readonly string[] = ['type', 'title', 'trust_tier', 'tier', 'mention_count', 'composite_score', 'synthesis_mode', 'member_hash',
+const SYNTHESIS_KEYS: readonly string[] = ['type', 'title', 'created', 'trust_tier', 'tier', 'mention_count', 'composite_score', 'synthesis_mode', 'member_hash',
   'synthesized_at', 'synthesized_by', 'visibility', 'unverified_claims'];
 
 const WIDER = 'its current members are all world-readable and the hidden concept was not';

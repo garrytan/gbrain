@@ -78,10 +78,10 @@ describe('a client of the owner, for a remote caller', () => {
     const routes = OWNER_IPC_ROUTES as Record<string, string>;
     expect([...OWNER_IPC_REMOTE_READS].filter(member => routes[member] !== 'forward')).toEqual([]);
     for (const write of ['putPage', 'deletePage', 'executeRaw', 'executeRawDirect', 'setConfig', 'acquireCycleLock', 'resolveTake', 'applyTransactionSettings',
-      'countBrainLivePages', 'readSegmentRegions', 'readLedgerSource', 'writerReleaseStore', 'groupPublishStore', 'persistenceUpkeepStore', 'topologyStore', 'gitDurabilityStore']) {
+      'countBrainLivePages', 'readSegmentRegions', 'readLedgerSource', 'writerReleaseStore', 'groupPublishStore', 'persistenceUpkeepStore', 'topologyStore', 'gitDurabilityStore', 'chronicleStore']) {
       expect(OWNER_IPC_REMOTE_READS.has(write)).toBe(false);
     }
-    for (const factory of ['writerReleaseStore', 'groupPublishStore', 'persistenceUpkeepStore', 'topologyStore', 'gitDurabilityStore']) {
+    for (const factory of ['writerReleaseStore', 'groupPublishStore', 'persistenceUpkeepStore', 'topologyStore', 'gitDurabilityStore', 'chronicleStore']) {
       expect(routes[factory]).toBe('refuse');
     }
   });
@@ -119,12 +119,21 @@ describe('a client of the owner, for a remote caller', () => {
     for (const [member, args] of [
       ['putPage', ['remote/page', {}]], ['executeRaw', ['DELETE FROM pages']], ['countBrainLivePages', []],
       ['readSegmentRegions', [[{ page_id: 1, chunk_id: 1 }]]], ['readLedgerSource', ['default']],
-      ['writerReleaseStore', []], ['groupPublishStore', []], ['persistenceUpkeepStore', []], ['topologyStore', []], ['gitDurabilityStore', []],
+      ['writerReleaseStore', []], ['groupPublishStore', []], ['persistenceUpkeepStore', []], ['topologyStore', []], ['gitDurabilityStore', []], ['chronicleStore', []],
     ] as const) {
       const out = await refusal(remote(member, [...args]));
       expect(out.code).toBe('engine_capability_missing');
       expect(out.message).toContain(member.endsWith('Store') ? 'transactions, reserved connections and engine callbacks do not cross the owner socket' : "a remote caller's write is not sent to the brain owner");
     }
+    expect(ran).toEqual([]);
+  });
+
+  test('a local caller is refused the chronicle store factory too, since its statements run on the engine that made it', async () => {
+    ran.length = 0;
+    expect(OWNER_IPC_ROUTES.chronicleStore).toBe('refuse');
+    const out = await refusal(withRemoteCaller(false, () => client.chronicleStore!()));
+    expect(out.code).toBe('engine_capability_missing');
+    expect(out.message).toContain('transactions, reserved connections and engine callbacks do not cross the owner socket');
     expect(ran).toEqual([]);
   });
 

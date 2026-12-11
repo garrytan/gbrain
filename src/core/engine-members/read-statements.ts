@@ -11,6 +11,7 @@ import type {FenceRowsTarget,FenceFactRow} from '../engine-sql/trust-fence.ts';
 import type {TimelineRepairPage,TimelineHistoryQuery} from '../engine-sql/timeline-repair-reads.ts';
 import type {OriginPathPageRow} from '../engine-sql/repair-plan-scans.ts';
 import type {McpLifetimeUsageRow} from '../engine-sql/telemetry.ts';
+import type * as ChronicleReadsSql from '../engine-sql/chronicle-reads.ts';
 import type * as HandoverSql from '../engine-sql/handover-reads.ts';
 import type { RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
 import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts';
@@ -135,6 +136,8 @@ export interface ReadStatementMembers {
   readLivePageIdBySlug(slug: string, sourceId: string): Promise<number | null>;
   /** The id of the page's take at `rowNum`, or null. */
   findTakeId(pageId: number, rowNum: number): Promise<number | null>;
+  /** One page batch of `chronicle-backfill`: chronicle-shaped live pages after `q.afterId`, in id order (engine-sql/chronicle-reads.ts). */
+  readChronicleBackfillBatch(q: ChronicleReadsSql.ChronicleBackfillBatchQuery): Promise<ChronicleReadsSql.ChronicleBackfillPage[]>;
   // Group D (trust tier reads): the stamped-tier reads of core memory, the trust scan, belief history, page history and valid time.
   /** The live `always_load` pages, by source then slug, with the trust columns a delivery read asks for. */
   listCorePageRows(spec: CorePageRowSpec): Promise<CorePageRow[]>;
