@@ -37,6 +37,7 @@ import { cutOracle, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-ci
 import { extractBodyLinks, findTimelineSourceDelimiter, unwrapWikilink, type LinkCandidate, type SlugResolver } from '../link-extraction.ts';
 import { citationLineSource, continuesCitationBlock } from './segmented-citation-lines.ts';
 import { normalizeSlug } from '../utils.ts';
+import { EDIT_PAGE_DOCS, editError } from './edit-error.ts';
 import { chargeTargets, citationLimit, citationTargetKeys, lookupOnce, MAX_CITED_SOURCES_CHECKED, newCitationBudget, type CitationBudget } from './citation-budget.ts';
 import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
@@ -67,7 +68,7 @@ export const EDIT_PAGE_DIFF_MAX_BYTES = 8 * 1024;
  */
 export const EDIT_PAGE_DIFF_CELL_BUDGET = 4_000_000;
 const EDIT_PAGE_DIFF_CONTEXT = 3;
-export const EDIT_PAGE_DOCS = 'docs/protocol/MEMORY_VERBS_v1.md#partial-page-edits-edit_page';
+export { EDIT_PAGE_DOCS };
 
 export interface PageEdit { old_text: string; new_text: string; expect_matches?: number; }
 export type SectionEditMode = 'replace' | 'append' | 'prepend';
@@ -95,12 +96,6 @@ const REMOTE_VIEW = { includeWithdrawn: true, keepMaterializedMarkers: true } as
 const SEGMENTED_REMOTE_VIEW = { keepMaterializedMarkers: true } as const;
 
 const EDIT_REFUSAL_CODES = new Set(['edit_no_match', 'edit_ambiguous_match', 'edit_protected_span', 'edit_invalid', 'protected_fence_in_section']);
-
-function editError(code: string, message: string, suggestion: string, detail?: string): OperationError {
-  const error = new OperationError(code, message, suggestion, EDIT_PAGE_DOCS);
-  if (detail !== undefined) error.detail = detail;
-  return error;
-}
 
 /** Bounded structured failure detail carried across persistence preparation -> receipt for segmented edit_page refusals. */
 export function editFailureDetail(error: OperationError): { origin: 'edit_refusal'; edit_detail?: string; edit_suggestion?: string } | undefined {
@@ -433,7 +428,7 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
   // Capy 01M9G10Y20CPJ7P8C9703J1GZS: an alias row is not a pages row, so the live-page test alone missed a
   // rename: a bare name slug_aliases points at resolves to its canonical page and stays a citation of it, hidden
   // or not — a bare word is a label only when neither a live page nor an alias resolves it.
-  if (bare) await chargeTargets(budget, [`bare\0${sourceId}\0${bare}`]);
+  if (bare) await chargeTargets(budget, [`${sourceId}\0${bare}`]);
   if (bare && !/[/[]/.test(rest)) {
     const aliased = await lookupOnce(budget, 'alias', `${sourceId}\0${bare}`, () => engine.resolveSlugWithAlias(bare, sourceId));
     if (aliased !== bare) return [{ slug: aliased, sourceId }];
