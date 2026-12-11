@@ -29,7 +29,6 @@ import { resolveEntitySlugWithSource } from '../entities/resolve.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { adoptableClaim, pageHasFile, planPageFence, type UnfencedFactRow } from './unfenced-facts.ts';
 import { ambiguousHeldReason, heldFactTarget, holdingHome, holdingPageFor } from './held-fact-move.ts';
-import { readCommittedCrossSourcePromotions } from '../people/plan.ts';
 
 export const FACTS_HOME_DOCS = 'docs/guides/repair.md#facts-home';
 export const HELD_TOO_LONG_DAYS = 30;
@@ -64,10 +63,7 @@ export interface FactsHomeScan {
 
 const ROW_COLUMNS = `f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,
   f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to`;
-const pageLive = `(EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL)
-  OR EXISTS (SELECT 1 FROM people_promotion_receipts r JOIN pages p
-      ON p.source_id = COALESCE(r.plan->>'target_source_id', r.source_id) AND p.slug = r.target_slug AND p.deleted_at IS NULL
-     WHERE r.source_id = f.source_id AND r.target_slug = f.entity_slug AND r.state = 'committed'))`;
+const pageLive = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL)';
 
 /** Whether the source's pages are canonical in Git (`canonical: git`). */
 export async function isStrictSource(engine: BrainEngine, sourceId: string): Promise<boolean> {
@@ -79,16 +75,11 @@ export async function scanFactsHome(engine: BrainEngine, sourceId: string): Prom
   const out: FactsHomeScan = { source_id: sourceId, strict: await isStrictSource(engine, sourceId), rows: [], counts, homeable: [] };
   const add = (row: FactsHomeRow) => { out.rows.push(row); counts[row.group]++; };
   const unfenced = await engine.scanUnfencedFactRows(sourceId);
-  const crossPairs = unfenced
-    .filter(r => r.dimension == null && r.entity_slug !== null && !r.page_exists && !r.page_deleted)
-    .map(r => ({ source_id: sourceId, slug: r.entity_slug! }));
-  const crossPromoted = await readCommittedCrossSourcePromotions(engine, crossPairs);
   for (const row of unfenced) {
     const base = { id: Number(row.id), entity_slug: row.entity_slug };
     if (row.dimension != null) { add({ ...base, group: 'ontology_observation', reason: row.dimension }); continue; }
-    const cross = row.entity_slug !== null ? crossPromoted.get(`${sourceId}\u0000${row.entity_slug}`) : undefined;
-    if (row.entity_slug !== null && (row.page_exists || cross?.target_live)) { add({ ...base, group: 'entity_page_exists' }); continue; }
-    if (row.entity_slug !== null && (row.page_deleted || cross?.target_deleted)) { add({ ...base, group: 'entity_page_deleted' }); continue; }
+    if (row.entity_slug !== null && row.page_exists) { add({ ...base, group: 'entity_page_exists' }); continue; }
+    if (row.entity_slug !== null && row.page_deleted) { add({ ...base, group: 'entity_page_deleted' }); continue; }
     const entity = row.entity_slug === UNATTRIBUTED_MEMORY_SLUG ? null : row.entity_slug;
     // The holding page every fact writer uses (held-fact-move.ts holdingHome); with write-through off, the one it would use.
     const home = await holdingHome(engine, sourceId, entity) ?? await holdingPageFor(engine, sourceId, entity);

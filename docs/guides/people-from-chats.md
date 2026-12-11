@@ -45,13 +45,9 @@ reads private pages in the source: no credential but the owner reads chat facts,
 A fact from a private conversation counts as private here, whatever its own visibility, and facts from a deleted
 conversation are not counted or listed at all.
 
-On a multi-source brain where chats live in per-platform sources (such as `chatgpt-web` or `claude-web`) and canonical `people/` pages live in `default`, `gbrain people candidates --source <chat-source>` also checks `default` (or `--into-source <id>`) for existing person pages, and `gbrain people promote --source <chat-source> --into people/<slug>` automatically resolves a live page in `default` or accepts an explicit `--into-source <id>`.
-
-By default, a newly created page is private and lives in the database only, and `world` facts never move onto a private page. On a single-owner personal brain with `brain.audience` explicitly set to `personal` (`gbrain config set brain.audience personal`), pass `--visibility world` to create a world page when every selected fact is `world`. Private facts and facts from private conversations never widen onto a world page; pass `--facts <id,id,...>` to promote only world rows while keeping private facts strictly private. Lines the assistant or someone else said stay where they are, and the preview says so.
-
-**Say to your agent:** *"Show me which chat people candidates match my existing `default` people pages, then preview promoting them."*
-
-Each promote writes a receipt, printed at the end,
+A page built from private chat facts is private and lives in the database only. Facts marked `world` never move onto
+a private page, and neither do lines the assistant or someone else said; they stay where they are and the preview says
+so. Each promote writes a receipt, printed at the end,
 which `undo` takes. If a promote stops partway (a crash, a pending write), running the same command again finishes it.
 
 ## Reject and hold

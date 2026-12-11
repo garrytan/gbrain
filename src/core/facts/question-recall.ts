@@ -71,17 +71,9 @@ export async function unlinkedNamesakes(engine: BrainEngine, lists: Array<Array<
   const candidates = [...new Map(lists.flat().map((r): [string, EntityCandidate] =>
     [`${r.source_id}:${r.entity_slug}`, { source_id: r.source_id, entity_slug: r.entity_slug as string }])).values()];
   if (candidates.length < 2) return null;
-  const { readCommittedCrossSourcePromotions } = await import('../people/plan.ts');
-  const promoted = await readCommittedCrossSourcePromotions(engine, candidates.map(c => ({ source_id: c.source_id, slug: c.entity_slug })));
-  const canonical = [...new Map(candidates.map(c => {
-    const p = promoted.get(`${c.source_id}\u0000${c.entity_slug}`);
-    const target = p?.target_live ? { source_id: p.target_source_id, entity_slug: c.entity_slug } : c;
-    return [`${target.source_id}:${target.entity_slug}`, target];
-  })).values()];
-  if (canonical.length < 2) return null;
   const { identityIdsForPages } = await import('../entity-identity.ts');
-  const ids = await identityIdsForPages(engine, canonical.map(c => ({ sourceId: c.source_id, slug: c.entity_slug })));
-  const groups = new Set(canonical.map(c => ids.get(`${c.source_id}:${c.entity_slug}`) ?? null));
+  const ids = await identityIdsForPages(engine, candidates.map(c => ({ sourceId: c.source_id, slug: c.entity_slug })));
+  const groups = new Set(candidates.map(c => ids.get(`${c.source_id}:${c.entity_slug}`) ?? null));
   return groups.size === 1 && !groups.has(null) ? null : candidates;
 }
 

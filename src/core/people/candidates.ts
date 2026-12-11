@@ -76,7 +76,7 @@ export interface PeopleCandidate {
   first_seen: string;
   last_seen: string;
   span_days: number;
-  duplicate: { status: DuplicateStatus; pages: string[]; source_id?: string; matches?: Array<{ source_id: string; slug: string }>; near?: string; near_source_id?: string };
+  duplicate: { status: DuplicateStatus; pages: string[]; near?: string };
   flags: Array<'assistant_name'>;
   held: boolean;
   evidence_hash: string;
@@ -140,43 +140,18 @@ export const CANDIDATE_FACT_WHERE = `f.source_id = $1 AND ${LIVE} AND NOT ${outc
     OR (${holdingSlugSql('f.source_markdown_slug')} AND f.entity_slug IS NOT NULL AND ${unbackedEntitySql('f')}))`;
 
 interface RawFact { id: number | string; fact: string; entity_slug: string | null; page: string; visibility: 'private' | 'world'; dimension: string | null;
-  superseded_by: number | string | null; user_attributed: boolean; revision: string; observed_at: string; conversation: string; path: DiscoveryPath;
-  context?: string | null; live?: boolean }
-
-export interface PromoteRecheckFact extends CandidateFact {
-  context: string | null;
-  live: boolean;
-}
+  superseded_by: number | string | null; user_attributed: boolean; revision: string; observed_at: string; conversation: string; path: DiscoveryPath }
 
 const toFact = (r: RawFact): CandidateFact => ({ id: Number(r.id), fact: r.fact, entity_slug: r.entity_slug, page: r.page, conversation: r.conversation,
   observed_at: r.observed_at, visibility: r.visibility, user_attributed: r.user_attributed === true, path: r.path, revision: r.revision,
   dimension: r.dimension, superseded_by: r.superseded_by === null ? null : Number(r.superseded_by) });
 
-/**
- * Reads the rows of named fact ids in id order.
- * Default ('candidate') returns only rows still matching a live discovery path (synthesize).
- * 'promote_recheck' returns every requested row with live/withdrawn/context status so promote validates all planned
- * IDs, revisions, visibility, and resumed moves before writing or publishing any page.
- */
-export async function readCandidateFacts(engine: BrainEngine, sourceId: string, ids: readonly number[]): Promise<CandidateFact[]>;
-export async function readCandidateFacts(engine: BrainEngine, sourceId: string, ids: readonly number[], mode: 'promote_recheck'): Promise<PromoteRecheckFact[]>;
-export async function readCandidateFacts(engine: BrainEngine, sourceId: string, ids: readonly number[], mode: 'candidate' | 'promote_recheck' = 'candidate'): Promise<CandidateFact[] | PromoteRecheckFact[]> {
+/** Reads the rows of named fact ids still matching a discovery path (promote's recheck), in id order. */
+export async function readCandidateFacts(engine: BrainEngine, sourceId: string, ids: readonly number[]): Promise<CandidateFact[]> {
   if (!ids.length) return [];
-  const sql = mode === 'promote_recheck'
-    ? `SELECT f.id, f.fact, f.entity_slug, f.source_markdown_slug AS page, f.visibility, f.dimension, f.superseded_by, f.context,
-        ${ENTITY_LINKABLE_SQL} AS user_attributed, ${FACT_REVISION_SQL} AS revision,
-        to_char(COALESCE(f.valid_from, f.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS observed_at,
-        '' AS conversation,
-        CASE WHEN ${holdingSlugSql('f.source_markdown_slug')} THEN 'holding' WHEN f.entity_slug IS NULL THEN 'mention' ELSE 'name_key' END AS path,
-        (${LIVE} AND NOT ${outcomeMarkerSql('f')} AND ${NOT_WITHDRAWN}
-          AND NOT EXISTS (SELECT 1 FROM pages dp WHERE dp.source_id = f.source_id AND dp.slug = f.source_markdown_slug AND dp.deleted_at IS NOT NULL)) AS live
-      FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
-      WHERE f.source_id = $1 AND f.id = ANY($3::bigint[]) AND NOT (f.source = ANY($2::text[])) ORDER BY f.id`
-    : `${CANDIDATE_FACT_SELECT} WHERE ${CANDIDATE_FACT_WHERE} AND f.id = ANY($3::bigint[]) ORDER BY f.id`;
-  const rows = await engine.executeRaw<RawFact>(sql, [sourceId, [...AUDIT_ROW_SOURCES], [...ids]]);
-  return mode === 'promote_recheck'
-    ? rows.map(r => ({ ...toFact(r), context: r.context ?? null, live: r.live === true }))
-    : rows.map(toFact);
+  const rows = await engine.executeRaw<RawFact>(`${CANDIDATE_FACT_SELECT} WHERE ${CANDIDATE_FACT_WHERE} AND f.id = ANY($3::bigint[]) ORDER BY f.id`,
+    [sourceId, [...AUDIT_ROW_SOURCES], [...ids]]);
+  return rows.map(toFact);
 }
 
 interface Group { key: string; name: string; kind: CandidateKind; facts: Map<number, CandidateFact> }
@@ -218,60 +193,29 @@ export function candidateOf(sourceId: string, g: Group, held: boolean): PeopleCa
   };
 }
 
-async function duplicateSources(engine: BrainEngine, sourceId: string, targetSourceId?: string): Promise<string[]> {
-  const extra = targetSourceId && targetSourceId !== sourceId ? targetSourceId : sourceId !== 'default' ? 'default' : null;
-  if (!extra) return [sourceId];
-  const row = await engine.readSourceRow(extra);
-  return row && !row.archived ? [sourceId, extra] : [sourceId];
-}
-
 /** The pages a candidate's name already names: exact basename or title, alias, or the strict resolver's answer. */
-export async function duplicateCheck(engine: BrainEngine, c: Pick<PeopleCandidate, 'source_id' | 'key' | 'name' | 'kind'>,
-  opts: { targetSourceId?: string } = {}): Promise<PeopleCandidate['duplicate']> {
+export async function duplicateCheck(engine: BrainEngine, c: Pick<PeopleCandidate, 'source_id' | 'key' | 'name' | 'kind'>): Promise<PeopleCandidate['duplicate']> {
   if (c.kind === 'relationship') return { status: 'new', pages: [] };
   try {
-    const sources = await duplicateSources(engine, c.source_id, opts.targetSourceId);
     const base = c.key.split('/').pop()!;
-    const matchMap = new Map<string, { source_id: string; slug: string }>();
-    let strictAmbiguous = false;
-    for (const src of sources) {
-      const rows = await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT p.slug FROM pages p
-         WHERE p.source_id = $1 AND p.deleted_at IS NULL AND strpos(p.slug, '/') > 0
-           AND (regexp_replace(p.slug, '^.*/', '') = $2 OR lower(p.title) = lower($3)
-             OR EXISTS (SELECT 1 FROM page_aliases a WHERE a.source_id = p.source_id AND a.slug = p.slug AND a.alias_norm = $5))
-         ORDER BY p.slug LIMIT $4`, [src, base, c.name, CROWDED_LIMIT + 1, normalizeAlias(c.name)]);
-      for (const r of rows) matchMap.set(`${src}\u0000${r.slug}`, { source_id: src, slug: r.slug });
-      if (matchMap.size > CROWDED_LIMIT) return { status: 'crowded', pages: [...matchMap.values()].slice(0, CROWDED_LIMIT).map(m => m.slug) };
-      if (c.kind === 'full_name') {
-        const strict = await resolveStrictEntityReference(engine, src, c.name, { sameName: true });
-        if (strict.slug) matchMap.set(`${src}\u0000${strict.slug}`, { source_id: src, slug: strict.slug });
-        else if ('miss' in strict && strict.miss === 'ambiguous') strictAmbiguous = true;
-      }
+    const rows = await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT p.slug FROM pages p
+       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND strpos(p.slug, '/') > 0
+         AND (regexp_replace(p.slug, '^.*/', '') = $2 OR lower(p.title) = lower($3)
+           OR EXISTS (SELECT 1 FROM page_aliases a WHERE a.source_id = p.source_id AND a.slug = p.slug AND a.alias_norm = $5))
+       ORDER BY p.slug LIMIT $4`, [c.source_id, base, c.name, CROWDED_LIMIT + 1, normalizeAlias(c.name)]);
+    const pages = new Set(rows.map(r => r.slug));
+    if (pages.size > CROWDED_LIMIT) return { status: 'crowded', pages: [...pages].slice(0, CROWDED_LIMIT) };
+    if (c.kind === 'full_name') {
+      const strict = await resolveStrictEntityReference(engine, c.source_id, c.name, { sameName: true });
+      if (strict.slug) pages.add(strict.slug);
+      else if ('miss' in strict && strict.miss === 'ambiguous' && pages.size < 2) return { status: 'ambiguous', pages: [...pages] };
     }
-    const matches = [...matchMap.values()].sort((a, b) => (a.source_id === c.source_id ? 0 : 1) - (b.source_id === c.source_id ? 0 : 1)
-      || a.source_id.localeCompare(b.source_id) || a.slug.localeCompare(b.slug));
-    if (matches.length > CROWDED_LIMIT) return { status: 'crowded', pages: matches.slice(0, CROWDED_LIMIT).map(m => m.slug) };
-    const cross = matches.some(m => m.source_id !== c.source_id);
-    if (strictAmbiguous && matches.length < 2) {
-      return { status: 'ambiguous', pages: [...new Set(matches.map(m => m.slug))].sort(), ...(cross ? { matches } : {}) };
-    }
-    if (matches.length === 1) {
-      const m = matches[0]!;
-      return { status: 'merge_suggestion', pages: [m.slug], ...(m.source_id !== c.source_id ? { source_id: m.source_id } : {}) };
-    }
-    if (matches.length > 1) {
-      const distinctSources = [...new Set(matches.map(m => m.source_id))];
-      return { status: 'ambiguous', pages: [...new Set(matches.map(m => m.slug))].sort(),
-        ...(distinctSources.length === 1 && distinctSources[0] !== c.source_id ? { source_id: distinctSources[0] } : {}),
-        ...(cross ? { matches } : {}) };
-    }
-    for (const src of sources) {
-      const [near] = await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.type = 'person'
-          AND similarity(lower(p.title), lower($2)) > 0.6 ORDER BY similarity(lower(p.title), lower($2)) DESC, p.slug LIMIT 1`, [src, c.name])
-        .catch((err: unknown) => { rethrowCapabilityRefusal(err); return []; }); // silent-read-ok: the near-name hint is optional (pg_trgm may be missing)
-      if (near) return { status: 'new', pages: [], near: near.slug, ...(src !== c.source_id ? { near_source_id: src } : {}) };
-    }
-    return { status: 'new', pages: [] };
+    const list = [...pages].sort();
+    if (list.length === 1) return { status: 'merge_suggestion', pages: list };
+    if (list.length > 1) return { status: 'ambiguous', pages: list };
+    const [near] = await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.type = 'person'
+        AND similarity(lower(p.title), lower($2)) > 0.6 ORDER BY similarity(lower(p.title), lower($2)) DESC, p.slug LIMIT 1`, [c.source_id, c.name]).catch((err: unknown) => { rethrowCapabilityRefusal(err); return []; }); // silent-read-ok: the near-name hint is optional (pg_trgm may be missing)
+    return { status: 'new', pages: [], ...(near ? { near: near.slug } : {}) };
   } catch (err) {
     rethrowCapabilityRefusal(err);
     return { status: 'check_incomplete', pages: [] };
@@ -313,21 +257,21 @@ export async function readSourceGroups(engine: BrainEngine, sourceId: string): P
 }
 
 /** One candidate by id or key, whatever its size (promote, hold, reject); null when no live fact names it. */
-export async function findCandidate(engine: BrainEngine, sourceId: string, ref: string, opts: { targetSourceId?: string } = {}): Promise<PeopleCandidate | null> {
+export async function findCandidate(engine: BrainEngine, sourceId: string, ref: string): Promise<PeopleCandidate | null> {
   const { groups } = await readSourceGroups(engine, sourceId);
   const verdicts = await peopleVerdicts(engine, sourceId);
   for (const g of groups.values()) {
     const id = candidateId(sourceId, g.key);
     if (ref === id || ref === g.key) {
       const c = candidateOf(sourceId, g, verdicts.get(id) === 'mixed_name');
-      c.duplicate = await duplicateCheck(engine, c, opts);
+      c.duplicate = await duplicateCheck(engine, c);
       return c;
     }
   }
   return null;
 }
 
-export async function listCandidates(engine: BrainEngine, sourceId: string, opts: { targetSourceId?: string } = {}): Promise<CandidatesReport> {
+export async function listCandidates(engine: BrainEngine, sourceId: string): Promise<CandidatesReport> {
   const thresholds = {
     min_conversations: await intConfig(engine, MIN_CONVERSATIONS_KEY, 3),
     min_facts: await intConfig(engine, MIN_FACTS_KEY, 5),
@@ -354,7 +298,7 @@ export async function listCandidates(engine: BrainEngine, sourceId: string, opts
   diagnostics.over_list_limit = Math.max(0, listed.length - LIST_LIMIT);
   const candidates: PeopleCandidate[] = [];
   for (const c of listed.slice(0, LIST_LIMIT)) {
-    c.duplicate = await duplicateCheck(engine, c, opts);
+    c.duplicate = await duplicateCheck(engine, c);
     if (c.duplicate.status === 'crowded') { diagnostics.crowded++; continue; }
     candidates.push(c);
   }

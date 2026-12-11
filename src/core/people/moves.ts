@@ -29,7 +29,7 @@ export const PEOPLE_MOVE_INTENT = 'managed_maintenance_people_move';
 export const PEOPLE_MOVE_ANCHOR = '.maintenance/people-move';
 
 export interface MoveRow { id: number; page: string; revision: string; from_entity: string | null; from_context: string | null; to_context: string }
-export interface MoveBatch { receipt_id: string; target: string; target_source_id?: string; direction: 'promote' | 'undo'; moves: MoveRow[] }
+export interface MoveBatch { receipt_id: string; target: string; direction: 'promote' | 'undo'; moves: MoveRow[] }
 export interface MoveResult { moved: number[]; skipped: Array<{ id: number; reason: 'changed_since' | 'slot_taken' | 'gone' }> }
 
 interface Locked { id: number | string; entity_slug: string | null; context: string | null; revision: string; live: boolean }
@@ -38,17 +38,16 @@ const refused = (reason: string, message: string, suggestion: string) =>
   opError('people_promote_refused', message, suggestion, { reason, docs: `${PEOPLE_DOCS}#promote` });
 
 /** Ids of the moving rows whose ontology slot under their new entity is held by a row that stays or by another moving row. */
-async function slotConflicts(tx: BrainEngine, sourceId: string, rows: Array<{ id: number; entity: string | null }>, targetSourceId = sourceId): Promise<number[]> {
+async function slotConflicts(tx: BrainEngine, sourceId: string, rows: Array<{ id: number; entity: string | null }>): Promise<number[]> {
   if (!rows.length) return [];
-  const checkSources = [...new Set([sourceId, targetSourceId])];
   const found = await tx.executeRaw<{ id: number | string }>(`WITH m AS (
       SELECT f.id, x.e, f.source_markdown_slug AS s, f.dimension, f.value_hash, f.valid_from
         FROM facts f JOIN unnest($2::bigint[], $3::text[]) AS x(id, e) ON x.id = f.id
        WHERE f.source_id = $1 AND x.e IS NOT NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL AND f.valid_from IS NOT NULL)
-    SELECT m.id FROM m WHERE EXISTS (SELECT 1 FROM facts t WHERE t.source_id = ANY($4::text[]) AND NOT (t.source_id = $1 AND t.id = ANY($2::bigint[])) AND t.entity_slug = m.e
+    SELECT m.id FROM m WHERE EXISTS (SELECT 1 FROM facts t WHERE t.source_id = $1 AND NOT (t.id = ANY($2::bigint[])) AND t.entity_slug = m.e
         AND t.source_markdown_slug = m.s AND t.dimension = m.dimension AND t.value_hash = m.value_hash AND t.valid_from = m.valid_from)
       OR EXISTS (SELECT 1 FROM m o WHERE o.id <> m.id AND o.e = m.e AND o.s = m.s AND o.dimension = m.dimension AND o.value_hash = m.value_hash
-        AND o.valid_from = m.valid_from) ORDER BY m.id`, [sourceId, rows.map(r => r.id), rows.map(r => r.entity), checkSources]);
+        AND o.valid_from = m.valid_from) ORDER BY m.id`, [sourceId, rows.map(r => r.id), rows.map(r => r.entity)]);
   return found.map(r => Number(r.id));
 }
 
@@ -72,7 +71,7 @@ export async function applyMoves(tx: BrainEngine, sourceId: string, batch: MoveB
     }
     if (!pending.length) return result;
     const moving = pending.map(m => m.id);
-    const slots = await slotConflicts(tx, sourceId, moving.map(id => ({ id, entity: batch.target })), batch.target_source_id ?? sourceId);
+    const slots = await slotConflicts(tx, sourceId, moving.map(id => ({ id, entity: batch.target })));
     if (slots.length) throw refused('slot_conflict', `Fact row(s) ${slots.join(', ')} would take an observation slot another row of ${batch.target} holds, so nothing was moved.`,
       'Leave those rows out with --facts, or settle the duplicate observation on the page first.');
     const [crossing] = await tx.executeRaw<{ id: number | string }>(`SELECT f.id FROM facts f WHERE f.source_id = $1
@@ -120,22 +119,13 @@ export async function preparePeopleMove(engine: BrainEngine, row: WriteRequest):
     throw opError('invalid_params', 'The people move intent does not name its target and rows.',
       `Request ${row.request_id} in source ${row.source_id} does not name the person page and the fact rows it moves, so nothing changed. Run gbrain people promote or undo again.`);
   }
-  if (intent.target_source_id !== undefined && typeof intent.target_source_id !== 'string') {
-    throw opError('invalid_params', 'The people move target_source_id must be a string.', 'Run gbrain people promote or undo again.');
-  }
-  const targetSourceId = intent.target_source_id ?? row.source_id;
-  const batch: MoveBatch = { receipt_id: intent.receipt_id, target: intent.target, ...(intent.target_source_id ? { target_source_id: intent.target_source_id } : {}), direction: intent.direction, moves: intent.moves };
-  const convPages = [...new Set(batch.moves.map(m => m.page))];
-  const localPages = targetSourceId === row.source_id ? [...new Set([batch.target, ...convPages])] : convPages;
+  const batch: MoveBatch = { receipt_id: intent.receipt_id, target: intent.target, direction: intent.direction, moves: intent.moves };
+  const pages = [...new Set([batch.target, ...batch.moves.map(m => m.page)])];
   const authorize = async (db: BrainEngine) => {
     await authorizeWrite(db, row.authority, 'submit_job', row.slug);
-    for (const page of localPages) await authorizeWrite(db, row.authority, 'submit_job', page);
+    for (const page of pages) await authorizeWrite(db, row.authority, 'submit_job', page);
   };
   await authorize(engine);
-  const additionalPageKeys = [
-    { sourceId: targetSourceId, slug: batch.target },
-    ...convPages.filter(slug => targetSourceId !== row.source_id || slug !== batch.target).map(slug => ({ sourceId: row.source_id, slug })),
-  ];
-  return { observedRevision: null, noop: true, additionalPageKeys, validate: authorize,
+  return { observedRevision: null, noop: true, additionalPageKeys: pages.map(slug => ({ sourceId: row.source_id, slug })), validate: authorize,
     apply: async tx => ({ status: 'completed', target: batch.target, ...await applyMoves(tx, row.source_id, batch) }) };
 }
