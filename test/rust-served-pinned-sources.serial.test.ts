@@ -1,6 +1,6 @@
 /**
- * Served pinned questions name only the caller's granted sources (multi-user lane L3, slice g1; coordinator ruling
- * EMBER-L3-served-findings:1824-PST item 1, from L3b's served proof on rust-engine/mu-served-proofs). In process a
+ * Served pinned questions name only the caller's granted sources (multi-user lane L3, slice g1;
+ * from L3b's served proof on rust-engine/mu-served-proofs). In process a
  * remote caller that may read private pages lists pins (questions/service.ts); the filter's `sourceIds` come from the
  * client, and a filter with no `sourceIds` lists the pins of every source. On a served brain the server narrows them
  * to the claim's grant, so a hostile client never reads another source's pin slug or question text.

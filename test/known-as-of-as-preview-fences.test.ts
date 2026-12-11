@@ -1,5 +1,5 @@
 /**
- * Root A (EMBER-mu-r17): the recorded-time reads (get_page and get_versions with known_as_of, bodies and diffs) strip a
+ * The recorded-time reads (get_page and get_versions with known_as_of, bodies and diffs) strip a
  * page's privacy fences (the takes fence, and every facts row that is not `world`) only for a remote caller. A local
  * `--as <member>` preview runs with `remote` false, so its bodies and diffs carried the takes fence and the private facts
  * rows the member's own key never gets. Under --as they are now stripped as for the remote member; the public line and the

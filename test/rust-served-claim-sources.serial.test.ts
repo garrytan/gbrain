@@ -1,13 +1,13 @@
 /**
- * A remote caller whose member claim names more than 256 sources (multi-user lane L3, slice g1; coordinator ruling
- * EMBER-L3-g0-final:0543-PST, fix 1). A served client sends the caller's source allowlist on each call frame
+ * A remote caller whose member claim names more than 256 sources (multi-user lane L3, slice g1).
+ * A served client sends the caller's source allowlist on each call frame
  * (member-claim.ts memberClaimOf: a token grant, a bound connection's set or the federated set). The brain server
  * parsed a claim with more than 256 sources as no claim, so every guarded read answered empty: the caller lost its
  * data with no error.
  *
  * Mode: each block runs on one route that turns multi-user mode on: `env` sets GBRAIN_RUST_MULTIUSER=1 in-run (after the
  * preload), as the other served files do; `config` leaves it unset and writes the brain's own config row
- * engine.rust.multiuser = true before the owner opens (coordinator ruling EMBER-L3-g1-cap:1313-PST, note 1).
+ * engine.rust.multiuser = true before the owner opens.
  *
  * 1. Protects (both served routes: an ordinary call frame and a call in a transaction the caller holds):
  *    - a claim with 300 sources that include `team` reads the `team` rows, as a claim with two sources does

@@ -7,7 +7,7 @@ import { appliesHiddenCitationPolicy, ownerFenceView } from '../search/private-v
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 
 /**
- * Root A (EMBER-mu-r17): whether this caller reads a page body's privacy fences (the takes fence and every facts row) as
+ * Whether this caller reads a page body's privacy fences (the takes fence and every facts row) as
  * stored. Only the trusted local caller does: a remote reader and an operator's local `--as <member>` preview (which runs
  * with `remote` false) read the stripped body the member's own key gets. Every inline-body read decides here, never on
  * the bare `remote` flag.

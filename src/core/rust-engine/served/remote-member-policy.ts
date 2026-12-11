@@ -19,7 +19,7 @@
  * caller may read refuses the whole call with `permission_denied`, and nothing is stamped. The same page-id pre-check guards
  * the reads keyed by page ids the client chose (PAGE_ID_GUARDS), with reason `read_out_of_scope`, and the reads keyed by fact
  * ids the client chose (served/remote-fact-guard.ts) check each id against the facts the caller may read the same way. The guest marks read
- * also admits a soft-deleted page the caller may read (coordinator ruling EMBER-L3-g1-cap:1313-PST, note 3a).
+ * also admits a soft-deleted page the caller may read.
  *
  * One member answers by its output, not by page ids: `nextLivePageAfter` (served/remote-scan-guard.ts) steps past pages the caller
  * may not read. `readAccessMembers` (which answers one member by id and refuses the list and email forms, as they would hand a
@@ -29,7 +29,7 @@
  * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the members of the A1 pin file that slices g0 to g4 guard) run with the
  * server's page policy and the claim's source grant instead; a page id or ref outside that grant is left out.
  *
- * One snapshot (M11, coordinator ruling EMBER-L3-M11-A:2355-PST, fix A): in multi-user mode a guarded member a remote caller
+ * One snapshot (M11): in multi-user mode a guarded member a remote caller
  * reaches on an ordinary frame (the engine itself, not a transaction it holds) runs its check and its read in one read-only
  * transaction (`inOneSnapshot`), so a page hidden after the check is not read. The transaction always rolls back
  * (optimistic-transaction.ts `withRollbackOnly`): nothing commits, no commit position moves, no write conflict runs it again

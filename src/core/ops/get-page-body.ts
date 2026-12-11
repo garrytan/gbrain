@@ -363,7 +363,7 @@ export async function assertFullReadFits(ctx: OperationContext, page: Pick<Page,
  */
 export async function segmentedFullReadError(ctx: OperationContext, page: Page, req: BodyRequest, pin: BodyPin): Promise<OperationError> {
   let total = pageBodyBytes(page);
-  if (appliesHiddenCitationPolicy(ctx)) { // root E: a --as preview is told the member's projection size too
+  if (appliesHiddenCitationPolicy(ctx)) { // a --as preview is told the member's projection size too
     const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin, hideHeld: worldOnlyFacts(ctx.remote) });
     total = (await segmentedReadDocument(ctx.engine, body)).total;
     await confirmBodyPin(ctx.engine, body);

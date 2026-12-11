@@ -1463,7 +1463,7 @@ fn only_an_untrimmed_single_timeline_log_meta_proves_fresh() {
     assert!(!super::log_meta_proves_fresh(Some(&promoted)));
 }
 
-/// CARBON-5: the own-upkeep test of one log record. The control is the store's own empty-writer record on its own host
+/// The own-upkeep test of one log record. The control is the store's own empty-writer record on its own host
 /// with one open-time op; each other record differs from it in one field and refuses (fails closed).
 #[test]
 fn only_an_own_host_writerless_open_time_record_is_own_upkeep() {

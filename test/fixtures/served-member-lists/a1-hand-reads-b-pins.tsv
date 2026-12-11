@@ -1,4 +1,4 @@
-# The B flow each member of a1-hand-reads.tsv is pinned to (multi-user lane L3, master-blocker M12; coordinator ruling EMBER-L3-S5ckpt).
+# The B flow each member of a1-hand-reads.tsv is pinned to (multi-user lane L3, master-blocker M12).
 # One row per data row of a1-hand-reads.tsv. The B flows are B0 (config scoped form and get_page), B1 (search and query),
 # B2 (list_pages, get_backlinks, get_links, get_tags, get_timeline, get_versions) and B3 (recall, listFactsSince).
 # Every B0-B3 placement is an inference: it came from matching the member's name against the B flow lists, not from a

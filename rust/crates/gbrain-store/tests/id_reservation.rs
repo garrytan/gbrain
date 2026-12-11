@@ -373,7 +373,6 @@ fn a_conflict_give_back_never_hands_out_a_committed_id_after_a_crash() {
 /// Main's page-id rule on a multi-user store (pages.rs `put_page_counting`): a put_page that updates a page draws a page
 /// id too, as Postgres's INSERT ... ON CONFLICT spends one, so the next new page skips it. A commit refused for a
 /// conflict still gives its own drawn id back, and after a crash no id a committed page holds is handed out again.
-/// Ruling EMBER-mu2-D-done:1644-PST 3(1).
 #[test]
 fn an_update_draws_a_page_id_and_a_refused_id_still_goes_back_after_a_crash() {
     for (n, mode) in CRASH_MODES.into_iter().enumerate() {

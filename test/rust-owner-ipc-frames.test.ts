@@ -307,7 +307,7 @@ describe('frame rules on the client', () => {
     }
   });
 
-  // EMBER-mu-1c N7: the owner socket checks no stored-slug claim, so a write the scope reaches is refused before it is sent
+  // The owner socket checks no stored-slug claim, so a write the scope reaches is refused before it is sent
   // (sent unscoped, it would land on another spelling), and no frame carries the scope.
   test('a write under a stored-slug scope is refused before it is sent; other calls go without the scope', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-owner-frames-s-'));

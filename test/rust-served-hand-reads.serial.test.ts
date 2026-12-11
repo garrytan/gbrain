@@ -1,5 +1,5 @@
 /**
- * Served hand reads with hostile scope arguments (multi-user lane L3, slice h0; coordinator ruling EMBER-L3-a1-hand,
+ * Served hand reads with hostile scope arguments (multi-user lane L3, slice h0,
  * 2026-11-28). A remote caller may send the members of OWNER_IPC_REMOTE_HAND_READS (owner-ipc/routes.ts) with arguments
  * it chose. A hostile client that leaves out `excludePrivate`, or sends it false, must not read a private page or a page
  * whose readers leave the caller out; and a member that reads the whole brain with no scope is refused.
@@ -140,8 +140,8 @@ const UNSCOPED_UNREACHED: ReadonlyArray<[string, unknown[]]> = [
 ];
 
 /**
- * Hand reads that no src file outside the engine implementations calls, so no remote operation reaches them (coordinator
- * ruling EMBER-L3-excl-candidates, 2026-11-29: the served proof inventory's exclusion candidates). Each is refused for a
+ * Hand reads that no src file outside the engine implementations calls, so no remote operation reaches them (2026-11-29:
+ * the served proof inventory's exclusion candidates). Each is refused for a
  * remote caller by name instead of a guard.
  */
 const EXCLUDED_UNREACHED: ReadonlyArray<[string, unknown[]]> = [

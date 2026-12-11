@@ -1,6 +1,6 @@
 /**
- * Served A1 members with hostile scope arguments, group A (multi-user lane L3, slice g0; coordinator ruling
- * EMBER-L3-a1-guards, 2026-11-28). A remote caller may send these members with arguments it chose: a privacy flag, a
+ * Served A1 members with hostile scope arguments, group A (multi-user lane L3, slice g0, 2026-11-28).
+ * A remote caller may send these members with arguments it chose: a privacy flag, a
  * fact visibility, a brief page policy, a source, a source list, page ids and refs. A hostile client that leaves them
  * out, or sends the open value, must not read a private page, a page whose readers leave the caller out, a private
  * fact, or anything in a source outside its claim's grant.

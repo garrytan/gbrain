@@ -1,5 +1,5 @@
 /**
- * Root E (EMBER-mu-r17): a page stored in segments states its size in two places. get_page body:'full' refuses it with
+ * A page stored in segments states its size in two places. get_page body:'full' refuses it with
  * page_body_segmented and a `<N>-byte body` message, and get_versions lists a segmented version with a size. A remote
  * member is told the size of the read projection (which hides the takes fence and every facts row that is not `world`);
  * the trusted local caller is told the stored size. A local `--as <member>` preview runs with `remote` false, so it was

@@ -1,5 +1,5 @@
 /**
- * The six pending A1 reads (multi-user lane L3, slice g2; coordinator ruling EMBER-L3-g1-split:1727-PST): a remote caller
+ * The six pending A1 reads (multi-user lane L3, slice g2): a remote caller
  * may send listExactIdentityCandidates, listNameVariantCardCandidates, listReferrerTargetSources,
  * listVersionReasonWriters, readPrivateOnlySlugs and readWriteVisibilityProbe with a source, a source list, a privacy
  * flag or version ids it chose. A hostile client that sends another source, leaves the privacy flag out, or names any

@@ -1,5 +1,5 @@
 /**
- * The admit paths of a remote read (multi-user lane L3, slice g4; coordinator ruling EMBER-L3-g4sweep-A:1955-PST):
+ * The admit paths of a remote read (multi-user lane L3, slice g4):
  * scripts/remote-read-guard-sweep.ts lists the members of OWNER_IPC_REMOTE_READS that take an argument and have no pin
  * row, class or guard. That list is the whole remote surface only if no other path lets a member through for a remote
  * caller. This file pins every such path, so a new one fails here until it is added to the sweep or ruled out in writing.

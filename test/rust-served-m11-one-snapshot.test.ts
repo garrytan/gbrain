@@ -22,7 +22,7 @@
  *    guarded read on an ordinary frame that runs on the engine itself; a side write moved into the read-only snapshot; a
  *    snapshot read that runs again after a conflict (it then waits for the held key).
  *    A commit in place of the rollback is not seen: a read-only transaction has nothing to commit.
- * 3. Multi-user mode off (Ember's ruling EMBER-L3-M11-A:2355-PST, item 4): no non-owner remote caller reaches a guarded
+ * 3. Multi-user mode off: no non-owner remote caller reaches a guarded
  *    read. The served wire does not start (serve-listen.ts startRustListen), the owner starts with no served options
  *    (servedServerOptionsFor), a principal session refuses (principal-session.ts openPrincipalSession), and a socket
  *    client marks no frame remote (remote-check.ts remoteFrameMark), so the owner runs it as its own call.

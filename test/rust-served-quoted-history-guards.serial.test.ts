@@ -1,6 +1,6 @@
 /**
  * The recall fence's quoted page matches and the version history's page rows on the served wire (multi-user trunk
- * Ask B; coordinator ruling EMBER-mu2-Dgo:1347-PST). Both reads name pages by id with no page-policy predicate, so a
+ * Ask B). Both reads name pages by id with no page-policy predicate, so a
  * remote caller was refused them (owner-ipc/routes.ts OWNER_IPC_REMOTE_DENY): a remote recall could not fence quoted
  * facts and a remote get_versions could not hide deleted pages. The brain server now runs each read and cuts its rows to
  * the pages the caller may read (served/remote-output-guard.ts).
@@ -19,7 +19,7 @@
  *      source scope the member sent (one it may not read becomes a scope that matches nothing), so the store never
  *      reads a slug in a source outside the grant;
  *    - the in-process owner read answers every row (the control: the guard, not the data, hides the page);
- *    - constant work (coordinator ruling EMBER-mu2-D-done:1644-PST): for each read, the engine members the brain server
+ *    - constant work: for each read, the engine members the brain server
  *      calls to answer a page the member may not read are exactly those it calls to answer a missing page, by name and
  *      count, so the time a call takes does not tell a hidden page from a missing one. Every guard lookup is sent with
  *      ids or pages (padded when there is nothing to ask), so each engine member call reaches the store.

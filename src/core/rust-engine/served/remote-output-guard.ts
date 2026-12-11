@@ -1,6 +1,6 @@
 /**
  * Output guards for two typed reads a remote caller reaches over the served wire whose rows name pages by id with no
- * page-policy predicate (multi-user trunk Ask B; coordinator ruling EMBER-mu2-Dgo:1347-PST). Both were on
+ * page-policy predicate (multi-user trunk Ask B). Both were on
  * owner-ipc/routes.ts OWNER_IPC_REMOTE_DENY; the brain server now runs each one and hands back only what the caller may
  * read, so a remote recall quotes facts and a remote get_versions hides deleted pages again.
  *

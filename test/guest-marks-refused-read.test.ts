@@ -1,6 +1,5 @@
 /**
- * The guest marks read when the brain refuses it to the caller (multi-user lane L3, slice g1; coordinator ruling
- * EMBER-L3-g1-cap:1313-PST, note 3b).
+ * The guest marks read when the brain refuses it to the caller (multi-user lane L3, slice g1).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: loadGuestMarks (guests/marker.ts) fails the read when the engine refuses the marks read with

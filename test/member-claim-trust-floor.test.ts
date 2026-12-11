@@ -1,5 +1,5 @@
 /**
- * The credential trust floor a member claim carries (multi-user trunk follow-up D; ruling EMBER-mu2-startD:1150-PST).
+ * The credential trust floor a member claim carries (multi-user trunk follow-up D).
  *
  * 1. Protects: a claim built for a credential with `minTrust` carries it, one without carries none; the frame parser
  *    accepts a claim with a trust tier and refuses one whose floor names no tier (never read as no floor); the server

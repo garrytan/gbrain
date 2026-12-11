@@ -1,6 +1,6 @@
 /**
- * Served A1 members with hostile scope arguments, group B (multi-user lane L3, slice g1; coordinator ruling
- * EMBER-L3-a1-guards, 2026-11-28). A remote caller may send these members with a source, a source list, a page policy
+ * Served A1 members with hostile scope arguments, group B (multi-user lane L3, slice g1, 2026-11-28).
+ * A remote caller may send these members with a source, a source list, a page policy
  * or a row lock it chose. A hostile client that sends a source outside its claim's grant, leaves the source list out,
  * or asks for the open page policy or a lock, must not read anything outside the grant, a private page, a host field of
  * the owner, or take a row lock on the brain.

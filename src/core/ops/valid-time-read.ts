@@ -211,7 +211,7 @@ async function editionView(ctx: OperationContext, identity: Identity, e: Edition
   const neutralize = quote && ctx.thinClient !== true && isQuotedPageType(e.type);
   const omitRows = e.segmented ? undefined : await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId: identity.source_id, slug: identity.slug, compiled_truth: e.compiled_truth, timeline: e.timeline });
   const clean = async (s: string) => {
-    // Root A: only the trusted local caller reads the fences as stored; a local --as preview reads the member's stripped text.
+    // Only the trusted local caller reads the fences as stored; a local --as preview reads the member's stripped text.
     if (readsFencesAsStored(ctx)) return s;
     const safe = sanitizeRemoteBody(s, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: ownerFenceView(readHolders(ctx)) });
     // The historical edition answers through the same hidden-source filter as the live page: a citation of a page

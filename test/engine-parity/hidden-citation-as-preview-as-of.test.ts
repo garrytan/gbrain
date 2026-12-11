@@ -2,7 +2,7 @@
  * get_page `as_of` (a valid-time read, valid-time-read.ts) cleaned an edition's text only for a remote caller
  * (`if (ctx.remote === false) return s`). A local `--as <member>` preview runs with that flag false, so the edition came
  * back with a dated citation bullet `- **DATE** | <slug>` of a page the member cannot read, which the remote member's
- * key never gets (Carbon MUST 3, valid-time-read.ts:211/213). Under --as the edition now drops those bullets, as
+ * key never gets (valid-time-read.ts:211/213). Under --as the edition now drops those bullets, as
  * known_as_of does (N5). Controls: the remote member already gets no bullet; the trusted local caller still reads it;
  * the public line reaches every reader.
  */

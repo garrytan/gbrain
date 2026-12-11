@@ -188,7 +188,7 @@ const get_page: Operation = {
     // retain protected body sections (GST-3058). Holder grants and
     // page-visibility opt-outs do not bypass this boundary.
     const isUntrustedReader = ctx.remote !== false;
-    if (isSegmentedPage(page) && req.mode !== 'none') await assertSegmentedReadsPermitted(ctx, page, undefined, snapshot!.revision); const visibleBody = page.body_storage === 'segmented' ? page : await readerVisibleBody(ctx, page); // root A: a --as preview reads the member's stripped body
+    if (isSegmentedPage(page) && req.mode !== 'none') await assertSegmentedReadsPermitted(ctx, page, undefined, snapshot!.revision); const visibleBody = page.body_storage === 'segmented' ? page : await readerVisibleBody(ctx, page); // a --as preview reads the member's stripped body
     // v0.42 (#1699) agent-warning channel: surface the page's content_flag
     // marker as a top-level field (parallel to SearchResult.content_flag) so
     // an agent reading a page directly gets the same "this looks odd, examine

@@ -1,7 +1,6 @@
 /**
  * The brain server's scope for a remote caller's member call whose privacy, sources or row locks come from arguments the
- * client chose (lane L3, slices h0, g0, g1, g2, g3 and g4; coordinator rulings EMBER-L3-a1-hand, EMBER-L3-a1-guards, EMBER-L3-noclaim and
- * EMBER-L3-served-findings). The server does not
+ * client chose (lane L3, slices h0, g0, g1, g2, g3 and g4). The server does not
  * trust those arguments. Before the member runs, it sets them from the call's frame:
  *  - every member's page privacy flag (`excludePrivate`) is the remote page privacy flag: true when the client sent
  *    true, else the brain's remote read policy for this caller (`resolveExcludePrivatePages(engine, true)`, under the
@@ -33,10 +32,9 @@
  * config answers only its scope mark, and its locked forms are refused; the pinned questions are refused while the brain
  * hides private pages from remote callers (as in process); the belief coverage events of a source outside the grant
  * are none; the fact cache watermark of a source outside the grant is the empty watermark. The guest ref pages
- * (coordinator rulings EMBER-L3:0912-PST red 2 and EMBER-L3-g1-cap:1313-PST note 3c) read under the caller's remote read
+ * read under the caller's remote read
  * policy and the grant, with the caller's own page check on each row.
- * The typed reads of the remote write path (coordinator rulings EMBER-L3-a1-hazards:1722-PST and
- * EMBER-L3-g1-split:1727-PST) name a source or a principal: a source read (worktree binding, admission source,
+ * The typed reads of the remote write path name a source or a principal: a source read (worktree binding, admission source,
  * membership) answers null for a source outside the grant, the shared skill pack roots keep only granted sources, the
  * owner-only source config refuses a source outside the grant (access/owner-only.ts sourceIsOwnerOnly reads a refusal
  * as owner-only, so it fails closed) and answers only the owner-only mark, and a principal read (a token or OAuth

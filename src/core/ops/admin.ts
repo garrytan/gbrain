@@ -320,7 +320,7 @@ const get_versions: Operation = {
         out.push({ ...rest, ...reason(v), ...('body_unreadable' in sized ? {} : { body_ref: { version_id: v.id, total_bytes: 'total_bytes' in sized ? sized.total_bytes : pageBodyBytes(v) } }) });
         continue;
       }
-      if (readsFencesAsStored(ctx)) { out.push(v); continue; } // root A: a --as preview reads the member's stripped version below
+      if (readsFencesAsStored(ctx)) { out.push(v); continue; } // a --as preview reads the member's stripped version below
       // #8042: a third-party page's version reaches an untrusted reader quoted, as get_page's current body does;
       // GST-687: so does one whose snapshot tier is below the owner's (a version with no snapshot reads as unknown).
       // GST-4961: a version verified as the operator's own meeting notes (its stored text, its own write_origin, and the live page's trust) is quoted by tier alone.

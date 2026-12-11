@@ -133,7 +133,7 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
   const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { ...(i.live ?? { sourceId, slug: i.slug }), compiled_truth: i.page.compiled_truth ?? '', timeline: i.page.timeline });
   const clean = async (s: string | null) => {
     if (s == null) return null;
-    // Root A: only the trusted local caller reads the fences as stored; a local --as preview reads the member's stripped text.
+    // Only the trusted local caller reads the fences as stored; a local --as preview reads the member's stripped text.
     if (readsFencesAsStored(ctx)) return s;
     const safe = sanitizeRemoteBody(s, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: i.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined });
     // The recorded interval answers through the same hidden-source filter as the live page: a citation of a page

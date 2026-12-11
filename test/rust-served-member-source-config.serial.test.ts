@@ -1,6 +1,5 @@
 /**
- * The source registry and config reads a member key sends over the served wire (multi-user trunk; ruling
- * EMBER-mu2-srcconfig-A:0335-PST, with the added wire cases of EMBER-mu2-srcconfig-A-add:0337-PST).
+ * The source registry and config reads a member key sends over the served wire (multi-user trunk).
  *
  * A member key may send any read on the remote read list as a raw frame. Before this fix, a key granted `default`
  * read another source's registry row, local path, strictness and guest bit, the owner token list and another source's

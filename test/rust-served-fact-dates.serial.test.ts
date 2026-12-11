@@ -1,5 +1,5 @@
 /**
- * Served fact-date reads for a remote caller (multi-user trunk follow-up B; coordinator ruling EMBER-mu-order:0715-PST).
+ * Served fact-date reads for a remote caller (multi-user trunk follow-up B).
  * memory_recall (ops/qm-memory.ts) dates the facts it read with `readFactWrittenDates` and flags the caller's own member-page
  * facts with `readOwnMemberFactIds`. Both members take fact ids the client chose and neither statement filters by privacy, so
  * over the served wire the brain server checks the ids first (served/remote-fact-guard.ts).

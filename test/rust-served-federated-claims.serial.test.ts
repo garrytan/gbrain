@@ -1,5 +1,5 @@
 /**
- * The member claim of a caller on a brain with federated sources (multi-user lane L3, ruling EMBER-L3-noclaim item 2,
+ * The member claim of a caller on a brain with federated sources (multi-user lane L3,
  * docs/designs/rust-engine/multi-user-server.md "Slice g2"): a served client sends the claim member-claim.ts memberClaimOf
  * builds, and the brain server narrows each member's source argument to that claim. The claim must be no narrower and no
  * wider than the sources the same operation reads in process (ops/context.ts sourceScopeOpts, federatedSearchScope).

@@ -23,7 +23,7 @@
  *    test/rust-served-remote-whole-ops.test.ts requires one served parity file per listed whole read.
  *  - Seam: none. Jobs are seeded through admitJob, claimNextJob and completeJob; each tool runs through dispatchToolCall;
  *    job ids are compared relative to the case's first job, times only as present or absent, cursors as present.
- *  - Lock token (coordinator ruling EMBER-L3:1510-PST): a running job's lock_token is a worker's fence, and no worker reads
+ *  - Lock token: a running job's lock_token is a worker's fence, and no worker reads
  *    it from an op answer (job-context.ts, inline-drain.ts and queue.ts read MinionQueue rows). No op caller gets it raw:
  *    a local stdio caller, a remote admin over MCP stdio and MCP HTTP, and a member's admin credential (on a served route
  *    its claim crosses to the brain server) read get_job, get_job_progress, list_jobs (with and without fields), wait_job

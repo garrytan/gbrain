@@ -1,5 +1,5 @@
 /**
- * A member key's trust floor on the served wire (multi-user trunk follow-up D; coordinator ruling EMBER-mu2-startD:1150-PST).
+ * A member key's trust floor on the served wire (multi-user trunk follow-up D).
  * A key minted or set with `min_trust` (`gbrain auth set-min-trust`) must never read a fact below that tier, whatever
  * floor the client sends. In process the floor comes from the bearer check (`AuthInfo.minTrust`) into each read's
  * eligibility. Over the served wire the client builds the fact reads' scope itself, so the brain server applies the

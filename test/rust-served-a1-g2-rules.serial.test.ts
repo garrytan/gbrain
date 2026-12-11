@@ -1,6 +1,6 @@
 /**
- * The g2 rules of the served argument scope (multi-user lane L3, slice g2; coordinator rulings EMBER-L3-noclaim:1809-PST
- * item 1 and EMBER-L3-served-findings:1824-PST): a remote caller's member call is answered within the source grant of
+ * The g2 rules of the served argument scope (multi-user lane L3, slice g2):
+ * a remote caller's member call is answered within the source grant of
  * its member claim, from the arguments it sent, under the brain's remote read policy, and a call that names no granted
  * source gets the closed answer (what a caller with no readable source gets).
  *

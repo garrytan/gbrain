@@ -1,6 +1,6 @@
 /**
- * The source registry and config reads a member key sends over the served wire (multi-user trunk; ruling
- * EMBER-mu2-srcconfig-A:0335-PST). A member key may send any read on the remote read list as a raw frame, so these
+ * The source registry and config reads a member key sends over the served wire (multi-user trunk).
+ * A member key may send any read on the remote read list as a raw frame, so these
  * reads, which take no page policy, are cut to what the member may see:
  *  - readSourceRow and getSourceStrictness answer a source outside the caller's grant as missing (null, false);
  *  - listSourceLocalPaths lists the local paths of the granted sources' own rows, each once (the brain-wide list is not

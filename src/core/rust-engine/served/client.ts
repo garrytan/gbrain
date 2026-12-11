@@ -327,7 +327,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
       write(ok ? { t: 'cbresult', cb, ok: true, value: wire } : { t: 'cbresult', cb, ok: false, error: wire });
     };
     if (!fn) { answer(false, ownerIpcRefusal(String(frame.key ?? 'callback'), 'its callback is no longer waiting')); return; }
-    // The stored-slug scope the frame carries (EMBER-mu-r9-item1-A): the callback runs under it,
+    // The stored-slug scope the frame carries: the callback runs under it,
     // so a mutation the owner replays addresses the page held under the exact spelling, and a
     // stored_slug that names no live page (checked by the owner before dispatch) never scopes.
     const storedSlug = typeof frame.stored_slug === 'string' ? frame.stored_slug : undefined;
@@ -465,7 +465,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
     // The stored-slug scope the caller's write named (slug-params.ts `writeByStoredSpelling`, set
     // by the consumer around the operation it replays): the frame carries it, for a listed write it
     // reaches (served/stored-slug-claim.ts), so the owner can verify the claim before running the
-    // call scoped inside a transaction, or refuse it outside one (EMBER-mu-r9-item1-A, EMBER-mu-1c N7).
+    // call scoped inside a transaction, or refuse it outside one.
     const slugScope = kind === 'call' ? currentStoredSlug() : undefined;
     const storedSlug = slugScope !== undefined && storedSlugApplies(member, slugScope, args) ? slugScope : undefined;
     const frame: Record<string, unknown> = {

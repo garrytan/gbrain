@@ -387,7 +387,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       return;
     }
     // A stored-slug scope is checked as a claim only on a transaction the client holds (session-calls.ts runInTransaction);
-    // outside one it is refused rather than dropped, so a write never lands on another spelling (EMBER-mu-1c N7).
+    // outside one it is refused rather than dropped, so a write never lands on another spelling.
     if (frame.stored_slug !== undefined) { replyDirect(id, member, ownerIpcRefusal(member, 'a write under a stored-slug scope runs only inside a transaction the client holds')); return; }
     // Request ids (decision 6).
     let entry: ReturnType<RequestTable['begin']> | null = null;

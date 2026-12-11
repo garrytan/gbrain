@@ -1,5 +1,5 @@
 /**
- * Root A (EMBER-mu-r17): get_page, fetch, get_page as_of and get_versions strip a page's privacy fences (the takes
+ * get_page, fetch, get_page as_of and get_versions strip a page's privacy fences (the takes
  * fence, and every facts row that is not `world`) only when the caller's `remote` flag is set. A local `--as <member>`
  * preview runs with that flag false, so it read the takes fence and the private facts rows the member's own key never
  * gets. Under --as these reads now strip the fences as they do for the remote member. Controls on every row: the remote

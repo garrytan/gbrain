@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * The remote read guard sweep (multi-user lane L3, slice g4; coordinator ruling EMBER-L3-g4S5-findings:1736-PST).
+ * The remote read guard sweep (multi-user lane L3, slice g4).
  *
  * Every member of OWNER_IPC_REMOTE_READS (the frozen hand list and the typed additions, owner-ipc/routes.ts) is one a remote
  * client may call with arguments it chose. This lists each such member that takes a declared parameter and has none of:

@@ -1,6 +1,6 @@
 /**
- * The fact-id pre-check for a remote caller's engine member call over the served wire (multi-user trunk follow-up B;
- * coordinator ruling EMBER-mu-order:0715-PST). memory_recall (ops/qm-memory.ts) dates the facts it read with
+ * The fact-id pre-check for a remote caller's engine member call over the served wire (multi-user trunk follow-up B).
+ * memory_recall (ops/qm-memory.ts) dates the facts it read with
  * `readFactWrittenDates` and flags the caller's own member-page facts with `readOwnMemberFactIds`. Both take fact ids the
  * client chose (so do `listFactHoldingRefs` and `listFactSourcePages`, which name the holding page and the source page of the facts of a recall), and the date statement filters by neither source nor privacy, so in process its safety comes from the
  * caller's own fact reads. Over the served wire the brain server checks every id first.
@@ -15,7 +15,7 @@
  *    private-facts grant, factVisibilitySql), the private-provenance policy (excludePrivate), and the brain's trust read
  *    policy (eligibility/policy.ts resolveReadEligibility on the server's own config: `trust.read_policy=filter` sets
  *    the floor, which also hides quarantined and re-deriving rows), raised to the caller credential's own floor, which the
- *    call's member claim carries (member-claim.ts `minTrust`; follow-up D, EMBER-mu2-startD:1150-PST).
+ *    call's member claim carries (member-claim.ts `minTrust`; follow-up D).
  * One id that names no such fact, or no fact at all, refuses the whole call with `permission_denied`/`read_out_of_scope`,
  * and nothing is read; the check stops at the first such id. More than MAX_FACT_IDS ids refuse before any read
  * (`invalid_params`/`too_many_ids`). An empty id list runs the member (its own empty answer).

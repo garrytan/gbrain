@@ -135,7 +135,7 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'readEntityCardRows', 'rankEntities', 'listNameVariantCardCandidates', 'readVisibleVariantPages',
   'listVisibleNameVariantCandidates', 'readRetirementHop', 'readEntityAliasRows', 'readRankCoverage', 'readReferrerTargetCounts',
   'listVersionReasonWriters',
-  // Ask B (ruling EMBER-mu2-Dgo:1347-PST; test/rust-served-quoted-history-guards.serial.test.ts, served, both routes): the
+  // Ask B (test/rust-served-quoted-history-guards.serial.test.ts, served, both routes): the
   // recall fence's quoted page matches and a remote get_versions' page rows, which name pages with no page-policy predicate.
   // The server runs each and cuts its rows to the pages the caller may read (served/remote-output-guard.ts).
   'listFactQuotedPageMatches', 'readVersionHistoryPageRows',
@@ -184,7 +184,7 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   // ... and a remote recall reads the whole rows of its ranked fact ids under the same pool policy (#10225's second read). The store
   // never applied that policy to a client-chosen scope: the server sets it (served/remote-pool-scope.ts, as for every pool read).
   'listPooledFactRows',
-  // follow-up B (EMBER-mu-order:0715-PST): a remote memory_recall dates the facts it read and flags its own member-page facts;
+  // follow-up B: a remote memory_recall dates the facts it read and flags its own member-page facts;
   // served/remote-fact-guard.ts refuses the call unless every fact id names a fact the caller may read (memory-recall-dates).
   'readFactWrittenDates', 'readOwnMemberFactIds',
   // ... and a remote query that matches facts dates their evidence under its read policy (readAdmittedPageDateFields).
@@ -287,7 +287,7 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   readLiveOauthClients: 'client_secret_hash of every live OAuth client; only client registration and grant writes, which run on the owner, read it',
   readSharedSkillDeliveryBatch: 'a lock read keyed by a delivery token; only sync_brain, which a remote caller cannot send, reads it',
   readSharedSkillMember: 'an exclusive read of a whole membership row; only join_brain and sync_brain, which a remote caller cannot send, read it',
-  // Lane L3 slice h0 (ruling EMBER-L3-a1-hand): hand reads that read the whole brain with no scope a server can narrow.
+  // Lane L3 slice h0: hand reads that read the whole brain with no scope a server can narrow.
   getAllConfig: 'the whole config table of the brain, across every caller; a remote read\'s config snapshot falls back to per-key reads when it is refused (config-snapshot.ts)',
   // Hand reads that read across every caller with no scope a server can narrow, and that no remote operation reaches
   // (lane L3 slice h0: the call graph from every remote-reachable operation, without name fallbacks, and the served flow trace).
@@ -300,8 +300,8 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   listStalePagesForExtraction: 'the extraction backlog across every page, private ones included; no remote operation reads it',
   listStaleTakes: 'the stale takes across every page, private ones included; no remote operation reads them',
   sumStaleChunkChars: 'a maintenance sum over every stale chunk, private pages included; no remote operation reads it',
-  // Hand reads that no src file outside the engine implementations calls, so no remote operation reaches them (ruling
-  // EMBER-L3-excl-candidates: the served proof inventory's exclusion candidates). Refused by name instead of guarded.
+  // Hand reads that no src file outside the engine implementations calls, so no remote operation reaches them (the
+  // served proof inventory's exclusion candidates). Refused by name instead of guarded.
   getPageTimestamps: 'the timestamps of any slug the client names, with no source or privacy filter; no remote operation reads them',
   getTakeEmbeddings: 'the embeddings of any take id the client names, with no page binding; no remote operation reads them',
   resolveSlugWithAliasDetailed: 'resolves any slug or alias, private pages included unless the client asks otherwise; no remote operation reads it',

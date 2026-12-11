@@ -60,7 +60,7 @@ const check_claims: Operation = {
         : precedence !== 'approved' && precedence !== 'record' ? 'not_approved'
         : null;
       if (reason) { skipped.push({ slug: page.slug, source_id: page.source_id, reason }); continue; }
-      const visible = await readerVisibleBody(ctx, page); // root A: a --as preview reads the member's stripped body
+      const visible = await readerVisibleBody(ctx, page); // a --as preview reads the member's stripped body
       read++;
       lines.push(...allowedLines({ slug: page.slug, source_id: page.source_id, body: visible.compiled_truth ?? '' }));
     }

@@ -1,5 +1,5 @@
 /**
- * M11 companion pin (EMBER-L3-S5-accept:0037-PST): an admin who is not the brain owner sees only its own jobs.
+ * M11 companion pin: an admin who is not the brain owner sees only its own jobs.
  * This is the operation handler's ownership fence, not a served-wire test: the S5 whole-job route is not on this base.
  * A foreign job and a missing job both refuse; an owner-bound admin sees the whole queue as a positive control.
  */

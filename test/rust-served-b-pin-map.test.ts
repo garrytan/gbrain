@@ -1,5 +1,5 @@
 /**
- * The B pin map guard (multi-user lane L3, master-blocker M12; coordinator ruling EMBER-L3-S5ckpt): every hand read of
+ * The B pin map guard (multi-user lane L3, master-blocker M12): every hand read of
  * test/fixtures/served-member-lists/a1-hand-reads.tsv names the B flow (B0 config scoped form and get_page, B1 search and
  * query, B2 list_pages and the link, tag, timeline and version reads, B3 recall) that will carry its per-user guard, or
  * is UNPLACED, in test/fixtures/served-member-lists/a1-hand-reads-b-pins.tsv.

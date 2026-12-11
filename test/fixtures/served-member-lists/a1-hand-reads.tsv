@@ -1,5 +1,5 @@
-# The class of each member of OWNER_IPC_REMOTE_HAND_READS, and of each hand read that left it for OWNER_IPC_REMOTE_DENY
-# (coordinator ruling EMBER-L3-a1-hand). Per-user access (A1) must not lift while a hand read has no class;
+# The class of each member of OWNER_IPC_REMOTE_HAND_READS, and of each hand read that left it for OWNER_IPC_REMOTE_DENY.
+# Per-user access (A1) must not lift while a hand read has no class;
 # test/rust-served-a1-lock.test.ts enforces it. Classes: store-guarded, server-pinned, denied, a1 row.
 # Keep rows sorted (LC_ALL=C) and unique.
 member	class	evidence

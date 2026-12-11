@@ -1,6 +1,6 @@
 /**
  * The config read classes and the source-registry and config guard a member key meets on the served wire (multi-user
- * trunk; ruling EMBER-mu2-srcconfig-A:0335-PST).
+ * trunk).
  *
  * 1. Protects:
  *    - every config key the registries list has a read class (served/remote-config-classes.ts): a key gbrain reads

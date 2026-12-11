@@ -353,9 +353,9 @@ export function connectOwner(legacySocketPath: string, opts: ConnectOwnerOptions
         && member !== 'readCredentialMemberId' && member !== 'readLiveMember') {
         return Promise.reject(ownerIpcRefusal(member, 'a remote caller\'s write is not sent to the brain owner'));
       }
-      // A write under a stored-slug scope (EMBER-mu-r9-item1-A) keeps an existing page's stored spelling only where the
+      // A write under a stored-slug scope keeps an existing page's stored spelling only where the
       // owner checks the claim, a served transaction; the owner socket checks none, so the write is refused here rather
-      // than sent unscoped to land on another spelling (EMBER-mu-1c N7). A whole operation re-derives the scope there.
+      // than sent unscoped to land on another spelling. A whole operation re-derives the scope there.
       const slugScope = kind === 'call' ? currentStoredSlug() : undefined;
       if (slugScope !== undefined && storedSlugApplies(member, slugScope, args)) {
         return Promise.reject(ownerIpcRefusal(member, 'a write under a stored-slug scope is not sent to the brain owner'));

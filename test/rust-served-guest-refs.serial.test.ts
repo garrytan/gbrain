@@ -1,6 +1,6 @@
 /**
- * Served guest-note reads for a remote caller (multi-user lane L3, slice g1; coordinator rulings EMBER-L3:0912-PST red 2
- * and EMBER-L3-g1-cap:1313-PST note 3). A guest mark rides only on a page the caller may read (guests/stamp-readable.ts):
+ * Served guest-note reads for a remote caller (multi-user lane L3, slice g1).
+ * A guest mark rides only on a page the caller may read (guests/stamp-readable.ts):
  * the reader asks `readGuestRefPages` which referenced pages it may read, live or soft-deleted, then `readGuestMarks`
  * for the marks of those pages. Over the served wire both members run on the brain server for a client that chose the
  * arguments, so the server must apply the caller's own rules, as in process.

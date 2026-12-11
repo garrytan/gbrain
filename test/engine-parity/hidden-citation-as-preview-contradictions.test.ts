@@ -1,7 +1,7 @@
 /**
  * `find_contradictions` re-reads each stored side live for a scoped reader (D9, scoped-read.ts) and drops a finding whose
  * side the reader cannot see. A local `--as <member>` preview runs with `remote: false`, so the op took it for the trusted
- * operator twice (Carbon MUST 3):
+ * operator twice:
  *  - the bare command (`localSourceImplicit: true`, no source named) counted as unscoped and returned the stored report
  *    as it is, `visibility: private` page text included;
  *  - with a source named, the live re-read ran, but `readableChunks` (scoped-read.ts) skipped the hidden-citation cut for

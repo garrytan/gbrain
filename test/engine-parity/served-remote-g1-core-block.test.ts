@@ -1,6 +1,6 @@
 /**
  * BrainEngine parity: the always-loaded core block of a remote context pack for a caller bound to one source (multi-user
- * lane L3, slice g1; coordinator ruling EMBER-L3-g0-final:0543-PST, fix 2).
+ * lane L3, slice g1).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm (PGLite and Postgres in process; the Rust arm, embedded or served) a remote caller bound to

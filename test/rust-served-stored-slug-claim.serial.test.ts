@@ -1,5 +1,5 @@
 /**
- * The stored-slug claim a served client sends with a write (multi-user Rust, ruling EMBER-mu-r9-item1-A). A page a
+ * The stored-slug claim a served client sends with a write (multi-user Rust). A page a
  * brain swapped from PGLite or Postgres can keep a slug that is not in normal form (a capital). The SQL engines keep that
  * spelling only for a write running under the `withStoredSlug` scope (an existing-page write the journal replays), and
  * store every other slug in its normal form. On a served brain the scope is an in-process store on the client, so the
@@ -209,7 +209,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`a served write's 
   });
 
   test('outside a transaction, a write under a stored-slug scope is refused and a read sends no scope', async () => {
-    // EMBER-mu-1c N7: the owner checks a claim only on a transaction the client holds, so a scoped write outside one is
+    // The owner checks a claim only on a transaction the client holds, so a scoped write outside one is
     // refused (nothing is written), and the client sends the scope only on a listed write it reaches.
     const conn = servedConnectionOf(client) as unknown as Conn;
     const code = (p: Promise<unknown>) => p.then(() => 'ran', (e: { code?: string }) => e?.code ?? String(e));

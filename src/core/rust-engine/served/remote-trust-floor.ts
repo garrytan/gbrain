@@ -1,7 +1,5 @@
 /**
- * The caller credential's trust floor on every remote read over the served wire (multi-user trunk follow-ups D and D2;
- * rulings EMBER-mu2-startD:1150-PST, EMBER-mu2-e7done:2003-PST, EMBER-mu2-D2scope:0016-PST and
- * EMBER-mu2-D2failclosed:0038-PST).
+ * The caller credential's trust floor on every remote read over the served wire (multi-user trunk follow-ups D and D2).
  *
  * A credential minted or set with `min_trust` (`gbrain auth set-min-trust`) reads nothing below that tier. In process
  * the bearer check carries it (`AuthInfo.minTrust`) into each read's eligibility (eligibility/policy.ts

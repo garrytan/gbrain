@@ -1,6 +1,6 @@
 /**
  * Every remote read whose arguments carry a trust floor gets the credential's floor on the served wire (multi-user trunk
- * follow-up D2; rulings EMBER-mu2-e7done:2003-PST and EMBER-mu2-D2scope:0016-PST).
+ * follow-up D2).
  *
  * 1. Protects: served/remote-trust-floor.ts TRUST_FLOOR_PATHS (the engine filters the read) and FLOOR_NOT_FILTERED (it
  *    cannot) are together exactly the trust floors a scan of the BrainEngine types finds in the reads a remote caller

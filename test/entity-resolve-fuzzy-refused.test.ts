@@ -1,6 +1,6 @@
 /**
  * The fuzzy arm of entity resolution when the engine refuses its read to the code running now (multi-user lane L3,
- * slice g1; coordinator ruling EMBER-L3:0912-PST, red 3).
+ * slice g1).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: an engine that refuses `findFuzzyEntityCandidates` to the current caller before the call is sent (a Rust

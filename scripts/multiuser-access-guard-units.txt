@@ -33,24 +33,24 @@ test/remote-read-floor.test.ts
 test/policy-enforcement.test.ts
 test/shadow-evidence.test.ts
 test/engine-sql-caller-raw-sql-pins.test.ts
-# Follow-up D (ruling EMBER-mu2-Dgo:1347-PST): a member key's trust floor limits the facts it reads, on both served call
+# Follow-up D: a member key's trust floor limits the facts it reads, on both served call
 # paths. The served file needs the addon, which this job builds; the test lane's serial shard has none and skips it.
 test/member-claim-trust-floor.test.ts
 test/rust-served-member-trust-floor.serial.test.ts
 # A member key's page snapshot read keeps the page policy inside a transaction it holds on the served wire, a transaction
 # opened for writing included. Needs the addon too.
 test/rust-served-member-txn-page-read.serial.test.ts
-# D2 (rulings EMBER-mu2-D2scope:0016-PST, EMBER-mu2-D2failclosed:0038-PST): every remote read is classified under a
+# D2: every remote read is classified under a
 # credential floor, pinned to a scan of the BrainEngine types.
 test/rust-served-trust-floor-inventory.test.ts
-# The multi-writer lock proof (ruling EMBER-mu-l0-guards:2010-PST): every lock a multi-user brain skips holds with a
+# The multi-writer lock proof: every lock a multi-user brain skips holds with a
 # concurrent second writer (two-writer reruns, lock-skip-guarantees.ts MULTIUSER_PROVEN). Needs the addon too.
 test/multiuser-lock-skips.serial.test.ts
-# Source and config reads (ruling EMBER-mu2-srcconfig-A:0335-PST): a member key reads only its granted sources and the
+# Source and config reads: a member key reads only its granted sources and the
 # config keys its class lets it read, on both served call paths. The served file needs the addon, which this job builds.
 test/rust-served-config-classes.test.ts
 test/rust-served-member-source-config.serial.test.ts
-# The served grant check (ruling EMBER-mu-trunk4-accept:2220-PST): a member key is refused grant_moved only when its
+# The served grant check: a member key is refused grant_moved only when its
 # grant really moved, a skipped conversion or a later-second recheck is no move, and begin and commit take the check.
 test/rust-served-grant-check.serial.test.ts
 # The remote read admit paths (multi-user lane L3, slice g4): the guard sweep lists every remote read with an argument and

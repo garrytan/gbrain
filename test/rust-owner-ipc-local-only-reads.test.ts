@@ -3,7 +3,7 @@
  *
  * Fourteen hand reads left OWNER_IPC_REMOTE_HAND_READS for OWNER_IPC_REMOTE_DENY: ten that read across every caller
  * with no scope a server can narrow (getAllConfig and the nine of UNSCOPED_UNREACHED), and four that no remote operation
- * reaches (coordinator ruling EMBER-L3-excl-candidates). Leaving the remote list took them out of
+ * reaches. Leaving the remote list took them out of
  * `ownerMemberOnlyReads` (routes.ts), which a local caller reads for two things: a lost answer of a read is safe to
  * rerun, and a local call of a read waits in the store's read lane, not behind queued writes (rust-engine.ts, readView).
  * Each of the fourteen only reads: its Rust store method takes `&self` and reaches the store only through `self.read()`,

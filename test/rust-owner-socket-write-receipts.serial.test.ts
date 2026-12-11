@@ -1,6 +1,6 @@
 /**
  * A remote MCP caller's own write receipts over the owner socket of a multi-user Rust brain (lane L3, slice g1; the
- * principal family of served/remote-arg-scope.ts, coordinator ruling EMBER-L3-a1-hazards:1722-PST).
+ * principal family of served/remote-arg-scope.ts).
  *
  * A `gbrain serve` stdio process that joins a brain another process owns is the owner's client on the owner socket. Its
  * MCP calls are remote callers (ctx.remote true) with no credential: their member claim names the client id `local`

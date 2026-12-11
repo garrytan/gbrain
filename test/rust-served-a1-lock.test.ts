@@ -1,5 +1,5 @@
 /**
- * The A1 lock (multi-user lane L3, slice S4; coordinator ruling EMBER-L3-S4-plan, 2026-11-28): S4 serves retrieval reads
+ * The A1 lock (multi-user lane L3, slice S4, 2026-11-28): S4 serves retrieval reads
  * to a remote caller at in-process parity (ruling Q1-B). For the rows of
  * test/fixtures/served-member-lists/a1-arg-guards.tsv the scope comes from arguments the client chose and no server guard
  * checks them, which is safe only while every principal the brain server admits has the owner's floor. S4 makes no
@@ -29,7 +29,7 @@
  * 3. Seam: the bearer check and the owner list are injected into authenticateToken (no brain is opened); the other
  *    checks read the source files as they are.
  *
- * The hand reads (coordinator ruling EMBER-L3-a1-hand, 2026-11-28): the members of OWNER_IPC_REMOTE_HAND_READS also take
+ * The hand reads (2026-11-28): the members of OWNER_IPC_REMOTE_HAND_READS also take
  * scope arguments the client chose (a remote getPage with `excludePrivate: false` returned a private page's text). The
  * lock also holds while any hand read has no class in test/fixtures/served-member-lists/a1-hand-reads.tsv. A class comes
  * only from evidence:
@@ -41,7 +41,7 @@
  * The remote list must stay exactly the hand list and the typed additions (a new remote-reachable list fails here until
  * it is classified too).
  *
- * Pending rows (coordinator ruling EMBER-L3-g1-split:1727-PST): a row whose hazard starts `pending (owner <lane>, due
+ * Pending rows: a row whose hazard starts `pending (owner <lane>, due
  * <date>): ` names a typed read whose server guard is owed. A pending row is an open hazard: it keeps the lock on, its
  * member has no server guard (no ARG_SCOPES entry in served/remote-arg-scope.ts, no page-id guard), and while any
  * pending row exists the multi-user switch stays default-off (served multi-user is opt-in only).

@@ -1,6 +1,6 @@
 /**
- * What a member key may read from the brain's config table over the served wire (multi-user trunk; ruling
- * EMBER-mu2-srcconfig-A:0335-PST). The config table holds behaviour settings a member's client needs (search, models,
+ * What a member key may read from the brain's config table over the served wire (multi-user trunk).
+ * The config table holds behaviour settings a member's client needs (search, models,
  * trust policy) next to owner-only state: provider API keys, the owner token list, approval receipts, local paths,
  * spend ledgers and per-source settings of sources outside a member's grant.
  *

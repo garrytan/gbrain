@@ -1174,8 +1174,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       await floorPreparationAttempts(this.statements, row.id, this.policy.maxAttempts).catch(error => this.report(error));
     });
   }
-  // The journal replays an existing-page write under its stored-slug scope
-  // (EMBER-mu-r8-slug-judgments): the row names the page the caller
+  // The journal replays an existing-page write under its stored-slug scope:
+  // the row names the page the caller
   // addressed, as the SQL engines' validateSlug honours the scope.
   private execute(row: WriteRequest, root: RootHold): Promise<boolean> {
     return inStoredSlugScope(row, () => this.executeRow(row, root));

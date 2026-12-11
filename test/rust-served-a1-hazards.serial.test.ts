@@ -1,6 +1,6 @@
 /**
- * Served typed reads that trusted a source or a principal the client named (multi-user lane L3, slice g1; coordinator
- * rulings EMBER-L3-a1-hazards:1722-PST and EMBER-L3-g1-split:1727-PST, from the Ruling B list of
+ * Served typed reads that trusted a source or a principal the client named (multi-user lane L3, slice g1;
+ * from the Ruling B list of
  * internal/docs/research/served-remote-proof-inventory.md, "TYPED reads with no A1 row"). A remote caller's process sends these
  * members on the remote write path. A hostile client that names a source outside its claim's grant, or another
  * credential, writer or principal, must not read that source's host paths, config or membership, or that principal's

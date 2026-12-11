@@ -1,5 +1,5 @@
 /**
- * The remote read guard sweep (multi-user lane L3, slice g4; coordinator ruling EMBER-L3-g4S5-findings:1736-PST): the
+ * The remote read guard sweep (multi-user lane L3, slice g4): the
  * rows of test/fixtures/served-member-lists/a1-arg-guards.tsv list only reads that have no server guard, so a read that
  * takes an argument the client chose and is on neither list nor guarded was invisible to the lock (a review found four
  * allowlisted fact readers in that state). scripts/remote-read-guard-sweep.ts compares every member of

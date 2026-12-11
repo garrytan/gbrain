@@ -146,8 +146,8 @@ export function sessionCalls(ctx: SessionCallsContext) {
       timer.unref?.();
       callbacks.set(cb, { resolve: v => { finish(); resolve(v); }, reject: e => { finish(); reject(e); }, timer, call });
       // The stored-slug scope the client's transaction frame named (served/client.ts `request`)
-      // rides the callback frame back to the client, which runs the callback under it
-      // (EMBER-mu-r9-item1-A); it is on the call only when the owner's claim check held (runInTransaction).
+      // rides the callback frame back to the client, which runs the callback under it;
+      // it is on the call only when the owner's claim check held (runInTransaction).
       const storedSlug = (call as { storedSlug?: unknown }).storedSlug;
       let encoded: Wire;
       try { encoded = encodeCallbackArgs(args, borrowed); } catch (error) { clearTimeout(timer); callbacks.delete(cb); finish(); reject(error); return; }
@@ -223,7 +223,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
         } else throw ownerIpcRefusal(member, 'it is not sent across the owner socket');
       } catch (error) { replyDirect(id, member, error); return; }
       if (typeof method !== 'function') { replyDirect(id, member, ownerIpcRefusal(member, 'it is not a member of the transaction handle')); return; }
-      // The stored-slug claim (EMBER-mu-r9-item1-A): verified against the callback's target slug and
+      // The stored-slug claim: verified against the callback's target slug and
       // the live row it names in the caller's permitted scope below, before the callback runs scoped.
       const storedSlug = typeof frameOpts.storedSlug === 'string' ? frameOpts.storedSlug : undefined;
       // `storedSlug` is set on the call only once the claim holds (below), so a callback never carries an unchecked one.

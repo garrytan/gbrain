@@ -2,7 +2,7 @@
  * `search_by_image` filters a remote reader's hits through withoutHiddenCitationHits and stamps page trust, but it
  * decided on the caller's `remote` flag (`if (ctx.remote === false) return results`, image.ts:176). A local
  * `--as <member>` preview runs with that flag false, so it got each hit's chunk text as stored, a citation bullet of a
- * page the member cannot read included, and no trust labels (Carbon MUST 3). Under --as the hits now come back as the
+ * page the member cannot read included, and no trust labels. Under --as the hits now come back as the
  * remote member's key gets them. Controls: the remote reader already gets neither; the trusted local caller still reads
  * the stored text with no labels; the public caption reaches every reader.
  *

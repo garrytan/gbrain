@@ -691,7 +691,7 @@ The lock test has its own list of open paths that are not served typed reads and
 archived-source read (`filterUnarchivedSourceIds`, grants/read-shared.ts), which is not marked as a remote call yet. A row
 leaves that list only in the commit that closes its path (the lock-token row left with the `publicJob` redaction). S5 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
 
-Slice g0 (coordinator ruling EMBER-L3-a1-guards) took 26 of the 27 group-A rows out with a server guard for each
+Slice g0 took 26 of the 27 group-A rows out with a server guard for each
 (served/remote-arg-scope.ts, `test/rust-served-arg-scope.serial.test.ts` on both served routes). For a remote caller the
 server sets each member's page privacy flag to true (the caller's own page policy), a fact read's visibility to what an
 in-process remote caller sends, an inbound-link read's origin rule to same-source (as a remote entity card sends in
@@ -737,7 +737,7 @@ completion lists the slugs its run could not key or baseline (`unkeyable_slugs`,
 and a scope source outside the read grant reads as unmarked, so a remote `memory_write` to it is refused
 `source_not_attested`.
 
-Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1-cap:1313-PST):
+Slice g1 also fixed these:
 - The claim bound. A member claim names at most 4096 sources (`MAX_CLAIM_SOURCES`, member-claim.ts). A source id is at
   most 32 characters (`SOURCE_ID_RE`), so the widest claim is about 143 KB of JSON, far under the 128 MiB frame cap. The
   claim rides on each call frame, not on the hello. Measured on one machine with the env route: a claim of 4096 ids
@@ -764,8 +764,7 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   thread id and a blank dedup key (a mail loop's key carries the thread id), as the remote `open_loops` op shows none
   of them (ops/loops.ts keeps the quote and the deep link for a trusted local caller), so a loop's verbatim quote,
   message id and thread id do not cross (`test/rust-served-arg-scope-b.serial.test.ts`, both routes).
-- Typed reads of the remote write path (coordinator rulings EMBER-L3-a1-hazards:1722-PST and
-  EMBER-L3-g1-split:1727-PST). For a remote caller, `ARG_SCOPES` now guards nine reads that named a source or a
+- Typed reads of the remote write path. For a remote caller, `ARG_SCOPES` now guards nine reads that named a source or a
   principal the client chose. `getWorktreeBinding`, `readAdmissionSource` and `readSourceMembership` answer null for a
   source outside the claim's grant. `listSharedSkillPackRoots` keeps only the packs of granted sources.
   `readOwnerOnlySourceConfig` refuses a source outside the grant (`source_not_granted`; access/owner-only.ts
@@ -812,7 +811,7 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
   candidates still tell a write whether a hidden page holds the identity, as a write refusal does in process; and the
   forced bits make the write path run extra page lookups over the wire. No pending row is left; the lock machinery in
   `test/rust-served-a1-lock.test.ts` still refuses one if it comes back.
-- Slice g2 (coordinator rulings EMBER-L3-noclaim and EMBER-L3-served-findings) sets four rules for every member of
+- Slice g2 sets four rules for every member of
   `ARG_SCOPES` (`test/rust-served-a1-g2-rules.serial.test.ts`, both routes):
   - The closed answer. A call with no member claim, or whose argument ∩ grant is empty, reads nothing and gets the
     answer of a scope with no readable source, which never says a page exists or is readable. `readSourcesNotReadable`
@@ -1050,7 +1049,7 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     admin-scope read the owner runs, admitted by the S1 ruling, and not an engine member, so the sweep does not list it. Adding a
     set, a lookup, an alias, a namespace import or a member name to any of these fails that test.
   - G2 (a guarded remote read checks access and then reads a newer snapshot) is fixed for guarded reads on an ordinary frame
-    (master blocker M11, fix A of coordinator ruling EMBER-L3-M11-A:2355-PST; `test/rust-served-m11-one-snapshot.test.ts`).
+    (master blocker M11; `test/rust-served-m11-one-snapshot.test.ts`).
     - Cause: on an ordinary frame the guard and the member each read a fresh snapshot of the store. A held transaction reads one
       bound view, so the loss does not apply there.
     - Fix: in multi-user mode `remoteMemberPolicy` runs a guarded member a remote caller reaches on the engine itself (not a
