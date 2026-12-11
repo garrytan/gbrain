@@ -2,6 +2,7 @@ import type { TakesLeavingFence } from '../../engine-sql/takes-reads.ts';
 import type { PageTierRef } from '../../engine-sql/takes-reads.ts';
 import { storedTrustTier } from '../../trust/tier.ts';
 import { refuseMember } from './common.ts';
+import { throwIfRequestAborted } from '../../request-signal.ts';
 import type { PurgeTakesSpec } from '../../engine-sql/takes-reads.ts';
 import { storeCall, type StoreMember } from './common.ts';
 export const planFactPurgeTakes: StoreMember<[spec: PurgeTakesSpec], Array<{ id: number; page_id: number }>> = (brain, spec) =>
@@ -61,3 +62,14 @@ export const readTakeRowTrust: StoreMember<[pageId: number, rowNum: number], { i
   (brain, pageId, rowNum) => storeCall({ member: 'readTakeRowTrust' }, () => brain.readTakeRowTrust(pageId, rowNum));
 export const countZeroWeightWithTakes: StoreMember<[], { zero_weight_with_takes: number; nonzero_weight: number }> = (brain) =>
   storeCall({ member: 'countZeroWeightWithTakes' }, () => brain.countZeroWeightWithTakes());
+
+/** Exact-21 7.5: the take supersession repair's stored-pointer write (positional napi args, no arg object). */
+export const setTakeSupersededBy: StoreMember<[pageId: number, rowNum: number, supersededBy: number | null], void> = async (brain, pageId, rowNum, supersededBy) => {
+  ints('setTakeSupersededBy', [pageId, rowNum, ...(supersededBy === null ? [] : [supersededBy])]);
+  // The binding takes row_num and superseded_by as i32 and napi truncates a wider number; Postgres INTEGER refuses it.
+  if (![rowNum, ...(supersededBy === null ? [] : [supersededBy])].every(n => n >= -2147483648 && n <= 2147483647)) {
+    refuseMember('setTakeSupersededBy', 'a row number outside the signed 32-bit range');
+  }
+  throwIfRequestAborted(); // a cancelled request writes no pointer, as the SQL arms' executor refuses each statement
+  await storeCall({ member: 'setTakeSupersededBy' }, () => brain.setTakeSupersededBy(pageId, rowNum, supersededBy));
+};

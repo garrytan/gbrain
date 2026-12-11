@@ -215,6 +215,25 @@ for (const kind of testBackends()) {
       expect(out.join('')).toContain(`Apply, only after the user agrees: gbrain pages prune-history --type 'meeting notes' --keep 1 --yes --expect ${hash}`);
     });
 
+    test('a holding-page prune on the engine itself is one transaction: a failure marking the history gap deletes no version', async () => {
+      await put('memory/unattributed', 'held facts');
+      const page = (await engine.readPageSnapshot('memory/unattributed', { sourceId: 'default' }))!.page;
+      for (let i = 0; i < 8; i++) await engine.createVersion('memory/unattributed', { sourceId: 'default' });
+      const before = await engine.countPageVersionRows(page.id);
+      const real = engine.executeRaw;
+      const failing = spyOn(engine, 'executeRaw').mockImplementation(function (this: BrainEngine, sql: string, ...rest: unknown[]) {
+        if (sql.includes('SET version_history_gap_at = now()')) return Promise.reject(new Error('gap mark failed'));
+        return (real as (...a: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
+      } as BrainEngine['executeRaw']);
+      try {
+        await expect(engine.pruneHoldingPageVersions(page.id)).rejects.toThrow('gap mark failed');
+      } finally { failing.mockRestore(); }
+      expect(await engine.countPageVersionRows(page.id)).toBe(before);
+      expect(await engine.pruneHoldingPageVersions(page.id)).toBe(before - 5);
+      const [gap] = await engine.executeRaw<{ marked: boolean }>('SELECT version_history_gap_at IS NOT NULL AS marked FROM pages WHERE id = $1', [page.id]);
+      expect(gap?.marked).toBe(true);
+    });
+
     test('GST-4026: --keep counts segmented versions among the newest it keeps, never deletes them, and the preview reports what stays', async () => {
       const slug = `notes/segmented-${kind}`;
       const segmented = async (pageId: number) => Number((await engine.executeRaw<{ id: number | string }>(

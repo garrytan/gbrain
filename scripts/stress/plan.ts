@@ -250,6 +250,7 @@ export function stressNeedsAddon(file: string): boolean {
   return /^test\/e2e\/shadow-write-compare(?:-[\w-]+)?\.test\.ts$/.test(file) || new Set([
     'test/backup-rust-restore-format7-seed.test.ts', 'test/e2e/shadow-en-us-purge-readiness.test.ts',
     'test/e2e/shadow-owner-only-marks-lock.test.ts', 'test/e2e/shadow-seed-state.test.ts',
+    'test/engine-parity/part7-seeded-embedding-withdrawal.test.ts',
     'test/rust-engine-shadow-reseed-refusal.test.ts', 'test/rust-engine-store.test.ts',
     'test/shadow-seed-command.test.ts', 'test/shadow-seed-pieces.test.ts', 'test/shadow-seed-state.test.ts',
     'test/shadow-seed.test.ts', 'test/shadow-store-admission-format7.test.ts',

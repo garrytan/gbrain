@@ -4,6 +4,15 @@ import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
   logMcpRequest: 'telemetry',
+  // The write-time chronicle decision's ledger rows and judge reservations (engine-sql/chronicle-ledger.ts) and the
+  // chronicle executor's statements (engine-sql/chronicle-executor.ts), served from the store's chronicle rows.
+  upsertChronicleRow: 'telemetry',
+  readChronicleRow: 'telemetry',
+  hasPendingAutoChronicleRow: 'telemetry',
+  countRecentChronicleReservations: 'telemetry',
+  reserveChronicleJudgeSlot: 'telemetry',
+  pruneChronicleReservations: 'telemetry',
+  chronicleStore: 'telemetry',
   readSourceLocalPath: 'sources',
   readOpCheckpointDoc: 'takes',
   listGuardedTakeRows: 'takes',

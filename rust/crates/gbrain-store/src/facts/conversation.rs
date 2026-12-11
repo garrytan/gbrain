@@ -43,6 +43,7 @@ use crate::error::Result;
 use crate::jsonb::order as jsonb_order;
 use crate::kv::{KvRead, KvWrite};
 use crate::links::no_nul;
+use crate::pages::read_page_by_id;
 use crate::timeline_queries::jsonb_field_text;
 use crate::trust::WriteTrust;
 use serde::Deserialize;
@@ -227,6 +228,16 @@ fn cleared_by(row: &FactRecord, windows: Option<&ClearWindows>) -> bool {
 }
 
 impl Store {
+    /// `lockPageById(pageId)`: reads the page inside a serialized store write transaction.
+    /// Postgres holds the row with `FOR UPDATE`; this write boundary holds the equivalent store
+    /// lock until the caller's store operation completes. A missing page is a SQL-equivalent no-op.
+    pub fn lock_page_by_id(&self, page_id: u64) -> Result<()> {
+        self.write(|tx| {
+            let _ = read_page_by_id(&*tx, page_id)?;
+            Ok(())
+        })
+    }
+
     /// `readNewestConversationFactId(sourceId, slug)`.
     pub fn read_newest_conversation_fact_id(&self, a: &ConversationPageArgs) -> Result<Value> {
         a.check("readNewestConversationFactId")?;
@@ -396,9 +407,9 @@ impl Store {
         })
     }
 
-    /// `narrowConversationExpiredCopies(sourceId, slug, facts)` (#10443): sets to `private` every expired extractor copy
+    /// `narrowConversationExpiredCopies(sourceId, slug, facts)` (#10443): sets to `private` every extractor copy
     /// (`source LIKE 'cli:extract-conversation-facts%'`) on the page whose claim fingerprint is one of `facts`' and whose
-    /// visibility is wider, so history never shows a claim wider than the active row that replaced it.
+    /// visibility is wider. This includes an active copy retained by a windowed publication as well as expired history.
     pub fn narrow_conversation_expired_copies(&self, a: &NarrowCopiesArgs) -> Result<()> {
         const OP: &str = "narrowConversationExpiredCopies";
         no_nul(OP, &[("sourceId", &a.source_id), ("slug", &a.slug)])?;
@@ -411,7 +422,6 @@ impl Store {
                 .into_iter()
                 .filter(|r| {
                     r.source.starts_with("cli:extract-conversation-facts")
-                        && r.expired_at_us.is_some()
                         && r.visibility != "private"
                         && wanted.contains(&matcher.current(&r.fact))
                 })
@@ -502,7 +512,12 @@ fn update_ids(
 mod tests {
     use super::super::{InsertFactsArgs, NewFactInput};
     use super::*;
-    use crate::test_support::store;
+    use crate::pages::{PageInput, PutPageOptions, read_page};
+    use crate::test_support::{mem_kv, store};
+    use crate::{OpenOptions, Store, SystemEnv};
+    use std::sync::Arc;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     const EXTRACTOR: &str = "cli:extract-conversation-facts:v1";
     const PAGE: &str = "meetings/one";
@@ -539,6 +554,68 @@ mod tests {
         )));
         assert!(speaker_unknown(&row("x; speaker unknown")));
         assert!(!speaker_unknown(&row("x")));
+    }
+
+    #[test]
+    fn lock_page_by_id_reads_an_existing_page_in_the_callers_transaction_and_missing_is_a_noop() {
+        let kv = mem_kv();
+        let store =
+            Store::open_kv(kv.clone(), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+        let competing = Store::open_kv(kv, Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+        store
+            .put_page(
+                PAGE,
+                &PageInput {
+                    page_type: "note".into(),
+                    title: "before".into(),
+                    compiled_truth: "body".into(),
+                    ..PageInput::default()
+                },
+                &PutPageOptions::default(),
+            )
+            .unwrap();
+        let page = read_page(&*store.read().unwrap(), "default", PAGE)
+            .unwrap()
+            .unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (start_tx, start_rx) = mpsc::channel();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            start_rx.recv().unwrap();
+            let second = competing.begin_transaction(false).unwrap();
+            entered_tx.send(()).unwrap();
+            second.rollback_transaction().unwrap();
+        });
+        ready_rx.recv().unwrap();
+        let tx = store.begin_transaction(false).unwrap();
+        // The transaction-bound store owns the write boundary for this statement. A subsequent
+        // write is visible to its own transaction but rollback proves this call did not escape it.
+        tx.lock_page_by_id(page.id).unwrap();
+        tx.put_page(
+            PAGE,
+            &PageInput {
+                page_type: "note".into(),
+                title: "uncommitted".into(),
+                compiled_truth: "body".into(),
+                ..PageInput::default()
+            },
+            &PutPageOptions::default(),
+        )
+        .unwrap();
+        tx.lock_page_by_id(9_999).unwrap(); // SQL FOR UPDATE's missing-row no-op.
+        start_tx.send(()).unwrap();
+        assert!(
+            entered_rx.recv_timeout(Duration::from_millis(25)).is_err(),
+            "a competing writer must not enter before this transaction releases its serialized boundary"
+        );
+        tx.rollback_transaction().unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        writer.join().unwrap();
+        let after = read_page(&*store.read().unwrap(), "default", PAGE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.title, "before");
     }
 
     fn win(o: i64, ord: i64, sha: &str) -> Value {
@@ -632,25 +709,29 @@ mod tests {
     }
 
     #[test]
-    fn narrowing_sets_the_wider_expired_extractor_copies_of_the_named_claims_private() {
+    fn narrowing_sets_active_and_expired_extractor_copies_of_the_named_claims_private() {
         let store = store();
-        // Every row starts world-visible. The claim fingerprint folds case and spacing.
-        let row = |fact: &str, source: &str, expired: bool| NewFactInput {
-            fact: Some(fact.into()),
-            source: Some(source.into()),
-            visibility: Some("world".into()),
-            valid_from: Some("2026-01-01T00:00:00.000Z".into()),
-            expired_at: expired.then(|| "2026-02-01T00:00:00.000Z".into()),
-            source_markdown_slug: Some(PAGE.into()),
-            ..NewFactInput::default()
-        };
+        // The claim fingerprint folds case and spacing. The rows cover active and expired public
+        // copies, an already-private duplicate skipped by publication, and unrelated controls.
+        let row =
+            |fact: &str, source: &str, slug: &str, expired: bool, visibility: &str| NewFactInput {
+                fact: Some(fact.into()),
+                source: Some(source.into()),
+                visibility: Some(visibility.into()),
+                valid_from: Some("2026-01-01T00:00:00.000Z".into()),
+                expired_at: expired.then(|| "2026-02-01T00:00:00.000Z".into()),
+                source_markdown_slug: Some(slug.into()),
+                ..NewFactInput::default()
+            };
         let out = store
             .insert_facts(&InsertFactsArgs {
                 rows: vec![
-                    row("Ship the thing", EXTRACTOR, true),
-                    row("Ship the thing", EXTRACTOR, false),
-                    row("Ship the thing", "cli:remember", true),
-                    row("Another claim", EXTRACTOR, true),
+                    row("Ship the thing", EXTRACTOR, PAGE, true, "world"),
+                    row("Ship the thing", EXTRACTOR, PAGE, false, "world"),
+                    row("Ship the thing", EXTRACTOR, PAGE, false, "private"),
+                    row("Ship the thing", "cli:remember", PAGE, true, "world"),
+                    row("Another claim", EXTRACTOR, PAGE, true, "world"),
+                    row("Ship the thing", EXTRACTOR, "meetings/other", true, "world"),
                 ],
                 source_id: "default".into(),
                 delete_for_page_first: None,
@@ -669,22 +750,20 @@ mod tests {
                 .visibility
         };
         let before: Vec<String> = ids.iter().map(|id| visibility(*id)).collect();
-        assert!(before.iter().all(|v| v != "private"));
-        // Nothing named, another page and an unnamed claim change nothing.
+        assert_eq!(
+            &before[..5],
+            ["world", "world", "private", "world", "world"]
+        );
+        // Nothing named and an unrelated claim change nothing.
         store
             .narrow_conversation_expired_copies(&args(&[]))
-            .unwrap();
-        store
-            .narrow_conversation_expired_copies(&NarrowCopiesArgs {
-                slug: "meetings/other".into(),
-                ..args(&["ship the  THING"])
-            })
             .unwrap();
         assert_eq!(
             ids.iter().map(|id| visibility(*id)).collect::<Vec<_>>(),
             before
         );
-        // Only the expired extractor copy of the named claim goes private: not the active row, not a non-extractor row.
+        // Every extractor copy of the named claim goes private, including the active row retained by a windowed
+        // publication. The pre-private duplicate, other source, unrelated claim, and other page remain unchanged.
         store
             .narrow_conversation_expired_copies(&args(&["ship the  THING"]))
             .unwrap();
@@ -692,9 +771,11 @@ mod tests {
             ids.iter().map(|id| visibility(*id)).collect::<Vec<_>>(),
             vec![
                 "private".to_string(),
-                before[1].clone(),
-                before[2].clone(),
-                before[3].clone()
+                "private".to_string(),
+                "private".to_string(),
+                "world".to_string(),
+                "world".to_string(),
+                before[5].clone(),
             ]
         );
         // A repeat changes nothing.

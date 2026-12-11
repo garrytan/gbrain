@@ -27,6 +27,8 @@ bound transaction when the brain is in one, else a transaction the call opens. A
 
 A page delete removes the page's ledger rows and a source delete removes the source's (`cascade.rs`), as the
 `ON DELETE CASCADE` references do. The judge reservations stay after either delete on every engine:
-`chronicle_judge_reservations` has no reference to a page or source. On this engine no writer takes a reservation yet
-(`reserveChronicleSlot` and `pruneChronicleReservations` stay `executeRaw` statements, which a Rust brain refuses), so
-`countRecentChronicleReservations` answers 0 there.
+`chronicle_judge_reservations` has no reference to a page or source. On this engine the typed members
+`reserveChronicleJudgeSlot` and `pruneChronicleReservations` are served (`store-members/chronicle-ledger.ts`;
+[chronicle-ledger.md](chronicle-ledger.md)), but no caller uses them yet: the Chronicle executor still reserves through the
+`executeRaw` statement `reserveChronicleSlot` (`chronicle/ledger.ts`) and the cycle prunes through the `executeRaw` helper of
+the same name `pruneChronicleReservations`, which a Rust brain refuses. So `countRecentChronicleReservations` answers 0 there.

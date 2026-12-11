@@ -1,3 +1,5 @@
+import * as decideProposals from '../engine-sql/decide-proposals.ts';
+import * as chronicleReadsImpl from '../engine-sql/chronicle-reads.ts';
 import * as segmentedWritesImpl from '../engine-sql/segmented-writes.ts';
 import * as jobsAdmission from '../engine-sql/jobs.ts';
 import * as segmentedRegionsImpl from '../engine-sql/segmented-regions.ts';
@@ -29,6 +31,8 @@ import * as timelineRepairImpl from '../engine-sql/timeline-repair-reads.ts';
 import * as oauthRevocation from '../engine-sql/oauth-revocation.ts';
 import * as connectorAttempts from '../engine-sql/connector-attempts.ts';
 import * as clientGrants from '../engine-sql/client-grants.ts';
+import * as chronicleLedger from '../engine-sql/chronicle-ledger.ts';
+import * as chronicleExecutorImpl from '../engine-sql/chronicle-executor.ts';
 import type {OauthCodeInsert} from '../engine-sql/access-credentials.ts';
 import * as accessSetupImpl from '../engine-sql/access-setup.ts';
 import * as repairPlanScansImpl from '../engine-sql/repair-plan-scans.ts';
@@ -146,6 +150,7 @@ import * as factsRecallImpl from '../engine-sql/facts-recall.ts';
 import * as factsTrustImpl from '../engine-sql/facts-trust.ts';
 import * as writerVersionsImpl from '../engine-sql/writer-versions.ts';
 import * as connectGateImpl from '../engine-sql/connect-gate.ts';
+import * as versionPrune from '../engine-sql/version-prune.ts';
 import type { AccessMemberLookup, AccessMemberRow, AudiencePrincipalRows, MayActForVia, MemberBindingVia } from '../engine-sql/access-control.ts';
 import * as oauthClients from '../engine-sql/oauth-clients.ts';
 import * as takesReads from '../engine-sql/takes-reads.ts';
@@ -390,6 +395,16 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     readWorktreeManifest(worktreeId: string): Promise<StoredWorktreeManifest | null> { return writerAdminImpl.readWorktreeManifest(this, worktreeId); }
     writerAdminStore(): Promise<WriterAdminStore> { return writerAdminImpl.writerAdminStore(this); }
     publicationJournalStore() { return publicationJournalImpl.publicationJournalStore(this); }
+    /** The chronicle executor's ledger, campaign and event reads and writes (engine-sql/chronicle-executor.ts); on a transaction engine, in that transaction. */
+    chronicleStore() { return chronicleExecutorImpl.chronicleStore(this); }
+    async upsertChronicleRow(w: chronicleLedger.ChronicleRowUpsert) { return chronicleLedger.upsertChronicleRow(this, w); }
+    async readChronicleRow(key: chronicleLedger.ChronicleRowKey) { return chronicleLedger.readChronicleRow(this, key); }
+    async hasPendingAutoChronicleRow(sourceId: string, pageId: number, extractorVersion: number) { return chronicleLedger.hasPendingAutoChronicleRow(this, sourceId, pageId, extractorVersion); }
+    async countRecentChronicleReservations() { return chronicleLedger.countRecentChronicleReservations(this); }
+    async reserveChronicleJudgeSlot(limit: number, key: chronicleLedger.ChronicleJudgeKey) { return chronicleLedger.reserveChronicleJudgeSlot(this, limit, key); }
+    async pruneChronicleReservations() { return chronicleLedger.pruneChronicleReservations(this); }
+    async insertConfigIfAbsent(key: string, value: string) { return chronicleLedger.insertConfigIfAbsent(this, key, value); }
+    async readPageTruthLead(pageId: number) { return chronicleLedger.readPageTruthLead(this, pageId); }
     addPersistenceCounters(key: string, delta: Partial<Record<CounterColumn, number>>): Promise<void> { return writerReleaseImpl.addPersistenceCounters(this, key, delta); }
     hasExtractedEvents(sourceId: string, pageId: number) { return writeMiscImpl.hasExtractedEvents(this.writeMiscReads, sourceId, pageId); }
     listActiveAccessMembers() { return writeMiscImpl.listActiveAccessMembers(this.writeMiscReads); }
@@ -495,6 +510,19 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     recordDerivationPurgeRow(row: purgeReceiptImpl.DerivationPurgeRecord) { return purgeReceiptImpl.recordDerivationPurgeRow(this, row); }
     nextLivePageAfter(afterPageId: number) { return cliReadsOpsImpl.nextLivePageAfter(this.rawRead, afterPageId); }
     readFactActivity(id: number, sourceId: string) { return factsTrustImpl.readFactActivity(this.rawRead, id, sourceId); }
+    readClaimWithdrawal(q: factsTrustImpl.ClaimWithdrawalQuery) { return factsTrustImpl.readClaimWithdrawal(this.rawRead, q); }
+    listLexicalContestCandidates(opts: { sourceId: string; entitySlug: string; kind: string; visibility: string; pageSlug?: string; writer: import('../trust/tier.ts').TrustTier }) { return factsTrustImpl.listLexicalContestCandidates(this.rawRead, opts); }
+    listRestatedPrivateCopies(opts: { sourceId: string; claim: string; entity: string | null; writer: import('../trust/tier.ts').TrustTier }) { return factsTrustImpl.listRestatedPrivateCopies(this.rawRead, opts); }
+    readPendingWriteReceipt(principalKind: string, principalId: string, requestId: string) { return factsTrustImpl.readPendingWriteReceipt(this.rawRead, principalKind, principalId, requestId); }
+    lockSourceShared(sourceId: string) { return factsTrustImpl.lockSourceShared(this.rawRead, sourceId); }
+    listFactsToRetireFromPage(sourceId: string, session: string, slug: string, pattern: string) { return factsTrustImpl.listFactsToRetireFromPage(this.rawRead, sourceId, session, slug, pattern); }
+    readMemberPageWithdrawal(q: factsTrustImpl.MemberPageWithdrawalQuery) { return factsTrustImpl.readMemberPageWithdrawal(this.rawRead, q); }
+    readFactVisibility(id: number, sourceId: string) { return factsTrustImpl.readFactVisibility(this.rawRead, id, sourceId); }
+    readReplacementTarget(q: factsTrustImpl.ReplacementTargetQuery) { return factsTrustImpl.readReplacementTarget(this.rawRead, q); }
+    readFactForForget(id: number) { return factsTrustImpl.readFactForForget(this.rawRead, id); }
+    // The delete and its history marks commit together, on the engine itself too (a savepoint inside a transaction).
+    pruneHoldingPageVersions(pageId: number) { return this.transaction(tx => versionPrune.pruneHoldingPageVersions(tx, pageId)); }
+    countPageVersionRows(pageId: number) { return versionPrune.countPageVersionRows(this, pageId); }
     readCurrentWriteTrust() { return transactionSettingsImpl.readCurrentWriteTrust(unscopedExecutor(this.engineSql, 'transaction settings: write trust read ran through the transaction executeRaw')); }
     listLiveSlugSourceIds(slug: string) { return listReadsImpl.listLiveSlugSourceIds(this.rawRead, slug); }
     readChunkVectorColumn(column: string) { return embeddingCatalogImpl.readChunkVectorColumn(this.rawRead, column); }
@@ -940,4 +968,14 @@ Object.assign(PgliteFacadeMembers.prototype, {
   patchPeoplePromotionReceipt(this: BrainEngine, id: string, patch: peoplePromotions.PeoplePromotionPatch) { return peoplePromotions.patchPeoplePromotionReceipt(this.executeRaw.bind(this), id, patch); },
   acquirePeoplePromotionLease(this: BrainEngine, id: string, holder: string) { return peoplePromotions.acquirePeoplePromotionLease(this.executeRaw.bind(this), id, holder); },
   releasePeoplePromotionLease(this: BrainEngine, id: string, holder: string) { return peoplePromotions.releasePeoplePromotionLease(this.executeRaw.bind(this), id, holder); },
+
+  readChronicleBackfillBatch(this: BrainEngine, q: chronicleReadsImpl.ChronicleBackfillBatchQuery) { return chronicleReadsImpl.readChronicleBackfillBatch(this, q); },
+  async setTakeSupersededBy(this: BrainEngine, pageId: number, rowNum: number, supersededBy: number | null) { return takesReads.setTakeSupersededBy(this, pageId, rowNum, supersededBy); },
+
+  listDecideReviewProposals(this: BrainEngine, status: string) { return decideProposals.listDecideReviewProposals(this, status); },
+  getDecideReviewProposal(this: BrainEngine, id: number, lock?: boolean) { return decideProposals.getDecideReviewProposal(this, id, lock); },
+  transitionDecideReviewProposal(this: BrainEngine, id: number, from: string, to: string) { return decideProposals.transitionDecideReviewProposal(this, id, from, to); },
+  listDecideReviewProposalIds(this: BrainEngine, sweepId: string, includeWithdrawals: boolean) { return decideProposals.listDecideReviewProposalIds(this, sweepId, includeWithdrawals); },
+  readProposalReviewRates(this: BrainEngine) { return decideProposals.readProposalReviewRates(this); },
+  listDueDecideReviewQueue(this: BrainEngine, kind: string, sourceId: string, limit: number) { return decideProposals.listDueDecideReviewQueue(this, kind, sourceId, limit); },
 });

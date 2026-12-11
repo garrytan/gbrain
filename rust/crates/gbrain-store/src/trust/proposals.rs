@@ -549,11 +549,7 @@ pub(crate) fn lower_page_prior_tiers(
             lowers.push(p);
         }
     }
-    let text = |state: &Value, key: &str| {
-        state
-            .get(key)
-            .and_then(crate::cli_reads::entities::arrow_text)
-    };
+    let text = |state: &Value, key: &str| state.get(key).and_then(crate::jsonb::arrow_text);
     let cutoff = lowers
         .iter()
         .filter(|p| {
@@ -1060,7 +1056,7 @@ impl Store {
         for source in &q.source_ids {
             no_nul(op, &[("sourceIds", source)])?;
         }
-        let text = |v: Option<&Value>| v.and_then(crate::cli_reads::entities::arrow_text);
+        let text = |v: Option<&Value>| v.and_then(crate::jsonb::arrow_text);
         let read = self.read()?;
         let requests: Vec<_> = crate::persistence::all_requests(&*read)?
             .into_iter()

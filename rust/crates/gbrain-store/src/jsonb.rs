@@ -64,6 +64,41 @@ pub(crate) fn de_map<'de, D: Deserializer<'de>>(d: D) -> Result<Map<String, Valu
     Map::<String, Value>::deserialize(d).map(order_map)
 }
 
+/// A jsonb value as PostgreSQL's `->>` returns it: a string as is, JSON null as SQL NULL,
+/// and anything else as its jsonb text. Core, so every domain reads frontmatter the same way.
+pub(crate) fn arrow_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        other => Some(jsonb_text(other)),
+    }
+}
+
+/// The jsonb output form: `", "` and `": "` separators, object keys shorter first, then by bytes.
+fn jsonb_text(value: &Value) -> String {
+    match value {
+        Value::Array(items) => {
+            format!(
+                "[{}]",
+                items.iter().map(jsonb_text).collect::<Vec<_>>().join(", ")
+            )
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_by(|a, b| {
+                a.len()
+                    .cmp(&b.len())
+                    .then_with(|| a.as_bytes().cmp(b.as_bytes()))
+            });
+            let fields = keys
+                .iter()
+                .map(|k| format!("{}: {}", Value::String((*k).clone()), jsonb_text(&map[*k])));
+            format!("{{{}}}", fields.collect::<Vec<_>>().join(", "))
+        }
+        other => other.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +133,18 @@ mod tests {
         missing: Option<Value>,
         #[serde(deserialize_with = "de_map")]
         m: Map<String, Value>,
+    }
+
+    #[test]
+    fn arrow_text_reads_as_postgres() {
+        assert_eq!(arrow_text(&json!(null)), None);
+        assert_eq!(arrow_text(&json!("x")).as_deref(), Some("x"));
+        assert_eq!(arrow_text(&json!(false)).as_deref(), Some("false"));
+        assert_eq!(arrow_text(&json!(12)).as_deref(), Some("12"));
+        assert_eq!(
+            arrow_text(&json!({"bb": [1, "a"], "a": null})).as_deref(),
+            Some(r#"{"a": null, "bb": [1, "a"]}"#)
+        );
     }
 
     #[test]

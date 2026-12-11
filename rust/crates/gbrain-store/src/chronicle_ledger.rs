@@ -32,6 +32,12 @@ const OP_UPSERT: &str = "upsertChronicleRow";
 const OP_RESERVE: &str = "reserveChronicleJudgeSlot";
 const HOUR_US: i64 = 3_600_000_000;
 const DAY_US: i64 = 24 * HOUR_US;
+const RETIRE_REASONS: [&str; 4] = [
+    "not_chronicle_shaped",
+    "dream_generated",
+    "too_short",
+    "retired_page",
+];
 
 fn row_prefix() -> [u8; 2] {
     [keys::TELEMETRY, keys::TELEMETRY_CHRONICLE_ROW]
@@ -63,7 +69,21 @@ fn row_key(source_id: &str, page_id: i64, content_hash: &str, version: i32) -> V
 }
 
 /// The backfill batch's `done` (`engine-sql/chronicle-reads.ts`, `chronicle_reads.rs`): the page's row at its
-/// content hash and extractor version is extracted, or is a pending or failed backfill row with attempts left.
+/// content hash and extractor version is extracted without a newer extracted or completed retirement generation, or is a
+/// pending or failed backfill row with attempts left.
+fn completed_retirement(row: &LedgerRecord) -> bool {
+    row.state == "skipped"
+        && row.next_attempt_at.is_none()
+        && row
+            .reason
+            .as_deref()
+            .is_some_and(|reason| RETIRE_REASONS.contains(&reason))
+}
+
+fn supersedes_extraction(row: &LedgerRecord) -> bool {
+    row.state == "extracted" || completed_retirement(row)
+}
+
 pub(crate) fn backfill_done(
     read: &dyn crate::kv::KvRead,
     source_id: &str,
@@ -77,7 +97,14 @@ pub(crate) fn backfill_done(
     else {
         return Ok(false);
     };
-    Ok(r.state == "extracted"
+    let superseded = scan::<LedgerRecord>(read, &page_prefix(source_id, page_id), "chronicle row")?
+        .iter()
+        .any(|newer| {
+            newer.content_hash != r.content_hash
+                && supersedes_extraction(newer)
+                && newer.updated_at > r.updated_at
+        });
+    Ok((r.state == "extracted" && !superseded)
         || (matches!(r.state.as_str(), "pending" | "failed")
             && r.trigger == "backfill"
             && r.attempts < max_attempts))
@@ -304,7 +331,7 @@ impl Store {
                             scan(&*tx, &page_prefix(&w.source_id, w.page_id), "chronicle row")?;
                         let newer = siblings.iter().any(|n| {
                             n.content_hash != c.content_hash
-                                && n.state == "extracted"
+                                && supersedes_extraction(n)
                                 && n.updated_at > c.updated_at
                         });
                         if !newer {

@@ -326,7 +326,9 @@
     "migrateFactsToCanonical#default": {
       "raw": 1
     },
-    "purgeDeletedPages#default": {},
+    "purgeDeletedPages#default": {
+      "raw": 4
+    },
     "purgeDeletedPages#dryRun": {},
     "putCodeTraversalCache#default": {
       "raw": 1

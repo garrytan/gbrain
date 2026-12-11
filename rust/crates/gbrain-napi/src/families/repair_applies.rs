@@ -130,6 +130,20 @@ impl Brain {
         })
     }
 
+    /// `lockApprovedFacts({ sourceId, ids })`: validates the fact ids (safe integers, non-empty); the store's
+    /// write transaction already serializes writers, so this holds no row lock and resolves null.
+    #[napi]
+    pub fn lock_approved_facts<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: DuplicateArgs = required(args, "lockApprovedFacts args")?;
+            s.lock_approved_facts(&a)
+        })
+    }
+
     /// `expireApprovedFacts({ sourceId, ids })`: resolves the expired ids.
     #[napi]
     pub fn expire_approved_facts<'env>(

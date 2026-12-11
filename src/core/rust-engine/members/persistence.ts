@@ -109,6 +109,7 @@ export const PERSISTENCE_MEMBERS = {
   hasPersistenceTable: 'persistence_journal',
   listManagedRootBindings: 'persistence_journal',
   readWriteRequest: 'persistence_journal',
+  countPageVersionRows: 'persistence_journal',
   readWriteRequestsByRequestIds: 'persistence_journal',
   readWriteRequestById: 'persistence_journal',
   readOAuthClientWriteGrant: 'persistence_journal',

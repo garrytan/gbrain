@@ -198,6 +198,11 @@ const INTERFACE_METHODS: readonly string[] = [
   'readPendingProposalSummary', 'readSourceState', 'sharedSkillPackTablePresent',
   // Held members the member layer adds before any caller moves (engine-sql/trust-tier-reads.ts, engine-sql/op-checkpoint.ts)
   'listPendingCoreEditNotices', 'purgeStaleAppliedCaptures',
+  // The chronicle typed surface (engine-sql/chronicle-ledger.ts, chronicle-executor.ts, chronicle-reads.ts; pinned by
+  // test/chronicle-executor-sql-pin.test.ts, parity by test/engine-parity/chronicle-backfill.test.ts)
+  'upsertChronicleRow', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations',
+  'reserveChronicleJudgeSlot', 'pruneChronicleReservations', 'chronicleStore', 'insertConfigIfAbsent', 'readPageTruthLead',
+  'readChronicleBackfillBatch',
   // Members that land ahead of their callers (Rust engine landing parts), as on the main branch.
   'beginSnapshotRead', 'compactTerminalIntent', 'completeEffectRow', 'completeWriteRow', 'countPagePurgeTombstones', 'countPurgeProbe', 'declarePersistence', 'deleteOpCheckpoint', 'deleteOwnedLinks', 'deletePurgeDecideProposals', 'deletePurgeReviewProposals', 'deletePurgeReviewQueue', 'failEffectRow', 'findTakeId', 'getLatestCalibrationProfile', 'getTrustProposal', 'getWriteGateHoldRow', 'insertCalibrationProfile', 'insertFactPurge', 'insertPublicationEffects', 'insertTakePurge', 'insertTrustProposal', 'insertWriteRequest', 'installChunkEmbeddings', 'isFactPurged', 'listFactProvenance', 'listGuestSourceIds', 'listPurgeEffects', 'listPurgeProbeItems', 'listSlotRows', 'listSlugAliases', 'listTrustProposals', 'listWriteGateHoldRows', 'listWriteGateReceiptsFor', 'loadPurgeTarget', 'lockEffectClaimRow', 'lockEffectGuard', 'lockEmbeddingSwitch', 'lockPersistenceCounters', 'lockSourceRow', 'lockWriteRequest', 'lockWriteRequestsById', 'markBeliefCommits', 'openPageEmbeddingHold', 'probePurgeDerivations', 'readAccessTokenWriteGrant', 'readAudiencePrincipals', 'readBeliefStateRows', 'readCounterRows', 'readEmbeddingCompletion', 'readFolderAccess', 'readLinkTargetPages', 'readLinkedMember', 'readLiveMember', 'readLivePageIdBySlug', 'readMayActFor', 'readOAuthClientWriteGrant', 'readOauthClient', 'readOwnedLinks', 'readOwnerOnlySourceConfig', 'readOwnerOnlySourcesPresent', 'readPageEmbeddingBudget', 'readPageIndexingState', 'readPageTrustRows', 'readReflexLiveKeys', 'readReflexPages', 'readRequestEffects', 'readScopeSourceConfigs', 'readSegmentedEmbedPage', 'readSegmentedGateEvidence', 'readSourceMembership', 'readSourceRow', 'readWriteRequest', 'readWriteRequestById', 'readWriteVisibilityProbe', 'readWriterAdminState', 'readWriterSlugFence', 'recordPageEmbeddingHold', 'releasePageEmbeddingLease', 'renewEffectClaim', 'renewPageEmbeddingLease', 'renewWriteClaim', 'requireSynchronousCommit', 'reservePageEmbedding', 'setEffectTransactionLimits', 'setPurgeProbeTimeout', 'settlePageEmbeddingReservation', 'shareLockWriteCredential', 'stampWriteClaim', 'takePageEmbeddingLease', 'upsertPagePurges', 'upsertWriteGateHold', 'upsertWriteGateReceipt', 'worktreeClaimStore', 'writerAdminStore',
   // Members that land ahead of their callers (Rust engine landing parts), as on the main branch.
@@ -214,6 +219,35 @@ const INTERFACE_METHODS: readonly string[] = [
   'listHeldFenceTakeRows', 'readTakeRowTrust', 'listCatalogForeignKeys', 'countZeroWeightWithTakes', 'readDoctorSources',
   'recordHeldGenerationRow', 'renameSource', 'advanceSourceCommit', 'writeLinkRelationshipState', 'writeManualLinkTransitions',
   'readChatUsage',
+  // Own-33 typed caller replacements, installed through the composed SQL-engine facade.
+  // Their exact master SQL/binds are pinned by part7-facts-master-sql-pin and
+  // part7-repair33-master-sql; parity coverage is in part7-facts21 and part7-repair33.
+  'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace', 'expireFactsByIds',
+  'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch', 'installFactEmbeddings',
+  'linkConversationFact', 'lockPageById', 'maxConversationRowNum', 'moveConversationSourceWindows',
+  'narrowConversationExpiredCopies', 'placeRelinkedFact', 'scanUnfencedFactRows', 'setFactSupersededBy',
+  'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence', 'clearFenceHoldRows',
+  'moveKeptFactRows', 'setRowTrustTier', 'replayPagePurges', 'restoreArchivedSource',
+  'writeReasonPurgeTombstones', 'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts',
+  'rehomeEntityFacts', 'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes',
+  'deriveAccessReaders', 'rewriteTimelineRow',
+  // Exact-21 typed caller replacements (7a's second half): the manifest members with no contract.
+  // Their exact master SQL/binds are pinned by part7-exact21-master-sql-pin; parity
+  // coverage is in part7-exact21 (per cut) plus the caller byte capture tests.
+  'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
+  'expireFactsOfGonePages', 'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
+  'lockSourceShared', 'lockAgentWritebackSetting',
+  'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
+  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
+  'detachFenceRowFacts', 'setTakeSupersededBy',
+  // First-day fact bindings (7.2 owner-identity privacy and the reads a remember, a retire, a forget and the
+  // write gate use): contracts in engine-members/facts-statements.ts and persistence.ts, SQL in
+  // engine-sql/facts-trust.ts and version-prune.ts, Rust adapters in store-members/facts-remember.ts,
+  // facts-write-path.ts, facts-trust.ts, facts-trust-reads.ts and versions.ts.
+  'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies',
+  'readPendingWriteReceipt', 'listFactsToRetireFromPage',
+  'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget', 'readFactForForget',
+  'pruneHoldingPageVersions', 'countPageVersionRows',
 ];
 
 /**
@@ -254,6 +288,9 @@ const ENGINE_INTERNAL_HELPERS: readonly string[] = [
   // The unscoped engine-sql executors the timeline reads and the write-side reads run through.
   'timelineRead', 'writeMiscReads',
   'chunkRead', 'linkRead',
+  // Private executor accessor supplied by the installed Part 7 facts facade.
+  'part7FactsSql',
+  'factsPurgeRaw',
 ];
 
 /**
@@ -277,8 +314,17 @@ const ENGINE_INTERNAL_HELPERS: readonly string[] = [
  *   - rewriteLinks left the list when the BrainEngine parity suite
  *     (test/engine-parity/sync-aliases.test.ts) began calling it on every
  *     engine arm. Its PGLite smoke stays below as an ex-UNCALLED shape pin.
+ *   - chronicleStore and readChronicleBackfillBatch left the list when other
+ *     tests in test/ began calling them. Their PGLite smokes stay below,
+ *     unchanged, as ex-UNCALLED shape pins.
  */
-const UNCALLED: readonly string[] = ['readSyncConversionRows'];
+const UNCALLED: readonly string[] = [
+  'readSyncConversionRows',
+  // The chronicle typed surface (engine-sql/chronicle-{reads,executor,ledger}.ts): the callers move one at a time,
+  // so until then the members are held with a smoke each (the pins and parity suites land with their caller moves).
+  'upsertChronicleRow', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations',
+  'reserveChronicleJudgeSlot', 'pruneChronicleReservations', 'insertConfigIfAbsent', 'readPageTruthLead',
+];
 
 function methodNames(): string[] {
   return Object.getOwnPropertyNames(PGLiteEngine.prototype).filter((n) => n !== 'constructor');
@@ -369,6 +415,18 @@ function unitEmbedding(): Float32Array {
 // Ex-UNCALLED shape pins: methods that gained references elsewhere (the
 // ratchet shrank, as designed); each keeps its original seeded-PGLite smoke.
 const EX_UNCALLED_SHAPE_PINS: Record<string, () => Promise<void>> = {
+  chronicleStore: async () => {
+    // The executor store answers an unknown campaign with the aggregate's zero row.
+    expect(await (await engine.chronicleStore()).campaignSpentUsd('surface-smoke-campaign')).toEqual({ usd: 0 });
+  },
+  readChronicleBackfillBatch: async () => {
+    const rows = await engine.readChronicleBackfillBatch({ types: ['note'], slugPatterns: [], extractorVersion: 2, afterId: 0 });
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) {
+      expect(typeof r.slug).toBe('string');
+      expect(typeof r.done).toBe('boolean');
+    }
+  },
   listPrefixSampledPages: async () => {
     // One row per two-segment prefix, ordered by prefix; inbound-link count
     // is the tiebreaker inside a prefix; representative_chunk_id resolves to
@@ -437,6 +495,43 @@ const SMOKES: Record<string, () => Promise<void>> = {
   readSyncConversionRows: async () => {
     // The store’s typed read short-circuits empty source sets; this pins the facade-installed method without inventing a database row.
     expect(await engine.readSyncConversionRows([])).toEqual([]);
+  },
+  upsertChronicleRow: async () => {
+    // A decision row keyed like the ledger's (chronicle_page_state's primary key); true when written.
+    expect(await engine.upsertChronicleRow({
+      sourceId: 'default', pageId: fundAPageId, contentHash: 'surface-smoke-upsert', extractorVersion: 2,
+      slug: 'wiki/vc/fund-a', state: 'skipped', reason: 'too_short', trigger: 'auto', principalKind: null,
+      principalId: null, requestId: null, noExtract: false, nextAttemptAt: null,
+    })).toBe(true);
+  },
+  readChronicleRow: async () => {
+    const row = await engine.readChronicleRow({ sourceId: 'default', pageId: fundAPageId, contentHash: 'surface-smoke-upsert', extractorVersion: 2 });
+    expect(row?.state).toBe('skipped');
+    expect(row?.reason).toBe('too_short');
+  },
+  hasPendingAutoChronicleRow: async () => {
+    // The smoke's row is skipped, so no automatic extraction of the page is pending.
+    expect(await engine.hasPendingAutoChronicleRow('default', fundAPageId, 2)).toBe(false);
+  },
+  countRecentChronicleReservations: async () => {
+    expect(await engine.countRecentChronicleReservations()).toBeGreaterThanOrEqual(0);
+  },
+  reserveChronicleJudgeSlot: async () => {
+    // A fresh page key takes a slot under a generous limit.
+    expect(await engine.reserveChronicleJudgeSlot(99, { sourceId: 'default', pageId: fundAPageId, contentHash: 'surface-smoke-reserve' })).toBe(true);
+  },
+  pruneChronicleReservations: async () => {
+    await engine.pruneChronicleReservations();
+  },
+  insertConfigIfAbsent: async () => {
+    await engine.insertConfigIfAbsent('chronicle.surface-smoke', 'v1');
+    // An existing value stays.
+    await engine.insertConfigIfAbsent('chronicle.surface-smoke', 'v2');
+    expect(await engine.getConfig('chronicle.surface-smoke')).toBe('v1');
+  },
+  readPageTruthLead: async () => {
+    // An inline-body page has no truth_lead (that column stages a segmented page's body prefix).
+    expect(await engine.readPageTruthLead(fundAPageId)).toBeNull();
   },
 };
 

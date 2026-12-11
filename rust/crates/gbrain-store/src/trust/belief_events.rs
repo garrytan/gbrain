@@ -25,10 +25,10 @@
 //! incarnation, so its reads never see them.
 
 use super::belief_lifetimes::{canonical_uuid, cast_uuid};
-use crate::cli_reads::entities::arrow_text;
 use crate::env::parse_iso;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::facts::purge_probe::{EachRow, ProbeCell, ProbeRow, each_json};
+use crate::jsonb::arrow_text;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::next_id;
 use crate::{Store, keys, put_json};
