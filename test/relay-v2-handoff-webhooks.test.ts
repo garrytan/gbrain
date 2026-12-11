@@ -37,6 +37,7 @@ import {
   preflightHandoffExportAsync,
   readWorktreeOwnerMarker,
   resolveHandoffWorktreeDir,
+  writeWorktreeOwnerMarker,
   runHardenedGit,
   stageHandoffWorkspace,
   stageHandoffWorkspaceAsync,
@@ -2817,4 +2818,140 @@ describe('Relay v2 PR 5: Pass 3 Security & Correctness Regressions', () => {
     expect(del.result.deleted).toBe(true);
     expect(del.ticks).toBeGreaterThanOrEqual(4);
   }, 30_000);
+
+  test('Capy follow-up: handoff transcript selects most recent tail events in chronological order & persists summary across worker restart', async () => {
+    const dir = makeTmpDir('gbrain-relay-v2-tail-ctx-');
+    const store = openRelayV2Store({ dbPath: join(dir, 'relay-v2.sqlite') });
+    cleanups.push(() => store.close());
+
+    const ctrl = issueRelayV2Grant(store, {
+      principal_id: 'alice-example',
+      label: 'ctrl-tail',
+      role: 'controller',
+      require_route: 'loopback',
+    });
+    const wSrc = issueRelayV2Grant(store, {
+      principal_id: 'w-src-tail',
+      label: 'w-src-tail',
+      role: 'worker',
+      require_route: 'loopback',
+      bound_target_id: 'w-src-tail',
+      max_isolation_level: 'same_uid_advisory',
+      worker_trust_tier: 'owner_only',
+    });
+    const wDst = issueRelayV2Grant(store, {
+      principal_id: 'w-dst-tail',
+      label: 'w-dst-tail',
+      role: 'worker',
+      require_route: 'loopback',
+      bound_target_id: 'w-dst-tail',
+      max_isolation_level: 'same_uid_advisory',
+      worker_trust_tier: 'standard',
+    });
+    for (const [tid, gid, tier] of [
+      ['w-src-tail', wSrc.grant.grant_id, 'owner_only'],
+      ['w-dst-tail', wDst.grant.grant_id, 'standard'],
+    ] as const) {
+      store.upsertTarget({
+        target_id: tid,
+        grant_id: gid,
+        worker_incarnation_id: 'winc_' + tid,
+        label: tid,
+        kind: 'local_host',
+        isolation_level: 'same_uid_advisory',
+        trust_tier: tier,
+        can_enforce_approvals: false,
+        allowed_workspace_roots: [dir],
+        drivers: [{ driver_id: 'acp-stdio:codex', harness_id: 'codex' }],
+        harnesses: ['codex'],
+        transport: 'worker_pull',
+        status: 'online',
+        meta: {},
+      });
+    }
+
+    const { session } = store.createSession({
+      owner_principal_id: 'alice-example',
+      grant_id: ctrl.grant.grant_id,
+      title: 'Long Session Tail Handoff',
+      harness_id: 'codex',
+      driver_id: 'acp-stdio:codex',
+      lease_owner_target_id: 'w-src-tail',
+      workspace_handle: 'demo',
+      idempotency_key: 'idem_tail_s1',
+      request_hash: '7'.repeat(64),
+      lease_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+    });
+    store.prepareStatement("UPDATE relay_v2_sessions SET status = 'idle' WHERE session_id = ?").run(session.session_id);
+
+    // Append 130 events (>100 limit and >12 KB total) with distinctive OLDEST vs LATEST markers.
+    const evs: Array<{ event_id: string; ts: string; kind: 'message.complete'; payload_json: string }> = [];
+    const pad = 'x'.repeat(120);
+    for (let i = 1; i <= 130; i++) {
+      const marker = i === 1 ? 'OLDEST_TURN_001' : i === 129 ? 'PENULTIMATE_TURN_129' : i === 130 ? 'LATEST_TURN_130' : `MID_TURN_${i}`;
+      evs.push({
+        event_id: `ev_tail_${i}`,
+        ts: new Date(Date.now() + i).toISOString(),
+        kind: 'message.complete',
+        payload_json: JSON.stringify({ text: `${marker} ${pad}` }),
+      });
+    }
+    store.appendEvents(session.session_id, 1, evs);
+
+    // Trigger session_handoff and inspect the queued handoff_export command's transcript_summary!
+    const hoRes = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_handoff',
+      args: {
+        session_id: session.session_id,
+        destination_target_id: 'w-dst-tail',
+        strategy: 'transcript_only',
+        expected_epoch: 1,
+        idempotency_key: 'idem_tail_ho',
+      },
+    });
+    expect(hoRes.ok).toBe(true);
+    const exportCmd = store
+      .prepareStatement("SELECT payload_json FROM relay_v2_commands WHERE session_id = ? AND kind = 'handoff_export' ORDER BY created_at DESC LIMIT 1")
+      .get(session.session_id) as { payload_json: string } | null;
+    expect(exportCmd).not.toBeNull();
+    const summary = String((JSON.parse(exportCmd!.payload_json) as { transcript_summary?: string }).transcript_summary ?? '');
+    expect(summary).toContain('PENULTIMATE_TURN_129');
+    expect(summary).toContain('LATEST_TURN_130');
+    expect(summary).not.toContain('OLDEST_TURN_001');
+    expect(summary.indexOf('PENULTIMATE_TURN_129')).toBeLessThan(summary.indexOf('LATEST_TURN_130'));
+
+    // Verify worktree owner marker persists transcript_summary during staging and clears it on markWorktreeActivated.
+    const dstHome = makeTmpDir('gbrain-relay-v2-tail-dst-');
+    const envDst = { ...process.env, GBRAIN_HOME: dstHome };
+    writeWorktreeOwnerMarker(
+      {
+        handoff_id: 'ho_restart_ctx',
+        session_id: 'sess_restart_ctx',
+        to_epoch: 2,
+        state: 'staging',
+        worktree_dir: dir,
+        remote_ref_name: null,
+        handoff_commit_oid: null,
+        push_remote: null,
+        native_session_id: null,
+        activation_receipt_id: null,
+        transcript_summary: 'RESTART_SAFE_CONTEXT:beta-99',
+        updated_at: new Date().toISOString(),
+      },
+      envDst,
+    );
+    expect(readWorktreeOwnerMarker('sess_restart_ctx', envDst)?.transcript_summary).toBe('RESTART_SAFE_CONTEXT:beta-99');
+    markWorktreeActivated({
+      sessionId: 'sess_restart_ctx',
+      handoffId: 'ho_restart_ctx',
+      toEpoch: 2,
+      nativeSessionId: 'nat_restart',
+      activationReceiptId: 'act_restart',
+      env: envDst,
+    });
+    expect(readWorktreeOwnerMarker('sess_restart_ctx', envDst)?.transcript_summary ?? null).toBeNull();
+  });
 });

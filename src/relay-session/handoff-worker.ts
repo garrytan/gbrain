@@ -24,6 +24,7 @@ import {
   preflightHandoffExportAsync,
   readWorktreeOwnerMarker,
   stageHandoffWorkspaceAsync,
+  writeWorktreeOwnerMarker,
 } from './handoff.ts';
 import { sha256Hex } from './store-rows.ts';
 import type { RelayV2HandoffStrategy, RelayV2IsolationLevel } from './types.ts';
@@ -479,6 +480,16 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
     const pushRemote = gitRefManifest ? gitRefManifest.push_remote : null;
     const pinnedRemoteUrl = gitRefManifest ? firstPinnedRemoteUrl(ws?.entry?.pinned_push_remotes, pushRemote) : null;
 
+    if (transcriptSummary) {
+      const stagedOwner = readWorktreeOwnerMarker(cmd.session_id, ctx.env);
+      if (stagedOwner && stagedOwner.handoff_id === handoffId && stagedOwner.state === 'staging') {
+        writeWorktreeOwnerMarker(
+          { ...stagedOwner, transcript_summary: transcriptSummary, updated_at: new Date().toISOString() },
+          ctx.env,
+        );
+      }
+    }
+
     ctx.stagedHandoffs.set(cmd.session_id, {
       handoffId,
       sessionId: cmd.session_id,
@@ -556,7 +567,10 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
         pushRemote: diskOwner.push_remote,
         pinnedRemoteUrl: recoveredPinnedUrl,
         handoffCommitOid: diskOwner.handoff_commit_oid,
-        transcriptSummary: null,
+        transcriptSummary:
+          typeof diskOwner.transcript_summary === 'string' && diskOwner.transcript_summary.length > 0
+            ? diskOwner.transcript_summary
+            : null,
         manifestSha256: null,
       };
       ctx.stagedHandoffs.set(cmd.session_id, staged);

@@ -143,6 +143,7 @@ export interface HandoffWorktreeOwnerMarker {
   push_remote: string | null;
   native_session_id: string | null;
   activation_receipt_id: string | null;
+  transcript_summary?: string | null;
   updated_at: string;
 }
 
@@ -725,6 +726,7 @@ export function markWorktreeActivated(
     to_epoch: params.toEpoch,
     native_session_id: params.nativeSessionId,
     activation_receipt_id: params.activationReceiptId,
+    transcript_summary: null,
     updated_at: new Date().toISOString(),
   };
   writeWorktreeOwnerMarker(next, params.env);
