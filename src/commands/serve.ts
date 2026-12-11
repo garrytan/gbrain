@@ -10,6 +10,7 @@ import { startMcpServer, stdioRpcsInFlightCount, resolveMcpStdioSourceScope, typ
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from '../mcp/stdio-lifecycle.ts';
 import { markPgliteClosing } from '../core/pglite-lifecycle.ts';
 import { drainRegisteredCleanups, registerSignalOwner } from '../core/process-cleanup.ts';
+import { PROCESS_LAUNCH_PPID } from '../core/serve-invocation.ts';
 // The parent-liveness readers moved to the engine-free stdio lifecycle the thin-client bridge shares.
 export { isPidAlive, probeWatchdogAvailable, readLiveParentPid } from '../mcp/stdio-lifecycle.ts';
 import { VERB_NAMES } from '../core/verbs.ts';
@@ -514,7 +515,7 @@ async function serveBrain(
   redirectStdoutLoggingToStderr();
 
   const stdioLifecycle = installStdioLifecycle(engine, args, installGraduationHandoff(engine, opts), wakeDrain);
-
+  if (stdioLifecycle.lifecycle.isShuttingDown()) return stdioLifecycle.waitForShutdown();
   const start = opts.startMcpServer ?? startMcpServer;
 
   // Boot-readiness deadline (#3273): never sit on the PGLite write lock
@@ -576,7 +577,7 @@ async function serveBrain(
       .then(m => m.startCliSocket(engine, opts.log ?? ((msg: string) => console.error(msg))))
       .then(sock => { if (sock) stdioLifecycle.setCliSocket(sock); });
   } catch (err) {
-    if (stdioLifecycle.lifecycle.isShuttingDown()) return;
+    if (stdioLifecycle.lifecycle.isShuttingDown()) return stdioLifecycle.waitForShutdown();
     stdioLifecycle.disposeOnBootFailure();
     wakeDrain.stop();
     throw err;
@@ -721,6 +722,7 @@ function installStdioLifecycle(
   lifecycle: StdioMcpLifecycle;
   setCliSocket: (sock: { close(): void }) => void;
   disposeOnBootFailure: () => void;
+  waitForShutdown: () => Promise<void>;
 } {
   const deps: StdioLifecycleDeps = {
     stdin: opts.stdin ?? process.stdin,
@@ -760,6 +762,7 @@ function installStdioLifecycle(
   const mcpCleanups: Array<() => Promise<void> | void> = [];
   let releaseSignalOwner: (() => void) | null = null;
   let disconnectDone = false;
+  let shutdownPromise: Promise<void> = Promise.resolve();
 
   const beginShutdown = (reason: string): void => {
     if (shuttingDown) {
@@ -814,7 +817,7 @@ function installStdioLifecycle(
     armDeadline(cleanupDeadlineMs);
 
     let disconnectOk = false;
-    Promise.resolve()
+    shutdownPromise = Promise.resolve()
       // Run resident ticker stop (headWatcher + factsDrain) and MCP cleanup
       // (startupSweep cancel + IPC close + checkpoint-harvest abort) together
       // before delegated-sync settle and engine.disconnect().
@@ -866,7 +869,7 @@ function installStdioLifecycle(
     pendingRpcs: opts.pendingRpcs ?? stdioRpcsInFlightCount,
     eofDrainMs: opts.eofDrainMs ?? resolveEofDrainMs(),
     mcpStdio: opts.mcpStdio ?? (process.env.MCP_STDIO === '1'),
-    ...(opts.getParentPid ? {} : { launchParentPid: process.ppid }),
+    ...(opts.getParentPid ? {} : { launchParentPid: PROCESS_LAUNCH_PPID }),
   });
   stopWatchdog = triggers.stopWatchdog;
   opts.onShutdownReady?.(triggers.drainThenShutdown);
@@ -878,7 +881,7 @@ function installStdioLifecycle(
   // it can never hold the process open. Cleared in beginShutdown. Kill
   // switch: GBRAIN_SWEEP=0 (seam: opts.sweepEnabled). Chunk-level stdin 'data' granularity is sufficient (see armIdle).
   const lean = readOnlyServeSkipsResidentDuties(isReadOnlyServeArgs(args), engine.kind); // #7599: a read-only Postgres serve
-  const sweepEnabled = !lean && (opts.sweepEnabled ?? (process.env.GBRAIN_SWEEP !== '0')); // runs no sweep
+  const sweepEnabled = !shuttingDown && !lean && (opts.sweepEnabled ?? (process.env.GBRAIN_SWEEP !== '0')); // runs no sweep
   if (sweepEnabled) {
     const runIdleSweep = opts.sweep ?? (async (e: BrainEngine) => {
       // #4409: the runner loads lazily here too — the sweep fires after
@@ -947,11 +950,13 @@ function installStdioLifecycle(
   }
 
   // Automatic facts drain (Lane D) and the #6317 movement watch: see installResidentTickers.
-  factsDrain = lean ? null : installResidentTickers(engine, opts, deps, () => shuttingDown); // #7599: nor its resident tickers
+  factsDrain = shuttingDown || lean ? null : installResidentTickers(engine, opts, deps, () => shuttingDown); // #7599: nor its resident tickers
 
-  const idleWatch = installStdioIdleTimeoutWatch(args, deps, () => shuttingDown, beginShutdown);
-  activateIdleActivityTracking = idleWatch.activate;
-  idleTimer = idleWatch.clear;
+  if (!shuttingDown) {
+    const idleWatch = installStdioIdleTimeoutWatch(args, deps, () => shuttingDown, beginShutdown);
+    activateIdleActivityTracking = idleWatch.activate;
+    idleTimer = idleWatch.clear;
+  }
 
   return {
     activateIdleActivityTracking,
@@ -982,6 +987,7 @@ function installStdioLifecycle(
       stdioCliSocket?.close();
       stdioCliSocket = null;
     },
+    waitForShutdown: () => shutdownPromise,
   };
 }
 

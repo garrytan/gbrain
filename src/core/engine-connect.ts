@@ -83,6 +83,7 @@ export function resolveLiveServeWaitMs(defaultMs: number, env?: NodeJS.ProcessEn
       return Math.min(MAX_LIVE_SERVE_WAIT_MS, Math.floor(parsed));
     }
   }
+  if (!Number.isFinite(defaultMs)) return 0;
   return Math.max(0, Math.min(MAX_LIVE_SERVE_WAIT_MS, Math.floor(defaultMs)));
 }
 
@@ -108,7 +109,7 @@ const LIVE_SERVE_RETRY_BACKOFF_MS = [50, 100, 200, 400, 500] as const;
  * waits share the exact same deadline and never stack past `waitMs`.
  */
 export async function retryOnLiveServeLock<T>(connect: (remainingMs: number) => Promise<T>, waitMs: number): Promise<T> {
-  if (waitMs <= 0) return connect(0);
+  if (!Number.isFinite(waitMs) || waitMs <= 0) return connect(0);
   const deadline = performance.now() + waitMs;
   let attempt = 0;
   for (;;) {

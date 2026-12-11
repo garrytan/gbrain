@@ -489,6 +489,15 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
     }, 1_000)).rejects.toThrow('unrelated failure');
     expect(otherCalls).toBe(1);
 
+    // Non-finite waitMs (NaN) fails fast instead of looping indefinitely.
+    let nanCalls = 0;
+    await expect(retryOnLiveServeLock(async () => {
+      nanCalls++;
+      throw new LiveServeLockError('busy', { pid: 4242, transport: 'stdio' });
+    }, Number.NaN)).rejects.toBeInstanceOf(LiveServeLockError);
+    expect(nanCalls).toBe(1);
+    expect(resolveLiveServeWaitMs(Number.NaN, {})).toBe(0);
+
     // markPgliteClosing unwraps ENGINE_ROOT wrappers (e.g. degraded/proxied engines).
     let marked = 0;
     const rootEngine = {};
@@ -760,6 +769,77 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
       await exited;
       expect(reason).toBe('parent-died-during-boot');
     }
+
+    // 7. Already-closed stdin (readableEnded=true, mcpStdio=false) triggers stdin-closed and skips startMcpServer with zero leaked intervals.
+    {
+      const stdin = Object.assign(new EventEmitter(), { isTTY: false, readableEnded: true });
+      const signals = makeSignals();
+      let started = false;
+      let createdIntervals = 0;
+      let clearedIntervals = 0;
+      let resolveExit!: () => void;
+      const exited = new Promise<void>((r) => { resolveExit = r; });
+      await runServe({ kind: 'pglite', disconnect: async () => {} } as unknown as BrainEngine, [], {
+        stdin: stdin as never,
+        signals: signals as never,
+        exit: () => resolveExit(),
+        log: () => {},
+        eofDrainMs: 0,
+        mcpStdio: false,
+        startMcpServer: async () => { started = true; },
+        getParentPid: () => 1,
+        setInterval: () => { createdIntervals++; return createdIntervals; },
+        clearInterval: () => { clearedIntervals++; },
+        probeWatchdog: () => false,
+        sweepEnabled: true,
+        factsDrain: false,
+        mcpLogPrune: false,
+      });
+      await exited;
+      expect(started).toBe(false);
+      expect(createdIntervals).toBe(clearedIntervals);
+    }
+
+    // 8. In-flight idleUpkeep settles cleanly before engine.disconnect() on shutdown.
+    {
+      const stdin = new EventEmitter() as EventEmitter & { isTTY?: boolean };
+      const signals = makeSignals();
+      const order: string[] = [];
+      let tickFn: (() => void) | null = null;
+      let resolveUpkeepStarted!: () => void;
+      const upkeepStarted = new Promise<void>((r) => { resolveUpkeepStarted = r; });
+      let resolveExit!: () => void;
+      const exited = new Promise<void>((r) => { resolveExit = r; });
+      await runServe({
+        kind: 'pglite',
+        disconnect: async () => { order.push('disconnect'); },
+      } as unknown as BrainEngine, [], {
+        stdin: stdin as never,
+        signals: signals as never,
+        exit: () => resolveExit(),
+        log: () => {},
+        startMcpServer: async () => {},
+        getParentPid: () => 1,
+        setInterval: (fn) => { tickFn = fn; return 7; },
+        clearInterval: () => {},
+        probeWatchdog: () => false,
+        sweepEnabled: true,
+        sweep: async () => {},
+        upkeep: async (_e, signal) => {
+          resolveUpkeepStarted();
+          await new Promise<void>((r) => signal.addEventListener('abort', () => setTimeout(r, 15), { once: true }));
+          order.push('upkeep:done');
+        },
+        factsDrain: false,
+        mcpLogPrune: false,
+      });
+      tickFn!();
+      tickFn!();
+      await upkeepStarted;
+      signals.emit('SIGTERM');
+      await exited;
+      expect(order).toEqual(['upkeep:done', 'disconnect']);
+    }
   });
 
   test('orphaned gbrain serve after abrupt parent SIGKILL (even with no ps binary / MCP_STDIO=1) exits cleanly and unblocks transcripts archive run', async () => {
@@ -834,5 +914,43 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
     await runOrphanCase({});
     // Case B: MCP_STDIO=1 (stdin EOF ignored, isolating Linux /proc/self/stat 1s parent-PID watchdog with no ps).
     if (process.platform === 'linux') await runOrphanCase({ MCP_STDIO: '1' });
+
+    // Case C: parent SIGKILLed DURING boot right after .gbrain-lock appears (tests eager PROCESS_LAUNCH_PPID capture).
+    if (process.platform === 'linux') {
+      const home = makeTempHome();
+      const dataDir = initPgliteBrain(home);
+      const pidFile = join(home, 'boot-serve.pid');
+      const errFile = join(home, 'boot-serve.err');
+      const parentFile = join(home, 'boot-orphan-parent.ts');
+      const childEnv = { PATH: '', HOME: home, GBRAIN_HOME: home, TZ: 'UTC', MCP_STDIO: '1' };
+      writeFileSync(parentFile, [
+        'import { writeFileSync } from "node:fs";',
+        `const child = Bun.spawn([process.execPath, "--no-env-file", ${JSON.stringify(CLI)}, "serve", "--surface", "starter", "--advertise", "verbs"], { env: ${JSON.stringify(childEnv)}, cwd: ${JSON.stringify(home)}, stdin: "pipe", stdout: "pipe", stderr: Bun.file(${JSON.stringify(errFile)}) });`,
+        `writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+        'await new Promise(() => {});',
+      ].join('\n'));
+      const parent = Bun.spawn([process.execPath, '--no-env-file', parentFile], { env: isolatedEnv(home), cwd: home, stdout: 'pipe', stderr: 'pipe' });
+      children.push(parent);
+      const lockPath = join(dataDir, '.gbrain-lock');
+      const dl = Date.now() + 20_000;
+      while ((!existsSync(pidFile) || !existsSync(lockPath)) && Date.now() < dl) await Bun.sleep(15);
+      expect(existsSync(pidFile)).toBe(true);
+      expect(existsSync(lockPath)).toBe(true);
+      const servePid = Number(readFileSync(pidFile, 'utf8').trim());
+      try {
+        parent.kill('SIGKILL');
+        await parent.exited;
+        const exitDl = Date.now() + 15_000;
+        let alive = true;
+        while (alive && Date.now() < exitDl) {
+          try { process.kill(servePid, 0); await Bun.sleep(50); } catch { alive = false; }
+        }
+        expect(alive).toBe(false);
+        expect(existsSync(lockPath)).toBe(false);
+        expect(readFileSync(errFile, 'utf8')).toContain('graceful exit (parent-died-during-boot)');
+      } finally {
+        try { process.kill(servePid, 'SIGKILL'); } catch { /* already dead */ }
+      }
+    }
   }, 90_000);
 });
