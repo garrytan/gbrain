@@ -179,7 +179,7 @@ getPage	pages	yes	421	yes	yes	yes	serves
 readPageSnapshot	pages	yes	175	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	21	no	yes	yes	serves
-putPage	pages	yes	1796	yes	yes	yes	serves
+putPage	pages	yes	1798	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -802,7 +802,7 @@ installSegmentedVectors	segmented_body	yes	2	no	yes	yes	serves
 listLiveEmbedSegments	segmented_body	yes	1	no	yes	yes	serves
 listSegmentChunkRows	segmented_body	yes	1	no	yes	yes	serves
 listInlineVersionTexts	versions	yes	2	no	yes	yes	serves
-createVersion	versions	yes	112	no	yes	yes	serves
+createVersion	versions	yes	113	no	yes	yes	serves
 getVersions	versions	yes	47	no	yes	yes	serves
 readLatestVersionId	versions	yes	1	no	yes	yes	serves
 readLatestVersionIdAtTier	versions	yes	1	no	yes	yes	serves
@@ -2577,9 +2577,9 @@ acknowledgeSharedSkillDeliveryBatch	shared_skill_members	yes	3	no	yes	yes	serves
 readBriefMeetingPages	brief_reads	yes	1	no	yes	yes	serves
 readBriefEmailAliasPages	brief_reads	yes	1	no	yes	yes	serves
 readBriefWorldFacts	brief_reads	yes	6	no	yes	yes	serves
-readBriefEditPage	brief_reads	yes	4	no	yes	yes	serves
+readBriefEditPage	brief_reads	yes	5	no	yes	yes	serves
 readBriefTimelineEntry	brief_reads	yes	2	no	yes	yes	serves
-readBriefPageVersions	brief_reads	yes	4	no	yes	yes	serves
+readBriefPageVersions	brief_reads	yes	5	no	yes	yes	serves
 readReflexLiveKeys	reflex_reads	yes	4	no	yes	yes	serves
 readReflexPages	reflex_reads	yes	6	no	yes	yes	serves
 readBriefEntityPages	reflex_reads	yes	4	no	yes	yes	serves
