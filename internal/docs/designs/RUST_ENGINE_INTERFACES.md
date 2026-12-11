@@ -841,6 +841,12 @@ free. Where PGLite orders by a locale-sensitive collation and a parity fixture w
 family's divergence file with the `text-order` reason, or the fixture uses ASCII. Case folding is ASCII `lower()`
 unless the PGLite query uses `lower()` on non-ASCII text in a parity case.
 
+Lists the engine-swap report names as reordering on a Postgres brain with a non-C collation (Rust keeps byte order,
+Postgres keeps its collation's order, PGLite keeps byte order):
+
+- `file_list` (`src/core/engine-sql/files.ts`, `ORDER BY filename, id` and `ORDER BY page_slug, filename, id`).
+- the projection window's slug order (`src/core/page-state/projection-window.ts`).
+
 ### Scores
 
 A float score (cosine similarity, salience, rank) matches PGLite within an absolute tolerance of `1e-6`. Ties break the
