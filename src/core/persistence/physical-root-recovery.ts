@@ -244,11 +244,26 @@ export function hasLegacyDurabilityHookSafe(root: string, gitCommonDir: string):
   const commonDir = isAbsolute(gitCommonDir) ? gitCommonDir : join(root, gitCommonDir);
   const configRead = readBoundedRegularUtf8(join(commonDir, 'config'));
   if (configRead.status === 'unreadable') return true;
-  if (configRead.status === 'ok' && /^\s*(?:hooksPath|worktreeConfig)\s*=/im.test(configRead.text)) return true;
+  if (configRead.status === 'ok' && (/^\s*(?:hooksPath|worktreeConfig)\s*=/im.test(configRead.text) || /^\s*\[include(?:If\b|\]|\s)/im.test(configRead.text))) return true;
   const hookRead = readBoundedRegularUtf8(join(commonDir, 'hooks', 'post-commit'));
   if (hookRead.status === 'missing') return false;
   if (hookRead.status === 'unreadable') return true;
   return hookRead.text.includes(LEGACY_DURABILITY_HOOK_BANNER);
+}
+
+/** Resolves a source's relative subdirectory inside `root`, returning null if it escapes `root` or cannot be resolved cleanly. */
+export function resolveContainedCheckoutDir(root: string, relativePath: string): string | null {
+  const trimmed = relativePath.trim();
+  if (!trimmed || trimmed === '.') return root;
+  const target = join(root, trimmed);
+  if (!isWriteTargetContained(target, root)) return null;
+  try {
+    const real = realpathSync(target);
+    return isWriteTargetContained(real, root) ? real : null;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code ? null : null;
+  }
 }
 
 const MAX_REBIND_FILE_VERIFY_BYTES = 64 * 1024 * 1024;

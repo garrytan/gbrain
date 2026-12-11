@@ -98,14 +98,14 @@ function recreateCheckoutDirectory(
   return { beforeIno, afterIno, head };
 }
 
-test('CLI flag registration for --rebind-checkout stays local-only and hardened git restricts rev-list to --max-count=1 --stdin', () => {
+test('CLI flag registration for --rebind-checkout stays local-only and hardened git restricts rev-list to -1 --stdin', () => {
   expect(SYNC_FLAGS['--rebind-checkout']).toEqual({ arity: 'boolean', field: 'rebindCheckout', type: 'boolean', serve: 'refuse', owner: 'refuse' });
   expect(NON_PLAIN_SYNC_FLAGS).toContain('--rebind-checkout');
   expect(parseSyncFlags(['--rebind-checkout']).rebindCheckout).toBe(true);
   expect(parseSyncFlags(['--no-pull']).rebindCheckout).toBe(false);
-  expect(() => assertHardenedGitArgs(['rev-list', '--max-count=1', '--stdin'])).not.toThrow();
+  expect(() => assertHardenedGitArgs(['rev-list', '-1', '--stdin'])).not.toThrow();
   expect(() => assertHardenedGitArgs(['rev-list', '--stdin'])).toThrow(/hardened git refuses/);
-  expect(() => assertHardenedGitArgs(['rev-list', '--max-count=1', '--stdin', '--objects'])).toThrow(/hardened git refuses/);
+  expect(() => assertHardenedGitArgs(['rev-list', '-1', '--stdin', '--objects'])).toThrow(/hardened git refuses/);
 });
 
 for (const kind of testBackends()) describe(`safe local checkout identity rebind (GST-4330, ${kind})`, () => {

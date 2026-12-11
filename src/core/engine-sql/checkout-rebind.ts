@@ -180,6 +180,8 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
          e.data->>'relative_path' AS relative_path,
          e.data->>'expected_hash' AS expected_hash,
          e.outcome->>'commit' AS commit_sha,
+         e.outcome->>'git' AS git_status,
+         e.outcome->>'reason' AS reason,
          CASE WHEN r.operation<>'fast_import_head' THEN r.outcome->'persistence'->>'git_commit' ELSE NULL END AS req_commit_sha,
          e.state,
          r.slug,
@@ -194,6 +196,8 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
        ORDER BY e.data->>'relative_path', e.id DESC
      ) latest
      WHERE latest.state='committed'
+       AND COALESCE(latest.git_status,'')<>'superseded'
+       AND COALESCE(latest.reason,'') NOT IN ('db_only','mirror_read_only')
        AND NOT (COALESCE(latest.commit_sha,'') ~ '^[0-9a-f]{40,64}$')
        AND NOT (COALESCE(latest.req_commit_sha,'') ~ '^[0-9a-f]{40,64}$')`,
     [worktreeId],

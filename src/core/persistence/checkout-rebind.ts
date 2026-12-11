@@ -1,7 +1,7 @@
 import type { SyncOpts } from '../../commands/sync.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readCheckoutRebindState, type CheckoutRebindDbState } from '../engine-sql/checkout-rebind.ts';
-import { hardenedGitAsync, hardenedGitStream } from '../hardened-git.ts';
+import { hardenedGitAsync, hardenedGitStream, operatorConfigHasHooksPathAsync } from '../hardened-git.ts';
 import { serr } from '../console-prefix.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -10,7 +10,7 @@ import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { acquireNativeLock } from './native-lock.ts';
 import { assertPhysicalRoot } from './physical-root-record.ts';
-import { applyLocalCheckoutRebind, hasLegacyDurabilityHookSafe, inspectLivePhysicalRootForRebind, matchesExpectedCheckoutFile } from './physical-root-recovery.ts';
+import { applyLocalCheckoutRebind, hasLegacyDurabilityHookSafe, inspectLivePhysicalRootForRebind, matchesExpectedCheckoutFile, resolveContainedCheckoutDir } from './physical-root-recovery.ts';
 import type { SyncAuthority } from './sync-authority.ts';
 import type { ManagedSyncContext } from './sync-discovery.ts';
 
@@ -50,17 +50,28 @@ function persistedSourceStrategy(context: ManagedSyncContext): string {
  * continuity so neither automatic nor explicit rebind can adopt an unrelated repo
  * or roll back past already-synced history).
  */
-function collectRequiredCommits(state: CheckoutRebindDbState): { ok: true; commits: string[] } | { ok: false; invalidBookmark: string } {
-  const commits = new Set<string>(state.authoredGitCommits);
+function collectRequiredCommitsByRepo(
+  state: CheckoutRebindDbState,
+  root: string,
+): { ok: true; byRepo: Map<string, string[]> } | { ok: false; reason: 'invalid_bookmark' | 'invalid_subdir' } {
+  const sets = new Map<string, Set<string>>();
+  const add = (dir: string, sha: string) => {
+    let bucket = sets.get(dir);
+    if (!bucket) { bucket = new Set<string>(); sets.set(dir, bucket); }
+    bucket.add(sha);
+  };
+  for (const sha of state.authoredGitCommits) add(root, sha);
   for (const source of state.boundSources) {
     if (source.last_commit !== null) {
-      if (!COMMIT_SHA_RE.test(source.last_commit)) {
-        return { ok: false, invalidBookmark: source.last_commit };
-      }
-      commits.add(source.last_commit);
+      if (!COMMIT_SHA_RE.test(source.last_commit)) return { ok: false, reason: 'invalid_bookmark' };
+      const repoDir = resolveContainedCheckoutDir(root, source.relative_path);
+      if (!repoDir) return { ok: false, reason: 'invalid_subdir' };
+      add(repoDir, source.last_commit);
     }
   }
-  return { ok: true, commits: [...commits].sort() };
+  const byRepo = new Map<string, string[]>();
+  for (const [dir, set] of sets) byRepo.set(dir, [...set].sort());
+  return { ok: true, byRepo };
 }
 
 function validateRebindDbState(
@@ -162,7 +173,7 @@ function validateRebindDbState(
       ),
     };
   }
-  const requiredCheck = collectRequiredCommits(state);
+  const requiredCheck = collectRequiredCommitsByRepo(state, input.root);
   if (!requiredCheck.ok) {
     return {
       ok: false,
@@ -231,7 +242,7 @@ async function verifyAllCommitsAncestorsOf(
   let bytesSeen = 0;
   try {
     const stdin = [`^${targetHead}`, ...commits].join('\n') + '\n';
-    const result = await hardenedGitStream(root, ['rev-list', '--max-count=1', '--stdin'], {
+    const result = await hardenedGitStream(root, ['rev-list', '-1', '--stdin'], {
       stdin,
       timeoutMs,
       maxBytes: 4096,
@@ -260,17 +271,21 @@ async function verifyAllCommitsAncestorsOf(
 
 async function probeLegacyDurabilityBounded(root: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
   if (signal?.aborted || timeoutMs <= 0) return true;
-  const commonDir = await hardenedGitAsync(root, ['rev-parse', '--git-common-dir'], {
-    timeoutMs: Math.min(timeoutMs, 5_000),
-    maxBytes: 4096,
-    stderr: true,
-    signal,
-  });
+  const [commonDir, operatorHooksPath] = await Promise.all([
+    hardenedGitAsync(root, ['rev-parse', '--git-common-dir'], {
+      timeoutMs: Math.min(timeoutMs, 5_000),
+      maxBytes: 4096,
+      stderr: true,
+      signal,
+    }),
+    operatorConfigHasHooksPathAsync(timeoutMs, signal),
+  ]);
   if (!commonDir.ok) {
     const stderr = (commonDir.reason === 'exit' ? commonDir.stderr : '') ?? '';
     if (commonDir.reason === 'exit' && /not a git repository/i.test(stderr)) return false;
     return true;
   }
+  if (operatorHooksPath) return true;
   const dir = commonDir.stdout.toString('utf8').trim();
   if (!dir) return true;
   return hasLegacyDurabilityHookSafe(root, dir);
@@ -326,7 +341,13 @@ export async function maybeRebindLocalCheckout(
     if (!explicit && storedStrategy !== 'code') return { rebound: false };
   }
 
-  const lock = await acquireNativeLock(coordinationPath, { timeoutMs: 5_000, signal: input.opts.signal });
+  let lock: Awaited<ReturnType<typeof acquireNativeLock>>;
+  try {
+    lock = await acquireNativeLock(coordinationPath, { timeoutMs: 5_000, signal: input.opts.signal });
+  } catch (error) {
+    if (explicit) throw error;
+    return { rebound: false };
+  }
   if (!lock) {
     if (explicit) {
       throw opError(
@@ -391,14 +412,24 @@ export async function maybeRebindLocalCheckout(
       return { rebound: false };
     }
 
-    const firstCommits = collectRequiredCommits(firstState);
-    if (!firstCommits.ok) return { rebound: false };
-    const requiredCommits = firstCommits.commits;
-    let pinnedHead: string | null = null;
-    const verifiedCommits = new Set<string>();
-    if (requiredCommits.length > 0) {
-      pinnedHead = await readPinnedHead(root, remainingMs(), input.opts.signal);
-      if (!pinnedHead) {
+    const firstCommits = collectRequiredCommitsByRepo(firstState, root);
+    if (!firstCommits.ok) {
+      if (explicit) {
+        throw opError(
+          'recovery_required',
+          'Refusing to rebind checkout identity because a bound source subdirectory or bookmark could not be verified.',
+          'Ensure every bound source subdirectory exists inside the registered checkout before retrying.',
+          { detail: 'checkout_missing_authored_commits' },
+        );
+      }
+      return { rebound: false };
+    }
+    const pinnedHeads = new Map<string, string>();
+    const verifiedCommitsByRepo = new Map<string, Set<string>>();
+    for (const [repoDir, requiredCommits] of firstCommits.byRepo) {
+      if (requiredCommits.length === 0) continue;
+      const head = await readPinnedHead(repoDir, remainingMs(), input.opts.signal);
+      if (!head) {
         const refusal = opError(
           'recovery_required',
           'Refusing to rebind checkout identity because live HEAD could not be verified.',
@@ -408,7 +439,7 @@ export async function maybeRebindLocalCheckout(
         if (explicit) throw refusal;
         return { rebound: false };
       }
-      const ancestry = await verifyAllCommitsAncestorsOf(root, requiredCommits, pinnedHead, remainingMs(), input.opts.signal);
+      const ancestry = await verifyAllCommitsAncestorsOf(repoDir, requiredCommits, head, remainingMs(), input.opts.signal);
       if (!ancestry.ok) {
         if (ancestry.kind === 'timeout') {
           const refusal = opError(
@@ -423,14 +454,15 @@ export async function maybeRebindLocalCheckout(
         const subject = ancestry.commit ? `commit ${ancestry.commit.slice(0, 12)}` : 'a previously synced or authored commit';
         const refusal = opError(
           'recovery_required',
-          `Refusing to rebind checkout identity because ${subject} is not an ancestor of live HEAD (${pinnedHead.slice(0, 12)}).`,
+          `Refusing to rebind checkout identity because ${subject} is not an ancestor of live HEAD (${head.slice(0, 12)}).`,
           'Restore the checkout that includes all previously synced and authored commits, or inspect gbrain sources writer status --json before retrying.',
           { detail: 'checkout_missing_authored_commits' },
         );
         if (explicit) throw refusal;
         return { rebound: false };
       }
-      for (const sha of requiredCommits) verifiedCommits.add(sha);
+      pinnedHeads.set(repoDir, head);
+      verifiedCommitsByRepo.set(repoDir, new Set(requiredCommits));
     }
 
     const verifiedFiles = new Map<string, string | null>();
@@ -480,9 +512,13 @@ export async function maybeRebindLocalCheckout(
         if (explicit) throw secondCheck.refusal;
         return false;
       }
-      const secondCommitsCheck = collectRequiredCommits(secondState);
+      const secondCommitsCheck = collectRequiredCommitsByRepo(secondState, root);
       if (!secondCommitsCheck.ok) return false;
-      const commitsStillVerified = secondCommitsCheck.commits.every(sha => verifiedCommits.has(sha));
+      let commitsStillVerified = true;
+      for (const [repoDir, shas] of secondCommitsCheck.byRepo) {
+        const verifiedSet = verifiedCommitsByRepo.get(repoDir);
+        if (!verifiedSet || !shas.every(sha => verifiedSet.has(sha))) { commitsStillVerified = false; break; }
+      }
       const filesStillVerified = secondState.uncommittedDiskWrites.every(
         row => verifiedFiles.has(row.relative_path) && verifiedFiles.get(row.relative_path) === row.expected_hash,
       );
@@ -495,30 +531,6 @@ export async function maybeRebindLocalCheckout(
         );
         if (explicit) throw refusal;
         return false;
-      }
-      if (pinnedHead !== null) {
-        const left = remainingMs();
-        if (input.opts.signal?.aborted || left <= 0) {
-          const refusal = opError(
-            'recovery_required',
-            'Checkout identity rebind verification timed out or was cancelled before publication.',
-            'Retry gbrain sync --rebind-checkout once the host is less busy.',
-            { detail: 'checkout_rebind_verify_timeout' },
-          );
-          if (explicit) throw refusal;
-          return false;
-        }
-        const currentHead = await readPinnedHead(root, left, input.opts.signal);
-        if (currentHead !== pinnedHead) {
-          const refusal = opError(
-            'recovery_required',
-            'Checkout HEAD changed while verifying checkout identity rebind; nothing was modified.',
-            'Ensure no concurrent Git operation is modifying the checkout, then retry.',
-            { detail: 'rebind_state_changed' },
-          );
-          if (explicit) throw refusal;
-          return false;
-        }
       }
       for (const [relPath, expectedHash] of verifiedFiles) {
         if (input.opts.signal?.aborted || remainingMs() <= 0) {
@@ -536,6 +548,30 @@ export async function maybeRebindLocalCheckout(
             'recovery_required',
             `Uncommitted local write '${relPath}' changed during checkout identity rebind; nothing was modified.`,
             'Ensure no concurrent edit is modifying the checkout, then retry.',
+            { detail: 'rebind_state_changed' },
+          );
+          if (explicit) throw refusal;
+          return false;
+        }
+      }
+      for (const [repoDir, expectedHead] of pinnedHeads) {
+        const left = remainingMs();
+        if (input.opts.signal?.aborted || left <= 0) {
+          const refusal = opError(
+            'recovery_required',
+            'Checkout identity rebind verification timed out or was cancelled before publication.',
+            'Retry gbrain sync --rebind-checkout once the host is less busy.',
+            { detail: 'checkout_rebind_verify_timeout' },
+          );
+          if (explicit) throw refusal;
+          return false;
+        }
+        const currentHead = await readPinnedHead(repoDir, left, input.opts.signal);
+        if (currentHead !== expectedHead) {
+          const refusal = opError(
+            'recovery_required',
+            'Checkout HEAD changed while verifying checkout identity rebind; nothing was modified.',
+            'Ensure no concurrent Git operation is modifying the checkout, then retry.',
             { detail: 'rebind_state_changed' },
           );
           if (explicit) throw refusal;

@@ -73,6 +73,30 @@ async function operatorConfigSafeDirectoriesAsync(): Promise<string[]> {
   return rememberOperatorConfig(key, stdout);
 }
 
+const OPERATOR_HOOKS_PATH_ARGS = ['config', '--includes', '--show-scope', '-z', '--get-all', 'core.hooksPath'];
+
+/** Checks whether the operator's global or system Git config sets `core.hooksPath` (run from `/` so repo config never participates). Fails closed (`true`) on error. */
+export async function operatorConfigHasHooksPathAsync(timeoutMs = 5_000, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted || timeoutMs <= 0) return true;
+  try {
+    const { stdout } = await promisify(execFile)('git', OPERATOR_HOOKS_PATH_ARGS, {
+      ...operatorConfigOptions(),
+      timeout: Math.min(timeoutMs, 10_000),
+      env: { ...gitChildEnv(), LC_ALL: 'C' },
+      encoding: 'buffer',
+      signal,
+    });
+    const fields = stdout.toString('utf8').split('\0');
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      if ((fields[i] === 'system' || fields[i] === 'global') && (fields[i + 1] ?? '').trim().length > 0) return true;
+    }
+    return false;
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    return code !== 1;
+  }
+}
+
 const OPERATOR_CONFIG_ARGS = ['config', '--includes', '--show-scope', '-z', '--get-all', 'safe.directory'];
 const operatorConfigOptions = () => ({ cwd: '/', timeout: 10_000, maxBuffer: 1024 * 1024, killSignal: 'SIGKILL' as const });
 const operatorConfigKey = () => ['HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'PATH'].map(name => process.env[name] ?? '').join('\0');
@@ -173,7 +197,7 @@ const ALLOWED_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['check-ignore', new Set(['-z', '--stdin'])],
   ['diff-index', new Set(['--cached', '--quiet'])],
   ['diff-tree', new Set(['-r', '-z', '--no-renames'])],
-  ['rev-list', new Set(['--max-count=1', '--stdin'])],
+  ['rev-list', new Set(['-1', '--stdin'])],
   ['config', new Set(['--no-includes', '--bool', '--get'])],
   ['log', new Set(LOG_SHAPES.flat())],
 ]);
@@ -183,7 +207,7 @@ const REQUIRED_OPTIONS: ReadonlyMap<string, readonly string[]> = new Map([
   ['hash-object', ['--no-filters']],
   ['diff-index', ['--cached']],
   ['diff-tree', ['-r', '-z', '--no-renames']],
-  ['rev-list', ['--max-count=1', '--stdin']],
+  ['rev-list', ['-1', '--stdin']],
   ['config', ['--no-includes', '--bool', '--get']],
 ]);
 
