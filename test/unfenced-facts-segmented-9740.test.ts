@@ -99,7 +99,11 @@ for (const backend of testBackends()) describe(`unfenced-facts segmented pages (
     await createSegmentedPage(engine, {
       slug: 'people/alice-example',
       truth,
-      meta: { type: 'person', title: 'Alice Example', source_path: 'people/alice-example.md' },
+      meta: {
+        type: 'person', title: 'Alice Example (DB)',
+        frontmatter: { private: true, owner_tag: 'db-preserved' },
+        source_path: 'people/alice-example.md',
+      },
     });
     await engine.insertFact({ fact: CLAIM, kind: 'fact', entity_slug: 'people/alice-example', source: 'mcp:remember', visibility: 'world' }, { source_id: 'default' });
 
@@ -108,6 +112,11 @@ for (const backend of testBackends()) describe(`unfenced-facts segmented pages (
     expect(outcome.fenced).toBe(1);
     expect(outcome.failed_pages).toEqual([]);
     expect(readFileSync(filePath, 'utf-8')).toContain(CLAIM);
+    // DB-side privacy/frontmatter and title must be preserved (body-only mirror, no metadata clobber from disk).
+    const after = await engine.getPage('people/alice-example', { sourceId: 'default' });
+    expect(after?.title).toBe('Alice Example (DB)');
+    expect(after?.frontmatter?.private).toBe(true);
+    expect(after?.frontmatter?.owner_tag).toBe('db-preserved');
 
     // Introduce file drift -> second unfenced fact reports drift instead of overwriting disk.
     writeFileSync(filePath, readFileSync(filePath, 'utf-8') + '\nLocal unindexed edit.\n', 'utf-8');

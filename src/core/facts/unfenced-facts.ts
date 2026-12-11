@@ -53,7 +53,7 @@
  *   durability-hardened checkout commits the file.
  * A page that fails is reported in `failed_pages`; the others still fence.
  */
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 
 import type { BrainEngine } from '../engine.ts';
 import { sanitizeText } from '../batch-rows.ts';
@@ -74,7 +74,10 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { maintenancePreflight, planFactFenceAdoption, submitFactFenceAdoption, submitPlannedFactFenceAdoption, type HeldDrop, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 
 import { pageBodyOverCeilingError } from '../page-body/page-shape.ts';
-import { segmentedOverCeiling, wholeBodySnapshot } from '../persistence/segmented-apply.ts';
+import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
+import { readPageBodyPolicy } from '../page-body/limits.ts';
+import { resolveImportContextualMode } from '../import-contextual-mode.ts';
+import { abortSegmentedStaging, sealSegmentedPage, segmentedOverCeiling, stageSegmentedImport, wholeBodySnapshot, type SegmentedImport } from '../persistence/segmented-apply.ts';
 import { resolveFactWriteTarget } from '../persistence/fact-write-target.ts';
 import { submissionAuthority } from '../persistence/authority.ts';
 import { currentVerifiedLocalWriter, registerLocalWriter } from '../persistence/identity.ts';
@@ -83,7 +86,7 @@ import type { WriteAuthority } from '../persistence/model.ts';
 import { UNBOUND_WRITE_KEY } from '../persistence/unbound-source.ts';
 import { contentHash } from '../utils.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
-import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
+import { fileBodyMatchesStored, fileDatabaseDriftToken, mirroredBody, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
 import { segmentedBodyMatchesFile } from '../page-body/segment-facts.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { commitFactFenceFile, gitPathState } from './fence-write.ts';
@@ -685,72 +688,36 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
   if (!target.ok) { outcome.skipped_no_page += group.length; return; }
   const { writeRoot } = target;
   const write = () => withPageLock(entitySlug, async () => {
-    const bytes = readFileSync(filePath, 'utf-8');
     const page = await engine.getPage(entitySlug, { sourceId });
-    const stored = page && await readStoredBody(engine, sourceId, entitySlug);
-    if (!page || !stored) { outcome.skipped_no_page += group.length; return; }
-    if (bodyUnread(page)) {
-      // #9740: enforce the 24 MiB whole-body ceiling, materialize one snapshot so drift comparison and OCC expectedRevision
-      // refer to the exact same revision, validate the staged .tmp file before DB adoption, and abort cleanly on mid-write drift.
+    if (!page) { outcome.skipped_no_page += group.length; return; }
+    const segmented = bodyUnread(page);
+    if (segmented) {
       if (segmentedOverCeiling(page)) throw pageBodyOverCeilingError(page, 'extract_facts');
-      const snapshot = await engine.readPageSnapshot(entitySlug, { sourceId });
-      if (!snapshot) { outcome.skipped_no_page += group.length; return; }
-      if (segmentedOverCeiling(snapshot.page)) throw pageBodyOverCeilingError(snapshot.page, 'extract_facts');
-      if (await segmentedBodyMatchesFile(engine, snapshot.page, filePath) !== 'fresh') {
+      if (statSync(filePath).size > PAGE_MAX_BYTES) throw pageBodyOverCeilingError(page, 'extract_facts');
+    }
+    const bytes = readFileSync(filePath, 'utf-8');
+    let stored: Awaited<ReturnType<typeof readStoredBody>> = null;
+    let segSnapshot: Awaited<ReturnType<BrainEngine['readPageSnapshot']>> = null;
+    if (segmented) {
+      segSnapshot = await engine.readPageSnapshot(entitySlug, { sourceId });
+      if (!segSnapshot) { outcome.skipped_no_page += group.length; return; }
+      if (segmentedOverCeiling(segSnapshot.page)) throw pageBodyOverCeilingError(segSnapshot.page, 'extract_facts');
+      if (await segmentedBodyMatchesFile(engine, segSnapshot.page, filePath) !== 'fresh') {
         outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before'));
         return;
       }
       const confirmed = await engine.readPageSnapshot(entitySlug, { sourceId });
-      if (!confirmed || confirmed.revision !== snapshot.revision) {
+      if (!confirmed || confirmed.revision !== segSnapshot.revision || confirmed.bodyGeneration !== segSnapshot.bodyGeneration) {
         outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before'));
         return;
       }
-      const planned = await planFence(engine, sourceId, entitySlug, bytes, group);
-      if ('warnings' in planned) { outcome.failed_pages.push(`${entitySlug} (${planned.warnings.join('; ')})`); return; }
-      recordUnadoptable(outcome, entitySlug, planned.rejected);
-      if (planned.assignments.length === 0) return;
-      const durable = isDurabilityHardened(writeRoot);
-      const prewrite = durable ? gitPathState(writeRoot, filePath) : 'clean';
-      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-      writeFileSync(tmpPath, planned.body, 'utf-8');
-      const tmpBody = readFileSync(tmpPath, 'utf-8');
-      const parsed = parseFactsFence(tmpBody);
-      if (parsed.warnings.length > 0) {
-        outcome.failed_pages.push(`${entitySlug} (${parsed.warnings.join('; ')})`);
+    } else {
+      stored = await readStoredBody(engine, sourceId, entitySlug);
+      if (!stored) { outcome.skipped_no_page += group.length; return; }
+      if (!fileBodyMatchesStored(bytes, entitySlug, stored)) {
+        outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before'));
         return;
       }
-      try {
-        assertSourceFilesystemActive();
-        if (readFileSync(filePath, 'utf-8') !== bytes) {
-          rmSync(tmpPath, { force: true });
-          outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'during'));
-          return;
-        }
-        assertPersistenceAccepting(engine);
-        if (!currentVerifiedLocalWriter()) await registerLocalWriter(engine, 'cli');
-        const writer = await submissionAuthority({ engine, remote: false, sourceId } as OperationContext, 'submit_job', sourceId, snapshot.sourceIncarnation, 'maintenance');
-        await submitFactFenceAdoption(engine, { writer, binding: null }, entitySlug, { content: tmpBody, expectedRevision: snapshot.revision,
-          assignments: planned.assignments.map(a => ({ id: Number(a.id), row_num: a.row_num })), file: false });
-        assertSourceFilesystemActive();
-        if (readFileSync(filePath, 'utf-8') !== bytes) {
-          rmSync(tmpPath, { force: true });
-          outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'during'));
-          return;
-        }
-        renameSync(tmpPath, filePath);
-      } catch (err) {
-        rmSync(tmpPath, { force: true });
-        throw err;
-      }
-      if (durable) await commitFactFenceFile(writeRoot, filePath, entitySlug, sourceId, prewrite);
-      outcome.fenced += planned.assignments.length;
-      outcome.pages_touched += 1;
-      outcome.fenced_slugs.push(entitySlug);
-      return;
-    }
-    if (!fileBodyMatchesStored(bytes, entitySlug, stored)) {
-      outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before'));
-      return;
     }
     const fence = await planFence(engine, sourceId, entitySlug, bytes, group);
     if ('warnings' in fence) {
@@ -771,10 +738,45 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
       outcome.failed_pages.push(`${entitySlug} (${parsed.warnings.join('; ')})`);
       return;
     }
+    let staged: SegmentedImport | null = null;
+    let segCtx: { mode: string; corpusGeneration: string | null } | null = null;
+    if (segmented && segSnapshot) {
+      const policy = await readPageBodyPolicy(engine);
+      const cr = await resolveImportContextualMode(engine, sourceId, segSnapshot.page.frontmatter ?? {}, false);
+      segCtx = { mode: cr.mode, corpusGeneration: cr.corpusGeneration };
+      staged = await stageSegmentedImport(engine, {
+        slug: entitySlug, sourceId, existing: segSnapshot.page,
+        page: {
+          title: segSnapshot.page.title, type: segSnapshot.page.type,
+          ...mirroredBody(tmpBody, entitySlug),
+          frontmatter: segSnapshot.page.frontmatter ?? {}, tags: segSnapshot.tags,
+        },
+        policy, baseRevision: segSnapshot.revision,
+        chunking: { quarantined: segSnapshot.page.frontmatter?.quarantined === true, corpusGeneration: cr.corpusGeneration, tier: cr.mode === 'title' ? 'title' : 'none' },
+      });
+    }
     // Mirror the file into pages so this run's reconcile and get_page read the
-    // new fence (same body-only mirror as fence-write.ts).
+    // new fence (body-only mirror: preserves DB metadata/frontmatter; rolls back
+    // everything if the file drifts or renameSync fails).
     const written = await maintenanceTransaction(engine, async tx => {
-      if (readFileSync(filePath, 'utf-8') !== bytes || !await mirrorFileBody(tx, sourceId, entitySlug, tmpBody, stored)) return false;
+      if (segmented && segSnapshot && staged && segCtx) {
+        if (readFileSync(filePath, 'utf-8') !== bytes) return false;
+        if (!await readStoredBody(tx, sourceId, entitySlug, true)) return false;
+        const cur = await tx.readPageSnapshot(entitySlug, { sourceId });
+        if (!cur || cur.revision !== segSnapshot.revision || cur.bodyGeneration !== segSnapshot.bodyGeneration) return false;
+        await tx.createVersion(entitySlug, { sourceId });
+        const sp = segSnapshot.page;
+        const applied = await staged.apply(tx, {
+          type: sp.type, title: sp.title, frontmatter: (sp.frontmatter ?? {}) as Record<string, unknown>,
+          page_kind: 'markdown', effective_date: sp.effective_date ?? null,
+          effective_date_source: sp.effective_date_source ?? null, import_filename: sp.import_filename ?? null,
+          source_path: sp.source_path ?? null, source_kind: sp.source_kind ?? null, source_uri: sp.source_uri ?? null,
+          ingested_via: sp.ingested_via ?? null,
+        }, segCtx);
+        if (applied.complete) await sealSegmentedPage(tx, applied.pageId);
+      } else if (readFileSync(filePath, 'utf-8') !== bytes || !await mirrorFileBody(tx, sourceId, entitySlug, tmpBody, stored!)) {
+        return false;
+      }
       // The parsed claim is what the fence projects; the row keeps its id,
       // vectors and provenance (the reconcile would retire a row whose text
       // differs from its fence row).
@@ -792,12 +794,19 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
       if (readFileSync(filePath, 'utf-8') !== bytes) throw new FileChangedDuringFence();
       renameSync(tmpPath, filePath);
       return true;
-    }).catch(error => { if (error instanceof FileChangedDuringFence) return false; throw error; });
+    }).catch(async error => {
+      if (error instanceof FileChangedDuringFence || (error instanceof OperationError && error.code === 'revision_changed')) return false;
+      rmSync(tmpPath, { force: true });
+      if (staged) await abortSegmentedStaging(engine, staged.prepared);
+      throw error;
+    });
     if (!written) {
       rmSync(tmpPath, { force: true });
+      if (staged) await abortSegmentedStaging(engine, staged.prepared);
       outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'during'));
       return;
     }
+    if (staged) await staged.afterCommit(engine);
     if (durable) await commitFactFenceFile(writeRoot, filePath, entitySlug, sourceId, prewrite);
     outcome.fenced += fence.assignments.length;
     outcome.pages_touched += 1;
@@ -833,7 +842,7 @@ export async function auditUnadoptableFacts(engine: BrainEngine, plan: UnfencedF
       body = serializePageToMarkdown(snapshot.page, snapshot.tags);
     } else {
       const filePath = plan.filePaths.get(key);
-      if (!filePath || !existsSync(filePath)) continue;
+      if (!filePath || !existsSync(filePath) || statSync(filePath).size > PAGE_MAX_BYTES) continue;
       body = readFileSync(filePath, 'utf-8');
     }
     const fence = await planFence(engine, sourceId, entitySlug, body, group);

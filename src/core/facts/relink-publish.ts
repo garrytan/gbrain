@@ -332,7 +332,10 @@ export async function submitRelinkGroup(engine: BrainEngine, config: GBrainConfi
     const message = error.message;
     if (error.code === 'page_body_segmented') {
       const current = await engine.readPageSnapshot(slug, { sourceId });
-      if (current && segmentedOverCeiling(current.page)) return { ok: false, reason: 'page_too_large', message };
+      if (!current || segmentedOverCeiling(current.page) || current.page.body_storage === 'segmented') {
+        return { ok: false, reason: 'page_too_large', message };
+      }
+      return { ok: false, reason: 'revision_conflict', message };
     }
     if (error.canonicalCode === 'invalid_fence' || /fence_malformed/.test(message)) return { ok: false, reason: 'fence_malformed', message };
     if (error.code === 'owner_unavailable') return { ok: false, reason: 'unfenceable', message };

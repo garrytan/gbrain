@@ -60,7 +60,7 @@ import type { BrainEngine, LinkBatchInput } from '../engine.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { isCrossSourceLinksEnabled } from '../link-extraction.ts';
 import {
-  buildGazetteer, entryNameNorm, findMentionedEntities, gazetteerEntryKeys, tokenizeTitle,
+  buildGazetteer, entryNameNorm, findMentionedEntities, findMentionedEntitiesInPrepared, gazetteerEntryKeys, prepareMentionScan, tokenizeTitle,
   type FindMentionsOpts, type Gazetteer, type GazetteerEntry, type GazetteerEntryKey, type Mention,
 } from '../by-mention.ts';
 import { bodyBlocks, detachedValue } from '../page-body/segment-blocks.ts';
@@ -629,14 +629,29 @@ async function saveAllEntries(
       gaz: scanGazetteer(gazetteer, d.added, d.removed),
       ids: new Set<number>(),
     }));
-    for (const entry of perSourceGaz) sharedMatched.set(entry.sourceId, { ids: entry.ids, through: null });
+    const byHeadToken = new Map<string, typeof perSourceGaz>();
+    for (const entry of perSourceGaz) {
+      sharedMatched.set(entry.sourceId, { ids: entry.ids, through: null });
+      for (const tok of entry.gaz.keys()) {
+        const list = byHeadToken.get(tok);
+        if (list) list.push(entry);
+        else byHeadToken.set(tok, [entry]);
+      }
+    }
     const { through } = await pagesMatchingNames(engine, allSources, scanGazetteer(gazetteer, mergedAdded, mergedRemoved), true, scanDeadline, true, row => {
       if (row.body_storage === 'segmented') {
         for (const entry of perSourceGaz) entry.ids.add(row.id);
         return;
       }
-      for (const entry of perSourceGaz) {
-        if (entry.gaz.size > 0 && findMentionedEntities(row.body, entry.gaz, { fromSlug: row.slug, fromSourceId: row.source_id, allowCrossSource: true }).length) {
+      const prepared = prepareMentionScan(row.body);
+      if (prepared.tokens.length === 0) return;
+      const candidates = new Set<(typeof perSourceGaz)[number]>();
+      for (const tok of prepared.tokenSet) {
+        const list = byHeadToken.get(tok);
+        if (list) for (const entry of list) candidates.add(entry);
+      }
+      for (const entry of candidates) {
+        if (findMentionedEntitiesInPrepared(prepared, entry.gaz, { fromSlug: row.slug, fromSourceId: row.source_id, allowCrossSource: true }).length) {
           entry.ids.add(row.id);
         }
       }

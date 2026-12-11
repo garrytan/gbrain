@@ -78,6 +78,8 @@ describe('mention link-syntax & balanced-paren URL masking (#9741)', () => {
     expect(scan(apos).map(h => [h.slug, h.offset])).toEqual([
       ['projects/acme-example', apos.indexOf('Acme Example')],
     ]);
+    // Unclosed ]( with nested paren must not suppress masking of a valid link later on the same line.
+    expect(scan('[a](x (y [b](people/Acme_Example.md)')).toEqual([]);
     const t0 = performance.now();
     expect(scan('[['.repeat(30_000) + ' ' + ']('.repeat(30_000))).toEqual([]);
     // gstack-timing-ok: regression guard proving O(N) linear time vs quadratic blowup on unclosed delimiters
@@ -183,10 +185,13 @@ for (const backend of testBackends()) describe(`mention prefilter round trips ($
     );
     expect(linked.map(r => r.slug)).toEqual(['companies/nova-a', 'companies/nova-b', 'companies/nova-c']);
 
-    // Overlapping names across two sources (source A adds "Orbit Labs", source B adds "Orbit") both invalidate matching pages.
-    await page(engine, 'notes/overlap', 'note', 'Overlap', 'Spoke with Orbit Labs and Orbit today.', { sourceId: 'default' });
-    await runMentionPass(engine);
+    // Shadowing regression: page mentions ONLY "Orbit Labs". src-a retires "Orbit Labs" while src-b
+    // adds "Orbit" in the same pass; a merged gazetteer would let removed "Orbit Labs" shadow "Orbit",
+    // whereas per-source attribution invalidates notes/overlap for src-b so it links to companies/orbit.
     await page(engine, 'companies/orbit-labs', 'company', 'Orbit Labs', 'Labs.', { sourceId: 'src-a' });
+    await page(engine, 'notes/overlap', 'note', 'Overlap', 'Spoke with Orbit Labs today.', { sourceId: 'default' });
+    await runMentionPass(engine);
+    await engine.deletePage('companies/orbit-labs', { sourceId: 'src-a' });
     await page(engine, 'companies/orbit', 'company', 'Orbit', 'Core.', { sourceId: 'src-b' });
     const overlapPass = await runMentionPass(engine);
     expect(overlapPass.state).toBe('complete');
@@ -194,6 +199,6 @@ for (const backend of testBackends()) describe(`mention prefilter round trips ($
       `SELECT t.slug FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id
         WHERE f.slug = 'notes/overlap' AND l.link_source = 'mentions' ORDER BY t.slug`,
     );
-    expect(overlapLinks.map(r => r.slug)).toEqual(['companies/orbit', 'companies/orbit-labs']);
+    expect(overlapLinks.map(r => r.slug)).toEqual(['companies/orbit']);
   }, 60_000);
 });

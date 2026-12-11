@@ -4,6 +4,7 @@
  * Postgres, and Rust without any schema migration or raw SQL.
  */
 import type { BrainEngine } from './engine.ts';
+import { LINK_EXTRACTOR_VERSION_TS } from './link-extraction.ts';
 
 export const EXTRACT_DB_LINKS_PROGRESS_KEY = 'extract.all_db.links_progress';
 const MAX_RETRY_KEYS = 2_000;
@@ -34,6 +35,7 @@ export function extractDbLinksScope(opts: {
     opts.crossSource,
     opts.linkDefaultSourceId,
     opts.generation ?? null,
+    LINK_EXTRACTOR_VERSION_TS,
   ]);
 }
 
@@ -107,7 +109,7 @@ export function isRefCoveredByCheckpoint(
 ): boolean {
   if (compareWalkRef(ref, checkpoint.cursor) > 0) return false;
   if (retryKeys.has(`${ref.source_id}\0${ref.slug}`)) return false;
-  return ref.updated_at.getTime() <= Date.parse(checkpoint.readAt);
+  return ref.updated_at.getTime() < Date.parse(checkpoint.readAt);
 }
 
 export function filterResumedWalkRefs<T extends { source_id: string; slug: string; updated_at: Date }>(

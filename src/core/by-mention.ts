@@ -942,6 +942,7 @@ function hasKatakanaMatchBoundary(
  *   - Bare URLs (`https://...`, `http://...`, `www....`) -> handles balanced parentheses
  */
 function maskLinkSyntax(text: string): string {
+  if (!text || !/(\[\[|\]\(|https?:\/\/|www\.)/i.test(text)) return text;
   // Iterate UTF-16 code units so indices stay 1-to-1 with text.slice and Mention.offset even around surrogate pairs/emoji.
   const chars = text.split('');
   const len = chars.length;
@@ -980,9 +981,11 @@ function maskLinkSyntax(text: string): string {
       let depth = 1;
       let inAngle = false;
       let quote: string | null = null;
+      let sawCloseParen = false;
       while (j < len && chars[j] !== '\n' && depth > 0) {
         const ch = chars[j]!;
         if (ch === '\\' && j + 1 < len && chars[j + 1] !== '\n') { j += 2; continue; }
+        if (ch === ')') sawCloseParen = true;
         if (quote) {
           if (ch === quote) quote = null;
         } else if (inAngle) {
@@ -1003,7 +1006,7 @@ function maskLinkSyntax(text: string): string {
         i = j;
         continue;
       }
-      noParenCloseUntil = j;
+      if (!sawCloseParen) noParenCloseUntil = j;
     }
     // 3. Bare URLs: https://..., http://..., www.... with balanced parentheses.
     if ((i === 0 || !/[A-Za-z0-9_]/.test(chars[i - 1]!)) && (chars[i] === 'h' || chars[i] === 'H' || chars[i] === 'w' || chars[i] === 'W')) {
@@ -1033,15 +1036,35 @@ function maskLinkSyntax(text: string): string {
   return chars.join('');
 }
 
+export interface PreparedMentionScan {
+  stripped: string;
+  tokens: ReturnType<typeof tokenizeForScan>;
+  tokenSet: ReadonlySet<string>;
+}
+
+export function prepareMentionScan(text: string): PreparedMentionScan {
+  if (!text) return { stripped: '', tokens: [], tokenSet: new Set() };
+  const stripped = maskLinkSyntax(stripCodeBlocks(text, { onHtmlComment: () => {} }));
+  const tokens = tokenizeForScan(stripped);
+  return { stripped, tokens, tokenSet: new Set(tokens.map(t => t.text)) };
+}
+
 export function findMentionedEntities(
   text: string,
   gazetteer: Gazetteer,
   opts: FindMentionsOpts,
 ): Mention[] {
   if (!text || gazetteer.size === 0) return [];
-  const stripped = maskLinkSyntax(stripCodeBlocks(text, { onHtmlComment: () => {} }));
-  const tokens = tokenizeForScan(stripped);
-  if (tokens.length === 0) return [];
+  return findMentionedEntitiesInPrepared(prepareMentionScan(text), gazetteer, opts);
+}
+
+export function findMentionedEntitiesInPrepared(
+  prepared: PreparedMentionScan,
+  gazetteer: Gazetteer,
+  opts: FindMentionsOpts,
+): Mention[] {
+  const { stripped, tokens } = prepared;
+  if (gazetteer.size === 0 || tokens.length === 0) return [];
   const scripts = entryScriptCache();
   const ignored = new Set((opts.ignoreNames ?? []).map(n => tokenizeTitle(n).join(' ')).filter(Boolean));
   // A case-sensitive entry matches only the original-case body text.
