@@ -736,7 +736,7 @@ async function runExport(args: string[]): Promise<void> {
     }
   };
   for (const e of entries) {
-    if (e.client_ref !== 'byo') continue;
+    if (e.kind !== 'oauth2' || e.client_ref !== 'byo') continue;
     let client: ProviderClientRecord | null = null;
     if (e.meta.client_id) {
       client = isGrantVault(vault)
@@ -839,9 +839,10 @@ async function runImport(args: string[]): Promise<void> {
     destClientsByProvider.set(provider, list);
     return list;
   };
-  // Validate every BYO entry (binding legacy unbound entries and requiring an exact account-compatible issuer) before mutating the vault.
+  // Validate every BYO OAuth2 entry (binding legacy unbound entries and resolving an exact account-compatible issuer) before mutating the vault.
+  const resolvedClients = new Map<string, ProviderClientRecord>();
   for (const e of payload.credentials) {
-    if (e.client_ref !== 'byo') continue;
+    if (e.kind !== 'oauth2' || e.client_ref !== 'byo') continue;
     if (!e.meta.client_id) {
       const providerWide = payload.clients.filter((c) => c.provider === e.provider && !c.account);
       if (providerWide.length !== 1) {
@@ -850,23 +851,21 @@ async function runImport(args: string[]): Promise<void> {
       e.meta = { ...e.meta, client_id: providerWide[0]!.client_id };
     }
     const acct = (e.meta.account ?? '').toLowerCase();
-    const matchesIssuer = (c: ProviderClientRecord) =>
-      c.provider === e.provider && c.client_id === e.meta.client_id && (!c.account || c.account === acct);
-    const inBundle = payload.clients.some(matchesIssuer);
-    const inDest = inBundle || (await getDestClients(e.provider)).some(matchesIssuer);
-    if (!inDest) {
+    const findMatch = (list: readonly ProviderClientRecord[]) =>
+      list.find((c) => c.provider === e.provider && c.client_id === e.meta.client_id && c.account === acct)
+      ?? list.find((c) => c.provider === e.provider && c.client_id === e.meta.client_id && !c.account);
+    const resolved = findMatch(payload.clients) ?? findMatch(await getDestClients(e.provider));
+    if (!resolved) {
       return fail(`Cannot import ${e.id}: issuing OAuth client ${e.meta.client_id} is missing from both the bundle and destination vault.`);
     }
+    resolvedClients.set(e.id, resolved);
   }
   const committedClients = new Set<ProviderClientRecord>();
   // Each grant gets a fresh generation on this vault, committed together with
-  // its issuing client so multi-client bundles retain every referenced issuer.
+  // its resolved issuing client (bundle or destination) so multi-client imports
+  // never prune a destination issuer validated during preflight.
   for (const e of payload.credentials) {
-    const acct = (e.meta.account ?? '').toLowerCase();
-    const matchingClient = e.client_ref === 'byo' && e.meta.client_id
-      ? payload.clients.find((c) => c.provider === e.provider && c.client_id === e.meta.client_id && c.account === acct)
-        ?? payload.clients.find((c) => c.provider === e.provider && c.client_id === e.meta.client_id && !c.account)
-      : undefined;
+    const matchingClient = resolvedClients.get(e.id);
     if (isGrantVault(vault)) {
       await vault.commitGrant({
         entry: e,

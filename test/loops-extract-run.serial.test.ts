@@ -1063,5 +1063,30 @@ describe('#10514 thread re-extraction retires prior open commitment and decision
     expect(rows[0]!.summary).toBe('Share the appendix');
     expect(rows[0]!.status).toBe('open');
   });
+
+  test('keeps an open loop whose last_activity_at is newer than messageDate even when page revision is unchanged', async () => {
+    const threadId = 'th-newer-activity-10514';
+    const slug = 'emails/th-newer-activity-10514';
+    await engine.putPage(
+      slug,
+      { type: 'email', title: 'Newer activity', compiled_truth: 'Alice: Please confirm.', frontmatter: { thread_id: threadId, date: '2026-08-25T10:00:00Z' } },
+      { sourceId: SRC },
+    );
+    await upsertOpenLoop(engine, {
+      sourceId: SRC, loopType: 'commitment_owed_by_me', detector: 'llm_extract', threadId, pageSlug: slug,
+      summary: 'Confirm later reply', dedupKey: 'commit:newer-activity-10514',
+      evidence: [{ page_slug: slug, quote: 'Please confirm.' }], lastActivityAt: '2026-08-26T12:00:00Z',
+    });
+
+    chatImpl = async () => ({
+      text: JSON.stringify({ commitments: [], decisions_pending: [] }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug, sourceId: SRC });
+
+    const rows = await allRows(threadId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.status).toBe('open');
+  });
 });
 

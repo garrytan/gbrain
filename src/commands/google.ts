@@ -226,6 +226,7 @@ interface PendingConnect {
    */
   client_secret?: string;
   client_mode?: 'personal' | 'byo';
+  account_scoped?: boolean;
   account_hint?: string;
   /** The account's grant generation when consent started (null: none on file). */
   prior_generation?: number | null;
@@ -335,7 +336,7 @@ function parseConnectFlags(args: string[]): ConnectFlags {
 async function resolveClientCreds(
   vault: CredentialVault,
   f: ConnectFlags,
-): Promise<{ client_id: string; client_secret: string; mode?: 'personal' | 'byo' } | null> {
+): Promise<{ client_id: string; client_secret: string; mode?: 'personal' | 'byo'; accountScoped?: boolean } | null> {
   // 1. Explicit JSON file / stdin contents.
   if (f.clientJson) {
     let raw: string;
@@ -368,19 +369,14 @@ async function resolveClientCreds(
   const existingEntry = account ? await vault.get(credentialId(GOOGLE_PROVIDER, account)) : null;
   if (existingEntry?.meta.client_id && isGrantVault(vault)) {
     const byId = await vault.getClientById(GOOGLE_PROVIDER, existingEntry.meta.client_id, account);
-    if (byId) {
-      const isPersonalClient = byId.mode === 'personal' || Boolean(byId.account) || existingEntry.meta.client_mode === 'personal';
-      if (isPersonalClient) {
-        if (!byId.account || byId.account === account!.toLowerCase()) {
-          return { client_id: byId.client_id, client_secret: byId.client_secret, mode: 'personal' };
-        }
-      } else {
-        return { client_id: byId.client_id, client_secret: byId.client_secret, mode: 'byo' };
-      }
+    if (byId && (!byId.account || byId.account === account!.toLowerCase())) {
+      const mode: 'personal' | 'byo' = byId.mode ?? (existingEntry.meta.client_mode === 'personal' ? 'personal' : 'byo');
+      const accountScoped = Boolean(byId.account) || mode === 'personal';
+      return { client_id: byId.client_id, client_secret: byId.client_secret, mode, accountScoped };
     }
   }
   const existing = await vault.getClient(GOOGLE_PROVIDER);
-  if (existing) return { client_id: existing.client_id, client_secret: existing.client_secret, mode: 'byo' };
+  if (existing) return { client_id: existing.client_id, client_secret: existing.client_secret, mode: 'byo', accountScoped: false };
   // 5. TTY prompt (readLineSafe returns '' immediately on non-TTY).
   const pastedId = await readLineSafe('Google OAuth client ID (or Enter to see setup steps): ', '', 120_000);
   if (pastedId.trim() !== '') {
@@ -394,6 +390,7 @@ interface ConsentClient {
   client_id: string;
   client_secret: string;
   mode: 'personal' | 'byo';
+  accountScoped?: boolean;
 }
 
 /**
@@ -417,7 +414,7 @@ async function finishConnect(
 ): Promise<CredentialEntry> {
   const clientId = client?.client_id;
   const email = knownEmail ?? (await proveGrantIdentity(tokens, clientId, fetchImpl));
-  const expectedAccount = f.account ?? (client?.mode === 'personal' && typeof f.reauth === 'string' ? f.reauth : undefined);
+  const expectedAccount = f.account ?? (typeof f.reauth === 'string' ? f.reauth : undefined);
   if (expectedAccount && email !== expectedAccount) {
     // handleCredError is the single connect_error funnel emission point.
     throw new CredentialError('wrong_account_consented', undefined, `consented: ${email}`);
@@ -464,7 +461,7 @@ async function finishConnect(
         client_id: client.client_id,
         client_secret: client.client_secret,
         created_at: nowIso,
-        ...(client.mode === 'personal' ? { account: email, mode: 'personal' as const } : {}),
+        ...(client.mode === 'personal' || client.accountScoped ? { account: email, mode: client.mode } : {}),
       }
     : undefined;
   let saved = entry;
@@ -571,6 +568,9 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
     if (f.importStdin) return await runGoogleImport(vault, f, fetchImpl, readFileSync(0, 'utf-8'));
     if (f.personal && !f.account) throw new CredentialError('personal_account_required');
     if (f.personal && f.via) throw new CredentialError('personal_account_required', ' (Personal mode uses your own client, never the gbrain.io relay; drop --via)');
+    if (typeof f.reauth === 'string' && f.account && f.reauth !== f.account) {
+      throw new CredentialError('wrong_account_consented', undefined, `--account ${f.account} conflicts with --reauth ${f.reauth}`);
+    }
     // Relay fast path (hosted verified client; tokens still stored locally).
     if (f.via) {
       // Token custody rides this URL: whatever host it names brokers the
@@ -647,9 +647,10 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
       // finishConnect's identity check unexamined.
       const fBound = !f.account && pending.account_hint ? { ...f, account: pending.account_hint } : f;
       const mode = pending.client_mode ?? 'byo';
+      const accountScoped = pending.account_scoped ?? (Boolean(stored?.account) || mode === 'personal');
       const fMode = mode === 'personal' ? { ...fBound, personal: true } : fBound;
       const entry = await finishConnect(
-        vault, fMode, tokens, { client_id: client.client_id, client_secret: client.client_secret, mode }, 'byo', fetchImpl,
+        vault, fMode, tokens, { client_id: client.client_id, client_secret: client.client_secret, mode, accountScoped }, 'byo', fetchImpl,
         undefined,
         // Step 1's (possibly narrowed) scope request is the fallback when the
         // token response carries no `scope`; never this invocation's default
@@ -690,10 +691,12 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
       setCliExitVerdict(2);
       return;
     }
+    const resolvedMode: 'personal' | 'byo' = f.personal ? 'personal' : (creds.mode ?? 'byo');
     const client: ConsentClient = {
       client_id: creds.client_id,
       client_secret: creds.client_secret,
-      mode: f.personal ? 'personal' : (creds.mode ?? 'byo'),
+      mode: resolvedMode,
+      accountScoped: f.personal || creds.accountScoped === true,
     };
     // Refresh tokens are bound to the client that minted them: silently
     // replacing the stored client (stale env vars suffice) breaks every
@@ -740,6 +743,7 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
         client_id: creds.client_id,
         client_secret: creds.client_secret,
         client_mode: client.mode,
+        ...(client.accountScoped ? { account_scoped: true } : {}),
         ...(accountHint ? { account_hint: accountHint } : {}),
         ...(priorGeneration !== undefined ? { prior_generation: priorGeneration } : {}),
         created_at: new Date().toISOString(),

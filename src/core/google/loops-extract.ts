@@ -347,12 +347,17 @@ interface ExistingThreadLoop {
   last_activity_at: string | Date | null;
 }
 
-async function loadThreadLlmLoops(engine: BrainEngine, sourceId: string, threadId: string): Promise<ExistingThreadLoop[]> {
+function toEpochMs(value: string | Date | null | undefined): number {
+  if (value instanceof Date) return value.getTime();
+  return typeof value === 'string' ? Date.parse(value) : Number.NaN;
+}
+
+async function loadThreadLlmLoops(engine: BrainEngine, sourceId: string, threadId: string, forUpdate = false): Promise<ExistingThreadLoop[]> {
   const rows = await engine.executeRaw<ExistingThreadLoop>(
     `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at FROM open_loops
       WHERE source_id = $1 AND thread_id = $2 AND detector = 'llm_extract'
         AND loop_type IN ('commitment_owed_by_me', 'commitment_owed_to_me', 'decision_pending')
-      ORDER BY (status = 'open') DESC, id`,
+      ORDER BY (status = 'open') DESC, id${forUpdate ? ' FOR UPDATE' : ''}`,
     [sourceId, threadId],
   );
   return rows.map((row) => ({ ...row, id: Number(row.id) }));
@@ -370,6 +375,38 @@ function resolveLoopDedupKey(
   if (!q) return `commit:${sha8(JSON.stringify({ t: threadId, d: direction, x: text.toLowerCase() }))}`;
   return existing.find((row) => row.loop_type === loopType && row.quote && quoteKey(row.quote) === q)?.dedup_key
     ?? `commit:${sha8(JSON.stringify({ t: threadId, d: direction, q }))}`;
+}
+
+async function retireSupersededThreadLoops(
+  engine: BrainEngine,
+  opts: {
+    sourceId: string;
+    slug: string;
+    threadId: string;
+    snapshotRevision: string | number | null | undefined;
+    messageDate: string;
+    existingLoops: readonly ExistingThreadLoop[];
+    freshLoopIds: ReadonlySet<number>;
+  },
+): Promise<void> {
+  const candidates = opts.existingLoops.filter((prior) => prior.status === 'open' && !opts.freshLoopIds.has(prior.id));
+  if (candidates.length === 0) return;
+  const snapshotMs = Date.parse(opts.messageDate);
+  await engine.transaction(async (tx) => {
+    const latestPage = await tx.getPage(opts.slug, { sourceId: opts.sourceId });
+    if (!latestPage || latestPage.knowledge_revision !== opts.snapshotRevision) return;
+    const liveLoops = await loadThreadLlmLoops(tx, opts.sourceId, opts.threadId, true);
+    const liveById = new Map(liveLoops.map((row) => [row.id, row]));
+    for (const prior of candidates) {
+      const live = liveById.get(prior.id);
+      if (!live || live.status !== 'open') continue;
+      const priorMs = toEpochMs(prior.last_activity_at);
+      const liveMs = toEpochMs(live.last_activity_at);
+      if ((Number.isFinite(priorMs) || Number.isFinite(liveMs)) && liveMs !== priorMs) continue;
+      if (Number.isFinite(snapshotMs) && Number.isFinite(liveMs) && liveMs > snapshotMs) continue;
+      await closeOpenLoop(tx, opts.sourceId, prior.id, 'dropped', 'superseded');
+    }
+  });
 }
 
 export async function runLoopsExtract(
@@ -650,17 +687,15 @@ export async function runLoopsExtract(
   // Only retire omitted prior open loops when the judge saw the entire thread
   // and no newer page revision or loop activity landed while extraction ran.
   if (!bodyTruncated) {
-    const latestPage = await engine.getPage(payload.slug, { sourceId: payload.sourceId });
-    if (latestPage && latestPage.knowledge_revision === snapshotRevision) {
-      const freshLoopIds = new Set(loopIds);
-      const snapshotMs = Date.parse(messageDate);
-      for (const prior of existingLoops) {
-        if (prior.status !== 'open' || freshLoopIds.has(prior.id)) continue;
-        const priorMs = prior.last_activity_at ? Date.parse(String(prior.last_activity_at)) : Number.NaN;
-        if (Number.isFinite(snapshotMs) && Number.isFinite(priorMs) && priorMs > snapshotMs) continue;
-        await closeOpenLoop(engine, payload.sourceId, prior.id, 'dropped', 'superseded');
-      }
-    }
+    await retireSupersededThreadLoops(engine, {
+      sourceId: payload.sourceId,
+      slug: payload.slug,
+      threadId,
+      snapshotRevision,
+      messageDate,
+      existingLoops,
+      freshLoopIds: new Set(loopIds),
+    });
   }
 
   return {

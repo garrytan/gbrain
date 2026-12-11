@@ -622,23 +622,35 @@ export class FileVaultBackend implements GrantVault {
     return withVaultLock(this.path, () => {
       const shape = this.read();
       const removed = shape.credentials[id];
-      if (removed) delete shape.credentials[id];
-      const beforeClients = shape.clients.length;
+      if (!removed) return false;
+      delete shape.credentials[id];
       if (purgeClient) {
-        const remainingByo = Object.values(shape.credentials).filter((e) => e.provider === provider && e.client_ref === 'byo');
-        const referencedIds = new Set(remainingByo.map((e) => e.meta.client_id).filter((cid): cid is string => Boolean(cid)));
+        const removedWideId = removed.meta.client_id
+          && shape.clients.some((c) => c.provider === provider && !c.account && c.client_id === removed.meta.client_id)
+          ? removed.meta.client_id
+          : null;
+        const remainingByo = Object.values(shape.credentials).filter(
+          (e) => e.provider === provider && e.kind === 'oauth2' && e.client_ref === 'byo',
+        );
+        const referencedWideIds = new Set(
+          remainingByo
+            .filter((e) => e.meta.client_id && !shape.clients.some(
+              (c) => c.provider === provider && c.account === (e.meta.account ?? '').toLowerCase() && c.client_id === e.meta.client_id,
+            ))
+            .map((e) => e.meta.client_id!),
+        );
         const hasUnbound = remainingByo.some((e) => !e.meta.client_id);
         shape.clients = shape.clients.filter((c) => {
           if (c.provider !== provider) return true;
           if (c.account === acct) return false;
           if (c.account) return true;
           if (hasUnbound) return true;
-          return referencedIds.has(c.client_id);
+          if (removedWideId) return c.client_id !== removedWideId || referencedWideIds.has(c.client_id);
+          return referencedWideIds.size > 0;
         });
       }
-      if (!removed && shape.clients.length === beforeClients) return false;
       this.write(shape);
-      return Boolean(removed);
+      return true;
     });
   }
 

@@ -887,9 +887,89 @@ describe('multi-account BYO Google OAuth clients (#9201)', () => {
       await captured(() => runGoogleDisconnect(['bob@example.com', '--purge-client', '--json']));
       expect(readVaultJson(home).clients.map(c => c.client_id)).toEqual([CLIENT_B.client_id]);
 
+      // Disconnecting an unknown account returns not_found and never erases any saved client.
+      const miss = await captured(() => runGoogleDisconnect(['nobody@example.com', '--purge-client', '--json']));
+      expect(JSON.parse(miss.out).status).toBe('not_found');
+      expect(readVaultJson(home).clients.map(c => c.client_id)).toEqual([CLIENT_B.client_id]);
+
       // Disconnecting Carol purges CLIENT_B now that no account references it.
       await captured(() => runGoogleDisconnect(['carol@example.com', '--purge-client', '--json']));
       expect(readVaultJson(home).clients).toEqual([]);
+    });
+  });
+
+  test('account-scoped BYO reauth preserves mode byo with account_scoped, and conflicting --account/--reauth is rejected', async () => {
+    const home = freshHome();
+    await withEnv({
+      GBRAIN_HOME: home,
+      GOOGLE_CLIENT_ID: undefined,
+      GOOGLE_CLIENT_SECRET: undefined,
+      GBRAIN_OAUTH_RELAY_URL: undefined,
+    }, async () => {
+      const vault = new FileVaultBackend();
+      const importedByoClient: ProviderClientRecord = {
+        ...CLIENT_A,
+        account: 'alice@example.com',
+        mode: 'byo',
+      };
+      const alice = makeByoEntry('alice@example.com', {
+        meta: { ...makeByoEntry('alice@example.com').meta, client_id: importedByoClient.client_id, client_mode: 'byo' },
+      });
+      await vault.commitGrant({ entry: alice, client: importedByoClient, expectedGeneration: null });
+
+      const reauth = await captured(() => runGoogleConnect(['--reauth', 'alice@example.com', '--paste', '--json']));
+      expect(JSON.parse(reauth.out).status).toBe('awaiting_consent');
+      const pendingPath = join(home, '.gbrain', 'google-connect-pending.json');
+      const pending = JSON.parse(readFileSync(pendingPath, 'utf-8')) as { client_id: string; client_mode?: string; account_scoped?: boolean };
+      expect(pending.client_id).toBe(importedByoClient.client_id);
+      expect(pending.client_mode).toBe('byo');
+      expect(pending.account_scoped).toBe(true);
+
+      const conflict = await captured(() => runGoogleConnect(['--account', 'alice@example.com', '--reauth', 'bob@example.com', '--paste', '--json']));
+      expect(conflict.exitCalled).toBe(1);
+    });
+  });
+
+  test('creds export/import round-trips mixed static api_key + oauth2 vaults and preserves destination-only issuers across multi-grant import', async () => {
+    const srcHome = freshHome();
+    const dstHome = freshHome();
+    const pass = 'fixture-mixed-9201';
+    const mixedBundle = join(srcHome, 'mixed.bundle.json');
+    const staticVal = 'fixture-static';
+    const staticEntry: CredentialEntry = {
+      id: 'openai:default',
+      provider: 'openai',
+      kind: 'api_key',
+      client_ref: 'byo',
+      secret: { token: staticVal },
+      meta: { account: 'default', connected_at: '2026-06-01T00:00:00.000Z' },
+    };
+
+    await withEnv({ GBRAIN_HOME: srcHome, GBRAIN_TEST_PASS: pass }, async () => {
+      const vault = new FileVaultBackend();
+      await vault.put(staticEntry);
+      const alice = makeByoEntry('alice@example.com', { meta: { ...makeByoEntry('alice@example.com').meta, client_id: CLIENT_A.client_id } });
+      await vault.commitGrant({ entry: alice, client: CLIENT_A, expectedGeneration: null });
+      const exp = await captured(() => runCreds(['export', '--out', mixedBundle, '--passphrase-env', 'GBRAIN_TEST_PASS', '--json']));
+      expect(JSON.parse(exp.out).ok).toBe(true);
+    });
+
+    await withEnv({ GBRAIN_HOME: dstHome, GBRAIN_TEST_PASS: pass }, async () => {
+      const imp = await captured(() => runCreds(['import', mixedBundle, '--passphrase-env', 'GBRAIN_TEST_PASS', '--json']));
+      expect(JSON.parse(imp.out).status).toBe('imported');
+      const v = new FileVaultBackend();
+      expect((await v.get('openai:default'))?.kind).toBe('api_key');
+
+      // Now import a 2-grant bundle where grant 1 carries CLIENT_B and grant 2 relies on destination-only CLIENT_A.
+      const twoGrantPath = join(dstHome, 'two-grant.bundle.json');
+      const bob = makeByoEntry('bob@example.com', { meta: { ...makeByoEntry('bob@example.com').meta, client_id: CLIENT_B.client_id } });
+      const carol = makeByoEntry('carol@example.com', { meta: { ...makeByoEntry('carol@example.com').meta, client_id: CLIENT_A.client_id } });
+      writeFileSync(twoGrantPath, JSON.stringify(exportBundle({ credentials: [bob, carol], clients: [CLIENT_B] }, pass)));
+      // Delete alice first so CLIENT_A is only an unreferenced destination client before bob commits.
+      await v.delete('google:alice@example.com');
+      const imp2 = await captured(() => runCreds(['import', twoGrantPath, '--passphrase-env', 'GBRAIN_TEST_PASS', '--json']));
+      expect(JSON.parse(imp2.out).status).toBe('imported');
+      expect((await v.listClients('google')).map(c => c.client_id).sort()).toEqual([CLIENT_A.client_id, CLIENT_B.client_id]);
     });
   });
 
