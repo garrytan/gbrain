@@ -158,6 +158,7 @@ describe('stored-member pending ratchet', () => {
   });
 
   test('authorizeStoredRequest derives pending from the row, and the member check honors it', () => {
+    // test-reads-source-ok[structural]: no runtime probe can show that every stored-request path derives the flag from the row; the pins above prove the behavior.
     const authority = readFileSync(join(ROOT, 'src/core/persistence/authority.ts'), 'utf8');
     expect(authority.split('const pending = opts.receipt !== true && !isTerminal(row);').length - 1).toBe(1);
     expect(authority.split('if (!pending) return;').length - 1).toBe(1);
