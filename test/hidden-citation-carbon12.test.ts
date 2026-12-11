@@ -15,8 +15,8 @@
  *   owner's relaxed privacy.
  *
  * Carbon round 13, red on 889477f006 and green with its fix:
- * MUST A: a citation's bare-path candidates inside a link label or URL are not targets, and beside an authored link a
- *   bare path counts only when it names a live page; a lone bare path keeps the missing-equals-unreadable rule.
+ * MUST A: a citation's bare-path candidates inside a link label or URL are not targets; a bare path, lone or beside an
+ *   authored link, keeps the missing-equals-unreadable rule (capy-r17 (2)), and a link naming no page here adds none.
  * MUST B: a stdio writer bound to a member reads the federated floor minus other members' personal sources.
  * MUST C and D (oracles from the /ship r2d specialist): a writer who cannot read a hidden citation block never
  *   confirms a guess of its text. C: a guessed continuation in the writer's own prose gives the same later receipt,
@@ -346,7 +346,6 @@ for (const kind of testBackends()) {
         const readable: Array<[string, string]> = [
           ['markdown link label', '[on/off toggle](notes/public-anchor.md)'],
           ['URL before a wikilink', 'https://example.com/foo/bar [[notes/public-anchor]]'],
-          ['missing bare path beside an authored link', '[[notes/public-anchor]] see ops/missing-thing'],
           ['lone bare path to a live page', 'notes/public-anchor'],
         ];
         for (const [i, [name, source]] of readable.entries()) {
@@ -357,14 +356,47 @@ for (const kind of testBackends()) {
         }
         expect(seen).toEqual(readable.map(([name]) => [name, true, true, false]));
         // The missing-equals-unreadable rule holds: a lone bare path to no page, and a bare path beside an authored
-        // link that resolves to a hidden page, both read as hidden.
+        // link that names no page or a hidden one (Capy 01M9HF1KZTMX36BMSVQQA8XZSG), all read as hidden.
         const hiddenSeen: unknown[][] = [];
-        for (const [i, source] of ['notes/missing-page', `[[notes/public-anchor]] ${CITED}`].entries()) {
+        for (const [i, source] of ['notes/missing-page', `[[notes/public-anchor]] ${CITED}`, '[[notes/public-anchor]] see ops/missing-thing'].entries()) {
           const slug = `notes/still-hidden-${i}`;
           await citingPage(slug, source, `STILL_HIDDEN_${i}`);
           hiddenSeen.push([source, await tailSha(member, slug), await appendDigest(member, slug)]);
         }
-        expect(hiddenSeen).toEqual([['notes/missing-page', undefined, null], [`[[notes/public-anchor]] ${CITED}`, undefined, null]]);
+        expect(hiddenSeen).toEqual([['notes/missing-page', undefined, null], [`[[notes/public-anchor]] ${CITED}`, undefined, null],
+          ['[[notes/public-anchor]] see ops/missing-thing', undefined, null]]);
+      });
+    }, 180_000);
+
+    test(`capy-r17 (2), Capy 01M9HF1KZTMX36BMSVQQA8XZSG: a bare path beside an authored link answers alike missing and hidden; a labelled readable page refuses nothing (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const member = await memberAuth('fix-member');
+        // Capy's repro: the member edits the canary on a line whose bare path names no page, or a page it cannot read.
+        const probes: unknown[][] = [];
+        for (const [i, guess] of ['notes/guess-missing', CITED].entries()) {
+          const slug = `notes/bare-beside-${i}`;
+          await citingPage(slug, `[Anchor](notes/public-anchor.md) ${guess}`, 'PROBE_MARKER');
+          const edit = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: 'PROBE_MARKER', new_text: 'PROBE_EDITED' }], request_id: randomUUID() });
+          probes.push([edit.isError, edit.code ?? null, await tailSha(member, slug), await appendDigest(member, slug)]);
+        }
+        expect(probes).toEqual([[true, 'edit_no_match', undefined, null], [true, 'edit_no_match', undefined, null]]);
+        // A readable page named only in a link label, the link naming no page here: no target, so nothing is refused.
+        const labelled: Array<[string, string]> = [
+          ['web link', '[notes/public-anchor](https://example.com)'],
+          ['mail link', '[notes/public-anchor](mailto:someone@example.com)'],
+          ['ftp link', '[notes/public-anchor](ftp://example.com/x)'],
+        ];
+        const seen: unknown[][] = [];
+        for (const [i, [name, source]] of labelled.entries()) {
+          const slug = `notes/labelled-${i}`;
+          const line = await citingPage(slug, source, `LABELLED_${i}`);
+          const edit = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: line, new_text: `${line} edited` }], request_id: randomUUID() });
+          seen.push([name, HEX.test(String(await tailSha(member, slug))), HEX.test(String(await appendDigest(member, slug))), edit.isError]);
+        }
+        expect(seen).toEqual(labelled.map(([name]) => [name, true, true, false]));
+        // An internal link the extractor cannot read keeps the missing-equals-unreadable rule (carbon r14 MUST 1).
+        await citingPage('notes/labelled-unread', '[notes/public-anchor](notes/missing.md "title")', 'LABELLED_UNREAD');
+        expect([await tailSha(member, 'notes/labelled-unread'), await appendDigest(member, 'notes/labelled-unread')]).toEqual([undefined, null]);
       });
     }, 180_000);
 
