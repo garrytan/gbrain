@@ -297,3 +297,22 @@ function guaranteeCompiledTruth(results: SearchResult[], preDedup: SearchResult[
   }
   return output;
 }
+
+/**
+ * Post-rerank 1-chunk-per-conversation dedup (GST-6233): keeps the first
+ * (highest-reranked) chunk for each `type === 'conversation'` composite page
+ * key `(source_id, slug)`, leaving non-conversation pages untouched.
+ */
+export function dedupConversationChunks(results: readonly SearchResult[]): SearchResult[] {
+  const seenConversations = new Set<string>();
+  const kept: SearchResult[] = [];
+  for (const r of results) {
+    if (r.type === 'conversation') {
+      const key = pageKey(r);
+      if (seenConversations.has(key)) continue;
+      seenConversations.add(key);
+    }
+    kept.push(r);
+  }
+  return kept;
+}

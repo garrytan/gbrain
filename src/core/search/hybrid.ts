@@ -1146,7 +1146,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
     return timer.stage('post_fusion', () => searchVectorFallback(req, lexical, relationalList, postFusionOpts, temporalBase));
   }
 
-  const { fused, relaxedDropped, keywordArmConfidence, metadataBoostGate, subqueryCandidates } = await timer.stage('fuse', () => fuseArms(req, {
+  const { fused, relaxedDropped, strictKeywordCount, strictKeywordPageKeys, relaxedKeywordCandidates, keywordArmConfidence, metadataBoostGate, subqueryCandidates } = await timer.stage('fuse', () => fuseArms(req, {
     vectorArms, keywordResults: lexical.keywordResults, titleResults: lexical.titleResults,
     subqueryKeywordArms: lexical.subqueryKeywordArms, relationalList, temporalBase,
     effectiveModality, queryEmbedding, imageQueryEmbedding, unifiedDone, postFusionOpts,
@@ -1171,6 +1171,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
 
   const { rerankPinned, relationalRerankPin, rerankGate, identityLookups } = await timer.stage('rerank', () => rerankAndPin(req, deduped, relationalList, effectiveModality, {
     exactLookupOpts: lexical.exactLookupOpts, multimodal: effectiveModality !== 'text' || unifiedDone, subqueryCandidates,
+    strictKeywordCount, strictKeywordPageKeys, relaxedKeywordCandidates, queryEmbedding, embeddingColumn: unifiedDone ? 'embedding_multimodal' : resolvedCol.name,
   }));
   opts?.explainTarget?.observe('reranked', rerankPinned);
   const { returnPool, adaptiveDecision, autocutDecision, relationalSlotDecision } = await timer.stage('post_fusion', () => sizeReturnPool(req, {
