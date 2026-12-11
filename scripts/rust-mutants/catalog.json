@@ -1,0 +1,538 @@
+{
+  "about": "Reconstructed set of the 29 reachable mutants (M01-M31 without M08 and M29) from the table in internal/docs/research/rust-test-audit.md. The original patches were never kept; each entry here is rebuilt from the table's one-line description against current master. Not the original benchmark.",
+  "mutants": [
+    {
+      "id": "M01",
+      "area": "list",
+      "description": "listPages default sort reversed (oldest first), for the keyed walk and the scan",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "let by_updated = newest_first || filters.sort.as_deref() == Some(\"updated_asc\");",
+          "replace": "let by_updated = newest_first || filters.sort.as_deref() == Some(\"updated_asc\");\n        let newest_first = newest_first && filters.sort.is_some();"
+        },
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "_ => pages.sort_by(|a, b| cmp_updated(b, a)),",
+          "replace": "_ if filters.sort.is_none() => pages.sort_by(cmp_updated),\n            _ => pages.sort_by(|a, b| cmp_updated(b, a)),"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [],
+        "note": "CLI parity only (3 cases)"
+      }
+    },
+    {
+      "id": "M02",
+      "area": "list",
+      "description": "listPages returns limit+1 rows",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "let limit = filters.limit.filter(|l| *l > 0).unwrap_or(100);",
+          "replace": "let limit = filters.limit.filter(|l| *l > 0).map_or(100, |l| l + 1);"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "owner-only-reads",
+          "pages"
+        ]
+      }
+    },
+    {
+      "id": "M03",
+      "area": "list",
+      "description": "listPages ignores the tag filter",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "filters.tag.as_ref().is_none_or(|t| p.tags.contains(t))",
+          "replace": "filters.tag.as_ref().is_none_or(|_t| true)"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "pages"
+        ],
+        "note": "CLI 1"
+      }
+    },
+    {
+      "id": "M04",
+      "area": "privacy",
+      "description": "listPages ignores excludePrivate",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "Some(policy) => !page_hidden(&*read, p, policy)?,",
+          "replace": "Some(_) => true,"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "owner-only-reads",
+          "pages"
+        ]
+      }
+    },
+    {
+      "id": "M05",
+      "area": "pages",
+      "description": "page drops effective_date_source",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "\"effective_date_source\": self.effective_date_source,",
+          "replace": "\"effective_date_source\": null,"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "pages"
+        ],
+        "note": "CLI 2"
+      }
+    },
+    {
+      "id": "M06",
+      "area": "pages",
+      "description": "deleted_at null read back as empty string",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "\"deleted_at\": opt_iso(self.deleted_at_us),",
+          "replace": "\"deleted_at\": self.deleted_at_us.map_or(json!(\"\"), |v| Value::String(iso(v))),"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [],
+        "note": "6 files (names not recorded); CLI 6"
+      }
+    },
+    {
+      "id": "M07",
+      "area": "tags",
+      "description": "readPageSnapshot tags not sorted",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "let mut tags = page.tags.clone();\n        tags.sort();",
+          "replace": "let tags = page.tags.clone();"
+        }
+      ],
+      "nov20": {
+        "result": "survived",
+        "files": [],
+        "note": "no case adds tags out of order"
+      }
+    },
+    {
+      "id": "M09",
+      "area": "facts",
+      "description": "fact timestamps lose sub-millisecond digits",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/facts.rs",
+          "find": "out.insert(\"created_at\".into(), json!(iso(self.created_at_us)));",
+          "replace": "out.insert(\"created_at\".into(), json!(iso(self.created_at_us / 1000 * 1000)));"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "facts"
+        ]
+      }
+    },
+    {
+      "id": "M10",
+      "area": "versions",
+      "description": "getVersions oldest first",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "rows.sort_by_key(|(a, _)| std::cmp::Reverse(a.id));",
+          "replace": "rows.sort_by_key(|(a, _)| a.id);"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "private-page-reads",
+          "trust-tier-reads",
+          "versions-raw"
+        ]
+      }
+    },
+    {
+      "id": "M11",
+      "area": "versions",
+      "description": "getVersions returns limit+1",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "if let Some(limit) = options.limit {\n            rows.truncate(limit);",
+          "replace": "if let Some(limit) = options.limit {\n            rows.truncate(limit + 1);"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "versions-raw"
+        ]
+      }
+    },
+    {
+      "id": "M12",
+      "area": "links",
+      "description": "link rows in reverse id order",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/links.rs",
+          "find": "rows.sort_by_key(|(id, _)| *id);",
+          "replace": "rows.sort_by_key(|(id, _)| std::cmp::Reverse(*id));"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "link-read-options"
+        ]
+      }
+    },
+    {
+      "id": "M13",
+      "area": "links",
+      "description": "paged link read returns limit+1",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/links.rs",
+          "find": "rows.truncate(limit as usize);",
+          "replace": "rows.truncate(limit as usize + 1);"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "link-read-options"
+        ]
+      }
+    },
+    {
+      "id": "M14",
+      "area": "privacy",
+      "description": "link reads ignore link_private_ok",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/links.rs",
+          "find": "if !heads.origin_ok(&link, far_scope)? || !rules.link_private_ok(&link)? {",
+          "replace": "if !heads.origin_ok(&link, far_scope)? {"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "link-read-options",
+          "unrestricted-member-page-reads"
+        ]
+      }
+    },
+    {
+      "id": "M15",
+      "area": "links",
+      "description": "links from soft-deleted pages served",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/links.rs",
+          "find": "if page.deleted_at_us.is_some() || pinned.is_some_and(|s| s != page.source_id) {",
+          "replace": "if pinned.is_some_and(|s| s != page.source_id) {"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "links"
+        ]
+      }
+    },
+    {
+      "id": "M16",
+      "area": "timeline",
+      "description": "getTimeline oldest first",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/timeline.rs",
+          "find": "rows.sort_by(|a, b| (&b.date, b.id).cmp(&(&a.date, a.id)));",
+          "replace": "rows.sort_by(|a, b| (&a.date, a.id).cmp(&(&b.date, b.id)));"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "timeline"
+        ],
+        "note": "CLI 1"
+      }
+    },
+    {
+      "id": "M17",
+      "area": "timeline",
+      "description": "getTimeline returns limit-1",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/timeline.rs",
+          "find": "rows.truncate(limit);\n        Ok(rows.iter().map(TimelineRecord::to_json).collect())",
+          "replace": "rows.truncate(limit.saturating_sub(1));\n        Ok(rows.iter().map(TimelineRecord::to_json).collect())"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "search-reads",
+          "stats",
+          "timeline"
+        ],
+        "note": "CLI 2"
+      }
+    },
+    {
+      "id": "M18",
+      "area": "privacy",
+      "description": "getTimeline serves private events",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/timeline.rs",
+          "find": "Some(policy) => event_visible(&*read, row, policy),",
+          "replace": "Some(_) => Ok(true),"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "timeline"
+        ]
+      }
+    },
+    {
+      "id": "M19",
+      "area": "search",
+      "description": "keyword tie-break reversed",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/keyword/arm.rs",
+          "find": ".then(a.page_id.cmp(&b.page_id))",
+          "replace": ".then(b.page_id.cmp(&a.page_id))"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "keyword-visibility",
+          "search"
+        ]
+      }
+    },
+    {
+      "id": "M20",
+      "area": "search",
+      "description": "keyword returns limit-1",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/keyword/arm.rs",
+          "find": ".take(limit)\n            .map(|h| h.row)",
+          "replace": ".take(limit.saturating_sub(1))\n            .map(|h| h.row)"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "keyword-visibility",
+          "search"
+        ]
+      }
+    },
+    {
+      "id": "M21",
+      "area": "privacy",
+      "description": "keyword ignores excludePrivate",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/keyword/filters.rs",
+          "find": "&& page_hidden_with(read, page, policy, owner_only)?",
+          "replace": "&& page_hidden_with(read, page, policy, owner_only)? && false"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [],
+        "note": "4 files (names not recorded)"
+      }
+    },
+    {
+      "id": "M22",
+      "area": "search",
+      "description": "keyword serves a soft-deleted page",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/keyword/filters.rs",
+          "find": "if page.deleted_at_us.is_some()\n            || !served(page)",
+          "replace": "if !served(page)"
+        }
+      ],
+      "nov20": {
+        "result": "survived",
+        "files": [],
+        "note": "likely equivalent: soft_delete_page changes the tags revision, which unseals the text projection, so served() already hides the page"
+      },
+      "note": "Kept on purpose although it is probably an equivalent mutant; a survivor here is expected, not a test gap, until someone proves a soft-deleted page with a served projection is reachable."
+    },
+    {
+      "id": "M23",
+      "area": "search",
+      "description": "vector tie-break reversed",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/vectors.rs",
+          "find": ".then(a.page.id.cmp(&b.page.id))",
+          "replace": ".then(b.page.id.cmp(&a.page.id))"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "search"
+        ]
+      }
+    },
+    {
+      "id": "M24",
+      "area": "resolve",
+      "description": "resolveSlugs returns at most 4 fuzzy matches",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "Ok(fuzzy.into_iter().take(5).map(|(_, slug, _)| slug).collect())",
+          "replace": "Ok(fuzzy.into_iter().take(4).map(|(_, slug, _)| slug).collect())"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "pages"
+        ]
+      }
+    },
+    {
+      "id": "M25",
+      "area": "graph",
+      "description": "traverseGraph default depth 4, not 5",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/links.rs",
+          "find": "depth.unwrap_or(5),",
+          "replace": "depth.unwrap_or(4),"
+        }
+      ],
+      "nov20": {
+        "result": "survived",
+        "files": [],
+        "note": "every case passes a depth"
+      }
+    },
+    {
+      "id": "M26",
+      "area": "links",
+      "description": "re-adding a link keeps the old context",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/links.rs",
+          "find": "existing.context = record.context;",
+          "replace": "existing.context = existing.context.clone();"
+        }
+      ],
+      "nov20": {
+        "result": "survived",
+        "files": [],
+        "note": "no case re-adds a link with new context"
+      }
+    },
+    {
+      "id": "M27",
+      "area": "pages",
+      "description": "restorePage does not bump updated_at",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "page.deleted_at_us = None;\n                page.updated_at_us = now;",
+          "replace": "page.deleted_at_us = None;\n                let _ = now;"
+        }
+      ],
+      "nov20": {
+        "result": "survived",
+        "files": [],
+        "note": "timestamps are masked (issue 5)"
+      }
+    },
+    {
+      "id": "M28",
+      "area": "sources",
+      "description": "source rows lose last_sync_at",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/sources.rs",
+          "find": "local_path: r.local_path,\n            last_sync_at: r.last_sync_at_us.map(iso),",
+          "replace": "local_path: r.local_path,\n            last_sync_at: None,"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "source-resolver-reads"
+        ]
+      }
+    },
+    {
+      "id": "M30",
+      "area": "pages",
+      "description": "putPage keeps NUL bytes in the title",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "let title = clean(&input.title);",
+          "replace": "let title = input.title.clone();"
+        }
+      ],
+      "nov20": {
+        "result": "survived",
+        "files": [],
+        "note": "no fixture has a NUL byte (issue 6)"
+      }
+    },
+    {
+      "id": "M31",
+      "area": "privacy",
+      "description": "getTags (served path) ignores excludePrivate",
+      "edits": [
+        {
+          "file": "rust/crates/gbrain-store/src/pages.rs",
+          "find": "&& crate::facts::page_hidden(&*read, &page, policy)?\n            {\n                continue;\n            }\n            tags.extend(page.tags);",
+          "replace": "&& crate::facts::page_hidden(&*read, &page, policy)? && false\n            {\n                continue;\n            }\n            tags.extend(page.tags);"
+        }
+      ],
+      "nov20": {
+        "result": "caught",
+        "files": [
+          "page-read-options",
+          "private-page-reads"
+        ]
+      }
+    }
+  ]
+}

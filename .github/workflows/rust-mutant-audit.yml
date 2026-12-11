@@ -1,0 +1,319 @@
+name: Rust mutant audit
+
+# A nightly, report-only audit of how well the Rust-arm parity tests catch bugs in the Rust store. It
+# rebuilds the addon once per mutant, each with one small hand-written bug in rust/crates/gbrain-store/src
+# (scripts/rust-mutants/catalog.json, a reconstructed set of the 29 reachable mutants of
+# internal/docs/research/rust-test-audit.md), runs the engine-parity files with the Rust arm required plus
+# test/rust-cli-parity.serial.test.ts, and reports how many mutants some test caught and which survived.
+# A mutant counts as caught only by a file that passed in the baseline run (no mutant).
+#
+# Report only. It has no pull_request or push trigger, so it is never a required check and never starts
+# for a pull request, a merge or another workflow. A surviving, stale or error mutant never fails a job;
+# the summary job fails only when the audit itself could not run (the baseline did not build or run).
+#
+# Jobs:
+#   plan      lists the mutant ids from the catalog (the matrix) and warns about a stale find text.
+#   baseline  builds the unmutated addon and runs every file; its result says which files can catch a mutant.
+#   mutant    one job per mutant (matrix, max-parallel 6): applies it, builds, proves the mutated crate
+#             compiled, runs the fast files first and stops at the first catch (the dispatch input
+#             `every_file` runs every file to list all the catching ones).
+#   summary   always runs; writes `caught N/M`, the survivors, and any stale or error mutants to the job
+#             summary and the `rust-mutant-audit-summary` artifact.
+#
+# CARGO_TARGET_DIR stays unset in every job: each job builds into rust/target on its own runner. A shared
+# target directory once ran another job's binaries and reported the wrong mutant. Each mutant job proves
+# its own build: the build log must show `Compiling gbrain-store` and the sources must still hold the
+# mutated text; a job that cannot prove that reports `error`, never `caught` or `survived`. The cargo
+# cache is only restored (from the Rust engine workflow's entry), never saved, so a mutant build can
+# never leave artifacts for another job.
+#
+# Cost, per night (ubuntu-latest, free for this public repository): about 31 jobs; a caught mutant stops
+# after its fast files, a survivor runs every file.
+
+on:
+  schedule:
+    - cron: '23 11 * * *'
+  workflow_dispatch:
+    inputs:
+      mutants:
+        description: Mutant ids to run, comma separated (default all, for example M02,M12)
+        type: string
+        default: ''
+      every_file:
+        description: Keep running after the first catch, to list every file that catches each mutant
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-mutant-audit
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  plan:
+    name: List the mutants
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      ids: ${{ steps.plan.outputs.ids }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Plan the matrix and report stale find texts
+        id: plan
+        shell: bash
+        env:
+          IDS: ${{ inputs.mutants }}
+        run: |
+          set -euo pipefail
+          bun scripts/rust-mutants/run.ts check | tee "$RUNNER_TEMP/check.txt"
+          # Stale mutants still run (they report `stale` in a minute); this only makes the cause easy to find.
+          while IFS= read -r line; do echo "::notice title=Rust mutant audit::$line"; done < <(grep ' STALE ' "$RUNNER_TEMP/check.txt" || true)
+          echo "matrix=$(bun scripts/rust-mutants/run.ts plan --ids "$IDS")" >> "$GITHUB_OUTPUT"
+          echo "ids=$(bun scripts/rust-mutants/run.ts ids --ids "$IDS")" >> "$GITHUB_OUTPUT"
+
+  baseline:
+    name: Baseline (no mutant)
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    outputs:
+      outcome: ${{ steps.result.outputs.outcome }}
+    env:
+      OUT: ${{ github.workspace }}/rust-mutants-out
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      # rustup reads the pinned version from rust/rust-toolchain.toml, as in rust-engine.yml.
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            echo "::error::rustup is not installed on this runner. Use a runner image that ships rustup."
+            exit 1
+          fi
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust/rust-toolchain.toml")"
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal
+          rustup default "$channel"
+          rustc --version
+          cargo --version
+      # Restore only. The entry is the one rust-engine.yml saves on master for this Cargo.lock and toolchain;
+      # cargo recompiles every workspace crate after a fresh checkout anyway, so this saves the dependencies.
+      - name: Restore the Cargo registry and build directory (read only)
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ format('rust-addon-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml')) }}
+          restore-keys: |
+            rust-addon-${{ runner.os }}-${{ runner.arch }}-
+      # The PGLite schema snapshot lets each test process open PGLite without replaying every migration. A
+      # failed snapshot is a warning: the tests then run with a cold PGLite init.
+      - name: Build the PGLite schema snapshot
+        timeout-minutes: 12
+        continue-on-error: true
+        run: |
+          bun scripts/build-pglite-snapshot.ts
+          echo "GBRAIN_PGLITE_SNAPSHOT=test/fixtures/pglite-snapshot.tar" >> "$GITHUB_ENV"
+      - name: Build the addon and run every file with no mutant
+        timeout-minutes: 50
+        run: bun scripts/rust-mutants/run.ts baseline --out "$OUT"
+      - name: Read the baseline outcome
+        id: result
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          outcome="$(jq -r '.outcome // "error"' "$OUT/result-baseline.json" 2>/dev/null)" || outcome=error
+          echo "outcome=${outcome:-error}" >> "$GITHUB_OUTPUT"
+      - name: Keep the baseline result and the logs of failed files
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: rust-mutants-result-baseline
+          path: ${{ env.OUT }}
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+
+  mutant:
+    name: Mutant ${{ matrix.id }}
+    needs: [plan, baseline]
+    if: ${{ needs.baseline.outputs.outcome == 'ok' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      OUT: ${{ github.workspace }}/rust-mutants-out
+      MUTANT: ${{ matrix.id }}
+      EVERY_FILE: ${{ inputs.every_file }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Take the baseline result
+        timeout-minutes: 5
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: rust-mutants-result-baseline
+          path: ${{ runner.temp }}/baseline
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            echo "::error::rustup is not installed on this runner. Use a runner image that ships rustup."
+            exit 1
+          fi
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust/rust-toolchain.toml")"
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal
+          rustup default "$channel"
+          rustc --version
+          cargo --version
+      - name: Restore the Cargo registry and build directory (read only)
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ format('rust-addon-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml')) }}
+          restore-keys: |
+            rust-addon-${{ runner.os }}-${{ runner.arch }}-
+      - name: Build the PGLite schema snapshot
+        timeout-minutes: 12
+        continue-on-error: true
+        run: |
+          bun scripts/build-pglite-snapshot.ts
+          echo "GBRAIN_PGLITE_SNAPSHOT=test/fixtures/pglite-snapshot.tar" >> "$GITHUB_ENV"
+      - name: Apply the mutant, build, and run the files
+        timeout-minutes: 50
+        shell: bash
+        run: |
+          set -euo pipefail
+          all=()
+          if [ "$EVERY_FILE" = true ]; then all=(--all); fi
+          bun scripts/rust-mutants/run.ts "$MUTANT" --baseline "$RUNNER_TEMP/baseline/result-baseline.json" --out "$OUT" "${all[@]}"
+      - name: Keep the mutant result and the logs
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: rust-mutants-result-${{ matrix.id }}
+          path: ${{ env.OUT }}
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+
+  summary:
+    name: Report caught and surviving mutants
+    needs: [plan, baseline, mutant]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Take every result
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: rust-mutants-result-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/results
+      - name: Write the summary
+        shell: bash
+        env:
+          IDS: ${{ needs.plan.outputs.ids }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/results"
+          bun scripts/rust-mutants/summary.ts --dir "$RUNNER_TEMP/results" --out "$RUNNER_TEMP/summary" --ids "$IDS"
+      - name: Keep the summary
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: rust-mutant-audit-summary
+          path: ${{ runner.temp }}/summary
+          if-no-files-found: warn
+          retention-days: 30
+          overwrite: true

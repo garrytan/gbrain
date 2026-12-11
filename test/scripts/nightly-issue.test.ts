@@ -266,6 +266,7 @@ describe('.github/nightly-known-red.tsv', () => {
 const UNWATCHED_SCHEDULED: Record<string, string> = {
   'Vorflux notify': 'a notifier, not a test scope: its 30-minute digest run shows red on its own, and the next run re-reads the window it missed',
   'Engine pre-gate nightly': 'red every night until the Rust engine parts land; its own issue job files issues (scripts/engine-pregate-issue.ts), so nightly-watch must not',
+  'Rust mutant audit': 'report only by the owner\'s ruling: surviving mutants are the expected finding and never fail the run, so no issue is wanted; its summary job fails only when the baseline cannot build, which the run page shows',
 };
 
 describe('nightly-watch coverage ratchet', () => {

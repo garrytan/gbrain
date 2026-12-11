@@ -45,6 +45,9 @@ Mutation catch rate: 23 of 29 reachable mutants caught (79%); 23 of 28 (82%) if 
   change to a behavior a user can see (sort order, limit, privacy filter, soft delete, timestamps). For each mutant:
   build the addon, run all 145 `test/engine-parity/` files with the Rust arm on (PGLite plus Rust, no Postgres), then
   run `test/rust-cli-parity.serial.test.ts`. A mutant is caught if any file fails.
+- Rerun: the 29 mutants were never kept as patches. A reconstructed set (`scripts/rust-mutants/catalog.json`, rebuilt
+  from the table below against current master, with M22 kept) runs nightly in `.github/workflows/rust-mutant-audit.yml`,
+  which reports `caught N/29` and the survivors and blocks nothing (`scripts/rust-mutants/README.md`).
 - Baseline at `0ce95bbf7f`, before any mutant: 145 parity files, 0 failed, tallies 1,289 equal and 60 stopped, 0
   diverged (matches `test/engine-parity/rust-tally.tsv`); Rust CLI parity 40 pass, 0 fail (37 equal, 1 refused).
   `cargo test --release -p gbrain-store`: 1,240 pass, 1 fail. The one failure
