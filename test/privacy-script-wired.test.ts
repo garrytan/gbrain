@@ -128,4 +128,56 @@ describe('check-privacy.sh', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('blocks hardcoded non-555-01xx US phone numbers in test/ and recipes/ while allowing synthetic placeholders', () => {
+    const compact11 = ['1', '200', '234', '0000'].join('');
+    const e164Prefix = ['+1', '200', '234'].join('');
+    const formatted = ['(', '200', ') ', '234', '-', '0000'].join('');
+    const nonDrama555 = ['415', '-', '555', '-', '0200'].join('');
+    const root = privacyFixture({
+      'test/ok.test.ts': [
+        'const a = "415-555-0199";',
+        'const b = "+1-415-555-0100";',
+        'const c = "14155550142";',
+        'const d = "+1 555-555-0201";',
+        'const e = "(555) 201-3344";',
+        'const f = "cpu 4705 356 584 3699 23";',
+      ].join('\n') + '\n',
+      'test/fixtures/guards/example-guard/bad/sample.ts': `const fixture = "${nonDrama555}";\n`,
+      'recipes/clean.md': 'Example: 415-555-0199 and -1001234567890\n',
+    });
+    try {
+      expect(runPrivacy(root).status).toBe(0);
+
+      writeFileSync(
+        join(root, 'test/bad.test.ts'),
+        `const rx = /${compact11}|\\${e164Prefix}/;\nconst p = "${formatted}";\nconst q = "${nonDrama555}";\n`,
+      );
+      expect(spawnSync('git', ['add', 'test/bad.test.ts'], { cwd: root }).status).toBe(0);
+      const r = runPrivacy(root, ['--staged']);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('HARDCODED US PHONE NUMBER in test/bad.test.ts (line(s): 1,2,3)');
+      expect(r.stderr).not.toContain(compact11);
+      expect(r.stderr).not.toContain(formatted);
+
+      // Overwriting the working tree without re-staging must NOT hide a staged phone number.
+      writeFileSync(join(root, 'test/bad.test.ts'), 'const redacted = "415-555-0199";\n');
+      const rStagedStillFails = runPrivacy(root, ['--staged']);
+      expect(rStagedStillFails.status).toBe(1);
+      expect(rStagedStillFails.stderr).toContain('HARDCODED US PHONE NUMBER in test/bad.test.ts (line(s): 1,2,3)');
+      expect(spawnSync('git', ['add', 'test/bad.test.ts'], { cwd: root }).status).toBe(0);
+      expect(runPrivacy(root, ['--staged']).status).toBe(0);
+
+      // JSONL and NDJSON fixtures under test/ and recipes/ are also scanned.
+      writeFileSync(join(root, 'test/fixtures/chat.jsonl'), `{"phone":"${formatted}"}\n`);
+      writeFileSync(join(root, 'recipes/stream.ndjson'), `{"phone":"${compact11}"}\n`);
+      expect(spawnSync('git', ['add', 'test/fixtures/chat.jsonl', 'recipes/stream.ndjson'], { cwd: root }).status).toBe(0);
+      const r2 = runPrivacy(root);
+      expect(r2.status).toBe(1);
+      expect(r2.stderr).toContain('HARDCODED US PHONE NUMBER in test/fixtures/chat.jsonl (line(s): 1)');
+      expect(r2.stderr).toContain('HARDCODED US PHONE NUMBER in recipes/stream.ndjson (line(s): 1)');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

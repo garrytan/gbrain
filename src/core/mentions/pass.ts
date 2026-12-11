@@ -60,7 +60,7 @@ import type { BrainEngine, LinkBatchInput } from '../engine.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { isCrossSourceLinksEnabled } from '../link-extraction.ts';
 import {
-  buildGazetteer, entryNameNorm, findMentionedEntities, gazetteerEntryKeys, tokenizeTitle,
+  buildGazetteer, entryNameNorm, findMentionedEntities, findMentionedEntitiesInPrepared, gazetteerEntryKeys, prepareMentionScan, tokenizeTitle,
   type FindMentionsOpts, type Gazetteer, type GazetteerEntry, type GazetteerEntryKey, type Mention,
 } from '../by-mention.ts';
 import { bodyBlocks, detachedValue } from '../page-body/segment-blocks.ts';
@@ -444,32 +444,79 @@ async function refreshAliases(engine: BrainEngine, managed: boolean, sourceId: s
  * statement never reads a whole source looking for a rare name). `through` is the last page id read when the deadline stopped the scan, null
  * when every page was read.
  */
-export async function pagesMatchingNames(engine: BrainEngine, sourceIds: string[], added: Gazetteer, allowCrossSource: boolean, deadline: number): Promise<{ ids: number[]; through: number | null }> {
-  // ASCII tokens: lower() in SQL agrees with the scanner's NFC+toLowerCase, so LIKE on them is a superset. #10529: a name's
-  // pattern holds every ASCII token of it, in order (the scanner needs them adjacent), so a common longest word alone passes
-  // nothing. A name with no ASCII token scans every page in scope in JS.
-  const names = [...added.values()].flat().map(e => e.tokens.filter(t => /^[\x20-\x7e]+$/.test(t)));
-  const ascii = names.every(tokens => tokens.length > 0);
-  const patterns = [...new Set(names.map(tokens => `%${tokens.map(t => t.replace(/[\\%_]/g, m => `\\${m}`)).join('%')}%`))];
+/**
+ * Shared bounded scanner behind `pagesMatchingNames` and multi-source `saveAllEntries` (#10644 part 2):
+ *   1. Keeps each statement bounded to `PREFILTER_BATCH` (500) page ids so deadlines stop cleanly at batch edges.
+ *   2. When `scopeAllSources` is true (cross-source pass covering every source), omits `source_id = ANY($1::text[])`
+ *      so Postgres walks `pages_pkey` in O(500) per batch instead of BitmapOr+Sort over 1,400 source ids.
+ *   3. Returns only matched rows plus 1 sentinel row per non-matching window (cutting wire payload ~500x) and stops
+ *      immediately when a window has fewer than `PREFILTER_BATCH` rows.
+ */
+export async function pagesMatchingNames(
+  engine: BrainEngine,
+  sourceIds: string[],
+  added: Gazetteer,
+  allowCrossSource: boolean,
+  deadline: number,
+  scopeAllSources = false,
+  onSqlRow?: (row: { id: number; slug: string; source_id: string; body_storage: string; body: string }) => void,
+): Promise<{ ids: number[]; through: number | null }> {
+  if (added.size === 0) return { ids: [], through: null };
   const out: number[] = [];
+  const names = [...added.values()].flat().map(e => e.tokens.filter(t => /^[\x20-\x7e]+$/.test(t)));
+  const ascii = names.length > 0 && names.every(tokens => tokens.length > 0);
+  const patterns = [...new Set(names.map(tokens => `%${tokens.map(t => t.replace(/[\\%_]/g, m => `\\${m}`)).join('%')}%`))];
+  const windowWhere = scopeAllSources
+    ? 'deleted_at IS NULL AND id > $1 ORDER BY id LIMIT $2'
+    : 'deleted_at IS NULL AND source_id = ANY($1::text[]) AND id > $2 ORDER BY id LIMIT $3';
+  const patParam = scopeAllSources ? '$3' : '$4';
   let after = 0;
   for (;;) {
     if (Date.now() > deadline) return { ids: out, through: after };
-    const rows = await engine.executeRaw<{ id: number; slug: string; source_id: string; body_storage: string; body: string | null; mention_ignore: unknown }>(
-      `SELECT p.id, p.slug, p.source_id, p.body_storage,
-              CASE WHEN ${ascii ? `p.body_storage = 'segmented' OR lower(COALESCE(p.title, '') || ' ' || COALESCE(p.compiled_truth, '') || ' ' || COALESCE(p.timeline, '')) LIKE ANY($4::text[])` : 'true'}
-                   THEN COALESCE(p.title, '') || E'\\n\\n' || COALESCE(p.compiled_truth, '') || E'\\n\\n' || COALESCE(p.timeline, '') END AS body,
-              p.frontmatter->'mention_ignore' AS mention_ignore
-         FROM (SELECT id FROM pages WHERE deleted_at IS NULL AND source_id = ANY($1::text[]) AND id > $2 ORDER BY id LIMIT $3) w
-         JOIN pages p ON p.id = w.id ORDER BY p.id`,
-      ascii ? [sourceIds, after, PREFILTER_BATCH, patterns] : [sourceIds, after, PREFILTER_BATCH]);
+    const sql = ascii
+      ? `WITH w AS (
+           SELECT id FROM pages WHERE ${windowWhere}
+         ), matched AS (
+           SELECT p.id, p.slug, p.source_id, p.body_storage,
+                  COALESCE(p.title, '') || E'\\n\\n' || COALESCE(p.compiled_truth, '') || E'\\n\\n' || COALESCE(p.timeline, '') AS body,
+                  p.frontmatter->'mention_ignore' AS mention_ignore
+             FROM pages p
+            WHERE p.id IN (SELECT id FROM w)
+              AND (p.body_storage = 'segmented'
+                   OR lower(COALESCE(p.title, '') || ' ' || COALESCE(p.compiled_truth, '') || ' ' || COALESCE(p.timeline, '')) LIKE ANY(${patParam}::text[]))
+         )
+         SELECT id, slug, source_id, body_storage, body, mention_ignore,
+                (SELECT max(id) FROM w) AS window_max_id, (SELECT count(*)::int FROM w) AS window_count
+           FROM matched
+         UNION ALL
+         SELECT max(id), '', '', '', NULL, NULL::jsonb, max(id), count(*)::int
+           FROM w HAVING count(*) > 0 AND NOT EXISTS (SELECT 1 FROM matched)
+         ORDER BY id`
+      : `SELECT p.id, p.slug, p.source_id, p.body_storage,
+                COALESCE(p.title, '') || E'\\n\\n' || COALESCE(p.compiled_truth, '') || E'\\n\\n' || COALESCE(p.timeline, '') AS body,
+                p.frontmatter->'mention_ignore' AS mention_ignore,
+                NULL::int AS window_max_id, NULL::int AS window_count
+           FROM (SELECT id FROM pages WHERE ${windowWhere}) w
+           JOIN pages p ON p.id = w.id ORDER BY p.id`;
+    const baseParams = scopeAllSources ? [after, PREFILTER_BATCH] : [sourceIds, after, PREFILTER_BATCH];
+    const rows = await engine.executeRaw<{ id: number; slug: string; source_id: string; body_storage: string; body: string | null; mention_ignore: unknown; window_max_id: number | null; window_count: number | null }>(
+      sql,
+      ascii ? [...baseParams, patterns] : baseParams,
+    );
     if (!rows.length) break;
-    after = rows[rows.length - 1]!.id;
     for (const r of rows) {
       if (r.body === null) continue;
+      if (onSqlRow) { onSqlRow({ id: Number(r.id), slug: r.slug, source_id: r.source_id, body_storage: r.body_storage, body: r.body }); continue; }
       if (r.body_storage === 'segmented') { out.push(Number(r.id)); continue; }
       const hits = findMentionedEntities(r.body, added, { fromSlug: r.slug, fromSourceId: r.source_id, allowCrossSource });
       if (hits.length) out.push(Number(r.id));
+    }
+    if (ascii) {
+      after = Number(rows[0]!.window_max_id ?? rows[rows.length - 1]!.id);
+      if (Number(rows[0]!.window_count ?? 0) < PREFILTER_BATCH) break;
+    } else {
+      after = Number(rows[rows.length - 1]!.id);
+      if (rows.length < PREFILTER_BATCH) break;
     }
   }
   return { ids: out, through: null };
@@ -514,60 +561,151 @@ function entryKey(e: GazetteerEntry | GazetteerEntryKey): string {
  * marked due as well, so the save never waits on a scan longer than a run and
  * the reconcile picks those pages up in resumable batches.
  */
-async function saveEntries(engine: BrainEngine, sourceId: string, gazetteer: Gazetteer, scopeSources: string[], allowCrossSource: boolean, deadline: number): Promise<boolean> {
-  const current = gazetteerEntryKeys(gazetteer).filter(k => k.source_id === sourceId);
-  const read = async (db: Pick<BrainEngine, 'executeRaw'>) => (await db.executeRaw<GazetteerEntryKey>(
-    'SELECT source_id, name_norm, target_slug, case_sensitive FROM mention_gazetteer_entries WHERE source_id = $1', [sourceId]));
-  const before = await read(engine);
-  const beforeKeys = new Set(before.map(entryKey));
-  const currentKeys = new Set(current.map(entryKey));
-  const added = current.filter(k => !beforeKeys.has(entryKey(k)));
-  const removed = before.filter(k => !currentKeys.has(entryKey(k)));
-  if (!added.length && !removed.length) return true;
-  if (Date.now() > deadline) return false;
-  // The first save for a source marks the whole candidate scope due (cheap); later saves only affected pages.
-  const firstSave = before.length === 0;
-  let candidates: number[] = [];
-  let unscannedAfter: number | null = null;
-  if (!firstSave) {
-    const linked = removed.length ? await engine.executeRaw<{ id: number }>(
-      `SELECT DISTINCT l.from_page_id AS id FROM links l JOIN pages t ON t.id = l.to_page_id
-        WHERE t.source_id = $1 AND t.slug = ANY($2::text[]) AND l.link_source = 'mentions'`,
-      [sourceId, [...new Set(removed.map(k => k.target_slug))]]) : [];
-    const scanDeadline = deadline === Infinity ? Infinity : Date.now() + Math.max(0, deadline - Date.now()) / 2;
-    const matched = added.length || removed.length ? await pagesMatchingNames(engine, scopeSources,
-      scanGazetteer(gazetteer, added, removed), allowCrossSource, scanDeadline) : { ids: [], through: null };
-    candidates = [...new Set([...linked.map(r => Number(r.id)), ...matched.ids])];
-    unscannedAfter = matched.through;
+async function readSavedEntries(db: Pick<BrainEngine, 'executeRaw'>, sourceIds: string[]): Promise<GazetteerEntryKey[]> {
+  if (!sourceIds.length) return [];
+  return db.executeRaw<GazetteerEntryKey>(
+    'SELECT source_id, name_norm, target_slug, case_sensitive FROM mention_gazetteer_entries WHERE source_id = ANY($1::text[])',
+    [sourceIds],
+  );
+}
+
+interface PendingEntryDiff {
+  sourceId: string;
+  before: GazetteerEntryKey[];
+  beforeKeys: Set<string>;
+  added: GazetteerEntryKey[];
+  removed: GazetteerEntryKey[];
+  firstSave: boolean;
+  scopeSources: string[];
+}
+
+async function saveAllEntries(
+  engine: BrainEngine,
+  sources: string[],
+  gazetteer: Gazetteer,
+  allSources: string[],
+  allowCrossSource: boolean,
+  deadline: number,
+  onSource: (sourceId: string) => void,
+): Promise<Set<string>> {
+  const unsaved = new Set<string>();
+  const allKeys = gazetteerEntryKeys(gazetteer);
+  const currentBySource = new Map<string, GazetteerEntryKey[]>();
+  for (const k of allKeys) {
+    const list = currentBySource.get(k.source_id);
+    if (list) list.push(k); else currentBySource.set(k.source_id, [k]);
   }
-  return engine.transaction(async tx => {
-    await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [`gbrain:mention-entries:${sourceId}`]);
-    const locked = await read(tx);
-    // Another sweep saved first: its pages and generation are authoritative; this pass's scan fails its conditional publish.
-    if (locked.length !== before.length || locked.some(k => !beforeKeys.has(entryKey(k)))) return true;
-    if (removed.length) {
-      await tx.executeRaw(
-        `DELETE FROM mention_gazetteer_entries e USING unnest($2::text[], $3::text[], $4::text[]) AS x(n, t, c)
-          WHERE e.source_id = $1 AND e.name_norm = x.n AND e.target_slug = x.t AND e.case_sensitive = x.c::boolean`,
-        [sourceId, removed.map(k => k.name_norm), removed.map(k => k.target_slug), removed.map(k => String(k.case_sensitive))]);
+  const savedRows = await readSavedEntries(engine, sources);
+  const beforeBySource = new Map<string, GazetteerEntryKey[]>();
+  for (const row of savedRows) {
+    const list = beforeBySource.get(row.source_id);
+    if (list) list.push(row); else beforeBySource.set(row.source_id, [row]);
+  }
+  const diffs: PendingEntryDiff[] = [];
+  for (const sourceId of sources) {
+    const before = beforeBySource.get(sourceId) ?? [];
+    const current = currentBySource.get(sourceId) ?? [];
+    const beforeKeys = new Set(before.map(entryKey));
+    const currentKeys = new Set(current.map(entryKey));
+    const added = current.filter(k => !beforeKeys.has(entryKey(k)));
+    const removed = before.filter(k => !currentKeys.has(entryKey(k)));
+    if (!added.length && !removed.length) continue;
+    if (Date.now() > deadline) { unsaved.add(sourceId); continue; }
+    diffs.push({ sourceId, before, beforeKeys, added, removed, firstSave: before.length === 0, scopeSources: allowCrossSource ? allSources : [sourceId] });
+  }
+  if (!diffs.length) return unsaved;
+
+  // #10644 part 2: when cross-source mode is on and multiple non-firstSave sources changed,
+  // merge their changed entries into ONE shared corpus scan instead of walking all pages K times.
+  const sharedMatched = new Map<string, { ids: Set<number>; through: number | null }>();
+  const crossDiffs = allowCrossSource ? diffs.filter(d => !d.firstSave) : [];
+  if (crossDiffs.length > 1) {
+    onSource(crossDiffs[0]!.sourceId);
+    const mergedAdded = crossDiffs.flatMap(d => d.added);
+    const mergedRemoved = crossDiffs.flatMap(d => d.removed);
+    const scanDeadline = deadline === Infinity ? Infinity : Date.now() + Math.max(0, deadline - Date.now()) / 2;
+    const perSourceGaz = crossDiffs.map(d => ({
+      sourceId: d.sourceId,
+      gaz: scanGazetteer(gazetteer, d.added, d.removed),
+      ids: new Set<number>(),
+    }));
+    const byHeadToken = new Map<string, typeof perSourceGaz>();
+    for (const entry of perSourceGaz) {
+      sharedMatched.set(entry.sourceId, { ids: entry.ids, through: null });
+      for (const tok of entry.gaz.keys()) {
+        const list = byHeadToken.get(tok);
+        if (list) list.push(entry);
+        else byHeadToken.set(tok, [entry]);
+      }
     }
-    if (added.length) {
-      await tx.executeRaw(
-        `INSERT INTO mention_gazetteer_entries (source_id, name_norm, target_slug, case_sensitive)
-         SELECT $1, n, t, c::boolean FROM unnest($2::text[], $3::text[], $4::text[]) AS x(n, t, c) ON CONFLICT DO NOTHING`,
-        [sourceId, added.map(k => k.name_norm), added.map(k => k.target_slug), added.map(k => String(k.case_sensitive))]);
+    const { through } = await pagesMatchingNames(engine, allSources, scanGazetteer(gazetteer, mergedAdded, mergedRemoved), true, scanDeadline, true, row => {
+      if (row.body_storage === 'segmented') {
+        for (const entry of perSourceGaz) entry.ids.add(row.id);
+        return;
+      }
+      const prepared = prepareMentionScan(row.body);
+      if (prepared.tokens.length === 0) return;
+      const candidates = new Set<(typeof perSourceGaz)[number]>();
+      for (const tok of prepared.tokenSet) {
+        const list = byHeadToken.get(tok);
+        if (list) for (const entry of list) candidates.add(entry);
+      }
+      for (const entry of candidates) {
+        if (findMentionedEntitiesInPrepared(prepared, entry.gaz, { fromSlug: row.slug, fromSourceId: row.source_id, allowCrossSource: true }).length) {
+          entry.ids.add(row.id);
+        }
+      }
+    });
+    for (const entry of sharedMatched.values()) entry.through = through;
+  }
+
+  for (const d of diffs) {
+    onSource(d.sourceId);
+    if (Date.now() > deadline) { unsaved.add(d.sourceId); continue; }
+    let candidates: number[] = [];
+    let unscannedAfter: number | null = null;
+    if (!d.firstSave) {
+      const linked = d.removed.length ? await engine.executeRaw<{ id: number }>(
+        `SELECT DISTINCT l.from_page_id AS id FROM links l JOIN pages t ON t.id = l.to_page_id
+          WHERE t.source_id = $1 AND t.slug = ANY($2::text[]) AND l.link_source = 'mentions'`,
+        [d.sourceId, [...new Set(d.removed.map(k => k.target_slug))]]) : [];
+      const pre = sharedMatched.get(d.sourceId);
+      const matched = pre
+        ? { ids: [...pre.ids], through: pre.through }
+        : await pagesMatchingNames(engine, d.scopeSources, scanGazetteer(gazetteer, d.added, d.removed), allowCrossSource,
+          deadline === Infinity ? Infinity : Date.now() + Math.max(0, deadline - Date.now()) / 2, allowCrossSource);
+      candidates = [...new Set([...linked.map(r => Number(r.id)), ...matched.ids])];
+      unscannedAfter = matched.through;
     }
-    if (firstSave) {
-      await tx.executeRaw('UPDATE page_mention_state SET mention_revision = NULL WHERE source_id = ANY($1::text[])', [scopeSources]);
-    } else if (candidates.length || unscannedAfter !== null) {
-      await tx.executeRaw(
-        `UPDATE page_mention_state SET mention_revision = NULL
-          WHERE page_id = ANY($1::int[]) OR ($3::int IS NOT NULL AND source_id = ANY($2::text[]) AND page_id > $3::int)`,
-        [candidates, scopeSources, unscannedAfter]);
-    }
-    await writeStatus(tx, sourceId, { state: 'pending', bumpGeneration: true });
-    return true;
-  });
+    await engine.transaction(async tx => {
+      await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [`gbrain:mention-entries:${d.sourceId}`]);
+      const locked = await readSavedEntries(tx, [d.sourceId]);
+      // Another sweep saved first: its pages and generation are authoritative; this pass's scan fails its conditional publish.
+      if (locked.length !== d.before.length || locked.some(k => !d.beforeKeys.has(entryKey(k)))) return;
+      if (d.removed.length) {
+        await tx.executeRaw(
+          `DELETE FROM mention_gazetteer_entries e USING unnest($2::text[], $3::text[], $4::text[]) AS x(n, t, c)
+            WHERE e.source_id = $1 AND e.name_norm = x.n AND e.target_slug = x.t AND e.case_sensitive = x.c::boolean`,
+          [d.sourceId, d.removed.map(k => k.name_norm), d.removed.map(k => k.target_slug), d.removed.map(k => String(k.case_sensitive))]);
+      }
+      if (d.added.length) {
+        await tx.executeRaw(
+          `INSERT INTO mention_gazetteer_entries (source_id, name_norm, target_slug, case_sensitive)
+           SELECT $1, n, t, c::boolean FROM unnest($2::text[], $3::text[], $4::text[]) AS x(n, t, c) ON CONFLICT DO NOTHING`,
+          [d.sourceId, d.added.map(k => k.name_norm), d.added.map(k => k.target_slug), d.added.map(k => String(k.case_sensitive))]);
+      }
+      if (d.firstSave) {
+        await tx.executeRaw('UPDATE page_mention_state SET mention_revision = NULL WHERE source_id = ANY($1::text[])', [d.scopeSources]);
+      } else if (candidates.length || unscannedAfter !== null) {
+        await tx.executeRaw(
+          `UPDATE page_mention_state SET mention_revision = NULL
+            WHERE page_id = ANY($1::int[]) OR ($3::int IS NOT NULL AND source_id = ANY($2::text[]) AND page_id > $3::int)`,
+          [candidates, d.scopeSources, unscannedAfter]);
+      }
+      await writeStatus(tx, d.sourceId, { state: 'pending', bumpGeneration: true });
+    });
+  }
+  return unsaved;
 }
 
 async function readGenerations(engine: Pick<BrainEngine, 'executeRaw'>, sourceIds: string[], lock: boolean): Promise<Map<string, string>> {
@@ -754,11 +892,7 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
     }
     // With no time left a changed name list is not saved: its scan would only mark pages for a reconcile that cannot run.
     step = 'name list save';
-    const unsaved = new Set<string>();
-    for (const sourceId of sources) {
-      current = sourceId;
-      if (!await saveEntries(engine, sourceId, gazetteer, allowCrossSource ? allSources : [sourceId], allowCrossSource, deadline)) unsaved.add(sourceId);
-    }
+    const unsaved = await saveAllEntries(engine, sources, gazetteer, allSources, allowCrossSource, deadline, s => { current = s; });
     step = 'reconcile';
     for (const sourceId of sources) {
       current = sourceId;

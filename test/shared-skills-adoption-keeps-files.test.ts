@@ -169,13 +169,17 @@ for (const [name, url] of backends) {
       const reviewed = inventorySkillpack(f.root)!;
       writeFileSync(join(f.root, 'skills/alpha/SKILL.md'), skillMd('Unreviewed edit.'));
       const before = await headRow(f);
-      const raw = f.engine.executeRaw.bind(f.engine);
-      (f.engine as { executeRaw: unknown }).executeRaw = async (sql: string, ...rest: unknown[]) => {
+      const raw = f.engine.executeRaw;
+      (f.engine as { executeRaw: unknown }).executeRaw = async function (this: BrainEngine, sql: string, ...rest: unknown[]) {
         if (sql.startsWith('SELECT * FROM persistence_requests WHERE principal_kind')) writeFileSync(join(f.root, 'skills/alpha/SKILL.md'), skillMd('Reviewed edit.'));
-        return (raw as (...args: unknown[]) => Promise<unknown>)(sql, ...rest);
+        return (raw as (this: BrainEngine, ...args: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
       };
-      const outcome = await adoptSharedSkillpack(f.local, 'default', { expected_hashes: reviewed.hashes }).then(() => 'adopted', (error: { code?: string }) => error.code);
-      (f.engine as { executeRaw: unknown }).executeRaw = raw;
+      let outcome: string | undefined;
+      try {
+        outcome = await adoptSharedSkillpack(f.local, 'default', { expected_hashes: reviewed.hashes }).then(() => 'adopted', (error: { code?: string }) => error.code);
+      } finally {
+        delete (f.engine as { executeRaw?: unknown }).executeRaw;
+      }
       expect({ outcome, head: await headRow(f) }).toEqual({ outcome: 'local_conflict', head: before });
     }, url), 60_000);
 
@@ -255,7 +259,7 @@ for (const [name, url] of backends) {
     test('a queued adoption from an older release is refused on resume before it touches the checkout', () => fixture(async f => {
       await publishAlpha(f, [prose('Use the guide.', { depends_on: [REFERENCE] }), { path: REFERENCE, content: 'Guide body', file_class: 'reference' }]);
       const head = await headRow(f);
-      const [request] = await f.engine.executeRaw<Record<string, any>>("SELECT * FROM persistence_requests WHERE operation='put_skill' ORDER BY sequence DESC LIMIT 1");
+      const [request] = await f.engine.executeRaw<Record<string, any>>("SELECT * FROM persistence_requests WHERE operation IN ('put_skill','put_skill_git') ORDER BY sequence DESC LIMIT 1");
       const [pack] = await f.engine.executeRaw<{ revision: string }>('SELECT revision::text AS revision FROM shared_skill_packs WHERE source_id=$1', ['default']);
       const intent = typeof request.intent === 'string' ? JSON.parse(request.intent) : request.intent;
       const authority = typeof request.authority === 'string' ? JSON.parse(request.authority) : request.authority;

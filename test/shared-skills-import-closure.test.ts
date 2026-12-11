@@ -222,7 +222,7 @@ for (const [name, url] of backends) {
       await publishBoth(f);
       // A plain put_skill: an adoption's own loss check would refuse the widened copy in beta itself, which is not the case here.
       expect((await put(f, f.local, 'beta', [prose('beta', 'Now uses the guide.', [GUIDE]), guide(RESTRICTED)]) as { state?: string }).state).toBe('committed');
-      const [request] = await f.engine.executeRaw<Record<string, any>>("SELECT * FROM persistence_requests WHERE operation='put_skill' ORDER BY sequence DESC LIMIT 1");
+      const [request] = await f.engine.executeRaw<Record<string, any>>("SELECT * FROM persistence_requests WHERE operation IN ('put_skill','put_skill_git') ORDER BY sequence DESC LIMIT 1");
       const [pack] = await f.engine.executeRaw<{ revision: string }>('SELECT revision::text AS revision FROM shared_skill_packs WHERE source_id=$1', ['default']);
       const intent = typeof request.intent === 'string' ? JSON.parse(request.intent) : request.intent;
       const current = Object.fromEntries((await heads(f)).map(head => [head.name, head.revision]));
@@ -370,7 +370,7 @@ for (const [name, url] of backends) {
     // Value: protects=a request queued by an older release that shows a hidden skill's convention to readers is checked again before it touches the checkout; fails_when=resume publishes beta with alpha's guide; why_new=no check ran at prepare; seam=the request row is shaped like one an older release accepted, from this brain's own committed put_skill; no_claim=none
     test('a queued publication from an older release that shows a hidden convention to readers is refused on resume', () => fixture(async f => {
       await publishHidden(f, 'audience');
-      const [request] = await f.engine.executeRaw<Record<string, any>>("SELECT * FROM persistence_requests WHERE operation='put_skill' ORDER BY sequence DESC LIMIT 1");
+      const [request] = await f.engine.executeRaw<Record<string, any>>("SELECT * FROM persistence_requests WHERE operation IN ('put_skill','put_skill_git') ORDER BY sequence DESC LIMIT 1");
       const [pack] = await f.engine.executeRaw<{ revision: string }>('SELECT revision::text AS revision FROM shared_skill_packs WHERE source_id=$1', ['default']);
       const intent = typeof request.intent === 'string' ? JSON.parse(request.intent) : request.intent;
       const current = Object.fromEntries((await heads(f)).map(head => [head.name, head.revision]));
@@ -427,7 +427,7 @@ for (const [name, url] of backends) {
     // Value: protects=the same move queued by an older release is refused on resume before it touches the checkout; fails_when=prepare publishes beta with the guide after gamma's rebuild drops it; why_new=no check ran at prepare; seam=the request row is shaped like one an older release accepted, from this brain's own committed put_skill; no_claim=none
     test('a queued publication from an older release that moves a convention off a departing public holder is refused on resume', () => fixture(async f => {
       await publishDeparting(f);
-      const [request] = await f.engine.executeRaw<Record<string, any>>("SELECT * FROM persistence_requests WHERE operation='put_skill' ORDER BY sequence DESC LIMIT 1");
+      const [request] = await f.engine.executeRaw<Record<string, any>>("SELECT * FROM persistence_requests WHERE operation IN ('put_skill','put_skill_git') ORDER BY sequence DESC LIMIT 1");
       const [pack] = await f.engine.executeRaw<{ revision: string }>('SELECT revision::text AS revision FROM shared_skill_packs WHERE source_id=$1', ['default']);
       const intent = typeof request.intent === 'string' ? JSON.parse(request.intent) : request.intent;
       const current = Object.fromEntries((await heads(f)).map(head => [head.name, head.revision]));

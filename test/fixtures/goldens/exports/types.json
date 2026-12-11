@@ -8334,7 +8334,7 @@
         "kind": "function",
         "name": "extractStaleFromDB",
         "signature": [
-          "(engine: BrainEngine, opts: { dryRun: boolean; jsonMode: boolean; quiet?: boolean; includeFrontmatter?: boolean; sourceIdFilter?: string; catchUp: boolean; timeBudgetMs?: number; retryHeld?: boolean; signal?: AbortSignal; mentions?: boolean; slugs?: readonly string[]; maxPages?: number; }) => Promise<{ linksCreated: number; timelineCreated: number; pagesProcessed: number; staleRemaining: number; skippedMissingTarget?: number; skippedCrossSource?: number; skippedAttendanceIncomplete?: number; skippedChanged?: number; skippedConcurrentWrite?: number; skippedUnknownSource?: number; mentions?: MentionPassResult; linkFailed?: number; linkFailures?: LinkExtractionFailure[]; linkSystemic?: LinkExtractionSystemic[]; }>"
+          "(engine: BrainEngine, opts: { dryRun: boolean; jsonMode: boolean; quiet?: boolean; includeFrontmatter?: boolean; sourceIdFilter?: string; catchUp: boolean; timeBudgetMs?: number; retryHeld?: boolean; signal?: AbortSignal; mentions?: boolean; slugs?: readonly string[]; maxPages?: number; }) => Promise<{ linksCreated: number; timelineCreated: number; pagesProcessed: number; staleRemaining: number; skippedMissingTarget?: number; skippedCrossSource?: number; skippedAttendanceIncomplete?: number; skippedChanged?: number; skippedConcurrentWrite?: number; skippedLockBusy?: number; skippedUnknownSource?: number; mentions?: MentionPassResult; linkFailed?: number; linkFailures?: LinkExtractionFailure[]; linkSystemic?: LinkExtractionSystemic[]; }>"
         ]
       },
       {
@@ -13309,7 +13309,7 @@
           "block: { token_cap: number; tokenizer: string; }",
           "build: { args: string[]; rebuild_argv: string[] | null; ms: number; built_at: string; generation: number; }",
           "bundled_content_hash?: string | undefined",
-          "catalog: { name: string; catalog_hash: string; source: { kind: \"dir\" | \"bundled\" | \"json\" | \"claude_plugins\"; dirs?: string[]; stdin?: boolean; file?: string; snapshot?: \"source.json\"; bundled_skills?: number; claude_dir?: string; }; fingerprint_sha256: string | null; skill_count: number; skipped: SkippedSkill[]; scope: \"user\" | \"project\"; hints: \"shown\" | \"names_only\"; harness: string | null; routing: { file: string; rows: number; unmatched: number; stat: [string, number, number]; } | null; audiences?: 1; declared_jobs?: number; }",
+          "catalog: { name: string; catalog_hash: string; source: { kind: \"bundled\" | \"claude_plugins\" | \"dir\" | \"json\"; dirs?: string[]; stdin?: boolean; file?: string; snapshot?: \"source.json\"; bundled_skills?: number; claude_dir?: string; }; fingerprint_sha256: string | null; skill_count: number; skipped: SkippedSkill[]; scope: \"project\" | \"user\"; hints: \"names_only\" | \"shown\"; harness: string | null; routing: { file: string; rows: number; unmatched: number; stat: [string, number, number]; } | null; audiences?: 1; declared_jobs?: number; composes?: 1; }",
           "gbrain_commit: string | null",
           "gbrain_version: string",
           "index: { file: \"index.bin\"; index_hash: string; size: number; n_terms: number; n_postings: number; truncated_skills: number; }",
@@ -13352,7 +13352,7 @@
         "kind": "type",
         "name": "CatalogTurnOptions",
         "signature": [
-          "{ failOpen?: boolean | undefined; deadlineMs?: number | undefined; sessionTokenBudget?: number | undefined; loadHint?: string | undefined; readRoot?: string | undefined; audience?: \"owner\" | \"others\" | undefined; hidden?: readonly string[] | undefined; namesOnly?: boolean | undefined; explainTarget?: string | undefined; router?: boolean | \"openclaw\" | undefined; offline?: boolean | undefined; env?: NodeJS.ProcessEnv | undefined; now?: (() => number) | undefined; }"
+          "{ audience?: \"others\" | \"owner\"; failOpen?: boolean; deadlineMs?: number; sessionTokenBudget?: number; loadHint?: string; readRoot?: string; pathRouted?: boolean; hidden?: readonly string[]; preloaded?: readonly string[]; namesOnly?: boolean; explainTarget?: string; router?: boolean | \"openclaw\"; offline?: boolean; verifyDigest?: boolean; env?: NodeJS.ProcessEnv; now?: (() => number) | undefined; beforeExpandCompose?: ((primaryId: string) => void) | undefined; }"
         ]
       },
       {
@@ -13404,7 +13404,7 @@
         "kind": "variable",
         "name": "HARNESSES",
         "signature": [
-          "readonly [\"openclaw\", \"claude-code\", \"codex\", \"hermes\", \"qm\", \"pi\", \"cursor\"]"
+          "readonly [\"openclaw\", \"claude-code\", \"codex\", \"hermes\", \"qm\", \"pi\", \"cursor\", \"gemini\", \"muse\"]"
         ]
       },
       {
@@ -13454,7 +13454,7 @@
           "message: string",
           "name: string",
           "readonly code: ResolverErrorCode",
-          "readonly context: Record<string, string | number | boolean>",
+          "readonly context: ResolverContext",
           "readonly fix: ResolverFix",
           "stack?: string | undefined",
           "toJSON: () => { code: ResolverErrorCode; message: string; fix: { suggestion: string; command?: string; }; }",
@@ -13462,7 +13462,7 @@
         ],
         "name": "ResolverError",
         "signature": [
-          "new (code: ResolverErrorCode, message: string, fix: ResolverFix, context?: Record<string, string | number | boolean>) => ResolverError"
+          "new (code: ResolverErrorCode, message: string, fix: ResolverFix, context?: ResolverContext) => ResolverError"
         ],
         "statics": [
           "captureStackTrace: { (targetObject: object, constructorOpt?: Function): void; (targetObject: object, constructorOpt?: Function): void; (targetObject: object, constructorOpt?: Function): void; }",
@@ -13475,7 +13475,7 @@
         "kind": "type",
         "name": "ResolverErrorCode",
         "signature": [
-          "\"skill_catalog_mismatch\" | \"skill_catalog_too_large\" | \"skill_catalog_unknown\" | \"skill_index_incompatible\" | \"skill_index_locked\" | \"skill_index_missing\" | \"skill_index_removed\" | \"skill_resolve_invalid_input\" | \"skill_resolve_no_input\" | \"skill_resolve_timeout\" | \"skill_resolver_config_invalid\" | \"skill_resolver_internal\" | \"skill_source_invalid\" | \"skill_source_unreadable\""
+          "\"credential_backend_unavailable\" | \"credential_invalid_requirement\" | \"credential_provider_error\" | \"skill_catalog_mismatch\" | \"skill_catalog_too_large\" | \"skill_catalog_unknown\" | \"skill_index_incompatible\" | \"skill_index_locked\" | \"skill_index_missing\" | \"skill_index_removed\" | \"skill_resolve_invalid_input\" | \"skill_resolve_no_input\" | \"skill_resolve_timeout\" | \"skill_resolver_config_invalid\" | \"skill_resolver_internal\" | \"skill_source_invalid\" | \"skill_source_unreadable\""
         ]
       },
       {
@@ -13489,12 +13489,16 @@
         "kind": "interface",
         "members": [
           "catalog: string",
+          "compose_mode?: \"optional\" | \"required\" | undefined",
+          "composed_for?: string[] | undefined",
           "id: string",
-          "match_strength: MatchStrength",
+          "match_strength: MatchStrength | \"composed\"",
           "name: string",
           "path?: string | undefined",
           "reason: string",
+          "role?: string | undefined",
           "score: number",
+          "sections?: string[] | undefined",
           "summary: string"
         ],
         "name": "Suggestion"
@@ -13502,6 +13506,9 @@
       {
         "kind": "interface",
         "members": [
+          "activated?: { ctx: string; ids: string[]; } | undefined",
+          "activationOnly?: boolean | undefined",
+          "dep_suggested?: string[] | undefined",
           "history?: number | undefined",
           "picker_cache?: CacheReceipt | undefined",
           "reset: boolean",
@@ -13537,6 +13544,7 @@
           "budget_exhausted: boolean",
           "catalog: string | null",
           "catalog_hash: string | null",
+          "compose?: ComposeTurnReport | undefined",
           "deduped: string[]",
           "error?: TurnError | undefined",
           "gbrain_version: string",

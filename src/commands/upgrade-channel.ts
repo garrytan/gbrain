@@ -12,6 +12,7 @@ import { setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts'
 import { opError } from '../core/ops/contract.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { invalidChannelMessage, resolveReleaseChannel, type ChannelResolution } from '../core/self-upgrade.ts';
+import { rawPackageUrlForSpec } from '../core/bun-floor.ts';
 import { parseChannelArg, resolveStableRelease, stableFailureAction, stableFailureFix, stableFailureMessage, type StableFailure } from '../core/stable-channel.ts';
 
 export type StableTarget = { version: string; commit: string };
@@ -90,4 +91,44 @@ export async function runUpgradeDryRun(args: readonly string[], json: boolean): 
     : `gbrain ${VERSION} is ahead of stable (${target}); nothing would change.`);
   console.log('Dry run: nothing was changed.');
   return true;
+}
+
+// Only `#stable` pins the release-gated stable branch; `#latest-stable` is already the moving alpha tag (#6828).
+const UPSTREAM_STABLE_CHANNEL_PACKAGE_URL = 'https://raw.githubusercontent.com/garrytan/gbrain/stable/package.json';
+
+/** #8790: returns the trimmed spec when it pins the upstream #stable channel ref. */
+export function upstreamChannelPin(spec: string | null): string | null {
+  const trimmed = spec?.trim();
+  if (!trimmed) return null;
+  const packageUrl = rawPackageUrlForSpec(trimmed);
+  return packageUrl === UPSTREAM_STABLE_CHANNEL_PACKAGE_URL ? trimmed : null;
+}
+
+export type AlphaChannelPinDecision =
+  | { kind: 'replace'; target: string; channelPin: string }
+  | { kind: 'current' }
+  | { kind: 'refused' };
+
+/** #8790: plan how `gbrain upgrade --channel alpha` escapes an upstream #stable pin. */
+export function resolveAlphaChannelPin(
+  channelPin: string,
+  requested: string | null,
+  oldVersion: string,
+  probeTag: (v: string) => 'published' | 'not_published' | 'unknown',
+  latestPublished: () => string | null,
+): AlphaChannelPinDecision {
+  const target = requested ? (probeTag(requested) === 'published' ? requested : null) : latestPublished();
+  if (!target) {
+    console.error(requested
+      ? `gbrain v${requested} is not a published release tag; the channel-pinned install (${channelPin}) was left unchanged.`
+      : `Could not resolve the latest published release from GitHub; the channel-pinned install (${channelPin}) was left unchanged.`);
+    setCliExitVerdict(1);
+    return { kind: 'refused' };
+  }
+  if (!isNewerVersion(oldVersion, target)) {
+    console.log(`No newer published release than gbrain ${oldVersion}; the channel-pinned install is unchanged.`);
+    return { kind: 'current' };
+  }
+  console.log(`The global install is pinned to ${channelPin}; replacing it with v${target} on alpha.`);
+  return { kind: 'replace', target, channelPin };
 }

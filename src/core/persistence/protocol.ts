@@ -76,6 +76,15 @@ export function isPersistenceDeclaration(statement: string): boolean {
 
 export const PERSISTENCE_PROTOCOL_PREDICATE = "set_config('gbrain.persistence_protocol','2',true)='2'";
 
+/** #10357: a consumer that executes multi-file skill_bundle Git effects; older protocol-2 workers would treat them as single-file effects or drop Git durability. */
+export const SKILL_BUNDLE_GIT_CAPABILITY = 'skill_bundle_git_1';
+export function isSkillGitOperation(operation: string): operation is 'put_skill_git' | 'delete_skill_git' {
+  return operation === 'put_skill_git' || operation === 'delete_skill_git';
+}
+export function canonicalSkillOperation(operation: string): string {
+  return operation === 'put_skill_git' ? 'put_skill' : operation === 'delete_skill_git' ? 'delete_skill' : operation;
+}
+
 export function assertMutationProtocol(row: Pick<WriteRequest, 'target_kind' | 'protocol_version'>): void {
   if (((row.target_kind ?? 'page') === 'page' && (row.protocol_version ?? 1) === 1)
     || (row.target_kind === 'skill_bundle' && row.protocol_version === 2)) return;

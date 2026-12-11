@@ -233,6 +233,38 @@ describe('loadRegistry — cache fallback', () => {
     }
   });
 
+  test('#9066: HTTP 404 on DEFAULT_REGISTRY_URL throws registry_not_found instead of misleading network error', async () => {
+    const fetchImpl = makeFetchImpl({
+      [DEFAULT_REGISTRY_URL]: { body: 'Not Found', status: 404, ok: false },
+    });
+    try {
+      await loadRegistry({ url: DEFAULT_REGISTRY_URL, cacheDir, fetchImpl });
+      throw new Error('should have thrown');
+    } catch (err) {
+      const rerr = err as RegistryClientError;
+      expect(rerr.code).toBe('registry_not_found');
+      expect(rerr.message).toContain('404');
+      expect(rerr.message).not.toContain('First-run installs require network');
+      expect(rerr.message).toContain('--url');
+    }
+  });
+
+  test('#9066: HTTP 503 with no cache throws registry_http_error instead of no_cache_no_network', async () => {
+    const url = 'https://example.com/registry.json';
+    const fetchImpl = makeFetchImpl({
+      [url]: { body: 'Service Unavailable', status: 503, ok: false },
+    });
+    try {
+      await loadRegistry({ url, cacheDir, fetchImpl });
+      throw new Error('should have thrown');
+    } catch (err) {
+      const rerr = err as RegistryClientError;
+      expect(rerr.code).toBe('registry_http_error');
+      expect(rerr.message).toContain('503');
+      expect(rerr.message).not.toContain('First-run installs require network');
+    }
+  });
+
   test('noNetwork=true uses cache when present', async () => {
     const url = 'https://example.com/registry.json';
     const eurl = 'https://example.com/endorsements.json';

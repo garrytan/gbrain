@@ -65,7 +65,7 @@ No brain connection is needed.
   --claude-plugins <dir>  the skills of the enabled user-scope Claude Code plugins under
                      <dir> (~/.claude), named <plugin>:<skill>
   --routing <file>   one RESOLVER-style routing table; rows add trigger text to skills
-  --harness <h>      openclaw, claude-code, codex, hermes, qm, pi or cursor (recorded in the receipt)
+  --harness <h>      openclaw, claude-code, codex, hermes, qm, pi, cursor, gemini or muse (recorded in the receipt)
   --scope project    a cloned repository's skills: blocks show ids and names only
   --session <id>     status: that session's turn count and token budget
 
@@ -87,8 +87,8 @@ and no brain connection is needed.
   --text <t>           the user message (or send turn JSON with --input-json -)
   --session <id>       the harness session: suggestions are not repeated within it, and its
                        block tokens are capped by skills.resolver.session_token_budget (8000)
-  --harness <h>        picks the load line: openclaw, claude-code, codex, hermes, qm, pi or cursor
-  --top-k <n>          at most n suggestions (1-8, default 5)
+  --harness <h>        picks the load line: openclaw, claude-code, codex, hermes, qm, pi, cursor, gemini or muse
+  --top-k <n>          at most n primary matches (1-8, default 5); composed dependencies may add suggestions
   --exclude <ids>      comma-separated skill ids to leave out
   --min-match <s>      drop candidates weaker than this match: named, name, triggers,
                        routing, description or body (default: every match). It filters;

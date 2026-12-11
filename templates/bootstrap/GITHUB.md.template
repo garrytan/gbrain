@@ -15,6 +15,12 @@ remain private.
   persistence is enabled, a git post-commit hook auto-pushes each commit and a
   30-minute pull job keeps multi-machine checkouts fresh. Run it by hand after
   meaningful changes on any harness.
+- **Managed canonical worktree exception:** if `gbrain sources push` refuses with
+  `writer_coordinator_required`, this checkout is owned by the persistence writer —
+  do not retry `gbrain sources push`. Save brain pages through `put_page` / capture
+  (the writer commits and pushes them), check sync state with
+  `gbrain sources writer status --probe --json`, and use `gbrain git commit-push`
+  for non-page repo files.
 - **If a push is blocked:** the scan names the file and pattern out loud. Fix or
   allowlist deliberately — never force past it silently.
 - **Honest forget semantics:** git history is append-only. Deleting a line from a

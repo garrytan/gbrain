@@ -6,6 +6,7 @@
 import type { BrainEngine } from '../core/engine.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import { RELINK_DEFAULT_LIMIT, RELINK_DEFAULT_MAX_USD, runFactsRelink, type RelinkOptions, type RelinkReport } from '../core/facts/relink.ts';
+import { NON_NAME_TOKENS_ENV_VAR, parseNonNameTokens } from '../core/facts/subject-infer.ts';
 import { RELINK_REASONS, type RelinkReason } from '../core/facts/relink-reasons.ts';
 import { CONVERSATION_RELINK_PAGES, runConversationRelink, type ConversationRelinkReport } from '../core/facts/conversation-relink.ts';
 import { runOwnerFactRelink, runOwnerMoveEntity } from '../core/facts/owner-relink.ts';
@@ -81,7 +82,8 @@ gbrain facts retry-dead --clear <key>|--all [--json]
 interface ParsedArgs { opts: Omit<RelinkOptions, 'config'>; json: boolean; error?: string }
 
 function parseRelinkArgs(args: string[], sourceId: string): ParsedArgs {
-  const opts: Omit<RelinkOptions, 'config'> = { sourceId, maxUsd: RELINK_DEFAULT_MAX_USD };
+  const envTokens = [...parseNonNameTokens(process.env[NON_NAME_TOKENS_ENV_VAR])];
+  const opts: Omit<RelinkOptions, 'config'> = { sourceId, maxUsd: RELINK_DEFAULT_MAX_USD, ...(envTokens.length ? { nonNameTokens: envTokens } : {}) };
   let json = false;
   const value = (i: number, flag: string): string => {
     const v = args[i + 1];
@@ -165,9 +167,13 @@ export function formatRelinkReport(report: RelinkReport, args: string[]): string
       lines.push(`  ${d.kind}: stop_reason=${d.stop_reason}, output_tokens=${tokens}, max_tokens=${d.max_tokens}, response_chars=${d.response_chars}${retryTag}${preview}`);
     }
   }
+  if (report.vetoed_tokens?.length) {
+    const top = report.vetoed_tokens.slice(0, 10).map(v => `${v.token} (${v.count})`).join(', ');
+    lines.push(`Top vetoed tokens: ${top}`);
+  }
   for (const [outcome, list] of Object.entries(report.examples)) {
     lines.push(`Examples (${outcome}):`);
-    for (const e of list) lines.push(`  #${e.id} ${e.fact}${e.target ? ` -> ${e.target}` : ''}`);
+    for (const e of list) lines.push(`  #${e.id} ${e.fact}${e.target ? ` -> ${e.target}` : ''}${e.vetoed_by?.length ? ` [vetoed by: ${e.vetoed_by.join(', ')}]` : ''}`);
   }
   if (report.stopped) lines.push(`Stopped early: ${report.stopped}.`);
   const next = continuation(report, args);

@@ -933,15 +933,182 @@ function hasKatakanaMatchBoundary(
  * returned mention offsets index into the ORIGINAL text not the stripped
  * text — useful for downstream debugging tools).
  */
+/**
+ * #9741: blank out non-prose link syntax before mention tokenizing while keeping
+ * exact 1-to-1 character offsets and preserving visible display text:
+ *   - Piped wikilink target `[[target|Display]]` -> blanks `[[target|`, keeps `Display`
+ *   - Unpiped wikilink target `[[target]]` -> blanks `[[target]]`
+ *   - Markdown link/image destination `](...)` -> handles balanced parentheses and `<...>`
+ *   - Bare URLs (`https://...`, `http://...`, `www....`) -> handles balanced parentheses
+ */
+function maskLinkSyntax(text: string): string {
+  if (!text || !/(\[\[|\]\(|https?:\/\/|www\.)/i.test(text)) return text;
+  // Iterate UTF-16 code units so indices stay 1-to-1 with text.slice and Mention.offset even around surrogate pairs/emoji.
+  const chars = text.split('');
+  const len = chars.length;
+  const blankRange = (start: number, end: number) => {
+    for (let k = start; k < end; k++) if (chars[k] !== '\n') chars[k] = ' ';
+  };
+  let noBracketCloseUntil = -1;
+  let noParenCloseUntil = -1;
+  // Per-line closing-paren suffix info & linear scan budget so malformed '](...)' lines stay O(N) even with trailing ')'.
+  let lineEnd = -1;
+  let lineCloses = 0;
+  let lineClosePos = -1;
+  let lineFailedBudget = 0;
+  const ensureLineParenStats = (at: number) => {
+    if (at < lineEnd) {
+      while (lineClosePos < at) {
+        if (chars[lineClosePos] === ')') lineCloses--;
+        lineClosePos++;
+      }
+      return;
+    }
+    let end = at;
+    let closes = 0;
+    while (end < len && chars[end] !== '\n') {
+      if (chars[end] === ')') closes++;
+      end++;
+    }
+    lineEnd = end;
+    lineCloses = closes;
+    lineClosePos = at;
+    lineFailedBudget = Math.max(4096, (end - at) * 4);
+  };
+  let i = 0;
+  while (i < len) {
+    // 1. Wikilinks: [[target]] or [[target|display]] on a single line (O(N): cache failed scan to EOL).
+    if (chars[i] === '[' && i + 1 < len && chars[i + 1] === '[' && i >= noBracketCloseUntil) {
+      let j = i + 2;
+      let pipe = -1;
+      let closed = -1;
+      let nestedOpen = -1;
+      while (j < len && chars[j] !== '\n') {
+        if (chars[j] === '[' && j + 1 < len && chars[j + 1] === '[') { nestedOpen = j; break; }
+        if (chars[j] === '|' && pipe === -1) pipe = j;
+        if (chars[j] === ']' && j + 1 < len && chars[j + 1] === ']') { closed = j + 2; break; }
+        j++;
+      }
+      if (nestedOpen !== -1) {
+        i += 2;
+        continue;
+      }
+      if (closed !== -1) {
+        if (pipe !== -1) {
+          blankRange(i, pipe + 1);
+          i = pipe + 1;
+        } else {
+          // Blank slug/path targets ([[notes/foo]], [[widget-co-launch]]); leave plain [[Title]] visible.
+          const target = text.slice(i + 2, closed - 2).trim();
+          if (target.includes('/') || /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(target)) {
+            blankRange(i, closed);
+          }
+          i = closed;
+        }
+        continue;
+      }
+      noBracketCloseUntil = j;
+    }
+    // 2. Markdown link/image destination: ](...) with balanced parens and optional <...> / whitespace-preceded quoted title.
+    if (chars[i] === ']' && i + 1 < len && chars[i + 1] === '(' && i >= noParenCloseUntil) {
+      ensureLineParenStats(i + 2);
+      if (lineCloses === 0 || lineFailedBudget <= 0) {
+        noParenCloseUntil = lineEnd;
+      } else {
+        let j = i + 2;
+        let depth = 1;
+        let inAngle = false;
+        let quote: string | null = null;
+        let closesLeft = lineCloses;
+        while (j < lineEnd && depth > 0 && depth <= closesLeft) {
+          const ch = chars[j]!;
+          if (ch === '\\' && j + 1 < lineEnd) {
+            if (chars[j + 1] === ')') closesLeft--;
+            j += 2;
+            continue;
+          }
+          if (ch === ')') closesLeft--;
+          if (quote) {
+            if (ch === quote) quote = null;
+          } else if (inAngle) {
+            if (ch === '>') inAngle = false;
+          } else if (ch === '<' && j === i + 2) {
+            inAngle = true;
+          } else if ((ch === '"' || ch === "'") && j > i + 2 && /\s/.test(chars[j - 1]!)) {
+            quote = ch;
+          } else if (ch === '(') {
+            depth++;
+          } else if (ch === ')') {
+            depth--;
+          }
+          j++;
+        }
+        if (depth === 0) {
+          blankRange(i + 1, j);
+          i = j;
+          continue;
+        }
+        lineFailedBudget -= (j - (i + 2)) + 1;
+        if (lineFailedBudget <= 0) noParenCloseUntil = lineEnd;
+      }
+    }
+    // 3. Bare URLs: https://..., http://..., www.... with balanced parentheses.
+    if ((i === 0 || !/[A-Za-z0-9_]/.test(chars[i - 1]!)) && (chars[i] === 'h' || chars[i] === 'H' || chars[i] === 'w' || chars[i] === 'W')) {
+      const slice = text.slice(i, i + 8).toLowerCase();
+      if (slice.startsWith('https://') || slice.startsWith('http://') || slice.startsWith('www.')) {
+        let j = i;
+        let parenDepth = 0;
+        while (j < len) {
+          const ch = chars[j]!;
+          if (/\s/.test(ch) || ch === '<' || ch === '>' || ch === ']' || ch === '"' || ch === "'") break;
+          if (ch === '(') { parenDepth++; j++; continue; }
+          if (ch === ')') {
+            if (parenDepth === 0) break;
+            parenDepth--;
+            j++;
+            continue;
+          }
+          j++;
+        }
+        blankRange(i, j);
+        i = j;
+        continue;
+      }
+    }
+    i++;
+  }
+  return chars.join('');
+}
+
+export interface PreparedMentionScan {
+  stripped: string;
+  tokens: ReturnType<typeof tokenizeForScan>;
+  tokenSet: ReadonlySet<string>;
+}
+
+export function prepareMentionScan(text: string): PreparedMentionScan {
+  if (!text) return { stripped: '', tokens: [], tokenSet: new Set() };
+  const stripped = maskLinkSyntax(stripCodeBlocks(text, { onHtmlComment: () => {} }));
+  const tokens = tokenizeForScan(stripped);
+  return { stripped, tokens, tokenSet: new Set(tokens.map(t => t.text)) };
+}
+
 export function findMentionedEntities(
   text: string,
   gazetteer: Gazetteer,
   opts: FindMentionsOpts,
 ): Mention[] {
   if (!text || gazetteer.size === 0) return [];
-  const stripped = stripCodeBlocks(text, { onHtmlComment: () => {} });
-  const tokens = tokenizeForScan(stripped);
-  if (tokens.length === 0) return [];
+  return findMentionedEntitiesInPrepared(prepareMentionScan(text), gazetteer, opts);
+}
+
+export function findMentionedEntitiesInPrepared(
+  prepared: PreparedMentionScan,
+  gazetteer: Gazetteer,
+  opts: FindMentionsOpts,
+): Mention[] {
+  const { stripped, tokens } = prepared;
+  if (gazetteer.size === 0 || tokens.length === 0) return [];
   const scripts = entryScriptCache();
   const ignored = new Set((opts.ignoreNames ?? []).map(n => tokenizeTitle(n).join(' ')).filter(Boolean));
   // A case-sensitive entry matches only the original-case body text.
