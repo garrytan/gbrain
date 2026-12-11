@@ -2584,6 +2584,7 @@
     "models.auto_think",
     "models.brainstorm.judge",
     "models.chat",
+    "models.chronicle",
     "models.contextual_synopsis",
     "models.default",
     "models.dream.extract_atoms",

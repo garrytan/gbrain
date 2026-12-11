@@ -47,6 +47,7 @@ import { resolveFenceRepairModelWithSource } from '../core/fence-repair/model.ts
 import { resolveContentRepairModelWithSource } from '../core/content-repair/llm.ts';
 import { resolveFactsExtractionModel } from '../core/facts/extract.ts';
 import { resolveQuestionModelWithSource } from '../core/questions/model.ts';
+import { CHRONICLE_MODEL_KEY, resolveChronicleModelWithSource } from '../core/chronicle/model.ts';
 import {
   NIGHTLY_PROBE_EXTRACTOR_ROUTE,
   NIGHTLY_PROBE_READER_ROUTE,
@@ -105,6 +106,21 @@ const PER_TASK_KEYS: PerTaskModelRoute[] = [
     narrowResolver: resolveExtractAtomsModelWithSource,
   },
   { key: 'models.drift',                    tier: 'reasoning', description: 'Drift LLM judge (v0.29 scaffold)' },
+  {
+    key: CHRONICLE_MODEL_KEY,
+    tier: 'reasoning',
+    description: 'Life Chronicle event extraction judge (chronicle phase, chronicle-backfill)',
+    narrowResolver: async engine => {
+      const r = await resolveChronicleModelWithSource(engine);
+      if (r.source === 'config_key') return { model: r.model, source: 'config', label: `config: ${CHRONICLE_MODEL_KEY}` };
+      if (r.source === 'chat_config') return { model: r.model, source: 'tier_config', label: 'config: models.chat' };
+      return {
+        model: r.model,
+        source: r.source === 'tier_config' ? 'tier_config' : 'tier_default',
+        label: sourceLabel(r.source, { configKey: CHRONICLE_MODEL_KEY, tier: 'reasoning' }, 'tier.reasoning'),
+      };
+    },
+  },
   {
     key: STANDING_QUESTIONS_MODEL_KEY,
     tier: 'deep',

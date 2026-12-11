@@ -446,9 +446,9 @@ const chronicle_backfill: Operation = {
   },
   handler: async (ctx, p) => {
     const { runChronicleBackfill } = await import('../chronicle/backfill.ts');
-    const { getChatModel } = await import('../ai/gateway.ts');
+    const { resolveChronicleModel } = await import('../chronicle/model.ts');
     let model: string | undefined;
-    try { model = getChatModel(); } catch { model = undefined; }
+    try { model = await resolveChronicleModel(ctx.engine); } catch { model = undefined; }
     const scope = sourceScopeOpts(ctx);
     if (p.max_usd !== undefined && !(typeof p.max_usd === 'number' && Number.isFinite(p.max_usd) && p.max_usd > 0)) {
       throw invalidParam(ctx, 'chronicle_backfill', 'max_usd', 'chronicle_backfill: max_usd must be a positive number of US dollars.', { example: 5 });

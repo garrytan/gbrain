@@ -24,7 +24,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import type { PhaseResult, PhaseStatus } from '../cycle.ts';
-import { getChatModel, isAvailable } from '../ai/gateway.ts';
+import { isAvailable } from '../ai/gateway.ts';
 import { loadPricingOverrides, type PricingOverrides } from '../budget/budget-tracker.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { maintenancePreflight, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
@@ -39,6 +39,7 @@ import { claimChronicleRow, executeChronicleRow } from '../chronicle/execute.ts'
 import { retireOrphanedChronicleEvents } from '../chronicle/publish.ts';
 import { failExhaustedCampaignRows } from '../chronicle/campaign.ts';
 import { defaultJudge, type ChronicleDropReason, type ChronicleJudge } from '../chronicle/extract-events.ts';
+import { resolveChronicleModel } from '../chronicle/model.ts';
 import {
   RETIRE_REASONS, SUPERSEDED_EXTRACTION_SQL, chronicleDailyRemaining, decideChronicle, pruneChronicleReservations, upsertChronicleRow,
 } from '../chronicle/ledger.ts';
@@ -247,14 +248,14 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
   }
   const remainingCount = [...queues.values()].reduce((n, rows) => n + rows.length, 0);
   if (remainingCount > 0) {
-    const judge = opts.judge ?? (isAvailable('chat') ? defaultJudge(engine) : null);
+    const model = await resolveChronicleModel(engine);
+    const judge = opts.judge ?? (isAvailable('chat') ? defaultJudge(engine, model) : null);
     if (!judge) {
       if (Object.keys(sourceErrors).length) details.source_errors = sourceErrors;
       details.reason = 'no_chat_provider';
       details.fix = CHRONICLE_REASONS.no_chat_provider.fix();
       return result('skipped', `chronicle: no chat provider is configured; ${remainingCount} page(s) wait. ${details.fix.why}`, details);
     }
-    const model = getChatModel();
     const pricingOverrides = await loadPricingOverrides(engine);
     const gate = resolveExtractAtomsCostGate(model, null, pricingOverrides, { explicitBudget: settings.explicitBudget });
     const refused = await settleExtractAtomsCostGate(engine, 'brain', gate, { budgetCap: settings.jobBudgetUsd, extractModel: model, dryRun },
