@@ -19,6 +19,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // part7b-74-a1
   // part7b-74-a2
   // part7b-74-b
+  // The conversation-labels and redacted-facts preview reads: SELECTs over facts and pages, the same local scope.
+  'countLabelFacts', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'hasActiveAuditMarker', 'listRedactedFactCandidates', 'listProjectedFenceRows', 'listUnexpiredFactIds', 'readMaxFactRowNum',
   // part7b-74-c1
   // part7b-74-c2
   // part7b-76
@@ -322,6 +324,10 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   // part7b-74-a1
   // part7b-74-a2
   // part7b-74-b
+  lockFactRows: 'nothing: the lock is released when the call ends, so running it again repeats no write',
+  expireFactWithNote: 'listUnexpiredFactIds for that fact id',
+  expirePageFactsBySource: 'hasActiveAuditMarker for that page and those sources',
+  restoreRedactedFactTexts: 'listRedactedFactCandidates for those fact ids',
   // part7b-74-c1
   // part7b-74-c2
   // part7b-76

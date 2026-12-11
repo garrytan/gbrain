@@ -11,6 +11,18 @@ export const PART7B_MEMBERS = {
   // part7b-74-a1
   // part7b-74-a2
   // part7b-74-b
+  countLabelFacts: 'implemented',
+  listLabelFactCandidates: 'implemented',
+  listSegmentedLabelPages: 'implemented',
+  hasActiveAuditMarker: 'implemented',
+  listRedactedFactCandidates: 'implemented',
+  listProjectedFenceRows: 'implemented',
+  listUnexpiredFactIds: 'implemented',
+  readMaxFactRowNum: 'implemented',
+  lockFactRows: 'implemented',
+  expireFactWithNote: 'implemented',
+  expirePageFactsBySource: 'implemented',
+  restoreRedactedFactTexts: 'implemented',
   // part7b-74-c1
   // part7b-74-c2
   // part7b-76

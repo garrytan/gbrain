@@ -55,6 +55,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // part7b-74-a1
   // part7b-74-a2
   // part7b-74-b
+  'countLabelFacts', 'expireFactWithNote', 'expirePageFactsBySource', 'hasActiveAuditMarker', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'listUnexpiredFactIds', 'readMaxFactRowNum', 'lockFactRows', 'listProjectedFenceRows', 'listRedactedFactCandidates', 'restoreRedactedFactTexts',
   // part7b-74-c1
   // part7b-74-c2
   // part7b-76

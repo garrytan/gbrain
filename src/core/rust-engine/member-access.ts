@@ -26,6 +26,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74-a1
   // part7b-74-a2
   // part7b-74-b
+  'countLabelFacts', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'hasActiveAuditMarker', 'listRedactedFactCandidates', 'listProjectedFenceRows', 'listUnexpiredFactIds', 'readMaxFactRowNum',
   // part7b-74-c1
   // part7b-74-c2
   // part7b-76
@@ -352,6 +353,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74-a1
   // part7b-74-a2
   // part7b-74-b
+  'lockFactRows', 'expireFactWithNote', 'expirePageFactsBySource', 'restoreRedactedFactTexts',
   // part7b-74-c1
   // part7b-74-c2
   // part7b-76
