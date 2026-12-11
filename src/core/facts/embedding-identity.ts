@@ -3,7 +3,7 @@ import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { EMBED_MAX_CHARS } from '../ai/embed-batch-plan.ts';
 import { estimateTokens } from '../chunkers/token-estimate.ts';
 import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
-import { withdrawalCoversRowSplitSql } from './withdrawal-schema.ts';
+import { ownedMemorySubjectSql, withdrawalCoversRowSplitSql } from './withdrawal-schema.ts';
 
 // The canonical rule for whether a withdrawal covers a fact (access/member-facts.ts withdrawalCoversFactSql), so a claim
 // forgotten on the scope page or on an unbacked name key is never sent to the embedding provider again. It is split so
@@ -14,14 +14,27 @@ export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_
   AND (f.valid_until IS NULL OR f.valid_until>now())
   AND NOT (f.source = ANY($2::text[]))`;
 
+/**
+ * No withdrawal outside an owned memory page has fact `f`'s source, visibility and fingerprint `fpExpr`: the unbacked-
+ * entity arm for a fact on a name with no page. It leaves out subjectReachesUnbacked's NOT keyed test: a withdrawal
+ * the keyed arms reach is caught by the keyed anti-join first. The sublink is uncorrelated, so the planner hashes the
+ * ledger once and probes it per fact instead of rescanning it, and the gate in front keeps facts on a page-qualified
+ * or backed name from probing it at all.
+ */
+function unbackedLedgerMissSql(fpExpr: string, sourceIdExpr?: string): string {
+  return `NOT COALESCE((f.source_id, f.visibility, ${fpExpr}) IN (SELECT wu.source_id, wu.visibility, wu.fact_hash
+    FROM fact_withdrawals wu WHERE NOT ${ownedMemorySubjectSql('wu.subject')}${sourceIdExpr ? ` AND wu.source_id = ${sourceIdExpr}` : ''}), false)`;
+}
+
 // #6960 / #11350: one anti-join per fingerprint. Bulk scans pass fpAlias
 // (paired with factFingerprintsLateralSql) and use keyMatch: 'distinct' so
 // w.fact_hash is the sole hash-/merge-joinable equality on unanalyzed
 // fact_withdrawals tables; point UPDATEs and correlated SubPlans omit fpAlias
 // and keep '=' so fact_withdrawals_pkey keeps its (source_id, visibility)
-// index prefix. A bulk ('distinct') scan tests the unbacked-entity arm inside
-// its anti-join: behind an OR it would be a SubPlan that reads the ledger once
-// per fact. The bounded '=' probes keep the gate outside (withdrawalCoversRowSplitSql).
+// index prefix. A bulk ('distinct') scan gates the unbacked-entity arm on the
+// fact and tests it with a hashed sublink: the ledger is read once into a hash,
+// and only a fact on a name with no page probes it (unbackedLedgerMissSql).
+// The bounded '=' probes keep the gate outside too (withdrawalCoversRowSplitSql).
 export function notWithdrawnEmbeddingFactSql(
   fpAlias?: string,
   opts: { sourceIdExpr?: string; keyMatch?: 'distinct' | 'equal' } = {},
@@ -32,8 +45,9 @@ export function notWithdrawnEmbeddingFactSql(
       ? { fpExpr: `${fpAlias}.fp`, fpV1Expr: `${fpAlias}.fp_v1`, keyMatch: opts.keyMatch ?? 'distinct' }
       : { keyMatch: opts.keyMatch ?? 'equal' }),
   };
-  const unbacked = match.keyMatch === 'distinct'
-    ? notWithdrawnFactSql({ subjectSql: `${WITHDRAWAL_COVERS.rowUnbacked} AND ${WITHDRAWAL_COVERS.subjectReachesUnbacked}`, ...match })
+  const unbacked = match.keyMatch === 'distinct' && fpAlias
+    ? `(NOT ${WITHDRAWAL_COVERS.rowUnbacked} OR (${unbackedLedgerMissSql(`${fpAlias}.fp`, opts.sourceIdExpr)}
+      AND ${unbackedLedgerMissSql(`${fpAlias}.fp_v1`, opts.sourceIdExpr)}))`
     : `(NOT ${WITHDRAWAL_COVERS.rowUnbacked} OR ${notWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.subjectReachesUnbacked, ...match })})`;
   return `(${notWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.keyed, ...match })}
     AND ${unbacked})`;

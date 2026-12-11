@@ -12,11 +12,11 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { embedStaleFacts } from '../src/core/embed-facts.ts';
-import { countStaleFactEmbeddings, notWithdrawnEmbeddingFactSql } from '../src/core/facts/embedding-identity.ts';
-import { factFingerprintsLateralSql } from '../src/core/facts/withdrawal-join-sql.ts';
+import { countStaleFactEmbeddings } from '../src/core/facts/embedding-identity.ts';
 import { factWithdrawalSubjectSql, MEMBER_PAGE_PREFIX, SCOPE_PAGE_SLUG, withdrawalCoversFactSql } from '../src/core/access/member-facts.ts';
 import { readFactsEmbeddingDim } from '../src/core/embedding-dim-check.ts';
-import { FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../src/core/facts/insert-guard-schema.ts';
+import { FACT_INSERT_GUARD_FUNCTION_SQL, FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../src/core/facts/insert-guard-schema.ts';
+import { FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, ownedMemoryPageRowSql } from '../src/core/facts/withdrawal-schema.ts';
 import { MIGRATIONS, runMigrationSQL } from '../src/core/migrate.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -140,37 +140,90 @@ for (const backend of testBackends()) describe(`scope-page withdrawal vs embeddi
     expect(await backfill()).not.toContain(claim);
   });
 
-  test('the bulk eligibility scans never probe the withdrawal ledger once per fact (no per-row SubPlan on fact_withdrawals)', async () => {
-    const rows = await engine.executeRaw<Record<string, string>>(`EXPLAIN (COSTS OFF) SELECT count(*) FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
-      WHERE f.source_id = $1 AND ${notWithdrawnEmbeddingFactSql('fp')}`, [SOURCE]);
-    const lines = rows.map(r => String(Object.values(r)[0]));
-    const indent = (line: string) => line.length - line.trimStart().length;
-    const perRowProbes = lines.flatMap((line, i) => {
-      if (!/^\s*SubPlan\b/.test(line)) return [];
-      const body: string[] = [];
-      for (let j = i + 1; j < lines.length && indent(lines[j]) > indent(line); j++) body.push(lines[j]);
-      return body.filter(l => /\bon fact_withdrawals\b/.test(l));
+  /**
+   * Loads 1200 stale facts on `entity` and 200 unrelated withdrawals into their own source and returns, for each
+   * fact_withdrawals scan in the census's EXPLAIN ANALYZE, how many times it ran ('never' when it never did).
+   * `nestedLoops` forces the plan stale ledger statistics produce (a nested loop that rescans the ledger per fact).
+   */
+  async function censusLedgerScanLoops(source: string, entity: string, opts: { nestedLoops: boolean }): Promise<string[]> {
+    await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [source]);
+    await engine.executeRaw(`INSERT INTO facts (source_id, fact, kind, source, visibility, entity_slug)
+      SELECT $1, 'bulk claim ' || n, 'fact', 'notes', 'world', ${entity} FROM generate_series(1, 1200) n`, [source]);
+    await engine.executeRaw(`INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+      SELECT $1, 'world', 'people/sample-' || n, gbrain_fact_fingerprint('other claim ' || n) FROM generate_series(1, 200) n`, [source]);
+    await engine.executeRaw('ANALYZE facts');
+    await engine.executeRaw('ANALYZE fact_withdrawals');
+    let sql = '';
+    let params: unknown[] = [];
+    const capture = { executeRaw: (q: string, p: unknown[]) => { sql = q; params = p; return engine.executeRaw(q, p as never); } };
+    expect((await countStaleFactEmbeddings(capture as never, MODEL, dims, source)).count).toBe(1200);
+    const rows = await engine.transaction(async tx => {
+      if (opts.nestedLoops) for (const knob of ['enable_hashjoin', 'enable_mergejoin', 'enable_material']) await tx.executeRaw(`SET LOCAL ${knob} = off`);
+      return tx.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) ${sql}`, params as never);
     });
-    expect(perRowProbes).toEqual([]);
+    return rows.map(r => String(Object.values(r)[0])).filter(l => /\bon fact_withdrawals\b/.test(l))
+      .map(l => /never executed/.test(l) ? 'never' : (l.match(/loops=(\d+)/)?.[1] ?? '?'));
+  }
+  const perFact = (loops: string[]) => loops.filter(l => l !== 'never' && Number(l) > 1);
+
+  test('the census reads the withdrawal ledger once, not once per fact, for facts on a name with no page', async () => {
+    expect(perFact(await censusLedgerScanLoops(`${SOURCE}-bulk-unbacked`, `'ghost-' || n`, { nestedLoops: false }))).toEqual([]);
   });
 
-  test('the migration changes no fact row and upgrades a managed brain that holds a covered scope-page row', async () => {
+  test('the census adds no ledger scan for facts on a page-qualified name, even on the nested-loop plan of stale statistics', async () => {
+    // Only the keyed v2/v1 pair may run per fact on that plan (#11350 keeps that pair). The unbacked-name check is for
+    // facts on a name with no page, so it must not scan the ledger for these.
+    const loops = await censusLedgerScanLoops(`${SOURCE}-bulk-backed`, `'people/example'`, { nestedLoops: true });
+    expect(perFact(loops)).toHaveLength(2);
+  });
+
+  test('the migration changes no fact row, and on a managed brain that held the old guards it makes a re-saved scope claim expire', async () => {
     const migration = MIGRATIONS.find(m => m.name === 'scope_page_withdrawal_guards');
     expect(migration).toBeDefined();
-    const covered = 'a scope claim left active before the fix';
-    const coveredId = await placedFact(covered, 'memory/scope', null);
-    await withdraw('memory/scope', covered);
-    const before = await state(coveredId);
-    expect(before).toMatchObject({ covered: true, expired: false });
-    await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+    // The two withdrawal guards as they were before the fix: the canonical rule without its scope-page arm.
+    const scopeArm = (f: string) => ` OR (${ownedMemoryPageRowSql(f)} AND w.subject = ${f}.source_markdown_slug)`;
+    const oldBody = (sql: string, f: string) => {
+      const old = sql.split(scopeArm(f)).join('');
+      expect(old).not.toBe(sql);
+      expect(old).not.toContain("source_markdown_slug, '') = 'memory/scope'");
+      return old;
+    };
+    const insertRow = (tx: BrainEngine, claim: string) => tx.executeRaw<{ id: number; expired: boolean }>(
+      `INSERT INTO facts (source_id, fact, kind, confidence, source, visibility, notability, source_markdown_slug, entity_slug)
+       VALUES ($1, $2, 'fact', 1, 'notes', 'world', 'medium', 'memory/scope', NULL) RETURNING id, expired_at IS NOT NULL AS expired`, [SOURCE, claim]);
+    const deferredInsert = (claim: string) => engine.transaction(async tx => {
+      await tx.executeRaw(`SELECT set_config('${FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING}', 'on', true)`);
+      return Number((await insertRow(tx, claim))[0].id);
+    });
     try {
-      await runMigrationSQL(engine, migration!, migration!.sql);
-      await migration!.handler!(engine);
+      await engine.executeRaw(oldBody(FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL, 'NEW'));
+      await engine.executeRaw(oldBody(FACT_INSERT_GUARD_FUNCTION_SQL, 'n'));
+      // Before the fix: the claim forgotten on the scope page and saved there again is stored active, on both paths.
+      const covered = 'a scope claim saved active by the old guard';
+      await withdraw('memory/scope', covered);
+      const [legacy] = await insertRow(engine, covered);
+      expect(legacy.expired).toBe(false);
+      const legacyDeferred = await deferredInsert(covered);
+      expect(await state(legacyDeferred)).toMatchObject({ covered: true, expired: false });
+      const before = await state(Number(legacy.id));
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+      try {
+        await runMigrationSQL(engine, migration!, migration!.sql);
+        await migration!.handler!(engine);
+      } finally {
+        await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+      }
+      // The rows saved before the fix stay as they were (no row write on a managed brain); the backfill skips them.
+      expect(await state(Number(legacy.id))).toMatchObject({ covered: true, expired: false, last_written_at: before.last_written_at });
+      expect(await state(legacyDeferred)).toMatchObject({ covered: true, expired: false });
+      expect(await backfill()).not.toContain(covered);
+      // After the migration the same claim saved again on the scope page is stored expired, on both paths.
+      const [resaved] = await insertRow(engine, covered);
+      expect(resaved.expired).toBe(true);
+      expect(await state(await deferredInsert(covered))).toMatchObject({ covered: true, expired: true });
     } finally {
-      await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+      await engine.executeRaw(FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL);
+      await engine.executeRaw(FACT_INSERT_GUARD_FUNCTION_SQL);
     }
-    // The row stays as it was; the backfill skips it by the canonical rule, as for every row left active before the fix.
-    expect(await state(coveredId)).toMatchObject({ covered: true, expired: false, last_written_at: before.last_written_at });
-    expect(await backfill()).not.toContain(covered);
   });
 });

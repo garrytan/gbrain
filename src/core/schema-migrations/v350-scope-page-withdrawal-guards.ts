@@ -11,8 +11,9 @@ import { failClosedLedgerGuards } from '../guard-ledger-checks.ts';
 // the functions (re-creating their triggers would take an ACCESS EXCLUSIVE lock on facts); a guard another role owns is
 // left and named on stderr, never an abort, and every later migration run re-creates it once a role that owns it runs
 // (failClosedLedgerGuards reads each guard's marker). No row is read or written: a scope-page row saved active before
-// the fix stays as it is, and the embedding backfill and every withdrawal-aware read skip it by the canonical rule
-// (expiring it here would bypass the managed writer guard and the git-canonical fence).
+// the fix stays active (expiring it here would bypass the managed writer guard and the git-canonical fence). The
+// embedding backfill and census skip it by the canonical rule; reads that test only expired_at (search's saved-facts
+// match) still return it, as before the fix, until a managed repair expires such rows.
 export const v350: Migration = {
   version: 350,
   name: 'scope_page_withdrawal_guards',
