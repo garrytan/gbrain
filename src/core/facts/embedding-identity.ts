@@ -17,9 +17,10 @@ export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_
 /**
  * No withdrawal outside an owned memory page has fact `f`'s source, visibility and fingerprint `fpExpr`: the unbacked-
  * entity arm for a fact on a name with no page. It leaves out subjectReachesUnbacked's NOT keyed test: a withdrawal
- * the keyed arms reach is caught by the keyed anti-join first. The sublink is uncorrelated, so the planner hashes the
- * ledger once and probes it per fact instead of rescanning it, and the gate in front keeps facts on a page-qualified
- * or backed name from probing it at all.
+ * the keyed arms reach is caught by the keyed anti-join first. The sublink is uncorrelated, so the planner reads the
+ * ledger once into a hash and probes it per fact, but only while that hash fits in hash memory (work_mem x
+ * hash_mem_multiplier). When it does not fit, Postgres re-runs the ledger scan for each gated fact
+ * (01M9H9FFFRYG931C4BBM26KDEE). The gate in front keeps facts on a page-qualified or backed name from probing it at all.
  */
 function unbackedLedgerMissSql(fpExpr: string, sourceIdExpr?: string): string {
   return `NOT COALESCE((f.source_id, f.visibility, ${fpExpr}) IN (SELECT wu.source_id, wu.visibility, wu.fact_hash
@@ -32,8 +33,9 @@ function unbackedLedgerMissSql(fpExpr: string, sourceIdExpr?: string): string {
 // fact_withdrawals tables; point UPDATEs and correlated SubPlans omit fpAlias
 // and keep '=' so fact_withdrawals_pkey keeps its (source_id, visibility)
 // index prefix. A bulk ('distinct') scan gates the unbacked-entity arm on the
-// fact and tests it with a hashed sublink: the ledger is read once into a hash,
-// and only a fact on a name with no page probes it (unbackedLedgerMissSql).
+// fact and tests it with an uncorrelated sublink: while the ledger hash fits in
+// hash memory it is read once, else it is rescanned per gated fact. Only a fact
+// on a name with no page probes it (unbackedLedgerMissSql).
 // The bounded '=' probes keep the gate outside too (withdrawalCoversRowSplitSql).
 export function notWithdrawnEmbeddingFactSql(
   fpAlias?: string,
