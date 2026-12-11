@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseGlobalFlags } from './cli-options.ts';
 import { acquireNativeLockSync, tryAcquireNativeLock, type NativeLockHandle } from './persistence/native-lock.ts';
 import { runPgliteCreateGuard } from './pglite-create-guard.ts';
-import { registerPgliteClosingMarker } from './pglite-lifecycle.ts';
+import { getPgliteClosingWaitCapMs, registerPgliteClosingMarker } from './pglite-lifecycle.ts';
 import type { Action } from './agent-output.ts';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -16,8 +16,10 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
 const LEGACY_UNVERIFIED_GRACE_MS = 1_000;
 const LOCK_FILE = 'lock';
 const CLOSING_FILE = 'closing';
-/** Upper bound on a serve closing-hint's freshness (covers 30s EOF drain + cleanup deadline + slack). */
-const CLOSING_FRESHNESS_MS = 40_000;
+/** Upper bound on a serve closing-hint's freshness (written once active shutdown/close starts). */
+const CLOSING_FRESHNESS_MS = 15_000;
+/** Default cap on closing-serve lock waits so 10s-bounded CLI reads never time out before surfacing pglite_busy. */
+const DEFAULT_CLOSING_SERVE_WAIT_CAP_MS = 6_000;
 // A dropped engine reference must never let GC release a still-open datastore.
 const retainedOwners = new Set<LockHandle>();
 
@@ -395,7 +397,10 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
   const kernelPath = getPgliteKernelLockPath(canonical)!;
   const markerPath = `${canonical}.gbrain-owner.json`;
   const lockDir = getLockDir(canonical);
-  const deadline = performance.now() + timeoutMs;
+  const startedAt = performance.now();
+  const deadline = startedAt + timeoutMs;
+  const closingCap = getPgliteClosingWaitCapMs(opts);
+  const closingDeadline = Math.min(deadline, startedAt + (closingCap ?? DEFAULT_CLOSING_SERVE_WAIT_CAP_MS));
   let refusal: PgliteBusyError = busy(lockDir), unverifiedSince: number | undefined, liveServeMisses = 0, closingWaitMs = 0;
   for (;;) {
     opts.signal?.throwIfAborted();
@@ -445,11 +450,11 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
       const error = busy(lockDir);
       if (error instanceof LiveServeLockError) {
         refusal = error;
-        if (isHeldServeClosing(lockDir)) {
+        if (closingCap !== 0 && isHeldServeClosing(lockDir)) {
           liveServeMisses = 0;
-          if (performance.now() >= deadline) throw error;
+          if (performance.now() >= closingDeadline) throw error;
           closingWaitMs = Math.min(250, closingWaitMs === 0 ? 25 : closingWaitMs * 2);
-          await delay(Math.min(closingWaitMs, Math.max(1, deadline - performance.now())), undefined, { signal: opts.signal });
+          await delay(Math.min(closingWaitMs, Math.max(1, closingDeadline - performance.now())), undefined, { signal: opts.signal });
           continue;
         }
         closingWaitMs = 0;

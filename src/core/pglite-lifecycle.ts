@@ -4,6 +4,7 @@ const PRE_OPEN_LOCKS_SYM: unique symbol = Symbol.for('gbrain.pglite-pre-open-loc
 const ACTIVE_LOCKS_SYM: unique symbol = Symbol.for('gbrain.pglite-active-lock-tokens');
 const RECONNECT_STATE_SYM: unique symbol = Symbol.for('gbrain.pglite-reconnect-state');
 const MARK_CLOSING_SYM: unique symbol = Symbol.for('gbrain.pglite-mark-closing');
+const CLOSING_WAIT_CAP_SYM: unique symbol = Symbol.for('gbrain.pglite-closing-wait-cap-ms');
 const openedDatastores = new WeakMap<object, string | undefined>();
 const reopenListeners = new WeakMap<object, Set<(sameDatastore: boolean) => void>>();
 
@@ -28,12 +29,29 @@ export function registerPgliteClosingMarker(target: object, mark: () => void): v
 /** Notify waiting contenders that this process's PGLite owner is actively tearing down. */
 export function markPgliteClosing(target: object | null | undefined): void {
   if (!target || typeof target !== 'object') return;
-  const mark = (target as Record<symbol, unknown>)[MARK_CLOSING_SYM];
+  const host = (target as { [ENGINE_ROOT]?: object })[ENGINE_ROOT] ?? target;
+  const mark = (host as Record<symbol, unknown>)[MARK_CLOSING_SYM];
   if (typeof mark === 'function') {
     try { (mark as () => void)(); }
     catch { // silent-read-ok: diagnostic closing hint; OS kernel lock remains authoritative
     }
   }
+}
+
+/** Attach an explicit cap (ms) on closing-serve lock waits to an engine or lock-options object. */
+export function withPgliteClosingWaitCap<T extends object>(target: T, capMs: number | undefined): T {
+  const host = (target as { [ENGINE_ROOT]?: object })[ENGINE_ROOT] ?? target;
+  if (capMs === undefined) delete (host as Record<symbol, unknown>)[CLOSING_WAIT_CAP_SYM];
+  else (host as Record<symbol, unknown>)[CLOSING_WAIT_CAP_SYM] = capMs;
+  return target;
+}
+
+/** Read an explicit closing-serve lock-wait cap (ms) attached via withPgliteClosingWaitCap. */
+export function getPgliteClosingWaitCapMs(target: unknown): number | undefined {
+  if (!target || typeof target !== 'object') return undefined;
+  const host = (target as { [ENGINE_ROOT]?: object })[ENGINE_ROOT] ?? target;
+  const val = (host as Record<symbol, unknown>)[CLOSING_WAIT_CAP_SYM];
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0 ? val : undefined;
 }
 
 export function notifyPgliteOpened(engine: object, databasePath: string | undefined): void {

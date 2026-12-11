@@ -20,7 +20,15 @@ import { join, resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { acquireLock, LiveServeLockError, readMetadata, releaseLock, type LockHandle } from '../src/core/pglite-lock.ts';
-import { markPgliteClosing } from '../src/core/pglite-lifecycle.ts';
+import { markPgliteClosing, registerPgliteClosingMarker, withPgliteClosingWaitCap } from '../src/core/pglite-lifecycle.ts';
+import { ENGINE_ROOT } from '../src/core/engine-root.ts';
+import { DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS, liveServeWaitMsForCliCommand, MAX_LIVE_SERVE_WAIT_MS, resolveLiveServeWaitMs, retryOnLiveServeLock } from '../src/core/engine-connect.ts';
+import { PARENT_WATCHDOG_INTERVAL_MS, readLiveParentPid, probeWatchdogAvailable } from '../src/mcp/stdio-lifecycle.ts';
+import { runServe } from '../src/commands/serve.ts';
+import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
+import { runMaintenanceSweep } from '../src/core/sweep.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+
 function recallTextViaCli(home: string, query: string): string {
   const res = Bun.spawnSync([process.execPath, '--no-env-file', CLI, 'recall', query, '--json'], {
     env: isolatedEnv(home),
@@ -33,11 +41,6 @@ function recallTextViaCli(home: string, query: string): string {
   }
   return res.stdout.toString();
 }
-import { PARENT_WATCHDOG_INTERVAL_MS, readLiveParentPid, probeWatchdogAvailable } from '../src/mcp/stdio-lifecycle.ts';
-import { runServe } from '../src/commands/serve.ts';
-import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
-import { runMaintenanceSweep } from '../src/core/sweep.ts';
-import type { BrainEngine } from '../src/core/engine.ts';
 
 const CLI = resolve(import.meta.dir, '../src/cli.ts');
 const LOCK_FIXTURE = resolve(import.meta.dir, 'fixtures/pglite-lock-process.ts');
@@ -270,7 +273,6 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
     expect(performance.now() - t0).toBeLessThan(1_000);
 
     // transcripts archive run honors bounded wait and refuses with pglite_busy when serve never exits.
-    const archT0 = performance.now();
     const arch = Bun.spawn(
       [process.execPath, '--no-env-file', CLI, 'transcripts', 'archive', 'run', '--quiet-minutes', '0', '--json'],
       { env: isolatedEnv(home, { GBRAIN_SERVE_TEARDOWN_WAIT_MS: '300' }), cwd: home, stdout: 'pipe', stderr: 'pipe' },
@@ -283,8 +285,6 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
     ]);
     expect(archCode).not.toBe(0);
     expect(archOut + archErr).toContain('pglite_busy');
-    // gstack-timing-ok: verifies GBRAIN_SERVE_TEARDOWN_WAIT_MS=300 caps retry below the 15s default
-    expect(performance.now() - archT0).toBeLessThan(10_000);
 
     serve.proc.stdin.end();
     await serve.proc.exited;
@@ -393,11 +393,23 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
     // gstack-timing-ok: verifies stale closing marker still fails fast (<1s vs 5s timeout)
     expect(performance.now() - tStale).toBeLessThan(1_000);
 
-    // 3. Fresh owner-matched closing marker -> acquireLock waits cleanly until holder releases.
+    // 3. Fresh owner-matched closing marker with closingCap=0 (--no-retry-connect / wait=0) fails fast.
     writeFileSync(
       join(lockDir, 'closing'),
       JSON.stringify({ pid: meta.pid, owner_token: meta.owner_token, closing_at: Date.now() }),
     );
+    const tCap0 = performance.now();
+    await expect(acquireLock(dataDir, withPgliteClosingWaitCap({ timeoutMs: 4_000 }, 0))).rejects.toBeInstanceOf(LiveServeLockError);
+    // gstack-timing-ok: verifies explicit closingWaitCap=0 bypasses closing wait (<1s vs 4s timeout)
+    expect(performance.now() - tCap0).toBeLessThan(1_000);
+
+    // 4. Fresh owner-matched closing marker with closingCap=200 stops waiting at ~200ms instead of 4s/30s.
+    const tCap200 = performance.now();
+    await expect(acquireLock(dataDir, withPgliteClosingWaitCap({ timeoutMs: 4_000 }, 200))).rejects.toBeInstanceOf(LiveServeLockError);
+    // gstack-timing-ok: verifies explicit closingWaitCap=200 caps closing wait well below 4s timeout
+    expect(performance.now() - tCap200).toBeLessThan(1_500);
+
+    // 5. Fresh owner-matched closing marker (default cap) -> acquireLock waits cleanly until holder releases.
     const acquirePromise = acquireLock(dataDir, { timeoutMs: 4_000 });
     await Bun.sleep(250);
     holder.stdin.write('release\n');
@@ -430,5 +442,89 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
     expect(res.factsReconciled).toBe(0);
     expect(res.linksExtracted).toBe(0);
     expect(res.skipped.some((s) => s.reason.startsWith('budget_exhausted'))).toBe(true);
+  });
+
+  test('engine-connect helpers bound liveServeWaitMs cleanly and unwrap ENGINE_ROOT for closing markers', async () => {
+    expect(resolveLiveServeWaitMs(DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS, {})).toBe(DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS);
+    expect(resolveLiveServeWaitMs(DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS, { GBRAIN_SERVE_TEARDOWN_WAIT_MS: '0' })).toBe(0);
+    expect(resolveLiveServeWaitMs(DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS, { GBRAIN_SERVE_TEARDOWN_WAIT_MS: '250' })).toBe(250);
+    expect(resolveLiveServeWaitMs(DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS, { GBRAIN_SERVE_TEARDOWN_WAIT_MS: '999999' })).toBe(MAX_LIVE_SERVE_WAIT_MS);
+    expect(resolveLiveServeWaitMs(DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS, { GBRAIN_SERVE_TEARDOWN_WAIT_MS: 'bad' })).toBe(DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS);
+    expect(liveServeWaitMsForCliCommand('transcripts', ['archive', 'run'], {})).toBe(DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS);
+    expect(liveServeWaitMsForCliCommand('transcripts', ['archive', 'run'], { GBRAIN_SERVE_TEARDOWN_WAIT_MS: '0' })).toBe(0);
+    expect(liveServeWaitMsForCliCommand('search', ['hello'], {})).toBeUndefined();
+
+    // retryOnLiveServeLock recovers when serve releases and passes decreasing remaining budget.
+    const budgets: number[] = [];
+    let calls = 0;
+    const val = await retryOnLiveServeLock(async (remaining) => {
+      budgets.push(remaining);
+      if (++calls < 3) throw new LiveServeLockError('busy', { pid: 4242, transport: 'stdio' });
+      return 'connected';
+    }, 1_000);
+    expect(val).toBe('connected');
+    expect(calls).toBe(3);
+    expect(budgets[0]).toBeGreaterThanOrEqual(budgets[1]!);
+
+    // Non-LiveServeLockError propagates immediately without retrying.
+    let otherCalls = 0;
+    await expect(retryOnLiveServeLock(async () => {
+      otherCalls++;
+      throw new Error('unrelated failure');
+    }, 1_000)).rejects.toThrow('unrelated failure');
+    expect(otherCalls).toBe(1);
+
+    // markPgliteClosing unwraps ENGINE_ROOT wrappers (e.g. degraded/proxied engines).
+    let marked = 0;
+    const rootEngine = {};
+    registerPgliteClosingMarker(rootEngine, () => { marked++; });
+    const wrapper = { [ENGINE_ROOT]: rootEngine };
+    markPgliteClosing(wrapper);
+    expect(marked).toBe(1);
+  });
+
+  test('disconnect failure and SIGPIPE invoke forceExit directly while clean disconnect invokes graceful exit', async () => {
+    const runCase = async (mode: 'clean' | 'disconnect-error' | 'sigpipe') => {
+      const stdin = new EventEmitter() as EventEmitter & { isTTY?: boolean };
+      const handlers = new Map<string, Array<() => void>>();
+      const signals = {
+        on(sig: string, fn: () => void) {
+          const list = handlers.get(sig) ?? [];
+          list.push(fn);
+          handlers.set(sig, list);
+          return signals;
+        },
+        emit(sig: string) {
+          for (const fn of handlers.get(sig) ?? []) fn();
+        },
+      };
+      let resolveExit!: (via: 'exit' | 'forceExit') => void;
+      const done = new Promise<'exit' | 'forceExit'>((r) => { resolveExit = r; });
+      const engine = {
+        kind: 'pglite' as const,
+        disconnect: async () => { if (mode === 'disconnect-error') throw new Error('close failed'); },
+      };
+      await runServe(engine as unknown as BrainEngine, [], {
+        stdin: stdin as never,
+        signals: signals as never,
+        exit: () => resolveExit('exit'),
+        forceExit: () => resolveExit('forceExit'),
+        log: () => {},
+        startMcpServer: async () => {},
+        getParentPid: () => 1,
+        setInterval: () => 0,
+        clearInterval: () => {},
+        probeWatchdog: () => false,
+        sweepEnabled: false,
+        factsDrain: false,
+        mcpLogPrune: false,
+      });
+      signals.emit(mode === 'sigpipe' ? 'SIGPIPE' : 'SIGTERM');
+      return done;
+    };
+
+    expect(await runCase('clean')).toBe('exit');
+    expect(await runCase('disconnect-error')).toBe('forceExit');
+    expect(await runCase('sigpipe')).toBe('forceExit');
   });
 });

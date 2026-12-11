@@ -737,15 +737,20 @@ function installStdioLifecycle(
   let stopWatchdog = (): void => {};
   let idleSweepTimer: unknown = null;
   let idleSweepAbort: AbortController | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
   const idleUpkeep = idleUpkeepSlot(opts.upkeep ?? defaultIdleUpkeep(deps.log)); // GBRA-438
   let activateIdleActivityTracking = (): void => {};
   let factsDrain: { stop(): Promise<void> } | null = null;
   let stdioCliSocket: { close(): void } | null = null;
   const mcpCleanups: Array<() => Promise<void> | void> = [];
   let releaseSignalOwner: (() => void) | null = null;
+  let disconnectDone = false;
 
   const beginShutdown = (reason: string): void => {
-    if (shuttingDown) return;
+    if (shuttingDown) {
+      if (disconnectDone && reason === 'SIGPIPE') exitOnce(forceExit, 0);
+      return;
+    }
     shuttingDown = true;
     markPgliteClosing(engine);
     void import('../core/postgres-engine/keyword-timeout-cache.ts').then(m => m.setKeywordTimeoutReruns(false));
@@ -755,11 +760,15 @@ function installStdioLifecycle(
     // one is still draining the cleanup chain.
     stopWatchdog();
 
-    // Stop the idle-sweep interval too [ENG-5] — a sweep must never start
-    // while the engine is being disconnected underneath it.
+    // Stop the idle-sweep and idle-timeout timers too [ENG-5] — a sweep must
+    // never start while the engine is being disconnected underneath it.
     if (idleSweepTimer !== null) {
       deps.clearInterval(idleSweepTimer);
       idleSweepTimer = null;
+    }
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
     }
     idleSweepAbort?.abort();
     idleUpkeep.stop();
@@ -773,18 +782,15 @@ function installStdioLifecycle(
     // PGLite WASM close + lock release; if the deadline expires we force-exit
     // directly (bypassing stdout drain) so the OS kernel releases the flock
     // immediately rather than stacking an extra 5s stdout-drain window.
-    // A running delegated sync extends the deadline by exactly its settle
-    // bound: shutdownDelegatedSync must finish its abort+settle against the
-    // live engine BEFORE disconnect, and a fixed 5s would force-exit mid-
-    // settle (second-outside-voice finding EV1).
+    // Keep the signal owner registered until process exit finishes so a late
+    // SIGTERM/SIGHUP/SIGPIPE during stdout drain never falls through to
+    // process-cleanup's exit(143/141).
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const armDeadline = (ms: number): void => {
       deadline = setTimeout(() => {
         deps.log(
           `GBrain MCP server: cleanup deadline (${ms}ms) exceeded — forcing exit`,
         );
-        releaseSignalOwner?.();
-        releaseSignalOwner = null;
         exitOnce(forceExit, 0);
       }, ms);
       deadline.unref?.();
@@ -818,8 +824,7 @@ function installStdioLifecycle(
       })
       .finally(() => {
         if (deadline) clearTimeout(deadline);
-        releaseSignalOwner?.();
-        releaseSignalOwner = null;
+        disconnectDone = true;
         // Once disconnect succeeded the PGLite kernel lock is already released,
         // so stdout can drain cleanly (GST-2760). If disconnect failed (lock
         // still held) or stdout is broken (SIGPIPE), force-exit immediately.
@@ -838,7 +843,6 @@ function installStdioLifecycle(
   // watchdog: the engine-free triggers in src/mcp/stdio-lifecycle.ts, shared with the thin-client bridge.
   const triggers = installStdioShutdownTriggers(deps, {
     beginShutdown, isShuttingDown: () => shuttingDown,
-    onDraining: () => markPgliteClosing(engine),
     pendingRpcs: opts.pendingRpcs ?? stdioRpcsInFlightCount,
     eofDrainMs: opts.eofDrainMs ?? resolveEofDrainMs(),
     mcpStdio: opts.mcpStdio ?? (process.env.MCP_STDIO === '1'),
@@ -870,7 +874,9 @@ function installStdioLifecycle(
       // dotfile/local_path-scoped serves, so in-session MCP writes never got
       // their links reconciled until a restart. Never throws (falls back to
       // 'default'); degraded engines short-circuit without a DB touch.
+      if (shuttingDown) return;
       const { sourceId } = await resolveMcpStdioSourceScope(e);
+      if (shuttingDown) return;
       const sweepAbort = new AbortController();
       idleSweepAbort = sweepAbort;
       try {
@@ -882,6 +888,7 @@ function installStdioLifecycle(
       } finally {
         if (idleSweepAbort === sweepAbort) idleSweepAbort = null;
       }
+      if (shuttingDown) return;
       // Deferred-embed drain: delegated syncs always run noEmbed (the #2139
       // cost gate lives in runSync); the lock owner closes that loop here.
       await runner.maybeDrainDeferredEmbeds(e);
@@ -930,7 +937,6 @@ function installStdioLifecycle(
   // workloads.
   const idleTimeoutSec = parseStdioIdleTimeout(args);
   if (idleTimeoutSec > 0) {
-    let idleTimer: ReturnType<typeof setTimeout> | null = null;
     let activityListenerAttached = false;
     const armIdle = (): void => {
       if (idleTimer) clearTimeout(idleTimer);
@@ -973,12 +979,16 @@ function installStdioLifecycle(
       stdioCliSocket = sock;
     },
     disposeOnBootFailure: () => {
+      shuttingDown = true;
       releaseSignalOwner?.();
       releaseSignalOwner = null;
       stopWatchdog();
       if (idleSweepTimer !== null) { deps.clearInterval(idleSweepTimer); idleSweepTimer = null; }
+      if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
       idleSweepAbort?.abort();
       idleUpkeep.stop();
+      void factsDrain?.stop();
+      for (const fn of mcpCleanups.splice(0)) void Promise.resolve().then(fn);
       stdioCliSocket?.close();
       stdioCliSocket = null;
     },

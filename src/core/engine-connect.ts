@@ -20,6 +20,7 @@ import { buildGatewayConfig } from './ai/build-gateway-config.ts';
 import { claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeConfigDir } from './bootstrap/host-specs.ts';
 import { opError } from './ops/contract.ts';
 import { openRequestConfigSnapshot, type RequestConfigSnapshot } from './config-snapshot.ts';
+import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 
 /** The CLI-owned pieces the connect records into (cli.ts passes its dispatch context). */
 export interface EngineConnectHooks {
@@ -85,11 +86,11 @@ export function resolveLiveServeWaitMs(defaultMs: number, env?: NodeJS.ProcessEn
   return Math.max(0, Math.min(MAX_LIVE_SERVE_WAIT_MS, Math.floor(defaultMs)));
 }
 
-export function liveServeWaitMsForCliCommand(command: string, args: string[], env?: NodeJS.ProcessEnv): number {
+export function liveServeWaitMsForCliCommand(command: string, args: string[], env?: NodeJS.ProcessEnv): number | undefined {
   if (command === 'transcripts' && args[0] === 'archive' && args[1] === 'run') {
     return resolveLiveServeWaitMs(DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS, env);
   }
-  return 0;
+  return undefined;
 }
 
 function isLiveServeLockError(err: unknown): boolean {
@@ -103,14 +104,17 @@ const LIVE_SERVE_RETRY_BACKOFF_MS = [50, 100, 200, 400, 500] as const;
  * so post-session commands (`transcripts archive run`) survive a sibling
  * `gbrain serve` that is still exiting, while preserving mutual exclusion and
  * surfacing the real `LiveServeLockError` if the serve stays alive past the bound.
+ * Passes the monotonic remaining budget (ms) to `connect` so inner closing-serve
+ * waits share the exact same deadline and never stack past `waitMs`.
  */
-export async function retryOnLiveServeLock<T>(connect: () => Promise<T>, waitMs: number): Promise<T> {
-  if (waitMs <= 0) return connect();
+export async function retryOnLiveServeLock<T>(connect: (remainingMs: number) => Promise<T>, waitMs: number): Promise<T> {
+  if (waitMs <= 0) return connect(0);
   const deadline = Date.now() + waitMs;
   let attempt = 0;
   for (;;) {
+    const remainingBefore = Math.max(0, deadline - Date.now());
     try {
-      return await connect();
+      return await connect(remainingBefore);
     } catch (err) {
       if (!isLiveServeLockError(err)) throw err;
       const remaining = deadline - Date.now();
@@ -683,7 +687,18 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
   hooks.SELECTED_CONFIG_BY_ENGINE.set(engine, config);
   const noRetry = process.argv.includes('--no-retry-connect') || process.env.GBRAIN_NO_RETRY_CONNECT === '1';
   const { connectWithRetry } = await import('./db.ts');
-  await retryOnLiveServeLock(() => connectWithRetry(engine, engineConfig, { noRetry }), !noRetry ? (opts.liveServeWaitMs ?? 0) : 0);
+  const explicitCap = noRetry ? 0 : opts.liveServeWaitMs;
+  try {
+    await retryOnLiveServeLock(
+      (remainingMs) => {
+        withPgliteClosingWaitCap(engine, explicitCap === undefined ? undefined : remainingMs);
+        return connectWithRetry(engine, engineConfig, { noRetry });
+      },
+      explicitCap ?? 0,
+    );
+  } finally {
+    withPgliteClosingWaitCap(engine, undefined);
+  }
   try {
     // Engine graduation: a fenced target or a cut-over source refuses every connect but the run's own.
     await (await import('./persistence/graduation-custody.ts')).gateGraduationConnect(engine);

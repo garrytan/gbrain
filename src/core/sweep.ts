@@ -295,7 +295,7 @@ export async function runMaintenanceSweep(
           sourceId,
           batchLimit,
           overBudget,
-          signal: new AbortController().signal,
+          signal: opts.signal ?? new AbortController().signal,
           capabilities: opts.capabilities,
           now,
           report,

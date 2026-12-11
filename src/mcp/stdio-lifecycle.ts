@@ -106,8 +106,6 @@ export interface StdioShutdownTriggerOpts {
   eofDrainMs: number;
   /** MCP_STDIO=1: stdin EOF is not a disconnect (#870). */
   mcpStdio: boolean;
-  /** Called once when stdin EOF starts draining (before waiting for in-flight RPCs). */
-  onDraining?: (reason: string) => void;
   /** Called once when the drain bound expires with requests still in flight, before the shutdown. */
   onDrainExpired?: () => void;
   /** Prefix of this server's own stderr lines. */
@@ -136,6 +134,7 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
   deps.signals.on('SIGTERM', () => o.beginShutdown('SIGTERM'));
   deps.signals.on('SIGINT', () => o.beginShutdown('SIGINT'));
   deps.signals.on('SIGHUP', () => o.beginShutdown('SIGHUP'));
+  if (process.platform !== 'win32') deps.signals.on('SIGPIPE', () => o.beginShutdown('SIGPIPE'));
 
   // Stdin EOF — the parent closes the pipe but the MCP SDK's
   // StdioServerTransport only listens for 'data'/'error', not 'end' or
@@ -165,7 +164,6 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
   const drainThenShutdown = (reason: string): void => {
     if (o.isShuttingDown() || eofDrainStarted) return;
     eofDrainStarted = true;
-    o.onDraining?.(reason);
     void (async () => {
       if (o.eofDrainMs > 0) {
         // One macrotask so already-parsed requests' handlers (microtasks)
