@@ -787,7 +787,17 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
     const calls: string[] = [];
     const brain = new Proxy({}, { get: (_t, prop) => async () => {
       calls.push(String(prop));
-      return prop === 'ownerOnlyMarkState' ? { closed: false, rowSecurity: false, held: false } : prop === 'readPageSnapshot' ? null : prop === 'countKeywordPages' ? 0 : [];
+      // storedSeedId 'seed-x' is the seeded-copy marker; null is the native marker (an unrestricted brain's own
+      // store). The restricted half models a seeded copy, the unrestricted half a native store (must2-1 (c)).
+      return prop === 'storedSeedId' ? 'seed-x' : prop === 'ownerOnlyMarkState' ? { closed: false, rowSecurity: false, held: false } : prop === 'readPageSnapshot' ? null : prop === 'countKeywordPages' ? 0 : [];
+    } });
+    return { brain: brain as never, calls };
+  };
+  const nativeRecording = () => {
+    const calls: string[] = [];
+    const brain = new Proxy({}, { get: (_t, prop) => async () => {
+      calls.push(String(prop));
+      return prop === 'storedSeedId' ? null : prop === 'ownerOnlyMarkState' ? { closed: false, rowSecurity: false, held: false } : prop === 'readPageSnapshot' ? null : prop === 'countKeywordPages' ? 0 : [];
     } });
     return { brain: brain as never, calls };
   };
@@ -814,7 +824,7 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
         .toBe('engine_capability_missing:folder_rules_unseeded');
       // The one read before the refusal: whether a seed wrote to this store (a native one would serve the record).
       expect(restricted.calls).toEqual(['storedSeedId']);
-      const open = recording();
+      const open = nativeRecording();
       expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false }, () => members[member]!(open.brain, ...args)))).toBe('served');
       expect(open.calls.length).toBeGreaterThan(0);
     });
@@ -830,7 +840,7 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
   }
   for (const [member, args] of CALLS.slice(4)) {
     test(`${member}: a caller with a private-readable grant reads the store (no page rows to misjudge)`, async () => {
-      const brain = recording();
+      const brain = nativeRecording();
       expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args)))).toBe('served');
     });
   }
