@@ -239,12 +239,9 @@ test('timeline repair apply locks its scoped page then rewrites the exact typed 
   const calls: unknown[] = [];
   const engine = {
     readPageSnapshot: async () => ({ revision: 1, page: { id: 5, compiled_truth: 'body', timeline: '' }, tags: [] }),
-    executeRaw: async (sql: string) => {
-      if (sql.includes('persistence_brain')) return [{ enabled: false }];
-      if (sql.includes('FROM timeline_entries t')) return [{ id: 9, page_id: 5, source_id: 'default', slug: 'notes/timeline', date: '2026-01-01', source: 'source<!-- comment -->', summary: 'summary', detail: '' }];
-      if (sql.includes('WHERE page_id=$1')) return [];
-      return [];
-    },
+    executeRaw: async (sql: string) => sql.includes('persistence_brain') ? [{ enabled: false }] : [],
+    listTimelineMarkupRows: async () => [{ id: 9, page_id: 5, source_id: 'default', slug: 'notes/timeline', date: '2026-01-01', source: 'source<!-- comment -->', summary: 'summary', detail: '' }],
+    listStoredTimelineRowsOrdered: async () => [],
     readLocalWriterRow: async () => null,
     readTransactionSettings: async (names: string[]) => names.map(() => ''),
     applyTransactionSettings: async () => {},
