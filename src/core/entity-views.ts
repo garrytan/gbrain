@@ -120,9 +120,10 @@ const viewEntity = (e: EntityRow): ViewEntity => ({ slug: e.slug, source_id: e.s
 /** The entity page and the newest pages that name it or link to it, readable by the caller. */
 async function entityPages(engine: BrainEngine, e: EntityRow, o: ViewReadOpts): Promise<Array<{ id: number; slug: string; body: string; event_ts: unknown }>> {
   const pattern = `\\m(${e.names.map(escapeRegex).join('|')})\\M`;
-  const rows = await engine.executeRaw<{ id: number; slug: string; body: string; event_ts: unknown; linked: boolean }>(
+  const rows = await engine.executeRaw<{ id: number; slug: string; body: string; event_ts: unknown; linked: boolean; linked_outside_text: boolean }>(
     `SELECT p.id, p.slug, p.compiled_truth AS body, COALESCE(p.effective_date, p.updated_at) AS event_ts,
-       ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer)) AS linked FROM pages p
+       ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer)) AS linked,
+       ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer AND l.origin_field IS NOT NULL)) AS linked_outside_text FROM pages p
      WHERE p.source_id = $1 AND p.body_storage = 'inline' AND ${readablePage('p')} ${pageGate('p', o)}
        AND ($5::text[] IS NULL OR p.slug LIKE ANY($5::text[]))
        AND (p.slug = $2 OR p.compiled_truth ~* $3
@@ -131,10 +132,11 @@ async function entityPages(engine: BrainEngine, e: EntityRow, o: ViewReadOpts): 
     [e.source_id, e.slug, pattern, e.id, o.allowedSlugLike ?? null]);
   const allowed = rows.filter(r => !o.pageAllowed || o.pageAllowed(r.slug));
   if (!o.sourceMentions) return allowed;
-  // The reader's page text: hidden citation bullets out. A page that named the entity only inside one of them is no page
-  // the reader can learn of (not in the scan counts either), unless it is the entity page or links to it.
+  // The reader's page text: hidden citation bullets out. A page that named the entity, or linked to it, only inside one of
+  // them is no page the reader can learn of (not in the scan counts either), unless it is the entity page or its link
+  // comes from outside the text (a frontmatter field or a links fence).
   const bodies = await Promise.all(allowed.map(r => visibleBody(o, e.source_id, r.body)));
-  const cut = allowed.map((r, i) => !r.linked && r.slug !== e.slug && bodies[i] !== (r.body ?? ''));
+  const cut = allowed.map((r, i) => !r.linked_outside_text && r.slug !== e.slug && bodies[i] !== (r.body ?? ''));
   const named = new Set<number>();
   if (cut.some(Boolean)) {
     const hits = await engine.executeRaw<{ i: number }>(`SELECT b.i::integer AS i FROM unnest($1::text[]) WITH ORDINALITY AS b(text, i) WHERE b.text ~* $2`, [bodies, pattern]);

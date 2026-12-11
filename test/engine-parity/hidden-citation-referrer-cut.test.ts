@@ -11,8 +11,9 @@ import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
 import { mintLegacyToken } from '../../src/core/token-mint.ts';
-import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
-import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { openAsPreview } from '../../src/cli/as-preview.ts';
+import { buildOperationContext, dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { operationsByName } from '../../src/core/operations.ts';
 import { parityArms } from './harness.ts';
 import { FIXTURE_OWNER } from './bound-key.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -67,14 +68,22 @@ async function seed(engine: BrainEngine): Promise<Caller> {
 type Mode = 'remote' | 'as' | 'local';
 
 async function previews(engine: BrainEngine, mode: Mode, auth: Caller): Promise<Record<string, string>> {
+  // The same preview the CLI opens for `--as <member>`.
+  const preview = mode === 'as' ? await openAsPreview(engine, ALICE, 'get_backlinks', true) : null;
+  // The CLI runs the handler under a context the preview builds (applyRemoteReadPolicy on, remote false).
+  const viaPreview = async () => {
+    const params = { slug: ENTITY, group: 'page' };
+    const ctx = preview!.context(buildOperationContext(engine, params, { remote: false, sourceId: 'default' }), params);
+    return await operationsByName.get_backlinks!.handler(ctx, params) as { rows: Array<{ slug: string; preview: string }> };
+  };
   const run = async () => {
     const out = await dispatchToolCall(engine, 'get_backlinks', { slug: ENTITY, group: 'page' },
       mode === 'remote' ? { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] }
-        : mode === 'as' ? { remote: false, sourceId: 'default', applyRemoteReadPolicy: true } : { remote: false, sourceId: 'default' });
+        : { remote: false, sourceId: 'default' });
     // The reply is the JSON object, then any notices on later lines.
     return JSON.parse(out.content.map(c => c.text).join('\n').split('\n')[0]!) as { rows: Array<{ slug: string; preview: string }> };
   };
-  const got = mode === 'as' ? await withCallerAccess({ identity: [ALICE], applyRemoteReadPolicy: true, hidePrivate: true }, run) : await run();
+  const got = preview ? await preview.run(viaPreview) : await run();
   return Object.fromEntries(got.rows.map(r => [r.slug, r.preview]));
 }
 

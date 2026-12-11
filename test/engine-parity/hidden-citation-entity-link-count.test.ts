@@ -11,8 +11,9 @@ import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
 import { mintLegacyToken } from '../../src/core/token-mint.ts';
-import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
-import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { openAsPreview } from '../../src/cli/as-preview.ts';
+import { buildOperationContext, dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { operationsByName } from '../../src/core/operations.ts';
 import { parityArms } from './harness.ts';
 import { FIXTURE_OWNER } from './bound-key.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -56,13 +57,21 @@ async function seed(engine: BrainEngine): Promise<Caller> {
 type Mode = 'remote' | 'as' | 'local';
 
 async function conflicts(engine: BrainEngine, mode: Mode, auth: Caller) {
+  // The same preview the CLI opens for `--as <member>`.
+  const preview = mode === 'as' ? await openAsPreview(engine, ALICE, 'find_conflicts', true) : null;
+  // The CLI runs the handler under a context the preview builds (applyRemoteReadPolicy on, remote false).
+  const viaPreview = async () => {
+    const params = { slug: ENTITY };
+    const ctx = preview!.context(buildOperationContext(engine, params, { remote: false, sourceId: 'default' }), params);
+    return JSON.stringify(await operationsByName.find_conflicts!.handler(ctx, params));
+  };
   const run = async () => {
     const out = await dispatchToolCall(engine, 'find_conflicts', { slug: ENTITY },
       mode === 'remote' ? { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] }
-        : mode === 'as' ? { remote: false, sourceId: 'default', applyRemoteReadPolicy: true } : { remote: false, sourceId: 'default' });
+        : { remote: false, sourceId: 'default' });
     return out.content.map(c => c.text).join('\n');
   };
-  const text = mode === 'as' ? await withCallerAccess({ identity: [ALICE], applyRemoteReadPolicy: true, hidePrivate: true }, run) : await run();
+  const text = preview ? await preview.run(viaPreview) : await run();
   // A brain whose engine has no raw SQL answers with a typed refusal; surface it as the error it is.
   if (text.startsWith('{\n')) {
     const refusal = JSON.parse(text) as { code?: string; message?: string; reason?: string };
