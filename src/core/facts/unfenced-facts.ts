@@ -78,6 +78,7 @@ import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { resolveImportContextualMode } from '../import-contextual-mode.ts';
 import { abortSegmentedStaging, sealSegmentedPage, segmentedOverCeiling, stageSegmentedImport, wholeBodySnapshot, type SegmentedImport } from '../persistence/segmented-apply.ts';
+import { createPageVersion } from '../page-state/versions.ts';
 import { resolveFactWriteTarget } from '../persistence/fact-write-target.ts';
 import { submissionAuthority } from '../persistence/authority.ts';
 import { currentVerifiedLocalWriter, registerLocalWriter } from '../persistence/identity.ts';
@@ -729,31 +730,47 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
     const durable = isDurabilityHardened(writeRoot);
     const prewrite = durable ? gitPathState(writeRoot, filePath) : 'clean';
     const tmpPath = `${filePath}.tmp`;
+    let staged: SegmentedImport | null = null;
+    let segCtx: { mode: string; corpusGeneration: string | null } | null = null;
+    if (segmented && segSnapshot) {
+      const preParsed = parseFactsFence(fence.body);
+      if (preParsed.warnings.length > 0) {
+        assertSourceFilesystemActive();
+        writeFileSync(tmpPath, fence.body, 'utf-8');
+        outcome.failed_pages.push(`${entitySlug} (${preParsed.warnings.join('; ')})`);
+        return;
+      }
+      try {
+        const policy = await readPageBodyPolicy(engine);
+        const cr = await resolveImportContextualMode(engine, sourceId, segSnapshot.page.frontmatter ?? {}, false);
+        segCtx = { mode: cr.mode, corpusGeneration: cr.corpusGeneration };
+        staged = await stageSegmentedImport(engine, {
+          slug: entitySlug, sourceId, existing: segSnapshot.page,
+          page: {
+            title: segSnapshot.page.title, type: segSnapshot.page.type,
+            ...mirroredBody(fence.body, entitySlug),
+            frontmatter: segSnapshot.page.frontmatter ?? {}, tags: segSnapshot.tags,
+          },
+          policy, baseRevision: segSnapshot.revision,
+          chunking: { quarantined: segSnapshot.page.frontmatter?.quarantined === true, corpusGeneration: cr.corpusGeneration, tier: cr.mode === 'title' ? 'title' : 'none' },
+        });
+      } catch (err) {
+        if (err instanceof OperationError && err.code === 'revision_changed') {
+          outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'during'));
+          return;
+        }
+        throw err;
+      }
+    }
     assertSourceFilesystemActive();
     writeFileSync(tmpPath, fence.body, 'utf-8');
     const tmpBody = readFileSync(tmpPath, 'utf-8');
     const parsed = parseFactsFence(tmpBody);
     if (parsed.warnings.length > 0) {
+      if (staged) await abortSegmentedStaging(engine, staged.prepared);
       // .tmp stays for inspection; the canonical file is untouched.
       outcome.failed_pages.push(`${entitySlug} (${parsed.warnings.join('; ')})`);
       return;
-    }
-    let staged: SegmentedImport | null = null;
-    let segCtx: { mode: string; corpusGeneration: string | null } | null = null;
-    if (segmented && segSnapshot) {
-      const policy = await readPageBodyPolicy(engine);
-      const cr = await resolveImportContextualMode(engine, sourceId, segSnapshot.page.frontmatter ?? {}, false);
-      segCtx = { mode: cr.mode, corpusGeneration: cr.corpusGeneration };
-      staged = await stageSegmentedImport(engine, {
-        slug: entitySlug, sourceId, existing: segSnapshot.page,
-        page: {
-          title: segSnapshot.page.title, type: segSnapshot.page.type,
-          ...mirroredBody(tmpBody, entitySlug),
-          frontmatter: segSnapshot.page.frontmatter ?? {}, tags: segSnapshot.tags,
-        },
-        policy, baseRevision: segSnapshot.revision,
-        chunking: { quarantined: segSnapshot.page.frontmatter?.quarantined === true, corpusGeneration: cr.corpusGeneration, tier: cr.mode === 'title' ? 'title' : 'none' },
-      });
     }
     // Mirror the file into pages so this run's reconcile and get_page read the
     // new fence (body-only mirror: preserves DB metadata/frontmatter; rolls back
@@ -761,14 +778,16 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
     const written = await maintenanceTransaction(engine, async tx => {
       if (segmented && segSnapshot && staged && segCtx) {
         if (readFileSync(filePath, 'utf-8') !== bytes) return false;
+        // Canonical lock order: sources -> page_write_guards -> pages (avoids AB-BA deadlock on Postgres).
+        await tx.lockPageKeys([{ sourceId, slug: entitySlug }]);
         if (!await readStoredBody(tx, sourceId, entitySlug, true)) return false;
         const cur = await tx.readPageSnapshot(entitySlug, { sourceId });
         if (!cur || cur.revision !== segSnapshot.revision || cur.bodyGeneration !== segSnapshot.bodyGeneration) return false;
-        await tx.createVersion(entitySlug, { sourceId });
-        const sp = segSnapshot.page;
+        await createPageVersion(tx, entitySlug, sourceId, cur);
+        const sp = cur.page;
         const applied = await staged.apply(tx, {
           type: sp.type, title: sp.title, frontmatter: (sp.frontmatter ?? {}) as Record<string, unknown>,
-          page_kind: 'markdown', effective_date: sp.effective_date ?? null,
+          page_kind: (sp as { page_kind?: import('../page-body/types.ts').SegmentedPageMeta['page_kind'] }).page_kind ?? 'markdown', effective_date: sp.effective_date ?? null,
           effective_date_source: sp.effective_date_source ?? null, import_filename: sp.import_filename ?? null,
           source_path: sp.source_path ?? null, source_kind: sp.source_kind ?? null, source_uri: sp.source_uri ?? null,
           ingested_via: sp.ingested_via ?? null,

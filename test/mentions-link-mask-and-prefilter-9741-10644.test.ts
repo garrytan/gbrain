@@ -78,11 +78,23 @@ describe('mention link-syntax & balanced-paren URL masking (#9741)', () => {
     expect(scan(apos).map(h => [h.slug, h.offset])).toEqual([
       ['projects/acme-example', apos.indexOf('Acme Example')],
     ]);
+    // Plain [[Title]] wikilink without a slash stays visible so default brains keep title mention edges.
+    const plainTitle = 'Spoke with [[Acme Example]] today.';
+    expect(scan(plainTitle).map(h => [h.slug, h.offset])).toEqual([
+      ['projects/acme-example', plainTitle.indexOf('Acme Example')],
+    ]);
+    // Unclosed [[ before a later wikilink must not blank intervening prose.
+    const nestedOpen = 'Note [[draft: met Acme Example about [[projects/other-slug|Roadmap]]';
+    expect(scan(nestedOpen).map(h => [h.slug, h.offset])).toEqual([
+      ['projects/acme-example', nestedOpen.indexOf('Acme Example')],
+    ]);
     // Unclosed ]( with nested paren must not suppress masking of a valid link later on the same line.
     expect(scan('[a](x (y [b](people/Acme_Example.md)')).toEqual([]);
     const t0 = performance.now();
     expect(scan('[['.repeat(30_000) + ' ' + ']('.repeat(30_000))).toEqual([]);
-    // gstack-timing-ok: regression guard proving O(N) linear time vs quadratic blowup on unclosed delimiters
+    expect(scan(']('.repeat(30_000) + ')')).toEqual([]);
+    expect(scan(']('.repeat(15_000) + ')'.repeat(7_500))).toEqual([]);
+    // gstack-timing-ok: regression guard proving O(N) linear time vs quadratic blowup on unclosed/partially-closed delimiters
     expect(performance.now() - t0).toBeLessThan(1_000);
   });
 

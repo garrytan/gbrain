@@ -951,6 +951,30 @@ function maskLinkSyntax(text: string): string {
   };
   let noBracketCloseUntil = -1;
   let noParenCloseUntil = -1;
+  // Per-line closing-paren suffix info & linear scan budget so malformed '](...)' lines stay O(N) even with trailing ')'.
+  let lineEnd = -1;
+  let lineCloses = 0;
+  let lineClosePos = -1;
+  let lineFailedBudget = 0;
+  const ensureLineParenStats = (at: number) => {
+    if (at < lineEnd) {
+      while (lineClosePos < at) {
+        if (chars[lineClosePos] === ')') lineCloses--;
+        lineClosePos++;
+      }
+      return;
+    }
+    let end = at;
+    let closes = 0;
+    while (end < len && chars[end] !== '\n') {
+      if (chars[end] === ')') closes++;
+      end++;
+    }
+    lineEnd = end;
+    lineCloses = closes;
+    lineClosePos = at;
+    lineFailedBudget = Math.max(4096, (end - at) * 4);
+  };
   let i = 0;
   while (i < len) {
     // 1. Wikilinks: [[target]] or [[target|display]] on a single line (O(N): cache failed scan to EOL).
@@ -958,17 +982,27 @@ function maskLinkSyntax(text: string): string {
       let j = i + 2;
       let pipe = -1;
       let closed = -1;
+      let nestedOpen = -1;
       while (j < len && chars[j] !== '\n') {
+        if (chars[j] === '[' && j + 1 < len && chars[j + 1] === '[') { nestedOpen = j; break; }
         if (chars[j] === '|' && pipe === -1) pipe = j;
         if (chars[j] === ']' && j + 1 < len && chars[j + 1] === ']') { closed = j + 2; break; }
         j++;
+      }
+      if (nestedOpen !== -1) {
+        i = nestedOpen;
+        continue;
       }
       if (closed !== -1) {
         if (pipe !== -1) {
           blankRange(i, pipe + 1);
           i = pipe + 1;
         } else {
-          blankRange(i, closed);
+          // Blank slug/path targets ([[notes/foo]], [[widget-co-launch]]); leave plain [[Title]] visible.
+          const target = text.slice(i + 2, closed - 2).trim();
+          if (target.includes('/') || /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(target)) {
+            blankRange(i, closed);
+          }
           i = closed;
         }
         continue;
@@ -977,36 +1011,46 @@ function maskLinkSyntax(text: string): string {
     }
     // 2. Markdown link/image destination: ](...) with balanced parens and optional <...> / whitespace-preceded quoted title.
     if (chars[i] === ']' && i + 1 < len && chars[i + 1] === '(' && i >= noParenCloseUntil) {
-      let j = i + 2;
-      let depth = 1;
-      let inAngle = false;
-      let quote: string | null = null;
-      let sawCloseParen = false;
-      while (j < len && chars[j] !== '\n' && depth > 0) {
-        const ch = chars[j]!;
-        if (ch === '\\' && j + 1 < len && chars[j + 1] !== '\n') { j += 2; continue; }
-        if (ch === ')') sawCloseParen = true;
-        if (quote) {
-          if (ch === quote) quote = null;
-        } else if (inAngle) {
-          if (ch === '>') inAngle = false;
-        } else if (ch === '<' && j === i + 2) {
-          inAngle = true;
-        } else if ((ch === '"' || ch === "'") && j > i + 2 && /\s/.test(chars[j - 1]!)) {
-          quote = ch;
-        } else if (ch === '(') {
-          depth++;
-        } else if (ch === ')') {
-          depth--;
+      ensureLineParenStats(i + 2);
+      if (lineCloses === 0 || lineFailedBudget <= 0) {
+        noParenCloseUntil = lineEnd;
+      } else {
+        let j = i + 2;
+        let depth = 1;
+        let inAngle = false;
+        let quote: string | null = null;
+        let closesLeft = lineCloses;
+        while (j < lineEnd && depth > 0 && depth <= closesLeft) {
+          const ch = chars[j]!;
+          if (ch === '\\' && j + 1 < lineEnd) {
+            if (chars[j + 1] === ')') closesLeft--;
+            j += 2;
+            continue;
+          }
+          if (ch === ')') closesLeft--;
+          if (quote) {
+            if (ch === quote) quote = null;
+          } else if (inAngle) {
+            if (ch === '>') inAngle = false;
+          } else if (ch === '<' && j === i + 2) {
+            inAngle = true;
+          } else if ((ch === '"' || ch === "'") && j > i + 2 && /\s/.test(chars[j - 1]!)) {
+            quote = ch;
+          } else if (ch === '(') {
+            depth++;
+          } else if (ch === ')') {
+            depth--;
+          }
+          j++;
         }
-        j++;
+        if (depth === 0) {
+          blankRange(i + 1, j);
+          i = j;
+          continue;
+        }
+        lineFailedBudget -= (j - (i + 2)) + 1;
+        if (lineFailedBudget <= 0) noParenCloseUntil = lineEnd;
       }
-      if (depth === 0) {
-        blankRange(i + 1, j);
-        i = j;
-        continue;
-      }
-      if (!sawCloseParen) noParenCloseUntil = j;
     }
     // 3. Bare URLs: https://..., http://..., www.... with balanced parentheses.
     if ((i === 0 || !/[A-Za-z0-9_]/.test(chars[i - 1]!)) && (chars[i] === 'h' || chars[i] === 'H' || chars[i] === 'w' || chars[i] === 'W')) {
