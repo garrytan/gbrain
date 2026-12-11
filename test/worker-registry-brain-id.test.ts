@@ -144,4 +144,20 @@ describe('#9229: canonical currentBrainId()', () => {
       expect(resolveExistingSupervisorPidFile()).toBe(canonicalPidFile);
     });
   });
+
+  test('implicit Postgres port honors PGPORT so clusters on nondefault ports never collide with :5432', async () => {
+    await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, PGPORT: '6432' }, async () => {
+      writeDbUrl(buildPgUrl({ user: 'alice', pw: 'pw', host: 'db.example.com', db: 'brain' }));
+      const implicitWithPgPort = currentBrainId();
+
+      writeDbUrl(buildPgUrl({ user: 'alice', pw: 'pw', host: 'db.example.com', port: 6432, db: 'brain' }));
+      const explicit6432 = currentBrainId();
+
+      writeDbUrl(buildPgUrl({ user: 'alice', pw: 'pw', host: 'db.example.com', port: 5432, db: 'brain' }));
+      const explicit5432 = currentBrainId();
+
+      expect(implicitWithPgPort).toBe(explicit6432);
+      expect(implicitWithPgPort).not.toBe(explicit5432);
+    });
+  });
 });

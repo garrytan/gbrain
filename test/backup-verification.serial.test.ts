@@ -494,3 +494,26 @@ test('#9112: a detached-HEAD linked worktree on a commit backed up on origin ver
   expect(dirtyResult.totals.recoverable_repos).toBe(0);
   expect(dirtyResult.assets[0].state).toBe('dirty');
 });
+
+test('detached-HEAD verification streams ls-remote --heads beyond 64 KiB and verifies a matching tip at the tail', async () => {
+  const { root, remote } = await repository('many-branches');
+  const firstCommit = git(root, 'rev-parse', 'HEAD');
+  writeFileSync(join(root, 'second.md'), '# Second commit\n');
+  git(root, 'add', 'second.md');
+  git(root, 'commit', '-m', 'second');
+  const targetHead = git(root, 'rev-parse', 'HEAD');
+  git(root, 'push', 'origin', 'HEAD:refs/heads/zzz-target');
+  // Populate >1100 remote branch refs (>75 KiB ls-remote stdout) pointing to firstCommit, with zzz-target matching targetHead at the end.
+  const refCommands = Array.from({ length: 1150 }, (_, i) => `create refs/heads/branch-${String(i).padStart(4, '0')}-padding-ref-name ${firstCommit}`).join('\n') + '\n';
+  execFileSync('git', ['-C', remote, 'update-ref', '--stdin'], { input: refCommands, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+  git(root, 'checkout', '--detach', targetHead);
+
+  const result = await computeBackupCoverage(engine([root]), verified);
+  expect(result.overall).toBe('ok');
+  expect(result.totals.recoverable_repos).toBe(1);
+  expect(result.assets[0].verification).toMatchObject({
+    state: 'verified',
+    local_commit: targetHead,
+    remote_commit: targetHead,
+  });
+}, 20_000);

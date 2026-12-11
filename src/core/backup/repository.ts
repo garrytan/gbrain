@@ -167,6 +167,110 @@ function matchRemoteCommit(
   return { remoteHead: entries[0]?.sha, backedUp: false, unknown: sawUnknown };
 }
 
+const MAX_DETACHED_HEAD_CANDIDATES = 4096;
+const MAX_LS_REMOTE_LINE_BYTES = 16 * 1024;
+
+type DetachedRemoteProbe =
+  | { ok: true; match: { remoteHead: string | undefined; backedUp: boolean; unknown: boolean } }
+  | { ok: false; missingRef?: true; cause?: 'timeout' | 'exit' };
+
+async function probeDetachedRemoteHeads(
+  root: string,
+  head: string,
+  timeoutMs: number,
+  deadline: number | undefined,
+): Promise<DetachedRemoteProbe> {
+  const args = ['-C', root, '-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always',
+    '-c', 'protocol.https.allow=always', '-c', 'protocol.http.allow=always', '-c', 'protocol.ssh.allow=always',
+    '-c', 'http.followRedirects=false', '-c', 'credential.interactive=false',
+    'ls-remote', '--exit-code', '--heads', 'origin'];
+  const env = { ...backupGitEnv(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never',
+    GIT_SSH_COMMAND: `ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oConnectTimeout=${Math.ceil(timeoutMs / 1000)}` };
+  const streamed = await new Promise<
+    | { ok: true; exact: string }
+    | { ok: true; exact: null; firstSha: string | undefined; candidates: string[]; truncated: boolean }
+    | { ok: false; missingRef?: true; cause?: 'timeout' | 'exit' }
+  >((resolve) => {
+    const child = spawn('git', args, { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    let settled = false;
+    let timedOut = false;
+    let firstSha: string | undefined;
+    let truncated = false;
+    let remainder = '';
+    const candidates = new Set<string>();
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const done = (result:
+      | { ok: true; exact: string }
+      | { ok: true; exact: null; firstSha: string | undefined; candidates: string[]; truncated: boolean }
+      | { ok: false; missingRef?: true; cause?: 'timeout' | 'exit' }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 500);
+      killTimer.unref?.();
+    }, timeoutMs);
+    timer.unref?.();
+    const processLine = (rawLine: string) => {
+      const parts = rawLine.trim().split(/\s+/);
+      if (parts.length < 2 || !/^[a-f0-9]{40,64}$/.test(parts[0]!)) return;
+      const sha = parts[0]!;
+      if (firstSha === undefined) firstSha = sha;
+      if (sha === head) {
+        child.stdout?.destroy();
+        try { child.kill('SIGTERM'); } catch {}
+        done({ ok: true, exact: sha });
+        return;
+      }
+      if (!candidates.has(sha)) {
+        if (candidates.size < MAX_DETACHED_HEAD_CANDIDATES) candidates.add(sha);
+        else truncated = true;
+      }
+    };
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      if (settled) return;
+      const text = remainder + chunk;
+      let start = 0;
+      let nl = text.indexOf('\n', start);
+      while (nl !== -1) {
+        processLine(text.slice(start, nl));
+        if (settled) return;
+        start = nl + 1;
+        nl = text.indexOf('\n', start);
+      }
+      remainder = text.slice(start);
+      if (remainder.length > MAX_LS_REMOTE_LINE_BYTES) remainder = remainder.slice(0, MAX_LS_REMOTE_LINE_BYTES);
+    });
+    child.on('error', () => done({ ok: false, cause: 'exit' }));
+    child.on('close', (code) => {
+      if (settled) return;
+      if (remainder) processLine(remainder);
+      if (settled) return;
+      if (timedOut) { done({ ok: false, cause: 'timeout' }); return; }
+      if (code === 2) { done({ ok: false, missingRef: true }); return; }
+      if (code !== 0) { done({ ok: false, cause: 'exit' }); return; }
+      done({ ok: true, exact: null, firstSha, candidates: [...candidates], truncated });
+    });
+  });
+  if (!streamed.ok) return streamed;
+  if (streamed.exact !== null) return { ok: true, match: { remoteHead: streamed.exact, backedUp: true, unknown: false } };
+  if (!streamed.firstSha) return { ok: true, match: { remoteHead: undefined, backedUp: false, unknown: false } };
+  let sawUnknown = streamed.truncated;
+  for (const sha of streamed.candidates) {
+    if (deadline !== undefined && Date.now() >= deadline) return { ok: true, match: { remoteHead: streamed.firstSha, backedUp: false, unknown: true } };
+    const rel = gitAncestry(root, head, sha);
+    if (rel === 'yes') return { ok: true, match: { remoteHead: sha, backedUp: true, unknown: false } };
+    if (rel === 'unknown') sawUnknown = true;
+  }
+  return { ok: true, match: { remoteHead: streamed.firstSha, backedUp: false, unknown: sawUnknown } };
+}
+
 function repositoryFingerprint(root: string, origin: string, branch: string, head: string): string {
   const directory = realpathSync(git(root, ['rev-parse', '--absolute-git-dir']));
   const stat = statSync(directory, { bigint: true });
@@ -256,23 +360,35 @@ export async function assessBackupRepository(
     }
     budget.remaining--;
     const ref = branch ? `refs/heads/${branch}` : null;
-    const lsRemoteArgs = ref ? ['ls-remote', '--exit-code', '--refs', 'origin', ref] : ['ls-remote', '--exit-code', '--heads', 'origin'];
-    const output = await new Promise<string>((resolve, reject) => {
-      execFile('git', ['-C', root, '-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always',
-        '-c', 'protocol.https.allow=always', '-c', 'protocol.http.allow=always', '-c', 'protocol.ssh.allow=always',
-        '-c', 'http.followRedirects=false', '-c', 'credential.interactive=false', ...lsRemoteArgs], {
-        encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024,
-        env: { ...backupGitEnv(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never',
-          GIT_SSH_COMMAND: `ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oConnectTimeout=${Math.ceil(timeoutMs / 1000)}` },
-      }, (error, stdout) => error ? reject(error) : resolve(stdout));
-    }).catch((error: { code?: unknown; killed?: boolean }) => {
-      asset.verification = error.code === 2
-        ? { state: 'missing_ref', checked_at: now.toISOString(), repository_fingerprint: fingerprint }
-        : { state: 'unavailable', cause: error.killed ? 'timeout' : 'exit', checked_at: now.toISOString(), repository_fingerprint: fingerprint };
-      return null;
-    });
-    if (output === null) return asset;
-    const match = matchRemoteCommit(root, output, head, ref, budget.deadline);
+    let match: { remoteHead: string | undefined; backedUp: boolean; unknown: boolean };
+    if (ref) {
+      const output = await new Promise<string>((resolve, reject) => {
+        execFile('git', ['-C', root, '-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always',
+          '-c', 'protocol.https.allow=always', '-c', 'protocol.http.allow=always', '-c', 'protocol.ssh.allow=always',
+          '-c', 'http.followRedirects=false', '-c', 'credential.interactive=false',
+          'ls-remote', '--exit-code', '--refs', 'origin', ref], {
+          encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024,
+          env: { ...backupGitEnv(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never',
+            GIT_SSH_COMMAND: `ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oConnectTimeout=${Math.ceil(timeoutMs / 1000)}` },
+        }, (error, stdout) => error ? reject(error) : resolve(stdout));
+      }).catch((error: { code?: unknown; killed?: boolean }) => {
+        asset.verification = error.code === 2
+          ? { state: 'missing_ref', checked_at: now.toISOString(), repository_fingerprint: fingerprint }
+          : { state: 'unavailable', cause: error.killed ? 'timeout' : 'exit', checked_at: now.toISOString(), repository_fingerprint: fingerprint };
+        return null;
+      });
+      if (output === null) return asset;
+      match = matchRemoteCommit(root, output, head, ref, budget.deadline);
+    } else {
+      const probed = await probeDetachedRemoteHeads(root, head, timeoutMs, budget.deadline);
+      if (!probed.ok) {
+        asset.verification = probed.missingRef
+          ? { state: 'missing_ref', checked_at: now.toISOString(), repository_fingerprint: fingerprint }
+          : { state: 'unavailable', cause: probed.cause ?? 'exit', checked_at: now.toISOString(), repository_fingerprint: fingerprint };
+        return asset;
+      }
+      match = probed.match;
+    }
     if (!match.remoteHead) {
       asset.verification = { state: 'unavailable', checked_at: now.toISOString(), repository_fingerprint: fingerprint };
       return asset;

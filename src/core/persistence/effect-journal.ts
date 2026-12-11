@@ -14,8 +14,7 @@ import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { loadConfig } from '../config.ts';
 import { resolveDefaultVisibility } from '../facts/visibility.ts';
 import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
-import { CONSUMER_LAPSED_MS } from './consumer-heartbeat.ts';
-import { SKILL_BUNDLE_GIT_CAPABILITY } from './journal.ts';
+import { assertSkillBundleGitConsumers } from './journal.ts';
 import { claimOwner, EXPIRED_PREPARING_CHARGE_SQL } from './claim-phase.ts';
 import { refreshFenceClear } from './worktree-refresh-schema.ts';
 import { pageBatchChildRequestIds } from './page-batch-id.ts';
@@ -38,15 +37,7 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
   if (prepared?.target === 'skill_bundle') {
     if (!prepared.gitCommit || !row.worktree_id || !prepared.files.length) return;
     await declarePersistenceProtocol(tx);
-    const [incapable] = await tx.executeRaw<{ incapable: boolean }>(`SELECT
-      EXISTS (SELECT 1 FROM persistence_consumers c JOIN persistence_worktrees w ON w.owner_host_id=c.host_id
-        WHERE w.id=$1::uuid AND c.renewed_at>now()-($2::integer*interval '1 millisecond')
-          AND NOT COALESCE($3=ANY(c.capabilities),false)) AS incapable`,
-    [row.worktree_id, CONSUMER_LAPSED_MS, SKILL_BUNDLE_GIT_CAPABILITY]);
-    if (incapable?.incapable) {
-      throw opError('writer_not_quiesced', 'An active persistence consumer does not support skill-bundle Git durability.',
-        'Upgrade or stop older gbrain consumers on the canonical owner host, then retry this shared-skill write with a new request_id.');
-    }
+    await assertSkillBundleGitConsumers(tx, row.worktree_id, row.source_id);
     const ownerPath = await (await tx.publicationJournalStore()).ownerPath(row.worktree_id);
     if (!ownerPath) throw opError('owner_unavailable', 'Cannot record the canonical Git target without its owner binding.',
       `Worktree ${row.worktree_id} of source ${row.source_id} has no host binding for its owner, so request ${row.id} could not record its Git target. Read the request's receipt; the owner host's binding is restored by its claim or transfer.`,

@@ -40,7 +40,7 @@ import { atomicStagingPath } from '../atomic-write.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { advanceEffectCursor, claimCoalescedGitEffects, claimPersistenceEffect, completeEffect, effectClaimStamp, effectClaimKeeper, failEffect, hasRearmableTargets, mirrorGates, parkEffect, rearmWithheldTargets, renewPersistenceEffectClaim, requeueEffect, retryBusyEffect, retryEffect, singleFileGitEffect, type MirrorGate } from './effect-journal.ts';
 import { guardEffectSource, recoverEffectPublication, reserveEffectRecovery } from './effect-recovery.ts';
-import { commitGitTargets, DURABILITY_NOT_ENABLED, gitRootAhead, publishGitEffect, pushGitRoot, type GitEffectOwner } from './effect-git.ts';
+import { commitGitTargets, DURABILITY_NOT_ENABLED, gitHeadFileHash, gitRootAhead, publishGitEffect, pushGitRoot, type GitEffectOwner } from './effect-git.ts';
 import { retryIndexLockParks } from './effect-retry.ts';
 import { assertSegmentedMirrorGate, resumeGatedMirrors } from './segmented-mirror-gate.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
@@ -343,6 +343,35 @@ async function gitPage(engine: BrainEngine, effect: PersistenceEffect, binding: 
   finally { if (reclaimed && effect.worktree_id) await retryIndexLockParks(engine, effect.worktree_id); }
 }
 
+async function findUnexplainedSkillBundleMismatches(
+  engine: BrainEngine,
+  effect: PersistenceEffect,
+  root: string,
+  mismatchedPaths: readonly string[],
+  expectedByPath: ReadonlyMap<string, string | null>,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const newerRows = await engine.executeRaw<{ bundle_files: Array<{ relative_path?: string }> | null }>(
+    `SELECT data->'bundle_files' AS bundle_files FROM persistence_effects
+      WHERE source_id=$1 AND source_incarnation=$2::uuid AND worktree_id=$4::uuid AND kind='git'
+        AND COALESCE((data->>'skill_bundle')::boolean,false)=true AND id>$3::bigint
+        AND NOT (data ? 'settled')`,
+    [effect.source_id, effect.source_incarnation, String(effect.id), effect.worktree_id],
+  );
+  const supersededPaths = new Set(
+    newerRows.flatMap((r) => Array.isArray(r.bundle_files)
+      ? r.bundle_files.map((f) => typeof f?.relative_path === 'string' ? f.relative_path : '').filter(Boolean) : []),
+  );
+  const unexplained: string[] = [];
+  for (const p of mismatchedPaths) {
+    if (supersededPaths.has(p)) continue;
+    const headHash = await gitHeadFileHash(root, p, signal);
+    if (headHash !== undefined && headHash === expectedByPath.get(p)) continue;
+    unexplained.push(p);
+  }
+  return unexplained;
+}
+
 async function publishSkillBundleGitEffect(
   engine: BrainEngine,
   effect: PersistenceEffect,
@@ -364,11 +393,13 @@ async function publishSkillBundleGitEffect(
   const matchingPaths: string[] = [];
   const mismatchedPaths: string[] = [];
   const expected = new Map<string, string | null>();
+  const expectedByPath = new Map<string, string | null>();
   for (const entry of entries) {
     let fullPath = join(root, entry.relative_path);
     if (!isWriteTargetContained(fullPath, sourceRoot)) throw gitTargetEscaped(effect);
     fullPath = nativeFileTarget(root, fullPath, 'git_target_unsafe');
     const rel = relative(root, fullPath).split(sep).join('/');
+    expectedByPath.set(rel, entry.expected_hash);
     if (persistenceFileHash(fullPath) !== entry.expected_hash) {
       mismatchedPaths.push(rel);
       continue;
@@ -381,38 +412,29 @@ async function publishSkillBundleGitEffect(
     await completeEffect(engine, effect, DURABILITY_NOT_ENABLED);
     return;
   }
-  if (!matchingPaths.length) {
-    const pushed = await gitRootAhead(root, opts.signal) ? await pushGitRoot(root, opts.signal) : undefined;
-    await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
-    await completeEffect(engine, effect, { git: 'superseded', ...(pushed ?? {}) });
-    return;
-  }
   const manifestRel = relative(root, join(sourceRoot, 'skillpack.json')).split(sep).join('/');
   if (mismatchedPaths.length > 0) {
-    const newerRows = await engine.executeRaw<{ bundle_files: Array<{ relative_path?: string }> | null }>(
-      `SELECT data->'bundle_files' AS bundle_files FROM persistence_effects
-        WHERE source_id=$1 AND source_incarnation=$2::uuid AND kind='git'
-          AND COALESCE((data->>'skill_bundle')::boolean,false)=true AND id>$3::bigint`,
-      [effect.source_id, effect.source_incarnation, String(effect.id)],
-    );
-    const supersededPaths = new Set(
-      newerRows.flatMap((r) => Array.isArray(r.bundle_files)
-        ? r.bundle_files.map((f) => typeof f?.relative_path === 'string' ? f.relative_path : '').filter(Boolean) : []),
-    );
-    const unexplained = mismatchedPaths.filter((p) => !supersededPaths.has(p));
+    const unexplained = await findUnexplainedSkillBundleMismatches(engine, effect, root, mismatchedPaths, expectedByPath, opts.signal);
     if (unexplained.length > 0 || matchingPaths.includes(manifestRel)) {
       throw opError('git_target_changed', 'A skill bundle file changed before its Git commit.',
         `Part of skill bundle request ${effect.request_id} in source ${effect.source_id} no longer matches its published bytes (${(unexplained.length ? unexplained : mismatchedPaths).join(', ')}), so nothing was committed. Inspect git status and gbrain sources writer status --json on the brain host.`,
         { detail: 'bundle_partial_mismatch', fix: effectStatusFix(effect) });
     }
   }
+  if (!matchingPaths.length) {
+    const pushed = await gitRootAhead(root, opts.signal) ? await pushGitRoot(root, opts.signal) : undefined;
+    await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
+    await completeEffect(engine, effect, { git: 'superseded', ...(pushed ?? {}) });
+    return;
+  }
   if (matchingPaths.includes(manifestRel)) {
     const earlier = await engine.executeRaw<{ state: string }>(
       `SELECT state FROM persistence_effects
-        WHERE source_id=$1 AND source_incarnation=$2::uuid AND kind='git'
-          AND COALESCE((data->>'skill_bundle')::boolean,false)=true AND id<$3::bigint AND state<>'committed'
+        WHERE source_id=$1 AND source_incarnation=$2::uuid AND worktree_id=$4::uuid AND kind='git'
+          AND COALESCE((data->>'skill_bundle')::boolean,false)=true AND id<$3::bigint
+          AND state<>'committed' AND NOT (data ? 'settled')
         ORDER BY id LIMIT 1`,
-      [effect.source_id, effect.source_incarnation, String(effect.id)],
+      [effect.source_id, effect.source_incarnation, String(effect.id), effect.worktree_id],
     );
     if (earlier.length > 0) {
       throw opError(earlier[0]!.state === 'failed' ? 'git_target_changed' : 'writer_busy',

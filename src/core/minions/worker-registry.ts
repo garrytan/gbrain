@@ -28,6 +28,7 @@ import {
 } from 'fs';
 import { join, resolve } from 'path';
 import { execFileSync } from '../spawn.ts';
+import { pgFirstHostPort } from '../pg-tls.ts';
 import { gbrainPath, loadConfig } from '../config.ts';
 import { getEffectiveNiceness } from './niceness.ts';
 import { VERSION } from '../../version.ts';
@@ -110,7 +111,8 @@ export function canonicalBrainKey(cfg: { database_url?: string; database_path?: 
         const rawUser = parsed.searchParams.get('user') ?? parsed.searchParams.get('username') ?? parsed.username;
         const user = rawUser ? `${encodeURIComponent(rawUser)}@` : '';
         const host = parsed.hostname.toLowerCase();
-        const port = parsed.port || '5432';
+        const queryPort = parsed.searchParams.get('port');
+        const port = parsed.port || (queryPort && /^\d+$/.test(queryPort) ? queryPort : '') || String(pgFirstHostPort(url)?.port ?? 5432);
         const dbParam = parsed.searchParams.get('database');
         const db = dbParam !== null ? `/${encodeURIComponent(dbParam)}` : (parsed.pathname || '/');
         const behaviorParams = [...parsed.searchParams.entries()]

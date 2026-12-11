@@ -7,13 +7,14 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
-import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { CONSUMER_CAPABILITIES } from '../src/core/persistence/consumer-heartbeat.ts';
@@ -455,6 +456,199 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
           })).rejects.toThrow(/Git HEAD baseline|source_changed/);
           const effects = await engine.executeRaw<{ id: string }>("SELECT id::text AS id FROM persistence_effects WHERE kind='git'");
           expect(effects).toHaveLength(0);
+        } finally {
+          await disposePersistenceConsumer(engine);
+          await isolated.close();
+        }
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('parks unexplained all-mismatched bundle instead of superseding, and unblocks after settling failed bundle', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-skill-superseded-10357-'));
+    try {
+      await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
+        const isolated = await isolatedSharedSkillsEngine();
+        const engine = isolated.engine;
+        try {
+          const root = join(dir, 'brain');
+          const remote = join(dir, 'origin.git');
+          mkdirSync(root);
+          await makeGitFixture(root);
+          git(root, 'branch', '-M', 'main');
+          writeFileSync(join(root, 'README.md'), '# Fixture brain\n');
+          git(root, 'add', '.');
+          git(root, 'commit', '-m', 'initial');
+          git(dir, 'init', '--bare', '-b', 'main', remote);
+          git(root, 'remote', 'add', 'origin', remote);
+          git(root, 'push', '-u', 'origin', 'main');
+
+          await engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [root, 'default']);
+          const binding = await claimWorktree(engine, 'default', root);
+          await engine.transaction(async (tx) => {
+            await declarePersistenceProtocol(tx);
+            await tx.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled' WHERE worktree_id=$1::uuid", [binding.worktree_id]);
+          });
+          await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+          const ctx: OperationContext = {
+            engine,
+            config: { engine: 'pglite', embedding_disabled: true } as never,
+            logger: { info() {}, warn() {}, error() {} },
+            dryRun: false,
+            remote: false,
+            sourceId: 'default',
+          };
+
+          await adoptSharedSkillpack(ctx, 'default', {
+            pack_id: 'brain-skills',
+            policy: POLICY,
+            skills: [{ pack_id: 'brain-skills', name: 'base-skill', expected_revision: null, files: [{ path: 'skills/base-skill/SKILL.md', content: '---\nname: base-skill\ndescription: Base\ntriggers: [base]\n---\n\n# Base\n', file_class: 'prose' }] }],
+          });
+          const hostId = localHostId();
+          for (let i = 0; i < 4; i++) {
+            if (!(await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 }))) break;
+          }
+          const headAfterBase = git(root, 'rev-parse', 'HEAD');
+
+          // Hold background Git effects while publishing two new skills, then delete skill-one locally so BOTH targets of effect 1 mismatch.
+          const consumer = startPersistenceConsumer(engine, ctx.config) as unknown as { withBackgroundEffectsPaused: <T>(fn: () => Promise<T>) => Promise<T> };
+          await consumer.withBackgroundEffectsPaused(async () => {
+            await submitSharedSkillMutation(ctx, 'put_skill', {
+              pack_id: 'brain-skills',
+              name: 'skill-one',
+              expected_revision: null,
+              files: [{ path: 'skills/skill-one/SKILL.md', content: '---\nname: skill-one\ndescription: One\ntriggers: [one]\n---\n\n# One\n', file_class: 'prose' }],
+            });
+            await submitSharedSkillMutation(ctx, 'put_skill', {
+              pack_id: 'brain-skills',
+              name: 'skill-two',
+              expected_revision: null,
+              files: [{ path: 'skills/skill-two/SKILL.md', content: '---\nname: skill-two\ndescription: Two\ntriggers: [two]\n---\n\n# Two\n', file_class: 'prose' }],
+            });
+            unlinkSync(join(root, 'skills/skill-one/SKILL.md'));
+
+            for (let i = 0; i < 6; i++) {
+              if (!(await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 }))) break;
+            }
+            // Effect 1 MUST park (unexplained missing skill-one) instead of completing as superseded,
+            // and Effect 2 MUST NOT push a manifest referencing missing skill-one.
+            expect(git(root, 'rev-parse', 'HEAD')).toBe(headAfterBase);
+            const bundleEffects = await engine.executeRaw<{ id: string; state: string; error_code: string | null }>(
+              "SELECT id::text AS id, state, error_code FROM persistence_effects WHERE kind='git' ORDER BY id ASC",
+            );
+            expect(bundleEffects[1]?.state).toBe('failed');
+            expect(bundleEffects[2]?.state).toBe('failed');
+
+            // Settling/retiring the earlier failed bundle effects unblocks a subsequent clean publication.
+            await engine.transaction(async (tx) => {
+              await declarePersistenceProtocol(tx);
+              await tx.executeRaw(`UPDATE persistence_effects SET data = data || '{"settled":{"by":"operator"}}'::jsonb WHERE state='failed'`);
+            });
+            // Clean untracked leftover skill-two from the retired effect before publishing base-skill v2.
+            rmSync(join(root, 'skills/skill-two'), { recursive: true, force: true });
+            const [baseHead] = await engine.executeRaw<{ revision: string }>(
+              "SELECT revision::text AS revision FROM shared_skill_heads WHERE name='base-skill'",
+            );
+            await submitSharedSkillMutation(ctx, 'put_skill', {
+              pack_id: 'brain-skills',
+              name: 'base-skill',
+              expected_revision: baseHead!.revision,
+              files: [{ path: 'skills/base-skill/SKILL.md', content: '---\nname: base-skill\ndescription: Base v2\ntriggers: [base]\n---\n\n# Base v2\n', file_class: 'prose' }],
+            });
+            for (let i = 0; i < 4; i++) {
+              if (!(await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 }))) break;
+            }
+            const [latest] = await engine.executeRaw<{ state: string }>(
+              "SELECT state FROM persistence_effects WHERE kind='git' ORDER BY id DESC LIMIT 1",
+            );
+            expect(latest?.state).toBe('committed');
+            expect(git(root, 'status', '--porcelain')).toBe('');
+          });
+        } finally {
+          await disposePersistenceConsumer(engine);
+          await isolated.close();
+        }
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('enforces skill_bundle_git_1 at admission and fences Git-backed requests against pre-upgrade consumers', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-skill-fence-10357-'));
+    try {
+      await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
+        const isolated = await isolatedSharedSkillsEngine();
+        const engine = isolated.engine;
+        try {
+          const root = join(dir, 'brain');
+          mkdirSync(root);
+          await makeGitFixture(root);
+          git(root, 'branch', '-M', 'main');
+          writeFileSync(join(root, 'README.md'), '# Fixture brain\n');
+          git(root, 'add', '.');
+          git(root, 'commit', '-m', 'initial');
+
+          await engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [root, 'default']);
+          await claimWorktree(engine, 'default', root);
+          await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+          const hostId = localHostId();
+          const ctx: OperationContext = {
+            engine,
+            config: { engine: 'pglite', embedding_disabled: true } as never,
+            logger: { info() {}, warn() {}, error() {} },
+            dryRun: false,
+            remote: false,
+            sourceId: 'default',
+          };
+
+          // Simulate a live pre-upgrade consumer without skill_bundle_git_1 on the owner host.
+          await engine.executeRaw(
+            "INSERT INTO persistence_consumers(host_id,kind,pid,nonce,mode,host_json_path,persistence_home,version,capabilities,started_at,renewed_at) VALUES($1::uuid,'serve',99999,'legacy-nonce','full','/tmp/legacy.json','/tmp','0.60.0',ARRAY['refresh_barrier_1']::text[],now(),now())",
+            [hostId],
+          );
+          await expect(adoptSharedSkillpack(ctx, 'default', {
+            pack_id: 'brain-skills',
+            policy: POLICY,
+            skills: [{ pack_id: 'brain-skills', name: 'blocked', expected_revision: null, files: [{ path: 'skills/blocked/SKILL.md', content: '---\nname: blocked\ndescription: Blocked\ntriggers: [blocked]\n---\n\n# Blocked\n', file_class: 'prose' }] }],
+          })).rejects.toThrow(/skill-bundle Git durability|writer_not_quiesced/);
+          // Refused BEFORE admission: zero persistence_requests rows were written.
+          const admittedWhileOld = await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM persistence_requests');
+          expect(admittedWhileOld).toHaveLength(0);
+
+          // Remove pre-upgrade consumer: admission now succeeds using the durable fenced Git operation.
+          await engine.executeRaw("DELETE FROM persistence_consumers WHERE nonce='legacy-nonce'");
+          await submitSharedSkillMutation(ctx, 'put_skill', {
+            pack_id: 'brain-skills',
+            name: 'fenced',
+            expected_revision: null,
+            files: [{ path: 'skills/fenced/SKILL.md', content: '---\nname: fenced\ndescription: Fenced\ntriggers: [fenced]\n---\n\n# Fenced\n', file_class: 'prose' }],
+          });
+          const [req] = await engine.executeRaw<{ operation: string; state: string }>(
+            'SELECT operation, state FROM persistence_requests ORDER BY sequence DESC LIMIT 1',
+          );
+          expect(req).toEqual({ operation: 'put_skill_git', state: 'committed' });
+
+          // Idempotent replay with the same request_id still succeeds even though persisted operation is put_skill_git.
+          const replay = await submitSharedSkillMutation(ctx, 'put_skill', {
+            request_id: randomUUID(),
+            pack_id: 'brain-skills',
+            name: 'second',
+            expected_revision: null,
+            files: [{ path: 'skills/second/SKILL.md', content: '---\nname: second\ndescription: Second\ntriggers: [second]\n---\n\n# Second\n', file_class: 'prose' }],
+          }) as { write_request?: { request_id?: string; state?: string } };
+          expect(replay.write_request?.state).toBe('committed');
+          const replayed = await submitSharedSkillMutation(ctx, 'put_skill', {
+            request_id: replay.write_request!.request_id!,
+            pack_id: 'brain-skills',
+            name: 'second',
+            expected_revision: null,
+            files: [{ path: 'skills/second/SKILL.md', content: '---\nname: second\ndescription: Second\ntriggers: [second]\n---\n\n# Second\n', file_class: 'prose' }],
+          }) as { write_request?: { request_id?: string; state?: string } };
+          expect(replayed.write_request?.request_id).toBe(replay.write_request?.request_id);
+          expect(replayed.write_request?.state).toBe('committed');
         } finally {
           await disposePersistenceConsumer(engine);
           await isolated.close();

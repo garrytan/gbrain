@@ -255,7 +255,7 @@ for (const [name, url] of backends) {
     test('a queued adoption from an older release is refused on resume before it touches the checkout', () => fixture(async f => {
       await publishAlpha(f, [prose('Use the guide.', { depends_on: [REFERENCE] }), { path: REFERENCE, content: 'Guide body', file_class: 'reference' }]);
       const head = await headRow(f);
-      const [request] = await f.engine.executeRaw<Record<string, any>>("SELECT * FROM persistence_requests WHERE operation='put_skill' ORDER BY sequence DESC LIMIT 1");
+      const [request] = await f.engine.executeRaw<Record<string, any>>("SELECT * FROM persistence_requests WHERE operation IN ('put_skill','put_skill_git') ORDER BY sequence DESC LIMIT 1");
       const [pack] = await f.engine.executeRaw<{ revision: string }>('SELECT revision::text AS revision FROM shared_skill_packs WHERE source_id=$1', ['default']);
       const intent = typeof request.intent === 'string' ? JSON.parse(request.intent) : request.intent;
       const authority = typeof request.authority === 'string' ? JSON.parse(request.authority) : request.authority;

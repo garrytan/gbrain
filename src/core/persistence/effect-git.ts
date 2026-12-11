@@ -381,6 +381,30 @@ export async function captureGitHeadPins(
   }).catch(() => null);
 }
 
+/**
+ * #10357: reads the SHA-256 hash of `relativePath` at `HEAD` (or `null` when absent at `HEAD`, `undefined` if `HEAD` is
+ * unborn or unreadable). Used to confirm whether an unexplained working-tree mismatch is already durable in `HEAD`.
+ */
+export async function gitHeadFileHash(
+  root: string,
+  relativePath: string,
+  signal?: AbortSignal,
+): Promise<string | null | undefined> {
+  return withSession(root, signal, undefined, false, async session => {
+    const prefix = (await git(session, ['rev-parse', '--show-prefix'])).stdout.replace(/\n$/, '');
+    const baseline = await git(session, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    if (baseline.code !== 0) return undefined;
+    const treeEntries = await readExactTreeEntries(session, baseline.stdout.trim(), prefix, [relativePath]);
+    if (!treeEntries) return undefined;
+    const entry = treeEntries.get(relativePath);
+    if (!entry) return null;
+    if (entry.type !== 'blob') return undefined;
+    const bytes = await gitBytes(session, ['cat-file', 'blob', entry.oid]);
+    return bytes ? createHash('sha256').update(bytes).digest('hex') : undefined;
+  // silent-read-ok: undefined keeps working-tree mismatches fail-closed when Git HEAD cannot be verified
+  }).catch(() => undefined);
+}
+
 export async function commitGitTargets(root: string, relativePaths: string[], signal?: AbortSignal,
   notes?: ReadonlyMap<string, GitCommitNote>, owner?: GitEffectOwner, expected?: ReadonlyMap<string, string | null>,
   commits?: Map<string, string>, headPins?: ReadonlyMap<string, GitHeadPin | 'conflict'>, atomic = false): Promise<Map<string, GitOutcome | OperationError>> {
