@@ -39,6 +39,7 @@ import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 import { ALICE } from './helpers/shadow-checks-scenarios.ts';
 import { markComparisonOnlyEngine, seedInto } from './helpers/shadow-seed-fixture.ts';
+import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { startRig } from './helpers/shadow-stable-harness.ts';
 
 const TARGET = detectAddonTarget();
@@ -246,6 +247,45 @@ describe('a shadow sample of each read under excludePrivate', () => {
       } finally { rig.cleanup(); }
     });
   }
+});
+
+describe('the shadow read child stamps its own engine, so a seeded copy of a restricted brain still compares', () => {
+  withAddon('the child replays a callerless excludePrivate read through its own open of the seeded copy, never an error row', async () => {
+    // A restricted primary: a restamped folder rule covers notes/hidden, so the primary's callerless read hides it.
+    const d = mkdtempSync(join(tmpdir(), 'gbrain-child-stamp-'));
+    const p = new PGLiteEngine();
+    await p.connect({ engine: 'pglite', database_path: join(d, 'primary') } as never);
+    await p.initSchema();
+    await p.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null } as never);
+    await p.putPage('notes/plain', { type: 'note', title: 'Plain', compiled_truth: 'plain body', timeline: '', frontmatter: {} } as never);
+    await p.putPage('notes/hidden', { type: 'note', title: 'Hidden', compiled_truth: 'hidden body', timeline: '', frontmatter: {} } as never);
+    await p.ensureAccessPolicyState('default');
+    await p.applyAccessRuleChanges('default', { remove: [], insert: [{ rule_id: 'r-stamp', prefix: 'notes/hidden', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/hidden'], revision: 1, actor: 'owner' } as never);
+    await p.finishAccessRestamp('default');
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const { record, storePath } = await seedInto(p, addon, d, 'pglite');
+    writeSeedRecord(d, record);
+    // The child's own engine: a real open of the seeded store, connected and stamped by child.ts itself (never by
+    // this test), so its callerless excludePrivate replay compares instead of erroring on the copy's empty rulebook.
+    const childEngine = openRustEngine({ addon, databasePath: storePath });
+    const rig = await startRig({ primary: p, dir: d, unseeded: true, child: { openEngine: () => childEngine as never } });
+    try {
+      // The serving side answers from the primary (the page is hidden there); the child replays the same callerless
+      // read on the seeded copy through its own engine: a real diff is a real answer, an error row is the bug.
+      rig.rust.getPage = (...args: unknown[]) => (p as unknown as Record<string, (...a: unknown[]) => unknown>).getPage(...(args as [unknown, unknown]));
+      const served = await (rig.engine as unknown as BrainEngine).getPage('notes/hidden', { excludePrivate: true });
+      expect(served).toBe(null);
+      const [row] = await rig.finish(1);
+      expect(row).toMatchObject({ op: 'getPage' });
+      // A real comparison verdict: a match, a value diff, or a privacy divergence (the copy holds no folder rules, so
+      // its answer can diverge by privacy — a recorded divergence, never an error row that hides the comparison).
+      expect(['match', 'diff', 'privacy_diverged']).toContain(String(row.outcome));
+    } finally {
+      rig.cleanup();
+      await childEngine.disconnect().catch(() => undefined);
+      await p.disconnect().catch(() => undefined);
+    }
+  }, 180_000);
 });
 
 describe('a shadow sample of each read by a remote caller on a restricted brain', () => {

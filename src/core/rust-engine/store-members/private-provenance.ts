@@ -253,10 +253,14 @@ function nativeRootOf(handle: object): object {
 /**
  * The shadow runner's comparison-only stamp: a hidden marker on the store handle (the same pattern as NATIVE_ROOT,
  * read through ownSlot) that says "this store exists to answer shadow comparisons, never to serve anyone." Only the
- * shadow runner sets it — src/shadow/write-compare-child.ts and src/shadow/replay-copy.ts, and the shadow seed
- * fixtures in test/helpers (the comparison engines every shadow test opens). Nothing else can reach it: the symbol
- * is module-private, so no public engine method, caller record, owner-IPC route or remote route can name it, set
- * it, or forward it, and a handle crossing a process boundary is rebuilt from the wire without it.
+ * shadow runner sets it — the shadow read child (src/shadow/child.ts, after its connect resolves) and the
+ * write-compare child (src/shadow/write-compare-child.ts), plus the shadow seed fixtures in test/helpers that open
+ * the comparison engines every shadow test reads through. Nothing else sets it: the replay copy
+ * (src/shadow/replay-copy.ts) replays writes through raw store operations and never resolves a policy-scoped read,
+ * and the shadow drills (src/shadow/drill.ts) probe with getStats, listPages and searchKeyword under no
+ * excludePrivate, so neither needs the stamp. Nothing else can reach it: the symbol is module-private, so no public
+ * engine method, caller record, owner-IPC route or remote route can name it, set it, or forward it, and a handle
+ * crossing a process boundary is rebuilt from the wire without it.
  */
 const COMPARISON_ONLY = Symbol('gbrain.rust-engine.comparisonOnly');
 export function markComparisonOnlyStore(handle: object): void {
