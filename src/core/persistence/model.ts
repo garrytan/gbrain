@@ -60,9 +60,10 @@ export interface WriteAuthority {
   /** Actual holders touched by a published take mutation; retained after intent compaction. */
   takeHoldersUsed?: string[];
   /**
-   * The member id the caller snapshot named at admission (null when it named none), for a legacy-token or OAuth-client
-   * principal. Publication re-resolves the credential's live member and refuses a request admitted under a member the
-   * credential is no longer bound to (`assertStoredMemberLive`).
+   * The member id a legacy-token or OAuth-client request was admitted under (null for none): the caller snapshot's
+   * claim, else the credential's binding at admission. Every `authorizeWrite` compares it with the credential's binding
+   * now and refuses a request whose credential was rebound or unbound since (`assertStoredMemberLive`); preparation
+   * stamps the default-source member label from it. Absent only on a request admitted before the field existed.
    */
   admissionMember?: string | null;
 }

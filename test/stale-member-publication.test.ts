@@ -2,7 +2,8 @@
  * A queued remote write is published under the member its credential is bound to at publication, not the member
  * its caller snapshot named at admission.
  *
- * Admission stores the member the caller snapshot named (`admissionMember`). Publication re-reads the credential's
+ * Admission stores the member the caller snapshot named, or the credential's binding when the caller names none
+ * (`admissionMember`). Every authorization, publication included, re-reads the credential's
  * stored binding (access_tokens.member_id, oauth_clients.member_id) inside the publication transaction and refuses
  * the request with `permission_denied` when the binding changed since admission: a rebind to another member (legacy
  * token and OAuth client) or an unbind (a rebind to nobody). An unbind needs its own case: the target page here is
@@ -120,7 +121,7 @@ for (const kind of testBackends()) {
     }, { sourceId: 'default' });
     const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
 
-    // Admission under ALICE's live binding: assertSnapshotMemberLive passes and the
+    // Admission under ALICE's live binding: the member check passes and the
     // request is stored pending with that authority.
     const content = `---\ntype: note\ntitle: A shared target\nreadable_by: [${ALICE}, ${BOB}]\n---\n\nA substantive shared body both admitted members may read, replaced by this queued write.`;
     const { ctx, row, prepared } = await admitPending('put_page', TARGET, { content, expected_revision: revision }, auth);
@@ -200,6 +201,108 @@ for (const kind of testBackends()) {
     expect({ state: published.state, errorCode: failedRow.error_code, queuedContentLanded: landed.includes('replaced by this queued write') })
       .toEqual({ state: 'failed', errorCode: 'permission_denied', queuedContentLanded: false });
   }), 180_000);
+
+  // The reverse: a request admitted from an unbound credential claims no member (a null claim), and a bind before
+  // publication makes that claim stale. Page visibility alone would admit it (the page is unrestricted), so only the
+  // stored member check refuses it; a truthiness test in place of the undefined test would let it through.
+  test(`a credential bound between an unbound admission and locked publication must refuse the queued request (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-bind-example';
+    const TARGET = 'notes/a4-open-target';
+    await addMember(engine, ALICE);
+    const minted = await mintLegacyToken(engine, { name: `unbound-${randomUUID().slice(0, 8)}`, scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+    const auth = { token: minted.token, principal: { kind: 'legacy_token', id: minted.id }, member: null, scopes: ['read', 'write'],
+      sourceId: 'default', allowedSources: ['default'] } as unknown as Auth;
+    await engine.putPage(TARGET, {
+      type: 'note', title: 'A4 open target', timeline: '',
+      compiled_truth: 'An unrestricted body any connection may edit. '.repeat(3),
+      frontmatter: {},
+    }, { sourceId: 'default' });
+    const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+    const content = `---\ntype: note\ntitle: A4 open target\n---\n\nAn unrestricted body any connection may edit, replaced by this queued write.`;
+    const { ctx, row, prepared } = await admitPending('put_page', TARGET, { content, expected_revision: revision }, auth);
+    await bindCredential(engine, { kind: 'token', id: minted.id }, { member: ALICE });
+    expect(await ownRequestAccessible(ctx, row as never)).toBe(false);
+    const published = await publishMutation(engine, row, prepared);
+    const landed = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.page.compiled_truth;
+    const failedRow = (await getWriteRequestById(engine, row.id))!;
+    expect({ state: published.state, errorCode: failedRow.error_code, queuedContentLanded: landed.includes('replaced by this queued write') })
+      .toEqual({ state: 'failed', errorCode: 'permission_denied', queuedContentLanded: false });
+    // A new admission from the same stale null snapshot is refused too.
+    const incarnation = await sourceIncarnation();
+    const admission = await submissionAuthority(ctx, 'put_page', 'default', incarnation, TARGET).then(() => null, (e: { code?: string }) => e.code ?? 'error');
+    expect(admission).toBe('permission_denied');
+  }), 180_000);
+
+  // A caller with no member claim at all (a delegated job's tool runner passes no member): admission records the
+  // credential's binding at that moment, so a rebind before publication refuses the queued write like any other.
+  test(`a caller without a member claim records the binding at admission and a later rebind must refuse its queued request (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-noclaim-example';
+    const BOB = 'bob-noclaim-example';
+    const TARGET = 'notes/a5-shared-target';
+    await addMember(engine, ALICE);
+    await addMember(engine, BOB);
+    const bound = await memberAuth(ALICE);
+    const { member: _claim, ...auth } = bound;
+    await engine.putPage(TARGET, {
+      type: 'note', title: 'A5 shared target', timeline: '',
+      compiled_truth: 'A substantive shared body both members may read. '.repeat(3),
+      frontmatter: { readable_by: [ALICE, BOB] },
+    }, { sourceId: 'default' });
+    const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+    const content = `---\ntype: note\ntitle: A5 shared target\nreadable_by: [${ALICE}, ${BOB}]\n---\n\nA substantive shared body both members may read, replaced by this queued write.`;
+    const { row, prepared } = await admitPending('put_page', TARGET, { content, expected_revision: revision }, auth as unknown as Auth);
+    expect(row.authority.admissionMember).toBe(ALICE);
+    await bindCredential(engine, { kind: 'token', id: bound.principal.id }, { member: BOB });
+    const published = await publishMutation(engine, row, prepared);
+    const landed = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.page.compiled_truth;
+    const failedRow = (await getWriteRequestById(engine, row.id))!;
+    expect({ state: published.state, errorCode: failedRow.error_code, queuedContentLanded: landed.includes('replaced by this queued write') })
+      .toEqual({ state: 'failed', errorCode: 'permission_denied', queuedContentLanded: false });
+  }), 180_000);
+
+  // A rebind after the caller's admission check but before the journal's locked admission: the journal's own
+  // authorization holds the credential row and compares the member, so the stale request is never accepted.
+  test(`a credential rebound between the admission check and journal admission must refuse the request (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-journal-example';
+    const BOB = 'bob-journal-example';
+    const TARGET = 'notes/a6-shared-target';
+    await addMember(engine, ALICE);
+    await addMember(engine, BOB);
+    const auth = await memberAuth(ALICE);
+    const incarnation = await sourceIncarnation();
+    const authority = await submissionAuthority(remoteCtx(auth), 'put_page', 'default', incarnation, TARGET);
+    await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB });
+    const admitted = await admitWrite(engine, { principal: authority.principal, authority, operation: 'put_page', sourceId: 'default',
+      sourceIncarnation: incarnation, slug: TARGET, pageId: null, requestId: randomUUID(),
+      callerIntent: { content: '---\ntype: note\ntitle: A6\n---\n\nA queued body.' }, intent: { content: '---\ntype: note\ntitle: A6\n---\n\nA queued body.' } })
+      .then(() => 'admitted', (e: { code?: string }) => e.code ?? 'error');
+    expect(admitted).toBe('permission_denied');
+  }), 180_000);
+
+  // A credential unbound while its request is prepared and bound again to the same member before publication: the
+  // publication comparison passes, so preparation must not stamp the new page from the brief unbind. It stamps the
+  // member the request was admitted under, and the live readers check then refuses the write (the unbound credential
+  // could not read the page back), so the page is never published without its member label.
+  test(`a brief unbind during preparation must not publish a new page without its member label (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-label-example';
+    const TARGET = 'notes/a7-new-page';
+    await addMember(engine, ALICE);
+    const auth = await memberAuth(ALICE);
+    const incarnation = await sourceIncarnation();
+    const authority = await submissionAuthority(remoteCtx(auth), 'put_page', 'default', incarnation, TARGET);
+    const content = '---\ntype: note\ntitle: A7 new page\n---\n\nA new page written by one member.';
+    await admitWrite(engine, { principal: authority.principal, authority, operation: 'put_page', sourceId: 'default',
+      sourceIncarnation: incarnation, slug: TARGET, pageId: null, requestId: randomUUID(), callerIntent: { content }, intent: { content } });
+    const row = (await claimNextWrite(engine, localHostId()))!;
+    await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: null });
+    const outcome = await preparePageMutation(engine, row, config).then(async prepared => {
+      await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: ALICE });
+      return { published: (await publishMutation(engine, row, prepared)).state };
+    }, (e: { code?: string }) => ({ refused: e.code ?? 'error' }));
+    const page = await engine.readPageSnapshot(TARGET, { sourceId: 'default' });
+    expect({ outcome, readers: page?.page.frontmatter.readable_by ?? null })
+      .toEqual({ outcome: { refused: 'readable_by_invalid' }, readers: null });
+  }), 180_000);
 }
 
 // A rebind that is still uncommitted when publication starts. Publication must judge the binding only after it
@@ -231,19 +334,43 @@ for (const kind of testBackends().filter(k => k === 'postgres')) {
       holding();
       await released;
     });
-    await held;
-    const publication = publishMutation(engine, row, prepared);
-    const deadline = Date.now() + 30_000;
-    while ((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"))[0]!.n === 0) {
-      if (Date.now() > deadline) throw new Error('publication never waited on the open rebind');
-      await Bun.sleep(50);
+    // A failed UPDATE rejects the rebind instead of leaving the test waiting for the hold.
+    await Promise.race([held, rebind]);
+    let publication: ReturnType<typeof publishMutation> | undefined;
+    try {
+      publication = publishMutation(engine, row, prepared);
+      const deadline = Date.now() + 30_000;
+      while ((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"))[0]!.n === 0) {
+        if (Date.now() > deadline) throw new Error('publication never waited on the open rebind');
+        await Bun.sleep(50);
+      }
+    } finally {
+      // Always let the rebind commit, so a failed poll never leaves its transaction (and the publication) waiting.
+      release();
+      await rebind;
     }
-    release();
-    await rebind;
     const published = await publication;
     const landed = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.page.compiled_truth;
     const failedRow = (await getWriteRequestById(engine, row.id))!;
     expect({ state: published.state, errorCode: failedRow.error_code, queuedContentLanded: landed.includes('replaced by this queued write') })
       .toEqual({ state: 'failed', errorCode: 'permission_denied', queuedContentLanded: false });
+  }), 180_000);
+}
+
+// A credential table older than its member_id column (a brain awaiting that migration): verification reads such a
+// credential as unbound, so the binding read must too, never failing the write with an undefined-column error.
+// Postgres only: the column is dropped in the test's own isolated database, never the shared PGLite schema.
+for (const kind of testBackends().filter(k => k === 'postgres')) {
+  test(`a credential table without member_id reads as unbound and the queued request publishes (${kind})`, async () => fixture(kind, async () => {
+    const TARGET = 'notes/a8-open-target';
+    const minted = await mintLegacyToken(engine, { name: `pre-column-${randomUUID().slice(0, 8)}`, scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+    const auth = { token: minted.token, principal: { kind: 'legacy_token', id: minted.id }, member: null, scopes: ['read', 'write'],
+      sourceId: 'default', allowedSources: ['default'] } as unknown as Auth;
+    const content = '---\ntype: note\ntitle: A8 open target\n---\n\nA body written before the member column exists.';
+    const { row, prepared } = await admitPending('put_page', TARGET, { content }, auth);
+    await engine.executeRaw('ALTER TABLE access_tokens DROP COLUMN member_id CASCADE');
+    const published = await publishMutation(engine, row, prepared);
+    const failedRow = (await getWriteRequestById(engine, row.id))!;
+    expect({ state: published.state, errorCode: failedRow.error_code ?? null }).toEqual({ state: 'committed', errorCode: null });
   }), 180_000);
 }
