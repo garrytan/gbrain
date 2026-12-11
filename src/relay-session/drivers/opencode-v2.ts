@@ -390,6 +390,7 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
   private _nativeSessionId: string;
   private _alive = true;
   private _runningTurn = false;
+  private _turnStateUncertain = false;
   private _fenced = false;
   private _transportDisconnected = false;
   private _exitNotified = false;
@@ -501,6 +502,7 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
     this._turnText = { text: '', bytes: 0 };
     this.streamSanitizer = new RelayV2StreamSanitizer(this.sanitizeOpts);
     this._runningTurn = false;
+    this._turnStateUncertain = false;
     this._lastStopReason = stopReason;
     this.emitNormalized({
       kind: 'session.state',
@@ -532,22 +534,23 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
       ? (props.info as Record<string, unknown>)
       : null;
     const kind = typeof parsed.type === 'string' ? parsed.type : ev.event;
-    const pickSid = (...objs: Array<Record<string, unknown> | null>): string | null => {
-      for (const o of objs) {
-        if (!o) continue;
-        if (typeof o.sessionID === 'string' && o.sessionID) return o.sessionID;
-        if (typeof o.sessionId === 'string' && o.sessionId) return o.sessionId;
-        if (typeof o.session_id === 'string' && o.session_id) return o.session_id;
-      }
-      return null;
-    };
-    let evSessionId = pickSid(nestedPart, nestedInfo, props, parsed);
-    if (!evSessionId && kind.startsWith('session.') && nestedInfo && typeof nestedInfo.id === 'string' && nestedInfo.id) {
-      evSessionId = nestedInfo.id;
-    }
     // Fail-closed session isolation on shared server-wide /api/event feed:
-    // require a positively matching native session ID for every session-scoped event.
-    if (evSessionId !== this._nativeSessionId) return;
+    // collect EVERY session identifier present in the frame and reject missing or contradictory IDs.
+    const foundSids = new Set<string>();
+    const addSids = (o: Record<string, unknown> | null) => {
+      if (!o) return;
+      if (typeof o.sessionID === 'string' && o.sessionID) foundSids.add(o.sessionID);
+      if (typeof o.sessionId === 'string' && o.sessionId) foundSids.add(o.sessionId);
+      if (typeof o.session_id === 'string' && o.session_id) foundSids.add(o.session_id);
+    };
+    addSids(nestedPart);
+    addSids(nestedInfo);
+    addSids(props);
+    addSids(parsed);
+    if (kind.startsWith('session.') && nestedInfo && typeof nestedInfo.id === 'string' && nestedInfo.id) {
+      foundSids.add(nestedInfo.id);
+    }
+    if (foundSids.size !== 1 || !foundSids.has(this._nativeSessionId)) return;
 
     if (kind === 'message.part.updated' || kind === 'message.delta') {
       const part = (props.part && typeof props.part === 'object' && !Array.isArray(props.part))
@@ -643,6 +646,7 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
       this._turnText = { text: '', bytes: 0 };
       this.streamSanitizer = new RelayV2StreamSanitizer(this.sanitizeOpts);
       this._runningTurn = false;
+      this._turnStateUncertain = false;
       this._lastStopReason = 'error';
       const waiters = this._turnWaiters.splice(0, this._turnWaiters.length);
       for (const w of waiters) w.reject(new Error(errMsg));
@@ -709,6 +713,7 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
       );
     } catch (err) {
       this._runningTurn = false;
+      this._turnStateUncertain = true;
       const wrapped = (err instanceof Error ? err : new Error(String(err))) as Error & { deliveryUncertain?: boolean };
       wrapped.deliveryUncertain = true;
       throw wrapped;
@@ -717,9 +722,13 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
       this._runningTurn = false;
       const err = new Error('OpenCode V2 prompt failed with HTTP ' + res.statusCode) as Error & { httpStatus?: number; deliveryUncertain?: boolean };
       err.httpStatus = res.statusCode;
-      if (res.statusCode >= 500) err.deliveryUncertain = true;
+      if (res.statusCode >= 500) {
+        this._turnStateUncertain = true;
+        err.deliveryUncertain = true;
+      }
       throw err;
     }
+    this._turnStateUncertain = false;
     this.emitNormalized({
       kind: 'session.state',
       turn_id: turnId,
@@ -794,12 +803,14 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
           opts.timeoutMs,
         );
         if (res.statusCode < 200 || res.statusCode >= 300) {
+          if (res.statusCode >= 500) this._turnStateUncertain = true;
           return {
             delivery_state: res.statusCode >= 500 ? 'outcome_unknown' : 'rejected',
             confirmed: false,
             error: typeof res.json?.error === 'string' ? res.json.error : 'opencode_interrupt_resume_http_' + res.statusCode,
           };
         }
+        this._turnStateUncertain = false;
         const resTurnId =
           typeof res.json?.turnId === 'string'
             ? res.json.turnId
@@ -825,6 +836,7 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
           receipt_id: typeof res.json?.receipt_id === 'string' ? res.json.receipt_id : resTurnId,
         };
       } catch (err) {
+        this._turnStateUncertain = true;
         return {
           delivery_state: 'outcome_unknown',
           confirmed: false,
@@ -875,7 +887,12 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
     const path = '/api/session/' + encodeURIComponent(this._nativeSessionId) + '/interrupt?resume=false';
     try {
       const res = await this.postJson(path, {}, timeoutMs ?? 5_000);
-      return res.statusCode >= 200 && res.statusCode < 300;
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        this._runningTurn = false;
+        this._turnStateUncertain = false;
+        return true;
+      }
+      return false;
     } catch { // silent-read-ok: interrupt failure reported cleanly as false
       return false;
     }
@@ -909,6 +926,8 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
     const path = '/api/session/' + encodeURIComponent(this._nativeSessionId) + '/message';
     const res = await this.getJson(path, 8_000);
     if (res.statusCode === 404) {
+      this._turnStateUncertain = false;
+      this._runningTurn = false;
       return { outcome: 'native_not_found', native_session_id: this._nativeSessionId };
     }
     if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -923,8 +942,14 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
         ? obj.messages
         : [];
     const status = typeof obj?.status === 'string' ? obj.status : null;
-    if (status === 'running' || status === 'in_progress' || this._runningTurn) {
+    if (status === 'running' || status === 'in_progress' || (status === null && this._runningTurn)) {
       return { outcome: 'native_running', native_session_id: this._nativeSessionId };
+    }
+    if (status === 'idle') {
+      this._runningTurn = false;
+      this._turnStateUncertain = false;
+    } else if (this._turnStateUncertain && !commandIdempotencyKey) {
+      return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId };
     }
     if (commandIdempotencyKey) {
       const found = messages.some((m) => {
@@ -932,6 +957,9 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
         const rec = m as Record<string, unknown>;
         return rec.idempotency_key === commandIdempotencyKey || rec.turn_id === commandIdempotencyKey;
       });
+      if (status === null && !found && this._turnStateUncertain) {
+        return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId };
+      }
       return {
         outcome: found ? 'native_idle_applied' : 'native_idle_not_applied',
         native_session_id: this._nativeSessionId,
@@ -945,7 +973,7 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
 
   reconcile(): RelayV2SessionReconcileReport {
     return {
-      outcome: this._transportDisconnected
+      outcome: this._transportDisconnected || this._turnStateUncertain
         ? 'native_unconfirmable'
         : !this._alive
           ? 'native_not_found'
@@ -982,7 +1010,7 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
     if (!this._alive) {
       return { stopped: !this._transportDisconnected, exitCode: this._transportDisconnected ? null : 0, signal: null };
     }
-    if (this._runningTurn) {
+    if (this._runningTurn || this._turnStateUncertain) {
       const interrupted = await this.interruptTurn(Math.min(graceMs, 2_000));
       if (!interrupted) {
         return { stopped: false, exitCode: null, signal: null };
@@ -990,19 +1018,30 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
     }
     this._alive = false;
     this._runningTurn = false;
+    this._turnStateUncertain = false;
     this._sseStream?.close();
     this._sseStream = null;
     this.notifyExit(null, false, false);
     return { stopped: true, exitCode: 0, signal: null };
   }
 
-  killImmediateSync(_reason?: string): void {
-    this._fenced = true;
+  disposeLocalTransport(): void {
+    this._transportDisconnected = true;
     this._alive = false;
     this._runningTurn = false;
     this._sseStream?.destroySync();
     this._sseStream = null;
-    this.notifyExit('SIGKILL', true);
+    this.notifyExit(null, false, true);
+  }
+
+  killImmediateSync(_reason?: string): void {
+    this._fenced = true;
+    this._transportDisconnected = true;
+    this._alive = false;
+    this._runningTurn = false;
+    this._sseStream?.destroySync();
+    this._sseStream = null;
+    this.notifyExit('SIGKILL', true, true);
   }
 }
 
@@ -1122,9 +1161,9 @@ export async function startOpenCodeV2Session(opts: OpenCodeV2StartOptions): Prom
 
   if (opts.initialPrompt && opts.initialPrompt.trim().length > 0) {
     try {
-      await session.startInitialPrompt(opts.initialPrompt, { timeoutMs });
+      await session.startInitialPrompt(opts.initialPrompt, { turnId: opts.idempotencyKey, timeoutMs });
     } catch (err) {
-      session.killImmediateSync('initial_prompt_failed');
+      session.disposeLocalTransport();
       throw err;
     }
   }
@@ -1264,7 +1303,7 @@ export class OpenCodeV2Driver implements SessionDriverAdapter {
     const session = this.sessions.get(handle.session_id);
     if (!session) return { quiesced: true };
     const res = await session.stopGraceful();
-    this.sessions.delete(handle.session_id);
+    if (res.stopped) this.sessions.delete(handle.session_id);
     return { quiesced: res.stopped, native_receipt: JSON.stringify({ stopped: res.stopped }) };
   }
 
@@ -1290,8 +1329,11 @@ export class OpenCodeV2Driver implements SessionDriverAdapter {
   }
 
   async close(): Promise<void> {
-    const stops = [...this.sessions.values()].map((s) => s.stopGraceful(1_000));
+    const sessions = [...this.sessions.values()];
     this.sessions.clear();
-    await Promise.allSettled(stops);
+    await Promise.allSettled(sessions.map(async (s) => {
+      const res = await s.stopGraceful(1_000).catch(() => ({ stopped: false }));
+      if (!res.stopped) s.disposeLocalTransport();
+    }));
   }
 }

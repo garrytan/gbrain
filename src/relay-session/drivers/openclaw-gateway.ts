@@ -23,51 +23,12 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sig
 import { safeHexEqual } from '../../core/timing-safe.ts';
 import { computeCanonicalApprovalEnvelope } from '../approvals.ts';
 import { relayDriverVersionIncompatibleError, relaySteerModeError } from '../errors.ts';
-import {
-  RelayV2StreamSanitizer,
-  relayV2Sanitize,
-  type RelayV2SanitizeOpts,
-} from '../sanitize.ts';
+import { RelayV2StreamSanitizer, relayV2Sanitize, type RelayV2SanitizeOpts } from '../sanitize.ts';
 import { sha256Hex } from '../store-rows.ts';
 import type { RelayV2ApprovalActionKind } from '../types.ts';
-import {
-  StatefulEnvelopeStripper,
-  connectPinnedWebSocket,
-  normalizeGatewayApprovalAction,
-  readPrivateGatewaySecretFile,
-  validateGatewayApprovalResolve,
-  redactGatewayUrlForDisplay,
-  resolveAndPinGatewayTarget,
-  type GatewayTransportPolicyOptions,
-  type PinnedWebSocketHandle,
-} from './gateway-transport.ts';
-import {
-  RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS,
-  appendCappedUtf8Text,
-  clampEventPayload,
-  sliceUtf8OnCodepointBoundary,
-  type RelayV2ApprovalResolveInput,
-  type RelayV2ApprovalResolveOutcome,
-  type RelayV2DriverApprovalEvent,
-  type RelayV2DriverDescriptor,
-  type RelayV2DriverEmittedEvent,
-  type RelayV2ManagedSession,
-  type RelayV2SessionReconcileReport,
-  type RelayV2SessionSteerResult,
-} from './stream-helpers.ts';
-import type {
-  DriverApprovalResolution,
-  DriverCapabilities,
-  DriverCheckpointExport,
-  DriverResumeRequest,
-  DriverSessionHandle,
-  DriverStartRequest,
-  DriverSteerRequest,
-  DriverSteerResult,
-  NormalizedEventSink,
-  ReconcileResult,
-  SessionDriverAdapter,
-} from './types.ts';
+import { StatefulEnvelopeStripper, connectPinnedWebSocket, normalizeGatewayApprovalAction, readPrivateGatewaySecretFile, validateGatewayApprovalResolve, redactGatewayUrlForDisplay, resolveAndPinGatewayTarget, type GatewayTransportPolicyOptions, type PinnedWebSocketHandle } from './gateway-transport.ts';
+import { RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS, appendCappedUtf8Text, clampEventPayload, sliceUtf8OnCodepointBoundary, type RelayV2ApprovalResolveInput, type RelayV2ApprovalResolveOutcome, type RelayV2DriverApprovalEvent, type RelayV2DriverDescriptor, type RelayV2DriverEmittedEvent, type RelayV2ManagedSession, type RelayV2SessionReconcileReport, type RelayV2SessionSteerResult } from './stream-helpers.ts';
+import type { DriverApprovalResolution, DriverCapabilities, DriverCheckpointExport, DriverResumeRequest, DriverSessionHandle, DriverStartRequest, DriverSteerRequest, DriverSteerResult, NormalizedEventSink, ReconcileResult, SessionDriverAdapter } from './types.ts';
 
 export const OPENCLAW_GATEWAY_DRIVER_ID = 'openclaw-gateway' as const;
 export const OPENCLAW_GATEWAY_HARNESS_ID = 'openclaw' as const;
@@ -141,47 +102,24 @@ export function stripOpenClawInternalContextEnvelopes(text: string): string {
 function parseJsonRecord(raw: string): Record<string, unknown> | null {
   try {
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-    return null;
-  } catch { // silent-read-ok: malformed JSON frame ignored cleanly
-    return null;
-  }
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch { return null; } // silent-read-ok: malformed JSON frame ignored cleanly
 }
 
-function resolveOpenClawGatewayUrl(opts: { url?: string; env?: Record<string, string | undefined> }): {
-  url: string | null;
-  source: 'override' | 'env' | 'missing';
-} {
-  if (opts.url && opts.url.trim().length > 0) {
-    return { url: opts.url.trim(), source: 'override' };
-  }
-  const env = opts.env ?? process.env;
-  const fromEnv = env[OPENCLAW_GATEWAY_URL_ENV_VAR];
-  if (typeof fromEnv === 'string' && fromEnv.trim().length > 0) {
-    return { url: fromEnv.trim(), source: 'env' };
-  }
-  return { url: null, source: 'missing' };
+function resolveOpenClawGatewayUrl(opts: { url?: string; env?: Record<string, string | undefined> }): { url: string | null; source: 'override' | 'env' | 'missing' } {
+  if (opts.url && opts.url.trim().length > 0) return { url: opts.url.trim(), source: 'override' };
+  const fromEnv = (opts.env ?? process.env)[OPENCLAW_GATEWAY_URL_ENV_VAR];
+  return typeof fromEnv === 'string' && fromEnv.trim().length > 0 ? { url: fromEnv.trim(), source: 'env' } : { url: null, source: 'missing' };
 }
 
-function resolveOpenClawToken(opts: {
-  token?: string;
-  tokenFile?: string;
-  env?: Record<string, string | undefined>;
-}): string | null {
+function resolveOpenClawToken(opts: { token?: string; tokenFile?: string; env?: Record<string, string | undefined> }): string | null {
   if (typeof opts.token === 'string' && opts.token.trim().length > 0) return opts.token.trim();
-  if (opts.tokenFile && opts.tokenFile.trim().length > 0) {
-    return readPrivateGatewaySecretFile(opts.tokenFile.trim(), 'OpenClaw gateway token');
-  }
+  if (opts.tokenFile && opts.tokenFile.trim().length > 0) return readPrivateGatewaySecretFile(opts.tokenFile.trim(), 'OpenClaw gateway token');
   const env = opts.env ?? process.env;
   const tokenPath = env[OPENCLAW_GATEWAY_TOKEN_PATH_ENV_VAR];
-  if (typeof tokenPath === 'string' && tokenPath.trim().length > 0) {
-    return readPrivateGatewaySecretFile(tokenPath.trim(), 'OpenClaw gateway token');
-  }
+  if (typeof tokenPath === 'string' && tokenPath.trim().length > 0) return readPrivateGatewaySecretFile(tokenPath.trim(), 'OpenClaw gateway token');
   const rawTok = env[OPENCLAW_GATEWAY_TOKEN_ENV_VAR];
-  if (typeof rawTok === 'string' && rawTok.trim().length > 0) return rawTok.trim();
-  return null;
+  return typeof rawTok === 'string' && rawTok.trim().length > 0 ? rawTok.trim() : null;
 }
 
 function resolveOpenClawDeviceIdentity(opts: {
@@ -469,6 +407,9 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
   private _nativeSessionId: string;
   private _alive = true;
   private _runningTurn = false;
+  private _turnStateUncertain = false;
+  private _gracefullyStopped = false;
+  private _hydratingCompletion = false;
   private _fenced = false;
   private _transportDisconnected = false;
   private _exitNotified = false;
@@ -476,6 +417,8 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
   private _lastAmbiguousIdempotencyKey: string | null = null;
   private _activeTurnId: string | null = null;
   private _activeItemId: string | null = null;
+  private _lastCompletedTurnId: string | null = null;
+  private _pendingClientTurnId: string | null = null;
   private _lastStopReason: string | null = null;
   private _turnGen = 0;
   private _rpcSeq = 10;
@@ -576,7 +519,10 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
           this._ambiguousSendInFlight = true;
           this._lastAmbiguousIdempotencyKey = opts.idempotencyKey ?? null;
         }
-        reject(new Error('OpenClaw Gateway RPC timed out: ' + method));
+        const err = new Error('OpenClaw Gateway RPC timed out: ' + method) as Error & { code?: string; deliveryUncertain?: boolean };
+        err.code = 'rpc_timeout';
+        err.deliveryUncertain = true;
+        reject(err);
       }, opts.timeoutMs ?? this.timeoutMs);
       timer.unref?.();
       this._pendingRpc.set(id, { resolve, reject, timer, method, idempotencyKey: opts.idempotencyKey });
@@ -771,19 +717,33 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
       redacted: forceRedacted || undefined,
       payload: { text: completeText, stop_reason: stopReason, ...extraPayload },
     });
+    this._turnGen += 1;
     this._turnText = { text: '', bytes: 0 };
     this.streamSanitizer = new RelayV2StreamSanitizer(this.sanitizeOpts);
     this.envelopeStripper = new StatefulEnvelopeStripper();
     this._runningTurn = false;
+    this._hydratingCompletion = false;
+    this._turnStateUncertain = false;
+    this._lastCompletedTurnId = turnId;
+    this._activeTurnId = null;
+    this._activeItemId = null;
     this._lastStopReason = stopReason;
-    this.emitNormalized({
-      kind: 'session.state',
-      turn_id: turnId,
-      item_id: null,
-      payload: { status: 'idle', stop_reason: stopReason },
-    });
+    this.emitNormalized({ kind: 'session.state', turn_id: turnId, item_id: null, payload: { status: 'idle', stop_reason: stopReason } });
     const waiters = this._turnWaiters.splice(0, this._turnWaiters.length);
     for (const w of waiters) w.resolve({ stopReason, turnId });
+  }
+
+  private beginTurn(turnId: string | null, itemId?: string | null, clientPending = false): void {
+    this._turnGen += 1;
+    this._turnText = { text: '', bytes: 0 };
+    this.streamSanitizer = new RelayV2StreamSanitizer(this.sanitizeOpts);
+    this.envelopeStripper = new StatefulEnvelopeStripper();
+    this._activeTurnId = turnId;
+    this._activeItemId = itemId ?? null;
+    this._pendingClientTurnId = clientPending ? turnId : null;
+    this._runningTurn = true;
+    this._hydratingCompletion = false;
+    this._turnStateUncertain = false;
   }
 
   private handleApprovalRequested(payload: Record<string, unknown>): void {
@@ -914,10 +874,16 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
 
     if (evName === 'chat.delta' || evName === 'assistant.delta') {
       const rawDelta = typeof payload.delta === 'string' ? payload.delta : typeof payload.text === 'string' ? payload.text : '';
+      const inRun = typeof payload.runId === 'string' ? payload.runId : null;
+      const inMsg = typeof payload.messageId === 'string' ? payload.messageId : null;
+      const adoptingClientTurn = Boolean(inRun && this._pendingClientTurnId && this._activeTurnId === this._pendingClientTurnId);
+      if (!this._runningTurn || this._hydratingCompletion || (inRun && this._activeTurnId && inRun !== this._activeTurnId && !adoptingClientTurn) || (inMsg && this._activeItemId && inMsg !== this._activeItemId)) {
+        this.beginTurn(inRun ?? this._activeTurnId, inMsg);
+      } else {
+        if (inRun) { this._activeTurnId = inRun; this._pendingClientTurnId = null; }
+        if (inMsg) this._activeItemId = inMsg;
+      }
       const cleaned = this.envelopeStripper.push(rawDelta);
-      if (typeof payload.runId === 'string') this._activeTurnId = payload.runId;
-      if (typeof payload.messageId === 'string') this._activeItemId = payload.messageId;
-      this._runningTurn = true;
       if (cleaned.length > 0) {
         const pushed = this.streamSanitizer.push(cleaned);
         if (pushed.emit.length > 0) {
@@ -959,11 +925,13 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
         const capturedGen = this._turnGen;
         const capturedTurnId = this._activeTurnId ?? 'turn_' + (this._eventSeq + 1);
         const capturedItemId = messageId;
+        this._hydratingCompletion = true;
+        const isStale = () => this._turnGen !== capturedGen || this._activeTurnId !== capturedTurnId || (this._activeItemId !== null && this._activeItemId !== capturedItemId);
         void this.fetchMessageFull(messageId)
           .then((full) => {
             if (!this._alive || this._fenced) return;
             const extra = { hydrated_via_message_get: true, truncated: full.truncated, bytes: full.bytes };
-            if (this._turnGen !== capturedGen) {
+            if (isStale()) {
               this.emitNormalized({ kind: 'message.complete', turn_id: capturedTurnId, item_id: capturedItemId, redacted: full.redacted || undefined, payload: { text: full.text, stop_reason: stopReason, ...extra } });
               return;
             }
@@ -973,7 +941,7 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
             if (!this._alive || this._fenced) return;
             const fallback = typeof payload.text === 'string' ? stripOpenClawInternalContextEnvelopes(payload.text) : '';
             const extra = { truncated: true, hydrated_via_message_get: false };
-            if (this._turnGen !== capturedGen) {
+            if (isStale()) {
               this.emitNormalized({ kind: 'message.complete', turn_id: capturedTurnId, item_id: capturedItemId, payload: { text: fallback, stop_reason: stopReason, ...extra } });
               return;
             }
@@ -1000,6 +968,7 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
   }
 
   private handleSocketClosed(): void {
+    if (this._gracefullyStopped) return;
     if (this._pendingRpc.size > 0) {
       for (const call of this._pendingRpc.values()) {
         if (call.method === 'chat.send' || call.method === 'chat.steerNow') {
@@ -1032,20 +1001,19 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
   async startInitialPrompt(text: string, opts: { turnId?: string; timeoutMs?: number } = {}): Promise<void> {
     if (!this._alive) throw new Error('OpenClawGatewaySession is closed');
     const idempotencyKey = opts.turnId ?? 'oc_turn_' + randomUUID().slice(0, 12);
-    this._turnGen += 1;
-    this._turnText = { text: '', bytes: 0 };
-    this.streamSanitizer = new RelayV2StreamSanitizer(this.sanitizeOpts);
-    this.envelopeStripper = new StatefulEnvelopeStripper();
-    this._activeTurnId = idempotencyKey;
-    this._activeItemId = 'msg_' + idempotencyKey;
-    this._runningTurn = true;
+    this.beginTurn(idempotencyKey, null, true);
     this.emitNormalized({ kind: 'session.state', turn_id: idempotencyKey, item_id: null, payload: { status: 'running', native_session_id: this._nativeSessionId } });
     try {
       const res = await this.sendRequest('chat.send', { sessionKey: this._nativeSessionId, message: text, idempotencyKey }, { timeoutMs: opts.timeoutMs, idempotencyKey });
-      if (typeof res.runId === 'string') this._activeTurnId = res.runId;
+      if (typeof res.runId === 'string' && this._runningTurn && this._activeTurnId === idempotencyKey) this._activeTurnId = res.runId;
     } catch (err) {
       this._runningTurn = false;
-      throw err;
+      const e = (err instanceof Error ? err : new Error(String(err))) as Error & { code?: string; deliveryUncertain?: boolean };
+      if (this._ambiguousSendInFlight || e.code === 'ambiguous_disconnect' || e.code === 'rpc_timeout' || !this.ws.isOpen) {
+        e.deliveryUncertain = true;
+        this._turnStateUncertain = true;
+      }
+      throw e;
     }
   }
 
@@ -1107,8 +1075,8 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
           receipt_id: idempotencyKey,
         };
       } catch (err) {
-        const e = err as Error & { code?: string };
-        if (this._ambiguousSendInFlight || e.code === 'ambiguous_disconnect') {
+        const e = err as Error & { code?: string; deliveryUncertain?: boolean };
+        if (this._ambiguousSendInFlight || e.code === 'ambiguous_disconnect' || e.code === 'rpc_timeout' || e.deliveryUncertain) {
           return { delivery_state: 'outcome_unknown', confirmed: false, error: 'ambiguous_disconnect_reconciling' };
         }
         if (e.code === 'turn_already_ended' || e.code === 'no_active_run') {
@@ -1119,14 +1087,14 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
     }
 
     if (mode === 'interrupt_and_steer') {
-      if (this._runningTurn) {
+      if (this._runningTurn || this._turnStateUncertain) {
         const aborted = await this.interruptTurn(opts.timeoutMs);
-        if (!aborted) {
-          return { delivery_state: 'rejected', confirmed: false, error: 'abort_failed' };
-        }
+        if (!aborted) return { delivery_state: 'rejected', confirmed: false, error: 'abort_failed' };
       }
     }
 
+    const startedIdle = !this._runningTurn || mode === 'interrupt_and_steer';
+    if (startedIdle) this.beginTurn(idempotencyKey, null, true);
     try {
       const res = await this.sendRequest(
         'chat.send',
@@ -1136,15 +1104,15 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
       const status = typeof res.status === 'string' ? res.status : 'running';
       const runId = typeof res.runId === 'string' ? res.runId : idempotencyKey;
       if (status === 'queued') {
+        if (startedIdle && this._activeTurnId === idempotencyKey && this._turnText.bytes === 0) this._runningTurn = false;
         return { delivery_state: 'applied', confirmed: true, outcome: 'accepted_queued', turn_id: runId, receipt_id: idempotencyKey };
       }
-      this._turnGen += 1;
-      this._turnText = { text: '', bytes: 0 };
-      this.streamSanitizer = new RelayV2StreamSanitizer(this.sanitizeOpts);
-      this.envelopeStripper = new StatefulEnvelopeStripper();
-      this._activeTurnId = runId;
-      this._activeItemId = 'msg_' + runId;
-      this._runningTurn = true;
+      if (!this._runningTurn && this._lastCompletedTurnId !== runId) {
+        this.beginTurn(runId);
+      } else if (this._runningTurn && this._activeTurnId === idempotencyKey) {
+        this._activeTurnId = runId;
+        this._activeItemId = 'msg_' + runId;
+      }
       return {
         delivery_state: 'applied',
         confirmed: true,
@@ -1153,8 +1121,10 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
         receipt_id: idempotencyKey,
       };
     } catch (err) {
-      const e = err as Error & { code?: string };
-      if (this._ambiguousSendInFlight || e.code === 'ambiguous_disconnect') {
+      if (startedIdle && this._activeTurnId === idempotencyKey && this._turnText.bytes === 0) this._runningTurn = false;
+      const e = err as Error & { code?: string; deliveryUncertain?: boolean };
+      if (this._ambiguousSendInFlight || e.code === 'ambiguous_disconnect' || e.code === 'rpc_timeout' || e.deliveryUncertain) {
+        this._turnStateUncertain = true;
         return { delivery_state: 'outcome_unknown', confirmed: false, error: 'ambiguous_disconnect_reconciling' };
       }
       return { delivery_state: 'rejected', confirmed: false, error: e.message || 'openclaw_send_failed' };
@@ -1165,6 +1135,8 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
     if (!this._alive || !this.ws.isOpen) return false;
     try {
       await this.sendRequest('chat.abort', { sessionKey: this._nativeSessionId }, { timeoutMs: timeoutMs ?? 5_000 });
+      this._runningTurn = false;
+      this._turnStateUncertain = false;
       return true;
     } catch { // silent-read-ok: abort failure reported cleanly as false
       return false;
@@ -1190,9 +1162,9 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
       });
       return { ok: true };
     } catch (err) {
-      const e = err as Error & { code?: string };
-      if (e.code === 'ambiguous_disconnect' || !this.ws.isOpen) {
-        return { ok: false, error: 'approval_delivery_unconfirmed' };
+      const e = err as Error & { code?: string; deliveryUncertain?: boolean };
+      if (e.code === 'ambiguous_disconnect' || e.code === 'rpc_timeout' || e.deliveryUncertain || !this.ws.isOpen) {
+        return { ok: false, outcomeUnknown: true, error: 'approval_delivery_unconfirmed' };
       }
       return { ok: false, error: e.code || e.message || 'approval_resolve_rejected' };
     } finally {
@@ -1241,7 +1213,7 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
 
   reconcile(): RelayV2SessionReconcileReport {
     return {
-      outcome: this._ambiguousSendInFlight || this._transportDisconnected
+      outcome: this._ambiguousSendInFlight || this._transportDisconnected || this._turnStateUncertain
         ? 'native_unconfirmable'
         : !this._alive
           ? 'native_not_found'
@@ -1257,39 +1229,55 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
     };
   }
 
+  private rejectPendingRpcs(reason: string): void {
+    for (const call of this._pendingRpc.values()) {
+      clearTimeout(call.timer);
+      const err = new Error(reason) as Error & { code?: string; deliveryUncertain?: boolean };
+      err.code = 'ambiguous_disconnect';
+      err.deliveryUncertain = true;
+      call.reject(err);
+    }
+    this._pendingRpc.clear();
+    for (const apr of this._pendingApprovals.values()) clearTimeout(apr.timer);
+    this._pendingApprovals.clear();
+  }
+
   async stopGraceful(graceMs = 3_000): Promise<{ stopped: boolean; exitCode: number | null; signal: NodeJS.Signals | null }> {
     if (!this._alive) {
       return { stopped: !this._transportDisconnected, exitCode: this._transportDisconnected ? null : 0, signal: null };
     }
-    if (this._runningTurn) {
+    if (this._runningTurn || this._turnStateUncertain) {
       if (!this.ws.isOpen) return { stopped: false, exitCode: null, signal: null };
       const aborted = await this.interruptTurn(Math.min(graceMs, 2_000));
       if (!aborted) return { stopped: false, exitCode: null, signal: null };
     }
+    this._gracefullyStopped = true;
     this._alive = false;
     this._runningTurn = false;
-    for (const call of this._pendingRpc.values()) clearTimeout(call.timer);
-    this._pendingRpc.clear();
-    for (const apr of this._pendingApprovals.values()) clearTimeout(apr.timer);
-    this._pendingApprovals.clear();
-    this.ws.close(1000, 'session_stopped');
+    this._turnStateUncertain = false;
+    this.rejectPendingRpcs('OpenClawGatewaySession stopped');
     this.notifyExit(null, false, false);
+    this.ws.close(1000, 'session_stopped');
     return { stopped: true, exitCode: 0, signal: null };
+  }
+
+  disposeLocalTransport(): void {
+    this._transportDisconnected = true;
+    this._alive = false;
+    this._runningTurn = false;
+    this.rejectPendingRpcs('OpenClawGatewaySession transport disposed');
+    this.ws.terminateSync();
+    this.notifyExit(null, false, true);
   }
 
   killImmediateSync(_reason?: string): void {
     this._fenced = true;
+    this._transportDisconnected = true;
     this._alive = false;
     this._runningTurn = false;
-    for (const call of this._pendingRpc.values()) {
-      clearTimeout(call.timer);
-      call.reject(new Error('OpenClawGatewaySession fenced'));
-    }
-    this._pendingRpc.clear();
-    for (const apr of this._pendingApprovals.values()) clearTimeout(apr.timer);
-    this._pendingApprovals.clear();
+    this.rejectPendingRpcs('OpenClawGatewaySession fenced');
     this.ws.terminateSync();
-    this.notifyExit('SIGKILL', true);
+    this.notifyExit('SIGKILL', true, true);
   }
 }
 
@@ -1398,7 +1386,7 @@ export async function startOpenClawGatewaySession(opts: OpenClawGatewayStartOpti
     timeoutMs, onEvent: opts.onEvent, onApprovalRequest: opts.onApprovalRequest, onApprovalConflict: opts.onApprovalConflict, onExit: opts.onExit,
   });
   if (buffered.length > 0) session.replayBufferedMessages(buffered);
-  if (opts.initialPrompt && opts.initialPrompt.trim().length > 0) { try { await session.startInitialPrompt(opts.initialPrompt, { timeoutMs }); } catch (err) { session.killImmediateSync('initial_prompt_failed'); throw err; } }
+  if (opts.initialPrompt && opts.initialPrompt.trim().length > 0) { try { await session.startInitialPrompt(opts.initialPrompt, { turnId: opts.idempotencyKey, timeoutMs }); } catch (err) { session.disposeLocalTransport(); throw err; } }
   return session;
 }
 
@@ -1472,7 +1460,7 @@ export class OpenClawGatewayDriver implements SessionDriverAdapter {
     const session = this.sessions.get(handle.session_id);
     if (!session) return { quiesced: true };
     const res = await session.stopGraceful();
-    this.sessions.delete(handle.session_id);
+    if (res.stopped) this.sessions.delete(handle.session_id);
     return { quiesced: res.stopped, native_receipt: JSON.stringify({ stopped: res.stopped }) };
   }
 
@@ -1482,8 +1470,11 @@ export class OpenClawGatewayDriver implements SessionDriverAdapter {
   }
 
   async close(): Promise<void> {
-    const stops = [...this.sessions.values()].map((s) => s.stopGraceful(1_000));
+    const sessions = [...this.sessions.values()];
     this.sessions.clear();
-    await Promise.allSettled(stops);
+    await Promise.allSettled(sessions.map(async (s) => {
+      const res = await s.stopGraceful(1_000).catch(() => ({ stopped: false }));
+      if (!res.stopped) s.disposeLocalTransport();
+    }));
   }
 }

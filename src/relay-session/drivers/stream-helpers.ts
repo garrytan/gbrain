@@ -103,6 +103,7 @@ export interface RelayV2ApprovalResolveInput {
 
 export interface RelayV2ApprovalResolveOutcome {
   ok: boolean;
+  outcomeUnknown?: boolean;
   error?: string;
 }
 

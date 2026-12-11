@@ -10,6 +10,7 @@
  * Zero external network calls; every mock server binds strictly on 127.0.0.1:0.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
+
 import { createPublicKey, generateKeyPairSync, verify as cryptoVerify } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -40,6 +41,7 @@ import {
 import {
   HERMES_ATTACH_BIN_ENV_VAR,
   HERMES_GATEWAY_DRIVER_ID,
+  HERMES_GATEWAY_PROTOCOL_VERSION,
   HERMES_GATEWAY_TOKEN_ENV_VAR,
   HERMES_GATEWAY_TOKEN_PATH_ENV_VAR,
   HERMES_GATEWAY_URL_ENV_VAR,
@@ -1542,5 +1544,384 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
     rejectClawAbort = false;
     expect((await clawSess.stopGraceful(500)).stopped).toBe(true);
   });
+
+  test('Pass-2 cross-family regressions: Unicode-safe envelopes, SSE EOF discard, contradictory SSE SIDs, uncertain stop/start/approval, early-delta & queued hydration races, graceful close, quiesce retention & CLI credential override', async () => {
+    const tmpDir = makeTmpDir('gbrain-p2-reg-');
+
+    // 1. StatefulEnvelopeStripper: length-changing Unicode lowercase ('İ' -> 2 UTF-16 code units)
+    const s1 = new StatefulEnvelopeStripper();
+    const prefix = 'İ'.repeat(30);
+    expect(s1.push(prefix + '<gbrain-context-envelope>SECRET-XYZ</gbrain-context-envelope>after') + s1.flush()).toBe(prefix + 'after');
+    const s2 = new StatefulEnvelopeStripper();
+    expect(s2.push('<gbrain-context-envelope>İİİ</gbrain-context-envelope>visible') + s2.flush()).toBe('visible');
+
+    // 2. SSE EOF before blank line must discard unterminated event (WHATWG SSE spec)
+    const eofSrv = createNetServer((sock) => {
+      sock.once('data', () => {
+        sock.write('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n');
+        sock.write('data: {"type":"session.idle","properties":{"sessionID":"s1"}}');
+        sock.end();
+      });
+    });
+    await new Promise<void>((resolve) => eofSrv.listen(0, '127.0.0.1', resolve));
+    const eofPort = (eofSrv.address() as { port: number }).port;
+    cleanups.push(() => { try { eofSrv.close(); } catch { /* ignore */ } });
+    const eofEvs: Array<{ event: string; data: string }> = [];
+    let eofClosed = false;
+    await openPinnedSseStream({
+      url: 'http://127.0.0.1:' + eofPort + '/api/event',
+      onEvent: (ev) => eofEvs.push(ev),
+      onClose: () => { eofClosed = true; },
+    });
+    await waitFor(() => eofClosed);
+    expect(eofEvs.length).toBe(0);
+
+    // 3. OpenCode V2: contradictory SSE session IDs rejected fail-closed; prompt POST timeout sets _turnStateUncertain so stopGraceful must interrupt
+    let ocInterruptCalls = 0;
+    let ocInterruptOk = false;
+    let ocSseCtrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const ocEnc = new TextEncoder();
+    const ocSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === '/api/info') return Response.json({ version: '2.1.0' });
+        if (u.pathname === '/api/session' && req.method === 'POST') return Response.json({ id: 'oc_p2_1' });
+        if (u.pathname === '/api/event') {
+          const stream = new ReadableStream<Uint8Array>({
+            start(c) { ocSseCtrl = c; c.enqueue(ocEnc.encode(': ok\n\n')); },
+          });
+          return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+        }
+        if (u.pathname === '/api/session/oc_p2_1/prompt') {
+          await new Promise((r) => setTimeout(r, 350));
+          return Response.json({ ok: true });
+        }
+        if (u.pathname === '/api/session/oc_p2_1/interrupt') {
+          ocInterruptCalls += 1;
+          return ocInterruptOk ? Response.json({ ok: true }) : new Response('busy', { status: 503 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    cleanups.push(() => { try { ocSseCtrl?.close(); } catch { /* ignore */ } ocSrv.stop(true); });
+
+    const ocEvs: RelayV2DriverEmittedEvent[] = [];
+    const ocDriver = new OpenCodeV2Driver({ baseUrl: 'http://127.0.0.1:' + ocSrv.port, timeoutMs: 120 });
+    const ocHandle = await ocDriver.startSession(
+      {
+        session_id: 'sess_oc_p2', lease_epoch: 1, worker_incarnation_id: 'winc_1', harness_id: 'opencode',
+        prompt: '', workspace_handle: 'default', workspace_root: tmpDir,
+        approval_policy: 'harness_default', require_enforced_approvals: false, idempotency_key: 'oc_p2_start',
+      },
+      { emit: (e) => { ocEvs.push({ ...e, ts: e.ts ?? new Date().toISOString(), payload: e.payload ?? {} }); }, requestApproval: async () => 'apr_0' },
+    );
+    const ocSess = ocDriver.getActiveSession('sess_oc_p2')!;
+    // Contradictory outer properties.sessionID vs nested part.sessionID must be dropped
+    ocSseCtrl!.enqueue(ocEnc.encode('data: ' + JSON.stringify({
+      type: 'message.delta',
+      properties: { sessionID: 'other_sess', delta: 'CROSS_SESSION_LEAK', part: { sessionID: 'oc_p2_1' } },
+    }) + '\n\n'));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(ocEvs.some((e) => JSON.stringify(e.payload).includes('CROSS_SESSION_LEAK'))).toBe(false);
+
+    // Prompt POST timeout leaves _turnStateUncertain=true -> stopGraceful/quiesceAndStop must call interrupt & retain handle when refused
+    await expect(ocSess.startInitialPrompt('SLOW_PROMPT', { timeoutMs: 80 })).rejects.toThrow();
+    expect(ocSess.reconcile().outcome).toBe('native_unconfirmable');
+    const q1 = await ocDriver.quiesceAndStop(ocHandle);
+    expect(q1.quiesced).toBe(false);
+    expect(ocInterruptCalls).toBe(1);
+    // Retrying quiesceAndStop must NOT falsely return quiesced:true because handle was retained
+    const q2 = await ocDriver.quiesceAndStop(ocHandle);
+    expect(q2.quiesced).toBe(false);
+    expect(ocInterruptCalls).toBe(2);
+    ocInterruptOk = true;
+    const q3 = await ocDriver.quiesceAndStop(ocHandle);
+    expect(q3.quiesced).toBe(true);
+    await ocDriver.close();
+
+    // 4. Hermes Gateway: (a) live probe mints attach ticket when URL configured without token,
+    //    (b) auto/queue RPC timeout returns outcome_unknown,
+    //    (c) early delta in same WS burst as prompt reply is preserved,
+    //    (d) graceful close does NOT emit transportOnly or set _transportDisconnected
+    const hgToken = 'hg-p2-attach-secret-998877';
+    let hgSeenAuth = '';
+    let hgTimeoutNextPrompt = false;
+    const hgSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req, server) {
+        hgSeenAuth = req.headers.get('authorization') ?? '';
+        if (hgSeenAuth !== 'Bearer ' + hgToken) return new Response('unauthorized', { status: 401 });
+        if (server.upgrade(req, { headers: { 'Sec-WebSocket-Protocol': HERMES_GATEWAY_PROTOCOL_VERSION } })) return;
+        return new Response('upgrade required', { status: 426 });
+      },
+      websocket: {
+        message(ws, raw) {
+          const m = JSON.parse(String(raw));
+          if (m.method === 'session.create') {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { session_id: 'hg_p2_1', cursor_supported: true } }));
+            return;
+          }
+          if (m.method === 'session.prompt') {
+            if (hgTimeoutNextPrompt) return; // deliberate timeout on open socket
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { turn_id: 'hg_turn_early', status: 'running' } }));
+            ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.event', params: { session_id: 'hg_p2_1', kind: 'message.delta', turn_id: 'hg_turn_early', text: 'EARLY_DELTA_' } }));
+            ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.event', params: { session_id: 'hg_p2_1', kind: 'message.delta', turn_id: 'hg_turn_early', text: 'SURVIVED' } }));
+            ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.event', params: { session_id: 'hg_p2_1', kind: 'message.complete', turn_id: 'hg_turn_early', stop_reason: 'end_turn' } }));
+            return;
+          }
+          if (m.method === 'session.close') {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { closed: true } }));
+          }
+        },
+      },
+    });
+    cleanups.push(() => hgSrv.stop(true));
+    const hgUrl = loopbackWsUrl(hgSrv.port!, '/ws');
+    const attachScript = join(tmpDir, 'fake-hermes.sh');
+    writeFileSync(attachScript, '#!/bin/sh\nprintf \'{"url":"' + hgUrl + '","ticket":"' + hgToken + '"}\'\n', { mode: 0o700 });
+    const hgLiveProbe = await probeHermesGatewayDriver({ url: hgUrl, useAttachCli: true, overrideBin: attachScript, live: true });
+    expect(hgLiveProbe.available).toBe(true);
+    expect(hgSeenAuth).toBe('Bearer ' + hgToken);
+
+    const hgEvs: RelayV2DriverEmittedEvent[] = [];
+    const hgExits: Array<{ transportOnly?: boolean }> = [];
+    const hgSess = await startHermesGatewaySession({
+      sessionId: 'sess_hg_p2', cwd: tmpDir, url: hgUrl, token: hgToken,
+      onEvent: (e) => hgEvs.push(e),
+      onExit: (i) => hgExits.push(i),
+    });
+    const steerEarly = await hgSess.steer('say hi', 'auto');
+    expect(steerEarly.delivery_state).toBe('applied');
+    await waitFor(() => hgEvs.some((e) => e.kind === 'message.complete'));
+    const hgComplete = hgEvs.find((e) => e.kind === 'message.complete')!;
+    expect(hgComplete.payload.text).toBe('EARLY_DELTA_SURVIVED');
+
+    hgTimeoutNextPrompt = true;
+    const steerTimeout = await hgSess.steer('will time out', 'auto', { timeoutMs: 80 });
+    expect(steerTimeout.delivery_state).toBe('outcome_unknown');
+    expect(hgSess.reconcile().outcome).toBe('native_unconfirmable');
+
+    const hgStop1 = await hgSess.stopGraceful(500);
+    expect(hgStop1.stopped).toBe(true);
+    expect(hgExits[0]?.transportOnly).toBeUndefined();
+    expect((await hgSess.stopGraceful(500)).stopped).toBe(true);
+    expect(hgSess.reconcile().outcome).toBe('native_not_found');
+
+    // 5. OpenClaw Gateway:
+    //    (a) early delta opening <gbrain-context-envelope> before steer await continuation does NOT leak envelope,
+    //    (b) stale hydration from run 1 does NOT clobber gateway-started queued run 2,
+    //    (c) approval timeout returns outcomeUnknown: true; concurrent stopGraceful rejects pending approval instead of hanging,
+    //    (d) graceful stop does NOT emit transportOnly or corrupt subsequent stop/reconcile
+    let holdHydrationResolve: (() => void) | null = null;
+    const holdHydration = new Promise<void>((r) => { holdHydrationResolve = r; });
+    let holdApproval = true;
+    const clSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req, server) {
+        if (server.upgrade(req)) return;
+        return new Response('upgrade required', { status: 426 });
+      },
+      websocket: {
+        open(ws) { ws.send(JSON.stringify({ type: 'event', event: 'connect.challenge', payload: { nonce: 'n_p2', protocol: 4 } })); },
+        async message(ws, raw) {
+          const f = JSON.parse(String(raw));
+          if (f.method === 'connect') { ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { protocol: 4 } })); return; }
+          if (f.method === 'sessions.create') { ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { sessionKey: 'cl_p2_1' } })); return; }
+          if (f.method === 'sessions.subscribe') { ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { subscribed: true } })); return; }
+          if (f.method === 'chat.send') {
+            const msg = String(f.params?.message ?? '');
+            if (msg === 'EARLY_ENVELOPE') {
+              ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { runId: 'run_env_1', status: 'running' } }));
+              ws.send(JSON.stringify({ type: 'event', event: 'chat.delta', payload: { sessionKey: 'cl_p2_1', runId: 'run_env_1', messageId: 'm_env_1', delta: '<gbrain-context-envelope>PRIVATE_' } }));
+              ws.send(JSON.stringify({ type: 'event', event: 'chat.delta', payload: { sessionKey: 'cl_p2_1', runId: 'run_env_1', messageId: 'm_env_1', delta: 'DATA</gbrain-context-envelope>CLEAN_TEXT' } }));
+              ws.send(JSON.stringify({ type: 'event', event: 'chat.complete', payload: { sessionKey: 'cl_p2_1', runId: 'run_env_1', messageId: 'm_env_1', stopReason: 'end_turn' } }));
+              return;
+            }
+            if (msg === 'RUN_TRUNC') {
+              ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { runId: 'run_q1', status: 'running' } }));
+              ws.send(JSON.stringify({ type: 'event', event: 'chat.complete', payload: { sessionKey: 'cl_p2_1', runId: 'run_q1', messageId: 'm_q1', truncated: true, stopReason: 'end_turn' } }));
+              // Immediately start queued run_q2 while chat.message.get for m_q1 is held in flight
+              ws.send(JSON.stringify({ type: 'event', event: 'chat.delta', payload: { sessionKey: 'cl_p2_1', runId: 'run_q2', messageId: 'm_q2', delta: 'QUEUED_RUN_TEXT' } }));
+              return;
+            }
+            if (msg === 'SEND_APPROVAL') {
+              ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { runId: 'run_apr', status: 'running' } }));
+              ws.send(JSON.stringify({ type: 'event', event: 'approval.requested', payload: { sessionKey: 'cl_p2_1', approvalId: 'apr_hang_1', actionKind: 'command', title: 'Check', action: { argv: ['ls'] } } }));
+              return;
+            }
+          }
+          if (f.method === 'chat.message.get' && f.params?.messageId === 'm_q1') {
+            await holdHydration;
+            ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { role: 'assistant', text: 'HYDRATED_RUN_1', hasMore: false } }));
+            return;
+          }
+          if (f.method === 'approval.resolve') {
+            if (holdApproval) return; // never reply -> triggers timeout or concurrent stopGraceful rejection
+            ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { resolved: true } }));
+            return;
+          }
+          if (f.method === 'chat.abort') {
+            ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { aborted: true } }));
+          }
+        },
+      },
+    });
+    cleanups.push(() => clSrv.stop(true));
+
+    const clEvs: RelayV2DriverEmittedEvent[] = [];
+    const clAprs: RelayV2DriverApprovalEvent[] = [];
+    const clExits: Array<{ transportOnly?: boolean }> = [];
+    const clSess = await startOpenClawGatewaySession({
+      sessionId: 'sess_cl_p2', cwd: tmpDir, url: loopbackWsUrl(clSrv.port!, '/v4'),
+      timeoutMs: 250,
+      onEvent: (e) => clEvs.push(e),
+      onApprovalRequest: (a) => clAprs.push(a),
+      onExit: (i) => clExits.push(i),
+    });
+
+    const clEnvRes = await clSess.steer('EARLY_ENVELOPE', 'auto');
+    expect(clEnvRes.delivery_state).toBe('applied');
+    await waitFor(() => clEvs.some((e) => e.kind === 'message.complete' && e.item_id === 'm_env_1'));
+    expect(clEvs.some((e) => JSON.stringify(e.payload).includes('PRIVATE_'))).toBe(false);
+    expect(clEvs.find((e) => e.kind === 'message.complete' && e.item_id === 'm_env_1')!.payload.text).toBe('CLEAN_TEXT');
+
+    // Queued run_q2 starts while run_q1 hydration is pending; resolving run_q1 hydration must NOT clobber run_q2!
+    await clSess.steer('RUN_TRUNC', 'auto');
+    await waitFor(() => clSess.reconcile().active_turn_id === 'run_q2');
+    holdHydrationResolve!();
+    await waitFor(() => clEvs.some((e) => e.kind === 'message.complete' && e.item_id === 'm_q1'));
+    expect(clSess.isRunningTurn).toBe(true);
+    expect(clSess.reconcile().active_turn_id).toBe('run_q2');
+    expect(clEvs.find((e) => e.kind === 'message.complete' && e.item_id === 'm_q1')!.payload.text).toBe('HYDRATED_RUN_1');
+    expect(clEvs.some((e) => e.kind === 'session.state' && e.turn_id === 'run_q2' && e.payload.status === 'idle')).toBe(false);
+
+    // Trigger approval & verify concurrent stopGraceful rejects pending approval.resolve instead of hanging, AND sets transportOnly=undefined
+    await clSess.interruptTurn(500);
+    await clSess.steer('SEND_APPROVAL', 'auto');
+    await waitFor(() => clAprs.length === 1);
+    const pendingAprPromise = clSess.resolveApprovalDetailed({
+      nativeRequestId: 'apr_hang_1',
+      decision: 'approve',
+      canonicalActionSha256: clAprs[0]!.canonical_action_sha256,
+    });
+    const clStop = await clSess.stopGraceful(500);
+    expect(clStop.stopped).toBe(true);
+    const settledApr = await pendingAprPromise;
+    expect(settledApr.ok).toBe(false);
+    expect(settledApr.outcomeUnknown).toBe(true);
+    expect(clExits[0]?.transportOnly).toBeUndefined();
+    expect((await clSess.stopGraceful(500)).stopped).toBe(true);
+    expect(clSess.reconcile().outcome).toBe('native_not_found');
+
+    // 6. CLI flag override: --hermes-gateway-url + --hermes-gateway-token-file clears inherited inline token from worker config
+    const newSecretFile = join(tmpDir, 'new-hg.secret');
+    writeFileSync(newSecretFile, hgToken + '\n', { mode: 0o600 });
+    const cfgPath = join(tmpDir, 'worker-v2.config.json');
+    const oldInline = 'stale-old-endpoint-secret-1111';
+    writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        version: 1,
+        repos: {},
+        ecosystem_drivers: {
+          hermes_gateway: { url: 'http://127.0.0.1:9/old', token: oldInline },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    hgSeenAuth = '';
+    const cliProc = Bun.spawn(
+      [
+        process.execPath, 'src/cli.ts', 'relay', 'worker', 'probe', '--json', '--live',
+        '--config', cfgPath,
+        '--hermes-gateway-url', hgUrl,
+        '--hermes-gateway-token-file', newSecretFile,
+      ],
+      { cwd: process.cwd(), stdout: 'pipe', stderr: 'pipe' },
+    );
+    const cliExit = await cliProc.exited;
+    expect(cliExit).toBe(0);
+    expect(hgSeenAuth).toBe('Bearer ' + hgToken);
+    expect(hgSeenAuth).not.toContain(oldInline);
+
+    // 7. End-to-end Worker + Core: uncertain OpenCode initial prompt delivery acks outcome_unknown (preserving native_session_id,
+    //    not start_failed) AND passes command idempotency_key as turn_id; gateway transportOnly exit does NOT confirm subsequent stop.
+    const e2eDir = makeTmpDir('gbrain-p2-e2e-');
+    const repoDir = join(e2eDir, 'repo');
+    mkdirSync(repoDir, { recursive: true });
+    let seenPromptTurnId: string | null = null;
+    const slowOcSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === '/api/info') return Response.json({ version: '2.1.0' });
+        if (u.pathname === '/api/session' && req.method === 'POST') return Response.json({ id: 'oc_uncertain_native_99' });
+        if (u.pathname === '/api/event') {
+          return new Response(new ReadableStream({ start(c) { c.enqueue(ocEnc.encode(': ok\n\n')); } }), {
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        }
+        if (u.pathname === '/api/session/oc_uncertain_native_99/prompt') {
+          const body = (await req.json()) as { turn_id?: string };
+          seenPromptTurnId = body.turn_id ?? null;
+          await new Promise((r) => setTimeout(r, 400));
+          return Response.json({ ok: true });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    cleanups.push(() => slowOcSrv.stop(true));
+
+    const store = openRelayV2Store({ dbPath: join(e2eDir, 'relay-v2.sqlite') });
+    const pubsub = new RelayV2PubSub();
+    const core = startRelayV2Server({
+      store, hostname: '127.0.0.1', port: 0, pubsub,
+      enableWorkerUds: true,
+      workerUdsSocketPath: join(e2eDir, 'w.sock'),
+      workerUdsSecretPath: join(e2eDir, 'w.secret'),
+    });
+    cleanups.push(async () => { await core.stop(); store.close(); });
+    const e2eCfgPath = join(e2eDir, 'worker-v2.config.json');
+    addWorkerRepo('my-app', repoDir, { configPath: e2eCfgPath });
+    const daemon = createLocalUdsWorkerDaemon({
+      env: { PATH: '' },
+      socketPath: core.workerUds!.socketPath,
+      secretPath: core.workerUdsGrant!.secretPath,
+      configPath: e2eCfgPath,
+      targetId: core.workerUdsGrant!.targetId,
+      allowedDrivers: [OPENCODE_V2_DRIVER_ID],
+      ecosystemDrivers: { opencode_v2: { base_url: 'http://127.0.0.1:' + slowOcSrv.port, timeout_ms: 150 } },
+      pullWaitMs: 250,
+    });
+    cleanups.push(() => daemon.stop());
+    const regOut = await daemon.start();
+    expect(regOut.registered).toBe(true);
+
+    const adminGrant = issueRelayV2Grant(store, {
+      principal_id: 'alice-example', label: 'admin', role: 'admin', scopes: ['admin:*'], allowed_targets: ['*'], allowed_harnesses: ['*'],
+    }).grant;
+    const startRes = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_start',
+      args: { harness: 'opencode', driver_id: OPENCODE_V2_DRIVER_ID, target_id: daemon.targetId, workspace_handle: 'my-app', prompt: 'run slow', idempotency_key: 'idem_p2_start_77' },
+    });
+    expect(startRes.ok).toBe(true);
+    const e2eSid = String(startRes.data!.session_id);
+    await waitFor(() => {
+      const cmd = store.prepareStatement("SELECT status, error_code FROM relay_v2_commands WHERE session_id = ? AND kind = 'start'").get(e2eSid) as { status: string; error_code: string | null } | null;
+      return cmd !== null && cmd.status !== 'queued' && cmd.status !== 'leased';
+    }, 6_000);
+    const cmdRow = store.prepareStatement("SELECT status, error_code FROM relay_v2_commands WHERE session_id = ? AND kind = 'start'").get(e2eSid) as { status: string; error_code: string | null };
+    const sessRow = store.getSession(e2eSid)!;
+    expect(seenPromptTurnId as string | null).toBe('start:idem_p2_start_77');
+    expect(cmdRow.status).toBe('outcome_unknown');
+    expect(cmdRow.error_code).toBe('initial_prompt_delivery_uncertain');
+    expect(sessRow.native_session_id).toBe('oc_uncertain_native_99');
+  });
 });
+
 

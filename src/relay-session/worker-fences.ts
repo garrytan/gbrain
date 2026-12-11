@@ -693,8 +693,10 @@ export function applyFenceBAckInTx(
         ctx.commandId,
       );
     store
-      .prepareStatement("UPDATE relay_v2_sessions SET status = 'reconciling', updated_at = ? WHERE session_id = ?")
-      .run(ctx.nowIso, ctx.sessionId);
+      .prepareStatement(
+        "UPDATE relay_v2_sessions SET status = 'reconciling', native_session_id = COALESCE(native_session_id, ?), updated_at = ? WHERE session_id = ?",
+      )
+      .run(ctx.nativeSessionId, ctx.nowIso, ctx.sessionId);
     const idem = `reconcile:unknown:${ctx.commandId}`;
     store
       .prepareStatement(

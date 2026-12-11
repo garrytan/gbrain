@@ -63,9 +63,10 @@ function resolveEcosystemDriversFromFlags(
       ? {
           opencode_v2: {
             ...(base?.opencode_v2 ?? {}),
+            ...(ocUrl && base?.opencode_v2?.base_url && ocUrl !== base.opencode_v2.base_url ? { password: undefined, password_file: undefined } : {}),
             ...(ocUrl ? { base_url: ocUrl } : {}),
             ...(ocUser ? { username: ocUser } : {}),
-            ...(ocPassFile ? { password_file: ocPassFile } : {}),
+            ...(ocPassFile ? { password: undefined, password_file: ocPassFile } : {}),
           },
         }
       : {}),
@@ -73,8 +74,9 @@ function resolveEcosystemDriversFromFlags(
       ? {
           hermes_gateway: {
             ...(base?.hermes_gateway ?? {}),
+            ...(hgUrl && base?.hermes_gateway?.url && hgUrl !== base.hermes_gateway.url ? { token: undefined, token_file: undefined } : {}),
             ...(hgUrl ? { url: hgUrl } : {}),
-            ...(hgTokenFile ? { token_file: hgTokenFile } : {}),
+            ...(hgTokenFile ? { token: undefined, token_file: hgTokenFile } : hgAttach ? { token: undefined, token_file: undefined } : {}),
             ...(hgAttach ? { use_attach_cli: true } : {}),
           },
         }
@@ -83,9 +85,10 @@ function resolveEcosystemDriversFromFlags(
       ? {
           openclaw_gateway: {
             ...(base?.openclaw_gateway ?? {}),
+            ...(clawUrl && base?.openclaw_gateway?.url && clawUrl !== base.openclaw_gateway.url ? { token: undefined, token_file: undefined } : {}),
             ...(clawUrl ? { url: clawUrl } : {}),
-            ...(clawTokenFile ? { token_file: clawTokenFile } : {}),
-            ...(clawKeyFile ? { private_key_file: clawKeyFile } : {}),
+            ...(clawTokenFile ? { token: undefined, token_file: clawTokenFile } : {}),
+            ...(clawKeyFile ? { private_key_pem: undefined, private_key_file: clawKeyFile } : {}),
           },
         }
       : {}),

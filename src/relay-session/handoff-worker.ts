@@ -727,7 +727,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
             void ctx.forwardApprovalRequest(cmd.session_id, cmd.expected_epoch, req);
           },
           onExit: (info) => {
-            ctx.recordLocallyTerminated(cmd.session_id, cmd.expected_epoch);
+            if (!info.transportOnly) ctx.recordLocallyTerminated(cmd.session_id, cmd.expected_epoch);
             if (info.fenced) {
               if (managedRef.current) managedRef.current.pendingEvents.length = 0;
               ctx.sessions.delete(cmd.session_id);

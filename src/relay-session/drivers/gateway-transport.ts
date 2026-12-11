@@ -197,6 +197,11 @@ const ENVELOPE_PAIRS: ReadonlyArray<{ open: string; close: string }> = [
 ];
 const ENVELOPE_MAX_OPEN_LEN = Math.max(...ENVELOPE_PAIRS.map((p) => p.open.length));
 
+/** Length-preserving ASCII-only lowercase (avoids UTF-16 index drift on chars like U+0130). */
+function toAsciiLower(s: string): string {
+  return s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+
 /** Stateful streaming stripper for internal context envelopes across chunk/page boundaries. */
 export class StatefulEnvelopeStripper {
   private pending = '';
@@ -210,7 +215,7 @@ export class StatefulEnvelopeStripper {
 
     while (data.length > 0) {
       if (this.activeClose !== null) {
-        const lower = data.toLowerCase();
+        const lower = toAsciiLower(data);
         const closeIdx = lower.indexOf(this.activeClose);
         if (closeIdx === -1) {
           const keep = Math.max(0, this.activeClose.length - 1);
@@ -222,7 +227,7 @@ export class StatefulEnvelopeStripper {
         continue;
       }
 
-      const lower = data.toLowerCase();
+      const lower = toAsciiLower(data);
       let bestIdx = -1;
       let bestPair: { open: string; close: string } | null = null;
       for (const pair of ENVELOPE_PAIRS) {
@@ -644,13 +649,13 @@ export async function openPinnedSseStream(
 
     const finishClose = (err?: Error) => {
       if (closed) return;
-      if (handshakeSettled && !err) {
-        const tail = utf8Decoder.end();
-        if (tail.length > 0) processBodyText(tail);
-        if (lineRemainder.length > 0) processBodyText('\n');
-        flushSseFrame();
-      }
       closed = true;
+      // Per SSE spec, discard any unterminated event buffer on EOF/local close (no synthetic blank line).
+      lineRemainder = '';
+      curDataLines = [];
+      curDataBytes = 0;
+      curEvent = 'message';
+      curId = undefined;
       clearTimeout(handshakeTimer);
       try { socket.destroy(); } catch { /* silent-read-ok: best-effort SSE close */ }
       if (!handshakeSettled) {

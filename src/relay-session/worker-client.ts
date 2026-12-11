@@ -623,7 +623,7 @@ export class RelayV2WorkerDaemon {
           if (managed.flushRetryTimer) { clearTimeout(managed.flushRetryTimer); managed.flushRetryTimer = null; }
           managed.pendingEvents.length = 0;
           managed.session.killImmediateSync(reason);
-          this.recordLocallyTerminated(sessionId, managed.leaseEpoch);
+          if (managed.session.pid !== null) this.recordLocallyTerminated(sessionId, managed.leaseEpoch);
           this.sessions.delete(sessionId);
         }
         this.opts.onLog?.(`[worker] self-fenced session ${sessionId}: ${reason}`);
@@ -1029,7 +1029,7 @@ export class RelayV2WorkerDaemon {
 
       let initialPromptSubmitted = false;
       if (initialPrompt && session.isAlive && typeof session.startInitialPrompt === 'function') {
-        await session.startInitialPrompt(initialPrompt);
+        await session.startInitialPrompt(initialPrompt, { turnId: cmd.idempotency_key });
         initialPromptSubmitted = true;
       }
 
@@ -1057,7 +1057,7 @@ export class RelayV2WorkerDaemon {
       }
 
       if (initialPrompt && !initialPromptSubmitted && session.isAlive) {
-        void session.sendPromptTurn(initialPrompt).catch((err) => {
+        void session.sendPromptTurn(initialPrompt, { turnId: cmd.idempotency_key }).catch((err) => {
           const msg = err instanceof Error ? err.message : String(err);
           const nowIso = new Date().toISOString();
           this.enqueuePendingEvent(managed, { event_id: 'ev_init_err_' + randomUUID().replace(/-/g, ''), ts: nowIso, kind: 'error', payload: { code: 'initial_prompt_failed', message: msg.slice(0, 512) } });
@@ -1071,14 +1071,19 @@ export class RelayV2WorkerDaemon {
       }
       await this.flushSessionEvents(managed);
     } catch (err) {
-      if (startedSession) {
-        startedSession.killImmediateSync('start_exception');
-        this.sessions.delete(cmd.session_id);
-      }
-      this.selfFence.untrackSession(cmd.session_id);
-      try {
-        await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'start_failed', result: { error_code: 'start_failed' } });
-      } catch { // silent-read-ok: best-effort failure ack
+      const e = err as { deliveryUncertain?: boolean; code?: string } | null;
+      const uncertain = Boolean(startedSession && (e?.deliveryUncertain || e?.code === 'ambiguous_disconnect' || e?.code === 'rpc_timeout'));
+      if (uncertain && startedSession) {
+        if (!startedSession.isAlive) { this.sessions.delete(cmd.session_id); this.selfFence.untrackSession(cmd.session_id); }
+        try {
+          await this.ackCmd(cmd, { outcome: 'outcome_unknown', error_code: 'initial_prompt_delivery_uncertain', native_session_id: startedSession.nativeSessionId });
+        } catch { /* silent-read-ok: best-effort uncertain start ack */ }
+      } else {
+        if (startedSession) { startedSession.killImmediateSync('start_exception'); this.sessions.delete(cmd.session_id); }
+        this.selfFence.untrackSession(cmd.session_id);
+        try {
+          await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'start_failed', result: { error_code: 'start_failed' } });
+        } catch { /* silent-read-ok: best-effort failure ack */ }
       }
     } finally {
       this.startingSessions.delete(cmd.session_id);
@@ -1177,13 +1182,10 @@ export class RelayV2WorkerDaemon {
           })
         : { ok: false, error: 'approval_request_not_pending' };
     await this.opts.rpc.ack({
-      target_id: this.targetId,
-      worker_incarnation_id: this.workerIncarnationId,
-      session_id: cmd.session_id,
-      lease_epoch: cmd.expected_epoch,
-      command_id: cmd.command_id,
-      attempt_token: cmd.attempt_token,
-      outcome: res.ok ? 'applied' : 'rejected',
+      target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,
+      session_id: cmd.session_id, lease_epoch: cmd.expected_epoch,
+      command_id: cmd.command_id, attempt_token: cmd.attempt_token,
+      outcome: res.ok ? 'applied' : res.outcomeUnknown ? 'outcome_unknown' : 'rejected',
       ...(res.ok ? {} : { error_code: res.error ?? 'approval_request_not_pending' }),
     });
   }
@@ -1282,7 +1284,7 @@ export class RelayV2WorkerDaemon {
     if (managed && managed.session.isAlive) {
       const resumeText = typeof cmd.payload.text === 'string' ? cmd.payload.text : typeof cmd.payload.prompt === 'string' ? cmd.payload.prompt : '';
       if (resumeText.trim().length > 0) {
-        const res = await managed.session.steer(resumeText, 'auto');
+        const res = await managed.session.steer(resumeText, 'auto', { turnId: cmd.idempotency_key });
         if (res.delivery_state !== 'applied' || !res.confirmed) {
           const outcome = res.delivery_state === 'outcome_unknown' ? 'outcome_unknown' : 'rejected';
           await this.opts.rpc.ack({
