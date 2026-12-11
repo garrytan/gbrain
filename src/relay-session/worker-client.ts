@@ -999,7 +999,7 @@ export class RelayV2WorkerDaemon {
           },
           onApprovalRequest: (req) => { void this.forwardApprovalRequest(cmd.session_id, cmd.expected_epoch, req); },
           onExit: (info) => {
-            this.recordLocallyTerminated(cmd.session_id, cmd.expected_epoch);
+            if (!info.transportOnly) this.recordLocallyTerminated(cmd.session_id, cmd.expected_epoch);
             if (info.fenced) {
               if (managedRef.current) managedRef.current.pendingEvents.length = 0;
               this.sessions.delete(cmd.session_id);
@@ -1111,7 +1111,7 @@ export class RelayV2WorkerDaemon {
     const expectedTurnId = typeof cmd.payload.expected_turn_id === 'string' ? cmd.payload.expected_turn_id : undefined;
 
     const effectiveMessage = managed.pendingHandoffContext ? '[Handoff Context]\n' + managed.pendingHandoffContext + '\n\n[Instruction]\n' + message : message;
-    const steerRes = await managed.session.steer(effectiveMessage, mode, { expectedTurnId });
+    const steerRes = await managed.session.steer(effectiveMessage, mode, { turnId: cmd.idempotency_key, expectedTurnId });
     if (managed.pendingHandoffContext && steerRes.delivery_state === 'applied' && steerRes.confirmed) managed.pendingHandoffContext = null;
     const ackOutcome =
       steerRes.delivery_state === 'applied' && steerRes.confirmed
@@ -1167,7 +1167,7 @@ export class RelayV2WorkerDaemon {
 
     const res =
       managed && nativeRequestId
-        ? managed.session.resolveApprovalDetailed({
+        ? await managed.session.resolveApprovalDetailed({
             nativeRequestId,
             decision,
             canonicalActionSha256,
@@ -1431,7 +1431,7 @@ export class RelayV2WorkerDaemon {
     }
     const managed = this.sessions.get(sessionId);
     if (managed?.session.isAlive) {
-      const cancelled = managed.session.resolveApprovalDetailed({ nativeRequestId: req.native_request_id, decision: 'cancel' });
+      const cancelled = await managed.session.resolveApprovalDetailed({ nativeRequestId: req.native_request_id, decision: 'cancel' });
       if (!cancelled.ok) {
         this.opts.onLog?.(`approval_cancel_failed session=${sessionId} req=${req.native_request_id}: ${cancelled.error}`);
       }

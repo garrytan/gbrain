@@ -138,7 +138,7 @@ export interface StartManagedSessionRequest {
   onEvent: (event: RelayV2DriverEmittedEvent) => void;
   onApprovalRequest?: (req: RelayV2DriverApprovalEvent) => void;
   onApprovalConflict?: (info: { native_request_id: string; reason: string }) => void;
-  onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; fenced: boolean }) => void;
+  onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; fenced: boolean; transportOnly?: boolean }) => void;
 }
 
 function acpToUnifiedDescriptor(d: AcpDriverDescriptor): RelayV2DriverDescriptor {

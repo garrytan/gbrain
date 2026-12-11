@@ -127,7 +127,7 @@ export interface RelayV2ManagedSession {
     opts?: { waitForTurnCompletion?: boolean; turnId?: string; expectedTurnId?: string; timeoutMs?: number },
   ): Promise<RelayV2SessionSteerResult>;
   interruptTurn(timeoutMs?: number): Promise<boolean>;
-  resolveApprovalDetailed(input: RelayV2ApprovalResolveInput): RelayV2ApprovalResolveOutcome;
+  resolveApprovalDetailed(input: RelayV2ApprovalResolveInput): RelayV2ApprovalResolveOutcome | Promise<RelayV2ApprovalResolveOutcome>;
   reconcile(): RelayV2SessionReconcileReport;
   stopGraceful(graceMs?: number): Promise<{ stopped: boolean; exitCode: number | null; signal: NodeJS.Signals | null }>;
   killImmediateSync(reason?: string): void;

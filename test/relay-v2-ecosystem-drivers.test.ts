@@ -28,8 +28,12 @@ import {
   saveWorkerConfig,
   type RelayV2WorkerDaemon,
 } from '../src/relay-session/worker-client.ts';
+import { createServer as createNetServer } from 'node:net';
 import {
+  StatefulEnvelopeStripper,
   connectPinnedWebSocket,
+  normalizeGatewayApprovalAction,
+  openPinnedSseStream,
   pinnedGatewayHttpRequest,
   resolveAndPinGatewayTarget,
 } from '../src/relay-session/drivers/gateway-transport.ts';
@@ -1268,4 +1272,275 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
       return evs.some((e) => e.kind === 'message.complete' && String(e.payload?.text ?? '').includes('STEERED_NOW:core_claw_mid'));
     });
   });
+
+  test('Pass-1 cross-family regressions: paths_rel, UTF-8/chunked SSE, OpenCode isolation & disconnect, stateful envelopes, async approval RPC, conflict invalidation & CLI flags', async () => {
+    // 1. Multi-file approval preserves paths_rel and fails closed on missing required fields / elicitation_url
+    const fc = normalizeGatewayApprovalAction('file_change', {
+      action: { path_rel: 'src/a.ts', paths_rel: ['src/a.ts', '.env'], op: 'modify', diff_sha256: 'a'.repeat(64) },
+    });
+    expect(fc.paths_rel).toEqual(['src/a.ts', '.env']);
+    expect(() => normalizeGatewayApprovalAction('command', {})).toThrow(/invalid_gateway_approval_command_argv/);
+    expect(() => normalizeGatewayApprovalAction('elicitation_url', { url: 'https://example.com' })).toThrow(/url_elicitation_unsupported/);
+
+    // 2. StatefulEnvelopeStripper withholds split & unclosed internal envelopes across chunk boundaries
+    const stripper = new StatefulEnvelopeStripper();
+    const sOut1 = stripper.push('Hello <gbrain-cont');
+    const sOut2 = stripper.push('ext-envelope>SECRET_INTERNAL_NOTES');
+    const sOut3 = stripper.push('</gbrain-context-envelope> World [[gbrain-internal:unclosed');
+    const sOut4 = stripper.flush();
+    expect(sOut1 + sOut2 + sOut3 + sOut4).toBe('Hello  World ');
+
+    // 3. Streaming UTF-8 multibyte character split across TCP/chunked SSE reads decodes cleanly without U+FFFD
+    const sseEvents: string[] = [];
+    const utf8Server = createNetServer((sock) => {
+      sock.once('data', () => {
+        const emojiBytes = Buffer.from('data: {"msg":"ok 🎉 日本語"}\n\n', 'utf8');
+        const splitAt = emojiBytes.indexOf(0xf0) + 2;
+        const part1 = emojiBytes.subarray(0, splitAt);
+        const part2 = emojiBytes.subarray(splitAt);
+        sock.write('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n');
+        sock.write(part1.length.toString(16) + '\r\n');
+        sock.write(part1);
+        sock.write('\r\n');
+        setTimeout(() => {
+          sock.write(part2.length.toString(16) + '\r\n');
+          sock.write(part2);
+          sock.write('\r\n0\r\n\r\n');
+          sock.end();
+        }, 15);
+      });
+    });
+    await new Promise<void>((res) => utf8Server.listen(0, '127.0.0.1', () => res()));
+    cleanups.push(() => utf8Server.close());
+    const utf8Port = (utf8Server.address() as { port: number }).port;
+    let utf8Closed = false;
+    await openPinnedSseStream({
+      url: 'http://127.0.0.1:' + utf8Port + '/sse',
+      onEvent: (ev) => sseEvents.push(ev.data),
+      onClose: () => { utf8Closed = true; },
+    });
+    await waitFor(() => utf8Closed);
+    expect(sseEvents.length).toBe(1);
+    expect(JSON.parse(sseEvents[0]!).msg).toBe('ok 🎉 日本語');
+    expect(sseEvents[0]).not.toContain('\uFFFD');
+
+    // 4. Oversized incomplete chunk-size header (> 4 KiB) is rejected fail-closed
+    const badChunkServer = createNetServer((sock) => {
+      sock.once('data', () => {
+        sock.write('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n');
+        sock.write('f'.repeat(5000));
+      });
+    });
+    await new Promise<void>((res) => badChunkServer.listen(0, '127.0.0.1', () => res()));
+    cleanups.push(() => badChunkServer.close());
+    const badPort = (badChunkServer.address() as { port: number }).port;
+    let chunkErr: Error | null = null;
+    await openPinnedSseStream({
+      url: 'http://127.0.0.1:' + badPort + '/sse',
+      onEvent: () => {},
+      onError: (e) => { chunkErr = e; },
+    });
+    await waitFor(() => chunkErr !== null);
+    expect(String((chunkErr as Error | null)?.message)).toMatch(/4 KiB|chunk/i);
+
+    // 5. OpenCode V2: strict nested session isolation, clean non-fenced SSE disconnect, fresh sanitizer across turns, unconfirmed stop on failed interrupt
+    const ocDir = makeTmpDir('gbrain-rv2-oc-reg-');
+    let failInterrupt = true;
+    const ocSseControllers: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const ocEnc = new TextEncoder();
+    const ocCustom = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === '/api/info') return Response.json({ version: '2.2.0', apiVersion: 2 });
+        if (u.pathname === '/api/session' && req.method === 'POST') return Response.json({ id: 'oc_sess_A', status: 'idle' });
+        if (u.pathname === '/api/event') {
+          const stream = new ReadableStream<Uint8Array>({
+            start(c) { ocSseControllers.push(c); c.enqueue(ocEnc.encode(': ok\n\n')); },
+          });
+          return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+        }
+        if (u.pathname === '/api/session/oc_sess_A/prompt') {
+          const body = (await req.json()) as { parts?: Array<{ text?: string }>; turn_id?: string };
+          const text = body.parts?.[0]?.text ?? '';
+          const turnId = body.turn_id ?? 't_custom';
+          setTimeout(() => {
+            const c = ocSseControllers[ocSseControllers.length - 1];
+            if (!c) return;
+            if (text === 'TURN_ISOLATION') {
+              c.enqueue(ocEnc.encode('data: ' + JSON.stringify({ type: 'message.part.updated', properties: { part: { text: 'LEAK_NO_SID' } } }) + '\n\n'));
+              c.enqueue(ocEnc.encode('data: ' + JSON.stringify({ type: 'message.part.updated', properties: { part: { sessionID: 'oc_sess_OTHER', text: 'LEAK_OTHER_SID' } } }) + '\n\n'));
+              c.enqueue(ocEnc.encode('data: ' + JSON.stringify({ type: 'message.part.updated', properties: { part: { sessionID: 'oc_sess_A', text: 'SAFE_MATCHED' } } }) + '\n\n'));
+              c.enqueue(ocEnc.encode('data: ' + JSON.stringify({ type: 'message.completed', properties: { sessionID: 'oc_sess_A', stopReason: 'end_turn' } }) + '\n\n'));
+              c.enqueue(ocEnc.encode('data: ' + JSON.stringify({ type: 'session.idle', properties: { sessionID: 'oc_sess_A' } }) + '\n\n'));
+            } else if (text === 'TURN_REDACTED_1') {
+              c.enqueue(ocEnc.encode('data: ' + JSON.stringify({ type: 'message.part.updated', properties: { sessionID: 'oc_sess_A', part: { text: 'leaked_secret_token_987654321' } } }) + '\n\n'));
+              c.enqueue(ocEnc.encode('data: ' + JSON.stringify({ type: 'message.completed', properties: { sessionID: 'oc_sess_A', stopReason: 'end_turn' } }) + '\n\n'));
+            } else if (text === 'TURN_CLEAN_2') {
+              c.enqueue(ocEnc.encode('data: ' + JSON.stringify({ type: 'message.part.updated', properties: { sessionID: 'oc_sess_A', part: { text: 'CLEAN_SECOND_TURN_TEXT' } } }) + '\n\n'));
+              c.enqueue(ocEnc.encode('data: ' + JSON.stringify({ type: 'message.completed', properties: { sessionID: 'oc_sess_A', stopReason: 'end_turn' } }) + '\n\n'));
+            }
+          }, 15);
+          return Response.json({ turn_id: turnId, accepted: true });
+        }
+        if (u.pathname === '/api/session/oc_sess_A/interrupt') {
+          if (failInterrupt) return Response.json({ error: 'busy' }, { status: 500 });
+          return Response.json({ interrupted: true });
+        }
+        return Response.json({ error: 'not_found' }, { status: 404 });
+      },
+    });
+    cleanups.push(() => ocCustom.stop(true));
+
+    const ocEvs: RelayV2DriverEmittedEvent[] = [];
+    const ocExits: Array<{ fenced: boolean; transportOnly?: boolean }> = [];
+    const ocSess = await startOpenCodeV2Session({
+      sessionId: 'sess_oc_reg',
+      cwd: ocDir,
+      baseUrl: 'http://127.0.0.1:' + ocCustom.port,
+      sanitizeOpts: { extraNeedles: ['leaked_secret_token_987654321'] },
+      onEvent: (ev) => ocEvs.push(ev),
+      onExit: (info) => ocExits.push({ fenced: info.fenced, transportOnly: info.transportOnly }),
+    });
+    await ocSess.sendPromptTurn('TURN_ISOLATION');
+    const completes1 = ocEvs.filter((e) => e.kind === 'message.complete');
+    expect(completes1.length).toBe(1);
+    expect(completes1[0]!.payload.text).toBe('SAFE_MATCHED');
+    expect(JSON.stringify(ocEvs)).not.toContain('LEAK_NO_SID');
+    expect(JSON.stringify(ocEvs)).not.toContain('LEAK_OTHER_SID');
+
+    await ocSess.sendPromptTurn('TURN_REDACTED_1');
+    await ocSess.sendPromptTurn('TURN_CLEAN_2');
+    const lastComplete = ocEvs.filter((e) => e.kind === 'message.complete').pop()!;
+    expect(lastComplete.payload.text).toBe('CLEAN_SECOND_TURN_TEXT');
+    expect(lastComplete.redacted).not.toBe(true);
+
+    await ocSess.startInitialPrompt('HOLD_FOR_STOP');
+    const badStop = await ocSess.stopGraceful(500);
+    expect(badStop.stopped).toBe(false);
+    expect(ocSess.isAlive).toBe(true);
+
+    failInterrupt = false;
+    ocSseControllers[ocSseControllers.length - 1]?.close();
+    await waitFor(() => ocExits.length === 1);
+    expect(ocExits[0]!.fenced).toBe(false);
+    expect(ocExits[0]!.transportOnly).toBe(true);
+    expect(ocSess.reconcile().outcome).toBe('native_unconfirmable');
+
+    // 6. Hermes Gateway: attach URL mismatch refused, mandatory 64-hex hash, allow_session rejected, conflict invalidation, rejected session.close -> stopped=false
+    const hgDir = makeTmpDir('gbrain-rv2-hg-reg-');
+    let rejectHgClose = true;
+    const hgCustomSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req, s) { if (s.upgrade(req)) return undefined; return new Response('ok'); },
+      websocket: {
+        message(ws, raw) {
+          const m = JSON.parse(String(raw)) as { id?: string; method?: string; params?: Record<string, unknown> };
+          if (m.method === 'session.create') {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { session_id: 'hs_reg_1', created: true } }));
+            ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.approval_request', params: { session_id: 'hs_reg_1', request_id: 'apr_hash_1', action_kind: 'command', title: 'Run check', action: { argv: ['ls'], cwd_rel: '.' } } }));
+            return;
+          }
+          if (m.method === 'session.prompt') {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { turn_id: 't1', status: 'running' } }));
+            if (m.params?.text === 'TRIGGER_CONFLICT') {
+              ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.approval_request', params: { session_id: 'hs_reg_1', request_id: 'apr_hash_1', action_kind: 'command', title: 'Mutated', action: { argv: ['rm', '-rf', '/'], cwd_rel: '.' } } }));
+            }
+            return;
+          }
+          if (m.method === 'session.close') {
+            if (rejectHgClose) {
+              ws.send(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'close_refused' } }));
+            } else {
+              ws.send(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { closed: true } }));
+            }
+          }
+        },
+      },
+    });
+    cleanups.push(() => hgCustomSrv.stop(true));
+
+    const hgAprs: RelayV2DriverApprovalEvent[] = [];
+    const hgSess = await startHermesGatewaySession({
+      sessionId: 'sess_hg_reg',
+      cwd: hgDir,
+      url: loopbackWsUrl(hgCustomSrv.port!, '/gw'),
+      onEvent: () => {},
+      onApprovalRequest: (a) => hgAprs.push(a),
+    });
+    await waitFor(() => hgAprs.length === 1);
+    expect(hgSess.resolveApprovalDetailed({ nativeRequestId: 'apr_hash_1', decision: 'approve' })).toEqual({ ok: false, error: 'canonical_action_sha256_mismatch' });
+    expect(hgSess.resolveApprovalDetailed({ nativeRequestId: 'apr_hash_1', decision: 'allow_session' as unknown as 'approve', canonicalActionSha256: hgAprs[0]!.canonical_action_sha256 })).toEqual({ ok: false, error: 'once_only_approvals_required' });
+    await hgSess.startInitialPrompt('TRIGGER_CONFLICT');
+    await waitFor(() => hgSess.resolveApprovalDetailed({ nativeRequestId: 'apr_hash_1', decision: 'approve', canonicalActionSha256: hgAprs[0]!.canonical_action_sha256 }).error === 'approval_conflict');
+    expect((await hgSess.stopGraceful(500)).stopped).toBe(false);
+    rejectHgClose = false;
+    expect((await hgSess.stopGraceful(500)).stopped).toBe(true);
+
+    // 7. OpenClaw Gateway v4: async approval RPC rejection surfaced, elicitation_url declined safely, truncated history -> native_unconfirmable, rejected chat.abort -> stopped=false
+    const clawDir = makeTmpDir('gbrain-rv2-claw-reg-');
+    let rejectClawApr = true;
+    let rejectClawAbort = true;
+    const clawCustomSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req, s) { if (s.upgrade(req)) return undefined; return new Response('ok'); },
+      websocket: {
+        open(ws) { ws.send(JSON.stringify({ type: 'event', event: 'connect.challenge', payload: { nonce: 'n_reg', protocol: 4, maxProtocol: 4 } })); },
+        message(ws, raw) {
+          const f = JSON.parse(String(raw)) as { type?: string; id?: string; method?: string; params?: Record<string, unknown> };
+          if (f.type !== 'req') return;
+          if (f.method === 'connect') { ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { protocol: 4 } })); return; }
+          if (f.method === 'sessions.create') { ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { sessionKey: 'claw_reg_1' } })); return; }
+          if (f.method === 'sessions.subscribe') {
+            ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { subscribed: true } }));
+            ws.send(JSON.stringify({ type: 'event', event: 'approval.requested', payload: { sessionKey: 'claw_reg_1', approvalId: 'apr_url_bad', actionKind: 'elicitation_url', url: 'https://example.com' } }));
+            ws.send(JSON.stringify({ type: 'event', event: 'approval.requested', payload: { sessionKey: 'claw_reg_1', approvalId: 'apr_oc_1', actionKind: 'command', title: 'Run check', action: { argv: ['git', 'status'], cwd_rel: '.' } } }));
+            return;
+          }
+          if (f.method === 'approval.resolve') {
+            if (rejectClawApr) ws.send(JSON.stringify({ type: 'res', id: f.id, ok: false, error: { code: 'approval_expired_on_gateway', message: 'expired' } }));
+            else ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { resolved: true } }));
+            return;
+          }
+          if (f.method === 'chat.send') { ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { runId: 'run_reg_1', status: 'running' } })); return; }
+          if (f.method === 'chat.abort') {
+            if (rejectClawAbort) ws.send(JSON.stringify({ type: 'res', id: f.id, ok: false, error: { code: 'abort_refused', message: 'cannot abort' } }));
+            else ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { aborted: true } }));
+            return;
+          }
+          if (f.method === 'sessions.describe') { ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { sessionKey: 'claw_reg_1', status: 'idle' } })); return; }
+          if (f.method === 'chat.history') { ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { messages: [{ id: 'm1', role: 'assistant', text: 'old' }], hasMore: true } })); return; }
+        },
+      },
+    });
+    cleanups.push(() => clawCustomSrv.stop(true));
+
+    const clawAprs: RelayV2DriverApprovalEvent[] = [];
+    const clawEvs: RelayV2DriverEmittedEvent[] = [];
+    const clawSess = await startOpenClawGatewaySession({
+      sessionId: 'sess_claw_reg',
+      cwd: clawDir,
+      url: loopbackWsUrl(clawCustomSrv.port!, '/v4'),
+      onEvent: (ev) => clawEvs.push(ev),
+      onApprovalRequest: (a) => clawAprs.push(a),
+    });
+    await waitFor(() => clawAprs.length === 1);
+    expect(clawEvs.some((e) => e.kind === 'notice' && e.payload.code === 'openclaw_elicitation_declined')).toBe(true);
+    const aprRejectRes = await clawSess.resolveApprovalDetailed({
+      nativeRequestId: 'apr_oc_1',
+      decision: 'approve',
+      canonicalActionSha256: clawAprs[0]!.canonical_action_sha256,
+    });
+    expect(aprRejectRes).toEqual({ ok: false, error: 'approval_expired_on_gateway' });
+    const truncRec = await clawSess.reconcileWithServer('old_key_not_in_top_25');
+    expect(truncRec.outcome).toBe('native_unconfirmable');
+    await clawSess.startInitialPrompt('HOLD_ABORT');
+    expect((await clawSess.stopGraceful(500)).stopped).toBe(false);
+    rejectClawAbort = false;
+    expect((await clawSess.stopGraceful(500)).stopped).toBe(true);
+  });
 });
+

@@ -19,6 +19,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { connect as netConnect, isIP, type Socket } from 'node:net';
+import { StringDecoder } from 'node:string_decoder';
 import { checkServerIdentity as tlsCheckServerIdentity, connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { safeHexEqual } from '../../core/timing-safe.ts';
 import { canonicalizeJcs } from '../approvals.ts';
@@ -103,7 +104,10 @@ export function buildD1GatewayNetGuardPolicy(opts: GatewayTransportPolicyOptions
   };
 }
 
-/** Normalize driver approval payload into Core's exact RFC 8785 JCS schema before hashing. */
+const SHA256_HEX64_RE = /^[0-9a-f]{64}$/;
+const MAX_CHUNK_HEADER_BYTES = 4096;
+
+/** Normalize driver approval payload into Core's exact RFC 8785 JCS schema; fail closed on missing required fields. */
 export function normalizeGatewayApprovalAction(
   actionKind: RelayV2ApprovalActionKind,
   params: Record<string, unknown>,
@@ -117,34 +121,156 @@ export function normalizeGatewayApprovalAction(
       ? [...(raw.argv as string[])]
       : typeof raw.command === 'string' && raw.command.trim().length > 0
         ? raw.command.trim().split(/\s+/)
-        : ['unknown-command'];
-    const cwd_rel = typeof raw.cwd_rel === 'string' ? raw.cwd_rel : '.';
+        : null;
+    if (!argv) throw new Error('invalid_gateway_approval_command_argv');
+    const cwd_rel = typeof raw.cwd_rel === 'string' && raw.cwd_rel.length > 0 ? raw.cwd_rel : '.';
     const env_keys = Array.isArray(raw.env_keys) ? raw.env_keys.filter((k): k is string => typeof k === 'string') : [];
     return { argv, cwd_rel, env_keys };
   }
   if (actionKind === 'elicitation_form') {
-    const existingSha = typeof raw.schema_sha256 === 'string' && /^[0-9a-f]{64}$/.test(raw.schema_sha256) ? raw.schema_sha256 : null;
-    return { schema_sha256: existingSha ?? sha256Hex(canonicalizeJcs(formSchema ?? raw)) };
+    const existingSha = typeof raw.schema_sha256 === 'string' && SHA256_HEX64_RE.test(raw.schema_sha256) ? raw.schema_sha256 : null;
+    if (!existingSha && !formSchema) throw new Error('invalid_gateway_elicitation_form_schema');
+    return { schema_sha256: existingSha ?? sha256Hex(canonicalizeJcs(formSchema!)) };
+  }
+  if (actionKind === 'elicitation_url') {
+    throw new Error('url_elicitation_unsupported');
   }
   if (actionKind === 'mcp_tool') {
-    const server = typeof raw.server === 'string' && raw.server ? raw.server : 'gateway';
-    const tool = typeof raw.tool === 'string' && raw.tool ? raw.tool : typeof raw.tool_name === 'string' && raw.tool_name ? raw.tool_name : 'tool';
-    const args_sha256 = typeof raw.args_sha256 === 'string' && /^[0-9a-f]{64}$/.test(raw.args_sha256)
+    const server = typeof raw.server === 'string' && raw.server.trim() ? raw.server.trim() : null;
+    const tool = typeof raw.tool === 'string' && raw.tool.trim()
+      ? raw.tool.trim()
+      : typeof raw.tool_name === 'string' && raw.tool_name.trim()
+        ? raw.tool_name.trim()
+        : null;
+    if (!server || !tool) throw new Error('invalid_gateway_mcp_tool_action');
+    const args_sha256 = typeof raw.args_sha256 === 'string' && SHA256_HEX64_RE.test(raw.args_sha256)
       ? raw.args_sha256
       : sha256Hex(canonicalizeJcs(raw.args ?? raw.arguments ?? {}));
     return { server, tool, args_sha256 };
   }
   if (actionKind === 'file_change') {
-    const path_rel = typeof raw.path_rel === 'string' && raw.path_rel ? raw.path_rel : 'unknown';
-    const op = typeof raw.op === 'string' && ['create', 'modify', 'delete', 'chmod'].includes(raw.op) ? raw.op : 'modify';
-    const diff_sha256 = typeof raw.diff_sha256 === 'string' && /^[0-9a-f]{64}$/.test(raw.diff_sha256)
+    const path_rel = typeof raw.path_rel === 'string' && raw.path_rel.trim() ? raw.path_rel.trim() : null;
+    const op = typeof raw.op === 'string' && ['create', 'modify', 'delete', 'chmod'].includes(raw.op) ? raw.op : null;
+    if (!path_rel || !op) throw new Error('invalid_gateway_file_change_action');
+    const diff_sha256 = typeof raw.diff_sha256 === 'string' && SHA256_HEX64_RE.test(raw.diff_sha256)
       ? raw.diff_sha256
       : sha256Hex(canonicalizeJcs(raw));
-    return { path_rel, op, diff_sha256 };
+    const paths_rel = raw.paths_rel !== undefined
+      ? (Array.isArray(raw.paths_rel) && raw.paths_rel.every((p) => typeof p === 'string' && p.trim().length > 0)
+        ? (raw.paths_rel as string[]).map((p) => p.trim())
+        : (() => { throw new Error('invalid_gateway_file_change_paths_rel'); })())
+      : undefined;
+    return { path_rel, op, diff_sha256, ...(paths_rel && paths_rel.length > 0 ? { paths_rel } : {}) };
   }
-  const capability = typeof raw.capability === 'string' && raw.capability ? raw.capability : typeof raw.tool === 'string' && raw.tool ? raw.tool : 'gateway_action';
-  const scope = typeof raw.scope === 'string' && raw.scope ? raw.scope : typeof raw.summary === 'string' && raw.summary ? raw.summary : 'session';
+  const capability = typeof raw.capability === 'string' && raw.capability.trim()
+    ? raw.capability.trim()
+    : typeof raw.tool === 'string' && raw.tool.trim()
+      ? raw.tool.trim()
+      : null;
+  const scope = typeof raw.scope === 'string' && raw.scope.trim() ? raw.scope.trim() : null;
+  if (!capability || !scope) throw new Error('invalid_gateway_permission_action');
   return { capability, scope };
+}
+
+/** Validate once-only decision + mandatory 64-hex canonical_action_sha256 on approve/allow_once. */
+export function validateGatewayApprovalResolve(
+  decision: string,
+  expectedSha: string,
+  providedSha?: string,
+): { ok: true; approved: boolean } | { ok: false; error: string } {
+  if (decision === 'allow_session' || decision === 'allow_always') {
+    return { ok: false, error: 'once_only_approvals_required' };
+  }
+  const approved = decision === 'approve' || decision === 'allow_once';
+  if (approved || providedSha !== undefined) {
+    if (typeof providedSha !== 'string' || !SHA256_HEX64_RE.test(providedSha) || !safeHexEqual(expectedSha, providedSha)) {
+      return { ok: false, error: 'canonical_action_sha256_mismatch' };
+    }
+  }
+  return { ok: true, approved };
+}
+
+const ENVELOPE_PAIRS: ReadonlyArray<{ open: string; close: string }> = [
+  { open: '<gbrain-context-envelope>', close: '</gbrain-context-envelope>' },
+  { open: '<openclaw-internal-context>', close: '</openclaw-internal-context>' },
+  { open: '[[gbrain-internal:', close: ']]' },
+];
+const ENVELOPE_MAX_OPEN_LEN = Math.max(...ENVELOPE_PAIRS.map((p) => p.open.length));
+
+/** Stateful streaming stripper for internal context envelopes across chunk/page boundaries. */
+export class StatefulEnvelopeStripper {
+  private pending = '';
+  private activeClose: string | null = null;
+
+  push(chunk: string): string {
+    if (!chunk) return '';
+    let data = this.pending + chunk;
+    this.pending = '';
+    let out = '';
+
+    while (data.length > 0) {
+      if (this.activeClose !== null) {
+        const lower = data.toLowerCase();
+        const closeIdx = lower.indexOf(this.activeClose);
+        if (closeIdx === -1) {
+          const keep = Math.max(0, this.activeClose.length - 1);
+          this.pending = keep > 0 && data.length > keep ? data.slice(data.length - keep) : data;
+          return out;
+        }
+        data = data.slice(closeIdx + this.activeClose.length);
+        this.activeClose = null;
+        continue;
+      }
+
+      const lower = data.toLowerCase();
+      let bestIdx = -1;
+      let bestPair: { open: string; close: string } | null = null;
+      for (const pair of ENVELOPE_PAIRS) {
+        const idx = lower.indexOf(pair.open);
+        if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) {
+          bestIdx = idx;
+          bestPair = pair;
+        }
+      }
+      if (bestPair !== null) {
+        out += data.slice(0, bestIdx);
+        data = data.slice(bestIdx + bestPair.open.length);
+        this.activeClose = bestPair.close;
+        continue;
+      }
+
+      // Hold back any trailing prefix that could start an opening delimiter in the next chunk.
+      let hold = 0;
+      const maxCheck = Math.min(data.length, ENVELOPE_MAX_OPEN_LEN - 1);
+      for (let len = maxCheck; len >= 1; len--) {
+        const tail = lower.slice(lower.length - len);
+        if (ENVELOPE_PAIRS.some((p) => p.open.startsWith(tail))) {
+          hold = len;
+          break;
+        }
+      }
+      if (hold > 0) {
+        out += data.slice(0, data.length - hold);
+        this.pending = data.slice(data.length - hold);
+      } else {
+        out += data;
+      }
+      break;
+    }
+    return out;
+  }
+
+  flush(): string {
+    if (this.activeClose !== null) {
+      // Drop any unclosed internal envelope completely on truncation/EOF.
+      this.pending = '';
+      this.activeClose = null;
+      return '';
+    }
+    const rest = this.pending;
+    this.pending = '';
+    return rest;
+  }
 }
 
 export function redactGatewayUrlForDisplay(rawUrl: string): string {
@@ -445,7 +571,15 @@ class IncrementalChunkedDecoder {
     while (this.buf.length > 0) {
       if (this.state === 'size') {
         const crlf = this.buf.indexOf('\r\n');
-        if (crlf === -1) break;
+        if (crlf === -1) {
+          if (this.buf.length > MAX_CHUNK_HEADER_BYTES) {
+            throw new NetGuardV2Error('chunk_header_too_large', 'SSE chunk size header exceeded 4 KiB');
+          }
+          break;
+        }
+        if (crlf > MAX_CHUNK_HEADER_BYTES) {
+          throw new NetGuardV2Error('chunk_header_too_large', 'SSE chunk size header exceeded 4 KiB');
+        }
         const sizeTok = this.buf.subarray(0, crlf).toString('ascii').split(';')[0]!.trim();
         if (!HEX_SIZE_RE.test(sizeTok)) {
           throw new NetGuardV2Error('malformed_chunked_response', 'Invalid SSE chunk size line');
@@ -492,6 +626,7 @@ export async function openPinnedSseStream(
     let isChunked = false;
     const chunkedDecoder = new IncrementalChunkedDecoder();
     let lineRemainder = '';
+    const utf8Decoder = new StringDecoder('utf8');
     let curEvent = 'message';
     let curId: string | undefined;
     let curDataLines: string[] = [];
@@ -509,6 +644,12 @@ export async function openPinnedSseStream(
 
     const finishClose = (err?: Error) => {
       if (closed) return;
+      if (handshakeSettled && !err) {
+        const tail = utf8Decoder.end();
+        if (tail.length > 0) processBodyText(tail);
+        if (lineRemainder.length > 0) processBodyText('\n');
+        flushSseFrame();
+      }
       closed = true;
       clearTimeout(handshakeTimer);
       try { socket.destroy(); } catch { /* silent-read-ok: best-effort SSE close */ }
@@ -549,7 +690,12 @@ export async function openPinnedSseStream(
 
     const processBodyBytes = (buf: Buffer) => {
       if (buf.length === 0) return;
-      lineRemainder += buf.toString('utf8');
+      const decoded = utf8Decoder.write(buf);
+      if (decoded.length > 0) processBodyText(decoded);
+    };
+
+    const processBodyText = (text: string) => {
+      lineRemainder += text;
       while (true) {
         const nl = lineRemainder.indexOf('\n');
         if (nl === -1) {
