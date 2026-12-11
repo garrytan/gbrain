@@ -1,12 +1,13 @@
-import { randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { flushDirectory } from '../fs-durable.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
-import { digest, sha256 } from './digest.ts';
+import { digest } from './digest.ts';
 import { canonicalFilesystemPath } from './root-registry.ts';
 import { ownershipReservationMissingError } from './owner-marker.ts';
 import { adoptTransferredRootStamp, assertNoPhysicalRootOverlap, assertPhysicalRoot, describeForeignPhysicalRoot, foreignPhysicalRootError, lostReservationStamp, physicalRootError,
-  readPhysicalRootReservation, readPhysicalRootStamp, replacePhysicalRootReservation, restorePhysicalRootReservation,
+  physicalRootReservationPath, readPhysicalRootReservation, readPhysicalRootStamp, replacePhysicalRootReservation, restorePhysicalRootReservation,
   type PhysicalRootReservation, type PhysicalRootStamp } from './physical-root-record.ts';
 
 type Identity = Pick<PhysicalRootReservation, 'brainId' | 'worktreeId' | 'hostId' | 'coordinationPath'>;
@@ -140,35 +141,75 @@ export function applyLocalCheckoutRebind(snapshot: LivePhysicalRootRebindSnapsho
     || current.birthtimeNs.toString() !== live.birth) {
     throw physicalRootError('The checkout directory changed during local checkout identity rebind; inspect the directory and retry.');
   }
-  if (before.reservation) replacePhysicalRootReservation(root, before.reservation, target);
-  else restorePhysicalRootReservation(target);
+  if (before.reservation) {
+    replacePhysicalRootReservation(root, before.reservation, target);
+  } else {
+    // Reserve-then-scan protocol when creating a new reservation: publish the
+    // reservation first so another brain's concurrent scan sees it, then verify
+    // zero overlap/foreign ownership and remove only our new reservation on failure.
+    restorePhysicalRootReservation(target);
+    try {
+      if (describeForeignPhysicalRoot(root, target.brainId)) throw foreignPhysicalRootError();
+      assertNoPhysicalRootOverlap(root);
+    } catch (error) {
+      const reservationPath = physicalRootReservationPath(root);
+      try {
+        unlinkSync(reservationPath);
+        flushDirectory(dirname(reservationPath));
+      } catch (cleanupError) {
+        const code = (cleanupError as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== 'ENOENT') throw cleanupError;
+      }
+      throw error;
+    }
+  }
   if (digest(readPhysicalRootReservation(root)) !== digest(target)) throw physicalRootError('The rebound ownership reservation contains unexpected bytes.');
   adoptTransferredRootStamp(root, target);
   assertPhysicalRoot(root, { worktreeId: target.worktreeId, coordinationPath: target.coordinationPath });
 }
 
+const MAX_REBIND_FILE_VERIFY_BYTES = 64 * 1024 * 1024;
+const HASH_CHUNK_BYTES = 64 * 1024;
+
 /**
  * Verifies whether a checkout-relative file still matches an expected SHA-256 hash
- * (or is absent when `expectedHash` is null) without following symlinks outside `root`.
+ * (or is absent when `expectedHash` is null) using O_NOFOLLOW + bounded streaming
+ * reads on the opened file descriptor (refusing symlinks and oversized files).
  */
 export function matchesExpectedCheckoutFile(root: string, relativePath: string, expectedHash: string | null): boolean {
   const target = join(root, relativePath);
   if (!isWriteTargetContained(target, root)) return false;
-  let stat: ReturnType<typeof lstatSync>;
+  let fd: number;
   try {
-    stat = lstatSync(target);
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+    fd = openSync(target, flags);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (code === 'ENOENT') return expectedHash === null;
     return false;
   }
-  if (expectedHash === null) return false;
-  if (stat.isSymbolicLink() || !stat.isFile()) return false;
   try {
+    if (expectedHash === null) return false;
     const realTarget = realpathSync(target);
     if (!isWriteTargetContained(realTarget, root)) return false;
-    return sha256(readFileSync(realTarget)) === expectedHash;
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_REBIND_FILE_VERIFY_BYTES) return false;
+    const hash = createHash('sha256');
+    const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+    let total = 0;
+    for (;;) {
+      const bytes = readSync(fd, buf, 0, buf.length, null);
+      if (bytes === 0) break;
+      total += bytes;
+      if (total > MAX_REBIND_FILE_VERIFY_BYTES) return false;
+      hash.update(buf.subarray(0, bytes));
+    }
+    return hash.digest('hex') === expectedHash;
   } catch (error) {
-    return (error as NodeJS.ErrnoException | undefined)?.code === undefined && false;
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ELOOP' || code === 'EACCES' || code === 'EISDIR') return false;
+    return false;
+  } finally {
+    closeSync(fd);
   }
 }

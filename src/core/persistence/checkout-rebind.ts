@@ -1,11 +1,12 @@
 import type { SyncOpts } from '../../commands/sync.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readCheckoutRebindState, type CheckoutRebindDbState } from '../engine-sql/checkout-rebind.ts';
-import { hardenedGitSync } from '../hardened-git.ts';
+import { hardenedGitAsync } from '../hardened-git.ts';
 import { serr } from '../console-prefix.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
+import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { acquireNativeLock } from './native-lock.ts';
 import { assertPhysicalRoot } from './physical-root-record.ts';
@@ -14,15 +15,22 @@ import type { SyncAuthority } from './sync-authority.ts';
 import type { ManagedSyncContext } from './sync-discovery.ts';
 
 const COMMIT_SHA_RE = /^[0-9a-f]{40,64}$/;
+const VERIFY_BUDGET_MS = 30_000;
 
 export interface LocalCheckoutRebindResult {
   rebound: boolean;
   mode?: 'code_auto' | 'explicit';
 }
 
+/**
+ * Affirmative local-CLI provenance check: rejects remote callers, remote jobs,
+ * verified remote writers, MCP callers, and non-CLI background drain holders
+ * (such as `cycle`, `serve`, or `job`).
+ */
 function isTrustedLocalCliCaller(authority: SyncAuthority, opts: SyncOpts): boolean {
+  const holderKind = opts.drainHolder?.kind;
   return opts.remote !== true
-    && opts.drainHolder?.kind !== 'mcp'
+    && (holderKind === undefined || holderKind === 'cli')
     && authority.writer.remote === false
     && authority.writer.principal.kind === 'local_cli'
     && !authority.remoteJob
@@ -30,16 +38,22 @@ function isTrustedLocalCliCaller(authority: SyncAuthority, opts: SyncOpts): bool
     && currentVerifiedLocalWriter()?.remote !== true;
 }
 
-function effectiveSyncStrategy(context: ManagedSyncContext, opts: SyncOpts): string {
-  if (opts.strategy) return opts.strategy;
+function persistedSourceStrategy(context: ManagedSyncContext): string {
   const stored = context.source.config?.strategy;
   return typeof stored === 'string' && stored.length > 0 ? stored : 'markdown';
 }
 
+/**
+ * Collects every commit SHA that must remain an ancestor of live HEAD:
+ * all gbrain-authored commits (git-first requests + committed git effects) and
+ * every active bound source's recorded `last_commit` bookmark (proving repository
+ * continuity so neither automatic nor explicit rebind can adopt an unrelated repo
+ * or roll back past already-synced history).
+ */
 function collectRequiredCommits(state: CheckoutRebindDbState): string[] {
   const commits = new Set<string>(state.authoredGitCommits);
   for (const source of state.boundSources) {
-    if (source.canonical_git && source.last_commit && COMMIT_SHA_RE.test(source.last_commit)) {
+    if (source.last_commit && COMMIT_SHA_RE.test(source.last_commit)) {
       commits.add(source.last_commit);
     }
   }
@@ -53,8 +67,7 @@ function validateRebindDbState(
     hostId: string;
     root: string;
     coordinationPath: string;
-    sourceId: string;
-    effectiveStrategy: string;
+    durableGit: boolean;
     explicit: boolean;
   },
 ): { ok: true } | { ok: false; refusal: OperationError; autoDecline?: boolean } {
@@ -135,12 +148,22 @@ function validateRebindDbState(
       ),
     };
   }
+  if (state.hasUnverifiableLocalWrites) {
+    return {
+      ok: false,
+      refusal: opError(
+        'recovery_required',
+        'Refusing to rebind checkout identity because this worktree has local-only writes (multi-page, withdrawal-mirror, skill bundle, or settled failed Git effects) whose disk parity cannot be automatically verified.',
+        'Inspect the checkout contents manually and use the deliberate relocated-root self-transfer shown in gbrain sources writer status --json.',
+        { detail: 'checkout_unverifiable_local_writes' },
+      ),
+    };
+  }
   if (!input.explicit) {
     const allBoundReadOnlyCode = state.boundSources.length > 0 && state.boundSources.every(
-      source => !source.canonical_git && (source.id === input.sourceId || source.strategy === 'code' || source.mirror_read_only),
+      source => !source.canonical_git && (source.strategy === 'code' || source.mirror_read_only),
     );
-    const eligible = input.effectiveStrategy === 'code'
-      && state.hostBinding.git_durability !== 'enabled'
+    const eligible = !input.durableGit
       && allBoundReadOnlyCode
       && !state.hasHistoricalFileOrGitWrite;
     if (!eligible) {
@@ -149,7 +172,7 @@ function validateRebindDbState(
         autoDecline: true,
         refusal: opError(
           'recovery_required',
-          'Automatic checkout identity rebind applies only to read-only --strategy code indexing sources without git-first or local file writes.',
+          'Automatic checkout identity rebind applies only to read-only persisted code indexing sources without git-first or local file writes.',
           'Verify the live checkout holds all expected commits and files, then re-run locally with gbrain sync --rebind-checkout.',
           { detail: 'checkout_rebind_requires_explicit_flag' },
         ),
@@ -159,11 +182,24 @@ function validateRebindDbState(
   return { ok: true };
 }
 
-function isCommitAncestorOfHead(root: string, sha: string): boolean {
-  const result = hardenedGitSync(root, ['merge-base', '--is-ancestor', sha, 'HEAD'], {
-    timeoutMs: 15_000,
+async function readPinnedHead(root: string, timeoutMs: number, signal?: AbortSignal): Promise<string | null> {
+  const result = await hardenedGitAsync(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {
+    timeoutMs: Math.min(timeoutMs, 10_000),
     maxBytes: 4096,
     stderr: true,
+    signal,
+  });
+  if (!result.ok) return null;
+  const sha = result.stdout.toString('utf8').trim();
+  return COMMIT_SHA_RE.test(sha) ? sha : null;
+}
+
+async function isCommitAncestorOf(root: string, sha: string, targetHead: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+  const result = await hardenedGitAsync(root, ['merge-base', '--is-ancestor', sha, targetHead], {
+    timeoutMs: Math.min(timeoutMs, 10_000),
+    maxBytes: 4096,
+    stderr: true,
+    signal,
   });
   return result.ok;
 }
@@ -173,10 +209,12 @@ function isCommitAncestorOfHead(root: string, sha: string): boolean {
  * `local_path` after a container/worktree rebuild changed the directory's inode/device/birth.
  *
  * Trust boundary: strictly local CLI (`remote === false`, `principal.kind === 'local_cli'`,
- * no remote job or MCP caller). Runs automatically only for read-only `--strategy code`
- * indexing sources with zero file/git write history; writable or git-first sources require
- * explicit local `--rebind-checkout` and verify git ancestry plus uncommitted local file
- * hashes before atomically re-stamping under the outside-root native lock.
+ * no remote job, MCP, cycle, or serve drain holder). Runs automatically only for persisted
+ * read-only `strategy: 'code'` sources with effective git durability disabled and zero
+ * file/git write history; writable or git-first sources require explicit local
+ * `--rebind-checkout`. Verifies pinned HEAD ancestry of all authored commits and source
+ * bookmarks plus bounded SHA-256 hashes of uncommitted local writes, then holds the
+ * `FOR UPDATE` worktree lock through final HEAD/file re-verification and atomic re-stamp.
  */
 export async function maybeRebindLocalCheckout(
   engine: BrainEngine,
@@ -204,7 +242,7 @@ export async function maybeRebindLocalCheckout(
     return { rebound: false };
   }
   const hostId = hostIdFor(engine);
-  const strategy = effectiveSyncStrategy(input.context, input.opts);
+  const storedStrategy = persistedSourceStrategy(input.context);
 
   // Fast path: if physical checkout identity already matches, do zero locking or DB work.
   try {
@@ -213,7 +251,7 @@ export async function maybeRebindLocalCheckout(
   } catch (error) {
     if (error instanceof OperationError && error.detail === 'ownership_record_not_private') throw error;
     if (!explicit && error instanceof OperationError && error.detail === 'physical_root_device_changed') return { rebound: false };
-    if (!explicit && strategy !== 'code') return { rebound: false };
+    if (!explicit && storedStrategy !== 'code') return { rebound: false };
   }
 
   const lock = await acquireNativeLock(coordinationPath, { timeoutMs: 5_000, signal: input.opts.signal });
@@ -255,13 +293,21 @@ export async function maybeRebindLocalCheckout(
     }
 
     const firstState = await engine.transaction(tx => readCheckoutRebindState(tx, worktreeId, hostId));
+    let durableGit = true;
+    if (!explicit) {
+      try {
+        durableGit = firstState.hostBinding ? (await gitDurabilityPolicy(firstState.hostBinding, root)).durable : true;
+      } catch (error) {
+        serr(`[sync] skipping automatic checkout rebind: could not read git durability policy (${error instanceof Error ? error.message : String(error)})`);
+        durableGit = true;
+      }
+    }
     const firstCheck = validateRebindDbState(firstState, {
       brainId: input.brainId,
       hostId,
       root,
       coordinationPath,
-      sourceId: input.context.sourceId,
-      effectiveStrategy: strategy,
+      durableGit,
       explicit,
     });
     if (!firstCheck.ok) {
@@ -269,26 +315,61 @@ export async function maybeRebindLocalCheckout(
       return { rebound: false };
     }
 
-    // Verify all gbrain-authored git commits and canonical_git bookmarks remain ancestors of HEAD.
+    const deadlineAt = Date.now() + VERIFY_BUDGET_MS;
+    const remainingMs = () => deadlineAt - Date.now();
     const requiredCommits = collectRequiredCommits(firstState);
+    let pinnedHead: string | null = null;
     const verifiedCommits = new Set<string>();
-    for (const sha of requiredCommits) {
-      if (!isCommitAncestorOfHead(root, sha)) {
+    if (requiredCommits.length > 0) {
+      pinnedHead = await readPinnedHead(root, remainingMs(), input.opts.signal);
+      if (!pinnedHead) {
         const refusal = opError(
           'recovery_required',
-          `Refusing to rebind checkout identity because commit ${sha.slice(0, 12)} is not an ancestor of live HEAD.`,
-          'Restore the checkout that includes all previously authored commits, or inspect gbrain sources writer status --json before retrying.',
+          'Refusing to rebind checkout identity because live HEAD could not be verified.',
+          'Ensure the registered checkout is a healthy Git repository with all previously synced and authored commits before retrying.',
           { detail: 'checkout_missing_authored_commits' },
         );
         if (explicit) throw refusal;
         return { rebound: false };
       }
-      verifiedCommits.add(sha);
+      for (const sha of requiredCommits) {
+        const left = remainingMs();
+        if (input.opts.signal?.aborted || left <= 0) {
+          const refusal = opError(
+            'recovery_required',
+            'Checkout identity rebind verification timed out or was cancelled before all commits were checked.',
+            'Retry gbrain sync --rebind-checkout once the host is less busy.',
+            { detail: 'checkout_rebind_verify_timeout' },
+          );
+          if (explicit) throw refusal;
+          return { rebound: false };
+        }
+        if (!(await isCommitAncestorOf(root, sha, pinnedHead, left, input.opts.signal))) {
+          const refusal = opError(
+            'recovery_required',
+            `Refusing to rebind checkout identity because commit ${sha.slice(0, 12)} is not an ancestor of live HEAD (${pinnedHead.slice(0, 12)}).`,
+            'Restore the checkout that includes all previously synced and authored commits, or inspect gbrain sources writer status --json before retrying.',
+            { detail: 'checkout_missing_authored_commits' },
+          );
+          if (explicit) throw refusal;
+          return { rebound: false };
+        }
+        verifiedCommits.add(sha);
+      }
     }
 
-    // Verify uncommitted durability_not_enabled file writes still match live revisions on disk.
     const verifiedFiles = new Map<string, string | null>();
     for (const row of firstState.uncommittedDiskWrites) {
+      if (input.opts.signal?.aborted || remainingMs() <= 0) {
+        const refusal = opError(
+          'recovery_required',
+          'Checkout identity rebind verification timed out or was cancelled before all local writes were checked.',
+          'Retry gbrain sync --rebind-checkout once the host is less busy.',
+          { detail: 'checkout_rebind_verify_timeout' },
+        );
+        if (explicit) throw refusal;
+        return { rebound: false };
+      }
       if (!matchesExpectedCheckoutFile(root, row.relative_path, row.expected_hash)) {
         const refusal = opError(
           'recovery_required',
@@ -302,38 +383,68 @@ export async function maybeRebindLocalCheckout(
       verifiedFiles.set(row.relative_path, row.expected_hash);
     }
 
-    // Phase 2 DB verification under FOR UPDATE to reject concurrent write admission while Git ran.
-    const secondState = await engine.transaction(tx => readCheckoutRebindState(tx, worktreeId, hostId));
-    const secondCheck = validateRebindDbState(secondState, {
-      brainId: input.brainId,
-      hostId,
-      root,
-      coordinationPath,
-      sourceId: input.context.sourceId,
-      effectiveStrategy: strategy,
-      explicit,
-    });
-    if (!secondCheck.ok) {
-      if (explicit) throw secondCheck.refusal;
-      return { rebound: false };
-    }
-    const secondCommits = collectRequiredCommits(secondState);
-    const commitsStillVerified = secondCommits.every(sha => verifiedCommits.has(sha));
-    const filesStillVerified = secondState.uncommittedDiskWrites.every(
-      row => verifiedFiles.has(row.relative_path) && verifiedFiles.get(row.relative_path) === row.expected_hash,
-    );
-    if (!commitsStillVerified || !filesStillVerified) {
-      const refusal = opError(
-        'recovery_required',
-        'Worktree write state changed while verifying checkout identity rebind; nothing was modified.',
-        'Wait for concurrent writes to settle, then retry gbrain sync --rebind-checkout.',
-        { detail: 'rebind_state_changed' },
+    // Hold FOR UPDATE on persistence_worktrees through final DB re-check, pinned HEAD / file
+    // re-verification, and atomic marker publication so concurrent FOR SHARE write admissions
+    // cannot enqueue against the old binding in the window before re-stamping finishes.
+    const committed = await engine.transaction(async (tx) => {
+      const secondState = await readCheckoutRebindState(tx, worktreeId, hostId);
+      const secondCheck = validateRebindDbState(secondState, {
+        brainId: input.brainId,
+        hostId,
+        root,
+        coordinationPath,
+        durableGit,
+        explicit,
+      });
+      if (!secondCheck.ok) {
+        if (explicit) throw secondCheck.refusal;
+        return false;
+      }
+      const secondCommits = collectRequiredCommits(secondState);
+      const commitsStillVerified = secondCommits.every(sha => verifiedCommits.has(sha));
+      const filesStillVerified = secondState.uncommittedDiskWrites.every(
+        row => verifiedFiles.has(row.relative_path) && verifiedFiles.get(row.relative_path) === row.expected_hash,
       );
-      if (explicit) throw refusal;
-      return { rebound: false };
-    }
+      if (!commitsStillVerified || !filesStillVerified) {
+        const refusal = opError(
+          'recovery_required',
+          'Worktree write state changed while verifying checkout identity rebind; nothing was modified.',
+          'Wait for concurrent writes to settle, then retry gbrain sync --rebind-checkout.',
+          { detail: 'rebind_state_changed' },
+        );
+        if (explicit) throw refusal;
+        return false;
+      }
+      if (pinnedHead !== null) {
+        const currentHead = await readPinnedHead(root, Math.max(1_000, remainingMs()), input.opts.signal);
+        if (currentHead !== pinnedHead) {
+          const refusal = opError(
+            'recovery_required',
+            'Checkout HEAD changed while verifying checkout identity rebind; nothing was modified.',
+            'Ensure no concurrent Git operation is modifying the checkout, then retry.',
+            { detail: 'rebind_state_changed' },
+          );
+          if (explicit) throw refusal;
+          return false;
+        }
+      }
+      for (const [relPath, expectedHash] of verifiedFiles) {
+        if (!matchesExpectedCheckoutFile(root, relPath, expectedHash)) {
+          const refusal = opError(
+            'recovery_required',
+            `Uncommitted local write '${relPath}' changed during checkout identity rebind; nothing was modified.`,
+            'Ensure no concurrent edit is modifying the checkout, then retry.',
+            { detail: 'rebind_state_changed' },
+          );
+          if (explicit) throw refusal;
+          return false;
+        }
+      }
+      applyLocalCheckoutRebind(snapshot);
+      return true;
+    });
+    if (!committed) return { rebound: false };
 
-    applyLocalCheckoutRebind(snapshot);
     serr(`[sync] rebound local checkout identity for source ${input.context.sourceId} (${explicit ? '--rebind-checkout' : 'read-only code source'}): ${root}`);
     return { rebound: true, mode: explicit ? 'explicit' : 'code_auto' };
   } finally {

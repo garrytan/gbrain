@@ -463,4 +463,79 @@ for (const kind of testBackends()) describe(`safe local checkout identity rebind
       expect(existsSync(join(f.root, PHYSICAL_ROOT_MARKER))).toBe(false);
     });
   }, 60_000);
+
+  test('CLI --strategy code override on a persisted markdown source and non-CLI cycle drain holders never trigger rebind', async () => {
+    await withManagedSource({ files: { 'notes/m.md': '# M\n\nv1\n' }, config: { strategy: 'markdown' } }, async (f) => {
+      await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true });
+      const beforeIno = readPhysicalRootReservation(f.root)!.initialInode;
+      recreateCheckoutDirectory(f.root, { keepStamp: false, addCommit: { files: { 'notes/m.md': '# M\n\nv2\n' }, message: 'v2' } });
+
+      // One-off --strategy code flag on a persisted markdown source must NOT trigger auto-rebind.
+      const overrideSync = await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, strategy: 'code' });
+      expect(overrideSync.status).toBe('blocked_by_failures');
+      expect(readPhysicalRootReservation(f.root)!.initialInode).toBe(beforeIno);
+      expect(existsSync(join(f.root, PHYSICAL_ROOT_MARKER))).toBe(false);
+    });
+
+    await withManagedSource({ files: { 'src/c.ts': 'export const c = 1;\n' }, config: { strategy: 'code' } }, async (f) => {
+      await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, strategy: 'code' });
+      const beforeIno = readPhysicalRootReservation(f.root)!.initialInode;
+      recreateCheckoutDirectory(f.root, { keepStamp: false, addCommit: { files: { 'src/c.ts': 'export const c = 2;\n' }, message: 'v2' } });
+
+      // Unattended cycle drain holder must never auto-rebind or invoke --rebind-checkout.
+      const cycleAuto = await performManagedSync(engine, {
+        sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, strategy: 'code', drainHolder: { kind: 'cycle', id: null },
+      });
+      expect(cycleAuto.status).toBe('blocked_by_failures');
+      expect(readPhysicalRootReservation(f.root)!.initialInode).toBe(beforeIno);
+      await expect(
+        performManagedSync(engine, {
+          sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, strategy: 'code', drainHolder: { kind: 'cycle', id: null }, rebindCheckout: true,
+        }),
+      ).rejects.toMatchObject({ code: 'permission_denied' });
+    });
+  }, 60_000);
+
+  test('code source auto-rebind refuses when an unrelated repository is mounted at the same path (last_commit continuity)', async () => {
+    await withManagedSource({ files: { 'src/orig.ts': 'export const orig = 1;\n' }, config: { strategy: 'code' } }, async (f) => {
+      const first = await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, strategy: 'code' });
+      expect(['first_sync', 'synced']).toContain(first.status);
+
+      // Replace the checkout directory with a completely unrelated repository (and drop both ownership markers).
+      rmSync(physicalRootReservationPath(f.root), { force: true });
+      rmSync(f.root, { recursive: true, force: true });
+      initRepo(f.root, { 'src/other.ts': 'export const other = 99;\n' });
+
+      const autoResult = await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, strategy: 'code' });
+      expect(autoResult.status).toBe('blocked_by_failures');
+      expect(existsSync(physicalRootReservationPath(f.root))).toBe(false);
+      expect(existsSync(join(f.root, PHYSICAL_ROOT_MARKER))).toBe(false);
+
+      await expect(
+        performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, strategy: 'code', rebindCheckout: true }),
+      ).rejects.toMatchObject({ code: 'recovery_required', detail: 'checkout_missing_authored_commits' });
+    });
+  }, 60_000);
+
+  test('refuses --rebind-checkout when unverifiable local-only writes (v2 multi-page targets or skill bundle) exist', async () => {
+    await withManagedSource({ files: { 'notes/multi.md': '# Multi\n\nv1\n' }, config: { strategy: 'markdown' } }, async (f) => {
+      await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true });
+      const reqId = randomUUID();
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests(id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,worktree_id,digest,authority,state,intent_bytes,terminal_reservation,outcome)
+         VALUES($1::uuid,'local_cli',$2,$3::uuid,'put_page',$4,$5::uuid,'notes/multi',$6::uuid,'d','{}'::jsonb,'committed',1,1,'{"persistence":{"file_written":true}}'::jsonb)`,
+        [reqId, randomUUID(), randomUUID(), f.sourceId, f.incarnation, f.worktreeId],
+      );
+      await engine.executeRaw(
+        `INSERT INTO persistence_effects(request_id,kind,data,state,source_id,source_incarnation,worktree_id,outcome)
+         VALUES($1::uuid,'git','{"version":2,"targets":[{"relative_path":"notes/multi.md"}]}'::jsonb,'committed',$2,$3::uuid,$4::uuid,'{"git":"skipped","reason":"durability_not_enabled","push":"skipped"}'::jsonb)`,
+        [reqId, f.sourceId, f.incarnation, f.worktreeId],
+      );
+      recreateCheckoutDirectory(f.root, { keepStamp: false });
+
+      await expect(
+        performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, rebindCheckout: true }),
+      ).rejects.toMatchObject({ code: 'recovery_required', detail: 'checkout_unverifiable_local_writes' });
+    });
+  }, 60_000);
 });

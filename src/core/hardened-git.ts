@@ -222,6 +222,56 @@ export function hardenedGitSync(root: string, args: string[], limits: { timeoutM
 }
 
 /**
+ * Async equivalent of `hardenedGitSync`: runs `git -C <root> <args>` under the
+ * same hardened allowlist and environment without blocking the event loop, and
+ * honours an optional AbortSignal and timeout.
+ */
+export async function hardenedGitAsync(
+  root: string,
+  args: string[],
+  limits: { timeoutMs: number; maxBytes: number; stderr?: boolean; signal?: AbortSignal },
+): Promise<HardenedGitResult> {
+  assertHardenedGitArgs(args);
+  if (limits.signal?.aborted) return { ok: false, reason: 'timeout' };
+  const timeoutMs = Math.max(1, Math.floor(limits.timeoutMs));
+  return await new Promise<HardenedGitResult>((resolveResult) => {
+    execFile(
+      'git',
+      [...HARDENED_GIT_ARGS, '-C', root, ...args],
+      {
+        env: hardenedGitEnvironment(),
+        encoding: 'buffer',
+        timeout: timeoutMs,
+        maxBuffer: limits.maxBytes,
+        killSignal: 'SIGKILL',
+        signal: limits.signal,
+      },
+      (error, stdout, stderr) => {
+        if (!error) {
+          resolveResult({ ok: true, stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout) });
+          return;
+        }
+        const err = error as NodeJS.ErrnoException & { killed?: boolean; code?: string | number };
+        if (err.code === 'ABORT_ERR' || err.name === 'AbortError' || err.code === 'ETIMEDOUT' || err.killed) {
+          resolveResult({ ok: false, reason: 'timeout' });
+          return;
+        }
+        if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || err.code === 'ENOBUFS') {
+          resolveResult({ ok: false, reason: 'too_large' });
+          return;
+        }
+        if (typeof err.code === 'number') {
+          const stderrText = limits.stderr && stderr ? (Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr)) : undefined;
+          resolveResult({ ok: false, reason: 'exit', status: err.code, ...(stderrText ? { stderr: stderrText } : {}) });
+          return;
+        }
+        resolveResult({ ok: false, reason: 'unavailable' });
+      },
+    );
+  });
+}
+
+/**
  * GBRA-706: whether HEAD in `root` is a branch with no commit yet (a fresh `git init`). Only Git's clean signal counts:
  * `rev-parse --verify --quiet HEAD` exits exactly 1 with nothing on stderr. A timeout, a lock or any other failure is
  * not proof the repository is empty (the same rule as sync-git.ts classifyHeadProbeError).
