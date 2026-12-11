@@ -24,7 +24,7 @@ export function parsePromptCacheMode(raw: unknown): PromptCacheMode | null {
 
 /**
  * Resolve prompt cache mode. Precedence: GBRAIN_PROMPT_CACHE_MODE env >
- * pluginConfig.promptCacheMode > file-plane context.prompt_cache_mode > legacy.
+ * pluginConfig.promptCacheMode > file-plane context.prompt_cache_mode > tail_ephemeral.
  */
 export function resolvePromptCacheMode(opts?: {
   pluginMode?: unknown;
@@ -39,7 +39,7 @@ export function resolvePromptCacheMode(opts?: {
   const cfg = opts?.config !== undefined ? opts.config : loadConfigFileOnly();
   const cfgMode = parsePromptCacheMode(cfg?.context?.prompt_cache_mode);
   if (cfgMode) return cfgMode;
-  return 'legacy';
+  return 'tail_ephemeral';
 }
 
 /** Validate and persist context.prompt_cache_mode on the file plane. */
@@ -51,7 +51,7 @@ export function setFilePromptCacheMode(
   if (value !== 'legacy' && value !== 'tail_ephemeral') {
     return {
       ok: false,
-      error: `[config] ${PROMPT_CACHE_MODE_CONFIG_KEY} must be legacy (default: all context in systemPromptAddition) or tail_ephemeral (byte-frozen systemPromptAddition + ephemeral per-turn dynamic tail)`,
+      error: `[config] ${PROMPT_CACHE_MODE_CONFIG_KEY} must be tail_ephemeral (default: byte-frozen systemPromptAddition + ephemeral per-turn dynamic tail with automatic legacy fallback) or legacy (opt-out: all context in systemPromptAddition)`,
     };
   }
   cfg.context = { ...(cfg.context ?? {}), prompt_cache_mode: value };

@@ -115,17 +115,18 @@ runtime compactor, set any of:
 - `"context_folding": false` in `~/.gbrain/config.json`
 - `GBRAIN_CONTEXT_FOLDING=0` in the OpenClaw gateway environment
 
-### Prompt-cache frozen prefix and ephemeral dynamic tail (opt-in)
+### Prompt-cache frozen prefix and ephemeral dynamic tail (default)
 
-By default (`legacy` mode), `gbrain-context-engine` places Live Context, Core
-Memory, Retrieval Reflex pointers, and compaction notices together in
-`systemPromptAddition`, which can change the system prefix across turns. To
-keep `systemPromptAddition` byte-frozen across turns and maximize provider
-prompt-cache hits, opt in to `tail_ephemeral` mode via any of:
+By default (`tail_ephemeral` mode), `gbrain-context-engine` keeps
+`systemPromptAddition` byte-frozen across turns to maximize provider
+prompt-cache hits, and automatically falls back to `before_prompt_build` or
+`legacy` on hosts or configs without `before_model_request` hook grants. To
+opt back into `legacy` mode (placing all context together in
+`systemPromptAddition`), set any of:
 
-- `plugins.entries.gbrain-context-engine.config.promptCacheMode: "tail_ephemeral"` in `openclaw.json`
-- `gbrain config set context.prompt_cache_mode tail_ephemeral` (file plane, `~/.gbrain/config.json`)
-- `GBRAIN_PROMPT_CACHE_MODE=tail_ephemeral` in the gateway environment (highest precedence; `legacy` reverts immediately)
+- `plugins.entries.gbrain-context-engine.config.promptCacheMode: "legacy"` in `openclaw.json`
+- `gbrain config set context.prompt_cache_mode legacy` (file plane, `~/.gbrain/config.json`)
+- `GBRAIN_PROMPT_CACHE_MODE=legacy` in the gateway environment (highest precedence)
 
 In `tail_ephemeral` mode, settled Core Memory and settled compaction
 checkpoints stay byte-frozen in `systemPromptAddition`, while per-turn Live

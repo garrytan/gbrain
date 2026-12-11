@@ -1,0 +1,4 @@
+---
+kind: default
+---
+OpenClaw context-engine prompt-cache mode (context.prompt_cache_mode / pluginConfig.promptCacheMode) now defaults to tail_ephemeral instead of legacy, backed by 12/12 counted benchmark cells showing 2.01x lower effective cost than legacy with 0/313 warm prefix mutations. Settled Core Memory and settled compaction checkpoints stay byte-frozen in systemPromptAddition, while per-turn Live Context, Retrieval Reflex pointers, and dynamic notices ride in the ephemeral <gbrain_turn_context> tail via before_model_request. Hosts or configs without before_model_request or before_prompt_build hook grants automatically fall back to before_prompt_build or legacy with no config changes needed. To opt back into legacy mode, set promptCacheMode to legacy in openclaw.json, run gbrain config set context.prompt_cache_mode legacy, or set GBRAIN_PROMPT_CACHE_MODE=legacy.

@@ -1987,11 +1987,12 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
     expect(tail2).not.toContain('seg-1 (settled)');
   });
 
-  test('config key context.prompt_cache_mode is registered, defaults to legacy, and round-trips on the file plane via gbrain config CLI', async () => {
+  test('config key context.prompt_cache_mode is registered, defaults to tail_ephemeral, preserves legacy opt-out, and round-trips on the file plane via gbrain config CLI', async () => {
     expect(KNOWN_CONFIG_KEYS).toContain(PROMPT_CACHE_MODE_CONFIG_KEY);
-    expect(resolvePromptCacheMode({ config: null, env: {} })).toBe('legacy');
-    expect(resolvePromptCacheMode({ config: { context: { prompt_cache_mode: 'tail_ephemeral' } } as never, env: {} })).toBe('tail_ephemeral');
+    expect(resolvePromptCacheMode({ config: null, env: {} })).toBe('tail_ephemeral');
+    expect(resolvePromptCacheMode({ config: { context: { prompt_cache_mode: 'legacy' } } as never, env: {} })).toBe('legacy');
     expect(resolvePromptCacheMode({ pluginMode: 'tail_ephemeral', config: { context: { prompt_cache_mode: 'legacy' } } as never, env: {} })).toBe('tail_ephemeral');
+    expect(resolvePromptCacheMode({ pluginMode: 'legacy', config: { context: { prompt_cache_mode: 'tail_ephemeral' } } as never, env: {} })).toBe('legacy');
     expect(resolvePromptCacheMode({ pluginMode: 'tail_ephemeral', env: { [PROMPT_CACHE_MODE_ENV]: 'legacy' } })).toBe('legacy');
 
     const home = mkdtempSync(join(tmpdir(), 'gb-cfg-cache-mode-'));
@@ -2014,20 +2015,22 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
 
     try {
       await withEnv({ GBRAIN_HOME: home, [PROMPT_CACHE_MODE_ENV]: undefined }, async () => {
-        const setOut = await captureStdout(() => runConfig(stubEngine, ['set', 'context.prompt_cache_mode', 'tail_ephemeral']));
+        expect(resolvePromptCacheMode()).toBe('tail_ephemeral');
+
+        const setOut = await captureStdout(() => runConfig(stubEngine, ['set', 'context.prompt_cache_mode', 'legacy']));
         expect(setOut).toContain('file plane');
         const cfgPath = join(home, '.gbrain', 'config.json');
         const raw = JSON.parse(readFileSync(cfgPath, 'utf8')) as { context?: { prompt_cache_mode?: string } };
-        expect(raw.context?.prompt_cache_mode).toBe('tail_ephemeral');
-        expect(resolvePromptCacheMode()).toBe('tail_ephemeral');
+        expect(raw.context?.prompt_cache_mode).toBe('legacy');
+        expect(resolvePromptCacheMode()).toBe('legacy');
 
         writeFileSync(cfgPath, JSON.stringify({ engine: 'pglite', database_path: join(home, 'db'), ...raw }));
         const getOut = await captureStdout(() => runConfig(stubEngine, ['get', 'context.prompt_cache_mode']));
-        expect(getOut.trim()).toBe('tail_ephemeral');
+        expect(getOut.trim()).toBe('legacy');
 
         const unsetOut = await captureStdout(() => runConfig(stubEngine, ['unset', 'context.prompt_cache_mode']));
         expect(unsetOut).toContain('Unset context.prompt_cache_mode');
-        expect(resolvePromptCacheMode()).toBe('legacy');
+        expect(resolvePromptCacheMode()).toBe('tail_ephemeral');
 
         const origExit = process.exit;
         const origErr = console.error;
@@ -2040,7 +2043,7 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
         try {
           await expect(runConfig(stubEngine, ['set', 'context.prompt_cache_mode', 'bogus'])).rejects.toThrow('__EXIT__');
           expect(exitCode as number | null).toBe(1);
-          expect(resolvePromptCacheMode()).toBe('legacy');
+          expect(resolvePromptCacheMode()).toBe('tail_ephemeral');
         } finally {
           process.exit = origExit;
           console.error = origErr;
@@ -2048,6 +2051,74 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
       });
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('omitting promptCacheMode defaults to tail_ephemeral with Layout A, auto-falls back to legacy without hooks, and honors explicit legacy opt-out (GST-6257)', async () => {
+    const ws = makeWorkspace(['Default mode task']);
+    try {
+      await withEnv({ [PROMPT_CACHE_MODE_ENV]: undefined }, async () => {
+        // 1. Omitted promptCacheMode + granted hooks -> activates tail_ephemeral Layout A automatically.
+        const hooksDefault: Record<string, (event: any, ctx?: any) => unknown> = {};
+        let defaultFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+        pluginEntry.register({
+          pluginConfig: { workspaceDir: ws, contextFolding: false },
+          config: {
+            plugins: {
+              entries: {
+                'gbrain-context-engine': {
+                  enabled: true,
+                  hooks: { allowModelRequest: true, allowConversationAccess: true, allowPromptModification: true },
+                },
+              },
+            },
+          },
+          registerContextEngine: (id, factory) => { if (id === 'gbrain-context-engine') defaultFactory = factory; },
+          on: (name, handler) => { hooksDefault[name] = handler; },
+        });
+        expect(typeof hooksDefault.before_model_request).toBe('function');
+        const defaultEngine = defaultFactory({ workspaceDir: ws });
+        const t1 = await defaultEngine.assemble({ sessionId: 's-def-a', sessionKey: 'agent:main:main', messages: [], prompt: 'Check tasks' });
+        expect(t1.systemPromptAddition ?? '').not.toContain('Default mode task');
+        const modReq = hooksDefault.before_model_request(
+          { runtime: 'embedded', requestKind: 'turn', provider: 'google', model: 'gemini-4-neon', payload: { contents: [{ role: 'user', parts: [{ text: 'Check tasks' }] }], config: { systemInstruction: t1.systemPromptAddition ?? '' } }, messages: [] },
+          { sessionId: 's-def-a', sessionKey: 'agent:main:main', runId: 'r-def-1' },
+        ) as { payload?: { contents?: unknown } } | undefined;
+        expect(JSON.stringify(modReq?.payload?.contents ?? '')).toContain('Default mode task');
+
+        // 2. Omitted promptCacheMode on older host lacking api.on / before_model_request -> falls back automatically to legacy.
+        let fallbackFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+        pluginEntry.register({
+          pluginConfig: { workspaceDir: ws, contextFolding: false },
+          registerContextEngine: (id, factory) => { if (id === 'gbrain-context-engine') fallbackFactory = factory; },
+        });
+        const fallbackRes = await fallbackFactory({ workspaceDir: ws }).assemble({ sessionId: 's-def-fb', sessionKey: 'agent:main:main', messages: [], prompt: 'Check tasks' });
+        expect(fallbackRes.systemPromptAddition).toContain('Default mode task');
+
+        // 3. Explicit legacy opt-out disables tail hooks even when allowModelRequest + allowConversationAccess are granted.
+        const optOutHooks: string[] = [];
+        let optOutFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+        pluginEntry.register({
+          pluginConfig: { workspaceDir: ws, promptCacheMode: 'legacy', contextFolding: false },
+          config: {
+            plugins: {
+              entries: {
+                'gbrain-context-engine': {
+                  enabled: true,
+                  hooks: { allowModelRequest: true, allowConversationAccess: true, allowPromptModification: true },
+                },
+              },
+            },
+          },
+          registerContextEngine: (id, factory) => { if (id === 'gbrain-context-engine') optOutFactory = factory; },
+          on: (name) => { optOutHooks.push(name); },
+        });
+        expect(optOutHooks).toEqual([]);
+        const optOutRes = await optOutFactory({ workspaceDir: ws }).assemble({ sessionId: 's-def-optout', sessionKey: 'agent:main:main', messages: [], prompt: 'Check tasks' });
+        expect(optOutRes.systemPromptAddition).toContain('Default mode task');
+      });
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
     }
   });
 });
