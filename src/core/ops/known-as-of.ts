@@ -53,7 +53,7 @@ async function targetSource(ctx: OperationContext, p: Record<string, unknown>, o
   const scope = federatedSearchScope(ctx, sourceIdParam);
   await assertExplicitSourceLive(ctx, sourceIdParam);
   if (scope.sourceId) return scope.sourceId;
-  const visible = ctx.remote === false
+  const visible = !appliesHiddenCitationPolicy(ctx)
     ? `AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id WHERE bpl.page_lifetime = e.page_lifetime AND NOT ${rederiveHiddenSql('pages', 'p')})`
     : owner
       ? `AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = e.source_id AND p.slug = e.slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND ${owner})`
@@ -100,7 +100,7 @@ type GatedInterval = PageInterval & { quarantined?: QuarantinedView; live?: { so
  */
 async function readable(ctx: OperationContext, read: PageAtTime, intervals: PageInterval[], minTrust: unknown, owner: string | null): Promise<GatedInterval[]> {
   if (read.page_id != null && !(await pageTrustForRead(ctx, { id: read.page_id }, minTrust))) return [];
-  if (ctx.remote === false) return intervals;
+  if (!appliesHiddenCitationPolicy(ctx)) return intervals;
   if (read.page_id == null) return [];
   const [live] = await ctx.engine.executeRaw<{ slug: string; source_id: string; frontmatter: Record<string, unknown>; owner_reads: boolean }>(
     `SELECT p.slug, p.source_id, p.frontmatter, (p.deleted_at IS NULL AND ${owner ?? 'FALSE'}) AS owner_reads FROM pages p WHERE p.id = $1`, [read.page_id]);
@@ -150,7 +150,7 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
  * GST-687: an interval below the owner's tier (the live page's, or the version's snapshot; none reads as unknown) reaches an untrusted reader quoted too.
  * GST-4961: an interval verified as the operator's own meeting notes (its recorded text, the live page's trust) is quoted by tier alone.
  */
-const quotesInterval = async (ctx: OperationContext, sourceId: string, i: GatedInterval) => ctx.remote !== false && quotesStored(i.page?.type, i.page?.trust_tier,
+const quotesInterval = async (ctx: OperationContext, sourceId: string, i: GatedInterval) => appliesHiddenCitationPolicy(ctx) && quotesStored(i.page?.type, i.page?.trust_tier,
   i.page?.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, i.live ?? { sourceId, slug: i.slug }, i.page, i.page.trust_tier, { historical: true, writeOrigin: i.page.write_origin }));
 
 function ledgerView(read: PageAtTime) {
