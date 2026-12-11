@@ -631,6 +631,9 @@ async function assembleCard(
   // links.context sentence, or a count. An edge whose origin page is deleted
   // (or, for an untrusted caller, in another source) is left out the same way.
   let endedFacts = 0;
+  // Saved facts a remote reader or a --as preview loses whole to hidden citation bullets, and a withheld check.
+  let hiddenFacts = 0;
+  let factsWithheld = false;
   const [aka, outLinks, inEdges, backlinkCount, timeline, facts, activeFactCount] = await Promise.all([
     readAka(engine, sourceId, pageSlug),
     engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(failOpen([] as Link[])),
@@ -657,8 +660,14 @@ async function assembleCard(
         const current = await applySlotEnds(engine, { sourceId, worldOnly, excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged }, rows,
           { activeOnly: true, entities: [{ source_id: sourceId, slugs: factSlugs }] });
         endedFacts = rows.length - current.length;
-        // A failed hidden-citation check withholds the facts (the failOpen below), never the unfiltered rows.
-        return hidesCitations ? (await import('../search/saved-fact-citations.ts')).withoutHiddenCitationFacts(engine, current, sourceId) : current;
+        if (!hidesCitations) return current;
+        // A failed hidden-citation check withholds the facts (the failOpen below), never the unfiltered rows. A fact
+        // that was only hidden bullets leaves the count too, else active_fact_count says it exists.
+        factsWithheld = true;
+        const visible = await (await import('../search/saved-fact-citations.ts')).withoutHiddenCitationFacts(engine, current, sourceId);
+        factsWithheld = false;
+        hiddenFacts = current.length - visible.length;
+        return visible;
       })
       .catch(failOpen([] as FactRow[])),
     // Exact active-fact count: the payload fetch above is capped at
@@ -795,7 +804,8 @@ async function assembleCard(
     open_threads: openThreads,
     edges,
     backlink_count: backlinkCount,
-    active_fact_count: activeFactCount === null ? facts.length : Math.max(0, activeFactCount - endedFacts),
+    // A reader who gets no saved facts (the hidden-citation check failed) gets no count of them either.
+    active_fact_count: activeFactCount === null || factsWithheld ? facts.length : Math.max(0, activeFactCount - endedFacts - hiddenFacts),
     ...(relationshipNote ? { relationship_note: relationshipNote } : {}),
     ...(facts.length ? { recent_facts: facts.slice(0, RECENT_FACTS_CAP).map(f => ({
       id: String(f.id), fact: f.fact, kind: f.kind, valid_from: f.valid_from ? toIso(f.valid_from as Date | string) : null,
