@@ -87,3 +87,15 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
 - Before the hold arrived, I made a LOCAL-ONLY trial merge: 69b6867eec = origin/vorflux/mu-unitB (9461f3a3c7) + plain merge of 52cfac9222. It merged clean; typecheck 0; check:regen-all fresh; hidden-edit-boundaries 5/0 on pglite, pg, embedded, served, config.
 - It is NOT pushed and has no branch. The worktree /var/tmp/wt-mu17 is parked at 52cfac9222, clean. After both PASS, redo the merge (or reuse 69b6867eec if still present), then apply n3-6-tests-wip.patch and resume step 7.
 - Remotes verified: multiuser 39bb3153b0, backup 5cafa46b5b, mu-slug-exact 52cfac9222, mu-unitB 9461f3a3c7.
+
+## PASS + step 7 start (2026-12-11 ~02:25-03:00 UTC)
+- EMBER-mu-r13-PASS: both Gemini reviewers PASS at 52cfac9222. Pushed plain ff: rust-engine/multiuser 39bb3153b0 -> 52cfac9222; vorflux/multiuser-trunk7-backup 5cafa46b5b -> 52cfac9222.
+- Merge: vorflux/mu-unitB 9461f3a3c7 -> b4bebcff9e (--no-ff merge of 52cfac9222; same tree as trial 69b6867eec). typecheck 0, regen-all fresh, hidden-edit-boundaries 5/0 x5 arms, slug-normalize 25/0 x5, served claim 14/0, owner-ipc-frames 22/0, remote-admit 35/0, unit claim 4/0.
+- NOTE fixes on mu-unitB, pushed ff b4bebcff9e -> 9866616d25:
+  - 16467c89c5 carbon D1 (empty sourceId; snapshot.page.source_id === sourceId). unit claim red 4/1, green 5/0, revert 4/1; served claim 14/0 served+config.
+  - 6c81c1675e carbon D2/neon D1 chunks.ts exact-or-normalizeSlug + exactSlug:true; new slug-normalize case (capital NFD stored + lowercase NFD legacy + NFC normal). red: Rust 3 arms 25/1 ("legacy row"); green 26/0 x5; revert 25/1 x3 Rust arms.
+  - ee110f1383 test-only: isRemoteCaller recorded. Code already correct; red shown by mutant (withRemoteCaller removed) 4/1; green 5/0.
+  - 672b156bb6 carbon D3 storedSlugApplies false for normal form. red: unit 5/1, owner-ipc-frames 22/1; green 6/0, 23/0 (frames byte-equal but id); revert same red.
+  - c89b5aa515 coverage.tsv (coverage.ts --write); 9866616d25 tallies slug-normalize 17/9 plain+managed (tool row output).
+- neon D2 (master-preserved 3/866) deferred to the master-merge step. Pin date untouched. No master PR.
+- NEXT: apply n3-6-tests-wip.patch on mu-unitB, then C3-5=A items (see earlier sections). Worktree /var/tmp/wt-mu17 detached at 9866616d25, clean.
