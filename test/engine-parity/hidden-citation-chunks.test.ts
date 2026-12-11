@@ -177,3 +177,26 @@ parityTest('a saved-fact hit (no page row) reaches a remote reader; a page hit w
   expect(kept.map(r => r.chunk_text)).toEqual([fact.chunk_text]);
   return { kept: kept.length };
 });
+
+const MID = 'notes/cedar-mid';
+const MID_CONTENT = `---\ntitle: Cedar mid\ntype: note\n---\n\nPublic opening zqmidpublic words about the ledger.\n- **2025-06-18** | ${HIDDEN} — zqsecret5 mid remark\nPublic closing zqmidtail words about the ledger.\n`;
+
+/** neon MUST 6: a hidden bullet in the middle of a chunk is stripped once; the second pass over the same rows keeps the hit. */
+parityTest('a hit whose chunk holds a hidden bullet mid-chunk keeps its visible text on search, hybrid search and query', {
+  methods: ['putPage', 'getChunkPage'],
+}, async engine => {
+  const { member } = await seed(engine);
+  await importFromContent(engine, MID, MID_CONTENT, { noEmbed: true } as never);
+  const { chunks } = await engine.getChunkPage(MID, { sourceId: 'default', fromIndex: 0, limit: 50 });
+  // The fixture's point: one chunk holds public text on both sides of the hidden bullet.
+  expect(chunks.some(c => c.chunk_text.includes('zqmidpublic') && SECRET.test(c.chunk_text) && c.chunk_text.includes('zqmidtail'))).toBe(true);
+  const out = {
+    search: await call(engine, 'search', { query: 'zqmidtail', match: 'keyword' }, member),
+    search_hybrid: await call(engine, 'search', { query: 'zqmidtail' }, member),
+    query: await call(engine, 'query', { query: 'zqmidtail' }, member),
+  };
+  const local = await call(engine, 'search', { query: 'zqmidtail', match: 'keyword' });
+  const seen = { leaks: leaks(out), missing: shows(out, Object.keys(out), MID), localSecret: SECRET.test(local.body) };
+  expect(seen).toEqual({ leaks: [], missing: [], localSecret: true });
+  return seen;
+});
