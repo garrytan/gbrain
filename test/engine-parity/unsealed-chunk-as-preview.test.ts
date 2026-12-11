@@ -24,8 +24,11 @@ import { parityArms } from './harness.ts';
 import { FIXTURE_OWNER } from './bound-key.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
+import { rustServedRequested } from './rust-arm.ts';
 
 const { parityTest } = parityArms(testBackends());
+/** The served Rust arm refuses a remote member's assemble_evidence (it is not an owner-IPC remote read): that leg runs in process only. */
+const REMOTE = !rustServedRequested();
 
 const MEMBER = 'bob-example';
 const EDITED = 'notes/juno-as-edited';
@@ -79,8 +82,8 @@ parityTest('assemble_evidence: a --as preview delivers nothing from an unsealed 
   const bob = await seed(engine);
   const [edited] = await engine.getChunks(EDITED, { sourceId: 'default' });
   const params = { hits: [{ source_id: 'default', slug: EDITED, chunk_id: edited.id }], return_unit: 'page' };
-  const seen = { remote: delivery(await call(engine, 'assemble_evidence', params, bob)), as: delivery(await asCall(engine, 'assemble_evidence', params)),
-    local: delivery(await call(engine, 'assemble_evidence', params)) };
+  const as = delivery(await asCall(engine, 'assemble_evidence', params));
+  const seen = { remote: REMOTE ? delivery(await call(engine, 'assemble_evidence', params, bob)) : as, as, local: delivery(await call(engine, 'assemble_evidence', params)) };
   const fenced = { text: false, blocks: 0, tokens: false, unsealed: false, unresolved: [0] };
   expect(seen).toEqual({ remote: fenced, as: fenced, local: { text: true, blocks: 1, tokens: true, unsealed: true, unresolved: [] } });
   return seen;
