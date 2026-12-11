@@ -11,7 +11,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-interface ReadDeadlineScope { deadlineAt: number; signal?: AbortSignal }
+interface ReadDeadlineScope { deadlineAt?: number; signal?: AbortSignal }
 const store = new AsyncLocalStorage<ReadDeadlineScope | undefined>();
 
 /** #8651: a read refused because its deadline passed before it had a connection; nothing was sent. */
@@ -27,8 +27,9 @@ export class ReadDeadlineError extends Error {
  * `signal` is the preparation's cancellation (the claim clock's): a read that has its connection ends at once when it
  * aborts, and the connection is discarded (#8155), so a socket that stopped answering cannot keep it past the budget.
  */
-export function withReadDeadline<T>(deadlineAt: number, fn: () => T, signal?: AbortSignal): T {
-  return store.run(signal ? { deadlineAt, signal } : { deadlineAt }, fn);
+export function withReadDeadline<T>(deadlineAt: number | undefined, fn: () => T, signal?: AbortSignal): T {
+  if (deadlineAt === undefined && !signal) return store.run(undefined, fn);
+  return store.run({ ...(deadlineAt !== undefined ? { deadlineAt } : {}), ...(signal ? { signal } : {}) }, fn);
 }
 
 /** Runs `fn` with no read deadline: a read several preparations share takes no member's deadline or signal. */

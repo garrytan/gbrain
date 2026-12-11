@@ -194,8 +194,8 @@ test('export capture preserves optional-union syntax inside literal types', () =
   const exports = pkg.exports as Record<string, string>;
   try {
     exports[subpath] = `./src/core/${fixtureName}.ts`;
-    const before = typeSurface({ sourceOverrides: { [file]: `export type LiteralProbe = ${first};\n` } })[subpath];
-    const after = typeSurface({ sourceOverrides: { [file]: `export type LiteralProbe = ${second};\n` } })[subpath];
+    const before = typeSurface({ subpaths: [subpath], sourceOverrides: { [file]: `export type LiteralProbe = ${first};\n` } })[subpath];
+    const after = typeSurface({ subpaths: [subpath], sourceOverrides: { [file]: `export type LiteralProbe = ${second};\n` } })[subpath];
     expect(before).toEqual([{ name: 'LiteralProbe', kind: 'type', signature: [first] }]);
     expect(after).toEqual([{ name: 'LiteralProbe', kind: 'type', signature: [second] }]);
     expect({ helperPreservesLiteral, capturePreservesLiteral: JSON.stringify(after) !== JSON.stringify(before) }).toEqual({ helperPreservesLiteral: true, capturePreservesLiteral: true });
@@ -216,8 +216,8 @@ test('export capture preserves literal replacement metacharacters', () => {
   const exports = pkg.exports as Record<string, string>;
   try {
     exports[subpath] = `./src/core/${fixtureName}.ts`;
-    const before = typeSurface({ sourceOverrides: { [file]: `export type ReplacementProbe = ${first};\n` } })[subpath];
-    const after = typeSurface({ sourceOverrides: { [file]: `export type ReplacementProbe = ${second};\n` } })[subpath];
+    const before = typeSurface({ subpaths: [subpath], sourceOverrides: { [file]: `export type ReplacementProbe = ${first};\n` } })[subpath];
+    const after = typeSurface({ subpaths: [subpath], sourceOverrides: { [file]: `export type ReplacementProbe = ${second};\n` } })[subpath];
     expect(before).toEqual([{ name: 'ReplacementProbe', kind: 'type', signature: [first] }]);
     expect(after).toEqual([{ name: 'ReplacementProbe', kind: 'type', signature: [second] }]);
     expect({ helperPreservesLiteral, capturePreservesLiteral: JSON.stringify(after) !== JSON.stringify(before) }).toEqual({ helperPreservesLiteral: true, capturePreservesLiteral: true });
@@ -226,6 +226,10 @@ test('export capture preserves literal replacement metacharacters', () => {
     expect(existsSync(file)).toBe(false);
   }
 }, 120_000);
+
+test('export capture rejects unknown explicit subpath filters', () => {
+  expect(() => typeSurface({ subpaths: ['./nonexistent-subpath'] })).toThrow('unknown export subpath: ./nonexistent-subpath');
+});
 
 test('import qualifier normalization preserves literal contents and union spelling', () => {
   expect(stripImportQualifiers('"$&"')).toBe('"$&"');

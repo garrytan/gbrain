@@ -14,10 +14,14 @@ touching any remote.
 
 ## Step 1 — Preflight, Bind Reviewed Revision, Mirror Backup, and Preview Diff (ZERO Remote Writes)
 
-No push happens in Step 1. Remote refs are pinned and verified against the
-exact `$SOURCE_REV` commit you reviewed in Phases 1–4, custom remote refs and
-unrepresentable pathnames are rejected before approval, and an untouched
-mirror-clone backup is verified locally before Step 2.
+Place a repository **write freeze** (blocking pushes and **new branch/tag/ref
+creation** by collaborators, CI, and bots) BEFORE Step 1 `ls-remote` and keep
+it active through Step 3 push and post-push ref verification. No push happens in
+Step 1. Credential-bearing HTTP(S) URLs, unexpected push URL rewrites
+(`pushInsteadOf`/`insteadOf`/separate `pushurl`), custom remote refs, and
+unrepresentable pathnames are rejected before Step 2, remote refs are pinned and
+verified against the exact `$SOURCE_REV` commit you reviewed in Phases 1–4, and
+an untouched mirror-clone backup is verified locally before Step 2.
 
 ```bash
 set -euo pipefail
@@ -30,8 +34,11 @@ done
 : "${RUN_ID:?RUN_ID missing — re-run Run Setup}"
 : "${SOURCE_REV:?SOURCE_REV missing — cannot verify reviewed commit, ABORT}"
 : "${SHARED_REPO_URL:?set SHARED_REPO_URL to the shared team repo remote}"
+if printf '%s' "$SHARED_REPO_URL" | grep -qiE '^https?://[^/]*@'; then
+  echo "SHARED_REPO_URL must not contain embedded HTTP credentials — ABORT"; exit 1
+fi
 if [ -n "$PERSONAL_ORIGIN" ] && [ "$(norm_url "$SHARED_REPO_URL")" = "$(norm_url "$PERSONAL_ORIGIN")" ]; then
-  echo "SHARED_REPO_URL matches personal brain origin ($PERSONAL_ORIGIN) — ABORT"; exit 1
+  echo "SHARED_REPO_URL matches personal brain origin ($(norm_url "$PERSONAL_ORIGIN")) — ABORT"; exit 1
 fi
 if [ -d "$SHARED_REPO_URL" ] && [ "$(realpath "$SHARED_REPO_URL")" = "$PERSONAL_REAL" ]; then
   echo "SHARED_REPO_URL resolves to personal sync.repo_path ($PERSONAL_REAL) — ABORT"; exit 1
@@ -54,9 +61,20 @@ git clone --mirror "$SHARED_REPO_URL" "$BACKUP_PATH"
 chmod 700 "$BACKUP_PATH"
 git -C "$BACKUP_PATH" log -1 >/dev/null || { echo "backup unreadable — ABORT"; exit 1; }
 
-# 2. Clone working copy and verify it still matches BOTH pinned remote AND reviewed $SOURCE_REV
+# 2. Clone working copy, verify sole effective push URL (guard pushInsteadOf/insteadOf/pushurl), and verify remote matches pinned refs + $SOURCE_REV
 git clone "$SHARED_REPO_URL" "$WORK/shared"
 cd "$WORK/shared"
+PUSH_CFG="$(git config --get-all remote.origin.pushurl || true)"
+[ -z "$PUSH_CFG" ] || { echo "unexpected separate remote.origin.pushurl configured — ABORT"; exit 1; }
+PURLS="$(git remote get-url --push --all origin)"
+[ "$(printf '%s\n' "$PURLS" | sed '/^$/d' | wc -l | tr -d ' ')" = "1" ] || { echo "expected 1 effective push URL — ABORT"; exit 1; }
+PURL="$(printf '%s\n' "$PURLS" | sed -n '1p')"
+if printf '%s' "$PURL" | grep -qiE '^https?://[^/]*@'; then
+  echo "effective push URL must not contain embedded HTTP credentials — ABORT"; exit 1
+fi
+[ "$PURL" = "$SHARED_REPO_URL" ] || { echo "effective push URL differs from approved SHARED_REPO_URL (check pushInsteadOf/insteadOf) — ABORT"; exit 1; }
+[ -z "$PERSONAL_ORIGIN" ] || [ "$(norm_url "$PURL")" != "$(norm_url "$PERSONAL_ORIGIN")" ] || { echo "effective push URL matches personal origin — ABORT"; exit 1; }
+[ ! -d "$PURL" ] || [ "$(realpath "$PURL")" != "$PERSONAL_REAL" ] || { echo "effective push URL resolves to personal sync.repo_path — ABORT"; exit 1; }
 git ls-remote origin | cmp -s - "$WORK/remote-refs.txt" \
   || { echo "remote moved during backup/clone — ABORT, re-run Step 1"; exit 1; }
 
@@ -116,13 +134,16 @@ PURGE_PLAN_SHA256=$(printf '%q' "$PURGE_PLAN_SHA256")
 PURGE_PATHS_FILE=$(printf '%q' "$WORK/purge-paths.txt")
 EOF
 )
-echo "Step 1 complete (ZERO remote writes). Bind Step 3 with: PURGE_RUN_ENV=$PURGE_RUN_ENV EXPECTED_RUN_ID=$RUN_ID EXPECTED_PLAN_SHA=$PURGE_PLAN_SHA256"
+echo "Step 1 complete (ZERO remote writes). Bind Step 3 with: PURGE_RUN_ENV=$PURGE_RUN_ENV EXPECTED_RUN_ID=$RUN_ID EXPECTED_PLAN_SHA=$PURGE_PLAN_SHA256 WRITE_FREEZE_CONFIRMED=1"
 ```
 
 ## Step 2 — STOP. Present Confirmation Card and Wait for Typed "yes" or "do it"
 
 Never rewrite or push without explicit typed confirmation ("yes" or "do it";
-"ok"/"sure" are not consent). Show the user:
+"ok"/"sure" are not consent). Never render raw credential-bearing URLs on the
+confirmation card (Step 1 rejects embedded HTTP credentials on
+`$SHARED_REPO_URL`, and the Guard line displays normalized
+`$(norm_url "$PERSONAL_ORIGIN")`). Show the user:
 
 ```text
 DATA DELETION & REMOTE PUBLISH — Confirmation Required
@@ -134,29 +155,37 @@ Run binding (immutable):
   PURGE_PLAN_SHA256: $PURGE_PLAN_SHA256
 What:  1) Rewrite git history locally across ALL historical top-level directories
           and root files listed in $PURGE_PATHS_FILE, recreating $DEFAULT_BRANCH
-          as ONE clean orphan commit holding ONLY the SHA-256-verified tree.
+          as ONE clean orphan commit holding ONLY the SHA-256-verified HEAD tree.
        2) Atomically force-push $DEFAULT_BRANCH and delete every approved
           non-default branch/tag on $SHARED_REPO_URL under exact Step 1 leases.
 Target: $SHARED_REPO_URL (branch $DEFAULT_BRANCH, pinned at reviewed SHA $LEASE)
-Guard:  Verified remote URL != personal brain origin ($PERSONAL_ORIGIN)
+Guard:  Verified remote URL has no embedded HTTP credentials, sole effective push URL
+        matches $SHARED_REPO_URL, and != personal brain origin ($(norm_url "$PERSONAL_ORIGIN"))
 Backup: Untouched mirror clone verified readable at $BACKUP_PATH
+Write freeze: REQUIRED — keep a repository write freeze active (blocking pushes AND
+        new branch/tag/ref creation by collaborators, CI, and bots) from Step 1
+        ls-remote through Step 3 push and post-push verification. Pass
+        WRITE_FREEZE_CONFIRMED=1 into Step 3 only once the freeze is active.
 Historical non-Markdown files removed/purged: [list from $WORK/historical-non-md.txt or "none"]
 Historical paths outside 6 standard dirs: [list from $WORK/outside-scan-dirs.txt or "none"]
 Refs pinned in $WORK/remote-refs.txt:
   refs/heads/$DEFAULT_BRANCH  $LEASE  recreate as single clean orphan commit
   [every other branch/tag: becomes empty after full-tree purge — MUST be explicitly approved for deletion in $WORK/delete-refs.txt]
-Risk while this card waits: any teammate push to the shared remote moves the
-      pinned refs and causes the atomic --force-with-lease push to fail closed
-      (nothing pushed; re-run from Step 1). Host-retained refs (refs/pull/*,
-      forks, caches) require Git host support GC.
+Risk while this card waits: any teammate push to a pinned ref causes the atomic
+      --force-with-lease push to fail closed (nothing pushed; re-run from Step 1).
+      Because --force-with-lease cannot guard newly created refs pushed between
+      ls-remote and the atomic push, the write freeze MUST cover new ref creation through
+      post-push verification. Host-retained refs (refs/pull/*, forks, caches)
+      require Git host support GC.
 Proceed? (yes/no)
 ```
 
 ## Step 3 — Local Rewrite, Pre-Push Verification, and Atomic Leased Push (Only After Typed "yes")
 
-Pass the exact `PURGE_RUN_ENV`, `EXPECTED_RUN_ID`, and
-`EXPECTED_PLAN_SHA` from the Step 2 confirmation card so neither concurrent runs
-nor a retried Step 1 preflight can ever redirect an earlier approval:
+Pass the exact `PURGE_RUN_ENV`, `EXPECTED_RUN_ID`, `EXPECTED_PLAN_SHA`, and
+`WRITE_FREEZE_CONFIRMED=1` from the Step 2 confirmation card so neither
+concurrent runs nor a retried Step 1 preflight can redirect an earlier approval
+and pushes never proceed without an active write freeze covering new ref creation:
 
 ```bash
 set -euo pipefail
@@ -168,6 +197,10 @@ source "$PURGE_RUN_ENV"
 ACTUAL_PLAN_SHA="$( (printf 'RUN_ID=%s\nSHARED_REPO_URL=%s\nDEFAULT_BRANCH=%s\nLEASE=%s\nMANIFEST_SHA256=%s\n' \
   "$RUN_ID" "$SHARED_REPO_URL" "$DEFAULT_BRANCH" "$LEASE" "$(hash_one "$WORK/reviewed.sha256" | awk '{print $1}')"; cat "$WORK/remote-refs.txt") | hash_one /dev/stdin | awk '{print $1}' )"
 [ "$ACTUAL_PLAN_SHA" = "$EXPECTED_PLAN_SHA" ] || { echo "PURGE_PLAN_SHA256 mismatch (target, refs, or manifest changed) — ABORT"; exit 1; }
+[ "${WRITE_FREEZE_CONFIRMED:-0}" = "1" ] || { echo "repository write freeze covering pushes and new ref creation must be active through post-push verification (set WRITE_FREEZE_CONFIRMED=1) — ABORT"; exit 1; }
+if printf '%s' "$SHARED_REPO_URL" | grep -qiE '^https?://[^/]*@'; then
+  echo "SHARED_REPO_URL must not contain embedded HTTP credentials — ABORT"; exit 1
+fi
 cd "$WORK/shared"
 
 [ -z "$PERSONAL_ORIGIN" ] || [ "$(norm_url "$(git remote get-url origin)")" != "$(norm_url "$PERSONAL_ORIGIN")" ] \
@@ -213,13 +246,58 @@ git commit -m "Sanitize: re-add verified clean team brain"
 git remote add origin "$SHARED_REPO_URL"
 
 # PRE-PUSH VERIFICATION GATE (all checks must pass BEFORE touching remote!)
-verify_manifest "$WORK/reviewed.sha256"
+# Verify committed HEAD paths, modes, and blob hashes directly (never working tree)
+python3 - "$WORK/reviewed.sha256" <<'PY'
+import hashlib, subprocess, sys
+m = {}
+for l in open(sys.argv[1], encoding="utf-8"):
+    l = l.rstrip("\r\n")
+    if not l: continue
+    if len(l) < 67 or l[64:66] not in ("  ", " *"):
+        sys.exit(f"malformed manifest line: {l!r} — ABORT")
+    m[l[66:]] = l[:64].lower()
+c = {}
+for rec in subprocess.check_output(["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "HEAD"]).split(b"\0"):
+    if not rec: continue
+    meta, pb = rec.split(b"\t", 1)
+    mode, typ, oid = meta.decode("ascii").split(" ")
+    p = pb.decode("utf-8")
+    if mode not in ("100644", "100755") or typ != "blob":
+        sys.exit(f"non-regular git object in HEAD ({mode} {typ} {p}) — ABORT")
+    c[p] = oid
+if sorted(c) != sorted(m):
+    sys.exit(f"committed HEAD tree does not match approved manifest (extra={sorted(set(c)-set(m))}, missing={sorted(set(m)-set(c))}) — ABORT")
+for p, h in m.items():
+    if hashlib.sha256(subprocess.check_output(["git", "cat-file", "blob", c[p]])).hexdigest() != h:
+        sys.exit(f"committed blob hash mismatch for {p} — ABORT")
+PY
 total_commits="$(git rev-list --all --count)"
 [ "$total_commits" = "1" ] || { echo "expected exactly 1 clean commit across all refs, found $total_commits — ABORT, nothing pushed"; exit 1; }
 git -C "$BACKUP_PATH" log -1 >/dev/null || { echo "backup unreadable — ABORT, nothing pushed"; exit 1; }
 
 git ls-remote origin | cmp -s - "$WORK/remote-refs.txt" \
   || { echo "remote moved during rewrite — ABORT, nothing pushed, re-run from Step 1"; exit 1; }
+
+# Bind sole effective push URL (guard pushInsteadOf, insteadOf, and separate remote.origin.pushurl matching Path A)
+PUSH_CFG="$(git config --get-all remote.origin.pushurl || true)"
+[ -z "$PUSH_CFG" ] || { echo "unexpected separate remote.origin.pushurl configured — ABORT, nothing pushed"; exit 1; }
+FETCH_URL="$(git remote get-url origin)"
+PURLS="$(git remote get-url --push --all origin)"
+[ "$(printf '%s\n' "$PURLS" | sed '/^$/d' | wc -l | tr -d ' ')" = "1" ] || { echo "expected 1 effective push URL — ABORT, nothing pushed"; exit 1; }
+PURL="$(printf '%s\n' "$PURLS" | sed -n '1p')"
+if printf '%s' "$PURL" | grep -qiE '^https?://[^/]*@'; then
+  echo "effective push URL must not contain embedded HTTP credentials — ABORT, nothing pushed"; exit 1
+fi
+[ "$PURL" = "$FETCH_URL" ] || { echo "effective push URL differs from origin fetch URL (check pushInsteadOf) — ABORT, nothing pushed"; exit 1; }
+if [ -n "${SHARED_REPO_URL:-}" ]; then
+  [ "$PURL" = "$SHARED_REPO_URL" ] || { echo "effective push URL differs from approved SHARED_REPO_URL (check insteadOf/pushInsteadOf) — ABORT, nothing pushed"; exit 1; }
+fi
+if [ -n "${PERSONAL_ORIGIN:-}" ] && command -v norm_url >/dev/null 2>&1; then
+  [ "$(norm_url "$PURL")" != "$(norm_url "$PERSONAL_ORIGIN")" ] || { echo "effective push URL matches personal origin — ABORT, nothing pushed"; exit 1; }
+fi
+if [ -n "${PERSONAL_REAL:-}" ] && [ -d "$PURL" ]; then
+  [ "$(realpath "$PURL")" != "$PERSONAL_REAL" ] || { echo "effective push URL resolves to personal sync.repo_path — ABORT, nothing pushed"; exit 1; }
+fi
 
 LEASES=""; REFSPECS=""
 while read -r old ref; do
@@ -238,10 +316,18 @@ done < "$WORK/remote-refs.txt"
 
 git push --atomic $LEASES origin $REFSPECS || { echo "atomic leased push refused (remote moved) — nothing changed; re-run from Step 1"; exit 1; }  # gbrain-allow-shared-tree-git: confirmed history purge of a private clone, every ref leased to its Step 1 sha
 
-git ls-remote origin 'refs/heads/*' 'refs/tags/*' | while read -r sha ref; do
-  case "$ref" in *'^{}') continue ;; esac
-  [ "$sha" = "$(git rev-parse "$ref" 2>/dev/null || true)" ] \
-    || { echo "unexpected or unrewritten remote ref $ref ($sha) — STOP and re-run from Step 1"; exit 1; }
+git ls-remote origin | while read -r sha ref; do
+  case "$ref" in HEAD|*'^{}'|refs/pull/*) continue ;; esac
+  case "$ref" in
+    refs/heads/*|refs/tags/*)
+      [ "$sha" = "$(git rev-parse "$ref" 2>/dev/null || true)" ] \
+        || { echo "unexpected or unrewritten remote ref $ref ($sha) — write freeze violated; STOP and re-run from Step 1"; exit 1; }
+      ;;
+    *)
+      echo "unexpected custom remote ref $ref ($sha) created during purge — write freeze violated; STOP and inspect/delete before re-running Step 1"
+      exit 1
+      ;;
+  esac
 done
 echo "Atomic leased push verified."
 ```

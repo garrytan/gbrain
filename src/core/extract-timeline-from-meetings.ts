@@ -70,7 +70,7 @@ export interface ExtractTimelineFromMeetingsResult {
 /** #6273: one entity page's meeting rows, published through the coordinator on a managed brain. */
 export const MEETING_TIMELINE_INTENT = 'managed_maintenance_meeting_timeline';
 const MEETING_SOURCE_PREFIX = 'extract-timeline-from-meetings:';
-interface MeetingTimelineRow { date: string; summary: string; source: string; meeting_id: number }
+interface MeetingTimelineRow { date: string; summary: string; source: string; meeting_id: number; meeting_content_hash?: string | null; via?: 'attended' | 'body' }
 
 interface MeetingRow {
   id: number;
@@ -171,7 +171,7 @@ export async function extractTimelineFromMeetings(
   // timeline row on an open attendee page would carry the meeting's title and date to other callers (GST-3032).
   const ownerOnlySources = new Map<string, boolean>();
 
-  const batch: Array<{ row: TimelineBatchInput; meetingId: number; meetingTitle: string; meetingTier: string | null; meetingContentHash: string | null }> = [];
+  const batch: Array<{ row: TimelineBatchInput; meetingId: number; meetingSlug: string; meetingTitle: string; meetingTier: string | null; meetingContentHash: string | null; attendedOnly: boolean }> = [];
   // #5575 I2: the rows restate their meeting (no model), so a batch holds one meeting tier and is stamped with it.
   const batchInputs: TaintInput[] = [];
   const gateCfg = await derivedGateConfig(engine);
@@ -198,14 +198,18 @@ export async function extractTimelineFromMeetings(
             tx,
             kept.map(r => r.meetingId),
             kept.map(r => ({ sourceId: r.row.source_id ?? 'default', slug: r.row.slug })),
+            kept.filter(r => r.attendedOnly).map(r => ({ meetingId: r.meetingId, targetSourceId: r.row.source_id ?? 'default', targetSlug: r.row.slug })),
           );
           const liveKept = kept.filter(r => {
             const meeting = elig.liveMeetings.get(r.meetingId);
+            const targetSourceId = r.row.source_id ?? 'default';
             return meeting !== undefined
+              && meeting.slug === r.meetingSlug
               && meeting.title === r.meetingTitle
               && meeting.trustTier === r.meetingTier
               && meeting.contentHash === r.meetingContentHash
-              && elig.liveTargetKeys.has(`${r.row.source_id ?? 'default'}::${r.row.slug}`);
+              && elig.liveTargetKeys.has(`${targetSourceId}::${r.row.slug}`)
+              && (!r.attendedOnly || elig.liveAttendedPairs.has(`${r.meetingId}::${targetSourceId}::${r.row.slug}`));
           });
           if (liveKept.length === 0) return { count: 0, touched: [] as string[] };
           const count = await tx.addTimelineEntriesBatch(liveKept.map(r => r.row));
@@ -289,12 +293,13 @@ export async function extractTimelineFromMeetings(
     const attendees = attendeesByMeeting.get(meetingKey) ?? [];
     if (allowCrossSource && !ownerOnlySources.has(meeting.source_id)) ownerOnlySources.set(meeting.source_id, await sourceIsOwnerOnly(engine, meeting.source_id));
     const crossSource = allowCrossSource && !ownerOnlySources.get(meeting.source_id);
-    const targets = new Map<string, { slug: string; source_id: string }>();
+    const targets = new Map<string, { slug: string; source_id: string; attendedOnly: boolean }>();
     for (const e of attendees) {
       if (!crossSource && e.attendee_source_id !== meeting.source_id) continue;
       targets.set(`${e.attendee_source_id}::${e.attendee_slug}`, {
         slug: e.attendee_slug,
         source_id: e.attendee_source_id,
+        attendedOnly: true,
       });
     }
 
@@ -313,6 +318,7 @@ export async function extractTimelineFromMeetings(
         targets.set(`${m.source_id}::${m.slug}`, {
           slug: m.slug,
           source_id: m.source_id,
+          attendedOnly: false,
         });
       }
     }
@@ -324,8 +330,15 @@ export async function extractTimelineFromMeetings(
       const day = (date as unknown) instanceof Date ? (date as unknown as Date).toISOString().slice(0, 10) : String(date).slice(0, 10);
       for (const t of targets.values()) {
         const key = `${t.source_id}::${t.slug}`;
-        const page = perPage.get(key) ?? { ...t, rows: [] };
-        page.rows.push({ date: day, summary, source: sourceKey, meeting_id: Number(meeting.id) });
+        const page = perPage.get(key) ?? { slug: t.slug, source_id: t.source_id, rows: [] };
+        page.rows.push({
+          date: day,
+          summary,
+          source: sourceKey,
+          meeting_id: Number(meeting.id),
+          meeting_content_hash: meeting.content_hash ?? null,
+          via: t.attendedOnly ? 'attended' : 'body',
+        });
         perPage.set(key, page);
       }
       continue;
@@ -335,9 +348,11 @@ export async function extractTimelineFromMeetings(
     for (const t of targets.values()) {
       batch.push({
         meetingId: Number(meeting.id),
+        meetingSlug: meeting.slug,
         meetingTitle: meeting.title,
         meetingTier: meeting.trust_tier ?? null,
         meetingContentHash: meeting.content_hash ?? null,
+        attendedOnly: t.attendedOnly,
         row: {
           slug: t.slug,
           source_id: t.source_id,
@@ -492,7 +507,11 @@ export async function prepareMeetingTimeline(engine: BrainEngine, row: WriteRequ
   if (!Array.isArray(rows) || rows.length < 1 || rows.length > BATCH_SIZE) throw meetingRowsRefused(row, `A meeting timeline request carries 1 to ${BATCH_SIZE} rows.`);
   for (const r of rows as Array<Partial<MeetingTimelineRow>>) {
     if (typeof r?.source !== 'string' || !r.source.startsWith(MEETING_SOURCE_PREFIX) || typeof r.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.date)
-      || typeof r.summary !== 'string' || !r.summary.trim() || !Number.isInteger(r.meeting_id) || Number(r.meeting_id) <= 0) {
+      || typeof r.summary !== 'string' || !r.summary.trim() || !Number.isInteger(r.meeting_id) || Number(r.meeting_id) <= 0
+      || (r.meeting_content_hash !== undefined && r.meeting_content_hash !== null
+        && (typeof r.meeting_content_hash !== 'string' || !r.meeting_content_hash.trim()))
+      || (r.via !== undefined && r.via !== 'attended' && r.via !== 'body')
+      || (r.via === 'body' && r.meeting_content_hash === undefined)) {
       throw meetingRowsRefused(row, 'A meeting timeline row is malformed.');
     }
   }
@@ -504,17 +523,22 @@ export async function prepareMeetingTimeline(engine: BrainEngine, row: WriteRequ
   return { observedRevision: snapshot.revision, noop: true,
     validate: async tx => { await authorizeWrite(tx, row.authority, 'submit_job', row.slug); },
     apply: async tx => {
-      const targetElig = await loadLiveMeetingTimelineEligibility(tx, [], [{ sourceId: row.source_id, slug: row.slug }]);
-      if (!targetElig.liveTargetKeys.has(`${row.source_id}::${row.slug}`)) return { status: 'completed', added: 0, stale_rows: queued.length };
-      const meetings = new Map((await tx.executeRaw<{ id: number; slug: string; title: string; trust_tier: string | null; frontmatter: unknown; folder_restricted: boolean }>(
-        `SELECT id, slug, title, trust_tier, frontmatter, ${folderRestrictedSql('pages')} AS folder_restricted FROM pages WHERE id = ANY($1::int[]) AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')} AND ${MEETING_PAGE_PREDICATE} ORDER BY id FOR SHARE`,
-        [[...new Set(queued.map(r => r.meeting_id))]])).map(m => [Number(m.id), m]));
+      const elig = await loadLiveMeetingTimelineEligibility(
+        tx,
+        queued.map(r => r.meeting_id),
+        [{ sourceId: row.source_id, slug: row.slug }],
+        queued.filter(r => r.via !== 'body').map(r => ({ meetingId: r.meeting_id, targetSourceId: row.source_id, targetSlug: row.slug })),
+      );
+      if (!elig.liveTargetKeys.has(`${row.source_id}::${row.slug}`)) return { status: 'completed', added: 0, stale_rows: queued.length };
       const current = queued.filter(r => {
-        const meeting = meetings.get(r.meeting_id);
-        return meeting && !isDerivationPrivate({ frontmatter: parseFrontmatter(meeting.frontmatter), folder_restricted: meeting.folder_restricted })
-          && r.source === `${MEETING_SOURCE_PREFIX}${meeting.slug}` && r.summary === `Discussed in ${meeting.title}`;
+        const meeting = elig.liveMeetings.get(r.meeting_id);
+        return meeting !== undefined
+          && r.source === `${MEETING_SOURCE_PREFIX}${meeting.slug}`
+          && r.summary === `Discussed in ${meeting.title}`
+          && (r.meeting_content_hash === undefined || meeting.contentHash === r.meeting_content_hash)
+          && (r.via === 'body' || elig.liveAttendedPairs.has(`${r.meeting_id}::${row.source_id}::${row.slug}`));
       });
-      const tiers = new Map([...meetings.values()].map(m => [Number(m.id), m.trust_tier]));
+      const tiers = new Map([...elig.liveMeetings.entries()].map(([id, m]) => [id, m.trustTier]));
       const { kept, withheld } = gateMeetingRows(current.map(r => ({ ...r, slug: row.slug, source_id: row.source_id })), tiers, await derivedGateConfig(tx));
       let added = 0;
       for (const tierKey of new Set(kept.map(k => k.tierKey))) {

@@ -231,8 +231,8 @@ src/commands/repair-jsonb.ts	driver_call	4
 src/commands/repair-propose.ts	execute_raw	1
 src/commands/serve-health.ts	execute_raw	1
 src/commands/serve-http-access.ts	execute_raw	1
-src/commands/serve-http-admin-api.ts	execute_raw	4
-src/commands/serve-http-admin-api.ts	sql_template	12
+src/commands/serve-http-admin-api.ts	execute_raw	5	GST-6165: /admin/api/stats coalesced 4 sql_template calls into 1 abortable executeRaw (net -3 raw SQL sites)
+src/commands/serve-http-admin-api.ts	sql_template	8
 src/commands/serve-http-api-keys.ts	execute_raw	2
 src/commands/serve-http-clients.ts	execute_raw	1
 src/commands/serve-http-mcp.ts	execute_raw	6
@@ -469,7 +469,7 @@ src/core/export-stage.ts	driver_call	3
 src/core/extract-ner.ts	execute_raw	1
 src/core/extract-ner.ts	sql_template	1
 src/core/extract-takes-from-pages.ts	execute_raw	1
-src/core/extract-timeline-from-meetings.ts	execute_raw	5
+src/core/extract-timeline-from-meetings.ts	execute_raw	4
 src/core/extract/receipt-writer.ts	execute_raw	2
 src/core/extract/rollup-writer.ts	execute_raw	3
 src/core/extraction-lag.ts	execute_raw	2
@@ -626,6 +626,7 @@ src/core/migration-preludes.ts	execute_raw	12
 src/core/minions/admission.ts	execute_raw	1
 src/core/minions/authorize-legacy.ts	execute_raw	7
 src/core/minions/budget-meter.ts	sql_template	14
+src/core/minions/claim-readback.ts	execute_raw	1	minion_jobs readback after lost claim reply (#11354); stays raw until minions moves behind engine methods
 src/core/minions/db-probe.ts	execute_raw	2
 src/core/minions/delegated-admission.ts	execute_raw	4
 src/core/minions/delegated-policy.ts	execute_raw	1

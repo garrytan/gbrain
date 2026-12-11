@@ -206,10 +206,23 @@ export async function runSyncStatus(engine: BrainEngine, args: string[]): Promis
   const ctx = cliRenderContext();
   // #6696 (A4): the capacity picture rides every status read (unthrottled), from the 60 s snapshot.
   // #6803 C4: one bounded wait per status read, shared with its notices; a slow snapshot reads unknown for this call only.
-  const { capacitySnapshotWithin, capacityNotices, CAPACITY_READ_WAIT_MS } = await import('../../core/persistence/capacity-snapshot.ts');
-  const { renderNotice } = await import('../../core/agent-output.ts');
-  const snapshot = await capacitySnapshotWithin(engine, Date.now() + CAPACITY_READ_WAIT_MS);
-  const notices = (await capacityNotices(engine, { throttle: false, snapshot })).map(notice => renderNotice(notice, ctx));
+  const [{ capacitySnapshotWithin, capacityNotices, peekCachedCapacitySnapshot, pausedOnlyCapacitySnapshot, CAPACITY_LOW_NOTICE_CODE, CAPACITY_READ_WAIT_MS }, { mutedNoticeCodes }, { fileSharedCapacityCache }, { renderNotice }] = await Promise.all([
+    import('../../core/persistence/capacity-snapshot.ts'),
+    import('../../core/notice-ledger.ts'),
+    import('../../cli/capacity-shared-cache.ts'),
+    import('../../core/agent-output.ts'),
+  ]);
+  const now = Date.now();
+  const muted = mutedNoticeCodes();
+  const lowMuted = muted.has(CAPACITY_LOW_NOTICE_CODE);
+  const freshCached = lowMuted ? peekCachedCapacitySnapshot(engine, now, { sharedCache: fileSharedCapacityCache }) : null;
+  const noticeSnapshot = lowMuted
+    ? (freshCached ?? await pausedOnlyCapacitySnapshot(engine, now, now + CAPACITY_READ_WAIT_MS))
+    : await capacitySnapshotWithin(engine, now + CAPACITY_READ_WAIT_MS, now, { sharedCache: fileSharedCapacityCache });
+  const snapshot = lowMuted && !freshCached
+    ? { ...noticeSnapshot, status: 'unknown' as const, low: [] }
+    : noticeSnapshot;
+  const notices = (await capacityNotices(engine, { throttle: false, snapshot: noticeSnapshot, muted })).map(notice => renderNotice(notice, ctx));
   // #6858 ask 6: commit→searchable / commit→embedded latency over 24 h (null for a source with no managed binding).
   const { readSyncFreshness, formatSyncFreshness } = await import('../../core/persistence/sync-freshness.ts');
   const [freshness = null] = await readSyncFreshness(engine, { sourceIds: [sourceId] }).catch(() => []);

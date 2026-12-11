@@ -29,7 +29,7 @@ import {
 } from '../shadow/seed-pieces.ts';
 import { probeSeedFingerprintContext } from '../shadow/seed-fingerprint-context.ts';
 import { SeedReadsLimitedError } from '../shadow/seed-reads.ts';
-import { readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedProgress, seedIncompletePath, seedPartialView, seedProgressPath, writeSeedIncomplete } from '../shadow/seed-progress.ts';
+import { isInterruptedRetirement, readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedProgress, seedIncompletePath, seedPartialView, seedProgressPath, writeSeedIncomplete } from '../shadow/seed-progress.ts';
 import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordEntryExists, seedRecordPath } from '../shadow/seed.ts';
 import { finishedSeedState } from '../shadow/status-document.ts';
 import { readShadowState } from '../shadow/state.ts';
@@ -373,13 +373,20 @@ class SeedRun {
       }
     }
     // The disk check runs before anything is opened or deleted.
-    const accepted = this.a.acceptedEstimate;
-    const sized = accepted ? { estimate: accepted, rows: accepted.relations.reduce((a, r) => a + r.remaining_rows, 0) } : await this.estimate(primary, load.addon);
-    if (sized.rows > PGLITE_WARN_ROWS && !hasCapability(primary, 'postgres_admin')) this.warn(PGLITE_NO_CAP_WARNING);
-    if (!this.a.json) this.err(`engine shadow: ${estimateLine(sized.estimate)}`);
-    const check = checkSeedDisk({ estimate: sized.estimate, free: this.free(this.storePath), skipDiskCheck: this.a.skipDiskCheck });
-    if (check.status !== 'ok') return this.diskFailure(check, sized.estimate);
-    if (check.skipped) this.warn(`${SKIP_DISK_CHECK_FLAG}: the disk check was skipped on request; the 1 GiB floor between pieces still applies`);
+    if (this.a.skipDiskCheck) {
+      if (this.a.acceptedEstimate) {
+        const rows = this.a.acceptedEstimate.relations.reduce((a, r) => a + r.remaining_rows, 0);
+        if (rows > PGLITE_WARN_ROWS && !hasCapability(primary, 'postgres_admin')) this.warn(PGLITE_NO_CAP_WARNING);
+      }
+      this.warn(`${SKIP_DISK_CHECK_FLAG}: the disk check was skipped on request; the 1 GiB floor between pieces still applies`);
+    } else {
+      const accepted = this.a.acceptedEstimate;
+      const sized = accepted ? { estimate: accepted, rows: accepted.relations.reduce((a, r) => a + r.remaining_rows, 0) } : await this.estimate(primary, load.addon);
+      if (sized.rows > PGLITE_WARN_ROWS && !hasCapability(primary, 'postgres_admin')) this.warn(PGLITE_NO_CAP_WARNING);
+      if (!this.a.json) this.err(`engine shadow: ${estimateLine(sized.estimate)}`);
+      const check = checkSeedDisk({ estimate: sized.estimate, free: this.free(this.storePath), skipDiskCheck: false });
+      if (check.status !== 'ok') return this.diskFailure(check, sized.estimate);
+    }
     if (this.a.reseed && !(await this.retireFinished(load.addon, seedRecordEntryExists(this.brain.dir) ? null : this.interruptedRetirement()))) return this.refuse('reseed_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --reseed --yes again.');
     if (this.a.restart) {
       if (!(await clearPartialStore(this.brain.dir, load.addon, retireHoldOf(this.deps), l => this.err(l)))) return this.refuse('restart_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --restart again.');
@@ -815,7 +822,7 @@ export function partialSeedRefusal(dir: string): { reason: string; message: stri
   }
   const s = view.summary;
   const what = s ? `a seed that did not finish (${s.tables_done}/${s.tables} tables, ${s.rows_copied} rows copied, last progress ${s.last_progress})` : `a seed that did not finish (${view.reason})`;
-  const retiring = view.state === 'orphaned' && (() => { const m = readSeedIncomplete(dir); return !!m && m !== 'damaged' && !!m.retiring; })();
+  const retiring = view.state === 'orphaned' && isInterruptedRetirement(dir);
   const fix = retiring
     ? 'An earlier --reseed --yes stopped before it moved the store: run gbrain engine shadow seed --reseed --yes to finish it.'
     : view.state === 'damaged_final'

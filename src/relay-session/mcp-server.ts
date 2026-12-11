@@ -5,7 +5,7 @@
  *
  * Strictly engine-free; zero src/relay/** or external npm runtime imports.
  */
-import { request as httpRequest } from 'node:http';
+import { createTailnetWhoIsResolver } from './tailnet-whois.ts';
 import type { RateLimiter } from '../mcp/rate-limit.ts';
 import {
   RELAY_V2_DEFAULT_MAX_BODY_BYTES,
@@ -39,6 +39,9 @@ import {
   type RelayV2SseLimits,
 } from './sse.ts';
 import type { RelayV2Store } from './store.ts';
+import { RelayV2ArtifactQuarantine } from './quarantine.ts';
+import { RelayV2Sweeper } from './sweeper.ts';
+import { RelayV2WebhookDispatcher, type DeliverWebhooksOnceOptions } from './webhooks.ts';
 import {
   RELAY_V2_DEFAULT_HOST,
   RELAY_V2_DEFAULT_PORT,
@@ -46,6 +49,17 @@ import {
   type RelayV2ListenerRouteClass,
   type RelayV2TailnetIdentity,
 } from './types.ts';
+import {
+  RELAY_V2_WORKER_MAX_BODY_BYTES,
+  RELAY_V2_WORKER_PREFIX,
+  RelayV2WorkerServer,
+} from './worker-server.ts';
+import {
+  ensureLocalUdsWorkerSecretAndGrant,
+  startWorkerUdsServer,
+  type LocalUdsWorkerGrantResult,
+  type WorkerUdsServerHandle,
+} from './worker-uds.ts';
 
 export const RELAY_V2_MCP_PATH = '/relay/v2/mcp' as const;
 export const RELAY_V2_SERVER_INFO = Object.freeze({ name: 'gbrain-relay-v2', version: '2' });
@@ -78,17 +92,21 @@ export interface RelayV2HttpHandlerOptions {
   expectedAudience?: string;
   maxBodyBytes?: number;
   pubsub?: RelayV2PubSub;
+  quarantine?: RelayV2ArtifactQuarantine;
+  ephemeralInjectedTokens?: Map<string, string>;
   driverBridges?: ReadonlyMap<string, RelayV2DriverExecutionBridge>;
   sseLimits?: Partial<RelayV2SseLimits>;
   waitCapMs?: number;
   dataVersionPollMs?: number;
   localInterfaceIps?: ReadonlySet<string>;
+  tailscaleSocketPath?: string;
   resolveTailnetIdentity?: (
     peerIp: string,
     peerPort?: number,
   ) => Promise<RelayV2TailnetIdentity | null> | RelayV2TailnetIdentity | null;
   rateLimiter?: RateLimiter;
   failedAuthLimiter?: RateLimiter;
+  enableWorkerRoutes?: boolean;
   now?: () => number;
 }
 
@@ -98,6 +116,16 @@ export interface RelayV2ServerOptions extends Omit<RelayV2HttpHandlerOptions, 'h
   requireCanary?: boolean;
   releaseSha?: string;
   idleTimeoutSeconds?: number;
+  enableSweeper?: boolean;
+  sweeperIntervalMs?: number;
+  enableWebhooks?: boolean;
+  webhookIntervalMs?: number;
+  webhookOptions?: Omit<DeliverWebhooksOnceOptions, 'now'>;
+  enableWorkerUds?: boolean;
+  workerUdsSocketPath?: string;
+  workerUdsSecretPath?: string;
+  workerUdsTargetId?: string;
+  workerUdsEnv?: Record<string, string | undefined>;
 }
 
 export interface RelayV2ServerHandle {
@@ -106,10 +134,16 @@ export interface RelayV2ServerHandle {
   listenerRouteClass: RelayV2ListenerRouteClass;
   mcpUrl: string;
   eventsUrlTemplate: string;
+  workerBaseUrl: string;
   releaseSha: string;
   configHash: string;
   pubsub: RelayV2PubSub;
   handler: RelayV2HttpHandler;
+  workerServer: RelayV2WorkerServer;
+  sweeper?: RelayV2Sweeper;
+  webhookDispatcher?: RelayV2WebhookDispatcher;
+  workerUds?: WorkerUdsServerHandle;
+  workerUdsGrant?: LocalUdsWorkerGrantResult;
   stop(): Promise<void>;
 }
 
@@ -144,16 +178,11 @@ function rpcResultResp(id: RpcId, result: unknown, protocolVersion: string): Res
 
 function hasForbiddenBrowserHeaders(headers: Headers): boolean {
   if (headers.has('origin')) return true;
-  for (const [name] of headers.entries()) {
+  for (const [name, value] of headers.entries()) {
     const lower = name.toLowerCase();
-    if (
-      lower === 'sec-fetch-site' ||
-      lower === 'sec-fetch-dest' ||
-      lower === 'sec-fetch-user' ||
-      lower === 'sec-fetch-mode'
-    ) {
-      return true;
-    }
+    if (!lower.startsWith('sec-fetch-')) continue;
+    if (lower !== 'sec-fetch-mode') return true;
+    if (value.trim().toLowerCase() !== 'cors') return true;
   }
   return false;
 }
@@ -225,91 +254,14 @@ function extractPathname(reqUrl: string): string | null {
 
 /**
  * Production fail-closed Tailscale LocalAPI WhoIs resolver over the local
- * tailscaled Unix domain socket. Returns null on any socket, timeout, HTTP,
- * or schema error so node-/tag-constrained tailnet grants fail closed.
+ * tailscaled Unix domain socket (delegated to hardened tailnet-whois.ts).
  */
 export function createDefaultTailnetIdentityResolver(opts: {
   socketPath?: string;
   timeoutMs?: number;
+  localInterfaceIps?: ReadonlySet<string>;
 } = {}): (peerIp: string, peerPort?: number) => Promise<RelayV2TailnetIdentity | null> {
-  const socketPath =
-    opts.socketPath ??
-    process.env.GBRAIN_RELAY_V2_TAILSCALE_SOCK ??
-    process.env.TAILSCALE_LOCALAPI_SOCK ??
-    '/var/run/tailscale/tailscaled.sock';
-  const timeoutMs = opts.timeoutMs ?? 2_000;
-  return async (peerIp: string, peerPort?: number): Promise<RelayV2TailnetIdentity | null> => {
-    const cleanIp = normalizeIpAddress(peerIp);
-    const addr =
-      peerPort !== undefined && Number.isInteger(peerPort) && peerPort > 0
-        ? (cleanIp.includes(':') ? '[' + cleanIp + ']:' + peerPort : cleanIp + ':' + peerPort)
-        : cleanIp;
-    return await new Promise<RelayV2TailnetIdentity | null>((resolve) => {
-      let settled = false;
-      const done = (val: RelayV2TailnetIdentity | null) => {
-        if (settled) return;
-        settled = true;
-        resolve(val);
-      };
-      try {
-        const req = httpRequest(
-          {
-            socketPath,
-            method: 'GET',
-            path: '/localapi/v0/whois?addr=' + encodeURIComponent(addr),
-            headers: { Host: 'local-tailscaled.sock' },
-            timeout: timeoutMs,
-          },
-          (res) => {
-            if (res.statusCode !== 200) {
-              res.resume();
-              done(null);
-              return;
-            }
-            const chunks: Buffer[] = [];
-            let total = 0;
-            res.on('data', (chunk: Buffer) => {
-              total += chunk.length;
-              if (total <= 65_536) chunks.push(chunk);
-            });
-            res.on('end', () => {
-              if (total > 65_536) {
-                done(null);
-                return;
-              }
-              try {
-                const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-                  Node?: { StableID?: unknown; ID?: unknown; Tags?: unknown };
-                };
-                const node = parsed?.Node;
-                const rawNodeId = node?.StableID ?? node?.ID;
-                const nodeId = typeof rawNodeId === 'string' || typeof rawNodeId === 'number' ? String(rawNodeId).trim() : '';
-                if (!nodeId) {
-                  done(null);
-                  return;
-                }
-                const tags = Array.isArray(node?.Tags)
-                  ? node.Tags.filter((t): t is string => typeof t === 'string')
-                  : [];
-                done({ node_id: nodeId, tags });
-              } catch { // silent-read-ok: malformed WhoIs payload fails closed
-                done(null);
-              }
-            });
-            res.on('error', () => done(null));
-          },
-        );
-        req.on('timeout', () => {
-          req.destroy();
-          done(null);
-        });
-        req.on('error', () => done(null));
-        req.end();
-      } catch { // silent-read-ok: local-API socket unavailable fails closed
-        done(null);
-      }
-    });
-  };
+  return createTailnetWhoIsResolver(opts);
 }
 
 export class RelayV2HttpHandler {
@@ -317,6 +269,9 @@ export class RelayV2HttpHandler {
   readonly listenerRouteClass: RelayV2ListenerRouteClass;
   readonly maxBodyBytes: number;
   readonly pubsub: RelayV2PubSub;
+  readonly quarantine: RelayV2ArtifactQuarantine;
+  readonly ephemeralInjectedTokens: Map<string, string>;
+  readonly workerServer: RelayV2WorkerServer;
   private readonly opts: RelayV2HttpHandlerOptions;
   private readonly rateLimiter: RateLimiter;
   private readonly failedAuthLimiter: RateLimiter;
@@ -339,11 +294,28 @@ export class RelayV2HttpHandler {
       funnel: opts.funnel,
     });
     this.resolveTailnetIdentity =
-      opts.resolveTailnetIdentity ??
-      (this.listenerRouteClass === 'tailnet' ? createDefaultTailnetIdentityResolver() : undefined);
+      this.listenerRouteClass === 'tailnet'
+        ? (opts.resolveTailnetIdentity ?? createDefaultTailnetIdentityResolver({ localInterfaceIps: opts.localInterfaceIps, socketPath: opts.tailscaleSocketPath }))
+        : undefined;
     const defaults = createDefaultRelayV2RateLimiters(this.now);
     this.rateLimiter = opts.rateLimiter ?? defaults.rateLimiter;
     this.failedAuthLimiter = opts.failedAuthLimiter ?? defaults.failedAuthLimiter;
+    this.quarantine = opts.quarantine ?? new RelayV2ArtifactQuarantine();
+    this.ephemeralInjectedTokens = opts.ephemeralInjectedTokens ?? new Map<string, string>();
+    this.workerServer = new RelayV2WorkerServer({
+      store: opts.store,
+      listenerRouteClass: this.listenerRouteClass,
+      expectedAudience: () => this.resolveExpectedAudience(),
+      pubsub: this.pubsub,
+      quarantine: this.quarantine,
+      ephemeralInjectedTokens: this.ephemeralInjectedTokens,
+      dataVersionPollMs: opts.dataVersionPollMs,
+      localInterfaceIps: opts.localInterfaceIps,
+      resolveTailnetIdentity: this.resolveTailnetIdentity,
+      rateLimiter: this.rateLimiter,
+      failedAuthLimiter: this.failedAuthLimiter,
+      now: this.now,
+    });
   }
 
   setPort(port: number): void {
@@ -352,6 +324,7 @@ export class RelayV2HttpHandler {
 
   shutdown(): void {
     this.stopping.abort();
+    this.workerServer.shutdown();
     this.sseTracker.shutdownAll();
   }
 
@@ -426,6 +399,10 @@ export class RelayV2HttpHandler {
       const eventsMatch = pathname.match(SESSION_EVENTS_RE);
       if (eventsMatch) {
         return await this.handleEventsRoute(req, eventsMatch[1]!, peerIp, peerPort, serverRef);
+      }
+
+      if (this.opts.enableWorkerRoutes !== false && pathname.startsWith(RELAY_V2_WORKER_PREFIX)) {
+        return await this.workerServer.handle(req, pathname, peerIp, peerPort, serverRef);
       }
 
       return jsonResp(404, { error: 'not_found', code: 'not_found' });
@@ -682,6 +659,7 @@ export class RelayV2HttpHandler {
         args: toolArgs,
         pubsub: this.pubsub,
         driverBridges: this.opts.driverBridges,
+        ephemeralInjectedTokens: this.ephemeralInjectedTokens,
         waitCapMs: this.opts.waitCapMs ?? RELAY_V2_MCP_WAIT_CAP_MS,
         dataVersionPollMs: this.opts.dataVersionPollMs,
         signal: AbortSignal.any([req.signal, this.stopping.signal]),
@@ -739,6 +717,7 @@ export class RelayV2HttpHandler {
         args: toolArgs,
         pubsub: this.pubsub,
         driverBridges: this.opts.driverBridges,
+        ephemeralInjectedTokens: this.ephemeralInjectedTokens,
         waitCapMs: this.opts.waitCapMs ?? RELAY_V2_MCP_WAIT_CAP_MS,
         dataVersionPollMs: this.opts.dataVersionPollMs,
         signal: AbortSignal.any([req.signal, this.stopping.signal]),
@@ -791,7 +770,7 @@ export function startRelayV2Server(opts: RelayV2ServerOptions): RelayV2ServerHan
   const server = Bun.serve({
     hostname,
     port,
-    maxRequestBodySize: handler.maxBodyBytes,
+    maxRequestBodySize: Math.max(handler.maxBodyBytes, RELAY_V2_WORKER_MAX_BODY_BYTES),
     idleTimeout: opts.idleTimeoutSeconds ?? 35,
     ...(opts.tls ? { tls: opts.tls } : {}),
     fetch: (req, srv) => {
@@ -809,17 +788,93 @@ export function startRelayV2Server(opts: RelayV2ServerOptions): RelayV2ServerHan
   const urlHost = hostname.includes(':') && !hostname.startsWith('[') ? '[' + hostname + ']' : hostname;
   const base = scheme + '://' + urlHost + ':' + boundPort;
 
+  let sweeper: RelayV2Sweeper | undefined;
+  if (opts.enableSweeper !== false) {
+    sweeper = new RelayV2Sweeper({
+      store: opts.store,
+      pubsub: handler.pubsub,
+      quarantine: handler.quarantine,
+      ephemeralInjectedTokens: handler.ephemeralInjectedTokens,
+      intervalMs: opts.sweeperIntervalMs,
+      now: opts.now,
+    });
+    sweeper.start();
+  }
+
+  let webhookDispatcher: RelayV2WebhookDispatcher | undefined;
+  if (opts.enableWebhooks !== false) {
+    webhookDispatcher = new RelayV2WebhookDispatcher({
+      store: opts.store,
+      intervalMs: opts.webhookIntervalMs,
+      now: opts.now,
+      ...(opts.webhookOptions ?? {}),
+    });
+    webhookDispatcher.start();
+  }
+
+  let workerUds: WorkerUdsServerHandle | undefined;
+  let workerUdsGrant: LocalUdsWorkerGrantResult | undefined;
+  let udsWorkerServer: RelayV2WorkerServer | undefined;
+  if (opts.enableWorkerUds) {
+    try {
+      workerUdsGrant = ensureLocalUdsWorkerSecretAndGrant(opts.store, {
+        env: opts.workerUdsEnv,
+        secretPath: opts.workerUdsSecretPath,
+        targetId: opts.workerUdsTargetId,
+        now: opts.now ? new Date(opts.now()) : undefined,
+      });
+      udsWorkerServer = new RelayV2WorkerServer({
+        store: opts.store,
+        listenerRouteClass: 'loopback',
+        expectedAudience: () => 'unix://gbrain-relay-v2',
+        pubsub: handler.pubsub,
+        quarantine: handler.quarantine,
+        ephemeralInjectedTokens: handler.ephemeralInjectedTokens,
+        dataVersionPollMs: opts.dataVersionPollMs,
+        now: opts.now,
+      });
+      workerUds = startWorkerUdsServer({
+        socketPath: opts.workerUdsSocketPath,
+        env: opts.workerUdsEnv,
+        maxBodyBytes: RELAY_V2_WORKER_MAX_BODY_BYTES,
+        idleTimeoutSeconds: opts.idleTimeoutSeconds ?? 35,
+        handle: (req, peerIp, peerPort, serverRef) => {
+          const pathname = extractPathname(req.url);
+          if (!pathname || !pathname.startsWith(RELAY_V2_WORKER_PREFIX)) {
+            return Promise.resolve(jsonResp(404, { error: 'not_found', code: 'not_found' }));
+          }
+          return udsWorkerServer!.handle(req, pathname, peerIp, peerPort, serverRef);
+        },
+      });
+    } catch (err) {
+      sweeper?.stop();
+      void webhookDispatcher?.stop();
+      void server.stop(true);
+      throw err;
+    }
+  }
+
   return {
     hostname,
     port: boundPort,
     listenerRouteClass,
     mcpUrl: base + RELAY_V2_MCP_PATH,
     eventsUrlTemplate: base + '/relay/v2/sessions/:session_id/events',
+    workerBaseUrl: base + '/relay/v2/worker',
     releaseSha,
     configHash,
     pubsub: handler.pubsub,
     handler,
+    workerServer: handler.workerServer,
+    ...(sweeper ? { sweeper } : {}),
+    ...(webhookDispatcher ? { webhookDispatcher } : {}),
+    ...(workerUds ? { workerUds } : {}),
+    ...(workerUdsGrant ? { workerUdsGrant } : {}),
     stop: async () => {
+      sweeper?.stop();
+      if (webhookDispatcher) await webhookDispatcher.stop();
+      udsWorkerServer?.shutdown();
+      if (workerUds) await workerUds.stop();
       handler.shutdown();
       await server.stop(true);
     },

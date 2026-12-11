@@ -90,11 +90,10 @@ test.each([
   expect(result.localStoreCreated).toBe(false);
 });
 
-test('a query value spelling the policy flag does not opt a legacy thin call into new routing', async () => {
+test('a query value spelling the policy flag is forwarded as query without manufacturing budget_policy', async () => {
   const result = await thinCall('postgres', ['--query', '--budget-policy', '--json']);
-  expect(result.exitCode).toBe(1);
-  expect(result.stderr).toContain('`gbrain recall` is not routable');
-  expect(result.calls).toEqual([]);
+  expect(result.exitCode).toBe(0);
+  expect(result.calls).toEqual([{ name: 'recall', arguments: { query: '--budget-policy', include_expired: false, limit: 50 } }]);
   expect(result.localStoreCreated).toBe(false);
 });
 

@@ -38,6 +38,7 @@ import { assertPhysicalRoot } from './physical-root.ts';
 import { isConnectorSourceKind } from './connector-identity.ts';
 import { MaintenanceWriteWait } from './maintenance-wait.ts';
 import { auditConflictsCommand, FILE_DRIFT_MESSAGE, liveFileDrift } from './drift-conflicts.ts';
+import { checkMaintenanceDriftAdmission } from './drift-classify.ts';
 import { lowerToDerivedTier, readDerivationDeclaration, recordTaintEdges, type DerivationDeclaration } from '../trust/taint.ts';
 import { derivationWriteTrust, raisePageLabelGuard, recordAgentPageLowering, storedPageTier } from '../trust/page-write.ts';
 import { sameInstantTies } from '../facts/claim-ties.ts';
@@ -209,7 +210,10 @@ async function prepareMaintenanceAdmission(engine: BrainEngine, authority: Maint
   // exists, so a producer that runs every cycle stops adding a conflict receipt per cycle. A replay above still returns its receipt.
   if (file && authority.binding && snapshot && !snapshot.page.deleted_at) {
     const live = await liveFileDrift(engine, authority.writer.sourceId, slug, snapshot);
-    if (live.still_present === true) throw maintenanceDriftRefusal(authority.writer.sourceId, slug);
+    if (live.still_present === true && await checkMaintenanceDriftAdmission(engine, {
+      sourceId: authority.writer.sourceId, sourceIncarnation: authority.writer.sourceIncarnation,
+      binding: authority.binding, slug, intent, snapshot, livePath: live.path ?? null,
+    }) === 'refuse') throw maintenanceDriftRefusal(authority.writer.sourceId, slug);
     // #6696 (A12): the recorded canonical file is gone, so publication would refuse source_changed; refuse before a request exists.
     if (live.reason === CANONICAL_FILE_MISSING && !PUBLISHES_WITHOUT_FILE.has(String(intent.kind))) throw maintenanceGhostRefusal(authority.writer.sourceId, slug);
   }

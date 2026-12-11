@@ -73,6 +73,7 @@ describe('self-routing handlers reach their MCP op without opening an engine', (
     [['whoknows', 'example topic'], 'find_experts'],
     [['founder', 'scorecard', 'example-co'], 'find_trajectory'],
     [['recall', '--grep', 'needle', '--json'], 'recall'],
+    [['recall', '--query', 'example', '--json'], 'recall'],
   ];
 
   beforeAll(() => {
@@ -113,7 +114,6 @@ describe('commands with no engine-free path refuse with a pinpoint hint', () => 
   const refused: Array<[string[], string]> = [
     [['advisor'], '`advisor` MCP tool'],
     [['export'], 'Run `gbrain export` on the host'],
-    [['recall', '--query', 'example'], '--budget-policy facts_first'],
     [['schema', 'stats'], 'schema_stats'],
   ];
 

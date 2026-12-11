@@ -101,7 +101,7 @@ reviews and approves consent. Secret recovery alone establishes neither step.
 The client initiates authorization and owns its verifier. Public PKCE uses
 `token_endpoint_auth_method: none` and has no secret. Confidential PKCE uses the
 client's actual POST/Basic method and a protected secret delivery. An
-`OAuthClientSetup` file is not a machine handoff for `gbrain connect`.
+`OAuthClientSetup` file is not a machine handoff for `gbrain connect`. On `codex` and `claude-code` machine handoffs, pass `--headers-helper` to `gbrain connect ... --install` to write `http_headers_helper` / `headersHelper` backed by `gbrain connect headers-helper` and GBrain's mode-0600 store instead of an inline bearer token.
 
 Verify the connection with an authenticated call from the native harness, such
 as reading `gbrain://capabilities`. For an authorized memory round trip, follow

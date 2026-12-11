@@ -405,7 +405,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "context": {
         "type": "number",
         "appliesWith": "grep",
-        "description": "Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5).",
+        "description": "Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, max 5).",
         "fullSurfaceOnly": true
       },
       "include_deleted": {
@@ -1085,6 +1085,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "write",
     "area": "pages",
+    "cliHints": {
+      "name": "edit",
+      "positional": [
+        "slug"
+      ]
+    },
     "effect": "brain",
     "destructive": false
   },
@@ -4766,6 +4772,9 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": true,
     "agentCallable": true,
     "outputRedaction": "no_stored_text",
+    "cliHints": {
+      "name": "capabilities"
+    },
     "annotations": {
       "title": "capabilities (what this connection can call)",
       "readOnlyHint": true

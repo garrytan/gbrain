@@ -46,6 +46,7 @@ export const isKnownOpFlag = (op: OperationMeta, tok: string | undefined): boole
   if (raw === 'json' || raw === 'dry_run' || raw === 'source' || raw === 'explain' || raw === 'help') {
     return true;
   }
+  if (op.name === 'edit_page' && (raw === 'edits_file' || raw === 'section_file')) return true;
   if (op.params[raw]) return true;
   if (raw.startsWith('no_') && op.params[raw.slice(3)]?.type === 'boolean') return true;
   return false;

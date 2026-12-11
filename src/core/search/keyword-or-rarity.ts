@@ -102,3 +102,34 @@ export async function rankOrFallbackByRarity<R>(args: {
     .slice(0, args.limit)
     .map(e => e.row);
 }
+
+/** Strict keyword hits strictly below this threshold allow bounded rare-term tail admission into the reranker pool (GST-6233). */
+export const RARE_LEX_STRICT_THRESHOLD = 5;
+
+/** Maximum rare-term lexical candidates admitted into reserved tail slots of the reranker input pool (GST-6233). */
+export const RARE_LEX_MAX_CANDIDATES = 6;
+
+/**
+ * Select bounded `keyword_relaxed` candidates (already ordered by
+ * `rankOrFallbackByRarity`) for reserved tail slots of the reranker input
+ * pool without voting in RRF (preserving #3617's LongMemEval guard).
+ */
+export function selectRareLexRerankCandidates<R extends { slug: string; source_id?: string; keyword_relaxed?: boolean }>(args: {
+  relaxedCandidates: readonly R[];
+  existingPageKeys: ReadonlySet<string>;
+  maxCandidates?: number;
+}): R[] {
+  const cap = Math.max(0, args.maxCandidates ?? RARE_LEX_MAX_CANDIDATES);
+  if (cap === 0 || args.relaxedCandidates.length === 0) return [];
+  const picked: R[] = [];
+  const seen = new Set(args.existingPageKeys);
+  for (const row of args.relaxedCandidates) {
+    if (picked.length >= cap) break;
+    if (row.keyword_relaxed !== true) continue;
+    const key = `${row.source_id ?? 'default'}:${row.slug}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    picked.push(row);
+  }
+  return picked;
+}

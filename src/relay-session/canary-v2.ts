@@ -39,7 +39,10 @@ import {
   buildEnvSecretNeedles,
   relayV2Sanitize,
 } from './sanitize.ts';
+import { buildCleanHarnessEnv } from './drivers/acp-stdio.ts';
+import { runCanaryWorkerQuarantineCheck } from './quarantine.ts';
 import { openRelayV2Store, type RelayV2Store } from './store.ts';
+import { resolveWorkerUdsPath } from './worker-uds.ts';
 import {
   RELAY_V1_TOKEN_PREFIX,
   RELAY_V2_DEFAULT_CANARY_TTL_HOURS,
@@ -89,6 +92,7 @@ const FORBIDDEN_ENGINE_IDENT_RE = new RegExp(`\\b${'Brain' + 'Engine'}\\b`);
  */
 const ALLOWED_EXTERNAL_EXACT = new Set<string>([
   'src/core/fs-durable.ts',
+  'src/core/spawn.ts',
   'src/core/timing-safe.ts',
   'src/core/secret-scan.ts',
   'src/core/page-size-policy.ts',
@@ -629,7 +633,7 @@ export function collectRelayV2FullClosureDigests(
     }
   }
 
-  for (const extra of ['src/core/timing-safe.ts', 'src/core/url-redact.ts', 'src/mcp/rate-limit.ts', 'src/version.ts', 'src/commands/relay-v2.ts']) {
+  for (const extra of ['src/core/spawn.ts', 'src/core/timing-safe.ts', 'src/core/url-redact.ts', 'src/core/env-trust.ts', 'src/mcp/rate-limit.ts', 'src/version.ts', 'src/commands/relay.ts', 'src/commands/relay-v2.ts', 'src/commands/relay-v2-worker.ts']) {
     if (existsSync(join(repoRoot, extra))) {
       paths.add(extra);
     }
@@ -1331,6 +1335,21 @@ export async function runRelayV2Canary(opts: RunRelayV2CanaryOpts = {}): Promise
     const sanRes = runCanarySanitizerCheck(canaryEnv, nowMs);
     sentinelBytesLeaked += sanRes.leakedBytes;
     checks.push(sanRes.check);
+
+    // 5. PR 3 worker quarantine (zero SQLite/WAL on rejected secret), clean harness env & <=96B UDS guard.
+    const workerRes = runCanaryWorkerQuarantineCheck({
+      dbPath: v2DbPath,
+      scratchDir: scratch,
+      nowMs,
+      buildCleanEnv: (h, baseEnv) => buildCleanHarnessEnv({ harnessId: h, baseEnv }),
+      resolveUdsPath: (o) => resolveWorkerUdsPath(o),
+    });
+    sentinelBytesLeaked += workerRes.sentinelBytesLeaked;
+    checks.push({
+      name: 'worker_quarantine_clean_env_and_uds',
+      passed: workerRes.passed,
+      detail: workerRes.detail,
+    });
 
     const sentinelVerified = Boolean(sentinel?.bound && sentinel.positiveControlVerified);
     checks.push({

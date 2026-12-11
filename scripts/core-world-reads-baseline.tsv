@@ -507,6 +507,8 @@ src/core/hardened-git.ts	fs_import	1	W7: filesystem boundary moves to the local 
 src/core/hardened-git.ts	process_env	2	W6: settings plane out of the core
 src/core/hardened-git.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/harness/credentials.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/harness/headers-helper.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/harness/headers-helper.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/harness/install.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/harness/install.ts	process_env	3	W6: settings plane out of the core
 src/core/harness/install.ts	spawn_import	1	W7: process-wide effects move to src/cli

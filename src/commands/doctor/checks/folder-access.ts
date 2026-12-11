@@ -99,9 +99,9 @@ async function storeMismatch(engine: BrainEngine, sources: string[]): Promise<Ch
       why: 'Previews moving the folder rules to the store this host sees; writes nothing without --yes.', verify: doctorVerify(name), docs: 'docs/guides/error-codes.md#access_policy_store_mismatch' } };
 }
 
-async function guarded(name: string, run: (engine: BrainEngine, sources: string[]) => Promise<Check>, engine: BrainEngine, sources: string[] | null): Promise<Omit<Check, 'name'>> {
-  const { name: _name, ...check } = sources === null || sources.length
-    ? await run(engine, sources ?? []).catch(error => checkError(name, `run ${name}`, error))
+async function guarded(name: string, run: (engine: BrainEngine, sources: string[]) => Promise<Check>, engine: BrainEngine, sources: string[]): Promise<Omit<Check, 'name'>> {
+  const { name: _name, ...check } = sources.length
+    ? await run(engine, sources).catch(error => checkError(name, `run ${name}`, error))
     : infoCheck(name, 'Not applicable: no source has a folder rule.', 'not_applicable');
   return check;
 }
@@ -121,7 +121,17 @@ async function runFolderAccess(ctx: DoctorContext): Promise<Check[]> {
       infoCheck('access_policy_store_mismatch', skipped, 'unknown'),
     ];
   }
-  const sources = await policySources(engine).catch(() => null);
+  let sources: string[];
+  try {
+    sources = await policySources(engine);
+  } catch (error) {
+    return [
+      checkError('access_policy_pending', 'read folder access policy inventory', error),
+      checkError('access_policy_widening_held', 'read folder access policy inventory', error),
+      checkError('access_policy_invalid', 'read folder access policy inventory', error),
+      checkError('access_policy_store_mismatch', 'read folder access policy inventory', error),
+    ];
+  }
   const checks: Check[] = [];
   checks.push({ name: 'access_policy_pending', ...await guarded('access_policy_pending', pending, engine, sources) });
   checks.push({ name: 'access_policy_widening_held', ...await guarded('access_policy_widening_held', held, engine, sources) });

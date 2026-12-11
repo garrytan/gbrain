@@ -32,7 +32,7 @@ export function gitGapScanTimeoutMs(): number {
  */
 export const DOCTOR_GIT_GAP_NEWEST = 800;
 
-type SourceTotals = Pick<GitGapCensus, 'source_id' | 'complete' | 'pages' | 'live_pages' | 'newest' | 'newest_since' | 'states' | 'declared' | 'worktree'>;
+type SourceTotals = Pick<GitGapCensus, 'source_id' | 'complete' | 'pages' | 'live_pages' | 'newest' | 'newest_since' | 'states' | 'declared' | 'worktree'> & { rederive_hidden?: number };
 
 /**
  * The doctor's newest-pages census of one source, read once per run: a complete census is kept in the run's memo, so
@@ -50,10 +50,14 @@ export async function doctorGitGapCensus(engine: BrainEngine, sourceId: string, 
 }
 
 /** What a doctor census covered: every live page, or the newest window back to its oldest `updated_at`. */
-export function censusWindow(source: Pick<GitGapCensus, 'complete' | 'pages' | 'live_pages' | 'newest_since'>): string {
-  if (!source.complete) return `PARTIAL, ${source.pages} of ${source.live_pages} live page(s) read`;
-  if (source.pages >= source.live_pages) return `${source.live_pages} live page(s)`;
-  return `checked the ${source.pages} most recently changed of ${source.live_pages} live page(s), back to ${source.newest_since}`;
+export function censusWindow(source: Pick<GitGapCensus, 'complete' | 'pages' | 'live_pages' | 'newest_since'> & { rederive_hidden?: number }): string {
+  const hidden = source.rederive_hidden ?? 0;
+  const hiddenNote = hidden > 0 ? ` (${hidden} waiting for re-derivation)` : '';
+  if (!source.complete) return `PARTIAL, ${source.pages} of ${source.live_pages} live page(s) read${hiddenNote}`;
+  if (source.pages >= source.live_pages - hidden) {
+    return hidden > 0 ? `${source.live_pages} live page(s) (${source.pages} compared, ${hidden} waiting for re-derivation)` : `${source.live_pages} live page(s)`;
+  }
+  return `checked the ${source.pages} most recently changed of ${source.live_pages} live page(s), back to ${source.newest_since}${hiddenNote}`;
 }
 
 const nonzero = (record: Record<string, number>) => Object.entries(record).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(', ') || 'no pages';
@@ -70,8 +74,8 @@ async function runDbAheadOfGit(ctx: DoctorContext): Promise<Check[]> {
     for (const row of withCheckout) {
       if (Date.now() >= deadlineAt) { unread.push(row.id); continue; }
       try {
-        const { source_id, complete, pages, live_pages, newest, newest_since, states, declared, worktree } = await doctorGitGapCensus(engine, row.id, deadlineAt);
-        sources.push({ source_id, complete, pages, live_pages, newest, newest_since, states, declared, worktree });
+        const { source_id, complete, pages, live_pages, rederive_hidden, newest, newest_since, states, declared, worktree } = await doctorGitGapCensus(engine, row.id, deadlineAt);
+        sources.push({ source_id, complete, pages, live_pages, ...(rederive_hidden > 0 ? { rederive_hidden } : {}), newest, newest_since, states, declared, worktree });
       } catch (error) {
         errors.push({ source_id: row.id, message: error instanceof Error ? error.message : String(error) });
       }

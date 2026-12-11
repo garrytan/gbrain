@@ -61,15 +61,12 @@ WITH RECURSIVE rn AS (
 )
 UPDATE write_gate_holds w SET page_id = d.bound, page_candidates = CASE WHEN d.bound IS NULL THEN d.cands END
   FROM decided d WHERE w.id = d.id AND (d.bound IS NOT NULL OR cardinality(d.cands) > 0);
-WITH keeper AS (
-  SELECT DISTINCT ON (source_id, page_id, fingerprint, detector_version) id, source_id, page_id, fingerprint, detector_version, payload, status, tier, reason_families, reasons, detector_error
-    FROM write_gate_holds WHERE page_id IS NOT NULL ORDER BY source_id, page_id, fingerprint, detector_version, id
+WITH grouped AS (
+  SELECT id, seen_count, last_seen_at,
+    min(id) OVER (PARTITION BY source_id, page_id, fingerprint, detector_version, kind, payload, status, tier, reason_families, reasons, detector_error, decided_by, decided_at, write_origin) AS keep_id
+    FROM write_gate_holds WHERE page_id IS NOT NULL
 ), twin AS (
-  SELECT k.id AS keep_id, w.id AS twin_id, w.seen_count, w.last_seen_at
-    FROM keeper k JOIN write_gate_holds w ON w.source_id = k.source_id AND w.page_id = k.page_id AND w.fingerprint = k.fingerprint
-      AND w.detector_version = k.detector_version AND w.id <> k.id
-   WHERE w.payload = k.payload AND w.status = k.status AND w.tier = k.tier AND w.reason_families = k.reason_families
-     AND w.reasons = k.reasons AND w.detector_error = k.detector_error
+  SELECT keep_id, id AS twin_id, seen_count, last_seen_at FROM grouped WHERE id <> keep_id
 ), summed AS (
   UPDATE write_gate_holds k SET seen_count = k.seen_count + t.seen, last_seen_at = GREATEST(k.last_seen_at, t.last_seen)
     FROM (SELECT keep_id, SUM(seen_count)::integer AS seen, MAX(last_seen_at) AS last_seen FROM twin GROUP BY keep_id) t WHERE k.id = t.keep_id

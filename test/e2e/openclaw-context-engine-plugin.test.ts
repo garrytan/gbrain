@@ -165,4 +165,70 @@ describe('openclaw-context-engine plugin entry', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('does not log spurious workspaceDir warnings on multi-agent prepareSubagentSpawn probes while preserving main-turn diagnostics (GST-6162)', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-plugin-multiagent-spawn-'));
+    try {
+      mkdirSync(join(tmp, 'ops'));
+      writeFileSync(join(tmp, 'ops', 'tasks.md'), '## Today\n- [ ] multi-agent-turn-canary\n');
+      const warnings: string[] = [];
+      const factories = new Map<string, (ctx?: Record<string, unknown>) => any>();
+      const multiAgentConfig = {
+        agents: {
+          list: [{ id: 'main' }, { id: 'ops' }],
+        },
+      };
+      pluginEntry.register({
+        config: multiAgentConfig,
+        logger: { warn: (message: string) => { warnings.push(message); } },
+        registerContextEngine: (id: string, fn: (ctx?: Record<string, unknown>) => any) => {
+          factories.set(id, fn);
+        },
+      });
+
+      // OpenClaw's prepareSubagentSpawn / onSubagentEnded resolves the context engine with no workspaceDir
+      // on multi-agent hosts where global config.workspaceDir is intentionally omitted.
+      const parentSession = 'agent:main:cron:daily';
+      const childSession = 'agent:main:subagent:child-1';
+      for (const [, factory] of factories) {
+        const spawnEngine = factory({ config: multiAgentConfig });
+        await spawnEngine.prepareSubagentSpawn?.({
+          parentSessionKey: parentSession,
+          childSessionKey: childSession,
+          contextMode: 'isolated',
+        });
+        await spawnEngine.onSubagentEnded?.({
+          childSessionKey: childSession,
+        });
+      }
+      expect(warnings).toHaveLength(0);
+
+      // Normal main turn supplying per-agent workspaceDir works with 0 warnings.
+      const mainFactory = factories.get('gbrain-context-engine')!;
+      const normalTurn = await mainFactory({ workspaceDir: tmp }).assemble({
+        sessionId: 'main-normal',
+        messages: [{ role: 'user', content: 'hello' }],
+      });
+      expect(normalTurn.systemPromptAddition).toContain('multi-agent-turn-canary');
+      expect(warnings).toHaveLength(0);
+
+      // A misconfigured main turn that actually executes assemble()/compact()/unfold() without workspaceDir
+      // MUST still warn (once per engine instance) and surface the unavailability reason in systemPromptAddition.
+      const brokenTurnEngine = mainFactory({ config: multiAgentConfig });
+      expect(warnings).toHaveLength(0);
+      const brokenAssemble = await brokenTurnEngine.assemble({
+        sessionId: 'main-broken',
+        messages: [{ role: 'user', content: 'hello' }],
+      });
+      expect(brokenAssemble.systemPromptAddition).toContain('No brain source was selected');
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('No brain source was selected');
+      expect(await brokenTurnEngine.compact({ sessionId: 'main-broken', sessionFile: '/unused' })).toEqual({
+        ok: false, compacted: false, reason: 'workspace-unavailable',
+      });
+      expect(warnings).toHaveLength(1);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

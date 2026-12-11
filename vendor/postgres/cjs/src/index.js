@@ -277,6 +277,7 @@ function Postgres(a, b) {
       if (c.reserved !== reservation)
         return
       c.reserved = null
+      c.queue !== ended && move(c, ended)
       reservation.reject(Errors.generic('CONNECTION_CLOSED', 'Connection was discarded'))
       c.terminate()
     }
@@ -430,6 +431,9 @@ function Postgres(a, b) {
       && (sql.options.transaction_pipeline > sql.options.max_pipeline || sql.options.max_pipeline > 0)
       ? options.early
       : null
+    const signal = typeof options === 'object' && options ? options.signal : null
+    if (signal && signal.aborted)
+      throw Errors.generic('57014', 'canceling statement due to user request')
     typeof options === 'object' && (options = options.mode || '')
     let savepoints = 0
       , connection
@@ -438,16 +442,31 @@ function Postgres(a, b) {
       , firstSeen = false
       , held = false
       , written
+      , entered = false
+      , onAbort
 
+    const begun = sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
+    if (signal) {
+      onAbort = () => {
+        if (!connection) {
+          begun.cancel().catch(() => {})
+        } else if (!entered && connection.reserved) {
+          connection.reserved.discard()
+        }
+      }
+      if (signal.aborted) onAbort()
+      else signal.addEventListener('abort', onAbort, { once: true })
+    }
     try {
-      const begun = sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
       if (!first && !early) {
         await begun
+        entered = true
         return await raceClose(scope(connection, fn))
       }
       await Promise.race([new Promise(resolve => written = resolve), begun])
       opening = begun.then(() => { opening = null })
       opening.catch(() => { /* each held statement rejects with BEGIN's error */ })
+      entered = true
       const ran = raceClose(scope(connection, fn))
       const [opened, result] = await Promise.allSettled([begun, ran])
       if (opened.status === 'rejected')
@@ -457,6 +476,8 @@ function Postgres(a, b) {
       return result.value
     } catch (error) {
       throw error
+    } finally {
+      signal && onAbort && signal.removeEventListener('abort', onAbort)
     }
 
     // GBrain (#7358): the close handler leaves the connection when the transaction settles; left in place, it kept the
@@ -575,6 +596,9 @@ function Postgres(a, b) {
     if (ending)
       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
 
+    if (query.cancelled)
+      return
+
     // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
     // connection and the rest close through idle_timeout instead of each being touched in turn.
     if (open.length)
@@ -583,7 +607,7 @@ function Postgres(a, b) {
     if (closed.length)
       return connect(closed.shift(), query)
 
-    busy.length
+    busy.length && !(query.options && query.options.onexecute)
       ? go(busy.shift(), query)
       : queries.push(query)
   }
@@ -677,14 +701,25 @@ function Postgres(a, b) {
 
     let max = Math.ceil(queries.length / (connecting.length + 1))
       , ready = true
+      , executed = false
 
     while (ready && queries.length && max-- > 0) {
+      if (queries.peek().cancelled) {
+        queries.shift()
+        continue
+      }
+      if (executed && (queries.peek().reserve || queries.peek().options && queries.peek().options.onexecute))
+        break
       const query = queries.shift()
       if (query.reserve)
         return query.reserve(c)
 
+      executed = true
       ready = c.execute(query)
     }
+
+    if (!executed)
+      return move(c, open)
 
     ready
       ? move(c, busy)

@@ -8,5 +8,24 @@ import type { BrainEngine } from '../../core/engine.ts';
 
 export async function run(engine: BrainEngine, args: string[]): Promise<void> {
   const { runLoops } = await import('../../commands/loops.ts');
+  const { isThinClient, loadConfig } = await import('../../core/config.ts');
+  const cfg = loadConfig();
+  if (isThinClient(cfg)) {
+    const { getCliOptions } = await import('../../core/cli-options.ts');
+    const { DEFAULT_READ_WALLCLOCK_MS } = await import('../../core/cli-socket/protocol.ts');
+    const timeoutMs = getCliOptions().timeoutMs ?? DEFAULT_READ_WALLCLOCK_MS;
+    await runLoops(null, args, {
+      thinClient: true,
+      remoteMcpUrl: cfg!.remote_mcp!.mcp_url,
+      call: async (tool, params) => {
+        const { callRemoteTool, unpackToolResult } = await import('../../core/mcp-client.ts');
+        const raw = await callRemoteTool(cfg!, tool, params, { timeoutMs });
+        const { checkHostHonoredParams } = await import('../source-scope.ts');
+        checkHostHonoredParams({ name: tool, params: Object.fromEntries(Object.keys(params).map(k => [k, {}])) } as never, params, raw);
+        return unpackToolResult(raw);
+      },
+    });
+    return;
+  }
   await runLoops(engine, args);
 }

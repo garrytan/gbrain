@@ -60,6 +60,7 @@ import {
 import { lockRenewalAudit } from '../audit/lock-renewal-audit.ts';
 import { loadavg, cpus } from 'os';
 import { monitorEventLoopDelay } from 'perf_hooks';
+import { recoverClaimAfterError } from './claim-readback.ts';
 import { isRetryableConnError, isServerRefusingConnections, isVanishedSocketError } from '../retry-matcher.ts';
 import { reconnectAfterConnectionError as reconnectEngineAfterConnError } from './reconnect.ts';
 import { LocalConfigurationError, isLocalConfigurationError } from './configuration-error.ts';
@@ -850,6 +851,7 @@ export class MinionWorker extends EventEmitter {
           const lockToken = `${this.workerId}:${randomUUID()}`;
           this.idleWaiter.claimStarted();
           let job: MinionJob | null;
+          let claimConnError = false;
           try {
             const claim = this.queue.claim(
               lockToken,
@@ -857,7 +859,11 @@ export class MinionWorker extends EventEmitter {
               this.opts.queue,
               this.registeredNames,
               { excludeWatchdogSuspects: this.inFlight.size > 0, suspectWaitMs: this.suspectOverdue ? this.opts.watchdogSuspectWaitMs : undefined, excludeNames: claimExclusions(this.opts, [...this.inFlight.values()].map(f => f.job.name)) },
-            ).then(claimed => {
+            ).catch(error => recoverClaimAfterError(
+              this.engine, this.opts.queue, lockToken, this.opts.lockDuration, error,
+              () => this.reconnectAfterConnectionError('claim', error),
+              () => { claimConnError = true; },
+            )).then(claimed => {
               if (claimed) {
                 this.executions.set(lockToken, { job: claimed, lockToken, stopped: true });
                 if (this.configurationDrainFinished) {
@@ -878,18 +884,10 @@ export class MinionWorker extends EventEmitter {
               break;
             }
             this.pendingClaim = null;
-            // issue #1678 (Codex #1): a reaped pooler socket / nulled instance
-            // pool throws a retryable conn error here. Blind-retrying claim is
-            // UNSAFE — if the UPDATE...RETURNING committed but the connection
-            // died before the row reached us, a retry would claim a SECOND
-            // job (invisible active job, no renewal, later stall). So instead:
-            // reconnect once and let the NEXT poll tick re-claim against a live
-            // pool. Non-retryable errors propagate (real bug → PM restart). A vanished
-            // local socket or a server refusing connections is the same lost connection (#9540).
-            if (!isRetryableConnError(e) && !isVanishedSocketError(e) && !isServerRefusingConnections(e)) throw e;
-            const msg = e instanceof Error ? e.message : String(e);
-            console.error(`[worker] claim hit a connection error; reconnecting, retry on next tick: ${msg}`);
-            await this.reconnectAfterConnectionError('claim', e);
+            throw e;
+          }
+
+          if (!job && claimConnError) {
             await new Promise(resolve => setTimeout(resolve, this.opts.pollInterval));
             continue;
           }
