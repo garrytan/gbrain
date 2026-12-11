@@ -63,10 +63,16 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
      rust-owner-ipc-frames 22/0; red: refusal off 21/1 (put sent); old client 21/1 (put sent, stored_slug on frames).
    - Regression: slug-normalize served/config 25/0; repair-slug-spelling, stored-slug-spellings, slug-spelling-repair-reads,
      legacy-slug-spellings-doctor, page-delete-slug-stores served/config all green.
-   - rust-owner-ipc-audience-takeover.serial 7/1 ('a remote whole operation handed over ...', member_mismatch): fails at
-     275674bf42 too (before N7) and on trunk TS + lane addon; trunk addon build running to attribute it.
-6. Gates, tallies, READY: not started. 7. Unit B merge/resume: not started.
+   - rust-owner-ipc-audience-takeover.serial 7/1 ('a remote whole operation handed over ...', member_mismatch): TRUNK
+     failure, not the lane: fails on 39bb3153b0 TS + an addon built from 39bb3153b0 (md5 5d4c1781b004ed43656f6395ec085ac7).
+6. Gates (head c3321a267e, addon md5 8243592668ce687762b295fb1e7e2401; Rust unchanged since 049d02fe4c):
+   cargo stored_slug_writes 10/0; gbrain-store --lib 1966/0 (6 ignored); clippy -D warnings 0; fmt drift only the 5 trunk
+   files. slug-normalize 25/0 x5; served claim 14/0; unit claim 4/0; remote-admit 35/0; owner-ipc-remote 16/0;
+   owner-ipc-frames 22/0; typecheck 0; check:regen-all fresh (25). Size vs 39bb3153b0: 32 files +1615/-204;
+   non-test (r12 filter: src + gbrain-store/src + changelog.d, minus seed/tests.rs, test_support.rs) 20 files +319/-113.
+   Tally: full rust-tally.ts --write (PG arm) running, log /var/tmp/mu17/tally-final.log; then managed row per file.
+7. Unit B merge/resume: not started.
 
 ## Resume
 1. cd /var/tmp/wt-mu17 (detached at the mu-slug-exact head); rebuild addon with `bun run rust:build` if Rust changed.
-2. Continue at step 6 (gates); commit one finding per commit; `git push origin HEAD:vorflux/mu-slug-exact` (ff).
+2. Continue at step 6 (tally commit, then READY); commit one finding per commit; `git push origin HEAD:vorflux/mu-slug-exact` (ff).
