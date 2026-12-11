@@ -167,7 +167,10 @@ export const hiddenCitationCut = (p: object): boolean => cutCalls.has(p);
 const hitKey = (row: SearchResult) => `${row.page_id}\0${row.chunk_index}\0${row.chunk_source}\0${typeof row.chunk_text === 'string' ? row.chunk_text : ''}`;
 
 export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown>, rows: SearchResult[]): Promise<SearchResult[]> {
-  if (ctx.remote === false || rows.length === 0) return rows;
+  if (rows.length === 0) return rows;
+  // Vega n23: a trusted local read keeps every row, but an operator's `--as <member>` preview (its caller access applies
+  // the remote read policy) shows what that member sees.
+  if (ctx.remote === false && !ctx.applyRemoteReadPolicy && !(await import('./private-visibility.ts')).currentCallerAccess().applyRemoteReadPolicy) return rows;
   const passed = passedHits.get(p) ?? new Set<string>();
   passedHits.set(p, passed);
   const fresh = rows.filter(r => !passed.has(hitKey(r)));
