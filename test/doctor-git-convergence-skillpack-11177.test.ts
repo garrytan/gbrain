@@ -346,4 +346,71 @@ describe('#11177 git_convergence includes untracked skillpack bundle files', () 
     expect(check!.fix?.argv).toContain('skillpack.json');
     expect(check!.fix?.argv).toContain('skills/zeta-skill/SKILL.md');
   }), 120_000);
+
+  test('withholds fix when an explicit declared skill file is missing, git-ignored, or replaced by a directory', () => withBrain('pglite', async ({ engine, home }) => {
+    const repo = makeRepo(home, 'missingexp');
+    mkdirSync(join(repo.root, 'skills', 'seed-skill'), { recursive: true });
+    writeFileSync(join(repo.root, 'skills', 'seed-skill', 'SKILL.md'), 'Seed.\n');
+    writeFileSync(join(repo.root, '.gitignore'), 'skills/new-skill/ignored.md\n');
+    writeFileSync(join(repo.root, 'skillpack.json'), JSON.stringify({
+      name: 'missing-pack',
+      brain_resident: true,
+      skills: ['skills/seed-skill'],
+      shared_skills: { schema_version: 2, skills: [{ name: 'seed-skill', revision: 'r1', files: [{ path: 'skills/seed-skill/SKILL.md' }] }] },
+    }) + '\n');
+    git(repo.root, 'add', '.');
+    git(repo.root, 'commit', '-q', '-m', 'Seed');
+    git(repo.root, 'push', '-q', 'origin', 'HEAD');
+
+    await bindSource(engine, 'default', repo);
+    await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+    harden(repo);
+
+    mkdirSync(join(repo.root, 'skills', 'new-skill', 'replaced-dir'), { recursive: true });
+    writeFileSync(join(repo.root, 'skills', 'new-skill', 'SKILL.md'), 'New.\n');
+    writeFileSync(join(repo.root, 'skills', 'new-skill', 'ignored.md'), 'Ignored.\n');
+    writeFileSync(join(repo.root, 'skills', 'new-skill', 'replaced-dir', 'child.md'), 'Child.\n');
+    writeFileSync(join(repo.root, 'skillpack.json'), JSON.stringify({
+      name: 'missing-pack',
+      brain_resident: true,
+      skills: ['skills/seed-skill', 'skills/new-skill'],
+      shared_skills: {
+        schema_version: 2,
+        skills: [
+          { name: 'seed-skill', revision: 'r1', files: [{ path: 'skills/seed-skill/SKILL.md' }] },
+          { name: 'new-skill', revision: 'r2', files: [{ path: 'skills/new-skill/SKILL.md' }, { path: 'skills/new-skill/ignored.md' }, { path: 'skills/new-skill/missing.md' }, { path: 'skills/new-skill/replaced-dir' }] },
+        ],
+      },
+    }) + '\n');
+
+    const check = await gitConvergenceCheck(engine);
+    expect(check?.status).toBe('warn');
+    expect(check?.fix).toBeUndefined();
+    expect(check?.fix_unavailable_reason).toBe('no_safe_automatic_fix');
+    const rootEntry = (check!.details as { roots: Array<{ uncommitted_pages?: string[] }> }).roots[0]!;
+    expect(rootEntry.uncommitted_pages).not.toContain('skills/new-skill/replaced-dir/child.md');
+  }), 120_000);
+
+  test('includes untracked shared_deps files for legacy skillpack manifests', () => withBrain('pglite', async ({ engine, home }) => {
+    const repo = makeRepo(home, 'shareddeps');
+    mkdirSync(join(repo.root, 'skills', 'alpha'), { recursive: true });
+    mkdirSync(join(repo.root, 'skills', 'conventions'), { recursive: true });
+    writeFileSync(join(repo.root, 'skills', 'alpha', 'SKILL.md'), 'Alpha.\n');
+    writeFileSync(join(repo.root, 'skills', 'conventions', 'base.md'), 'Base.\n');
+    writeFileSync(join(repo.root, 'skillpack.json'), JSON.stringify({ name: 'deps-pack', skills: ['skills/alpha'], shared_deps: ['skills/conventions'] }) + '\n');
+    git(repo.root, 'add', '.');
+    git(repo.root, 'commit', '-q', '-m', 'Seed');
+    git(repo.root, 'push', '-q', 'origin', 'HEAD');
+
+    await bindSource(engine, 'default', repo);
+    await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+    harden(repo);
+
+    writeFileSync(join(repo.root, 'skills', 'conventions', 'new-rule.md'), 'New shared convention.\n');
+    writeFileSync(join(repo.root, 'skillpack.json'), JSON.stringify({ name: 'deps-pack', version: '2', skills: ['skills/alpha'], shared_deps: ['skills/conventions'] }) + '\n');
+
+    const check = await gitConvergenceCheck(engine);
+    expect(check?.status).toBe('warn');
+    expect(check!.fix?.argv).toContain('skills/conventions/new-rule.md');
+  }), 120_000);
 });

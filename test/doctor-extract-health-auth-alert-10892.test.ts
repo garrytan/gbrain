@@ -96,6 +96,18 @@ for (const kind of backends) {
       );
       expect((await computeExtractHealthCheck(engine)).status).toBe('warn');
       expect((await runAlert()).alert?.items.some(i => i.check === 'extract_health')).toBe(false);
+
+      // Healthy budget/deadline-capped runs (expected_limit_count > 0) prove provider auth works
+      // and must prevent false P0 extract_provider_auth_outage paging.
+      await clearRollup();
+      await engine.executeRaw(
+        `INSERT INTO extract_rollup_7d (kind, source_id, day, cost_usd, halt_count, eval_fail_count, eval_pass_count, round_completed_count, expected_limit_count, rollup_write_failures, halt_reasons, updated_at)
+         VALUES ('extract_atoms', 'default', (now() AT TIME ZONE 'UTC')::date, 0.25, 2, 0, 0, 0, 3, 0, '{"provider_auth": 2}'::jsonb, now())`,
+      );
+      const cappedCheck = await computeExtractHealthCheck(engine);
+      expect(cappedCheck.status).toBe('warn');
+      expect((cappedCheck.details as { code?: string })?.code).not.toBe('extract_provider_auth_outage');
+      expect((await runAlert()).alert?.items.some(i => i.check === 'extract_health')).toBe(false);
     }, 60_000);
   });
 }

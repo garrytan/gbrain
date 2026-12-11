@@ -124,6 +124,37 @@ describe('get_status_snapshot handler shape (schema_version 2)', () => {
         expect((await buildWorkersSnapshot(engine, { ...opts, queue: 'shell' })).supervisor_alive).toBe(false);
         writeFileSync(statePath, JSON.stringify({ ...state, processing_state: 'starting', worker_pid: null }));
         expect((await buildWorkersSnapshot(engine, opts)).supervisor_alive).toBe(false);
+
+        // Multi-brain Postgres isolation: another Postgres DB must not inherit this host Autopilot worker.
+        writeFileSync(statePath, JSON.stringify(state));
+        const { databaseUrlFingerprint } = await import('../src/core/autopilot-heartbeat.ts');
+        const urlA = 'postgresql://postgres:pw@127.0.0.1:5432/brain_a';
+        const urlB = 'postgresql://postgres:pw@127.0.0.1:5432/brain_b';
+        writeFileSync(join(config, 'autopilot.heartbeat.json'), JSON.stringify({
+          pid: process.pid,
+          written_at: new Date().toISOString(),
+          phase: 'sleep',
+          interval_s: 300,
+          base_interval_s: 300,
+          next_tick_at: new Date(Date.now() + 300_000).toISOString(),
+          engine: 'postgres',
+          brain_id: '11111111-1111-4111-8111-111111111111',
+          db_url_sha256: databaseUrlFingerprint(urlA),
+        }));
+        const pgEngineB = {
+          kind: 'postgres',
+          databaseUrl: urlB,
+          readPersistenceBrainId: async () => '22222222-2222-4222-8222-222222222222',
+          executeRaw: async () => [],
+        } as unknown as BrainEngine;
+        const pgEngineA = {
+          kind: 'postgres',
+          databaseUrl: urlA,
+          readPersistenceBrainId: async () => '11111111-1111-4111-8111-111111111111',
+          executeRaw: async () => [],
+        } as unknown as BrainEngine;
+        expect((await buildWorkersSnapshot(pgEngineB, opts)).supervisor_alive).toBe(false);
+        expect((await buildWorkersSnapshot(pgEngineA, opts)).supervisor_alive).toBe(true);
       });
     } finally {
       rmSync(home, { recursive: true, force: true });

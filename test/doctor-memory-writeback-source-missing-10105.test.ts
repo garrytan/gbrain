@@ -35,12 +35,13 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-function aged(dir: string, name: string, ageDays: number): void {
+function aged(dir: string, name: string, ageDays: number): string {
   mkdirSync(dir, { recursive: true });
   const p = join(dir, name);
   writeFileSync(p, '[user]\nan old turn\n');
   const t = new Date(Date.now() - ageDays * DAY);
   utimesSync(p, t, t);
+  return p;
 }
 
 describe('#10105 doctor memory_writeback removed-source corpus files', () => {
@@ -104,6 +105,48 @@ describe('#10105 doctor memory_writeback removed-source corpus files', () => {
       aged(spool, 'sess-arch.src-arch-src.txt', 40);
       const check = await buildMemoryWritebackCheck(engine);
       expect(check.details?.corpus_backlog).toMatchObject({ pending: 1, past_retention: 1, source_missing: 0 });
+    });
+  });
+
+  test('does not promise auto-deletion for removed-source files held by deterministic failures', async () => {
+    await withEnv({ GBRAIN_HOME: tmp }, async () => {
+      await engine.setConfig('memory.auto_writeback', 'salient');
+      mkdirSync(join(tmp, '.gbrain'), { recursive: true });
+      writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', memory: { auto_writeback: 'salient' } }) + '\n');
+      const spool = join(tmp, '.gbrain', 'transcripts', 'corpus', 'sourced');
+      const file = aged(spool, 'sess-held-gone.src-removed-src.txt', 40);
+      writeFileSync(file + '.failures.json', JSON.stringify({
+        version: 1, key: 'w1', count: 3, first_at: Date.now() - 1000, last_at: Date.now(),
+        last_code: 'corpus_source_missing', source_incarnation: null, fingerprint: null, rearmed: false, held: true,
+      }));
+      const check = await buildMemoryWritebackCheck(engine);
+      expect(check.details?.corpus_backlog).toMatchObject({ source_missing: 1, source_missing_held: 1 });
+      expect(check.message).not.toContain('so they are deleted at');
+      expect(check.message).toContain('retained on disk');
+    });
+  });
+
+  test('preserves overdue on-disk backlog warning if SELECT id FROM sources fails', async () => {
+    await withEnv({ GBRAIN_HOME: tmp }, async () => {
+      await engine.setConfig('memory.auto_writeback', 'salient');
+      mkdirSync(join(tmp, '.gbrain'), { recursive: true });
+      writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', memory: { auto_writeback: 'salient' } }) + '\n');
+      const spool = join(tmp, '.gbrain', 'transcripts', 'corpus', 'sourced');
+      aged(spool, 'sess-ok.src-default.txt', 40);
+      const flakyEngine = new Proxy(engine, {
+        get(target, prop, receiver) {
+          if (prop === 'executeRaw') {
+            return (sql: string, params?: unknown[]) => {
+              if (sql.includes('SELECT id FROM sources')) return Promise.reject(new Error('transient db glitch'));
+              return target.executeRaw(sql, params);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const check = await buildMemoryWritebackCheck(flakyEngine);
+      expect(check.status).toBe('warn');
+      expect(check.details?.corpus_backlog).toMatchObject({ pending: 1, past_retention: 1, source_missing: null });
     });
   });
 });

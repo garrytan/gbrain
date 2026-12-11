@@ -327,4 +327,36 @@ describe('#10478 & #10205 CLI autopilot --status', () => {
       rmSync(home, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test('externally managed daemon without worker processing file reports fresh when alive and stale (exit 1) after crash', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-autopilot-ext-noworker-10205-'));
+    const config = join(home, '.gbrain');
+    const daemon = Bun.spawn([process.execPath, '-e', 'await Bun.sleep(30000)', 'gbrain', 'autopilot'], { stdout: 'ignore', stderr: 'ignore' });
+    try {
+      mkdirSync(config, { recursive: true });
+      writeFileSync(join(config, 'autopilot.lock'), String(daemon.pid));
+      writeFileSync(join(config, 'autopilot.heartbeat.json'), JSON.stringify({
+        pid: daemon.pid,
+        written_at: new Date().toISOString(),
+        phase: 'sleep',
+        interval_s: 300,
+        base_interval_s: 300,
+        next_tick_at: new Date(Date.now() + 300_000).toISOString(),
+      }));
+      const alive = await runCli(['autopilot', '--status', '--json'], { home });
+      expect(alive.exitCode).toBe(0);
+      expect(JSON.parse(alive.stdout)).toMatchObject({ installed: false, externally_managed: true, state: 'fresh' });
+
+      daemon.kill();
+      await daemon.exited;
+
+      const crashed = await runCli(['autopilot', '--status', '--json'], { home });
+      expect(crashed.exitCode).toBe(1);
+      expect(JSON.parse(crashed.stdout)).toMatchObject({ installed: false, externally_managed: true, state: 'stale', next_tick_at: null });
+    } finally {
+      if (daemon.exitCode === null && daemon.signalCode === null) daemon.kill();
+      await daemon.exited;
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

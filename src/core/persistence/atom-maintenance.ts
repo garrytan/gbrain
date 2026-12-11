@@ -1354,14 +1354,18 @@ export async function listHeldManagedAtoms(engine: BrainEngine, sourceIds?: stri
         EXISTS (SELECT 1 FROM persistence_requests pr
           WHERE pr.source_id=s.id AND pr.source_incarnation=s.incarnation
             AND pr.operation='submit_job'
-            AND pr.request_id::text=h.completed_keys->0->>'requestId'
+            AND pr.request_id=(CASE WHEN (h.completed_keys->0->>'requestId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              THEN (h.completed_keys->0->>'requestId')::uuid END)
             AND (
               (pr.compacted IS TRUE AND pr.intent IS NULL)
               OR (pr.intent IS NOT NULL AND jsonb_typeof(pr.intent->'children')='array'
                 AND EXISTS (SELECT 1 FROM persistence_requests child
                   WHERE child.source_id=s.id AND child.source_incarnation=s.incarnation
                     AND child.compacted IS TRUE AND child.intent IS NULL
-                    AND child.id::text IN (SELECT jsonb_array_elements_text(pr.intent->'children'))))
+                    AND child.id=ANY(ARRAY(
+                      SELECT CASE WHEN elem ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN elem::uuid END
+                        FROM jsonb_array_elements_text(pr.intent->'children') AS elem
+                    ))))
             )) AS receipt_expired
        FROM op_checkpoints h JOIN sources s ON s.id=h.completed_keys->0->>'sourceId' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
       WHERE h.op='managed-atoms' AND h.completed_keys->0->>'held'='true'

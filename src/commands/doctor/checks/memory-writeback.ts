@@ -171,18 +171,23 @@ async function openclawCompactionProblem(details: Record<string, unknown>): Prom
  * Uses the single batched `knownSourceIds` set and caches session records per id.
  */
 function missingSourceFiles(
-  knownSourceIds: ReadonlySet<string>,
+  knownSourceIds: ReadonlySet<string> | null,
   dir: string,
   location: 'spool' | 'legacy',
   retentionMs: number,
   now: number,
   sessionCache: Map<string, SessionSourceRecord | null>,
-): { names: Set<string>; pastRetention: number } {
-  const out = { names: new Set<string>(), pastRetention: 0 };
+): { names: Set<string>; pastRetention: number; held: number } {
+  const out = { names: new Set<string>(), pastRetention: 0, held: 0 };
+  if (!knownSourceIds) return out;
   const spoolDir = corpusSpoolDir(dir);
   const scan = location === 'spool' ? spoolDir : dir;
-  if (!existsSync(scan)) return out;
-  const names = readdirSync(scan);
+  let names: string[];
+  try { names = readdirSync(scan); }
+  catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return out;
+    throw error;
+  }
   const present = new Set(names);
   const sessionRecord = (sid: string): SessionSourceRecord | null => {
     if (!sessionCache.has(sid)) sessionCache.set(sid, readSessionSource(spoolDir, sid));
@@ -203,8 +208,17 @@ function missingSourceFiles(
       else candidate = sessionRecord(corpusFileSessionId(name))?.source_id ?? null;
     }
     if (!candidate || knownSourceIds.has(candidate)) continue;
+    let mtimeMs: number;
+    try { mtimeMs = statSync(full).mtimeMs; }
+    catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) continue;
+      throw error;
+    }
     out.names.add(name);
-    if (existsSync(full) && statSync(full).mtimeMs < now - retentionMs) out.pastRetention++;
+    if (mtimeMs < now - retentionMs) {
+      out.pastRetention++;
+      if (corpusFailureHeld(readCorpusFailure(full))) out.held++;
+    }
   }
   return out;
 }
@@ -251,19 +265,26 @@ async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typ
   const days = typeof synth?.corpus_retention_days === 'number' && synth.corpus_retention_days > 0 ? synth.corpus_retention_days : 30;
   const now = Date.now();
   const spoolDir = corpusSpoolDir(dir);
-  const knownSourceIds = await sourceIds();
+  let knownSourceIds: ReadonlySet<string> | null = null;
+  try { knownSourceIds = await sourceIds(); } catch { /* silent-read-ok: degraded source lookup preserves on-disk backlog counts */ }
   const sessionCache = new Map<string, SessionSourceRecord | null>();
   const topGone = missingSourceFiles(knownSourceIds, dir, 'legacy', days * DAY_MS, now, sessionCache);
   const spoolGone = missingSourceFiles(knownSourceIds, dir, 'spool', days * DAY_MS, now, sessionCache);
   const top = filteredCorpusBacklog(dir, days * DAY_MS, now, topGone.names);
   const spool = filteredCorpusBacklog(spoolDir, days * DAY_MS, now, spoolGone.names);
   const sourceMissing = topGone.pastRetention + spoolGone.pastRetention;
+  const sourceMissingHeld = topGone.held + spoolGone.held;
   const oldest = [top.oldestPendingMtimeMs, spool.oldestPendingMtimeMs].filter((m): m is number => m !== null);
   const backlog = { pending: top.pending + spool.pending, pastRetention: top.pastRetention + spool.pastRetention, held: top.held + spool.held, oldestPendingMtimeMs: oldest.length ? Math.min(...oldest) : null };
   const oldestDays = backlog.oldestPendingMtimeMs === null ? null : Math.floor((now - backlog.oldestPendingMtimeMs) / DAY_MS);
   const purgeDays = days * CORPUS_UNINGESTED_RETENTION_FACTOR;
-  details.corpus_backlog = { pending: backlog.pending, oldest_pending_days: oldestDays, past_retention: backlog.pastRetention, held: backlog.held, source_missing: sourceMissing, retention_days: days, deleted_after_days: purgeDays };
-  const gone = sourceMissing ? `${sourceMissing} captured session file(s) older than the ${days}-day corpus retention name a source that is no longer in this brain (corpus_source_missing): a sweep skips them and nothing re-maps them, so they are deleted at ${purgeDays}d` : '';
+  details.corpus_backlog = { pending: backlog.pending, oldest_pending_days: oldestDays, past_retention: backlog.pastRetention, held: backlog.held, source_missing: knownSourceIds ? sourceMissing : null, ...(sourceMissingHeld ? { source_missing_held: sourceMissingHeld } : {}), retention_days: days, deleted_after_days: purgeDays };
+  const goneDisposition = sourceMissingHeld === 0
+    ? `, so they are deleted at ${purgeDays}d`
+    : sourceMissingHeld === sourceMissing
+      ? `; ${sourceMissingHeld} held by a deterministic refusal are retained on disk rather than auto-deleted at ${purgeDays}d`
+      : `, so ${sourceMissing - sourceMissingHeld} are deleted at ${purgeDays}d (${sourceMissingHeld} held by a deterministic refusal are retained on disk)`;
+  const gone = sourceMissing ? `${sourceMissing} captured session file(s) older than the ${days}-day corpus retention name a source that is no longer in this brain (corpus_source_missing): a sweep skips them and nothing re-maps them${goneDisposition}` : '';
   if (backlog.pastRetention === 0) return gone || null;
   const kept = backlog.held ? ` (${backlog.held} held by a refusal that retrying cannot change are kept until extracted)` : '';
   return `${backlog.pastRetention} of ${backlog.pending} captured session file(s) are older than the ${days}-day corpus retention and were never extracted `

@@ -88,6 +88,41 @@ interface SkillpackBundleDiscovery { hasManifest: boolean; files: string[]; inco
  * bundle files declared by that manifest under skills/ so doctor never proposes a partial commit
  * that publishes skillpack.json without the new skill files it references.
  */
+function isRegularNonSymlinkFile(abs: string): boolean {
+  try {
+    const st = lstatSync(abs);
+    return st.isFile() && !st.isSymbolicLink();
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+    throw error;
+  }
+}
+
+function collectExplicitSkillFiles(root: string, prefix: string, explicitSpecs: readonly string[], timedOut: Set<string>, extra: string[]): boolean {
+  if (!explicitSpecs.length) return true;
+  const specSet = new Set(explicitSpecs);
+  for (const spec of specSet) {
+    if (!isRegularNonSymlinkFile(join(root, spec))) return false;
+  }
+  const trackedOut = git(root, ['ls-files', '-z', '--', ...specSet], timedOut);
+  const listed = git(root, ['status', '--porcelain', '-uall', '-z', '--', ...specSet], timedOut);
+  if (trackedOut === null || listed === null) return false;
+  const trackedSet = new Set(trackedOut.split('\0').filter(Boolean));
+  const untrackedSet = new Set<string>();
+  const skillsPrefix = `${prefix}skills/`;
+  for (const entry of listed.split('\0')) {
+    if (!entry.startsWith('?? ')) continue;
+    const file = entry.slice(3);
+    if (!specSet.has(file) || !file.startsWith(skillsPrefix) || FORBIDDEN_SKILL_FILE_RE.test(file.slice(prefix.length))) return false;
+    untrackedSet.add(file);
+    extra.push(file);
+  }
+  for (const spec of specSet) {
+    if (!trackedSet.has(spec) && !untrackedSet.has(spec)) return false;
+  }
+  return true;
+}
+
 function untrackedSkillpackFiles(root: string, pages: readonly string[], timedOut: Set<string>): SkillpackBundleDiscovery {
   const extra: string[] = [];
   let hasManifest = false;
@@ -97,7 +132,7 @@ function untrackedSkillpackFiles(root: string, pages: readonly string[], timedOu
     hasManifest = true;
     const abs = join(root, manifestPath);
     if (!existsSync(abs)) { incomplete = true; continue; }
-    let parsed: { skills?: unknown; shared_skills?: { skills?: unknown } } | null = null;
+    let parsed: { skills?: unknown; shared_deps?: unknown; shared_skills?: { skills?: unknown } } | null = null;
     try {
       const st = lstatSync(abs);
       if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_SKILLPACK_MANIFEST_BYTES) { incomplete = true; continue; }
@@ -137,24 +172,23 @@ function untrackedSkillpackFiles(root: string, pages: readonly string[], timedOu
         if (!explicitSkills.has(`skills/${name}`)) legacyDirSpecs.push(`${prefix}skills/${name}/`);
       }
     }
-    const skillsPrefix = `${prefix}skills/`;
-    if (explicitSpecs.length) {
-      const listed = git(root, ['status', '--porcelain', '-uall', '-z', '--', ...explicitSpecs], timedOut);
-      if (listed === null) { incomplete = true; continue; }
-      for (const entry of listed.split('\0')) {
-        if (!entry.startsWith('?? ')) continue;
-        const file = entry.slice(3);
-        if (!file.startsWith(skillsPrefix) || FORBIDDEN_SKILL_FILE_RE.test(file.slice(prefix.length))) { incomplete = true; continue; }
-        extra.push(file);
+    if (Array.isArray(parsed.shared_deps)) {
+      for (const dep of parsed.shared_deps) {
+        if (typeof dep !== 'string' || !isSafeLegacySkillPath(dep)) { incomplete = true; continue; }
+        const depAbs = join(root, `${prefix}${dep}`);
+        if (!existsSync(depAbs)) continue;
+        legacyDirSpecs.push(`${prefix}${dep}`);
       }
     }
+    if (!collectExplicitSkillFiles(root, prefix, explicitSpecs, timedOut, extra)) incomplete = true;
+    const skillsPrefix = `${prefix}skills/`;
     if (legacyDirSpecs.length) {
       const listed = git(root, ['status', '--porcelain', '-uall', '-z', '--', ...legacyDirSpecs], timedOut);
       if (listed === null) { incomplete = true; continue; }
       for (const entry of listed.split('\0')) {
         if (!entry.startsWith('?? ')) continue;
         const file = entry.slice(3);
-        if (!file.startsWith(skillsPrefix) || !isSafeLegacySkillPath(file.slice(prefix.length))) { incomplete = true; continue; }
+        if (!file.startsWith(skillsPrefix) || !isSafeLegacySkillPath(file.slice(prefix.length)) || !isRegularNonSymlinkFile(join(root, file))) { incomplete = true; continue; }
         extra.push(file);
       }
     }

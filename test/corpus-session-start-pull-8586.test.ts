@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractableCorpusText as corpusTextForExtraction } from '../src/core/context/ambient-recall-strip.ts';
 import { corpusFileStat, parseCorpusTurns, planCorpusWindows, runCorpusWindows } from '../src/core/context/corpus-windows.ts';
+import { classifyCapturedFacts } from '../src/core/repair/captured-facts.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 
 describe('#8586 skip harness session-start pull block in first user turn', () => {
   test('strips <gbrain_recall> block in first [user] turn while keeping user message and later turns', () => {
@@ -53,6 +55,59 @@ describe('#8586 skip harness session-start pull block in first user turn', () =>
     const out = corpusTextForExtraction('sess-2.txt', corpusOnlyPull);
     expect(out).not.toContain('Acme Corp is in Austin');
     expect(out).toContain('[assistant]');
+  });
+
+  test('strips <gbrain_recall> in first [user] turn even when recalled text contains a [tool] line', () => {
+    const corpus = [
+      '[user]',
+      '<gbrain_recall>',
+      'Recalled line one.',
+      '[tool] read_file notes/a.md',
+      'Recalled fact: Acme uses Go.',
+      '</gbrain_recall>',
+      'Let us discuss the Q4 budget.',
+      '',
+      '[assistant]',
+      'Sure.',
+    ].join('\n');
+    const extracted = corpusTextForExtraction('sess-tool.txt', corpus);
+    expect(extracted).not.toContain('Acme uses Go');
+    expect(extracted).not.toContain('<gbrain_recall>');
+    expect(extracted).toContain('Let us discuss the Q4 budget.');
+  });
+
+  test('captured-facts repair keeps paste-only word subtraction paste-specific (does not classify recalled words as paste)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-8586-cf-'));
+    try {
+      writeFileSync(join(dir, 'sess-cf.txt'), [
+        '[user]',
+        '<gbrain_recall>',
+        'Alice works on quantum cryptography.',
+        '</gbrain_recall>',
+        '<pasted_content>unrelated boilerplate snippet</pasted_content>',
+        'Sounds good.',
+      ].join('\n'));
+      const stubDb = {
+        executeRaw: async () => [{
+          id: 1,
+          source_id: 'default',
+          source: 'sweep:corpus',
+          source_session: 'sweep:corpus:sess-cf.txt',
+          fact: 'Alice works on quantum cryptography',
+          visibility: 'world',
+          entity_slug: 'alice-example',
+          row_num: null,
+          source_markdown_slug: null,
+          fingerprint: 'fp1',
+          legit_twin: false,
+        }],
+      } as unknown as BrainEngine;
+      const res = await classifyCapturedFacts(stubDb, ['default'], { corpusDir: dir, projectsRoot: join(dir, 'empty-projects') });
+      expect(res.candidates).toHaveLength(0);
+      expect(res.not_suspect).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('does not strip literal tag discussion in later user turns or assistant turns', () => {

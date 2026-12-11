@@ -216,6 +216,9 @@ export function readAutopilotStatusHeartbeat(lockPath = autopilotLockPath(), hea
   const lock = snapshot.available ? snapshot : null;
   const heartbeatAgeSeconds = lock ? Math.max(0, Math.floor((Date.now() - lock.mtimeMs) / 1000)) : null;
   const heartbeatOwnerExited = lock?.pid != null && !isPidAlive(lock.pid);
-  const daemon = heartbeatOwnerExited ? null : daemonStaleAfterSeconds(readAutopilotHeartbeat(heartbeatPath), lock);
-  return { heartbeatAgeSeconds, heartbeatOwnerExited, daemon };
+  const rawHeartbeat = readAutopilotHeartbeat(heartbeatPath);
+  const daemon = heartbeatOwnerExited ? null : daemonStaleAfterSeconds(rawHeartbeat, lock);
+  const verifiedHeartbeat = lock !== null && rawHeartbeat !== null && (lock.pid === null || rawHeartbeat.pid === lock.pid);
+  const daemonObserved = verifiedHeartbeat && (daemon !== null || heartbeatOwnerExited);
+  return { heartbeatAgeSeconds, heartbeatOwnerExited, daemon, daemonObserved };
 }

@@ -997,7 +997,7 @@ export async function computeExtractHealthCheck(
          SUM(eval_fail_count) AS eval_fail_count,
          SUM(halt_count) AS halt_count,
          SUM(round_completed_count) AS round_completed_count,
-         COALESCE(SUM(round_completed_count) FILTER (WHERE day >= (now() AT TIME ZONE 'UTC')::date - 1), 0) AS recent_completed_count,
+         COALESCE(SUM(${withExpected ? 'round_completed_count + expected_limit_count' : 'round_completed_count'}) FILTER (WHERE day >= (now() AT TIME ZONE 'UTC')::date - 1), 0) AS recent_completed_count,
          ${withExpected ? 'SUM(expected_limit_count)' : '0'} AS expected_limit_count,
          SUM(rollup_write_failures) AS rollup_write_failures,
          MAX(updated_at) AS last_updated_at,

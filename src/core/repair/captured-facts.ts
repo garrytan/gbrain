@@ -51,8 +51,7 @@ import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { claudeCliSelfSessions } from '../ai/providers/claude-cli-scratch.ts';
 import { claudeProjectsDir, codexArchivedSessionsDir, codexSessionsDir } from '../bootstrap/host-specs.ts';
-import { corpusFileSessionId } from '../context/corpus-segments.ts';
-import { extractableCorpusText } from '../context/ambient-recall-strip.ts';
+import { corpusFileSessionId, corpusTextForExtraction } from '../context/corpus-segments.ts';
 import { pruneDir } from '../sync.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -199,7 +198,7 @@ export async function classifyCapturedFacts(db: BrainEngine, sourceIds: string[]
       let raw: string;
       try { raw = readFileSync(file, 'utf8'); } catch { unreadable.push(file); unreadSessions.add(session); continue; }
       if (!raw.includes('<pasted_content')) continue;
-      const own = words(extractableCorpusText(file, raw));
+      const own = words(corpusTextForExtraction(file, raw));
       const paste = new Set([...words(raw)].filter(w => !own.has(w)));
       found = found ? { file: found.file, paste: new Set([...found.paste, ...paste]) } : { file, paste };
     }

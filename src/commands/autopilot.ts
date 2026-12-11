@@ -1606,7 +1606,7 @@ function showStatus(json: boolean, intervalSeconds: number) {
   const installTarget = jobStatus.installTarget;
   const processing = readAutopilotProcessingStatus();
   const report = classifyAutopilotStatus({
-    installed: installTarget !== null, installTarget, runtimeObserved: processing !== null,
+    installed: installTarget !== null, installTarget, runtimeObserved: processing !== null || heartbeat.daemonObserved,
     disabledReason, pausedReason, ...heartbeat, intervalSeconds, lastLog: lastLine,
   });
   const globalMaintenance = readGlobalMaintenanceVerdict();

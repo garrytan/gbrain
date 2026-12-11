@@ -60,12 +60,23 @@ export function stripSessionStartPullBlock(text: string): string {
 }
 
 function stripFirstUserTurnPullBlocks(text: string): string {
-  const firstUserRe = /(^|\n)(\[user\])\s*([\s\S]*?)(?=\n\[(?:user|assistant|tool|system)\]|$)/;
-  return text.replace(firstUserRe, (full, lead: string, role: string, body: string) => {
-    if (!/<(gbrain_recall|gbrain_turn_context)(?:\s|>)/i.test(body)) return full;
-    const cleaned = stripSessionStartPullBlock(body);
-    return cleaned ? `${lead}${role} ${cleaned}` : lead;
-  });
+  const USER_HEADER = '[user]\n';
+  const NEXT_USER = '\n\n[user]\n';
+  const NEXT_ASSISTANT = '\n\n[assistant]\n';
+  const start = text.startsWith(USER_HEADER) ? 0 : (() => { const idx = text.indexOf(NEXT_USER); return idx >= 0 ? idx + 2 : -1; })();
+  if (start < 0) return text;
+  const bodyStart = start + USER_HEADER.length;
+  const nu = text.indexOf(NEXT_USER, bodyStart);
+  const na = text.indexOf(NEXT_ASSISTANT, bodyStart);
+  const turnEnd = nu >= 0 && na >= 0 ? Math.min(nu, na) : nu >= 0 ? nu : na >= 0 ? na : text.length;
+  const body = text.slice(bodyStart, turnEnd);
+  if (!/<(gbrain_recall|gbrain_turn_context)(?:\s|>)/i.test(body)) return text;
+  const cleaned = stripSessionStartPullBlock(body);
+  const before = text.slice(0, start);
+  const after = text.slice(turnEnd);
+  if (cleaned) return `${before}${USER_HEADER}${cleaned}${after}`;
+  if (!before) return after.replace(/^\n\n/, '');
+  return before.replace(/\n\n$/, '') + after;
 }
 
 /** Calls corpusTextForExtraction and strips session-start ambient-recall pull blocks (#8586). */
