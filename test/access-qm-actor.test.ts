@@ -583,7 +583,7 @@ describe('serverInfo.description (GST-359 item 6)', () => {
     expect(MCP_SERVER_DESCRIPTION).toContain('gbrain');
     expect(MCP_SERVER_DESCRIPTION).toContain('remember');
     // GST-6435 (GBEV-267 P0): added Clause 5 simple-lookup stop rule to GBRAIN_MCP_INSTRUCTIONS.
-    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('308b5e74591efe213875d2721140ccdee0b5dbc0087f7c1d7db3a7ae60b44817');
+    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('94888c6772fea0d209aed3bdd8603935e92e2454f995f0722dd2fa7e33852e00');
   });
 });
 
