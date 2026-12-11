@@ -138,7 +138,7 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   const sourceId = row.source_id;
   const slug = String(row.slug ?? '');
   const content = (line: string) => (line.startsWith('+') || line.startsWith('-') || line.startsWith(' ') ? line.slice(1) : null);
-  const { citationBlocks, resolveCitationTarget } = await import('../persistence/page-edit.ts');
+  const { citationBlocks, citationHidden } = await import('../persistence/page-edit.ts');
   const { ownerSpeaksForItselfForGrades, remoteTargetHiddenForRead, writerCannotRead } = await import('../persistence/page-visibility.ts');
   // The reader's own read rules decide: the stored writer's full cannot-read predicate (its read policy, the
   // stricter of its admission and live credential floor, the filter policy, the re-derivation hold) for the request's
@@ -150,10 +150,9 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
     if (!check) {
       // Review m1 finding 4: the cited page is judged in the source its citation names; another reader's reads must
       // reach that source, or the citation reads as hidden.
-      check = resolveCitationTarget(ctx.engine, sourceId, slug, source).then(async target => !target ? false
-        : writer ? writer(target.slug, target.sourceId)
-        : (target.sourceId !== sourceId && !callerReadsSource(ctx, target.sourceId))
-          || remoteTargetHiddenForRead(ctx.engine, ctx.remote !== false, ctx.auth, target.sourceId, target.slug, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))));
+      check = citationHidden(ctx.engine, sourceId, slug, source, async (targetSlug, targetSource) => writer ? writer(targetSlug, targetSource)
+        : (targetSource !== sourceId && !callerReadsSource(ctx, targetSource))
+          || remoteTargetHiddenForRead(ctx.engine, ctx.remote !== false, ctx.auth, targetSource, targetSlug, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))));
       hidden.set(source, check);
     }
     return check;
