@@ -67,7 +67,7 @@ impl Brain {
         })
     }
 
-    /// `getLastSeen(entitySlug, { asof?, sourceId?, sourceIds? }?)`: `{ last_date,
+    /// `getLastSeen(entitySlug, { asof?, sourceId?, sourceIds?, excludePrivate?, hideSourceMentions? }?)`: `{ last_date,
     /// last_event_slug }`; the shell adds `entity_slug` and `days_ago`.
     #[napi]
     pub fn get_last_seen<'env>(

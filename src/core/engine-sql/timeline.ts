@@ -95,9 +95,9 @@ export async function addTimelineEntriesBatch(exec: SqlExecutor, entries: Timeli
  * resolveSlugWithAlias) names no page row, live or soft-deleted, that fails `part` of the caller's page policy
  * (readPageHiddenFromCaller). In the WHERE clause, so a hidden mention never consumes the LIMIT.
  */
-function sourceMentionVisibleSql(part: 'read' | 'access'): string {
-  return `(COALESCE(te.source, '') = '' OR NOT EXISTS (SELECT 1 FROM pages sp WHERE sp.source_id = p.source_id
-    AND sp.slug = COALESCE((SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = p.source_id AND a.alias_slug = te.source ORDER BY a.id LIMIT 1), te.source)
+export function sourceMentionVisibleSql(part: 'read' | 'access', te = 'te', p = 'p'): string {
+  return `(COALESCE(${te}.source, '') = '' OR NOT EXISTS (SELECT 1 FROM pages sp WHERE sp.source_id = ${p}.source_id
+    AND sp.slug = COALESCE((SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = ${p}.source_id AND a.alias_slug = ${te}.source ORDER BY a.id LIMIT 1), ${te}.source)
     AND NOT (${part === 'access' ? callerAccessAllowedSql('sp') : privatePagesFilterForCaller('sp')})))`;
 }
 
@@ -241,7 +241,7 @@ export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: ChronicleTim
   }
 
 
-export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, opts?: PageReadScope & { asof?: string }): Promise<LastSeenResult> {
+export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, opts?: PageReadScope & { asof?: string } & Pick<TimelineOpts, 'hideSourceMentions'>): Promise<LastSeenResult> {
     // "Seen" = the entity's own page has a timeline row, OR an event's `who`
     // array references the entity: the exact slug, or a wikilink to exactly
     // that slug ([[slug]] / [[slug|label]]). Never a substring — a slug that
@@ -277,6 +277,7 @@ export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, 
           ))
         )
         ${chronicleSourceCond(opts)}
+        ${opts?.hideSourceMentions ? trustedSql(`AND ${sourceMentionVisibleSql(opts.hideSourceMentions)}`) : sqlFragment``}
       ORDER BY te.date DESC, COALESCE(ep.effective_date, ${UTC_DAY_START}) DESC, te.id DESC
       LIMIT 1`)).rows;
     const row = rows[0] as { last_date?: string; last_event_slug?: string } | undefined;

@@ -247,6 +247,9 @@ pub struct LastSeenOptions {
     pub source_ids: Option<Vec<String>>,
     /// `excludePrivate`, as in [`ChronicleOptions`].
     pub exclude_private: Option<PrivacyPolicy>,
+    /// `hideSourceMentions`, as in [`ChronicleOptions`]: an entry citing a page the policy hides
+    /// is no sighting.
+    pub hide_source_mentions: Option<PrivacyPolicy>,
 }
 
 /// One entry with its joined pages, as the chronicle reads see it.
@@ -615,14 +618,19 @@ impl Store {
 
     /// `getLastSeen(entitySlug, opts)` before the day count: `{ last_date, last_event_slug }` of
     /// the newest entry on or before `asof` (today when absent) that is on the entity's own page
-    /// or whose event page's `event.who` names it. Both are null when there is none.
+    /// or whose event page's `event.who` names it. Both are null when there is none. An entry
+    /// whose `source` names a page `hideSourceMentions` hides is no sighting.
     pub fn get_last_seen(&self, entity_slug: &str, options: &LastSeenOptions) -> Result<Value> {
         let through = target_day(self, &options.asof)?;
         let scope = scope(&options.source_id, &options.source_ids);
         let read = self.read()?;
-        let rows = joined_entries(&*read, &scope, &options.exclude_private, &None, &|e| {
-            e.date.as_str() <= through.as_str()
-        })?;
+        let rows = joined_entries(
+            &*read,
+            &scope,
+            &options.exclude_private,
+            &options.hide_source_mentions,
+            &|e| e.date.as_str() <= through.as_str(),
+        )?;
         // ORDER BY te.date DESC, COALESCE(ep.effective_date, te.date) DESC, te.id DESC LIMIT 1.
         let newest = rows
             .iter()

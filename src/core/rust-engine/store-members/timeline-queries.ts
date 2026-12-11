@@ -57,8 +57,8 @@ export const getOnThisDay: StoreMember<[opts?: ChronicleTimelineOpts & { date?: 
   return storeCall({ member: 'getOnThisDay' }, () => brain.getOnThisDay(options));
 };
 
-export const getLastSeen: StoreMember<[entitySlug: string, opts?: PageReadScope & { asof?: string }], LastSeenResult> = async (brain, entitySlug, opts) => {
-  const options = withPolicy('getLastSeen', takeOptions('getLastSeen', opts, ['asof', 'sourceId', 'sourceIds', 'excludePrivate'], UNREAD_SCOPE));
+export const getLastSeen: StoreMember<[entitySlug: string, opts?: PageReadScope & { asof?: string } & Pick<ChronicleTimelineOpts, 'hideSourceMentions'>], LastSeenResult> = async (brain, entitySlug, opts) => {
+  const options = withPolicy('getLastSeen', takeOptions('getLastSeen', opts, ['asof', 'sourceId', 'sourceIds', 'excludePrivate', 'hideSourceMentions'], UNREAD_SCOPE));
   const row: { last_date: string | null; last_event_slug: string | null } =
     await storeCall({ member: 'getLastSeen', slug: entitySlug }, () => brain.getLastSeen(entitySlug, options));
   // The day count is the shared finalizer both SQL engines use.

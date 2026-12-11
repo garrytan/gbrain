@@ -8,6 +8,7 @@ import { opError } from './contract.ts';
 import { opTransport } from './op-fix.ts';
 import { normalizeSlugPrefix, parseSourceIdParam, slugOutsideCallerFence, sourceScopeOpts } from './context.ts';
 import { requestSourceScope } from './search-source-scope.ts';
+import { sourceMentionPolicy, withoutHiddenSourceBullets } from './timeline-quote.ts';
 import type { ViewReadOpts } from '../entity-views.ts';
 
 const flag = (ctx: OperationContext, name: string) => (opTransport(ctx) === 'cli' ? `--${name.replace(/_/g, '-')}` : `\`${name}\``);
@@ -20,6 +21,8 @@ async function readOpts(ctx: OperationContext, op: string, p: Record<string, unk
   const boundPrefixes = ctx.auth?.boundSlugPrefixes;
   const subagentFenced = ctx.viaSubagent === true;
   const fenced = Boolean(boundPrefixes) || subagentFenced;
+  // Only the trusted local caller (ctx.remote strictly false, no applied remote policy) reads rows and bullets citing a hidden page.
+  const { hideSourceMentions } = await sourceMentionPolicy(ctx);
   const escLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
   let allowedSlugLike: string[] | null = null;
   if (boundPrefixes && !subagentFenced) {
@@ -40,6 +43,7 @@ async function readOpts(ctx: OperationContext, op: string, p: Record<string, unk
     sourceIds: scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : null),
     worldOnlyFacts: worldOnlyFacts(ctx.remote),
     excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
+    ...(hideSourceMentions ? { sourceMentions: { part: hideSourceMentions, withoutHiddenBullets: (sourceId: string, body: string) => withoutHiddenSourceBullets(ctx, sourceId, body) } } : {}),
     ...(fenced ? { pageAllowed: (slug: string) => !slugOutsideCallerFence(ctx, slug), allowedSlugLike } : {}),
   };
 }

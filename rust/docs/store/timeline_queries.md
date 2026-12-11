@@ -13,7 +13,7 @@ Code: `rust/crates/gbrain-store/src/timeline_queries.rs`, the napi methods in
 | `getTimelineForDate(date, { week?, limit?, sourceId?, sourceIds? })` | served |
 | `getSince(date, { kind?, limit?, sourceId?, sourceIds? })` | served |
 | `getOnThisDay({ date?, limit?, sourceId?, sourceIds? })` | served |
-| `getLastSeen(entitySlug, { asof?, sourceId?, sourceIds? })` | served; the TypeScript member adds `days_ago` with the shared `finalizeLastSeen` |
+| `getLastSeen(entitySlug, { asof?, sourceId?, sourceIds?, excludePrivate?, hideSourceMentions? })` | served; the TypeScript member adds `days_ago` with the shared `finalizeLastSeen` |
 | `upsertEventProjection({ depthSlug, eventSlug, date, summary, detail?, sourceId? })` | served, through the core helpers `next_entry_id`, `read_entry` and `put_entry` |
 | `listEventProjectionRows(eventPageIds)` | served (`timeline_queries/event_rows.rs`): the index rows of each event page, by date then event page id |
 | `readEventProjectionId(eventPageId, date)` | served: the entry id of the index row, or null |
@@ -41,6 +41,10 @@ differs (folder grants, lineage, an owner read). Under the policy a row drops wh
 event test is an `EXISTS` on the event page by id with no source scope, so an event page outside the scope (whose
 fields the join nulls out) still hides the row when the policy hides it. `requireSafeChunks`, `minTrust` and
 `suppressFlagged` are ignored, because the SQL reads ignore them too.
+
+`hideSourceMentions` is served on all four chronicle reads, `getLastSeen` included: an entry whose `source`, read as a slug of its
+page's source (one alias hop), names a page row the policy hides (`source_mention_hidden`) is dropped before the limit and,
+for `getLastSeen`, is no sighting, so the date of a hidden citation never reaches a remote reader.
 
 ## The shared join
 

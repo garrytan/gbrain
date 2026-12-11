@@ -23,6 +23,7 @@ import { quarantineFilterFragment, quarantinedProvenanceFilterFragment } from '.
 import { privateFactFilterForReader, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from './search/private-visibility.ts';
 import { ENDED_FACT_SQL } from './search/fact-relevance.ts';
 import { projectionEligibleSql } from './eligibility/sql.ts';
+import { sourceMentionVisibleSql } from './engine-sql/timeline.ts';
 
 export const VIEWS_MAX_PAGES = 100;
 export const VIEWS_MAX_FACTS = 500;
@@ -70,6 +71,13 @@ export interface ViewReadOpts {
   pageAllowed?: (slug: string) => boolean;
   /** Optional SQL LIKE patterns mirroring the caller's slug fence so SQL LIMIT/counts exclude out-of-fence rows. */
   allowedSlugLike?: string[] | null;
+  /**
+   * Remote read: a timeline row whose `source` names a page the caller cannot read drops before every limit (`part` is the
+   * page-policy part, engine-sql/timeline.ts sourceMentionVisibleSql), and `withoutHiddenBullets` takes the dated bullets
+   * citing such a page (with their indented lines) out of a page body before it is read as paragraphs. One option, so
+   * a reader cannot get the row filter without the body filter. Absent for the trusted local caller.
+   */
+  sourceMentions?: { part: 'read' | 'access'; withoutHiddenBullets: (sourceId: string, body: string) => Promise<string> };
 }
 
 interface EntityRow { id: number | null; slug: string; source_id: string; title: string | null; names: string[] }
@@ -78,6 +86,9 @@ const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'
 const iso = (v: unknown): string | null => (v === null || v === undefined ? null : new Date(v as string).toISOString());
 const pageGate = (a: string, o: ViewReadOpts) => (o.excludePrivate ? `AND ${privatePagesFilterForCaller(a)}` : '');
 const factGate = (a: string, o: ViewReadOpts) => `${o.worldOnlyFacts ? `AND ${a}.visibility = 'world'` : ''} ${o.excludePrivate ? `AND ${privateFactFilterForReader(a)}` : ''}`;
+const mentionGate = (o: ViewReadOpts, te: string, p: string) => (o.sourceMentions ? `AND ${sourceMentionVisibleSql(o.sourceMentions.part, te, p)}` : '');
+const visibleBody = (o: ViewReadOpts, sourceId: string, body: string | null): Promise<string> =>
+  (o.sourceMentions && body ? o.sourceMentions.withoutHiddenBullets(sourceId, body) : Promise.resolve(body ?? ''));
 const factAllowed = (f: { source_markdown_slug: string | null }, o: ViewReadOpts) => !o.pageAllowed || !f.source_markdown_slug || o.pageAllowed(f.source_markdown_slug);
 const readablePage = (a: string) => `${a}.deleted_at IS NULL AND ${a}.type NOT IN ('question', 'synthesis') AND NOT (${a}.frontmatter ? '${PINNED_QUESTION_MARKER}') AND ${quarantineFilterFragment(a)}`;
 
@@ -109,15 +120,27 @@ const viewEntity = (e: EntityRow): ViewEntity => ({ slug: e.slug, source_id: e.s
 /** The entity page and the newest pages that name it or link to it, readable by the caller. */
 async function entityPages(engine: BrainEngine, e: EntityRow, o: ViewReadOpts): Promise<Array<{ id: number; slug: string; body: string; event_ts: unknown }>> {
   const pattern = `\\m(${e.names.map(escapeRegex).join('|')})\\M`;
-  const rows = await engine.executeRaw<{ id: number; slug: string; body: string; event_ts: unknown }>(
-    `SELECT p.id, p.slug, p.compiled_truth AS body, COALESCE(p.effective_date, p.updated_at) AS event_ts FROM pages p
+  const rows = await engine.executeRaw<{ id: number; slug: string; body: string; event_ts: unknown; linked: boolean }>(
+    `SELECT p.id, p.slug, p.compiled_truth AS body, COALESCE(p.effective_date, p.updated_at) AS event_ts,
+       ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer)) AS linked FROM pages p
      WHERE p.source_id = $1 AND p.body_storage = 'inline' AND ${readablePage('p')} ${pageGate('p', o)}
        AND ($5::text[] IS NULL OR p.slug LIKE ANY($5::text[]))
        AND (p.slug = $2 OR p.compiled_truth ~* $3
          OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer)))
      ORDER BY (p.slug = $2) DESC, COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${VIEWS_MAX_PAGES}`,
     [e.source_id, e.slug, pattern, e.id, o.allowedSlugLike ?? null]);
-  return rows.filter(r => !o.pageAllowed || o.pageAllowed(r.slug));
+  const allowed = rows.filter(r => !o.pageAllowed || o.pageAllowed(r.slug));
+  if (!o.sourceMentions) return allowed;
+  // The reader's page text: hidden citation bullets out. A page that named the entity only inside one of them is no page
+  // the reader can learn of (not in the scan counts either), unless it is the entity page or links to it.
+  const bodies = await Promise.all(allowed.map(r => visibleBody(o, e.source_id, r.body)));
+  const cut = allowed.map((r, i) => !r.linked && r.slug !== e.slug && bodies[i] !== (r.body ?? ''));
+  const named = new Set<number>();
+  if (cut.some(Boolean)) {
+    const hits = await engine.executeRaw<{ i: number }>(`SELECT b.i::integer AS i FROM unnest($1::text[]) WITH ORDINALITY AS b(text, i) WHERE b.text ~* $2`, [bodies, pattern]);
+    for (const h of hits) named.add(Number(h.i) - 1);
+  }
+  return allowed.flatMap((r, i) => (cut[i] && !named.has(i) ? [] : [{ ...r, body: bodies[i]! }]));
 }
 
 export async function entityConflicts(engine: BrainEngine, slug: string, o: ViewReadOpts & { limit?: number }): Promise<ConflictView> {
@@ -181,7 +204,7 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
   const headingRowLimit = Math.max(limit + 1, VIEWS_MAX_FACTS);
   const pattern = `\\m(${e.names.map(escapeRegex).join('|')})\\M`;
   const headingPattern = `(^|\\n)[ \\t]{0,3}#{1,6}[ \\t]+[^\\n]*${pattern}`;
-  const timelineFilter = `${projectionEligibleSql('timeline_entries', 't', undefined)} ${o.excludePrivate ? `AND ${privateTimelineEventFilterForCaller('t')}` : ''} AND ($4::date IS NULL OR t.date >= $4::date) AND ($5::date IS NULL OR t.date <= $5::date)`;
+  const timelineFilter = `${projectionEligibleSql('timeline_entries', 't', undefined)} ${o.excludePrivate ? `AND ${privateTimelineEventFilterForCaller('t')}` : ''} AND ($4::date IS NULL OR t.date >= $4::date) AND ($5::date IS NULL OR t.date <= $5::date) ${mentionGate(o, 't', 'p')}`;
   const slugFenceSql = 'AND ($7::text[] IS NULL OR p.slug LIKE ANY($7::text[]))';
   const sqlFence = o.allowedSlugLike ?? null;
   const directRowLimit = o.pageAllowed && !sqlFence ? headingRowLimit : limit + 1;
@@ -233,18 +256,20 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
   }
   const visible = [...deduped.values()];
   const pageIds = [...new Set(visible.map(t => Number(t.page_id)))];
-  const paragraphsByPage = new Map((pageIds.length === 0 ? [] : await engine.executeRaw<{ id: number; body: string; tl: string | null }>(
-    `SELECT id, compiled_truth AS body, timeline AS tl FROM pages WHERE id = ANY($1::integer[]) AND body_storage = 'inline'`, [pageIds]))
-    .map(p => {
-      const byId = new Map<string, Paragraph>();
-      for (const para of [...pageParagraphs(p.body ?? ''), ...pageParagraphs(p.tl ?? '')]) {
-        const prev = byId.get(para.id);
-        if (!prev) { byId.set(para.id, para); continue; }
-        prev.allHeadings ??= [prev.headings];
-        prev.allHeadings.push(...paragraphHeadingStacks(para).map(h => [...h]));
-      }
-      return [Number(p.id), [...byId.values()]];
-    }));
+  const pageRows = pageIds.length === 0 ? [] : await engine.executeRaw<{ id: number; body: string; tl: string | null }>(
+    `SELECT id, compiled_truth AS body, timeline AS tl FROM pages WHERE id = ANY($1::integer[]) AND body_storage = 'inline'`, [pageIds]);
+  const paragraphsByPage = new Map(await Promise.all(pageRows.map(async (p): Promise<[number, Paragraph[]]> => {
+    const byId = new Map<string, Paragraph>();
+    const body = await visibleBody(o, e.source_id, p.body);
+    const tl = await visibleBody(o, e.source_id, p.tl);
+    for (const para of [...pageParagraphs(body), ...pageParagraphs(tl)]) {
+      const prev = byId.get(para.id);
+      if (!prev) { byId.set(para.id, para); continue; }
+      prev.allHeadings ??= [prev.headings];
+      prev.allHeadings.push(...paragraphHeadingStacks(para).map(h => [...h]));
+    }
+    return [Number(p.id), [...byId.values()]];
+  })));
   const events: TimelineEvent[] = [
     ...visible.flatMap((t): TimelineEvent[] => {
       const summary = normalizeParagraph(t.summary);

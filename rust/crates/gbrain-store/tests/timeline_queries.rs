@@ -83,8 +83,12 @@ impl Brain {
     }
 
     fn entry(&self, slug: &str, date: &str, summary: &str) {
+        self.entry_from(slug, date, summary, "diary");
+    }
+
+    fn entry_from(&self, slug: &str, date: &str, summary: &str, source: &str) {
         let input: TimelineInput =
-            serde_json::from_value(json!({"date": date, "summary": summary, "source": "diary"}))
+            serde_json::from_value(json!({"date": date, "summary": summary, "source": source}))
                 .unwrap();
         assert!(
             self.store
@@ -885,4 +889,64 @@ fn exclude_private_drops_rows_whose_depth_or_event_page_the_policy_hides() {
     let kept = seen(json!({"asof": "2026-07-05", "excludePrivate": policy()}));
     assert_eq!(kept["last_date"], json!("2026-07-01"));
     assert_eq!(kept["last_event_slug"], json!("life/events/open"));
+}
+
+#[test]
+fn hide_source_mentions_makes_an_entry_citing_a_hidden_page_no_sighting_for_get_last_seen() {
+    let b = Brain::new("tq-last-seen-mentions");
+    b.page(
+        "notes/hidden-cited",
+        "default",
+        json!({"frontmatter": {"visibility": "private"}}),
+    );
+    b.page("people/alice-example", "default", json!({}));
+    b.page("people/rowan-example", "default", json!({}));
+    b.entry_from(
+        "people/alice-example",
+        "2026-07-01",
+        "public visit",
+        "diary",
+    );
+    b.entry_from(
+        "people/alice-example",
+        "2026-07-02",
+        "cited visit",
+        "notes/hidden-cited",
+    );
+    b.entry_from(
+        "people/rowan-example",
+        "2026-07-03",
+        "only cited",
+        "notes/hidden-cited",
+    );
+    let seen = |slug: &str, opts: Value| {
+        let options: LastSeenOptions = serde_json::from_value(opts).unwrap();
+        b.store.get_last_seen(slug, &options).unwrap()
+    };
+    let asof = json!({"asof": "2026-07-05"});
+    // No policy reads every row, the cited ones too.
+    assert_eq!(
+        seen("people/alice-example", asof.clone())["last_date"],
+        json!("2026-07-02")
+    );
+    // The policy hides the cited page, so the entry citing it is no sighting: the date of the newest one left.
+    let hide = json!({"asof": "2026-07-05", "hideSourceMentions": policy()});
+    assert_eq!(
+        seen("people/alice-example", hide.clone())["last_date"],
+        json!("2026-07-01")
+    );
+    // An entity whose only entry cites the hidden page was never seen.
+    let never = seen("people/rowan-example", hide);
+    assert_eq!(never["last_date"], Value::Null);
+    assert_eq!(never["last_event_slug"], Value::Null);
+    assert_eq!(
+        seen("people/rowan-example", asof)["last_date"],
+        json!("2026-07-03")
+    );
+    // The page policy alone (excludePrivate) judges the depth page, not the cited one: the cited entry still counts.
+    let privacy = json!({"asof": "2026-07-05", "excludePrivate": policy()});
+    assert_eq!(
+        seen("people/alice-example", privacy)["last_date"],
+        json!("2026-07-02")
+    );
 }

@@ -162,6 +162,7 @@ const chronicle_last_seen: Operation = {
     const res = await ctx.engine.getLastSeen(String(p.entity), {
       asof: typeof p.asof === 'string' ? p.asof : undefined,
       ...await readPolicyOpts(ctx),
+      ...await sourceMentionPolicy(ctx),
     });
     // Fail-closed diary redaction: when the evidence is a life/diary event
     // (or a life/diary page is queried AS the entity), remote callers get
