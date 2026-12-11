@@ -154,8 +154,36 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
   }
 }
 
+/**
+ * neon MUST 6: per call (keyed by its params object), every row withoutHiddenCitationHits already let through, by
+ * page, chunk and the exact text it let through. A later pass over the same call's rows (search's evidence output
+ * filters its hits and its rows) keeps such a row as it is: its text may be the visible text left after a hidden
+ * bullet was cut out, which no longer locates in the stored page, so a second filter would drop a public hit.
+ */
+const passedHits = new WeakMap<object, Set<string>>();
+const hitKey = (row: SearchResult) => `${row.page_id}\0${row.chunk_index}\0${row.chunk_source}\0${typeof row.chunk_text === 'string' ? row.chunk_text : ''}`;
+
 export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown>, rows: SearchResult[]): Promise<SearchResult[]> {
   if (ctx.remote === false || rows.length === 0) return rows;
+  const passed = passedHits.get(p) ?? new Set<string>();
+  passedHits.set(p, passed);
+  const fresh = rows.filter(r => !passed.has(hitKey(r)));
+  if (!fresh.length) return rows;
+  const filtered = await filterHiddenCitationHits(ctx, p, fresh);
+  for (const r of filtered) passed.add(hitKey(r));
+  if (fresh.length === rows.length) return filtered;
+  // The filter keeps order and only drops a row or replaces its text: walk both lists, an already-passed row as it is.
+  const isFresh = new Set(fresh);
+  let j = 0;
+  return rows.flatMap(r => {
+    if (!isFresh.has(r)) return [r];
+    const f = filtered[j];
+    if (f && f.page_id === r.page_id && f.chunk_index === r.chunk_index && f.chunk_source === r.chunk_source) { j++; return [f]; }
+    return [];
+  });
+}
+
+async function filterHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown>, rows: SearchResult[]): Promise<SearchResult[]> {
   const { remoteTargetHidden } = await import('../persistence/page-visibility.ts');
   const refs = new Map((await ctx.engine.listPageRefsByIds([...new Set(rows.map(r => Number(r.page_id)))]))
     .map(r => [Number(r.id), String(r.source_id)] as const));
