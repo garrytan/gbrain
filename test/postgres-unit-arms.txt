@@ -194,6 +194,7 @@ test/engine-parity/chunk-page-segmented.test.ts
 test/engine-parity/chunk-safe-fence.test.ts
 test/engine-parity/chunk-vector-overflow.test.ts
 test/engine-parity/chunks.test.ts
+test/engine-parity/citation-source-soft-deleted.test.ts
 test/engine-parity/claim-lifecycle-direct.test.ts
 test/engine-parity/cli-reads-export.test.ts
 test/engine-parity/client-lifetime-direct.test.ts
@@ -576,6 +577,7 @@ test/hidden-citation-review-timeline.test.ts
 test/hidden-citation-review-vector-count.serial.test.ts
 test/hidden-citation-segmented-inline.test.ts
 test/hidden-citation-segmented-read.test.ts
+test/hidden-citation-soft-deleted.test.ts
 test/hidden-citation-timeline.test.ts
 test/hold-action-chain-6712.test.ts
 test/hold-page-id-bind-in-insert.test.ts
