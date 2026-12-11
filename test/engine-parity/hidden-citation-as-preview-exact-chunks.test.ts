@@ -22,6 +22,7 @@ import { openAsPreview } from '../../src/cli/as-preview.ts';
 import { parityArms } from './harness.ts';
 import { FIXTURE_OWNER } from './bound-key.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { rustServedRequested } from './rust-arm.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -102,8 +103,11 @@ parityTest('get_chunks: a --as preview gets no hidden citation bullet in chunk t
 parityTest('get_versions include_body: a --as preview gets no hidden citation bullet in a version body, as a remote member does', { methods: ['putPage', 'createVersion'] }, async engine => {
   const bob = await seed(engine, { version: true });
   const params = { slug: PAGE, include_body: true };
-  const seen = { remote: leaks(await call(engine, 'get_versions', params, bob)), as: leaks(await asCall(engine, 'get_versions', params)), local: leaks(await call(engine, 'get_versions', params)) };
-  expect(seen).toEqual({ remote: { hidden: false, open: true }, as: { hidden: false, open: true }, local: { hidden: true, open: true } });
+  // A served Rust arm refuses a remote member's version body read (it fails closed), as
+  // hidden-citation-as-preview-reads.test.ts notes for segmented reads: the remote way is asked only in process there.
+  const remote = !rustServedRequested();
+  const seen = { ...(remote ? { remote: leaks(await call(engine, 'get_versions', params, bob)) } : {}), as: leaks(await asCall(engine, 'get_versions', params)), local: leaks(await call(engine, 'get_versions', params)) };
+  expect(seen).toEqual({ ...(remote ? { remote: { hidden: false, open: true } } : {}), as: { hidden: false, open: true }, local: { hidden: true, open: true } });
   return seen;
 });
 

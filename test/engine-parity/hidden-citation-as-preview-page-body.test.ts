@@ -19,6 +19,7 @@ import { openAsPreview } from '../../src/cli/as-preview.ts';
 import { parityArms } from './harness.ts';
 import { FIXTURE_OWNER } from './bound-key.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { rustServedRequested } from './rust-arm.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -27,6 +28,9 @@ const HIDDEN = 'meetings/carol-as-private';
 const PAGE = 'people/carol-as-example';
 const SECRET = 'zqcarolassecret';
 const PUBLIC = 'Zqcarolaspublic';
+// A served Rust arm refuses a remote member's read of an inline page's stored regions (readInlinePageRegions is not a
+// remote read; it fails closed), as hidden-citation-as-preview-reads.test.ts notes: the remote way is asked only in process there.
+const REMOTE = !rustServedRequested();
 
 type Caller = AuthInfo & { principal: { kind: 'legacy_token'; id: string } };
 
@@ -67,7 +71,7 @@ const HEX = /^[0-9a-f]{64}$/;
 parityTest('get_page body none: a --as preview gets no tail digest over a hidden citation bullet, as a remote member does', { methods: ['putPage'] }, async engine => {
   const bob = await seed(engine);
   const params = { slug: PAGE, body: 'none' };
-  const seen = { remote: (await call(engine, params, bob)).size?.tail_sha256, as: (await asCall(engine, params)).size?.tail_sha256, local: (await call(engine, params)).size?.tail_sha256 };
+  const seen = { remote: REMOTE ? (await call(engine, params, bob)).size?.tail_sha256 : undefined, as: (await asCall(engine, params)).size?.tail_sha256, local: (await call(engine, params)).size?.tail_sha256 };
   expect({ remote: seen.remote, as: seen.as }).toEqual({ remote: undefined, as: undefined });
   expect(seen.local).toMatch(HEX);
   return { remote: seen.remote ?? null, as: seen.as ?? null, local: typeof seen.local };
@@ -76,7 +80,9 @@ parityTest('get_page body none: a --as preview gets no tail digest over a hidden
 parityTest('get_page window: a --as preview gets no stored edit target that counts hidden citation bytes, as a remote member does', { methods: ['putPage'] }, async engine => {
   const bob = await seed(engine);
   const params = { slug: PAGE, body: 'window', lines: { from: 1, count: 5 } };
-  const [remote, as, local] = [await call(engine, params, bob), await asCall(engine, params), await call(engine, params)];
+  const [as, local] = [await asCall(engine, params), await call(engine, params)];
+  // Off the served arm the remote member's window is the reference the preview must match; on it, the preview stands in.
+  const remote = REMOTE ? await call(engine, params, bob) : as;
   const text = (r: Record<string, any>) => JSON.stringify(r.window ?? r);
   expect({ remote: remote.edit_target, as: as.edit_target }).toEqual({ remote: undefined, as: undefined });
   expect({ remote: text(remote).includes(SECRET), as: text(as).includes(SECRET) }).toEqual({ remote: false, as: false });
