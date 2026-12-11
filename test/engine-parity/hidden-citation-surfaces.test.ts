@@ -118,3 +118,32 @@ parityTest('the proactive brief gives a world-only reader no revision line that 
   expect(seen).toEqual({ remoteBullet: false, remotePublic: true, widenedBullet: true });
   return seen;
 });
+
+const REF_ENTITY = 'people/sloane-example';
+const REFERRER = 'notes/sloane-referrer';
+
+/** neon MUST 3: a referrer's 160-character preview (get_backlinks group page, entity referenced_by, context_pack newer_mentions). */
+parityTest('referrer previews give a remote member no hidden bullet on get_backlinks, entity and context_pack', {
+  methods: ['putPage', 'addLinksBatch'],
+}, async engine => {
+  const alice = await seed(engine);
+  await importFromContent(engine, REF_ENTITY, `---\ntitle: Sloane Example\ntype: person\ndate: 2020-01-01\n---\n\nSloane Example keeps the widget ledger.\n`, { noEmbed: true } as never);
+  await importFromContent(engine, REFERRER, `---\ntitle: Sloane referrer\ntype: note\ndate: 2025-01-01\n---\n\n${BULLET}\n\nZqsloanereferrer notes with Sloane Example.\n`, { noEmbed: true } as never);
+  await engine.addLinksBatch([{ from_slug: REFERRER, to_slug: REF_ENTITY, link_type: 'mentions', context: '', link_source: 'manual', from_source_id: 'default', to_source_id: 'default' }]);
+  const read = async (auth?: Caller) => ({
+    backlinks: await call(engine, 'get_backlinks', { slug: REF_ENTITY, group: 'page' }, auth),
+    // include_meta restores the full card (referenced_by) a lean remote reply leaves out.
+    entity: await call(engine, 'entity', { name: REF_ENTITY, include_meta: true }, auth),
+    pack: await call(engine, 'context_pack', { entities: [REF_ENTITY] }, auth),
+  });
+  const remote = await read(alice);
+  const local = await read();
+  const view = (out: Record<string, string>, needle: string) => Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.includes(needle)]));
+  const seen = { remoteSecret: view(remote, SECRET), remotePublic: view(remote, 'Zqsloanereferrer'), localSecret: view(local, SECRET) };
+  expect(seen).toEqual({
+    remoteSecret: { backlinks: false, entity: false, pack: false },
+    remotePublic: { backlinks: true, entity: true, pack: true },
+    localSecret: { backlinks: true, entity: true, pack: true },
+  });
+  return seen;
+});
