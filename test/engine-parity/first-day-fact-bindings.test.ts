@@ -224,6 +224,30 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.readMemberPageWithdrawal({ ...q, sourceId: 'missing-source' })).toBeNull();
     return { hidden: null, ownerPrivatePage: owner, own: OWN };
   });
+  parityTest('readMemberPageWithdrawal counts a backing row with no pages row for an owner with no member principal', { methods: ['readMemberPageWithdrawal'] }, async (engine, backend) => {
+    engine = strictEngine(engine);
+    // The SQL owner rule renders FALSE without a valid member principal, so `NOT EXISTS (page AND NOT FALSE)` holds exactly
+    // when the backing row's source page and entity page have no pages row: such a row is readable and its withdrawal applies.
+    const ghost = await fact(engine, { source_markdown_slug: 'notes/no-such-page' });
+    await engine.expireFactSuperseded(ghost.id, null);
+    await engine.insertFactWithdrawal('default', 'world', CLAIM, ENTITY, AT);
+    const q = { sourceId: 'default', visibility: 'world', fact: CLAIM, entitySlug: ENTITY, page: OWN, owner: true, identity: [] as string[], satisfied: [] as string[] };
+    const bothAbsent = (await engine.readMemberPageWithdrawal(q))?.subject ?? null;
+    expect(bothAbsent).toBe(ENTITY);
+    // Only the source page is absent: the entity page's pages row closes the row, as the SQL's second NOT EXISTS does.
+    await engine.putPage(ENTITY, { ...note, title: 'Alice Example' });
+    const sourceAbsent = (await engine.readMemberPageWithdrawal(q))?.subject ?? null;
+    expect(sourceAbsent).toBeNull();
+    // Only the entity page is absent: the source page's pages row closes the row.
+    const other = 'people/charlie-example';
+    await page(engine);
+    const backed = await fact(engine, { source_markdown_slug: PAGE, entity_slug: other });
+    await engine.expireFactSuperseded(backed.id, null);
+    await engine.insertFactWithdrawal('default', 'world', CLAIM, other, AT);
+    const entityAbsent = (await engine.readMemberPageWithdrawal({ ...q, entitySlug: other }))?.subject ?? null;
+    expect(entityAbsent).toBeNull();
+    return { bothAbsent, sourceAbsent, entityAbsent };
+  });
   parityTest('readMemberPageWithdrawal judges the owner by the owner read rule, which an owner-only source does not close', { methods: ['readMemberPageWithdrawal'] }, async (engine, backend) => {
     engine = strictEngine(engine);
     await createSource(engine, backend, 'vault', { owner_only: true });

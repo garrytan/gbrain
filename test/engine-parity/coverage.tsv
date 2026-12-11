@@ -1470,7 +1470,7 @@ listLexicalContestCandidates	first_day_bindings	yes	2	no	yes	yes	serves
 listRestatedPrivateCopies	first_day_bindings	yes	2	no	yes	yes	serves
 readPendingWriteReceipt	first_day_bindings	yes	1	no	yes	yes	serves
 listFactsToRetireFromPage	first_day_bindings	yes	1	no	yes	yes	serves
-readMemberPageWithdrawal	first_day_bindings	yes	2	no	yes	yes	serves
+readMemberPageWithdrawal	first_day_bindings	yes	3	no	yes	yes	serves
 readFactVisibility	first_day_bindings	yes	1	no	yes	yes	serves
 readReplacementTarget	first_day_bindings	yes	2	no	yes	yes	serves
 readFactForForget	first_day_bindings	yes	1	no	yes	yes	serves
