@@ -9,6 +9,7 @@
  */
 import { withMemberClaim, type MemberClaim } from '../../member-claim.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
+import { normalizeSlug } from '../../utils.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
 
 /** The write members that read the stored-slug scope (validateSlug on args[0]), with the slot of each one's options record. */
@@ -50,11 +51,12 @@ function claimedSources(member: string, storedSlug: string, args: unknown[]): st
 }
 
 /**
- * Whether a stored-slug scope reaches this call at all: a listed write whose slots name `storedSlug`. Only such a call
- * sends the scope on the wire; every other call is the same with or without it.
+ * Whether a stored-slug scope reaches this call at all: a listed write whose slots name `storedSlug`, where `storedSlug`
+ * is not already the normal form (validateSlug gives the same key with or without such a scope). Only such a call sends
+ * the scope on the wire; every other call is the same with or without it.
  */
 export function storedSlugApplies(member: string, storedSlug: string, args: unknown[]): boolean {
-  return Array.isArray(args) && claimedSources(member, storedSlug, args) !== null;
+  return storedSlug !== normalizeSlug(storedSlug) && Array.isArray(args) && claimedSources(member, storedSlug, args) !== null;
 }
 
 /**

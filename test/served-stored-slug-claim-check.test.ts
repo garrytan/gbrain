@@ -15,7 +15,7 @@
 import { describe, expect, test } from 'bun:test';
 import { currentMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
 import { isRemoteCaller } from '../src/core/remote-caller.ts';
-import { storedSlugClaimHolds } from '../src/core/rust-engine/served/stored-slug-claim.ts';
+import { storedSlugApplies, storedSlugClaimHolds } from '../src/core/rust-engine/served/stored-slug-claim.ts';
 
 /** Live rows by source: 'Notes/Cap' lives in default only. */
 const LIVE: Record<string, string[]> = { default: ['Notes/Cap'], team: [] };
@@ -122,6 +122,16 @@ describe('the stored-slug claim check', () => {
       'page from the asked source': { holds: true, reads: ['default'] },
       'page from another source': { holds: false, reads: ['team'] },
     });
+  });
+
+  test('a scope already in normal form never applies: the call is the same with or without it, so it carries no scope', () => {
+    const put = (slug: string) => [slug, page, { sourceId: 'default' }];
+    expect({
+      'normal form': storedSlugApplies('putPage', 'notes/cap', put('notes/cap')),
+      'normal form, lock key': storedSlugApplies('lockPageKeys', 'notes/cap', [[{ sourceId: 'default', slug: 'notes/cap' }]]),
+      capital: storedSlugApplies('putPage', 'Notes/Cap', put('Notes/Cap')),
+      'lowercase decomposed': storedSlugApplies('upsertChunks', 'notes/cafe\u0301', ['notes/cafe\u0301', [], undefined]),
+    }).toEqual({ 'normal form': false, 'normal form, lock key': false, capital: true, 'lowercase decomposed': true });
   });
 
   test('lockPageKeys holds only when every key of the claimed slug names a live page', async () => {

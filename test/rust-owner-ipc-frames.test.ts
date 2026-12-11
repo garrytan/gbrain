@@ -331,6 +331,26 @@ describe('frame rules on the client', () => {
     }
   });
 
+  test('a stored-slug scope that is already the normal form is no scope: the write is sent, byte for byte as with no scope', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-owner-frames-n-'));
+    const owner = await rawOwner(dir, ownerHello(), f => ({ t: 'result', id: f.id, ok: true, value: encodeValue({ slug: 'sent' }) }));
+    const connection = await connectOwner(owner.socketPath);
+    const engine = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
+    const close = installOwnerClient(engine, connection);
+    const input = { type: 'note', title: 'New', compiled_truth: 'New.', timeline: '' };
+    const put = () => engine.putPage('notes/cap', input as never, { sourceId: 'default' } as never).then(() => 'sent', e => (e as OperationError).code);
+    try {
+      const outcome = { scoped: await withStoredSlug('notes/cap', put), unscoped: await put() };
+      // Every byte of the two frames but the request id.
+      const bytes = owner.frames.map(f => JSON.stringify({ ...f, id: 0 }));
+      expect({ outcome, frames: bytes.length, same: bytes[0] === bytes[1] }).toEqual({ outcome: { scoped: 'sent', unscoped: 'sent' }, frames: 2, same: true });
+    } finally {
+      close();
+      await owner.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('an answer this process cannot read fails only that call with result_undecodable; the next call works', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-owner-frames-d-'));
     // The first call's answer holds a function tag, which a result decoder refuses; every later call gets a string.
