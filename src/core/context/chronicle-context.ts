@@ -5,10 +5,10 @@
 // orients before acting (the exact thing missing when chronology gets fumbled).
 // Pure composition of engine.getSince + engine.getOntology — no new SQL.
 import type { BrainEngine } from '../engine.ts';
-import type { ChronicleTimelineRow, OntologyValue, PageReadScope } from '../types.ts';
+import type { ChronicleTimelineRow, OntologyValue, PageReadScope, TimelineOpts } from '../types.ts';
 import { worldOnlyFacts } from '../search/private-visibility.ts';
 
-export interface ChronicleContextOpts extends PageReadScope {
+export interface ChronicleContextOpts extends PageReadScope, Pick<TimelineOpts, 'hideSourceMentions'> {
   /** Lookback window in days for the recent timeline (default 7). */
   days?: number;
   /** Entity slugs to resolve current ontology for (e.g. the people in the session). */
@@ -39,8 +39,10 @@ export async function loadChronicleContext(
   const since = daysAgoIso(days);
   const scope = { sourceId: opts.sourceId, sourceIds: opts.sourceIds };
 
+  // hideSourceMentions drops a row citing a page the caller cannot read in the read itself, so it never uses a slot of `limit`.
   const recent_timeline = await engine.getSince(since, {
     ...scope, excludePrivate: opts.excludePrivate, limit: opts.limit ?? 50,
+    ...(opts.hideSourceMentions ? { hideSourceMentions: opts.hideSourceMentions } : {}),
   });
 
   const ontologies: Record<string, OntologyValue[]> = {};

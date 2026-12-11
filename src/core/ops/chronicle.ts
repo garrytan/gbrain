@@ -414,6 +414,7 @@ const volunteer_chronicle: Operation = {
       limit: typeof p.limit === 'number' ? p.limit : undefined,
       remote: ctx.remote !== false,
       ...await readPolicyOpts(ctx),
+      ...await sourceMentionPolicy(ctx),
     });
     // Same fail-closed diary redaction as the timeline reads: the loader
     // redacts diary-sourced ONTOLOGY; the recent timeline is redacted here.
