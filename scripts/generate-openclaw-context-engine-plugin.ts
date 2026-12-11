@@ -316,6 +316,12 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
       '}',
     ].join('\n'),
 
+    // core-memory.ts strips hidden citation bullets only for a remote caller (carbon 4); the plugin's direct-engine core
+    // read is never remote, so a call here is a bug and fails closed.
+    'remote-hidden-bullets-stub': [
+      'export async function withoutHiddenSourceBullets() { throw new Error("remote core memory is not served by the standalone plugin"); }',
+    ].join('\n'),
+
     'unused-dynamic-stub': [
       'export async function extractionAvailableForEngine() { return false; }',
       'export async function isFactsExtractionEnabled() { return false; }',
@@ -408,6 +414,14 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
       build.onResolve({ filter: /(?:persistence\/segmented-apply|page-body\/ingest)\.ts$/ }, (args) => {
         if (norm(args.importer).endsWith('src/core/core-memory.ts')) {
           return { path: SLIM_SEGMENTED_READER };
+        }
+        return undefined;
+      });
+
+      // 7a. The remote-only hidden-bullet filter of core-memory.ts (its graph reaches the served client and Bun builtins).
+      build.onResolve({ filter: /ops\/timeline-quote\.ts$/ }, (args) => {
+        if (norm(args.importer).endsWith('src/core/core-memory.ts')) {
+          return { path: 'remote-hidden-bullets-stub', namespace: virtualNamespace };
         }
         return undefined;
       });
