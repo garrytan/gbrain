@@ -57,7 +57,7 @@ const calls = {
   writeManualLinkTransitions: (e: PostgresEngine) => e.writeManualLinkTransitions({ from: 'notes/a', to: 'notes/b', sourceId: 'default', linkType: 'works_at' }, [{ kind: 'start', occurred_on: '2026-12-09' }]),
 };
 
-test('all 48 migrated members have a cancellation probe', () => { expect(Object.keys(calls)).toHaveLength(48); });
+test('all 50 migrated members have a cancellation probe', () => { expect(Object.keys(calls)).toHaveLength(50); });
 
 for (const [name, call] of Object.entries(calls)) {
   test(`${name} refuses cancelled requests without sending SQL`, async () => {
