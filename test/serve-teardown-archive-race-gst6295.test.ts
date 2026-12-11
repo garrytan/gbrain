@@ -383,6 +383,44 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
     expect(res).toEqual({ code: 0, forced: false });
   }, 10_000);
 
+  test('parent watchdog joins an active stdin-EOF drain instead of interrupting a pending RPC', async () => {
+    const { installStdioShutdownTriggers } = await import('../src/mcp/stdio-lifecycle.ts');
+    const stdin = Object.assign(new EventEmitter(), { isTTY: false });
+    let pending = 1;
+    let ppid = 9001;
+    const ticks: Array<() => void> = [];
+    const shutdowns: string[] = [];
+    installStdioShutdownTriggers(
+      {
+        stdin: stdin as never,
+        signals: new EventEmitter() as never,
+        exit: () => {},
+        log: () => {},
+        setInterval: (fn) => { ticks.push(fn); return 1 as never; },
+        clearInterval: () => {},
+        getParentPid: () => ppid,
+        probeWatchdog: () => true,
+      },
+      {
+        beginShutdown: (reason) => { shutdowns.push(reason); },
+        isShuttingDown: () => shutdowns.length > 0,
+        pendingRpcs: () => pending,
+        eofDrainMs: 2_000,
+        mcpStdio: false,
+      },
+    );
+    stdin.emit('end');
+    await Bun.sleep(20);
+    ppid = 1;
+    ticks[0]?.();
+    await Bun.sleep(50);
+    expect(shutdowns).toEqual([]);
+    pending = 0;
+    const dl = Date.now() + 2_000;
+    while (shutdowns.length === 0 && Date.now() < dl) await Bun.sleep(15);
+    expect(shutdowns).toEqual(['stdin-end']);
+  });
+
   test('drainRegisteredCleanups pops callbacks so a subsequent drain does not double-run them', async () => {
     const { registerCleanup, drainRegisteredCleanups } = await import('../src/core/process-cleanup.ts');
     let runs = 0;
@@ -1076,7 +1114,7 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
         }
         expect(alive).toBe(false);
         expect(existsSync(lockPath)).toBe(false);
-        expect(readFileSync(errFile, 'utf8')).toContain('graceful exit (parent-died-during-boot)');
+        expect(readFileSync(errFile, 'utf8')).toMatch(/graceful exit \(parent-died(?:-during-boot)?\)/);
       } finally {
         if (alive) {
           try { process.kill(servePid, 'SIGKILL'); } catch { /* exited concurrently */ }

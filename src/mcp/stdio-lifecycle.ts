@@ -38,7 +38,7 @@ export function mcpStdioTransport(stdin: Readable = process.stdin, stdout: Writa
 // polling is the only reliable way to detect "parent went away without
 // closing stdin". Linux uses 1s because reading /proc/self/stat spawns no
 // subprocess; other platforms keep 5s so ps/OpenProcess checks stay cheap.
-export const PARENT_WATCHDOG_INTERVAL_MS = process.platform === 'linux' ? 1_000 : 5_000;
+export const PARENT_WATCHDOG_INTERVAL_MS = process.platform === 'linux' && readLinuxProcParentPid() !== null ? 1_000 : 5_000;
 
 // #4409: stdin-EOF drain bound. Long enough for a real tool call (a query
 // with embedding + LLM expansion) to finish; short enough that a genuinely
@@ -236,7 +236,13 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
   // compares 0 to 0 forever would be a phantom watchdog, and stdin
   // 'close' already covers a parent that died before we booted.
   const initialParentPid = deps.getParentPid();
-  if (o.launchParentPid !== undefined && o.launchParentPid > 1 && initialParentPid !== o.launchParentPid) {
+  const bootParentGone =
+    o.launchParentPid !== undefined &&
+    o.launchParentPid > 1 &&
+    (deps.getParentPid === readLiveParentPid
+      ? process.ppid !== o.launchParentPid || !isPidAlive(o.launchParentPid)
+      : initialParentPid !== o.launchParentPid);
+  if (bootParentGone) {
     alreadyClosing = true;
     queueMicrotask(() => o.beginShutdown('parent-died-during-boot'));
     return { drainThenShutdown, stopWatchdog, alreadyClosing };
@@ -249,7 +255,7 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
     } else {
       parentWatchdog = deps.setInterval(() => {
         if (deps.getParentPid() !== initialParentPid) {
-          o.beginShutdown('parent-died');
+          drainThenShutdown('parent-died');
         }
       }, PARENT_WATCHDOG_INTERVAL_MS);
       (parentWatchdog as { unref?: () => void } | null)?.unref?.();
