@@ -185,25 +185,34 @@ function filterDeclaredCopyPages(candidates: ExactIdentityRow[]): ExactIdentityR
   const key = (p: { source_id: string; slug: string }) => `${p.source_id}:${p.slug}`;
   const candidateKeys = new Set(candidates.map(key));
   const targets = new Map<string, Set<string>>(candidates.map(c => [key(c), new Set<string>()]));
-  const addPointerTargets = (row: { source_id: string; slug: string }, raw: unknown): void => {
+  const unresolvedCopy = new Set<string>();
+  const addPointerTargets = (row: { source_id: string; slug: string }, raw: unknown, sameSourceWhenBare: boolean): void => {
     const ptr = normalizePagePointer(raw);
     if (!ptr) return;
     const selfKey = key(row);
     if (ptr.source_id !== null) {
       const targetKey = `${ptr.source_id}:${ptr.slug}`;
-      if (targetKey !== selfKey && candidateKeys.has(targetKey)) targets.get(selfKey)!.add(targetKey);
+      if (targetKey === selfKey) return;
+      if (candidateKeys.has(targetKey)) targets.get(selfKey)!.add(targetKey);
+      else unresolvedCopy.add(selfKey);
       return;
     }
+    if (ptr.slug === row.slug && sameSourceWhenBare) return;
+    let matched = false;
     for (const c of candidates) {
       const ck = key(c);
-      if (c.slug === ptr.slug && ck !== selfKey) targets.get(selfKey)!.add(ck);
+      if (c.slug === ptr.slug && ck !== selfKey && (!sameSourceWhenBare || c.source_id === row.source_id)) {
+        targets.get(selfKey)!.add(ck);
+        matched = true;
+      }
     }
+    if (!matched && !(ptr.slug === row.slug)) unresolvedCopy.add(selfKey);
   };
   const byEntity = new Map<string, Array<{ key: string; canonical: boolean }>>();
   for (const row of candidates) {
     const k = key(row);
-    addPointerTargets(row, row.canonical_page);
-    addPointerTargets(row, row.redirect_to);
+    addPointerTargets(row, row.canonical_page, false);
+    addPointerTargets(row, row.redirect_to, true);
     for (const l of parseIdentityLinks(row.identity_links)) {
       const list = byEntity.get(l.entity_id) ?? [];
       list.push({ key: k, canonical: l.canonical });
@@ -212,16 +221,32 @@ function filterDeclaredCopyPages(candidates: ExactIdentityRow[]): ExactIdentityR
   }
   for (const members of byEntity.values()) {
     const canonicalKeys = members.filter(m => m.canonical).map(m => m.key);
-    if (canonicalKeys.length === 0) continue;
     for (const m of members) {
       if (m.canonical) continue;
+      if (canonicalKeys.length === 0) { unresolvedCopy.add(m.key); continue; }
       for (const ck of canonicalKeys) {
         if (ck !== m.key) targets.get(m.key)!.add(ck);
       }
     }
   }
-  const roots = candidates.filter(c => targets.get(key(c))!.size === 0);
+  const roots = candidates.filter(c => targets.get(key(c))!.size === 0 && !unresolvedCopy.has(key(c)));
   if (roots.length !== 1) return candidates;
+  // Verify the copy graph is a DAG (no cycle anywhere) and every candidate reaches the sole root.
+  const state = new Map<string, 0 | 1 | 2>();
+  const hasCycle = (node: string): boolean => {
+    const s = state.get(node) ?? 0;
+    if (s === 1) return true;
+    if (s === 2) return false;
+    state.set(node, 1);
+    for (const next of targets.get(node) ?? []) {
+      if (hasCycle(next)) return true;
+    }
+    state.set(node, 2);
+    return false;
+  };
+  for (const c of candidates) {
+    if (hasCycle(key(c))) return candidates;
+  }
   const winnerKey = key(roots[0]!);
   const reachesWinner = (start: string): boolean => {
     const seen = new Set<string>([start]);

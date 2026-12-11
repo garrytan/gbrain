@@ -28,7 +28,8 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import type { GBrainConfig } from '../config.ts';
+import { loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts';
+import { getCliOptions } from '../cli-options.ts';
 import { readClientOpUsage } from '../mcp-usage.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
@@ -92,10 +93,17 @@ export async function readDeclaredBrainAudience(
   } catch {
     return { value: null, source: null, unreadable: true };
   }
+  let resolvedFileCfg: GBrainConfig | null = fileCfg ?? null;
   let fileRaw: string | null = null;
   try {
-    if (resolveBrainId(undefined) === HOST_BRAIN_ID) {
-      fileRaw = fileCfg?.brain?.audience ?? null;
+    if (resolveBrainId(getCliOptions().brain) === HOST_BRAIN_ID) {
+      if (fileCfg === undefined) {
+        try {
+          resolvedFileCfg = loadConfigFileOnly();
+        } catch { // silent-read-ok: missing or unreadable config file falls back to DB declaration
+        }
+      }
+      fileRaw = resolvedFileCfg?.brain?.audience ?? null;
     }
   } catch { // silent-read-ok: mount resolution failed — the mirror is not this brain's voice
   }
@@ -103,7 +111,7 @@ export async function readDeclaredBrainAudience(
   const fileNorm = fileRaw == null ? '' : fileRaw.trim().toLowerCase();
   // An explicit later file-plane 'shared' (e.g. bootstrap SURFACE_MULTIUSER=shared after solo init)
   // overrides an automatic init/setup 'personal' stamp so narrowing to shared never loses to an auto default.
-  if (dbNorm === 'personal' && fileNorm === 'shared' && !isAutoStampedAudience(fileCfg)) {
+  if (dbNorm === 'personal' && fileNorm === 'shared' && !isAutoStampedAudience(resolvedFileCfg)) {
     let origin: string | null = null;
     try {
       origin = await engine.getConfig(BRAIN_AUDIENCE_ORIGIN_KEY);
@@ -143,6 +151,51 @@ export async function ensureSoloDeclaredAudience(
   await engine.setConfig(BRAIN_AUDIENCE_ORIGIN_KEY, 'auto');
   config.brain = { ...(config.brain as BrainConfigMirror | undefined), audience: 'personal', audience_auto: true } as GBrainConfig['brain'];
   return true;
+}
+
+/**
+ * #11372: atomic setup-time auto-stamp on an existing undeclared local brain.
+ * Writes brain.audience=personal with auto-origin markers ONLY if undeclared on
+ * both planes, access.serves !== 'several', and the usage heuristic reads personal.
+ */
+export async function applySetupAutoAudience(engine: BrainEngine, cfg: GBrainConfig, hostPlane: boolean): Promise<boolean> {
+  const decl = await readDeclaredBrainAudience(engine, hostPlane ? cfg : null);
+  if (decl.unreadable || decl.value !== null || decl.invalid) return false;
+  const serves = (await engine.getConfig('access.serves'))?.trim().toLowerCase();
+  if (serves === 'several') return false;
+  const inferred = await classifyBrainAudience(engine, hostPlane ? cfg : null);
+  if (inferred.audience !== 'personal' || inferred.unproven) return false;
+  await engine.setConfig(BRAIN_AUDIENCE_KEY, 'personal');
+  await engine.setConfig(BRAIN_AUDIENCE_ORIGIN_KEY, 'auto');
+  if (hostPlane) {
+    cfg.brain = { ...(cfg.brain as BrainConfigMirror | undefined), audience: 'personal', audience_auto: true } as GBrainConfig['brain'];
+    saveConfig(cfg);
+  }
+  return true;
+}
+
+/**
+ * #11372: when converting a solo brain to multi-user (--serves several / team / household),
+ * clear an automatic init/setup personal stamp while preserving explicit operator declarations.
+ */
+export async function clearAutoStampedAudience(engine: BrainEngine, cfg: GBrainConfig | null, hostPlane: boolean): Promise<boolean> {
+  const origin = (await engine.getConfig(BRAIN_AUDIENCE_ORIGIN_KEY))?.trim().toLowerCase();
+  const dbVal = (await engine.getConfig(BRAIN_AUDIENCE_KEY))?.trim().toLowerCase();
+  const fileAuto = hostPlane && isAutoStampedAudience(cfg);
+  if (origin !== 'auto' && !fileAuto) return false;
+  let cleared = false;
+  if (origin === 'auto' && dbVal === 'personal') {
+    await engine.unsetConfig(BRAIN_AUDIENCE_KEY);
+    await engine.unsetConfig(BRAIN_AUDIENCE_ORIGIN_KEY);
+    cleared = true;
+  } else if (origin === 'auto') {
+    await engine.unsetConfig(BRAIN_AUDIENCE_ORIGIN_KEY);
+  }
+  if (fileAuto && cfg && clearFileAudience(cfg)) {
+    saveConfig(cfg);
+    cleared = true;
+  }
+  return cleared;
 }
 
 export async function classifyBrainAudience(

@@ -366,8 +366,29 @@ for (const kind of testBackends()) {
       );
       expect(afterLaterOccurrence).toHaveLength(1);
 
-      // If the superseding fact itself expires, the original occurrence is no longer permanently suppressed
-      await engine.executeRaw("UPDATE facts SET expired_at = now() WHERE id = $1", [newId]);
+      // Multi-hop A -> B -> C (where B is expired because C superseded B) must NOT resurrect A on re-extraction
+      const thirdId = await seedConvFact({
+        entity: 'people/alice-example',
+        convSlug: 'conversations/claude-code/2026-04-12/chat-edge-3',
+        fact: 'Alice joined Initech.',
+        vecCos: 1.0,
+        rowNum: 1,
+        visibility: 'world',
+        validFrom: '2026-04-12T00:00:00Z',
+      });
+      const hop2Prop = await insertProposal(engine, {
+        source_id: 'default',
+        sweep_id: 'sweep-conv-hop2',
+        pair_index: 0,
+        old_fact_id: newId,
+        new_fact_id: thirdId,
+        direction: 'new_supersedes_old',
+        p_supersede: 0.96,
+        threshold: 0.8,
+        proposal_floor: 0.5,
+        model_resolved: 'test:model',
+      });
+      expect((await applyProposalAction(engine, hop2Prop!, 'accept')).status).toBe('accepted');
       await replaceConversationFacts(
         engine,
         'default',
@@ -384,11 +405,11 @@ for (const kind of testBackends()) {
         }],
         { skipRelinkCarry: true },
       );
-      const afterSupersederExpired = await engine.executeRaw<{ id: number }>(
+      const afterMultiHop = await engine.executeRaw<{ id: number }>(
         "SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL AND superseded_by IS NULL",
         [convSlug],
       );
-      expect(afterSupersederExpired).toHaveLength(1);
+      expect(afterMultiHop).toHaveLength(0);
     });
   });
 }

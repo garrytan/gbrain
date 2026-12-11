@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { BRAIN_AUDIENCE_KEY, BRAIN_AUDIENCE_ORIGIN_KEY, classifyBrainAudience, readDeclaredBrainAudience } from '../src/core/facts/writeback-audience.ts';
+import { applySetupAutoAudience, BRAIN_AUDIENCE_KEY, BRAIN_AUDIENCE_ORIGIN_KEY, classifyBrainAudience, readDeclaredBrainAudience } from '../src/core/facts/writeback-audience.ts';
 import { checkBrainAudience } from '../src/commands/doctor/checks/brain-audience.ts';
 import { resolveArchiveEnabled } from '../src/core/transcripts/archive-default.ts';
 import { archiveStatus } from '../src/core/transcripts/archive.ts';
@@ -79,6 +79,13 @@ describe('D1 (#11372): solo gbrain init declares brain.audience=personal', () =>
     expect(arch.enabled).toBe(true);
     expect(arch.source).toBe('default');
     expect(arch.audience).toBe('personal');
+
+    // Negative check: once undeclared with >=3 unbound active clients, applySetupAutoAudience refuses to stamp personal
+    await soloEngine.unsetConfig(BRAIN_AUDIENCE_KEY);
+    await soloEngine.unsetConfig(BRAIN_AUDIENCE_ORIGIN_KEY);
+    const undeclaredCfg = { engine: 'pglite' as const };
+    expect(await applySetupAutoAudience(soloEngine, undeclaredCfg, false)).toBe(false);
+    expect(await soloEngine.getConfig(BRAIN_AUDIENCE_KEY)).toBeNull();
   }, 120_000);
 
   test('gbrain init --force preserves an existing brain.audience=shared declaration', async () => {
@@ -124,7 +131,7 @@ describe('D1 (#11372): solo gbrain init declares brain.audience=personal', () =>
     expect(isMultiUserSetup({ householdRun: { active: true } })).toBe(true);
   });
 
-  test('ensureSoloSetupAudience stamps personal on an undeclared personal-shaped existing brain and skips when heuristic is shared', async () => {
+  test('ensureSoloSetupAudience stamps auto-origin personal on undeclared personal brain, yields to bootstrap shared, and clears auto-stamp on multi-user conversion while keeping explicit personal', async () => {
     const launcherDir = tmpDir('d1-launcher-');
     const launcher = join(launcherDir, 'gbrain-launcher.sh');
     writeFileSync(launcher, `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, '..', 'src', 'cli.ts')}" "$@"\n`);
@@ -139,10 +146,24 @@ describe('D1 (#11372): solo gbrain init declares brain.audience=personal', () =>
       ensureSoloSetupAudience(launcher, { dryRun: false, multiUser: false, servesStatus: null, liveServe: false }),
     );
     expect(stamped).toBe(true);
-    const after = await runGbrain(h, ['config', 'get', 'brain.audience']);
-    expect(after.exitCode).toBe(0);
-    expect(after.stdout.trim()).toBe('personal');
-  }, 120_000);
+    const cfgAfterStamp = JSON.parse(readFileSync(join(h.home, '.gbrain', 'config.json'), 'utf8')) as { brain?: { audience?: string; audience_auto?: boolean } };
+    expect(cfgAfterStamp.brain).toEqual({ audience: 'personal', audience_auto: true });
+
+    // Multi-user conversion clears the automatic stamp
+    const cleared = await withEnv({ GBRAIN_HOME: h.home }, () =>
+      ensureSoloSetupAudience(launcher, { dryRun: false, multiUser: true, servesStatus: null, liveServe: false }),
+    );
+    expect(cleared).toBe(true);
+    expect((await runGbrain(h, ['config', 'get', 'brain.audience'])).exitCode).toBe(1);
+
+    // Explicit operator declaration is preserved on multi-user conversion
+    expect((await runGbrain(h, ['config', 'set', 'brain.audience', 'personal'])).exitCode).toBe(0);
+    const notCleared = await withEnv({ GBRAIN_HOME: h.home }, () =>
+      ensureSoloSetupAudience(launcher, { dryRun: false, multiUser: true, servesStatus: null, liveServe: false }),
+    );
+    expect(notCleared).toBe(false);
+    expect((await runGbrain(h, ['config', 'get', 'brain.audience'])).stdout.trim()).toBe('personal');
+  }, 180_000);
 
   test('auto-stamped personal from init yields to explicit bootstrap SURFACE_MULTIUSER=shared across both planes', async () => {
     const parent = tmpDir('d1-auto-yield-');
@@ -166,6 +187,9 @@ describe('D1 (#11372): solo gbrain init declares brain.audience=personal', () =>
       };
       const decl = await readDeclaredBrainAudience(fakeEngine, updatedCfg as never);
       expect(decl).toEqual({ value: 'shared', source: 'file' });
+      // Also works when callers omit fileCfg (e.g. newSourceJoinsDefaultSearch / brainIsPersonal)
+      const declImplicit = await readDeclaredBrainAudience(fakeEngine);
+      expect(declImplicit).toEqual({ value: 'shared', source: 'file' });
     });
   });
 });
@@ -209,6 +233,7 @@ describe('D1 (#11372): brain_audience doctor hygiene warning', () => {
     expect((chk.details as { inferred_audience?: string; unproven?: boolean }).inferred_audience).toBe('unknown');
     expect((chk.details as { unproven?: boolean }).unproven).toBe(true);
     expect(chk.fix).toBeUndefined();
+    expect(chk.fix_unavailable_reason).toBe('operator_judgement');
   });
 });
 

@@ -127,23 +127,21 @@ export function ensureSoloSetupAudience(
   launcher: string,
   opts: { dryRun: boolean; multiUser: boolean; servesStatus: ServesStatus | null; liveServe: boolean },
 ): boolean {
-  if (opts.dryRun || opts.multiUser || opts.liveServe || opts.servesStatus?.serves === 'several') return false;
+  if (opts.dryRun || opts.liveServe) return false;
   let fileCfg = null;
   try {
     fileCfg = loadConfigFileOnly();
   } catch { // silent-read-ok: missing or unreadable config file skips solo audience stamp
   }
   if (!fileCfg || isThinClient(fileCfg)) return false;
+  if (opts.multiUser || opts.servesStatus?.serves === 'several') {
+    const clear = child(launcher, ['config', 'unset', 'brain.audience'], { GBRAIN_SETUP_AUTO_AUDIENCE: 'clear' });
+    return clear.ok && clear.stdout.includes('Cleared auto-stamped');
+  }
   const fileAud = fileCfg.brain?.audience?.trim().toLowerCase();
   if (fileAud === 'personal' || fileAud === 'shared') return false;
-  const diag = child(launcher, ['doctor', '--only', 'brain_audience', '--json']);
-  const report = parsed<{ checks?: Array<{ name?: string; status?: string; details?: { declared?: string | null; invalid_value?: string; inferred_audience?: string; unproven?: boolean } }> }>(diag.stdout);
-  const check = report?.checks?.find((c) => c.name === 'brain_audience');
-  if (!check || check.status === 'error') return false;
-  if (check.details?.declared != null || check.details?.invalid_value) return false;
-  if (check.details?.inferred_audience !== 'personal' || check.details?.unproven) return false;
-  const set = child(launcher, ['config', 'set', 'brain.audience', 'personal']);
-  return set.ok;
+  const set = child(launcher, ['config', 'set', 'brain.audience', 'personal'], { GBRAIN_SETUP_AUTO_AUDIENCE: '1' });
+  return set.ok && set.stdout.includes('Auto-stamped');
 }
 
 /** The roster for --serves several, validated before setup writes anything; an empty one refuses with the fix. */

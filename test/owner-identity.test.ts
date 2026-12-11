@@ -231,8 +231,20 @@ for (const kind of testBackends()) {
       await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Stub.', frontmatter: { email: OWNER_MAIL, canonical_page: 'default:people/alice-example' } }, { sourceId: 'cal-a' });
       expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
 
-      await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Stub.', frontmatter: { email: OWNER_MAIL, redirect_to: 'people/alice-example' } }, { sourceId: 'cal-a' });
+      await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Stub.', frontmatter: { email: OWNER_MAIL, redirect_to: 'default:people/alice-example' } }, { sourceId: 'cal-a' });
       expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+
+      // Same-source bare redirect_to resolves; cross-source bare redirect_to stays ambiguous
+      await engine.putPage('contacts/alice-local-redirect', { type: 'person', title: 'Alice Example', compiled_truth: 'Local stub.', frontmatter: { email: OWNER_MAIL, redirect_to: 'people/alice-example' } }, { sourceId: 'default' });
+      await engine.deletePage('contacts/alice-example', { sourceId: 'cal-a' });
+      expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'people/alice-example', source_id: 'default', basis: 'identifier_page' });
+      await engine.deletePage('contacts/alice-local-redirect', { sourceId: 'default' });
+
+      // Chain ending in unresolved external target (B -> A -> missing) must NOT promote A
+      await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'B.', frontmatter: { email: OWNER_MAIL, canonical_page: 'default:people/alice-example' } }, { sourceId: 'cal-a' });
+      await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'A.', frontmatter: { email: OWNER_MAIL, redirect_to: 'people/missing-page' } }, { sourceId: 'default' });
+      expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+      await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Canonical.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
 
       await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Stub.', frontmatter: { email: OWNER_MAIL, canonical_page: 'people/someone-else' } }, { sourceId: 'cal-a' });
       expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });

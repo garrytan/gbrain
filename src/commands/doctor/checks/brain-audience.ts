@@ -37,7 +37,8 @@ export async function checkBrainAudience(engine: BrainEngine): Promise<Check> {
       ? `brain.audience='${declared.invalid}' is unrecognized`
       : 'brain.audience is not declared';
     const suggested = inferred.audience === 'shared' ? 'shared' : 'personal';
-    const archiveNote = inferred.unproven
+    const inferredUnknown = inferred.unproven || inferred.audience === 'unknown';
+    const archiveNote = inferredUnknown
       ? ' (client-usage evidence is unavailable, so the audience could not be inferred)'
       : inferred.audience === 'shared'
         ? ' (currently classified as shared by the client-count heuristic, so default-on conversation archiving is off)'
@@ -49,12 +50,12 @@ export async function checkBrainAudience(engine: BrainEngine): Promise<Check> {
       details: {
         declared: null,
         ...(declared.invalid ? { invalid_value: declared.invalid } : {}),
-        inferred_audience: inferred.unproven ? 'unknown' : inferred.audience,
+        inferred_audience: inferredUnknown ? 'unknown' : inferred.audience,
         ...(inferred.unproven ? { unproven: true } : {}),
         reasons: inferred.reasons,
       },
-      ...(inferred.unproven
-        ? {}
+      ...(inferredUnknown
+        ? { fix_unavailable_reason: 'operator_judgement' as const }
         : {
             fix: agentFix(
               ['gbrain', 'config', 'set', 'brain.audience', suggested],

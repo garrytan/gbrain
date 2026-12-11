@@ -824,6 +824,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       fileSwept.push(...await (await import('./config/noise-scrubber.ts')).sweepNoiseScrubberFileMirror(prefix, hostBrainSelected, engine, keys));
       if (keys.length === 0 && fileSwept.length === 0) { console.log(`No keys match prefix "${prefix}".`); return; }
       const deleted = preNoiseCount + await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, keys.filter(k => k !== 'facts.agent_noise_scrubber' && k !== 'facts.extract_cron_jobs'));
+      if (dualPlaneMatches.includes(BRAIN_AUDIENCE_KEY)) await engine.unsetConfig((await import('../core/facts/writeback-audience.ts')).BRAIN_AUDIENCE_ORIGIN_KEY);
       if (deleted > 0) { const cap = await import('../cli/capacity-shared-cache.ts'); if (keys.some(k => cap.isCapacityConfigKey(k))) cap.invalidateSharedCapacityCache(engine); } console.log(`Unset ${deleted} key(s) matching "${prefix}":`);
       for (const k of keys) { console.log(`  - ${k}`); const note = (await import('./config/unset-default.ts')).defaultOnUnsetNote(k); if (note) console.log(note); }
       for (const k of fileSwept) {
@@ -844,30 +845,28 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     }
     if (isLegacyModelKey(key) && args.includes('--file')) return unsetModelFilePin(key);
     if (MEMORY_DUAL_PLANE_KEYS.has(key) || key === BRAIN_AUDIENCE_KEY) {
-      // Dual-plane delete, mirroring the dual-plane set: file mirror AND the
-      // authoritative DB row both go. "Not found" only when neither had it.
       const { loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
       const cfg = loadConfigFileOnly();
+      const hostPlane = await hostBrainSelected();
+      if (key === BRAIN_AUDIENCE_KEY && process.env.GBRAIN_SETUP_AUTO_AUDIENCE === 'clear') {
+        const cleared = await (await import('../core/facts/writeback-audience.ts')).clearAutoStampedAudience(engine, cfg, hostPlane);
+        console.log(cleared ? 'Cleared auto-stamped brain.audience.' : 'No auto-stamped brain.audience to clear.');
+        return;
+      }
       let fileHad = false;
-      // Mount selection never touches the host's machine-local mirror —
-      // same rule as the dual-plane set lane (codex re-review).
-      if (await hostBrainSelected()) {
+      if (hostPlane) {
         if (key === BRAIN_AUDIENCE_KEY) {
           const { clearFileAudience } = await import('../core/facts/writeback-audience.ts');
           if (clearFileAudience(cfg)) { saveConfig(cfg!); fileHad = true; }
         } else {
           const leaf = key.slice('memory.'.length) as (typeof MEMORY_DUAL_PLANE_LEAVES)[number];
-          if (cfg?.memory && leaf in cfg.memory) {
-            delete cfg.memory[leaf];
-            saveConfig(cfg);
-            fileHad = true;
-          }
+          if (cfg?.memory && leaf in cfg.memory) { delete cfg.memory[leaf]; saveConfig(cfg); fileHad = true; }
         }
       }
       let dbDeleted = 0;
       try {
         dbDeleted = await engine.unsetConfig(key);
-        if (key === BRAIN_AUDIENCE_KEY) await engine.unsetConfig('_internal.brain.audience_origin');
+        if (key === BRAIN_AUDIENCE_KEY) await engine.unsetConfig((await import('../core/facts/writeback-audience.ts')).BRAIN_AUDIENCE_ORIGIN_KEY);
       } catch (e) {
         // Same posture as the dual-plane set lane (adversarial review, this
         // wave): the DB row is the authoritative runtime value — a failed
@@ -999,21 +998,20 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     // write, never the answer (#5489).
     const fileOnly = isFilePlaneDottedKey(key);
     const hasStaleDbRow = fileOnly && dbVal !== null && dbVal !== undefined;
-    const val = dbAuthoritative
+    const audienceDecl = key === BRAIN_AUDIENCE_KEY ? await (await import('../core/facts/writeback-audience.ts')).readDeclaredBrainAudience(engine, filePlane as never) : null;
+    const val = audienceDecl?.value ?? (dbAuthoritative
       ? (dbVal ?? fileVal)
       : fileOnly
         ? fileVal
-        : (fileVal !== undefined && fileVal !== null ? fileVal : dbVal);
+        : (fileVal !== undefined && fileVal !== null ? fileVal : dbVal));
     if (key === 'memory.agent_writeback' && (val === null || val === undefined)) return (await import('./config-agent-writeback.ts')).printUnsetAgentWriteback(engine);
     if (val !== null && val !== undefined) {
-      // #3943: redact by default like `show`/`set` — `get` output lands in
-      // agent transcripts and shell history; scripts opt out with the flag.
       const out = typeof val === 'string' ? val : JSON.stringify(rawFlag ? val : redactNestedConfig(val));
       console.log(rawFlag ? out : redactConfigValue(key, out));
       if (dbAuthoritative) {
-        console.error(`[config] source: ${dbVal !== null && dbVal !== undefined ? 'db plane (authoritative for this key)' : 'file mirror (no DB row)'}${await writebackLanesNote(engine, key)}`);
+        console.error(`[config] source: ${audienceDecl?.source === 'file' ? 'file mirror (overrides auto-stamped DB default)' : dbVal !== null && dbVal !== undefined ? 'db plane (authoritative for this key)' : 'file mirror (no DB row)'}${await writebackLanesNote(engine, key)}`);
         if (dbVal !== null && dbVal !== undefined && fileVal !== undefined && fileVal !== null && String(fileVal) !== String(dbVal)) {
-          console.error(`[config] WARN: file mirror disagrees ('${String(fileVal)}') — planes diverged; re-run: gbrain config set ${key} ${String(dbVal)}`);
+          console.error(`[config] WARN: file mirror disagrees ('${String(fileVal)}') — planes diverged; re-run: gbrain config set ${key} ${String(val)}`);
         }
       } else if (fileVal !== undefined && fileVal !== null) {
         const shadow = hasStaleDbRow
@@ -1080,8 +1078,13 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         console.error(`[config] ${key} must be personal | shared (got '${value}'). Nothing was written.`);
         process.exit(1);
       }
-      const { writeExplicitFileAudience, BRAIN_AUDIENCE_ORIGIN_KEY } = await import('../core/facts/writeback-audience.ts');
+      const { applySetupAutoAudience, writeExplicitFileAudience, BRAIN_AUDIENCE_ORIGIN_KEY } = await import('../core/facts/writeback-audience.ts');
       const hostPlane = await hostBrainSelected();
+      if (process.env.GBRAIN_SETUP_AUTO_AUDIENCE === '1' && audience === 'personal') {
+        const stamped = await applySetupAutoAudience(engine, cfg, hostPlane);
+        console.log(stamped ? 'Auto-stamped brain.audience = personal' : 'Skipped auto-stamp for brain.audience');
+        return;
+      }
       if (hostPlane) { writeExplicitFileAudience(cfg, audience); saveConfig(cfg); }
       else console.log(`[config] mounted brain selected — the machine-local mirror belongs to the host brain and is untouched (DB row only).`);
       try {
