@@ -212,3 +212,9 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     return none;
   }
 }
+
+/** Catches SavedFactsWithheld for one search: `or(empty)` answers the empty value and sets `failed` (other errors rethrow). */
+export function withheldFactsGuard() {
+  const guard = { failed: false, or: <T,>(empty: T) => (err: unknown): T => { if (!(err instanceof SavedFactsWithheld)) throw err; guard.failed = true; return empty; } };
+  return guard;
+}

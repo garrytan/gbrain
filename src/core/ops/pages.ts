@@ -311,8 +311,7 @@ const fetch_page: Operation = {
     bumpLastRetrievedAt(ctx.engine, [page.id]);
     const tags = snapshot!.tags;
     // Same boundaries as get_page: untrusted readers other than the owner's own credential (GST-3058) never see takes or private facts fences, nor a quarantined body (#6259).
-    const segmented = isSegmentedPage(page);
-    const hidesCitations = appliesHiddenCitationPolicy(ctx); // a remote reader, or a local --as preview of a member
+    const segmented = isSegmentedPage(page), hidesCitations = appliesHiddenCitationPolicy(ctx); // hides: a remote reader or an --as preview
     const visibleBody = segmented ? page : ctx.remote === false ? (hidesCitations ? await withoutHiddenCitationBullets(ctx, page) : page) : await stripPrivacyFencesForRemoteReader(ctx, page);
     const quarantined = readQuarantined(ctx, page, p.include_quarantined === true);
     unverifiedOriginNotice(ctx, page, readable.trust); const quoteFlags = await resolvePageQuoteFlags(ctx, page, readable.trust); // GST-4961

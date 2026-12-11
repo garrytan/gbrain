@@ -26,7 +26,7 @@ import { compileAliasOrWebsearchQuery, filterExcludedRows, type ParsedQueryOpera
 import { emitQueryOperatorNotices, parseAndValidateQueryOperators, refuseCjkKeywordExclusions, safeOperatorsMeta } from '../search/operator-errors.ts';
 import { expandQuery } from '../search/expansion.ts';
 import { dedupResults } from '../search/dedup.ts';
-import { hiddenCitationCut, markKeywordHits, withoutHiddenCitationHits } from '../search/evidence.ts';
+import { markKeywordHits, withoutHiddenCitationHits } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { DegradedStageEntry, HybridSearchMeta, SearchResult } from '../types.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
@@ -44,7 +44,8 @@ import { withSearchConnectionBudget } from '../search/connection-budget.ts';
 import { keepFrontmatterMatches } from '../search/frontmatter-where.ts';
 import { WHERE_PARAM, whereOpParam } from './where-param.ts';
 import { searchFilterHint } from '../search/filter-hint.ts';
-import { TargetTrace, diagnoseProbe, diagnoseTrace, hiddenCutTrace, probeTarget, type ExplainTargetDiagnosis } from '../search/explain-target.ts';
+import { readerTrace } from '../search/explain-target-hidden.ts';
+import { TargetTrace, diagnoseProbe, diagnoseTrace, probeTarget, type ExplainTargetDiagnosis } from '../search/explain-target.ts';
 import { assembleEvidenceForHits, capDeliveredSnippets, capEvidenceToBudget, countEvidenceTokens, deliverEvidence, pagePlanHits, queryBudgetUsesAuto, resolveEvidencePlan, selectLongPages, unsupportedDelivery, withLongPagePolicy, type DeliveryMeta, type DeliveryScope, type EvidencePlan, type FrozenHit, type ReturnUnit } from '../search/evidence-delivery.ts';
 import { appliesHiddenCitationPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { chunkManifestReads } from '../search/safe-chunks.ts';
@@ -58,8 +59,7 @@ import { QUERY_DESCRIPTION, SEARCH_DESCRIPTION, SEARCH_MATCH_DESCRIPTION } from 
 import { declaredNames, titleName } from '../mentions/aliases.ts';
 import { aliasPhrase, resolveQueryEntity, wholeQueryEntityNames, withAliasFanOut, type FanoutMeta, type ResolvedEntity } from '../search/alias-fanout.ts';
 import { entitySavedFacts, stripCollapseColumns } from '../search/entity-facts.ts';
-import { FACT_MATCH_STOPWORDS, matchingSavedFacts, type SavedFactMatches } from '../search/saved-facts-match.ts';
-import { SavedFactsWithheld } from '../search/saved-fact-citations.ts';
+import { FACT_MATCH_STOPWORDS, matchingSavedFacts, withheldFactsGuard, type SavedFactMatches } from '../search/saved-facts-match.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import { mentionCoverageNotice, readMentionCoverage } from '../mentions/coverage.ts';
 import { keepEnumeratedRows, keywordCountMeta, keywordCountWithheld, keywordOnlyBounds, parseSearchPaging, queryKeywordCountFilters, queryUnlistedCountFilters, readKeywordPage, startKeywordCount, withCountMeta, withheldHybridMeta } from '../search/keyword-paging.ts';
@@ -424,17 +424,15 @@ async function buildRetrievalResponseMeta(
   const readinessScope = { ...scope, excludePrivate, types: opts.types, excludeSlugPrefixes };
   // #6721: these reads depend on nothing but the inputs above, so they run at once: on a pooled Postgres
   // the wall time is the slowest read's round trips, not their sum. The answer-feedback write still runs last.
-  // A failed hidden-citation check of the saved facts withholds them all and says so (saved_facts_withheld below).
-  let savedFactsCheckFailed = false;
-  const factsWithheld = <T,>(empty: T) => (err: unknown): T => { if (!(err instanceof SavedFactsWithheld)) throw err; savedFactsCheckFailed = true; return empty; };
+  const factsGuard = withheldFactsGuard(); // a failed hidden-citation check withholds the saved facts and says so
   const [safeIndexPending, [readiness, pendingCount, rebuild], entityFacts, matched, held, sourceFreshness, embeddingHeld, filterNotice] = await Promise.all([
     timed('safe_index', ctx.remote !== false && hasUnsealedPagesInScope(ctx, scope, excludePrivate, { types: opts.types, excludeSlugPrefixes })),
     timed('readiness', probeProjectionReadiness(ctx.engine, readinessScope).then(async r => r.status === 'projection_pending'
       ? [r, ...await Promise.all([countPendingProjections(ctx.engine, readinessScope, relevance), countProjectionRebuild(ctx.engine, readinessScope)])] as const
       : [r, null, null] as const)),
     // Facts saved about the entity the query names come first (newest first, one hop through entities they name).
-    timed('entity_facts', opts.entity && ctx.emitResponseMeta ? entitySavedFacts(ctx.engine, opts.entity, { remote: ctx.remote !== false, excludePrivate, minTrust: scope.minTrust, operators: opts.operators, hideHiddenCitations: appliesHiddenCitationPolicy(ctx) }).catch(factsWithheld<Awaited<ReturnType<typeof entitySavedFacts>>>([])) : []),
-    timed('saved_facts', matchingSavedFacts(ctx, scope, queryText, aliases.flatMap(a => [a.name, a.alias]), opts.operators).catch(factsWithheld<SavedFactMatches>({ facts: [], correctedBy: new Map() }))),
+    timed('entity_facts', opts.entity && ctx.emitResponseMeta ? entitySavedFacts(ctx.engine, opts.entity, { remote: ctx.remote !== false, excludePrivate, minTrust: scope.minTrust, operators: opts.operators, hideHiddenCitations: appliesHiddenCitationPolicy(ctx) }).catch(factsGuard.or<Awaited<ReturnType<typeof entitySavedFacts>>>([])) : []),
+    timed('saved_facts', matchingSavedFacts(ctx, scope, queryText, aliases.flatMap(a => [a.name, a.alias]), opts.operators).catch(factsGuard.or<SavedFactMatches>({ facts: [], correctedBy: new Map() }))),
     timed('held', stampHeldHits(ctx.engine, results as SearchResult[], scope, relevance, ctx).catch(() => ({ coverage: [], couldAffect: 0 }))),
     // GBRA-133 PR 2a.5: per-source freshness from the notifier's cached coverage record (no git call).
     timed('freshness', readSourceFreshness(ctx.engine, scope)),
@@ -502,7 +500,7 @@ async function buildRetrievalResponseMeta(
   if (heldNotice) ctx.emitNotice?.(heldNotice);
   const degraded = [...(m?.degraded ?? [])];
   if (safeIndexPending) degraded.push({ stage: 'safe_index_pending' });
-  if ((quotedFacts === null && visible.length) || savedFactsCheckFailed) degraded.push({ stage: 'saved_facts_withheld' });
+  if ((quotedFacts === null && visible.length) || factsGuard.failed) degraded.push({ stage: 'saved_facts_withheld' });
   if ((results as SearchResult[]).some(r => r.fact_row?.observed_unavailable)) degraded.push({ stage: 'fact_observed_date_unavailable' });
   for (const [flag, stage] of [['contested_unavailable', 'contested_unavailable'], ['history_unavailable', 'facts_history_unavailable']] as const) if ((results as SearchResult[]).some(r => r.fact_row?.[flag])) degraded.push({ stage });
   if (readiness.status === 'by_design') degraded.push({ stage: 'projection_by_design' });
@@ -645,25 +643,6 @@ function withExplainTarget(meta: Record<string, unknown>, diagnosis: ExplainTarg
   return diagnosis ? { ...meta, explain_target: diagnosis } : meta;
 }
 
-/**
- * The target page is not among the rows a remote (or `--as`) reader gets, yet the trace saw it at a stage before the limit
- * slice: a hit only a hidden bullet made can be lost there (limit, dedup, rerank, token budget) before the hidden-citation
- * filter ever sees it, so the trace would read as held where an absent word reads as not retrieved. The page's own chunks
- * run through that filter: any chunk it drops or rewrites means the trace cannot be told from a hidden match, so it is
- * cut. A page whose chunks pass whole keeps its trace. Fails closed: a read that throws counts as held.
- */
-async function targetHeldByHiddenText(ctx: OperationContext, p: Record<string, unknown>, trace: TargetTrace, results: readonly SearchResult[]): Promise<boolean> {
-  if (results.some(r => trace.matches(r)) || !trace.observations.some(o => o.present)) return false;
-  try {
-    const chunks = await ctx.engine.getChunks(trace.target.slug, { ...(trace.target.sourceId ? { sourceId: trace.target.sourceId } : {}), requireSafeChunks: ctx.remote !== false });
-    const rows = chunks.map(c => ({ slug: trace.target.slug, page_id: c.page_id, title: '', type: 'note', chunk_text: c.chunk_text, chunk_source: c.chunk_source, chunk_id: c.id, chunk_index: c.chunk_index, score: 0, stale: false, keyword_hit: true }) as SearchResult);
-    const kept = await withoutHiddenCitationHits(ctx, { ...p }, rows);
-    return kept.length !== rows.length || kept.some((r, i) => r.chunk_text !== rows[i].chunk_text);
-  } catch {
-    return true;
-  }
-}
-
 /** explain_target, after the search: diagnose, refine an unretrieved target with the probe, and emit the fix as a notice. */
 async function finishExplainTarget(
   ctx: OperationContext, p: Record<string, unknown>, prep: { trace?: TargetTrace; early?: ExplainTargetDiagnosis } | null,
@@ -673,8 +652,7 @@ async function finishExplainTarget(
   let diag = prep.early;
   if (prep.trace) {
     const results = await withoutHiddenCitationHits(ctx, p, rows); // A remote (or `--as`) reader's trace cuts to the rows it may see
-    const cut = appliesHiddenCitationPolicy(ctx) && (hiddenCitationCut(p) || await targetHeldByHiddenText(ctx, p, prep.trace, results));
-    const traced = diagnoseTrace(cut ? hiddenCutTrace(prep.trace, results) : prep.trace, results, { tool, arguments: explainRetryArgs(p) }, degraded);
+    const traced = diagnoseTrace(await readerTrace(ctx, p, prep.trace, results), results, { tool, arguments: explainRetryArgs(p) }, degraded);
     // A probe finding (no chunks / no vectors / stale projection / unsealed) explains an unretrieved page better than
     // "no arm found it", except "no vectors" when the semantic arm did not run on this call at all (keyless, embed failure).
     const vectorArmOff = (degraded ?? []).some(d => ['embed_unavailable', 'embed_timeout', 'vector_arm_failed'].includes(d.stage));
@@ -1191,8 +1169,8 @@ const query: Operation = {
           // and under-delivered on tokenmax). Resolved here, not earlier, so
           // the config reads only run on the rare escalation path.
           const effectiveLimit = await resolveEffectiveLimit(ctx, p);
-          let escalatedMeta: HybridSearchMeta | null = null;
-          const rawEscalated = await hybridSearchCached(ctx.engine, queryText, {
+          let escalatedMeta: HybridSearchMeta | null = null; // a remote or --as reader's re-run is graded on the rows it may see
+          const escalated = await withoutHiddenCitationHits(ctx, p, await hybridSearchCached(ctx.engine, queryText, {
             excludePrivate,
             requireSafeChunks: ctx.remote !== false,
             takesHoldersAllowList: readHolders(ctx),
@@ -1219,10 +1197,7 @@ const query: Operation = {
             crossModal: p.cross_modal as 'text' | 'image' | 'both' | 'auto' | undefined,
             embeddingColumn: embeddingColumnParam,
             onMeta: (m) => { escalatedMeta = withheldHybridMeta(m, kwWithheld); }, _timings: timings,
-          });
-          // A remote (or `--as`) reader's re-run is cut to the rows it may see before it is graded or capped, so a word only a
-          // hidden bullet holds grades and escalates as an absent word does. The filter throwing leaves the first result as it was.
-          const escalated = await withoutHiddenCitationHits(ctx, p, rawEscalated);
+          }));
           const regraded = gradeRetrievalConfidence(escalated, { query: ops.cleanQuery });
           crag.escalated = true;
           crag.escalated_confidence = regraded.level;
