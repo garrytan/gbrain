@@ -34,6 +34,7 @@ const ALICE = 'people/alice-scope-example';
 const LONELY = 'people/lonely-scope-example';
 const SECRET = 'people/carol-scope-secret';
 const TEAMMATE = 'people/team-scope-example';
+const TWIN = 'people/twin-scope-example';
 
 type Caller = AuthInfo & { principal: { kind: 'legacy_token'; id: string } };
 type Out = { isError?: boolean; content: Array<{ text: string }> };
@@ -68,12 +69,15 @@ for (const kind of testBackends()) {
       await put(LONELY, 'Lonely Scope Example', 'default');
       await put(TEAMMATE, 'Team Scope Example', TEAM);
       await put(SECRET, 'Carol Scope Secret', HIDDEN_SOURCE);
+      await put(TWIN, 'Twin Scope Example', 'default');
+      await put(TWIN, 'Twin Scope Example', HIDDEN_SOURCE);
       const link = (from: string, fromSource: string, to: string, toSource: string, type: string) =>
         engine.addLink(from, to, '', type, 'manual', undefined, undefined, { fromSourceId: fromSource, toSourceId: toSource });
       await link(ALICE, 'default', SECRET, HIDDEN_SOURCE, 'knows');
       await link(ALICE, 'default', TEAMMATE, TEAM, 'knows');
       await link(SECRET, HIDDEN_SOURCE, ALICE, 'default', 'knows');
       await link(SECRET, HIDDEN_SOURCE, LONELY, 'default', 'knows');
+      await link(TWIN, HIDDEN_SOURCE, ALICE, 'default', 'knows');
       for (const [floor, { grant }] of Object.entries(FLOORS)) {
         const minted = await mintLegacyToken(engine, { name: `scope-${floor}-token`, scopes: ['read'], sourceGrant: [...grant], takesHolders: ['world'] });
         await bindCredential(engine, { kind: 'token', id: minted.id }, { member: MEMBER });
@@ -113,6 +117,29 @@ for (const kind of testBackends()) {
           expect(seen.as).not.toContain(HIDDEN_SOURCE);
           expect(seen.local).toContain(HIDDEN_SOURCE);
           if (floor === 'federated') expect(seen.as).toEqual(seen.remote);
+        });
+
+        test('get_links: a --as preview shows no edge into a source another member owns', async () => {
+          expect(await threeWays(floor, 'get_links', { slug: ALICE }, has(SECRET))).toEqual({ remote: false, as: false, local: true });
+        });
+
+        test('get_links: a --as preview of a slug with no link of its own hints no rerun command naming a source another member owns', async () => {
+          const warned = async (ctx: Record<string, unknown>, preview?: Awaited<ReturnType<typeof openAsPreview>>) => {
+            const lines: string[] = [];
+            const logger = { info: () => {}, warn: (m: string) => { lines.push(m); }, error: () => {} };
+            const run = () => dispatchToolCall(engine, 'get_links', { slug: TWIN }, { ...ctx, logger } as never);
+            await (preview ? preview.run(run) : run());
+            return lines.join('\n').includes(HIDDEN_SOURCE);
+          };
+          const preview = await openAsPreview(engine, MEMBER, 'get_links', true);
+          const as = await warned(preview.context({ remote: false, sourceId: 'default' }, { slug: TWIN }) as never, preview);
+          const remoteHints = await warned({ remote: true, transport: 'http', auth: bob[floor], sourceId: 'default', takesHoldersAllowList: ['world'] });
+          const local = await warned({ remote: false, sourceId: 'default' });
+          expect({ remote: remoteHints, as, local }).toEqual({ remote: false, as: false, local: true });
+        });
+
+        test('get_backlinks: a --as preview shows no referrer from a source another member owns', async () => {
+          expect(await threeWays(floor, 'get_backlinks', { slug: ALICE }, has(SECRET))).toEqual({ remote: false, as: false, local: true });
         });
       });
     }
