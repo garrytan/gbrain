@@ -22,6 +22,7 @@
 
 import type { Operation } from './contract.ts';
 import { sourceScopeOpts, readPolicyOpts } from './context.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import {
   linkEntityIdentity,
   unlinkEntityIdentity,
@@ -57,7 +58,7 @@ function identityReadScope(ctx: Parameters<Operation['handler']>[0]): string[] |
   const scope = sourceScopeOpts(ctx);
   if (scope.sourceIds && scope.sourceIds.length > 0) return scope.sourceIds;
   // Remote scalar (legacy bearer / pre-federated client): restrict to it.
-  if (ctx.remote !== false && scope.sourceId) return [scope.sourceId];
+  if (appliesHiddenCitationPolicy(ctx) && scope.sourceId) return [scope.sourceId];
   // Trusted local: full cross-source view (the point of identity groups).
   return undefined;
 }
