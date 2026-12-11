@@ -1,13 +1,16 @@
-# Moving a brain to the Rust engine: the swap plan
+# Moving a brain to the Rust engine: the engine swap
 
 The Rust engine is opt-in. An existing brain moves to it by an engine swap, after a shadow has run beside the current
 engine long enough to prove it gives the same answers (docs/designs/RUST_ENGINE.md, "Shadow mode and swap"). This
-guide covers the read-only plan, which is what this release ships. The run (`--yes --expect <hash>`), `--resume`,
-`--status` and failback (`--to postgres` or `--to pglite`) arrive in a later release.
+guide covers the read-only plan, the run for a PGLite or Postgres brain, and failback, the way back to the old engine.
 
 **Say to your agent:** *"Is my brain ready to move to the Rust engine?"*
 
 **Say to your agent:** *"Show me the engine swap plan and what still blocks it."*
+
+**Say to your agent:** *"Move my brain to the Rust engine with the plan I just read."*
+
+**Say to your agent:** *"Move my brain back from the Rust engine to the engine it used before."*
 
 <a id="plan"></a>
 ## The plan
@@ -23,7 +26,19 @@ brain is refused with `engine_swap_refused` (reason `team_brain`); only your own
 a store that already exists: a PGLite store with no `PG_VERSION` file is refused with `no_brain` before any connection,
 because connecting would otherwise initialize a new, empty brain. With a store in place, it opens the brain without
 migrating it and reads whether the brain uses managed storage. A managed brain is refused with `engine_swap_refused`
-(reason `managed_storage`), because the Rust engine never holds managed storage. Otherwise it reads the worktree
+(reason `managed_storage`) unless the build's Rust engine serves managed mode and the managed-swap switch is on (config
+`engine.swap.managed`, or `GBRAIN_SWAP_MANAGED=1`, which wins when set; off by default). The switch stays off because the
+swap does not yet carry the managed-mode tables to the Rust store, so a managed brain would come up unmanaged on Rust.
+Turn it on only to test a build that carries managed mode across the swap. The Rust engine holds managed storage on one
+host; managed mode on a multi-user Rust store waits for the multi-user branch. With the switch on, a managed brain gets
+its plan with a `managed_known_losses` list (one "known loss" line per entry in the text plan). It names one loss
+today ([RUST_ENGINE.md](../designs/RUST_ENGINE.md) conflict row 74a): `gbrain sync` of a Google, meetings, Slack,
+iMessage or Apple Contacts connector source refuses on a Rust brain before it asks the provider for anything, so
+nothing is fetched or written. PGLite and Postgres run every kind. A GitHub connector source syncs on a Rust brain as
+on PGLite (row 74, closed). Row mapping: rows 70/70a on rust-engine/multiuser = rows 74/74a on rust-engine/main; the
+multi-user sync round renumbers multiuser to 74/74a. Removing a page in managed mode commits as on PGLite and Postgres (row 61a, closed), and a
+managed write on a rooted source no writer has claimed yet claims it and commits as on PGLite (row 64, closed). An
+unmanaged brain's plan does not carry the field. Otherwise it reads the worktree
 refresh journal and the shadow status, and lists. The shadow status is the same document `gbrain engine shadow
 status --json` prints for this brain; with no shadow for it, the verdict is `NOT READY` with reason `no_shadow`:
 
@@ -38,14 +53,237 @@ status --json` prints for this brain; with no shadow for it, the verdict is `NOT
 - a plan hash that binds the verdict, each criterion's state, the routes and the readiness policy in force (an override
   applying or expiring changes it), and ignores the time and the free space.
 
-Two plan items wait for the run's machinery, and the plan names them instead of guessing:
+The plan also prints:
 
-- **Capability report.** It compares what this brain uses with what the Rust engine serves, read through the addon
-  loader. That wiring lands with the CLI connect PR, so the report comes with the run.
-- **Expected write pause.** The pause is the drain plus the final digest, measured under the write fence the run
-  builds. The plan has no fence to measure.
+- **The readiness policy** in force and its hash (below).
+- **The capability report.** The capabilities the Rust engine serves, and, for each one your current engine reports
+  that Rust does not, the engine members that refuse there.
+- **The expected write pause.** An estimate of how long writes are refused during a run: the drain of pending requests
+  plus two digest passes over the brain's rows, with the inputs it used. It is printed, never bound into the plan hash.
+- **Blockers.** What the Rust engine cannot serve for this brain yet. A run refuses while any is listed:
+  folder rules (`folder_rules_unserved`) and remote callers (`remote_access_unserved`).
+- **The seed block** (`seed` in the JSON plan): `completion` (the seed's id and finish time), `gaps` (the rows on the
+  primary the Rust store has no home for, counted by the plan itself: `source` `fresh`, `total`, `by_gap` and
+  `observed_at`) and `named_losses` (one plain line each in the text plan). The plan reads the seed plan from the
+  installed addon without opening the store (`Pool#seedPlan`), so it answers while the shadow runs; that read is
+  advice, and the run compares it with the store's own seed plan behind the fence and refuses when they differ. When
+  the count fails, `source` is `seed`, `fresh_error` says why, and the numbers are the seed's, which can be stale.
+- The plan hash does not bind the seed block, `seed.named_losses` included: criterion 1's state carries the gap
+  verdict, and a named loss is reported, not gated.
 
-`READY` is evidence, not permission. A `NOT READY` plan can be read but not run. There is no readiness override.
+`READY` is evidence, not permission. A `NOT READY` plan can be read but not run. There is no readiness override; the only
+dated policy change is criterion 1's shorter shadow minimum below, which the plan prints with its ruling and end.
+
+<a id="run"></a>
+## The run
+
+```bash
+gbrain engine swap --to rust --yes --expect <hash>   # run the plan with that hash
+gbrain engine swap --status [--json]                 # the recorded run, without opening the brain
+gbrain engine swap --to rust --resume [--json]       # continue a stopped run from its last state
+gbrain engine swap --to rust --resume --expect <hash>  # continue it, approving the current managed plan for the run
+```
+
+The command never prompts. Without `--yes` it answers `confirmation_required` (exit 3) with the plan hash to approve.
+A run checks, before it writes anything: that the plan for the brain as it is now has the hash you approved
+(`preview_changed` otherwise), the blockers above, the readiness verdict, the routes, that no other process holds the
+brain (`brain_in_use`), and that the Rust engine addon loads. Then it goes through these states, each recorded (0600,
+under `.gbrain/engine-swap/`) before the next starts:
+
+1. **Checkpoint.** A PGLite brain: a copy of the data directory, written and verified: it loads into a fresh PGLite
+   with the same row count in every table. A Postgres brain: a `pg_dump --format custom` of its database, verified
+   when `pg_restore --list` lists data for every table. A later step checks its hash again and never uses a checkpoint
+   that changed. See [the checkpoint](#checkpoint).
+2. **Fence.** Pending requests are drained, then every table of the old brain gets a database-enforced write fence:
+   a write that is not part of this run is refused. The fence stays after the swap; it is the way back.
+3. **Verify.** A final reconcile copies anything the shadow missed, the Rust id counters are raised to at least the old
+   brain's highest ids (sequence values included), a second reconcile must find nothing left to repair, the fingerprint
+   probe must pass, and every copied relation must have the same row count and digest on both engines.
+   Before the reconcile, the run counts again, behind the fence, the rows the Rust store has no home for (every table
+   and column the seed does not copy or name as a loss); any such row refuses `verification_incomplete`, naming each gap
+   and its count, and the old engine keeps authority.
+4. **Switch and probe.** The Rust store gets a write fence ([the write fence](#write-fence)), the config file is
+   switched to the Rust store, then a fresh `gbrain` process opens the brain the normal way and must report the Rust
+   engine at that store. Only then is the store fence lifted and the run reports success. If the probe fails, the
+   config is put back at once and both engines stay fenced, so nothing written during the wait is lost.
+
+A run that stops (a kill, a full disk, a failed digest, a failed probe) keeps its last state and a diagnostic id;
+`--status` shows them and `--resume` continues. Until the switch, the old engine keeps authority.
+
+Shared-skill tokens are a named loss: catalog view tokens and cursors issued before the swap stop working once, as
+after a restore. The Rust store makes its own token secret and derives its serving epoch from the brain id; holders read the catalog
+again to get new ones. The plan names this loss when the brain has a `shared_skill_state` row.
+
+<a id="checkpoint"></a>
+### The checkpoint
+
+The checkpoint is written under the gbrain home (`.gbrain/engine-swap/<brain>/checkpoint-<run>.tar` for PGLite,
+`.dump` for Postgres), never in a brain repo. The directory is 0700 and the file 0600. It holds every page, fact and
+token of the brain, so gbrain never prints or uploads it; the run record keeps only its path, size and SHA-256.
+
+On a Postgres brain the run needs `pg_dump` and `pg_restore` at the server's major version or newer, and free space
+under the gbrain home at least the size of the database (`pg_database_size`, an upper bound for the compressed dump).
+Both are checked before anything is written (`checkpoint_unavailable`). The dump is taken before the write fence, so
+a write that lands between the dump and the fence is in the fenced database but not in the dump: the fenced database
+is the exact way back, and the dump protects against losing that database.
+
+The run never deletes a checkpoint. Keep it until you have accepted the swap and no longer need the way back to the
+old engine; then delete the file yourself.
+
+When the config file holds the Postgres `database_url`, the switch moves it into a 0600 file beside the run record
+(`previous-route-<run>.json`) and a failed probe or a rollback puts it back. The URL is never in the run record or in
+`--status` output.
+
+<a id="resume"></a>
+### Resume
+
+`--resume` re-checks what the previous steps left (the checkpoint hash, the fence) and continues from the recorded
+state. A checkpoint file the run wrote but never recorded is replaced, never trusted. A second run of the same brain
+is refused while one is recorded and not finished. A run whose write fence is not up yet (`planned`, `checkpointed`)
+passes the same refusals as a new run before it continues: the plan is read again, so a blocker, a NOT READY verdict, a
+route override or a missing addon that appeared since the refusal stops the resume and the record does not move. A run
+that already succeeded has nothing to resume: `--resume` refuses it with `invalid_params` and points to `--plan`.
+
+A run killed after the config named the Rust store resumes the same way: `--resume` finds the run by its store,
+reopens the old engine from the run record (and the saved private route of a Postgres brain), and finishes. It reads
+the store fence first: no fence (a run recorded before the fence existed) means fence, then probe; a fence still in
+place means probe again; a fence the probe already lifted means the probe passed, so the run only finishes and never
+rolls back. The probe on resume is the same fresh-process probe; a config change before `--resume` does not change it.
+
+A run switched by a build without the store fence may already have writes on the Rust store. Its resume records
+that (`unfenced_switch` in the run record) before it fences the store. If the probe then fails, the switch is not
+undone: the config keeps naming the Rust store, every write stays refused, and the run stops `verification_incomplete`
+(`unfenced_switch_probe_failed`). Fix what the probe names, then run `--resume` again.
+
+<a id="write-fence"></a>
+### The write fence on the Rust store
+
+From just before the switch until the route probe passes, the Rust store refuses every write with
+`engine_swap_write_fenced`, in every process that opens it: a cron sync, a served writer or a second `gbrain`.
+Reads still work, and the probe only reads. The fence is a marker inside the store, bound to the run, so it survives
+a kill and a restart.
+
+The run sets, reads and lifts the fence through the process that has the store open, when one does (a
+`gbrain serve`, the swap's own shadow process), so a long-running server never blocks the fence. When no process has
+the store open, the run opens it for that one call. It never creates a missing store.
+
+- After the probe passes, the run marks the fence `accepted` (writes are admitted again) before it marks the old
+  engine cut over. `accepted` is the proof the probe passed.
+- When the probe fails, the config goes back to the old engine and the store fence stays. The old engine is fenced
+  too, so no write lands anywhere until `--resume` finishes the run.
+- A store that another run still fences refuses the switch; nothing changes.
+
+A refused write wrote nothing (a compound operation may have made earlier writes). The error names the operation and
+the run. Read the run on the brain's host with `gbrain engine swap --status --json`, then finish it there with
+`gbrain engine swap --to rust --resume`; retry the write after the run reports `succeeded`. A remote client cannot
+finish the run: tell the brain's operator.
+
+<a id="fingerprint-rule"></a>
+### The fingerprint rule
+
+Facts are deduplicated by a fingerprint of their normalized text (lower case, collapsed whitespace). Before authority
+moves, in either direction, the run probes the Postgres or PGLite engine's fingerprint function against the Rust
+engine's. The rule is the probe's own:
+
+- If the server's `lower()` or whitespace class differs from the Rust engine on some characters, the run stops only
+  when a stored fact holds one of them (`fingerprint_semantics_differ`, with the count of such facts, never their text).
+- If no character differs, any mismatch in the probe's test corpus stops the run.
+
+Stock Postgres differs from the Rust engine on dozens of rare characters (for example U+0085, next line, which the
+Rust engine treats as whitespace and Postgres does not), on libc and ICU alike, so its probe always reports corpus
+mismatches. A brain whose facts hold none of those characters is not affected and swaps. PGLite differs on none.
+
+<a id="failback"></a>
+## Failback: back to the old engine
+
+After a swap, the old engine is not kept current; failback copies the Rust store back under a write fence.
+
+```bash
+gbrain engine swap --to pglite --plan              # or --to postgres: what is copied back, every loss; read only
+gbrain engine swap --to pglite --yes --expect <hash>
+gbrain engine swap --to pglite --resume            # finish a failback that stopped after its switch
+```
+
+`--to` must name the engine the brain swapped from. Failback needs a succeeded swap whose old primary still records the
+run at cutover (`failback_unavailable` otherwise). It reads the Rust engine only through the read calls it serves (the
+page, tags, links, timeline, chunks with embeddings, raw data, takes, files of each page, then facts, open loops,
+config keys and sources) and compares them with the same calls on the old primary. The Rust store's shadow digests
+are not used: writes made after the swap never update them.
+
+The plan shows, before anything is written:
+
+- how many pages changed, were added or were removed on Rust, and the same counts for facts, open loops, config keys
+  and sources;
+- the two accepted losses with their counts: `page_version_collapse` (a page changed on Rust gets one new version on
+  the old primary for all its Rust-side edits) and `new_row_ids` (a page created on Rust gets a new row id; facts,
+  takes and files keep theirs);
+- the closed list of what failback does not carry: every table of the old primary no Rust read call returns (its
+  rows stay as they were at the swap) and every column of a carried table no read call returns;
+- the known limits: the shadow digests above; files with no page, which no Rust read call lists; and a fact's fence
+  row, event type, dimension and attribution columns, which no read call returns, so a fact added on Rust after the
+  swap makes failback refuse by name (`failback_unavailable`) instead of losing them;
+- the [fingerprint rule](#fingerprint-rule).
+
+A run checks the plan hash (`preview_changed`), that no other process owns the Rust store or uses the old primary
+(`brain_in_use`) and the routes. Then, each step recorded in the swap's run record:
+
+1. **Copy.** Only what differs is written to the old primary, as the swap run, so its write fence lets these writes
+   and no others through. The Rust store is never written; it stays as a recovery point.
+2. **Verify.** Both engines are read again and must agree on every read call (`failback_mismatch` names the first
+   parts that differ), and the reverse fingerprint probe must pass.
+3. **Switch.** The config names the old engine again (and its saved Postgres `database_url`). A last read of both
+   engines must still agree, or the config goes back to the Rust engine.
+4. **Release and probe.** The write fence is dropped and the old primary's graduation row closed in one transaction,
+   and a fresh `gbrain` process must open the old engine.
+
+A brain that fails back can swap again later with a new plan.
+
+<a id="collation_order_differs"></a>
+### Lists whose order changes: `collation_order_differs`
+
+The Rust engine lists text keys in byte order, as PGLite does. A Postgres brain whose collation is not byte order (libc
+`en_US`, or any ICU locale) lists some of them in its own order, so a few lists answer differently after the swap. This
+is a named loss, never a refusal. The plan (and `--plan --json`, field `collation`) names each such list in one of
+three classes: the same rows in another order, different rows in a capped list, and the sites not traced to their
+output; it counts the text sorts that do not change. A C or POSIX Postgres brain and a PGLite brain get no list. When
+the shadow's fingerprint probe has not recorded the source collation, the plan says so and lists every site. Repair
+previews made before the swap must be run again: a preview's list order, and so its approval hash, can change.
+
+<a id="remote-callers"></a>
+### Remote callers after a swap
+
+A brain with remote callers (access tokens, OAuth clients or remote MCP) does not swap yet (`remote_access_unserved`).
+Once it can, a remote caller on a Rust brain, the brain owner included, reads through the store's own privacy policy
+and sees what it sees on the old engine; the brain owner's lineage read is served (RUST_ENGINE.md row RA-1, closed). One
+named loss stays: an audience of several identities (labelled-only or ordinary) is served for `readPageSnapshot` and the fact list reads, and every other store member still refuses it by name (`engine_capability_missing`, fail closed, RUST_ENGINE.md row 32e-b-5). The local CLI reads what it reads on
+the old engine. The swap plan lists it under "Named loss for remote callers".
+
+<a id="doctor-after-swap"></a>
+### Doctor after a swap
+
+The doctor report (`run_doctor`, and the brain-wide report behind it) gives the same rows on a swapped brain as on the
+old engine for `sync_freshness`, `multi_source_drift`, `schema_pack_source_drift`, `contextual_retrieval_coverage`,
+`abandoned_threads` and `grade_confidence_drift`: each reads through a store member, not raw SQL. One named loss stays:
+`timeline_dedup_index` is a skip that names its reason ("the Rust store dedupes timeline entries by a store key, so
+there is no idx_timeline_dedup to check"), because the Rust store keeps no SQL index. Other doctor rows that still read
+raw SQL are open gaps of the Rust engine, listed with their owners in `internal/docs/designs/RUST_ENGINE.md`.
+
+**Say to your agent:** *"Run doctor on my brain and tell me which rows the Rust engine skips."*
+
+<a id="policy"></a>
+## The readiness policy
+
+Criterion 1's minimum shadow duration is a policy value, not a flag: 14 days by default (D14), or a number of days with
+an expiry date, or "not required", as an approved ruling sets it. The plan prints it and its hash; the hash is part of
+the plan hash, so a change needs a new plan. An expired value falls back to 14 days. A policy can also carry a dated
+override: it names the ruling (words, time, place), the brains it covers (every opt-in brain, or one brain by
+`brain_ref`, a digest of the brain's persistence identity) and an expiry date. The plan prints it and whether it applies
+here; after the expiry the policy's own duration stands. An override never applies to a brain with managed storage,
+and the check fails closed: only a brain the plan read as not managed gets it, so a managed brain (one the swap does
+not refuse because this build holds managed storage and the managed-swap switch is on) always needs the full 14 days.
+Today one override is listed (`c1-dec1-swap`: 2 days for every opt-in brain without managed storage until the end of
+Sun 2026-12-13 PST, ruling B1). Privacy, fingerprints, topology,
+platform, capabilities, recovery drills, caught-up following and the final digests are never part of a policy.
 
 <a id="readiness"></a>
 ## Readiness criteria
@@ -62,8 +300,9 @@ neither the adapter files nor the rule tags changed between them.
 The plan reads the shadow status (`gbrain engine shadow status --json`). A missing or malformed field is `missing`,
 never a pass: a count below zero or not a whole number, a read minimum of 0, a negative lag and a recall outside 0 to 1 are malformed. With no shadow running, every criterion is `missing`.
 
-1. At least 14 days of shadowing in the epoch (a dated override can lower this: until the end of 2026-12-13 PST, 2 days count
-   for a brain without managed storage; the swap report prints the minimum in force and its source under this criterion, and `gbrain engine shadow status` and `gbrain engine shadow report` use the same minimum for their earliest READY date and time, in UTC, rounded up to the next minute (when rounding up would reach the override's expiry, they print the exact time to the millisecond instead, since the brain is not ready at the expiry, and name the time the override ends); when `start`
+1. At least 14 days of shadowing in the epoch (a dated override can lower this: until the end of Sun 2026-12-13 PST, 2 days count
+   for every opt-in brain without managed storage, and a brain with managed storage always needs 14: the opt-in swap
+   opens Thu 2026-12-03, a new Rust build starts a new epoch, and the swap report prints the minimum in force and its source under this criterion, and `gbrain engine shadow status` and `gbrain engine shadow report` use the same minimum for their earliest READY date and time, in UTC, rounded up to the next minute (when rounding up would reach the override's expiry, they print the exact time to the millisecond instead, since the brain is not ready at the expiry, and name the time the override ends); when `start`
    recorded managed storage, they label a shortened date "applies only to brains without managed mode"), follower lag p99 under 60 s (a write the follower rechecks table by table counts from its commit to the reconcile pass that settles its table), three consecutive clean reconcile passes,
    the newest of which finished under 24 hours ago (`reconcile.last_clean_full_pass_at`; only a finished clean full
    pass counts, never a carried seal or a half-done pass, and a status without the field is `missing`), no unseeded gap
@@ -71,14 +310,55 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    and coverage watermark in the status; a status that leaves any of them out is `missing`, never a pass, and a
    follower whose state is not `following` (a stopped follower, whose last file can still show lag 0, or one that
    needs a reseed) or with lag, a queue or an invalid watermark fails.
+   The gap count criterion 1 reads is the plan's own fresh count on the primary, not the seed's number. A count that
+   fails makes criterion 1 `missing` (`seed_gaps.fresh`), never a pass on the seed's number.
 2. Every operation class used meets its minimum of successful read comparisons, at least 10,000 reads in total, with
    no `capability_missing` in the last 7 days.
 3. Zero unresolved `rust_error` and zero unexplained `diverged` results in the last 7 days.
 4. The search arms agree: trigram exactly; keyword and title exactly under the `ts_rank` ranker (or E1 and E2 at
    least equal to PGLite and Postgres under the default ranker); vector recall@10 at least 0.98 and at least the
    primary's.
-5. Zero unexplained differences on at least 1,000 comparable write comparisons. A shadow that cannot compare writes
-   (`capability_missing`) has no evidence. **A criterion 5 pass covers the pilot page and link writes only.** For a sampled
+5. Zero unexplained differences on at least the brain's own write bar of compared writes:
+   `min(1000, max(100, window x W, K))`. The window is criterion 1's shadow minimum in force (2 days while the opt-in
+   override applies, until the end of Sun 2026-12-13 PST; 14 days after). W is the brain's qualifying writes a day
+   (every write criterion 5 compares: `putPage`, `deletePage`, `addLink`, `addLinksBatch`, `removeLink`,
+   `refreshPageBody`, `setEmotionalWeightBatch`, `removeLinksByPagesAndSource`, `markPagesExtractedBatch`,
+   `markPagesAttendanceBlocked`, `setPageEmbeddingSignature`), from the shadow's own call counts with
+   sampled-out calls included, over the window (a shorter call history is scaled to a per-day rate). The plan names
+   the bar, the window, how W was computed and the compared count. Below the floor of 100 the check stays closed. A
+   shadow that cannot compare writes (`capability_missing`) has no evidence. A brain that can opt in (one without
+   managed storage) shadows with every write compared by default (rate 1.0; `--write-sample-rate` overrides it), so on
+   Postgres the bar is reachable in 2 days when its writes can be compared; each save is about 2x slower while that
+   shadow runs. When start cannot read the storage mode, it also compares every write and says so in the plan; if that
+   brain does use managed storage, each save is about 2x slower until `gbrain engine shadow start` runs again and reads
+   the mode. A PGLite brain samples no writes (below), so it cannot pass criterion 5 yet. A brain with fewer than 50 qualifying writes a day cannot reach the floor of 100
+   in the 2-day shadow of the opt-in window (it needs 8 a day in a 14-day shadow).
+   When the compared writes fall short of the bar, the plan says why: `write_bar_not_reached` with the share of the
+   epoch's qualifying writes that were compared, the writes that cannot be (in a transaction, `uncomparable`,
+   `capability_missing`), and after how many days of shadow the bar is reached at that share; or
+   `write_bar_unreachable` when none was compared. When the brain's call history counts fewer qualifying writes than
+   were compared (no write-usage file yet, or one that began late), `write_bar_not_reached` says the call history is
+   missing writes and gives no day estimate. The bar is never lowered and an uncompared write never counts.
+   W counts the writes of the warm single-write transaction too (on Postgres, a writer claim sends most page writes
+   there), with or without a write sampler. Call counts saved by an earlier gbrain could miss those writes, or the six
+   compared writes after `removeLink` in the list above, and read low,
+   so W reads only count lines this version marks, and the call history starts at the first marked line. K is every
+   qualifying write the window's lines count, the earlier counter's lines from before the first marked line included,
+   scaled to the window over the days since the first line of any kind (as the earlier counter scaled its history):
+   those lines may read low, so they never feed W, but the writes they do count are known, and the bar is never below
+   them (up to the cap). While the
+   window still holds a line from the earlier counter written after that point (an older gbrain process still serving
+   the brain), or holds only earlier lines, criterion 5 is `missing` (no evidence). An older process that writes only in
+   the warm transaction leaves no line at all, so the writer evidence covers it too: when a writer whose row has no
+   `write_protocol`, or one below 3, was seen writing inside the window (or less than 10 minutes before it) and not more than 10 minutes before the first
+   marked line (a writer's row refreshes at most every 10 minutes, so its last writes can follow its last time seen; on
+   Postgres, the trigger's session record counts as seen), criterion 5 is `missing` the same way. A writing session that
+   no row of this version claimed and no older row names, or a writer trigger coverage gap, names no build, so its writes
+   may be uncounted: it keeps criterion 5 `missing` while it is inside the window (a session with the 10-minute slack, a
+   gap at the time it was recorded), before the first marked line too. Restart every gbrain
+   process on the brain onto this version; the check opens once those lines and that time are older than the window.
+   A known unexplained difference still fails criterion 5 while the bar cannot be trusted.
+   **A criterion 5 pass covers the pilot page and link writes only.** For a sampled
    `putPage`, `deletePage`, `addLink`, `addLinksBatch`, `removeLink`, `refreshPageBody`, `setEmotionalWeightBatch`, `removeLinksByPagesAndSource`, `markPagesExtractedBatch`, `markPagesAttendanceBlocked` or `setPageEmbeddingSignature`, shadow mode copies the rows the write touches from
    your brain, applies the same write to a throwaway Rust store built from that copy (never the live shadow store, never
    your brain), and compares the changed pages and links. The throwaway store holds copies of page content, which may be
@@ -150,7 +430,17 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
 
    Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes, fact_withdrawals and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a typed member that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence); a raw statement that writes no row is not sampled. A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.
 
-   **A pending marker.** If the command cannot make a session's owed record durable (a full disk, an I/O error), it keeps the exact record in memory, retries it (every 0.1 s at first, slowing to every 5 s) until the disk takes it, whatever the worker does, and at once leaves a marker, `write-pending.<session>.json`, in the shadow state directory (a hard link to a file that is already there, its directory entry flushed). While a marker exists `gbrain engine shadow status` reads no evidence (`pending_markers` names the path, and the swap check's criterion 5 says so with the step below); the marker stops orphan booking, settled-credit pruning and the removal of that session's owed file (samples already delivered are still settled as usual, and status stays blocked), and every removal of an owed file re-reads the record and the marker under the tally lock first. Publishing the record and removing the marker both take the tally lock, and the command removes the marker itself only once the full record is on disk (not necessarily in the same lock hold), and the next shadow worker books what the record says was never settled as `uncomparable` (`receipt_orphaned`, or capability_missing `receipt_orphaned_nonqualifying` for the part that was not page and link writes, by the record's `owed_qualifying`: a kept record states it like a written one). A sample refused while no worker runs, whose count could not be written either, is kept the same way (its kind is not known, so each counts as a page and link write). This holds before the first worker has opened an evidence epoch and after the command found shadow mode turned off, so no refused sample waits only in memory. A lost line the command wrote but could not flush counts once. The command flushes it again later and never also owes it. A running command clears its own marker, so the operator step is only for a marker left behind by a command that died while it held one: nothing clears that automatically, because no one knows how many samples it still held. **Operator step:** confirm the disk is healthy, then delete the file `write-pending.<session>.json` (in the shadow state directory, the path status prints), then restart shadow. On a managed or owner-operated brain, this step goes through Capy Workflow Improver, never to the brain's owner by hand. Named limits: the hard-link call itself can fail (the record is still kept and retried, but status cannot see it until the disk takes it), and a command killed before its first failed write loses what it had not yet written down (outside a flush window, as above; a kill inside one is booked as a lost window). A write the command makes with no live worker, after the worker exited, or for a session whose record is already kept takes the same lock; a write that cannot get it counts as a failed write (kept and retried), and a write made while a worker runs, in steady state, stays unlocked. Until this fix is in a brain's build, the opt-in swap write check stays closed for any brain whose status path is not covered by a landed fix.
+   Named loss: on a Rust brain that another process holds open (a running gbrain serve or any open engine), a gbrain put, add_tag, remove_tag or import from a second process runs in the process that holds the brain and answers as PGLite does, unless a setting that write reads (the schema pack of the target source, the content checks, the chunk or fence cap, the content classifier) differs between the two processes: then it refuses engine_capability_missing (reason owner_settings) and nothing is written; every other journaled save from a second process (remember, forget, timeline and take writes, delete, restore, append, edit, put_pages, capture, revert) refuses engine_capability_missing (reason transactions) at write admission, because a transaction does not cross the owner socket, and no page is written; add_link and remove_link refuse with reason owner_link_writes. Writes from the process that holds the brain are unaffected.
+
+   Named loss: on a Rust brain a write whose process died after it claimed the write and before it committed holds later writes to sources with no owner for its publication lease (365 s by default), because abandoned claims are released at once on PGLite only and dead owners are detected on Postgres only; meanwhile each put ends write_pending (exit 10), and the first write after the lease ends replays the dead write, then the queued ones. Nothing is lost.
+
+   Named loss: embedding vectors on a Rust brain install only into a plain float vector column; half-precision columns are refused (engine_capability_missing) instead of stored, so such a page stays unembedded. As on the other chunk writes, a batch with a vector of another width than the configured embedding_dimensions (1536 when unset), or with a value too large for a 32-bit float, is refused whole (invalid_argument) and nothing in it is stored.
+
+   Named loss: on a Rust brain, every page read (get_page) checks for sync holds by listing every source, reading the state of each one, one after another, and reading every sync-hold record in the brain before it keeps the ones for that page, so one read costs one store call for the source list, one per source, plus one scan of all hold records.
+
+   Named loss: on a Rust brain that holds a page stored under a slug with capitals, deleted or not (a seeded or migrated brain; gbrain put stores slugs in lowercase), a page read by that exact spelling refuses engine_capability_missing, even when a live page with the lowercase slug exists; read the page by its lowercase slug. A read by a name that matches neither of two stored spellings of one page exactly, one of them with capitals, refuses the same way, because the Rust store cannot open the capital spelling to tell whether the name is ambiguous; PGLite and Postgres refuse that read as `ambiguous_slug`. Read by the lowercase spelling.
+
+   **A pending marker.** If the command cannot make a session's owed record durable (a full disk, an I/O error), it keeps the exact record in memory, retries it (every 0.1 s at first, slowing to every 5 s) until the disk takes it, whatever the worker does, and at once leaves a marker, `write-pending.<session>.json`, in the shadow state directory (a hard link to a file that is already there, its directory entry flushed). While a marker exists `gbrain engine shadow status` reads no evidence (`pending_markers` names the path, and the swap check's criterion 5 says so with the step below); the marker stops orphan booking, settled-credit pruning and the removal of that session's owed file (samples already delivered are still settled as usual, and status stays blocked), and every removal of an owed file re-reads the record and the marker under the tally lock first. Publishing the record and removing the marker both take the tally lock, and the command removes the marker itself only once the full record is on disk (not necessarily in the same lock hold), and the next shadow worker books what the record says was never settled as `uncomparable` (`receipt_orphaned`, or capability_missing `receipt_orphaned_nonqualifying` for the part that was not page and link writes, by the record's `owed_qualifying`: a kept record states it like a written one). A sample refused while no worker runs, whose count could not be written either, is kept the same way once an evidence epoch exists (its kind is not known, so each counts as a page and link write); before that, the failed refusal count rides on the next accepted line. A running command clears its own marker, so the operator step is only for a marker left behind by a command that died while it held one: nothing clears that automatically, because no one knows how many samples it still held. **Operator step:** confirm the disk is healthy, then delete the file `write-pending.<session>.json` (in the shadow state directory, the path status prints), then restart shadow. On a managed or owner-operated brain, this step goes through Capy Workflow Improver, never to the brain's owner by hand. Named limits: the hard-link call itself can fail (the record is still kept and retried, but status cannot see it until the disk takes it), and a command killed before its first failed write loses what it had not yet written down (outside a flush window, as above; a kill inside one is booked as a lost window). A write the command makes with no live worker, after the worker exited, or for a session whose record is already kept takes the same lock; a write that cannot get it counts as a failed write (kept and retried), and a write made while a worker runs, in steady state, stays unlocked. Until this fix is in a brain's build, the opt-in swap write check stays closed for any brain whose status path is not covered by a landed fix.
 6. Zero `privacy_diverged` events (the field is absent, not zero, while any privacy check of the last 7 days is unsettled, so criterion 6 has no evidence until it settles). A private read whose privacy check could not judge every row is `inconclusive` (`privacy_check_incomplete`), never `stale` or `diff`, and counts as unsettled unless its rerun matches. The one exception is a read taken while a relation is dirty, a ranked read whose rows only changed order (`order_diff` on `searchVector`, `searchTakes` or `searchTakesVector`) included: it is `stale` with reason `relation_dirty`, gets no rerun, is never counted as compared or as an unexplained difference, and also leaves the privacy check unsettled.
    The page, link, timeline and keyword-count reads (`getPage`, `listPages`, `getLinks`, `getBacklinks`, `getTimeline`,
    `countKeywordPages`) are compared under `excludePrivate`; a build before that wrote them `capability_missing`, which
@@ -177,7 +467,7 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    <receipt.json>`; they describe a benchmark corpus, not your brain. Until one is imported the row says "not measured
    yet", and when every open row is a gap in the evidence it says "Rust not shown to be no worse (rows not measured)"
    instead of "Rust slower".
-9. Zero panics and zero child faults in the shadow.
+9. Zero panics and zero child faults in the shadow. A child fault is a child that exited or failed to start, and a `ledger_append_failed` fault: a batch of comparison results the child could not write to its ledger, so a difference in it may be lost. It stays on record for the epoch even after the disk recovers.
 10. A passed backup and restore drill on the shadow store, and eval gates E1 to E3 in the release. Run both from
     the shadow's host with `gbrain engine shadow drill`: the drill copies the shadow's own store at one moment while
     the shadow keeps following, checks the copy, opens it once, runs a keyword search on it and deletes it (a store
@@ -193,7 +483,7 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
 11. Eligibility: exactly one observed writer host in the last 7 days with no unknown write path (zero observed hosts
     is no evidence, `writer_coverage_unknown`, never "one host"), a personal brain (not a mounted team brain), and a
     shadow host on a preview target. An observed writer since the current evidence epoch began (less the 10 minute refresh slack; the 7-day window does not cut it off, however long the epoch runs; an epoch manifest that is there and cannot be read counts as an unknown write path too, while no manifest at all means no epoch yet)
-    whose row has no `write_protocol`, or one below this build's (2), was written by an older build that keeps no
+    whose row has no `write_protocol`, or one below 2, was written by an older build that keeps no
     per-session record of write samples, so its lost samples cannot be shown to be recorded: it counts as an unknown
     write path (`legacy_write_writers`). The column is added by an additive migration (nullable, no default, no
     backfill); a brain where it has not run yet cannot read the evidence, so the swap refuses until it has.
@@ -206,12 +496,55 @@ Every refusal leaves the current engine in charge and writes nothing. The `reaso
 <a id="managed_storage"></a>
 ### `managed_storage`
 
-The brain uses managed storage (`persistence_brain.enabled` is true). The Rust engine never holds managed storage, so
-the cutover could not carry it and would fail after writes are fenced. This is checked before the refresh journal and
-before any readiness criterion, and again after the wait for a settled shadow status, so managed storage turned on
-during that wait still refuses. Needs the user's decision: keep the brain on its current engine, or turn managed
-storage off for it first. There is no override. A persistence state that is missing or malformed refuses with
+The brain uses managed storage (`persistence_brain.enabled` is true, or a writer claims a source through
+`persistence_source_bindings` while it is false), and either the build's Rust engine does not serve
+managed mode or the managed-swap switch (config `engine.swap.managed`, or `GBRAIN_SWAP_MANAGED=1`) is off. The switch is
+off by default: the swap does not yet copy the managed-mode tables (`persistence_brain` and the rest) to the Rust store,
+so the brain would come up on Rust with its writer coordinator off. This is checked before the refresh journal and before
+any readiness criterion, and again after the wait for a settled shadow status, so managed storage turned on during that
+wait still refuses (or, where a managed brain may swap, makes the plan read the brain as managed). A claimed source counts because the swap does not copy the claim either, and classic sync
+refuses a claimed source only while the claim is there: the refusal names the claimed sources. Needs the user's decision:
+keep the brain on its current engine, with managed storage on, until a build carries managed mode across the swap. Do not
+turn managed storage off to swap: the swap does not carry the deletion review holds managed storage keeps, so retention
+could then delete a page that waits for review. Turn the switch on only to test a build that carries managed mode
+across the swap. A persistence state that is missing or malformed refuses with
 `storage_error` instead; it never reads as unmanaged.
+
+`GBRAIN_SWAP_MANAGED` wins whenever it is set, and an empty value reads as off. `gbrain config get engine.swap.managed`
+shows only the stored value, so the refusal's `detail` names which of the two decided. A `.env` file in the working
+directory cannot set `GBRAIN_SWAP_MANAGED`: when it assigns the switch, the command forces it to `0` (with a warning),
+so neither the file nor a stored `true` turns it on. Export it in the shell, from a directory whose `.env` does not set it.
+
+The run checks again at the write fence, because a brain can turn managed between the plan and the run. A run whose
+approved plan read the brain as unmanaged is refused if the brain is managed by then, even with the switch on: the plan
+the user approved named no managed-mode losses. Before the drain the run asks the build's Rust engine whether its seed
+plan copies every managed-mode table (every `persistence_*` table except `persistence_graduation`, the fence's own row);
+this build's does not, so a managed brain is refused there even with the switch on. Inside the fence it re-reads managed
+mode under the fence's table locks with a shared row lock, so a Postgres primary whose transactions default to
+`REPEATABLE READ` refuses a change that committed while the fence waited instead of reading the older value. A brain that
+turned managed there is refused and the fence is rolled back. Either way the run stops before anything is copied or
+switched, keeps its recovery checkpoint and leaves the brain on its current engine, which still takes writes; the next
+attempt of the same run drains again. A run resumed with the fence already up (`fenced` or `verified`) checks again
+before the final verification and before the switch; a managed brain is refused there and the fence stays up. The fence
+also refuses the write that would turn managed storage off, so that run can finish only on a build whose swap copies the
+managed-mode tables; until then the brain keeps its current engine and its recovery checkpoint. The fence step reads
+the fence first: a run whose fence already committed (a stop after the fence and before the record moved on) is checked
+as a run with the fence up, never as one stopped before it. The custody row and the fence commit together, so a refusal
+inside the fence leaves no run owning the primary.
+
+A run approved before the brain used managed storage (its record says `managed` false, or has no `managed` field
+because an older build wrote it) is not approved for a managed brain. Its `--resume` asks the user to read the managed
+plan and its known losses (`gbrain engine swap --to rust --plan`) and approve that plan for the run with
+`gbrain engine swap --to rust --resume --expect <hash>`. The record then says `managed`, and every managed check of the
+run still applies (the switch, and a seed plan that copies the managed-mode tables). This is the way out for a run that
+stopped with the fence up on an older build.
+
+A `--resume` of a run whose brain is now managed is refused the same way. The refusal names the run and its recorded
+state, and says whether the write fence is up now (it reads the fence, not the record, because the fence commits before
+the record moves on). A fence that is up on only some tables is named as such: those tables still refuse writes, so the
+refusal treats it as up. With the fence down the brain keeps its current engine and takes writes: leave it, or resume
+on a build whose swap copies the managed-mode tables. Turning managed storage off is not a way out, for the deletion
+review holds above. With the fence up, the build that copies the managed-mode tables is the only way to finish the run. `gbrain engine swap --status --json` shows the recorded run.
 
 <a id="refresh_unsettled"></a>
 ### `refresh_unsettled`
@@ -383,5 +716,70 @@ A host would read something different through its planned credential. Needs the 
 <a id="fingerprint_semantics_differ"></a>
 ### `fingerprint_semantics_differ`
 
-The fingerprint probe failed: collation or server semantics differ between the engines. Report it; not retried until
-the engine or the source host changes.
+The fingerprint probe found a stored fact whose fingerprint would differ between the engines, or, on a server whose
+characters all agree, a probe mismatch (see [the fingerprint rule](#fingerprint-rule)). Stock Postgres reports corpus
+mismatches on rare characters; that alone does not refuse. Report it; not retried until the facts, the engine or the
+source host change.
+
+<a id="folder_rules_unserved"></a>
+### `folder_rules_unserved`
+
+The brain has folder rules (`.gbrain/access.yml` in a source, or access rule rows). The Rust engine cannot edit them
+yet (`gbrain access rule add`, `rm`, `revert` and `import` refuse on Rust), so a swapped brain could not change who
+reads its folders. It lifts by itself in a build whose Rust engine reports the `access_control` capability (every
+access-control member served, rule edits included); `gbrain engine swap --to rust --plan` then lists no folder-rule blocker.
+
+<a id="remote_access_unserved"></a>
+### `remote_access_unserved`
+
+Remote callers use the brain: an active access token, an OAuth client or remote MCP. The swap does not move such a
+brain yet. The Rust engine checks bearer tokens, but some remote fact reads refuse by name (RUST_ENGINE.md row 32e-b-5).
+Not retried until a release lifts this gate. The refusal gives counts only, never a token name or hash.
+For a brain with an OAuth client, the refusal also stays until the Rust engine keeps refresh-token families: on Rust,
+OAuth apps must sign in again each time their access token expires, until refresh-token family revoke ships on Rust.
+
+<a id="brain_in_use"></a>
+### `brain_in_use`
+
+Another process holds the brain: a `gbrain serve`, a shadow-serving process or a running command. The swap holds the
+brain for the whole run. Stop that process, then run the swap again. On a Postgres brain, any other gbrain session
+connected to the database counts (by its `application_name`), on any machine: stop `gbrain serve`, workers and
+autopilot first, because the write fence would refuse their writes.
+
+<a id="checkpoint_unavailable"></a>
+### `checkpoint_unavailable`
+
+A Postgres brain's recovery checkpoint cannot be taken: `pg_dump` is not installed, it is older than the server, or the
+disk under the gbrain home has less free space than the database. The message names the version or the space needed.
+Nothing was written. Install the PostgreSQL client tools at the server's version or newer, or free the space, then run
+the swap again.
+
+<a id="failback_unavailable"></a>
+### `failback_unavailable`
+
+There is no finished swap to undo: no run record, a run that never switched, a config that does not name the Rust
+engine, or an old primary that does not record the run at cutover. It also refuses when a read call cannot return
+every row (a source removed on Rust, or 1000 or more open loops of one status in a source), when a page that changed
+keeps its body in segments, or when a fact was added on Rust after the swap (its fence row, event type, dimension
+and attribution columns have no read call). Nothing was written. Read
+`gbrain engine swap --status` and report what it shows.
+
+<a id="failback_mismatch"></a>
+### `failback_mismatch`
+
+After the copy, a read call answered differently on the old primary than on the Rust engine. The Rust engine keeps
+authority and the old primary stays fenced with the partial copy, which no client reads. A write that reached the Rust
+engine during failback is the usual cause: stop every writer and run the failback plan again once; report a second
+mismatch.
+
+<a id="verification_incomplete"></a>
+### `verification_incomplete`
+
+The run could not prove the engines equal or could not finish a state: the checkpoint did not verify or changed, the
+fence could not be put in place, a reconcile failed, the id counters did not pass, or the route probe did not see the
+Rust engine. The old engine keeps authority (a failed probe undoes the switch at once), the diagnostics are in the run
+record, and `--resume` retries the step, up to three times before you report it.
+
+The run also refuses `verification_incomplete` when its count behind the fence finds rows the Rust store has no home
+for; the message names each gap and its count. A brain that took such rows after the seed (a belief ledger, a
+shared-skill catalog) waits until a seed copies that table.
