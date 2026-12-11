@@ -72,7 +72,7 @@ const RUST_JOURNAL_STOP =
 const RUST_RAW_SQL_STOP =
   "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
 const RUST_RESOLVE_ALIAS_STOP =
-  "This brain's engine does not support readPageSnapshot (option resolveAlias) yet (it needs the pages capability), so nothing ran.";
+  "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
 
 /**
  * The Rust store keeps every slug in its normal form (lowercase, then NFC, as `validate_slug` writes it), so it cannot hold
@@ -117,7 +117,8 @@ describe('engine parity: slug normal form', () => {
         const page = await operationsByName.get_page!.handler(ctx(engine), { slug: asked }) as { slug: string; title: string };
         reads.push({ asked, slug: page.slug, title: page.title });
       } catch (e) {
-        // master's Rust adapter has no readPageSnapshot resolveAlias, so the arm stops on this typed refusal; it never refuses the read itself.
+        // The Rust adapter resolves the alias now, so the arm stops one caller later: the get_page op's first raw-SQL
+        // statement, a typed refusal; it never refuses the read itself.
         if (backend === 'rust') expect((e as Error).message).toBe(RUST_RESOLVE_ALIAS_STOP);
         throw e;
       }

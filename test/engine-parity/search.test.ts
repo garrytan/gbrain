@@ -624,9 +624,11 @@ describe('engine parity: search', () => {
     }
     expect(await engine.countKeywordPages('periwinkle', { excludePrivate: true })).toBe(1);
     expect(await engine.countKeywordPages('periwinkle')).toBe(2);
+    // searchKeywordPages serves excludePrivate too (as searchKeyword does), so its visible rows match.
+    const pages = await engine.searchKeywordPages('periwinkle', { excludePrivate: true }, { limit: 5, offset: 0 });
+    expect(pages.map((r) => r.slug)).toEqual(['notes/refusal-probe']);
     const others: Array<[string, () => Promise<unknown>]> = [
       ['searchKeywordChunks', () => engine.searchKeywordChunks('periwinkle', { excludePrivate: true })],
-      ['searchKeywordPages', () => engine.searchKeywordPages('periwinkle', { excludePrivate: true }, { limit: 5, offset: 0 })],
     ];
     for (const [member, run] of others) {
       const got = await refusal(run);

@@ -7,15 +7,32 @@ import { sourceOriginScope } from '../../persistence/origin-guard.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { PAGE_ROWS_CALLER, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
+import { PAGE_ROWS_CALLER, callerTiers, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 const READ_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted'] as const;
+/** The snapshot read's own options (page-state/snapshot.ts), as the store's ReadScope reads them. */
+const SNAPSHOT_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted', 'resolveAlias', 'requireUnambiguous', 'requireLiveSource', 'preserveExactIdentity'] as const;
 /** readPolicyOpts keys the page SQL never reads (page-state/snapshot.ts, engine-sql/pages.ts listPages). */
 const UNREAD_POLICY_KEYS = ['requireSafeChunks', 'takesHoldersAllowList'] as const;
 
+/**
+ * `readPageSnapshot` reads the snapshot (page-state/snapshot.ts). `excludePrivate` is the page policy the snapshot
+ * SQL adds (`privatePagesFilterForCaller('p')`), applied by the store's own policy (private-provenance.ts, the same
+ * tiers as `getPage`); under it the snapshot reports only the world-visible withdrawals and purges, as the SQL does.
+ * A caller whose policy is wider than the store's models refuses, and so does a read whose lineage the store cannot
+ * model, as `getPage` does.
+ */
 export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOptions], PageSnapshot | null> = async (brain, slug, opts) => {
-  const scope = takeOptions('readPageSnapshot', opts, READ_SCOPE);
+  const scope = takeOptions('readPageSnapshot', opts, SNAPSHOT_SCOPE, ['excludePrivate', ...UNREAD_POLICY_KEYS]);
+  const excludePrivate = await storePagePolicy(brain, 'readPageSnapshot', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
+  await refuseUnmodelledLineage(brain, 'readPageSnapshot', excludePrivate, { slug });
+  if (excludePrivate) scope.excludePrivate = excludePrivate;
   const snapshot: PageSnapshot | null = await storeCall({ member: 'readPageSnapshot', slug }, () => brain.readPageSnapshot(slug, scope));
+  // The store returns the page's stored text, not the text the SQL engines overlay a withdrawn or purged claim out of,
+  // so a caller read on a page that holds either refuses, exactly as `getPage` does.
+  if (excludePrivate && snapshot !== null && (snapshot.withdrawals.length > 0 || (snapshot.globalPurges?.count ?? 0) > 0)) {
+    refuseMember('readPageSnapshot', 'excludePrivate on a page with withdrawals or purges: the store does not overlay them', 'withdrawal_overlay');
+  }
   return snapshot === null ? null : { ...snapshot, page: toGetPage(snapshot.page) };
 };
 
@@ -28,7 +45,7 @@ export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOpt
  */
 export const getPage: StoreMember<[slug: string, opts?: GetPageOpts], Page | null> = async (brain, slug, opts) => {
   const scope = takeOptions('getPage', opts, READ_SCOPE, ['excludePrivate', ...UNREAD_POLICY_KEYS]);
-  const excludePrivate = storePagePolicy('getPage', opts?.excludePrivate, PAGE_ROWS_CALLER);
+  const excludePrivate = await storePagePolicy(brain, 'getPage', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
   await refuseUnmodelledLineage(brain, 'getPage', excludePrivate, { slug });
   if (excludePrivate) scope.excludePrivate = excludePrivate;
   const snapshot: PageSnapshot | null = await storeCall({ member: 'getPage', slug }, () => brain.readPageSnapshot(slug, scope));
@@ -86,7 +103,7 @@ export const listPages: StoreMember<[filters?: PageFilters], Page[]> = async (br
   // `excludePrivate` is the page policy of engine-sql/pages.ts (`privatePagesFilterForCaller('p')`); a caller whose
   // policy is wider than the store's refuses (private-provenance.ts).
   const options = takeOptions('listPages', filters, LIST_FILTERS, ['excludePrivate', ...UNREAD_POLICY_KEYS]);
-  const excludePrivate = storePagePolicy('listPages', filters?.excludePrivate === true, PAGE_ROWS_CALLER);
+  const excludePrivate = await storePagePolicy(brain, 'listPages', filters?.excludePrivate === true, await callerTiers(brain, filters?.excludePrivate, PAGE_ROWS_CALLER));
   await refuseUnmodelledLineage(brain, 'listPages', excludePrivate);
   if (excludePrivate) options.excludePrivate = excludePrivate;
   const pages: Page[] = await storeCall({ member: 'listPages' }, () => brain.listPages(options));

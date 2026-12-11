@@ -64,7 +64,7 @@ export const getRecentSalience: StoreMember<[opts: SalienceOpts], SalienceResult
   const o = takeOptions('getRecentSalience', opts,
     ['sourceId', 'sourceIds', 'days', 'limit', 'slugPrefix', 'recency_bias', 'takesHoldersAllowList', 'excludePrivate'],
     ['minTrust', 'suppressFlagged', 'requireSafeChunks']);
-  const excludePrivate = storePagePolicy('getRecentSalience', o.excludePrivate);
+  const excludePrivate = await storePagePolicy(brain, 'getRecentSalience', o.excludePrivate);
   await refuseUnmodelledLineage(brain, 'getRecentSalience', excludePrivate);
   const days = Math.max(0, (o.days as number | undefined) ?? 14);
   const limit = clampSearchLimit(o.limit as number | undefined, 20, 100);
@@ -93,7 +93,7 @@ export const getSalienceScores: StoreMember<[refs: Array<{ slug: string; source_
     // Hybrid search's post-fusion stage hands its whole option bag (search options plus applyBacklinks, floorRatio,
     // graphSignalsEnabled, query, titleBoost...) to this read; readSalienceScores reads only the page policy out of it.
     ['requireSafeChunks', 'excludePrivate', ...HYBRID_BAG_KEYS]);
-  const excludePrivate = storePagePolicy('getSalienceScores', opts?.excludePrivate);
+  const excludePrivate = await storePagePolicy(brain, 'getSalienceScores', opts?.excludePrivate);
   await refuseUnmodelledLineage(brain, 'getSalienceScores', excludePrivate);
   const rows = (await storeCall({ member: 'getSalienceScores' }, () => brain.getSalienceScores({
     refs: refs.map((r) => ({ slug: r.slug, source_id: r.source_id })),

@@ -50,7 +50,27 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   readLiveStoredBody: (e) => e.readLiveStoredBody('default', 'a'),
   readSourcePurgeFlags: (e) => e.readSourcePurgeFlags('default'),
   listPurgedTakeRows: (e) => e.listPurgedTakeRows('default', [{ row_num: 1, claim: 'c' }], null),
+  // Part 6b: the member rows the labelled-only caller test reads (access/labelled-only.ts), one bounded by-id read
+  // per wanted member id, never the whole-table aggregate the raw statement once was.
+  readAccessMembers: (e) => e.readAccessMembers({ id: 'alice-example' }),
 };
+
+test('labelledOnlyFor reads only the wanted member ids, one bounded by-id statement each', async () => {
+  const texts: string[] = [];
+  const fake = makeFakeSql((stmt: unknown) => {
+    texts.push(String((stmt as { text?: string }).text));
+    return [];
+  });
+  const engine = new PostgresEngine();
+  (engine as unknown as { _sql: unknown })._sql = fake.sql;
+  const { labelledOnlyFor } = await import('../src/core/access/labelled-only.ts');
+  await labelledOnlyFor(engine, [['member:alice-example'], ['member:bob-example']]);
+  const memberReads = texts.filter(t => t.includes('FROM access_members'));
+  expect(memberReads).toHaveLength(2);
+  for (const t of memberReads) expect(t).toContain('m.id = $1');
+  // The whole-table aggregate (ACCESS_MEMBER_SQL.all) never runs: no read scans every member row.
+  expect(texts.some(t => t.includes('FROM access_members') && !t.includes('m.id = $1'))).toBe(false);
+});
 
 test('every typed preparation read this part adds is in TYPED_PREPARATION_READS and is a member of the Postgres engine', () => {
   for (const member of Object.keys(CALLS)) {

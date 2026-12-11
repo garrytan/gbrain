@@ -224,7 +224,7 @@ export const findAnomalies: StoreMember<[opts: AnomaliesOpts], AnomalyResult[]> 
   // PGLite reads only excludePrivate of the read scope here: minTrust, suppressFlagged and requireSafeChunks change nothing.
   const o = takeOptions('findAnomalies', opts, ['sourceId', 'sourceIds', 'since', 'lookback_days', 'sigma', 'excludePrivate'],
     ['minTrust', 'suppressFlagged', 'requireSafeChunks']);
-  const excludePrivate = storePagePolicy('findAnomalies', o.excludePrivate);
+  const excludePrivate = await storePagePolicy(brain, 'findAnomalies', o.excludePrivate);
   await refuseUnmodelledLineage(brain, 'findAnomalies', excludePrivate);
   const sigma = (o.sigma as number | undefined) ?? 3.0;
   const lookbackDays = Math.max(1, (o.lookback_days as number | undefined) ?? 30);

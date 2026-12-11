@@ -257,7 +257,7 @@ describe('deadlines, cancel and permits', () => {
     });
     // getRecentSalience answers with the caller access the owner ran it under, after the Rust store's own privacy gate.
     (owner as unknown as Record<string, unknown>).getRecentSalience = async (opts?: { excludePrivate?: boolean }) => {
-      storePagePolicy('getRecentSalience', opts?.excludePrivate);
+      await storePagePolicy(null, 'getRecentSalience', opts?.excludePrivate);
       const record = callerAccessRecord();
       return record ? { identity: [...record.identity], labelledOnly: record.labelledOnly, owner: record.owner } : null;
     };
@@ -340,7 +340,7 @@ describe('deadlines, cancel and permits', () => {
       const seen: unknown = await withCallerAccess(labelled, () => engine.getRecentSalience({ excludePrivate: false } as never));
       expect(seen).toEqual({ identity: ['member:alice-example'], labelledOnly: true, owner: false });
       // excludePrivate under that record: the owner refuses with the error the same call gets in process.
-      const local = await withCallerAccess(labelled, async () => { storePagePolicy('getRecentSalience', true); return currentCallerAccess(); })
+      const local = await withCallerAccess(labelled, async () => { await storePagePolicy(null, 'getRecentSalience', true); return currentCallerAccess(); })
         .then(() => null, e => errorShape(e));
       const remote = await withCallerAccess(labelled, () => engine.getRecentSalience({ excludePrivate: true } as never)).then(() => null, e => errorShape(e));
       expect(local).not.toBeNull();

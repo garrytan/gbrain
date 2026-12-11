@@ -124,6 +124,9 @@ process.exit(await child.exited);\n`);
         await live.putPage(SECRET.slug, { type: 'person', title: SECRET.title, compiled_truth: SECRET.body, timeline: '' });
         await live.addTag(SECRET.slug, 'nightjar');
         await live.getPage(SECRET.slug);
+        // An excludePrivate replay must never land in capability_missing: the replay child's Rust arm is
+        // comparison-stamped (engine-shadow-replay.ts), so the seeded-copy gate exempts its reads.
+        await live.getPage(SECRET.slug, { excludePrivate: true });
         await live.searchKeyword('nightjar');
         await live.getTags(SECRET.slug);
         await live.disconnect();
@@ -156,6 +159,9 @@ process.exit(await child.exited);\n`);
 
         const parsed = JSON.parse(report);
         expect(parsed.arms).toEqual(['pglite', 'rust']);
+        // The excludePrivate replays compare: no capability_missing, no diffs.
+        expect(parsed.by_class?.capability_missing ?? 0).toBe(0);
+        expect(parsed.diffs ?? []).toEqual([]);
         rmSync(cap, { recursive: true, force: true });
         cpSync(backup, cap, { recursive: true });
         const third = await runNightlyReplay(deps());
