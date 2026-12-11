@@ -114,7 +114,7 @@ for (const kind of testBackends()) {
     await engine.putPage('people/editpath-inline-parent', { type: 'person', title: 'Editpath inline parent', compiled_truth: INLINE_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await engine.putPage('people/editpath-inline-remote', { type: 'person', title: 'Editpath inline remote', compiled_truth: INLINE_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await engine.putPage('people/editpath-inline-section', { type: 'person', title: 'Editpath inline section', compiled_truth: INLINE_SECTION_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
-    for (const slug of ['people/editpath-oracle-parent', 'people/editpath-preserve-parent', 'people/editpath-reader-parent']) {
+    for (const slug of ['people/editpath-oracle-parent', 'people/editpath-preserve-parent', 'people/editpath-remote-edit-parent', 'people/editpath-reader-parent']) {
       await engine.putPage(slug, { type: 'person', title: 'Editpath parent', compiled_truth: PARENT_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     }
     await engine.putPage('people/editpath-section-parent', { type: 'person', title: 'Editpath section parent', compiled_truth: SECTION_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
@@ -218,17 +218,17 @@ for (const kind of testBackends()) {
   }, 180_000);
 
   test(`a remote edit elsewhere keeps the stored citation bytes and the receipt diff hides them (${kind})`, async () => {
-    const page = await remote(engine, unlisted, 'get_page', { slug: 'people/editpath-preserve-parent', include_content: true });
+    const page = await remote(engine, unlisted, 'get_page', { slug: 'people/editpath-remote-edit-parent', include_content: true });
     const content = (page.body as { content: string }).content;
     expect(content).not.toContain(SECRET);
     const done = await remote(engine, unlisted, 'edit_page', {
-      slug: 'people/editpath-preserve-parent', expected_revision: (page.body as { revision: string }).revision,
+      slug: 'people/editpath-remote-edit-parent', expected_revision: (page.body as { revision: string }).revision,
       request_id: 'editpath-preserve-edit', edits: [{ old_text: 'public alpha', new_text: 'ALPHA' }],
     });
     expect({ isError: done.isError, text: done.text }).toMatchObject({ isError: false });
     expect(done.text).not.toContain(SECRET);
     expect(done.text).not.toContain(HIDDEN);
-    const stored = await local(engine, 'get_page', { slug: 'people/editpath-preserve-parent', include_content: true });
+    const stored = await local(engine, 'get_page', { slug: 'people/editpath-remote-edit-parent', include_content: true });
     const after = (stored.body as { content: string }).content;
     expect(after).toContain(citation('2026-01-05', SECRET));
     expect(after).toContain('  canary indented continuation line');
