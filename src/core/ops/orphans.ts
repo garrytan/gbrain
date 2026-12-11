@@ -6,6 +6,7 @@
  */
 
 import { assertSourceInCallerScope, readPolicyOpts } from './context.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import type { Operation } from './contract.ts';
 import { invalidParam } from './op-fix.ts';
 import { encodeListingCursor, LISTING_DEFAULT_LIMIT, LISTING_MAX_LIMIT, pageSortedRows } from '../bounded-listing.ts';
@@ -75,7 +76,7 @@ const find_orphans: Operation = {
       includePseudo: (p.include_pseudo as boolean) || false,
       ...(mode ? { mode } : {}),
       ...scope,
-      scopeInbound: ctx.remote !== false,
+      scopeInbound: appliesHiddenCitationPolicy(ctx),
     });
     const cursor = p.cursor === undefined ? undefined : String(p.cursor);
     if (cursor !== undefined && offset !== 0) {
