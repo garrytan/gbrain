@@ -40,7 +40,7 @@ import { atomicStagingPath } from '../atomic-write.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { advanceEffectCursor, claimCoalescedGitEffects, claimPersistenceEffect, completeEffect, effectClaimStamp, effectClaimKeeper, failEffect, hasRearmableTargets, mirrorGates, parkEffect, rearmWithheldTargets, renewPersistenceEffectClaim, requeueEffect, retryBusyEffect, retryEffect, singleFileGitEffect, type MirrorGate } from './effect-journal.ts';
 import { guardEffectSource, recoverEffectPublication, reserveEffectRecovery } from './effect-recovery.ts';
-import { commitGitTargets, DURABILITY_NOT_ENABLED, gitRootAhead, publishGitEffect, pushGitRoot, type GitEffectOwner } from './effect-git.ts';
+import { commitGitTargets, DURABILITY_NOT_ENABLED, gitHeadFileHash, gitRootAhead, publishGitEffect, pushGitRoot, type GitEffectOwner } from './effect-git.ts';
 import { retryIndexLockParks } from './effect-retry.ts';
 import { assertSegmentedMirrorGate, resumeGatedMirrors } from './segmented-mirror-gate.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
@@ -343,9 +343,146 @@ async function gitPage(engine: BrainEngine, effect: PersistenceEffect, binding: 
   finally { if (reclaimed && effect.worktree_id) await retryIndexLockParks(engine, effect.worktree_id); }
 }
 
+async function findUnexplainedSkillBundleMismatches(
+  engine: BrainEngine,
+  effect: PersistenceEffect,
+  root: string,
+  mismatchedPaths: readonly string[],
+  expectedByPath: ReadonlyMap<string, string | null>,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const newerRows = await engine.executeRaw<{ bundle_files: Array<{ relative_path?: string }> | null }>(
+    `SELECT data->'bundle_files' AS bundle_files FROM persistence_effects
+      WHERE source_id=$1 AND source_incarnation=$2::uuid AND worktree_id=$4::uuid AND kind='git'
+        AND COALESCE((data->>'skill_bundle')::boolean,false)=true AND id>$3::bigint
+        AND NOT (data ? 'settled')`,
+    [effect.source_id, effect.source_incarnation, String(effect.id), effect.worktree_id],
+  );
+  const supersededPaths = new Set(
+    newerRows.flatMap((r) => Array.isArray(r.bundle_files)
+      ? r.bundle_files.map((f) => typeof f?.relative_path === 'string' ? f.relative_path : '').filter(Boolean) : []),
+  );
+  const unexplained: string[] = [];
+  for (const p of mismatchedPaths) {
+    if (supersededPaths.has(p)) continue;
+    const headHash = await gitHeadFileHash(root, p, signal);
+    if (headHash !== undefined && headHash === expectedByPath.get(p)) continue;
+    unexplained.push(p);
+  }
+  return unexplained;
+}
+
+async function publishSkillBundleGitEffect(
+  engine: BrainEngine,
+  effect: PersistenceEffect,
+  binding: WorktreeBinding & { local_path: string },
+  opts: EffectWorkerOptions,
+  attempt: EffectAttempt,
+  hardened: boolean | undefined,
+  owner: GitEffectOwner | undefined,
+): Promise<void> {
+  const root = binding.local_path;
+  const sourceRoot = join(root, binding.relative_path);
+  const entries = Array.isArray(effect.data.bundle_files) ? effect.data.bundle_files : [];
+  if (!entries.length) {
+    throw opError('storage_error', 'The skill-bundle Git effect lost its targets.',
+      `The Git effect queued by request ${effect.request_id} in source ${effect.source_id} has no recorded bundle files, so nothing was committed to Git.`,
+      { fix: effectStatusFix(effect) });
+  }
+  attempt.target = effect.data.slug ?? entries[0]!.relative_path;
+  const matchingPaths: string[] = [];
+  const mismatchedPaths: string[] = [];
+  const expected = new Map<string, string | null>();
+  const expectedByPath = new Map<string, string | null>();
+  for (const entry of entries) {
+    let fullPath = join(root, entry.relative_path);
+    if (!isWriteTargetContained(fullPath, sourceRoot)) throw gitTargetEscaped(effect);
+    fullPath = nativeFileTarget(root, fullPath, 'git_target_unsafe');
+    const rel = relative(root, fullPath).split(sep).join('/');
+    expectedByPath.set(rel, entry.expected_hash);
+    if (persistenceFileHash(fullPath) !== entry.expected_hash) {
+      mismatchedPaths.push(rel);
+      continue;
+    }
+    matchingPaths.push(rel);
+    expected.set(rel, entry.expected_hash);
+  }
+  const durable = hardened ?? (await gitDurabilityPolicy(binding, root)).durable;
+  if (!durable) {
+    await completeEffect(engine, effect, DURABILITY_NOT_ENABLED);
+    return;
+  }
+  const manifestRel = relative(root, join(sourceRoot, 'skillpack.json')).split(sep).join('/');
+  if (mismatchedPaths.length > 0) {
+    const unexplained = await findUnexplainedSkillBundleMismatches(engine, effect, root, mismatchedPaths, expectedByPath, opts.signal);
+    if (unexplained.length > 0 || matchingPaths.includes(manifestRel)) {
+      throw opError('git_target_changed', 'A skill bundle file changed before its Git commit.',
+        `Part of skill bundle request ${effect.request_id} in source ${effect.source_id} no longer matches its published bytes (${(unexplained.length ? unexplained : mismatchedPaths).join(', ')}), so nothing was committed. Inspect git status and gbrain sources writer status --json on the brain host.`,
+        { detail: 'bundle_partial_mismatch', fix: effectStatusFix(effect) });
+    }
+  }
+  if (!matchingPaths.length) {
+    const pushed = await gitRootAhead(root, opts.signal) ? await pushGitRoot(root, opts.signal) : undefined;
+    await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
+    await completeEffect(engine, effect, { git: 'superseded', ...(pushed ?? {}) });
+    return;
+  }
+  if (matchingPaths.includes(manifestRel)) {
+    const earlier = await engine.executeRaw<{ state: string }>(
+      `SELECT state FROM persistence_effects
+        WHERE source_id=$1 AND source_incarnation=$2::uuid AND worktree_id=$4::uuid AND kind='git'
+          AND COALESCE((data->>'skill_bundle')::boolean,false)=true AND id<$3::bigint
+          AND state<>'committed' AND NOT (data ? 'settled')
+        ORDER BY id LIMIT 1`,
+      [effect.source_id, effect.source_incarnation, String(effect.id), effect.worktree_id],
+    );
+    if (earlier.length > 0) {
+      throw opError(earlier[0]!.state === 'failed' ? 'git_target_changed' : 'writer_busy',
+        'An earlier skill-bundle Git effect has not completed yet.',
+        `Skill bundle request ${effect.request_id} in source ${effect.source_id} will not commit skillpack.json while an earlier skill-bundle Git effect is still ${earlier[0]!.state}.`,
+        { fix: effectStatusFix(effect) });
+    }
+  }
+  const note: GitCommitNote | undefined = typeof effect.data.commit_subject === 'string' && typeof effect.data.commit_line === 'string'
+    ? { subject: effect.data.commit_subject, line: effect.data.commit_line,
+        ...(Array.isArray(effect.data.commit_trailers) ? { trailers: effect.data.commit_trailers.filter((t): t is string => typeof t === 'string') } : {}) }
+    : undefined;
+  const notes = note ? new Map(matchingPaths.map((p) => [p, note] as const)) : undefined;
+  const headPins = new Map<string, GitHeadPin>();
+  if (effect.data.head_pins) {
+    for (const p of matchingPaths) {
+      const pin = effect.data.head_pins[p];
+      if (isGitHeadPin(pin)) headPins.set(p, pin);
+    }
+  }
+  const commits = new Map<string, string>();
+  const outcomes = await commitGitTargets(root, matchingPaths, opts.signal, notes, owner, expected, commits, headPins.size ? headPins : undefined, true);
+  let committed = false;
+  let commitSha: string | undefined;
+  for (const p of matchingPaths) {
+    const outcome = outcomes.get(p);
+    if (outcome instanceof OperationError) throw outcome;
+    if (outcome?.git === 'committed') committed = true;
+    if (!commitSha && commits.has(p)) commitSha = commits.get(p);
+  }
+  const ahead = !committed && await gitRootAhead(root, opts.signal);
+  const pushed = (committed || ahead) ? await pushGitRoot(root, opts.signal) : undefined;
+  await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
+  await completeEffect(engine, effect, {
+    git: committed ? 'committed' : 'unchanged',
+    files: matchingPaths,
+    ...(commitSha ? { commit: commitSha } : {}),
+    ...(pushed ?? {}),
+  });
+}
+
 async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, binding: WorktreeBinding & { local_path: string }, opts: EffectWorkerOptions,
   attempt: EffectAttempt, hardened: boolean | undefined, owner: GitEffectOwner | undefined): Promise<void> {
   const root = binding.local_path;
+  if (effect.data.skill_bundle === true) {
+    await publishSkillBundleGitEffect(engine, effect, binding, opts, attempt, hardened, owner);
+    return;
+  }
   if (!targetedWithdrawalEffect(effect) && !effect.data.source_scan) {
     const target = await singleFileGitTarget(engine, effect, { ...binding, local_path: root }, attempt);
     if (target === null) return;

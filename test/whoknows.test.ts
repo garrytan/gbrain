@@ -47,11 +47,11 @@ describe('whoknows / rankCandidates — locked shadow paths (ENG-D3)', () => {
     expect(Number.isFinite(ranked[0].score)).toBe(true);
   });
 
-  // Case 3: NaN salience → defaults to neutral (0.5)
-  it('NaN salience defaults to neutral 0.5', () => {
+  // Case 3: NaN salience → defaults to neutral 0 (factor 1.0, no lift or penalty)
+  it('NaN salience defaults to neutral 0 (factor 1.0)', () => {
     const ranked = rankCandidates([input('bob', 0.5, 30, NaN)]);
-    expect(ranked[0].factors.salience).toBeCloseTo(0.5, 5);
-    expect(ranked[0].factors.salience_factor).toBeCloseTo(0.75, 5);
+    expect(ranked[0].factors.salience).toBeCloseTo(0, 5);
+    expect(ranked[0].factors.salience_factor).toBeCloseTo(1.0, 5);
   });
 
   // Case 4: undefined / null match score → 0 expertise, score zeros gracefully
@@ -174,14 +174,14 @@ describe('whoknows / rankCandidates — factor decomposition', () => {
   it('returns the exact factor breakdown for a known input', () => {
     // expertise = log(1 + 0.5) ≈ 0.405
     // recency_decay = exp(-30/180) ≈ 0.846
-    // salience_factor = 0.5 + 0.5*0.5 = 0.75
-    // score ≈ 0.405 * 0.846 * 0.75 ≈ 0.257
+    // salience_factor = 1 + 0.15*0.5 = 1.075
+    // score ≈ 0.405 * 0.846 * 1.075 ≈ 0.369
     const [row] = rankCandidates([input('alice', 0.5, 30, 0.5)]);
     expect(row.factors.expertise).toBeCloseTo(Math.log1p(0.5), 5);
     expect(row.factors.recency_decay).toBeCloseTo(Math.exp(-30 / 180), 5);
     expect(row.factors.recency_factor).toBeCloseTo(Math.exp(-30 / 180), 5);
-    expect(row.factors.salience_factor).toBeCloseTo(0.75, 5);
-    expect(row.score).toBeCloseTo(Math.log1p(0.5) * Math.exp(-30 / 180) * 0.75, 5);
+    expect(row.factors.salience_factor).toBeCloseTo(1.075, 5);
+    expect(row.score).toBeCloseTo(Math.log1p(0.5) * Math.exp(-30 / 180) * 1.075, 5);
   });
 });
 

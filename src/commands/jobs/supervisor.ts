@@ -14,7 +14,7 @@ export async function runJobsSupervisor({ args, engine, engineOrNull }: JobsComm
   //   gbrain jobs supervisor start [--detach]   → foreground or detached start
   //   gbrain jobs supervisor status             → JSON liveness + queue stats
   //   gbrain jobs supervisor stop               → SIGTERM + drain wait
-  const { MinionSupervisor, DEFAULT_PID_FILE } = await import('../../core/minions/supervisor.ts');
+  const { MinionSupervisor, DEFAULT_PID_FILE, resolveExistingSupervisorPidFile } = await import('../../core/minions/supervisor.ts');
   const { writeSupervisorEvent } = await import('../../core/minions/handlers/supervisor-audit.ts');
 
   const supCmd = args[1];
@@ -23,7 +23,7 @@ export async function runJobsSupervisor({ args, engine, engineOrNull }: JobsComm
   const isStartCmd = supCmd === 'start' || supCmd === undefined || supCmd === '--detach' ||
                       (typeof supCmd === 'string' && supCmd.startsWith('--'));
   const jsonMode = hasFlag(args, '--json');
-  const pidFile = parseFlag(args, '--pid-file') ?? DEFAULT_PID_FILE;
+  const pidFile = parseFlag(args, '--pid-file') ?? (isStatusCmd || isStopCmd ? resolveExistingSupervisorPidFile() : DEFAULT_PID_FILE);
 
   // ----- status subcommand -----
   if (isStatusCmd) {

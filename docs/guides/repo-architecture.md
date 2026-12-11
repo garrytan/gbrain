@@ -21,10 +21,10 @@ tool swap.
 
 | Question | If YES -> Agent Repo | If YES -> Brain Repo |
 |----------|---------------------|---------------------|
-| Would this file transfer if you switched AI agents? | YES | -- |
-| Would this file transfer if you switched to a different person? | -- | YES |
+| Would this file transfer if you switched AI agents? | -- | YES |
+| Would this generic tool/skill still apply to a different person (no personal knowledge)? | YES | -- |
 | Is this about how the agent behaves? | YES | -- |
-| Is this about a person, company, deal, meeting, or idea? | -- | YES |
+| Is this about a person, company, deal, meeting, idea, or personal task? | -- | YES |
 
 ### Quick Decision Tree
 
@@ -33,9 +33,10 @@ New file to create?
   |-- About a person, company, deal, project, meeting, idea? -> brain/
   |-- A spec, research doc, or strategic analysis? -> brain/
   |-- An original idea or observation? -> brain/originals/
+  |-- A personal task or todo? -> brain/ (slug ops/tasks, via daily-task-manager)
+  |-- A project/engineering backlog? -> project repo / issue tracker (not ops/tasks)
   |-- A daily session log or heartbeat state? -> agent-repo/
   |-- A skill, config, cron, or ops file? -> agent-repo/
-  |-- A task or todo? -> agent-repo/tasks/
 ```
 
 ### Agent Repo (operational config)
@@ -57,8 +58,6 @@ agent-repo/
 │   └── ...
 ├── cron/                  # Scheduled jobs
 │   └── jobs.json
-├── tasks/                 # Current task list
-│   └── current.md
 ├── hooks/                 # Event hooks + transforms
 ├── scripts/               # Operational scripts (collectors, gates)
 └── memory/                # Session logs, state files
@@ -93,6 +92,7 @@ brain/
 │   └── calendar/
 │       └── YYYY/
 │           └── YYYY-MM-DD.md
+├── ops/                   # Personal task list (slug ops/tasks; daily-task-manager)
 ├── projects/              # Project specs and docs
 ├── writing/               # Essays, drafts, published work
 ├── diligence/             # Investment diligence materials

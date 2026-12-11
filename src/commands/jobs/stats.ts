@@ -118,9 +118,9 @@ export async function runJobsStats({ args, engine, queue }: JobsCommandContext):
   try {
     const { readWorkers } = await import('../../core/minions/worker-registry.ts');
     const { readSupervisorPid } = await import('../../core/minions/supervisor-pid.ts');
-    const { DEFAULT_PID_FILE } = await import('../../core/minions/supervisor.ts');
+    const { resolveExistingSupervisorPidFile } = await import('../../core/minions/supervisor.ts');
     const liveWorkers = readWorkers();
-    const sup = readSupervisorPid(DEFAULT_PID_FILE);
+    const sup = readSupervisorPid(resolveExistingSupervisorPidFile());
     const supNice = sup.running && sup.pid !== null ? getEffectiveNiceness(sup.pid) : null;
     if (liveWorkers.length > 0 || supNice !== null) {
       console.log(`\n  Scheduling priority (nice):`);
