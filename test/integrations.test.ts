@@ -288,16 +288,119 @@ describe('all recipes', () => {
     }
   });
 
+  function findRecipePersonalRefs(
+    content: string,
+    extraTermsRaw: string | undefined = process.env.GBRAIN_PRIVACY_EXTRA_TERMS,
+  ): string[] {
+    const hits: string[] = [];
+
+    const isSyntheticNanp = (area: string, exchange: string, subscriber?: string): boolean => {
+      if (area === '555') return true;
+      if (exchange !== '555') return false;
+      if (subscriber === undefined) return true;
+      if (subscriber.length === 4) return /^01\d\d$/.test(subscriber);
+      return /^0(1\d?)?$/.test(subscriber);
+    };
+
+    const e164Us =
+      /(?<![A-Za-z0-9_])\+1(?:[ .-]?\(?([2-9]\d{2})\)?[ .-]?([2-9]\d{2})[ .-]?(\d{4})|([2-9]\d{2})([2-9]\d{2})(\d{0,3}))(?![A-Za-z0-9_])/g;
+    for (const m of content.matchAll(e164Us)) {
+      const area = (m[1] ?? m[4])!;
+      const exchange = (m[2] ?? m[5])!;
+      const subscriber = m[1] ? m[3]! : (m[6] || undefined);
+      if (!isSyntheticNanp(area, exchange, subscriber)) {
+        hits.push('us-e164-phone');
+      }
+    }
+
+    const formattedUs =
+      /(?<![A-Za-z0-9_])(?:1[ .-])?(?:\(([2-9]\d{2})\)[ .-]?([2-9]\d{2})[ .-](\d{4})|([2-9]\d{2})[.-]([2-9]\d{2})[.-](\d{4}))(?![A-Za-z0-9_])/g;
+    for (const m of content.matchAll(formattedUs)) {
+      const area = (m[1] ?? m[4])!;
+      const exchange = (m[2] ?? m[5])!;
+      const subscriber = (m[3] ?? m[6])!;
+      if (!isSyntheticNanp(area, exchange, subscriber)) {
+        hits.push('us-formatted-phone');
+      }
+    }
+
+    const compactUs =
+      /(?<![A-Za-z0-9_])(?:1([2-9]\d{2})([2-9]\d{2})(\d{4})|([2-9]\d{2})([2-9]\d{2})(\d{4}))(?![A-Za-z0-9_])/g;
+    for (const m of content.matchAll(compactUs)) {
+      const area = (m[1] ?? m[4])!;
+      const exchange = (m[2] ?? m[5])!;
+      const subscriber = (m[3] ?? m[6])!;
+      if (!isSyntheticNanp(area, exchange, subscriber)) {
+        hits.push('us-compact-phone');
+      }
+    }
+
+    const e164Intl = /(?<![A-Za-z0-9_])\+([2-9](?:[ .-]*\d){6,14})(?![A-Za-z0-9_])/g;
+    for (const m of content.matchAll(e164Intl)) {
+      const digits = m[1]!.replace(/\D/g, '');
+      if (/^442079460\d{3}$/.test(digits)) continue;
+      hits.push('intl-e164-phone');
+    }
+
+    if (extraTermsRaw) {
+      const terms = extraTermsRaw
+        .split(/[,|\n]/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+      for (const term of terms) {
+        const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (new RegExp(escaped, 'i').test(content)) {
+          hits.push('extra-privacy-term');
+        }
+      }
+    }
+
+    return hits;
+  }
+
   test('no recipe contains personal references', () => {
     const { readFileSync, readdirSync } = require('fs');
     const { resolve } = require('path');
     const recipesDir = RECIPES_DIR;
     const files = readdirSync(recipesDir).filter((f: string) => f.endsWith('.md'));
-    const personalPatterns = /wintermute|mercury|16507969501|\+1650796/i;
     for (const file of files) {
       const content = readFileSync(resolve(recipesDir, file), 'utf-8');
-      expect(content).not.toMatch(personalPatterns);
+      expect(findRecipePersonalRefs(content), file).toEqual([]);
     }
+  });
+
+  test('recipe personal reference check rejects non-555 phone shapes and env-injected extra terms', () => {
+    const nonSyntheticSamples = [
+      ['1', '200', '234', '0000'].join(''),
+      ['200', '234', '0000'].join(''),
+      ['+1', '200', '234', '0000'].join(''),
+      ['+1', '200', '234'].join(''),
+      ['(', '200', ') ', '234', '-', '0000'].join(''),
+      ['200', '-', '555', '-', '0200'].join(''),
+      ['+44 ', '20 ', '7946 ', '1234'].join(''),
+    ];
+    for (const sample of nonSyntheticSamples) {
+      expect(findRecipePersonalRefs(`Call ${sample} for setup`, '').length, sample).toBeGreaterThan(0);
+    }
+
+    const allowedSamples = [
+      '415-555-0199',
+      '+1-415-555-0100',
+      '14155550142',
+      '+1-555-234-5678',
+      '(555) 201-3344',
+      '+44 20 7946 0123',
+      '-1001234567890',
+      '794f9389-aac1-45b6-b726-9d9369183238',
+    ];
+    for (const sample of allowedSamples) {
+      expect(findRecipePersonalRefs(`Example ${sample}`, ''), sample).toEqual([]);
+    }
+
+    expect(findRecipePersonalRefs('Deploy on private-agent-box', 'private-agent-box|other-host')).toEqual([
+      'extra-privacy-term',
+    ]);
+    expect(findRecipePersonalRefs('Deploy on openclaw-reference', 'private-agent-box|other-host')).toEqual([]);
   });
 
   test('typed health_checks parse correctly in all recipes', () => {

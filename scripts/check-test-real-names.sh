@@ -57,14 +57,12 @@ BANNED_EMAILS=(
 # literal).
 ALLOWLIST=(
   "test/writer.test.ts:garry@ycombinator.com"          # user's own email — CLAUDE.md rule does not apply
-  "test/integrations.test.ts:Wintermute"               # regex pattern in personal-info filter test (structural)
   "test/recency-decay.test.ts:Wintermute"              # regression-prevention test asserting wintermute is absent (structural)
   "test/scripts/check-proposal-pii.test.ts:Wintermute" # privacy-guard test asserting docs/proposals/ rejects wintermute (structural; same meta-rule exception as check-privacy.sh)
   "test/scripts/check-proposal-pii.test.ts:WINTERMUTE" # case-insensitive sentinel literal for the same privacy-guard test
   # v0.36.0.0: skillpack-harvest privacy linter tests structurally
   # require the literal "Wintermute" to verify the linter catches it.
-  # Same meta-rule exception as integrations.test.ts and the proposal-pii
-  # privacy guard test above.
+  # Same meta-rule exception as the proposal-pii privacy guard test above.
   "test/skillpack-harvest.test.ts:Wintermute"
   "test/skillpack-harvest-lint.test.ts:Wintermute"
   "test/skillpack-flow.test.ts:Wintermute"
