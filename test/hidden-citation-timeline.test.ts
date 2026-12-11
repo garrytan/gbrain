@@ -27,6 +27,11 @@ async function remote(engine: BrainEngine, auth: Auth, name: string, params: Rec
   return { error: out.isError === true, text: out.content.map(part => part.text).join('\n') };
 }
 
+async function local(engine: BrainEngine, name: string, params: Record<string, unknown>) {
+  const out = await dispatchToolCall(engine, name, params, { remote: false, sourceId: 'default' } as never);
+  return { error: out.isError === true, text: out.content.map(part => part.text).join('\n') };
+}
+
 /** The CLI `--as` shape: a trusted local call that reads with another member's policy. */
 async function asMember(engine: BrainEngine, auth: Auth, name: string, params: Record<string, unknown>) {
   const op = [...timelineOperations, ...chronicleOperations].find(o => o.name === name)!;
@@ -124,8 +129,8 @@ for (const kind of testBackends()) {
       .toEqual({ visible: true, hidden: false, source: false });
   }, 180_000);
 
-  // Owner ruling red-team#1/2#2: a citation hides under the SAME read check get_page applies to its cited page
-  // (trust floor, quarantine, re-derive hold).
+  // Owner rulings red-team#1/2#2 and #3: a citation hides under the SAME read check get_page applies to its cited page
+  // (trust floor, quarantine, re-derive hold), and a citation to a page that does not exist hides like one to a private page.
   const GATE = { text: 'canary-gate-citation-text', floor: 'operator_curated' as const };
   const cite = (target: string) => `# Gate parent\n\n- **2025-06-18** | ${target} — ${GATE.text}`;
   const gateTargets = { trust: 'notes/gate-trust-target', quarantine: 'notes/gate-quarantine-target', rederive: 'notes/gate-rederive-target', control: 'notes/gate-control-target' };
@@ -139,10 +144,12 @@ for (const kind of testBackends()) {
       await promote(gateTargets.control);
       const [held] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'", [gateTargets.rederive]);
       await engine.executeRaw("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'input_purged')", [String(held!.id)]);
-      for (const [name, target] of [['trust', gateTargets.trust], ['quarantine', gateTargets.quarantine], ['rederive', gateTargets.rederive], ['control', gateTargets.control]] as const) {
+      for (const [name, target] of [['trust', gateTargets.trust], ['quarantine', gateTargets.quarantine], ['rederive', gateTargets.rederive], ['control', gateTargets.control],
+        ['dangling', 'notes/gate-never-written'], ['private', HIDDEN]] as const) {
         await engine.putPage(gateParent(name), { type: 'person', title: 'Gate parent', compiled_truth: cite(target), timeline: '', frontmatter: {} }, { sourceId: 'default' });
         await promote(gateParent(name));
       }
+      await engine.addTimelineEntry(ENTITY, { date: '2026-12-07', summary: 'gate-dangling-entry', source: 'notes/gate-never-written' }, { sourceId: 'default' });
     }, 180_000);
 
     const floored = (): Auth => ({ ...reader, minTrust: GATE.floor } as Auth);
@@ -166,6 +173,25 @@ for (const kind of testBackends()) {
     test(`a citation to a page held for re-derivation is hidden like get_page refuses it (${kind})`, async () => {
       expect((await remote(engine, unlisted, 'get_page', { slug: gateTargets.rederive })).error).toBe(true);
       expect(await read(unlisted, 'rederive')).not.toContain(GATE.text);
+    }, 180_000);
+
+    test(`a citation to a missing page hides exactly like one to an existing private page (${kind})`, async () => {
+      const dangling = await read(unlisted, 'dangling');
+      const priv = await read(unlisted, 'private');
+      expect({ dangling: dangling.includes(GATE.text), private: priv.includes(GATE.text) }).toEqual({ dangling: false, private: false });
+      // Two pages differ in their own identity (slug, id, hashes, revision); everything else a reader sees must match.
+      const shape = (out: string, name: string) => JSON.parse(out.replaceAll(gateParent(name), 'P'), (key, value) =>
+        ['id', 'content_hash', 'knowledge_revision', 'revision', 'created_at', 'updated_at'].includes(key) ? undefined : value);
+      expect(shape(dangling, 'dangling')).toEqual(shape(priv, 'private'));
+      const [digestDangling, digestPrivate] = [await read(unlisted, 'dangling', { body: 'none' }), await read(unlisted, 'private', { body: 'none' })];
+      expect({ dangling: digestDangling.includes('tail_sha256'), private: digestPrivate.includes('tail_sha256') }).toEqual({ dangling: false, private: false });
+      expect((await local(engine, 'get_page', { slug: gateParent('dangling') })).text).toContain(GATE.text);
+    }, 180_000);
+
+    test(`a timeline entry sourced from a missing page is hidden like one from a private page (${kind})`, async () => {
+      const entries = (await remote(engine, unlisted, 'get_timeline', { slug: ENTITY })).text;
+      expect(entries).not.toContain('gate-dangling-entry');
+      expect(JSON.stringify(await asMember(engine, unlisted, 'get_timeline', { slug: ENTITY }))).not.toContain('gate-dangling-entry');
     }, 180_000);
   });
 }

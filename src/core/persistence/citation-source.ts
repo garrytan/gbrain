@@ -14,14 +14,14 @@ export type CitationSourceEngine = Pick<BrainEngine, 'getPage' | 'readPageHidden
  * Whether a citation's source page (alias already resolved) is hidden from the current remote caller. It is the
  * same answer get_page gives that caller for that page: member access and privacy, the connection's trust floor
  * (carried in the caller-access record), quarantine and the re-derive hold. A page that does not exist (never
- * written, deleted or purged) answers hidden too, unless its source is a bare label (see below), so a citation to a missing page hides exactly like a citation to
+ * written, deleted or purged) answers hidden too, so a citation to a missing page hides exactly like a citation to
  * an unreadable one (no existence oracle). Render, retrieval, the timeline filter, edits and the digests all ask it.
  */
 export async function citationSourceHidden(engine: CitationSourceEngine, sourceId: string, slug: string): Promise<boolean> {
   const page = await engine.getPage(slug, { sourceId });
   // No live page: a source naming one (a path, the shape exact-slug lookups read) hides like an unreadable page. A bare
   // word with no '/' ("meeting", "email") is a free-text label an entry may carry, so it stays visible, as it always did.
-  if (!page || page.deleted_at) return false;
+  if (!page || page.deleted_at) return slug.includes('/');
   if (await engine.readPageHiddenFromCaller(sourceId, slug, { policy: await remoteReadPolicyPart(engine as BrainEngine) })) return true;
   if (isQuarantined(page.frontmatter)) return true;
   if (await isPageHiddenByRederive(engine, page)) return true;
