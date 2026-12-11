@@ -76,6 +76,16 @@ const PARTIAL_BODY_MODES = new Set([
   'unavailable',
 ]);
 
+const NON_BODY_STATUS_VALUES = new Set([
+  ...PARTIAL_BODY_MODES,
+  'live',
+  'version',
+  'inline',
+  'full',
+  'auto',
+]);
+
+const PAGE_BODY_STRING_KEYS = ['compiled_truth', 'raw_markdown', 'content', 'timeline'] as const;
 const CATALOG_WRAPPER_KEYS = ['pages', 'matches', 'results', 'resolved', 'slugs', 'links', 'backlinks', 'items'] as const;
 // 4-column `gbrain list` (slug, type, date|?, title) and 5-column `gbrain find` (slug, source_id, type, date|?|empty, title).
 const TSV_LIST_LINE = /^\S+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?)\t/;
@@ -85,6 +95,7 @@ const MAX_TRAILER_JSON_CUT_ATTEMPTS = 8;
 const SLUG_LINE_ANCHOR_RE = /#line=[1-9]\d*(?:-[1-9]\d*)?$/;
 const SHELL_PARTIAL_GET_FLAG_RE = /(?:^|\s)--(?:grep|section|lines|bytes|around[-_]chunk[-_]id|cursor|outline[-_]from)(?:=|\s|$)/i;
 const SHELL_PARTIAL_GET_BODY_RE = /(?:^|\s)--body(?:=|\s+)['"]?(?:none|outline|window|grep|section)['"]?(?:\s|$)/i;
+const SHELL_KNOWN_AS_OF_FLAG_RE = /(?:^|\s)--known[-_]as[-_]of(?:=|\s|$)/i;
 const SHELL_LINE_ANCHOR_RE = /#line=[1-9]\d*(?:-[1-9]\d*)?(?:['"\s]|$)/;
 const CLI_PARTIAL_HEADER_RE = /^\[gbrain\] (?:partial page[:( ]|grep |section )/;
 const CLI_GREP_BLOCK_RE = /^-- lines \d+-\d+ \(match at \d+/;
@@ -274,19 +285,50 @@ function collectToolCallsByCallId(messages: readonly PriorContextMessage[]): Map
   return byId;
 }
 
+function getShellCommand(rawArgs: unknown): string | null {
+  const args = parseToolCallArgs(rawArgs);
+  if (!args) return null;
+  if (typeof args.command === 'string') return args.command;
+  if (typeof args.cmd === 'string') return args.cmd;
+  if (typeof args.script === 'string') return args.script;
+  return null;
+}
+
+function isShellPageReadCommand(cmd: string): boolean {
+  return /\bgbrain\b/.test(cmd) && /\bget\b/.test(cmd);
+}
+
 function isPartialShellGetCommand(cmd: string): boolean {
-  if (!/\bgbrain\b/.test(cmd) || !/\bget\b/.test(cmd)) return false;
-  return (
-    SHELL_PARTIAL_GET_FLAG_RE.test(cmd) ||
-    SHELL_PARTIAL_GET_BODY_RE.test(cmd) ||
-    SHELL_LINE_ANCHOR_RE.test(cmd)
-  );
+  if (!isShellPageReadCommand(cmd)) return false;
+  if (SHELL_PARTIAL_GET_BODY_RE.test(cmd)) return true;
+  // Historical reads (`--known-as-of`) set aside current-page selectors and return the full recorded page.
+  if (SHELL_KNOWN_AS_OF_FLAG_RE.test(cmd)) return false;
+  return SHELL_PARTIAL_GET_FLAG_RE.test(cmd) || SHELL_LINE_ANCHOR_RE.test(cmd);
+}
+
+function hasPositiveOutlineFrom(v: unknown): boolean {
+  if (typeof v === 'number') return Number.isFinite(v) && v > 0;
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    if (!trimmed) return false;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n > 0 : true;
+  }
+  return false;
 }
 
 function isExplicitPartialPageCall(normToolName: string | null, rawArgs: unknown): boolean {
   const args = parseToolCallArgs(rawArgs);
   if (!args) return false;
   if (normToolName === 'get_page') {
+    if (typeof args.body === 'string' && PARTIAL_BODY_MODES.has(args.body.trim().toLowerCase())) {
+      return true;
+    }
+    // `known_as_of` ignores current-page window selectors (set_aside.ignored) and returns the full recorded page;
+    // defer to isCompletePageRead on the returned payload instead of discarding on args alone.
+    if (hasNonEmptyArg(args.known_as_of)) {
+      return false;
+    }
     if (
       hasNonEmptyArg(args.grep) ||
       hasNonEmptyArg(args.section) ||
@@ -294,24 +336,14 @@ function isExplicitPartialPageCall(normToolName: string | null, rawArgs: unknown
       hasNonEmptyArg(args.bytes) ||
       hasNonEmptyArg(args.around_chunk_id) ||
       hasNonEmptyArg(args.cursor) ||
-      hasNonEmptyArg(args.outline_from)
+      hasPositiveOutlineFrom(args.outline_from)
     ) {
-      return true;
-    }
-    if (typeof args.body === 'string' && PARTIAL_BODY_MODES.has(args.body.trim().toLowerCase())) {
       return true;
     }
     return false;
   }
   if (!normToolName || SHELL_TOOL_NAMES.has(normToolName)) {
-    const cmd =
-      typeof args.command === 'string'
-        ? args.command
-        : typeof args.cmd === 'string'
-          ? args.cmd
-          : typeof args.script === 'string'
-            ? args.script
-            : null;
+    const cmd = getShellCommand(rawArgs);
     if (cmd && isPartialShellGetCommand(cmd)) return true;
   }
   return false;
@@ -326,20 +358,28 @@ function getRequestedLineAnchorSlug(normToolName: string | null, rawArgs: unknow
 }
 
 function hasPageBodyField(obj: Record<string, unknown>): boolean {
-  if (
-    typeof obj.compiled_truth === 'string' ||
-    typeof obj.raw_markdown === 'string' ||
-    typeof obj.content === 'string' ||
-    typeof obj.timeline === 'string' ||
-    'entity' in obj
-  ) {
-    return true;
+  for (const key of PAGE_BODY_STRING_KEYS) {
+    if (typeof obj[key] === 'string') return true;
   }
+  if ('entity' in obj) return true;
   if ('body' in obj && typeof obj.body === 'string') {
     const mode = obj.body.trim().toLowerCase();
-    return mode.length > 0 && !PARTIAL_BODY_MODES.has(mode) && mode !== 'inline';
+    return mode.length > 0 && !NON_BODY_STATUS_VALUES.has(mode);
   }
   return false;
+}
+
+function looksLikePageRecord(obj: Record<string, unknown>): boolean {
+  return (
+    typeof obj.slug === 'string' ||
+    typeof obj.id === 'string' ||
+    'body' in obj ||
+    isRecord(obj.window) ||
+    isRecord(obj.grep) ||
+    isRecord(obj.section) ||
+    isRecord(obj.outline) ||
+    isRecord(obj.body_ref)
+  );
 }
 
 function isPartialPageRecord(obj: Record<string, unknown>): boolean {
@@ -534,7 +574,13 @@ function shouldIncludeToolResult(
     if (isError) return false;
     if (isExplicitPartialPageCall(norm, rawToolArgs)) return false;
     const parsed = parseToolPayload(getPayloadText());
-    if (isPartialPayloadParsed(parsed)) return false;
+    const cmd = getShellCommand(rawToolArgs);
+    if (cmd && isShellPageReadCommand(cmd)) {
+      return isCompletePageRead('get_page', parsed);
+    }
+    if (parsed.jsonObj ? looksLikePageRecord(parsed.jsonObj) && isPartialPageRecord(parsed.jsonObj) : isPartialCliPageText(parsed.core)) {
+      return false;
+    }
     return !isCatalogPayloadParsed(parsed);
   }
   const parsed = parseToolPayload(getPayloadText());
@@ -564,7 +610,13 @@ function shouldIncludeToolResultBlock(
     if (isError) return false;
     if (isExplicitPartialPageCall(norm, rawToolArgs)) return false;
     const parsed = parseToolPayload(getPayloadText());
-    if (isPartialPayloadParsed(parsed)) return false;
+    const cmd = getShellCommand(rawToolArgs);
+    if (cmd && isShellPageReadCommand(cmd)) {
+      return isOpenedPageParsed(parsed);
+    }
+    if (parsed.jsonObj ? looksLikePageRecord(parsed.jsonObj) && isPartialPageRecord(parsed.jsonObj) : isPartialCliPageText(parsed.core)) {
+      return false;
+    }
     return isOpenedPageParsed(parsed);
   }
   return false;

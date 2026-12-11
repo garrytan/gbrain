@@ -659,10 +659,23 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
         ],
       },
       {
-        label: 'get_page known_as_of metadata-only response (body: inline without compiled_truth)',
+        label: 'get_page known_as_of metadata-only response (body: live without compiled_truth)',
         prior: [
-          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_ka_meta', name: 'get_page', arguments: { slug: TARGET_SLUG, known_as_of: '2026-06-01T00:00:00Z' } }] },
-          { role: 'toolResult', toolCallId: 'p_ka_meta', toolName: 'get_page', content: JSON.stringify({ slug: TARGET_SLUG, title: TARGET_TITLE, body: 'inline' }) },
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_ka_live', name: 'get_page', arguments: { slug: TARGET_SLUG, known_as_of: '2026-06-01T00:00:00Z' } }] },
+          { role: 'toolResult', toolCallId: 'p_ka_live', toolName: 'get_page', content: JSON.stringify({ slug: TARGET_SLUG, title: TARGET_TITLE, body: 'live' }) },
+        ],
+      },
+      {
+        label: 'get_page known_as_of metadata-only response (body: version without compiled_truth, args stripped)',
+        prior: [
+          { role: 'toolResult', toolCallId: 'p_ka_ver', toolName: 'get_page', content: JSON.stringify({ slug: TARGET_SLUG, title: TARGET_TITLE, body: 'version' }) },
+        ],
+      },
+      {
+        label: 'shell gbrain get --json host-clipped unparseable JSON retaining slug',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_sh_clip', name: 'bash', arguments: { command: `gbrain get ${TARGET_SLUG} --json` } }] },
+          { role: 'toolResult', toolCallId: 'p_sh_clip', toolName: 'bash', content: `{"slug":"${TARGET_SLUG}","title":"${TARGET_TITLE}","compiled_truth":"clipped mid-output...` },
         ],
       },
       {
@@ -766,14 +779,50 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
     ]);
     expect(literalPriorText).toContain(literalLineSlug);
 
-    // Non-gbrain tool outputs containing generic fields like line_start or truncated are NOT dropped.
+    // known_as_of read that set aside grep/lines (set_aside.ignored) and returned the full recorded page MUST suppress.
+    const knownAsOfFullJson = JSON.stringify({
+      slug: TARGET_SLUG,
+      title: TARGET_TITLE,
+      body: 'live',
+      compiled_truth: 'Full recorded page at known_as_of.',
+      set_aside: { ignored: ['grep'], note: 'Read the whole page as recorded at known_as_of.' },
+    });
+    const afterKnownAsOfSetAside = await ce.assemble({
+      sessionId: 'gst6257-known-as-of-set-aside',
+      messages: [
+        { role: 'user', content: 'Read historical Calibration Ledger.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'ka1', name: 'get_page', arguments: { slug: TARGET_SLUG, known_as_of: '2026-06-01T00:00:00Z', grep: 'score' } }] },
+        { role: 'toolResult', toolCallId: 'ka1', toolName: 'get_page', content: knownAsOfFullJson },
+        { role: 'assistant', content: 'Read full historical page.' },
+        { role: 'user', content: 'Check Calibration Ledger again.' },
+      ],
+    });
+    expect(afterKnownAsOfSetAside.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
+
+    // get_page with harmless outline_from: 0 returning full compiled_truth MUST suppress.
+    const afterOutlineZero = await ce.assemble({
+      sessionId: 'gst6257-outline-from-zero',
+      messages: [
+        { role: 'user', content: 'Read Calibration Ledger.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'oz1', name: 'get_page', arguments: { slug: TARGET_SLUG, outline_from: 0 } }] },
+        { role: 'toolResult', toolCallId: 'oz1', toolName: 'get_page', content: GET_PAGE_JSON },
+        { role: 'assistant', content: 'Read.' },
+        { role: 'user', content: 'Re-check Calibration Ledger.' },
+      ],
+    });
+    expect(afterOutlineZero.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
+
+    // Non-gbrain tool outputs and non-page shell JSON containing generic fields like line_start/truncated/next_cursor are NOT dropped.
     const foreignCodeToolText = getPriorContextText([
       { role: 'user', content: 'Search local code.' },
       { role: 'assistant', content: [{ type: 'toolCall', id: 'fc1', name: 'code_search', arguments: { q: 'ledger' } }] },
       { role: 'toolResult', toolCallId: 'fc1', toolName: 'code_search', content: JSON.stringify({ line_start: 10, truncated: true, snippet: TARGET_SLUG }) },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'sh1', name: 'bash', arguments: { command: 'gh api /repos/acme/app/issues' } }] },
+      { role: 'toolResult', toolCallId: 'sh1', toolName: 'bash', content: JSON.stringify({ next_cursor: 'cur_2', truncated: true, note: 'other-marker' }) },
       { role: 'user', content: 'Follow-up.' },
     ]);
     expect(foreignCodeToolText).toContain(TARGET_SLUG);
+    expect(foreignCodeToolText).toContain('other-marker');
 
     // Direct isPartialPagePayload unit checks + linear-time check
     expect(isPartialPagePayload(grepJson)).toBe(true);
