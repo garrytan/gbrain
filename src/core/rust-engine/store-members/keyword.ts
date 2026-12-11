@@ -251,6 +251,7 @@ type Row = Record<string, unknown>;
  */
 export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {
   const options = await keywordOptions(brain, 'searchKeyword', query, opts);
+  await refuseUnmodelledLineage(brain, 'searchKeyword', options.excludePrivate as StorePrivacyPolicy | undefined);
   const cap = searchLimitCap();
   const limit = clampSearchLimit(opts?.limit, 20, cap);
   const offset = wholeCount('searchKeyword', opts?.offset || 0, 'an offset')!;
@@ -301,6 +302,7 @@ export const searchTitles: StoreMember<[query: string, opts?: SearchOpts], Searc
   // Chunk-grain code filters have no page-grain meaning: the SQL engines answer nothing.
   if (opts?.language || opts?.symbolKind) return [];
   const options = await keywordOptions(brain, 'searchTitles', query, opts);
+  await refuseUnmodelledLineage(brain, 'searchTitles', options.excludePrivate as StorePrivacyPolicy | undefined);
   const cap = searchLimitCap();
   if (opts?.limit && opts.limit > cap) {
     console.warn(`[gbrain] Warning: search limit clamped from ${opts.limit} to ${cap}`);

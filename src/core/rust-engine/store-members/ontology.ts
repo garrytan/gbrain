@@ -18,6 +18,7 @@ import { isNovelDimension, normalizeDimension, valueHash } from '../../chronicle
 import { ensureWellFormed } from '../../text-safe.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
+import { refuseUnmodelledLineage } from './private-provenance.ts';
 import { storePrivacyPolicy } from './private-provenance.ts';
 import { privateFactFilterForReader } from '../../search/private-visibility.ts';
 import { withDates } from '../store-codec.ts';
@@ -75,6 +76,8 @@ function scopeOf(o: { sourceId?: string; sourceIds?: string[] }): string[] | und
 
 /** The page gates, private-provenance policy, visibility list and confidence floor getOntology and findOntologyConflicts share. */
 async function readFilters(brain: StoreBrain, member: string, o: OntologyReadOpts): Promise<Record<string, unknown>> {
+  const excludePrivate = await storePrivacyPolicy(brain, member, o.excludePrivate, () => privateFactFilterForReader('facts'), { callerReaders: true });
+  await refuseUnmodelledLineage(brain, member, excludePrivate);
   return {
     sourceIds: scopeOf(o),
     minConfidence: floor(o.minConfidence ?? 0),

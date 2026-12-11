@@ -28,12 +28,14 @@ export const scanExactBatch: StoreMember<[opts: ExactScanOpts, afterPageId: numb
 /** search_exact's held-snippet check: per key, its visible stored chunk when it holds the snippet; `excludePrivate` sends the caller's page policy. */
 export const readExactSnippetChunks: StoreMember<[keys: readonly ExactSnippetKey[], opts: { excludePrivate: boolean }], ExactSnippetChunkRow[]> = async (brain, keys, opts) => {
   const excludePrivate = await storePagePolicy(brain, 'readExactSnippetChunks', opts?.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, 'readExactSnippetChunks', excludePrivate);
   return storeCall({ member: 'readExactSnippetChunks' }, () => brain.readExactSnippetChunks({ keys, excludePrivate: excludePrivate ?? null }));
 };
 
 /** search_exact's rescan: the visible chunks past the safe-chunk fence of `pageIds`; `excludePrivate` sends the caller's page policy. */
 export const listExactRescanChunks: StoreMember<[pageIds: readonly number[], opts: { excludePrivate: boolean }], ExactRescanChunkRow[]> = async (brain, pageIds, opts) => {
   const excludePrivate = await storePagePolicy(brain, 'listExactRescanChunks', opts?.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, 'listExactRescanChunks', excludePrivate);
   return storeCall({ member: 'listExactRescanChunks' }, () => brain.listExactRescanChunks({ pageIds, excludePrivate: excludePrivate ?? null }));
 };
 

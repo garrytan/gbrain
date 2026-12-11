@@ -36,6 +36,7 @@ import {
   privatePagesFilterForCaller,
   remoteReadFloorSql,
   privateSnapshotFilterFragment,
+  callerAccessRecord,
   withCallerAccess,
   withoutCallerAccess,
   privateProvenanceFilterUnderPolicy,
@@ -158,14 +159,21 @@ export async function storePrivacyPolicy(
     const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
     const own = readers.identity.find(p => p.startsWith('member:'))?.slice('member:'.length);
     for (const form of FACT_FORMS) {
-      // The reader-only canonical keeps the record's remote policy (readSchemaVersion picks the forms), so a
-      // caller whose record carries one renders the same forms as the canonical judges by.
+      // The reader-only canonical keeps the record's remote policy and its restricted flag (readSchemaVersion picks
+      // the forms): an unrestricted record renders the short member-access SQL, a restricted one the full form, so a
+      // caller whose record carries either renders the same forms the canonical judges by.
       const canonical = withoutCallerAccess(() =>
-        withCallerAccess({ ...readers, hidePrivate: true, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => form.sql('facts')));
+        withCallerAccess({ ...readers, hidePrivate: true, restricted: access.restricted, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => form.sql('facts')));
       if (text !== normalizeConceptInputs(canonical)) continue;
       const memberPage = own === undefined ? undefined : `${MEMBER_PAGE_PREFIX}${own}`;
       const judged = form.memberCase && memberPage !== undefined && canonical.includes(`pp.slug = '${memberPage}'`);
-      return { ...factPolicyFlags(member, canonical), ...readers, ...(judged ? { memberPage } : {}) };
+      // A captured record judges by its own coverage snapshot, not the live pending prefixes (callerRecord), and an
+      // unrestricted record renders the short form the store judges with `open`.
+      return {
+        ...factPolicyFlags(member, canonical), ...readers, ...(judged ? { memberPage } : {}),
+        ...(callerAccessRecord() !== null ? { callerRecord: true } : {}),
+        ...(access.restricted === false ? { open: true } : {}),
+      };
     }
   }
   refuseMember(member, 'excludePrivate for a caller whose member pages, grants or lineage widen the policy');
@@ -214,6 +222,18 @@ export async function callerTiers(brain: StoreBrain, excludePrivate: unknown, ti
  */
 const NATIVE_FLAG = Symbol.for('gbrain.rust-engine.nativeStore');
 const SEED_GENERATION = Symbol.for('gbrain.rust-engine.seedGeneration');
+const NATIVE_ROOT = Symbol.for('gbrain.rust-engine.nativeRoot');
+/**
+ * A transaction's Brain resolves its native flags on the root store that owns the data (rust-engine.ts binds it at
+ * transaction open). The binding rides on the handle itself (a hidden property, no module-level collection), the
+ * same way the cached flag does.
+ */
+export function bindStoreNativeRoot(brain: object, root: object): void {
+  (brain as object & { [NATIVE_ROOT]?: object })[NATIVE_ROOT] = root;
+}
+function nativeRootOf(handle: object): object {
+  return (handle as object & { [NATIVE_ROOT]?: object })[NATIVE_ROOT] ?? handle;
+}
 /**
  * A seed transition (a fingerprint context bound, an import, a hold, a relation replace): the store is a copy from
  * here on, so its cached native flag flips to seeded and every caller policy that reaches it after refuses. The
@@ -221,12 +241,12 @@ const SEED_GENERATION = Symbol.for('gbrain.rust-engine.seedGeneration');
  * claim and resolves after it cannot write its stale native answer over the seeded flag.
  */
 export function markStoreSeeded(handle: object): void {
-  const slot = handle as object & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number };
+  const slot = nativeRootOf(handle) as object & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number };
   slot[SEED_GENERATION] = (slot[SEED_GENERATION] ?? 0) + 1;
   slot[NATIVE_FLAG] = Promise.resolve(false);
 }
 export async function storeNativeCached(brain: StoreBrain): Promise<boolean> {
-  const handle = brain as StoreBrain & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number };
+  const handle = nativeRootOf(brain) as StoreBrain & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number };
   const cached = handle[NATIVE_FLAG];
   if (cached instanceof Promise) return await cached;
   const generationAtStart = handle[SEED_GENERATION] ?? 0;
@@ -297,15 +317,24 @@ export async function retirementHopPolicy(brain: StoreBrain | null | undefined, 
   if (text === baseline) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, baseline, 'p') };
   const access = currentCallerAccess();
   // The same seeded-copy refusal the policy tiers make: an access-only caller is restricted and its store is a copy,
-  // so its evaluator fails closed by name instead of judging the copy's empty rulebook.
-  if (access.restricted !== false && brain !== null && brain !== undefined && (await storeNativeCached(brain)) !== true) {
+  // so its evaluator fails closed by name instead of judging the copy's empty rulebook. A missing handle fails
+  // closed with the same refusal (it cannot be proven native).
+  if (access.restricted !== false && (!brain || (await storeNativeCached(brain)) !== true)) {
     refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
   }
   const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
-  // The access-only canonical keeps the record's remote policy (readSchemaVersion picks the owner-only form), so a
-  // caller whose record carries one renders the form the canonical judges by.
-  const canonical = withoutCallerAccess(() => withCallerAccess({ ...readers, hidePrivate: true, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => callerAccessAllowedSql('p')));
-  if (text === canonical) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, canonical, 'p'), ...readers };
+  // The access-only canonical keeps the record's remote policy and its restricted flag (readSchemaVersion picks the
+  // owner-only form), so a caller whose record carries either renders the form the canonical judges by.
+  const canonical = withoutCallerAccess(() => withCallerAccess({ ...readers, hidePrivate: true, restricted: access.restricted, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => callerAccessAllowedSql('p')));
+  if (text === canonical) {
+    // A captured record judges by its own coverage snapshot (callerRecord); an unrestricted one renders the short
+    // form the store judges with `open`.
+    return {
+      honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, canonical, 'p'), ...readers,
+      ...(callerAccessRecord() !== null ? { callerRecord: true } : {}),
+      ...(access.restricted === false ? { open: true } : {}),
+    };
+  }
   refuseMember(member, 'a caller whose member pages, grants or lineage widen the member-access policy');
 }
 
@@ -372,12 +401,21 @@ export function storePageTextPolicy(
         }
       }
     }
-    // The reader-only canonical keeps the record's remote policy, whose schema version picks the owner-only and
-    // concept-input forms (readSchemaVersion): the request's record carries it, so the canonical must render the same
-    // forms or no reader-only caller with a remote policy would ever match.
+    // The reader-only canonical keeps the record's remote policy and its restricted flag (whose schema version picks
+    // the owner-only and concept-input forms): the request's record carries both, so the canonical must render the
+    // same forms or no reader-only caller with a remote policy would ever match, and an unrestricted record's short
+    // form must match its own rendering too.
     const canonical = withoutCallerAccess(() =>
-      withCallerAccess({ ...readers, hidePrivate: true, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => privatePagesFilterForCaller('p')));
-    if (text === normalizeConceptInputs(canonical)) return { ...pagePolicyFlags(member, canonical), ...readers };
+      withCallerAccess({ ...readers, hidePrivate: true, restricted: access.restricted, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => privatePagesFilterForCaller('p')));
+    if (text === normalizeConceptInputs(canonical)) {
+      // A captured record judges by its own coverage snapshot (callerRecord), and an unrestricted one renders the
+      // short form the store judges with `open`.
+      return {
+        ...pagePolicyFlags(member, canonical), ...readers,
+        ...(callerAccessRecord() !== null ? { callerRecord: true } : {}),
+        ...(access.restricted === false ? { open: true } : {}),
+      };
+    }
   }
   refuseMember(member, 'excludePrivate for a caller whose member pages, grants or lineage widen the policy');
 }

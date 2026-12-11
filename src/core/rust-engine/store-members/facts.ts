@@ -85,6 +85,7 @@ const kindsOf = (kinds: unknown): string[] | undefined => (Array.isArray(kinds) 
 async function listQuery(brain: StoreBrain, member: string, sourceId: string, opts: FactListOpts | RecallFactReadOpts | undefined, recall: boolean): Promise<Row> {
   const o = takeOptions(member, opts, recall ? RECALL_OPTIONS : LIST_OPTIONS) as RecallFactReadOpts;
   const excludePrivatePolicy = await factPolicy(brain, member, o.excludePrivate);
+  await refuseUnmodelledLineage(brain, member, excludePrivatePolicy);
   return {
     sourceId,
     activeOnly: o.activeOnly !== false,
@@ -215,6 +216,7 @@ export const listFactsBySession: Member<'listFactsBySession'> = async (brain, so
 export const listSupersessions: Member<'listSupersessions'> = async (brain, sourceId, opts) => {
   const o = takeOptions('listSupersessions', opts, ['since', 'limit', 'visibility', 'excludePrivate', 'eligibility']) as NonNullable<typeof opts>;
   const excludePrivatePolicy = await factPolicy(brain, 'listSupersessions', o.excludePrivate);
+  await refuseUnmodelledLineage(brain, 'listSupersessions', excludePrivatePolicy);
   const rows: Row[] = await storeCall({ member: 'listSupersessions' }, () => brain.listSupersessions({
     sourceId, since: o.since ? o.since.toISOString() : undefined, limit: clampSearchLimit(o.limit, 50, MAX_SEARCH_LIMIT),
     visibility: visibilityFilter('listSupersessions', o.visibility),

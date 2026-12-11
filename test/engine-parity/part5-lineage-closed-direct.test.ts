@@ -22,6 +22,19 @@ const reads: Array<[string, (e: BrainEngine) => Promise<unknown>, unknown]> = [
   ['matchSavedFacts', e => e.matchSavedFacts(query), []],
   ['listUnattributedFacts', e => e.listUnattributedFacts({ sourceIds: ['default'], worldOnly: false,
     excludePrivateProvenance: true, limit: 100, offset: 0 }), []],
+  // Part 6b reader-only members newly exposed to a remote caller (carbon check #3 MUST 1): the same closure hides
+  // their derived rows, and each refuses under its own name on a seeded copy of the marked store.
+  ['readExactSnippetChunks', async e => {
+    const page = await e.getPage(slug);
+    const rows = await e.readExactSnippetChunks([{ pageId: Number(page?.id), chunkIndex: 0, snippet: 'alpha beta' }], { excludePrivate: true });
+    return rows; // both arms answer: SQL by the closure, Rust by its own named refusal below
+  }, []],
+  ['listExactRescanChunks', async e => {
+    const page = await e.getPage(slug);
+    return e.listExactRescanChunks([Number(page?.id)], { excludePrivate: true });
+  }, []],
+  ['listFactsByEntity', e => e.listFactsByEntity('default', slug, { excludePrivate: true }), []],
+  ['getOntology', e => e.getOntology(slug, { excludePrivate: true } as never), []],
 ];
 
 for (const backend of testBackends()) describe(`Part 5 global lineage closure [${backend}]`, () => {
@@ -49,9 +62,12 @@ for (const backend of testBackends()) describe(`Part 5 global lineage closure [$
     await primary.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
       VALUES ('pages', $1, 'pages', '99999', 'default'), ('facts', $2, 'pages', '99999', 'default')`,
       [String(page!.id), String(fact!.id)]);
-    // A positive control proves the populated rows are eligible before the global mark hides them.
+    // A positive control proves the populated rows are eligible before the global mark hides them (the four
+    // original readers: the Part 6b snippet readers carry no sealed chunk in this fixture, so they have nothing
+    // to prove here; their closure behavior is the per-member test below).
     await withEngineScope(primary, async () => {
       for (const [member, run] of reads) {
+        if (member === 'readExactSnippetChunks' || member === 'listExactRescanChunks' || member === 'listFactsByEntity' || member === 'getOntology') continue;
         const value = await run(primary);
         if (member === 'listWantedPages') expect(value).toMatchObject({ total: 1 });
         else expect((value as unknown[]).length).toBeGreaterThan(0);
