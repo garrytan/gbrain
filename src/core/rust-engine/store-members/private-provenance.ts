@@ -48,6 +48,7 @@ import {
   remoteProvenanceFloorSql,
 } from '../../search/private-visibility.ts';
 import { MEMBER_PAGE_PREFIX } from '../../access/principals.ts';
+import { versionPrivacySql } from '../../engine-sql/pages.ts';
 import type { HybridSearchOpts, PostFusionOpts } from '../../search/hybrid.ts';
 import type { PageReadScope } from '../../types.ts';
 import type { RetirementPrivacy } from '../../engine-sql/entity-reads.ts';
@@ -416,6 +417,27 @@ export async function storePagePolicy(
   });
 }
 
+/**
+ * The policy of `getVersions`: it extends the live page policy with the snapshot's own readers and privacy fields.
+ * The store's version read models that fuller predicate through `VersionsOptions.exclude_private`; a caller is served
+ * only when its rendered SQL matches one of the same caller forms as a page read.
+ */
+export async function storeVersionPolicy(
+  brain: StoreBrain | null | undefined,
+  member: string,
+  excludePrivate: unknown,
+  opts: PagePolicyOpts = {},
+): Promise<StorePrivacyPolicy | undefined> {
+  if (!excludePrivate) return undefined;
+  const policy = storePageTextPolicy(member, versionPrivacySql, {
+    ...opts,
+    ...(opts.nativeStore === undefined && brain ? { nativeStore: await storeNativeCached(brain) } : {}),
+  }, versionPrivacySql);
+  // The live-page portion may omit privacy for an owner with hidePrivate off, but the version's successor-reason
+  // predicate still applies snapshot aliases. Keep this independent of the live policy's entityPrivacy flag.
+  return { ...policy, honorAliases: privateSnapshotFilterFragment('pv').includes(privacyAliasSql('pv')) };
+}
+
 /** The store page policy a retirement hop applies: caller, remote-floor, member-access, or no policy. */
 export async function retirementHopPolicy(brain: StoreBrain | null | undefined, privacy: RetirementPrivacy, member = 'readRetirementHop'): Promise<StorePrivacyPolicy | undefined> {
   if (privacy === 'none') return undefined;
@@ -453,11 +475,13 @@ export async function retirementHopPolicy(brain: StoreBrain | null | undefined, 
  * page policy, or the remote read floor (`remoteReadFloorSql('p')`, which with no labelled-only caller is the
  * no-caller page policy). A family that opts in with `callerReaders` also serves the caller's reader identities and
  * private-readable sources when the fragment is the canonical one for them. Any other fragment refuses.
+ * `policyRender` is the fragment the canonical forms render when it is not the page policy over `p` (getVersions').
  */
 export function storePageTextPolicy(
   member: string,
   rendered: () => string,
   opts: PagePolicyOpts = {},
+  policyRender: (() => string) | undefined = undefined,
 ): StorePrivacyPolicy {
   const text = normalizeConceptInputs(rendered());
   // The callerless page baselines, as FACT_FORMS loops them: the caller form, and the plain fragment the world read
@@ -465,10 +489,11 @@ export function storePageTextPolicy(
   // form's privacy conjunct: the fragment still judges the page's own visibility, so the world read answers under
   // both relax settings instead of refusing). Both forms sit behind the same seeded-copy / comparison-stamp rule:
   // the gate runs in refuseUnmodelledLineage, after each member's owner-only guard, never here.
-  for (const form of PAGE_BASELINES) {
+  for (const form of policyRender ? [policyRender] : PAGE_BASELINES) {
     const baseline = withoutCallerAccess(() => form('p'));
     if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(member, baseline);
   }
+  const canonicalPolicy = policyRender ?? (() => privatePagesFilterForCaller('p'));
   if (opts.callerReaders) {
     const access = currentCallerAccess();
     // The native-store flag: the store that executes the read resolved it (storeNativeCached, one read per store).
@@ -505,7 +530,7 @@ export function storePageTextPolicy(
           if ('audienceIdentities' in extra && entries.length < 2) continue;
           const record = withoutCallerAccess(() => withCallerAccess(
             { ...readers, ...folders, ...extra, hidePrivate: true, restricted, ...remotePolicy },
-            () => privatePagesFilterForCaller('p')));
+            canonicalPolicy));
           if (text === normalizeConceptInputs(record)) {
             return {
               ...pagePolicyFlags(member, record), ...readers, callerRecord: true,
@@ -523,7 +548,7 @@ export function storePageTextPolicy(
     // same forms or no reader-only caller with a remote policy would ever match, and an unrestricted record's short
     // form must match its own rendering too.
     const canonical = withoutCallerAccess(() =>
-      withCallerAccess({ ...readers, hidePrivate: true, restricted: access.restricted, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => privatePagesFilterForCaller('p')));
+      withCallerAccess({ ...readers, hidePrivate: true, restricted: access.restricted, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, canonicalPolicy));
     if (text === normalizeConceptInputs(canonical)) {
       // A captured record judges by its own coverage snapshot (callerRecord), and an unrestricted one renders the
       // short form the store judges with `open`.

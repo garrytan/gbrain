@@ -6,6 +6,7 @@ mod common;
 
 use common::{TempDir, open};
 use gbrain_store::Store;
+use gbrain_store::meeting_pages::{AttendanceMatch, AttendanceMatchQuery};
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use serde_json::{Value, json};
 
@@ -80,22 +81,70 @@ fn attendance_matches_person_pages_by_slug_title_or_alias_ignoring_case() {
     page(&store, "people/sam-b", "person", "SAM", json!({}));
     page(&store, "people/sam-c", "person", "sam", json!({}));
     page(&store, "notes/erin", "note", "Erin", json!({}));
-    let slugs = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let query = |slugs: &[&str], name: &str, email: &str, first_prefix: &str, folded_name: &str| {
+        AttendanceMatchQuery {
+            slugs: slugs.iter().map(|slug| (*slug).to_owned()).collect(),
+            name: name.to_owned(),
+            email: email.to_owned(),
+            first_prefix: first_prefix.to_owned(),
+            folded_name: folded_name.to_owned(),
+        }
+    };
     let m = |s: &[&str], name: &str| {
         store
-            .list_attendance_matches("default", &slugs(s), name)
+            .list_attendance_matches("default", &query(s, name, "", "", &name.to_lowercase()))
             .unwrap()
     };
-    assert_eq!(m(&["people/alice"], "nobody"), vec!["people/alice"]);
-    assert_eq!(m(&[], "ALICE example"), vec!["people/alice"]);
-    assert_eq!(m(&[], "bobby"), vec!["people/bob"]);
-    assert_eq!(m(&[], "7"), vec!["people/bob"]);
-    assert_eq!(m(&[], "sam"), vec!["people/sam-a", "people/sam-b"]);
+    let slugs =
+        |matches: Vec<AttendanceMatch>| matches.into_iter().map(|m| m.slug).collect::<Vec<_>>();
+    assert_eq!(slugs(m(&["people/alice"], "nobody")), vec!["people/alice"]);
+    assert_eq!(slugs(m(&[], "ALICE example")), vec!["people/alice"]);
+    assert_eq!(slugs(m(&[], "bobby")), vec!["people/bob"]);
+    assert_eq!(slugs(m(&[], "7")), vec!["people/bob"]);
+    assert_eq!(
+        slugs(m(&[], "sam")),
+        vec!["people/sam-a", "people/sam-b", "people/sam-c"]
+    );
     assert!(m(&[], "Erin").is_empty());
     assert!(
         store
-            .list_attendance_matches("other", &slugs(&["people/alice"]), "Alice Example")
+            .list_attendance_matches(
+                "other",
+                &query(&["people/alice"], "Alice Example", "", "", "alice example")
+            )
             .unwrap()
             .is_empty()
     );
+
+    page(
+        &store,
+        "people/email",
+        "person",
+        "Not Alice",
+        json!({ "email": "mailto:alice@example.com" }),
+    );
+    page(&store, "people/first-1", "person", "Alfred", json!({}));
+    page(&store, "people/first-2", "person", "Alphonse", json!({}));
+    page(&store, "people/first-3", "person", "Althea", json!({}));
+    page(&store, "people/first-4", "person", "Alvin", json!({}));
+    page(&store, "people/first-5", "person", "Alyssa", json!({}));
+    let ranked = store
+        .list_attendance_matches(
+            "default",
+            &query(
+                &[],
+                "Alice Example",
+                "alice@example.com",
+                "al%",
+                "alice example",
+            ),
+        )
+        .unwrap();
+    assert_eq!(ranked.len(), 4);
+    assert_eq!(ranked[0].slug, "people/email");
+    assert!(ranked[0].by_email);
+    assert!(!ranked[0].exact);
+    assert_eq!(ranked[1].slug, "people/alice");
+    assert!(!ranked[1].by_email);
+    assert!(ranked[1].exact);
 }

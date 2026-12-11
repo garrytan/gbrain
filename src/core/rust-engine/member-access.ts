@@ -18,6 +18,11 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  // Cut 8.1 extraction reads: watermark and receipt, receipt slot and seal, lag counts, ontology rival, revision filter,
+  // attendance matches, pending pages, the kind rollup and the atom backlog count.
+  'readPageExtractionWatermark', 'readPageExtractionReceipt', 'readExtractReceiptSlot', 'readExtractReceiptSeal',
+  'readExtractionLagCounts', 'readOntologyRival', 'filterPagesAtRevision', 'listAttendanceMatches',
+  'listExtractionPendingPages', 'readExtractKindRollup7d', 'countAtomExtractionBacklog',
   // part7b-71a
   // part7b-71b
   // part7b-72
@@ -158,6 +163,15 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readPageFileOrigin',
   'listMentionSourceIds',
   'readPageStampTimes',
+  'readPageRevisionForShare',
+  'readExplainPage',
+  'readExplainScanPage',
+  'countMentionLinksTo',
+  'readPageNameText',
+  'listFrontmatterAliasNorms',
+  'listRejectedDeclarationPages',
+  'listDreamAtomPages',
+  'listSynthesisPageBodies',
   'listStoredTimelineRows',
   'listGuardedTakeRows',
   'listHeldRows',
@@ -288,6 +302,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readReceiptBudget', 'listCompactableReceipts', 'listCapacityCounters',
   'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork',
   'readLiveGenerationRow', 'readGenerationRestored', 'listHeldGenerationRows',
+  'heldGenerationRowsForInput', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',
+  'readGenerationActivationState', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
   'readPageSizeRows',
   'listSourceLastCommits',
   'readBeliefRedactions',
@@ -303,6 +319,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listFenceCandidateRecords', 'listDerivedOriginParks', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
   'readOpCheckpointKeys',
   'readOpCheckpointRecord', 'readOpCheckpointRecords',
+  'readChunkInputHashes',
   'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent', 'countPageChunks',
   'countDefaultSourceSplit', 'countKeywordPages', 'countOpenLoopsByCounterpartyEmail', 'countPagesBy',
   'countStaleChunks', 'countStaleFrontmatterKeyPages', 'countStalePagesForExtraction', 'countStaleTakes',
@@ -355,6 +372,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // Cut 8.1 extraction writes: the watermark commit, the receipt delete and upsert, the rollup day upsert.
+  'commitPageExtraction', 'clearPageExtractionState', 'writePageExtractionReceipt', 'upsertExtractRollupDay',
   // part7b-71a
   // part7b-71b
   // part7b-72
@@ -365,7 +384,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'advanceSourcePurgeEpoch', 'claimFilePage', 'insertReasonPurgeTombstones', 'markTransactionReadOnly',
   'registerFileRow', 'upsertCliFileRow', 'upsertOpFileRow', 'upsertRawFileRow', 'upsertSyncFileRow',
   'writeConnectorDbCursor', 'writeSourceSyncHeartbeat', 'writeOpCheckpointRecord',
-  'pruneHoldingPageVersions', 'insertFactWithdrawal', 'insertWriteRequest',
+  'pruneHoldingPageVersions', 'pruneInlineVersionsById', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'insertFactWithdrawal', 'insertWriteRequest',
   'backfillSearchVectors',
   'ensureFactsKeywordIndex',
   'upsertChronicleRow',
@@ -519,6 +538,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'deletePurgedFeedbackRows', 'deletePurgedNameStoreRows',
   'writeSyncAdmissionStamp',
   'clearTieHeldGenerationRows',
+  'activateGenerationRows', 'countGenerationAttempt', 'clearGenerationAttempts', 'bumpGenerationValve', 'scrubGenerationPageRows',
+  'scrubGenerationTextRows', 'recordGenerationActivation', 'markGenerationActivated', 'settleGenerationMember',
   'holdPageEmbedding', 'insertSource', 'lockSourceForUpdate',
   'registerPurgeRedaction', 'releasePurgeRedactionsForField',
   'redactWriteRequestRow', 'releaseTerminalBytes',

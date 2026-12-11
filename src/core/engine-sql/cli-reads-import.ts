@@ -1,4 +1,4 @@
-import type {StoredTimelineRow} from '../engine.ts';
+import type {PageAtRevisionRef, StoredTimelineRow} from '../engine.ts';
 /**
  * The reads the CLI import and extract paths ran through `executeRaw` before they had typed members
  * (docs/research/rust-cli-executeraw-map.md, "Source lists and source rows", "Guest-source checks", "Extract reads").
@@ -185,3 +185,11 @@ export async function listStoredTimelineRows(exec: LegacyUnscopedRead, sourceId:
       WHERE p.source_id = $1 AND p.slug = $2 AND t.event_page_id IS NULL`, [sourceId, slug]);
 }
 export * from './cli-reads-import-part6a.ts';
+
+/** The live pages among `refs` that are still at the knowledge revision each names, in no particular order. */
+export async function filterPagesAtRevision(exec: LegacyUnscopedRead, refs: readonly PageAtRevisionRef[]): Promise<Array<{ slug: string; source_id: string }>> {
+  if (refs.length === 0) return [];
+  return exec.executeRaw<{ slug: string; source_id: string }>(`SELECT p.slug,p.source_id FROM pages p
+      JOIN unnest($1::text[],$2::text[],$3::text[]) AS t(source_id,slug,revision) ON p.source_id=t.source_id AND p.slug=t.slug
+      WHERE p.knowledge_revision::text=t.revision AND p.deleted_at IS NULL`, [refs.map(r => r.source_id), refs.map(r => r.slug), refs.map(r => r.revision)]);
+}

@@ -15,7 +15,6 @@ import { hostOnlyError, paramUse, readFix } from './op-fix.ts';
 import { sourceScopeOpts } from './context.ts';
 import { randomUUID } from 'node:crypto';
 import { isUnverifiedExtraction, EXTRACTION_STATUS_KEY, STATUS_VERIFIED } from '../extraction-review.ts';
-import { listExtractionPendingPages } from '../engine-sql/cli-reads-ops.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { withoutBody } from '../page-body/page-shape.ts';
 import type { Page } from '../types.ts';
@@ -140,8 +139,13 @@ const extraction_pending: Operation = {
     const scope = sourceScopeOpts(ctx);
     const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-    const rows = await listExtractionPendingPages((sql, params) => ctx.engine.executeRaw(sql, params),
-      { ...scope, limit, offset, excludePrivate });
+    const rows = await ctx.engine.listExtractionPendingPages({
+      ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}),
+      ...(scope.sourceId ? { sourceId: scope.sourceId } : {}),
+      excludePrivate,
+      limit,
+      offset,
+    });
     const out: Record<string, unknown> = { count: rows.length, pending: include.has('pending') ? rows : [], include: [...include] };
     const lists = await import('../review-lists.ts');
     const listLimit = Math.min(Math.max(Number(p.limit ?? lists.UNATTRIBUTED_DEFAULT_LIMIT) || lists.UNATTRIBUTED_DEFAULT_LIMIT, 1), lists.REVIEW_LIST_MAX_LIMIT);

@@ -316,6 +316,8 @@ export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema'
  * changed, as for any member outside the map. The set is exact (test/shadow-follow-producer.test.ts).
  */
 export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // Cut 8.1 extraction writes: no relation plan yet, so they invalidate like the rest of the list.
+  'commitPageExtraction', 'clearPageExtractionState', 'writePageExtractionReceipt', 'upsertExtractRollupDay',
   // part7b-71a
   // part7b-71b
   // part7b-72
@@ -339,7 +341,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'expireFactsOfGonePages', 'lockSourceShared', 'lockAgentWritebackSetting',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
   'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates', 'detachFenceRowFacts',
-  'setTakeSupersededBy', 'pruneHoldingPageVersions', 'insertConfigIfAbsent',
+  'setTakeSupersededBy', 'pruneHoldingPageVersions', 'pruneInlineVersionsById', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'insertConfigIfAbsent',
   // The chronicle ledger writes: the store chronicleStore returns writes through the engine itself, so the call is unmapped.
   'chronicleStore', 'upsertChronicleRow', 'reserveChronicleJudgeSlot', 'pruneChronicleReservations',
   // Part 6 writes retain fail-closed invalidation until a complete relation plan exists.
@@ -382,6 +384,8 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'clearOntologySlots',
   'clearQueryCache',
   'clearTieHeldGenerationRows',
+  'activateGenerationRows', 'countGenerationAttempt', 'clearGenerationAttempts', 'bumpGenerationValve', 'scrubGenerationPageRows',
+  'scrubGenerationTextRows', 'recordGenerationActivation', 'markGenerationActivated', 'settleGenerationMember',
   'completeHousekeepingTurn',
   'completeSyncedRefresh',
   'continueDerivationSweep',

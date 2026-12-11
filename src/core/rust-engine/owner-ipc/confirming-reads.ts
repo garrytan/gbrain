@@ -11,6 +11,19 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  // Cut 8.1 extraction reads (engine-sql/page-extraction-state.ts, extract-bookkeeping.ts, entity-reads.ts, cli-reads-ops.ts,
+  // cli-reads-import.ts, attendance-pages.ts, facts-trust.ts, atom-backlog.ts, doctor-derived.ts): SELECTs and store reads only.
+  'readPageExtractionWatermark',
+  'readPageExtractionReceipt',
+  'readExtractReceiptSlot',
+  'readExtractReceiptSeal',
+  'readExtractionLagCounts',
+  'readOntologyRival',
+  'filterPagesAtRevision',
+  'listAttendanceMatches',
+  'listExtractionPendingPages',
+  'readExtractKindRollup7d',
+  'countAtomExtractionBacklog',
   // part7b-71a
   // part7b-71b
   // part7b-72
@@ -29,7 +42,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listOpenTwinRows', 'listPageTypePairs', 'listQualifiedSymbolNames', 'listSupportedChunkIds',
   'listSymbolLanguages', 'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage',
   'readPageIdInSource', 'readRetiredChunkVectors', 'readTextMentionPages',
-  'readDreamJobStatus',
+  'readDreamJobStatus', 'readChunkInputHashes',
   'lockDreamMapConfigRow',
   'hasWakeTermsAcceptance',
   'readOauthAccessTokenRows',
@@ -208,6 +221,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readReceiptBudget', 'listCompactableReceipts', 'listCapacityCounters',
   'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork',
   'readLiveGenerationRow', 'readGenerationRestored', 'listHeldGenerationRows',
+  'heldGenerationRowsForInput', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',
+  'readGenerationActivationState', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
   'readPageSizeRows',
   'listOverdueHeldWrites', 'listOwnerRecoveryHeads', 'listSourceLastCommits',
   'readBeliefRedactions',
@@ -282,6 +297,15 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readPageDatabaseOnlyReason',
   'listMentionSourceIds',
   'readPageStampTimes',
+  'readPageRevisionForShare',
+  'readExplainPage',
+  'readExplainScanPage',
+  'countMentionLinksTo',
+  'readPageNameText',
+  'listFrontmatterAliasNorms',
+  'listRejectedDeclarationPages',
+  'listDreamAtomPages',
+  'listSynthesisPageBodies',
   'readStoredPageTier',
   'readRetirementHop',
   'probeTargetRows',
@@ -321,6 +345,12 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  // Cut 8.1 extraction writes. The rollup day upsert adds to one (kind, source, day) row; no read returns that one row,
+  // so the confirming read is the 7-day sum of the kind.
+  commitPageExtraction: 'readPageExtractionReceipt for that page',
+  clearPageExtractionState: 'readPageExtractionReceipt for that page',
+  writePageExtractionReceipt: 'readPageExtractionReceipt for that page',
+  upsertExtractRollupDay: 'readExtractKindRollup7d for that kind (the sum over 7 days; no read returns the one day row)',
   // part7b-71a
   // part7b-71b
   // part7b-72
@@ -471,6 +501,15 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   clearQueryCache: 'inspect purge receipt counts before another attempt',
   writeSyncAdmissionStamp: 'readOpCheckpointRecord for the same operation and fingerprint before another attempt',
   clearTieHeldGenerationRows: 'listHeldGenerationRows for the source and owner prefix before another attempt',
+  activateGenerationRows: 'readLiveGenerationRow for the source, kind and owner key before another attempt',
+  countGenerationAttempt: 'ask the operator to inspect the generation attempt counters before another attempt; no read lists them',
+  clearGenerationAttempts: 'ask the operator to inspect the generation attempt counters before another attempt; no read lists them',
+  bumpGenerationValve: 'readGenerationValve for the same source, kind and window before another attempt',
+  scrubGenerationPageRows: 'ask the operator to inspect the purge receipt before another attempt; the scrubbed ledger text is no longer readable',
+  scrubGenerationTextRows: 'ask the operator to inspect the purge receipt before another attempt; the scrubbed ledger text is no longer readable',
+  recordGenerationActivation: 'readGenerationActivationState for that activation before another attempt',
+  markGenerationActivated: 'readGenerationActivationState for that activation before another attempt',
+  settleGenerationMember: 'readGenerationActivationState for that activation and slug before another attempt',
   holdPageEmbedding: 'readSourceRow and readPageSizeRows for the affected source; confirm before another attempt',
   insertSource: 'readSourceRow and readPageSizeRows for the affected source; confirm before another attempt',
   lockSourceForUpdate: 'readSourceRow and readPageSizeRows for the affected source; confirm before another attempt',
@@ -610,6 +649,8 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   lockEffectGuard: 'nothing: the lock is released when the call ends, so running it again repeats no write',
   deleteProjectionJob: 'hasDrainableProjectionJob',
   clearUnkeptChunkVectors: 'readChunkKeepState',
+  clearChunkEmbeddingsByIds: 'readChunkInputHashes for that page (a cleared chunk records no input hash)',
+  writeChunkInputHashes: 'readChunkInputHashes for that page',
   setProjectionChunkerVersion: 'readProjectionHead',
   queuePageProjectionJob: 'readProjectionHead',
   deleteUnkeptChunks: 'readChunkKeepState',
@@ -749,6 +790,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
 
   insertConfigIfAbsent: 'readStoredConfigValue for that key',
   setTakeSupersededBy: 'operator inspection required',
+  pruneInlineVersionsById: 'getVersions for that slug',
   pruneHoldingPageVersions: 'nothing: no rerun is needed. A prune deletes only the oldest excess versions, at most 100 versions a call and never one of the newest 5, and the next save of the holding page prunes again, so a lost prune is drained there',
   supersedeDuplicateFacts: 'operator inspection required',
   linkStruckDuplicateFacts: 'operator inspection required',

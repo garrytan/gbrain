@@ -43,6 +43,10 @@ export interface Part5FacadeMembers {
   lockDreamMapConfigRow(key: string): Promise<DreamCycleSql.DreamMapConfigRow | null>;
   /** Writes the config row `key` (dream breaker and write deferrals). */
   writeDreamMapConfigRow(key: string, value: string): Promise<void>;
+  /** The live atom pages of `sourceId` that were not imported, each with whether it is private (synthesize concepts). Reads pages. */
+  listDreamAtomPages(sourceId: string): Promise<DreamCycleSql.DreamAtomPage[]>;
+  /** The slug, title and body of each live non-segmented page of `slugs` in `sourceId`, by slug (synthesize generations). Reads pages. */
+  listSynthesisPageBodies(sourceId: string, slugs: string[]): Promise<Array<{ slug: string; title: string | null; body: string | null }>>;
 
   readLatestVersionId(pageId: number): Promise<number | null>;
   stampVersionChangeReason(spec: { pageId: number; afterVersionId: number; reason: string }): Promise<number>;

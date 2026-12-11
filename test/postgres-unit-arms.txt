@@ -176,6 +176,7 @@ test/engine-parity/access-setup-reads-direct.test.ts
 test/engine-parity/access-store-config-direct.test.ts
 test/engine-parity/admission-setting-direct.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
+test/engine-parity/attendance-pages.test.ts
 test/engine-parity/backlinks-hidden-target.test.ts
 test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
@@ -190,6 +191,7 @@ test/engine-parity/chat-census-direct.test.ts
 test/engine-parity/checkpoint-records-direct.test.ts
 test/engine-parity/checkpoint-validation-direct.test.ts
 test/engine-parity/chronicle-backfill.test.ts
+test/engine-parity/chunk-input-hashes.test.ts
 test/engine-parity/chunk-page-segmented.test.ts
 test/engine-parity/chunk-safe-fence.test.ts
 test/engine-parity/chunk-vector-overflow.test.ts
@@ -197,6 +199,7 @@ test/engine-parity/chunks.test.ts
 test/engine-parity/claim-lifecycle-direct.test.ts
 test/engine-parity/cli-reads-export.test.ts
 test/engine-parity/cli-reads-import.test.ts
+test/engine-parity/cli-reads-ops.test.ts
 test/engine-parity/client-lifetime-direct.test.ts
 test/engine-parity/client-mutations-direct.test.ts
 test/engine-parity/client-name-lock-direct.test.ts
@@ -216,13 +219,17 @@ test/engine-parity/derivation-record-direct.test.ts
 test/engine-parity/derivation-sweep-direct.test.ts
 test/engine-parity/doctor-callers-typed.test.ts
 test/engine-parity/doctor-fence-census.test.ts
+test/engine-parity/doctor-search.test.ts
 test/engine-parity/doctor-sources.test.ts
 test/engine-parity/dream-config-direct.test.ts
+test/engine-parity/dream-cycle-reads.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
 test/engine-parity/effect-settle-direct.test.ts
 test/engine-parity/embedding-noop-settle.test.ts
+test/engine-parity/entity-reads.test.ts
 test/engine-parity/exact-scan-direct.test.ts
+test/engine-parity/extract-bookkeeping.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/fact-activity-direct.test.ts
 test/engine-parity/fact-expiry-direct.test.ts
@@ -245,7 +252,9 @@ test/engine-parity/fence-trust-reads-direct.test.ts
 test/engine-parity/fenced-import-purge.test.ts
 test/engine-parity/field-usage.test.ts
 test/engine-parity/files-ops-sites.test.ts
+test/engine-parity/filter-pages-at-revision.test.ts
 test/engine-parity/first-day-fact-bindings.test.ts
+test/engine-parity/generation-ledger-members.test.ts
 test/engine-parity/generation-reads-direct.test.ts
 test/engine-parity/git-durability-store-direct.test.ts
 test/engine-parity/git-hold-retry-direct.test.ts
@@ -284,6 +293,7 @@ test/engine-parity/mcp-lifetime-direct.test.ts
 test/engine-parity/mcp-log-direct.test.ts
 test/engine-parity/meeting-pages.test.ts
 test/engine-parity/member-token-direct.test.ts
+test/engine-parity/mention-reads.test.ts
 test/engine-parity/nearest-fact-rows-direct.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/newest-facts-direct.test.ts
@@ -303,6 +313,7 @@ test/engine-parity/origin-purge-scan-direct.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/owner-scans-direct.test.ts
 test/engine-parity/pack-presence-direct.test.ts
+test/engine-parity/page-extraction-state.test.ts
 test/engine-parity/page-guards-direct.test.ts
 test/engine-parity/page-metadata-direct.test.ts
 test/engine-parity/page-purge-journal-direct.test.ts
@@ -438,6 +449,7 @@ test/engine-parity/untiled-scan-direct.test.ts
 test/engine-parity/uuid-text-errors-direct.test.ts
 test/engine-parity/vectorless-chunks-direct.test.ts
 test/engine-parity/version-purge-reads-direct.test.ts
+test/engine-parity/versions-prune-policy.test.ts
 test/engine-parity/versions-raw.test.ts
 test/engine-parity/wake-due-direct.test.ts
 test/engine-parity/wake-forget-direct.test.ts
@@ -1075,7 +1087,6 @@ test/restated-private-cross-entity-2891.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/run-child-engine-scope.test.ts
-test/rust-writer-failures-source-check.serial.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts

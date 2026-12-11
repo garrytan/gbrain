@@ -72,6 +72,10 @@ const INTERFACE_METHODS: readonly string[] = [
   'listSourceRecords', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow',
   // named sync and import source routing (5b-03): the routing, claim, quarantine and tombstone reads, the file-claim and page-head preparation reads, the mention and extraction stamp reads, the notifier writes and job admission.
   'admitJob', 'isSourceClaimed', 'listQuarantinedSlugs', 'readReasonPurgeTombstones', 'readSyncDispatchRow', 'readStoredPageHead', 'readPageDatabaseOnlyReason', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readSourceLocalPath', 'readPageFileOrigin', 'listMentionSourceIds', 'readPageStampTimes', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost',
+  // Cut 8.1: the explain and by-mention rebuild reads (engine-sql/mention-reads.ts; test/engine-parity/mention-reads.test.ts) and the synthesize page reads (engine-sql/dream-cycle.ts; test/engine-parity/dream-cycle-reads.test.ts).
+  'readPageRevisionForShare', 'readExplainPage', 'readExplainScanPage', 'countMentionLinksTo', 'readPageNameText', 'listFrontmatterAliasNorms', 'listRejectedDeclarationPages', 'listDreamAtomPages', 'listSynthesisPageBodies',
+  // Cut 8.1: the contextual proof's chunk members (engine-sql/projection-rebuild.ts; test/engine-parity/chunk-input-hashes.test.ts) and the by-id version prune (engine-sql/version-prune.ts; test/engine-parity/versions-prune-policy.test.ts).
+  'readChunkInputHashes', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'pruneInlineVersionsById',
   // entity reads and writer state: the ignored-privacy-label notice reads, the committed page's frontmatter, the writer-admin state, and whether this role owns the schema tables.
   'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'ownsSchemaTables',
   // Cycle-lock leases
@@ -226,6 +230,17 @@ const INTERFACE_METHODS: readonly string[] = [
   'backfillSearchVectors', 'ensureFactsKeywordIndex', 'logChatUsage', 'countOffGridTakeWeights', 'listTakeRowsForPage',
   'listHeldFenceTakeRows', 'readTakeRowTrust', 'listCatalogForeignKeys', 'countZeroWeightWithTakes', 'readDoctorSources',
   'recordHeldGenerationRow', 'renameSource', 'advanceSourceCommit', 'writeLinkRelationshipState', 'writeManualLinkTransitions',
+  // The derived generation ledger members of generations/publish.ts, managed.ts and ledger-scrub.ts (part 8.1; parity in
+  // engine-parity/generation-ledger-members.test.ts).
+  'activateGenerationRows', 'heldGenerationRowsForInput', 'readHeldGenerationContext', 'liveGenerationForOperation', 'countGenerationAttempt',
+  'clearGenerationAttempts', 'readGenerationValve', 'bumpGenerationValve', 'scrubGenerationPageRows', 'scrubGenerationTextRows',
+  'recordGenerationActivation', 'markGenerationActivated', 'readGenerationActivationState', 'settleGenerationMember',
+  'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
+  // Cut 8.1 extraction members (parity in engine-parity/page-extraction-state.test.ts, extract-bookkeeping.test.ts,
+  // entity-reads.test.ts, cli-reads-import.test.ts, cli-reads-ops.test.ts, attendance-pages.test.ts, doctor-search.test.ts).
+  'readPageExtractionWatermark', 'commitPageExtraction', 'readPageExtractionReceipt', 'clearPageExtractionState', 'writePageExtractionReceipt',
+  'readExtractReceiptSlot', 'readExtractReceiptSeal', 'upsertExtractRollupDay', 'readExtractionLagCounts', 'readOntologyRival',
+  'filterPagesAtRevision', 'listAttendanceMatches', 'listExtractionPendingPages', 'readExtractKindRollup7d', 'countAtomExtractionBacklog',
   'readChatUsage',
   // Own-33 typed caller replacements, installed through the composed SQL-engine facade.
   // Their exact master SQL/binds are pinned by part7-facts-master-sql-pin and

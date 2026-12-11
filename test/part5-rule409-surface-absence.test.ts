@@ -21,6 +21,17 @@ const PART7A_CHRONICLE_ALLOWED = [
   'readPageTruthLead',
   'reserveChronicleJudgeSlot',
 ];
+// Part 8.1's synthesize page reads, each served on all three engines:
+// listDreamAtomPages, listSynthesisPageBodies: test/engine-parity/dream-cycle-reads.test.ts (atoms with their privacy and revision, page bodies by slug).
+// scrubGenerationPageRows, scrubGenerationTextRows: test/engine-parity/generation-ledger-members.test.ts (the purge scrubs of the generation ledger).
+// listAttendanceMatches: test/engine-parity/attendance-pages.test.ts (a meeting's attendees resolve to one live person page).
+const PART8_81_ALLOWED = [
+  'listAttendanceMatches',
+  'listDreamAtomPages',
+  'listSynthesisPageBodies',
+  'scrubGenerationPageRows',
+  'scrubGenerationTextRows',
+];
 // Part 8 carries these historical names back, each with a three-engine implementation, for the part 8 callers that
 // call them (managed sync, sources and topology); each is reached on PGLite, Postgres and Rust by
 // test/engine-parity/part8-83-served.test.ts.
@@ -88,5 +99,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED])].sort());
 });
