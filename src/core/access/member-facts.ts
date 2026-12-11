@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import type { OperationContext } from '../ops/contract.ts';
 import { currentCallerAccess, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, pageReadsToReadersOfSql, privateFactSources, privatePagesFilterForCaller, withFolderRestricted } from '../search/private-visibility.ts';
 import { factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
-import { ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
+import { ownedMemoryPageRowSql, unbackedEntitySql, withdrawalCoversRowSql, withdrawalReachedRowSql } from '../facts/withdrawal-schema.ts';
 import type { BrainEngine } from '../engine.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX, normalizeReaders, SCOPE_PAGE_SLUG } from './principals.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
@@ -216,7 +216,7 @@ export function factVisibilitySql(alias: string, visibility: readonly string[]):
  * cross from one such page to another or to an ordinary page.
  */
 export function onOwnedMemoryPageSql(alias: string): string {
-  return `(starts_with(COALESCE(${alias}.source_markdown_slug, ''), '${MEMBER_PAGE_PREFIX}') OR COALESCE(${alias}.source_markdown_slug, '') = '${SCOPE_PAGE_SLUG}')`;
+  return ownedMemoryPageRowSql(alias);
 }
 
 /**
@@ -236,13 +236,12 @@ export function factWithdrawalSubjectSql(alias: string): string {
  * its member saved since, checked against the claims that member reads.
  */
 export function withdrawalCoversFactSql(w: string, f: string): string {
-  return `(CASE WHEN starts_with(COALESCE(${f}.source_markdown_slug, ''), '${MEMBER_PAGE_PREFIX}') THEN ${w}.subject = ${f}.source_markdown_slug
-    ELSE ${withdrawalReachedFactSql(w, f)} END)`;
+  return withdrawalCoversRowSql(w, f);
 }
 
 /** Whether withdrawal row `w` expired fact `f` when it was made (recordFactWithdrawal's reach), as SQL: every subject ('*'), the fact's entity, any subject but an owned memory page for an unbacked entity, or the owned memory page it sits on. */
 export function withdrawalReachedFactSql(w: string, f: string): string {
-  return `(${w}.subject = '*' OR ${w}.subject = COALESCE(${f}.entity_slug, '*') OR (${unbackedEntitySql(f)} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)}) OR (${onOwnedMemoryPageSql(f)} AND ${w}.subject = ${f}.source_markdown_slug))`;
+  return withdrawalReachedRowSql(w, f);
 }
 
 /** The owned memory page a claim is checked on for withdrawals, or null: `slug` when it is one, so a page-scoped withdrawal applies there alone. */

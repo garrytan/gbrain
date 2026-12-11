@@ -656,11 +656,23 @@ impl Store {
 /// The earliest withdrawal `gbrain_preserve_fact_withdrawal` finds for `row`, as the time it was
 /// made: a withdrawal of the same source and visibility, with one of the claim's fingerprints (its
 /// v1 fingerprint and the hashes a Postgres primary on `en_US.utf8` stored and a shadow seed copied
-/// included: [`withdrawals_of`]), and a subject that reaches the row. A row on a member page (`memory/members/..`)
-/// matches only that page's own withdrawals (GST-2346); any other row matches subject `*`, its
-/// entity, or, on an unbacked name key, any subject but an owned memory page (GBRA-574).
+/// included: [`withdrawals_of`]), and a subject that covers the row ([`earliest_covering`]).
 pub(crate) fn earliest_withdrawal(read: &dyn KvRead, row: &FactRecord) -> Result<Option<i64>> {
     let ledger = withdrawals_of(read, &row.source_id, &row.visibility, &row.fact)?;
+    earliest_covering(read, row, &ledger)
+}
+
+/// The earliest time of the `(subject, withdrawn_at)` withdrawals of `row`'s claim whose subject covers
+/// `row`, forget's one rule (`withdrawalCoversRowSql`, src/core/facts/withdrawal-schema.ts): a row on a
+/// member page (`memory/members/..`) only by that page's own withdrawals (GST-2346); any other row as
+/// [`withdrawal_covers`] says. The insert guard ([`earliest_withdrawal`]) reads it, and so does
+/// `embed_backfill.rs` `embedding_withdrawn`, the check behind doctor's stale-embedding count and the
+/// stale-fact census, batch and install.
+pub(crate) fn earliest_covering(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    ledger: &[(String, i64)],
+) -> Result<Option<i64>> {
     if ledger.is_empty() {
         return Ok(None);
     }
@@ -669,34 +681,33 @@ pub(crate) fn earliest_withdrawal(read: &dyn KvRead, row: &FactRecord) -> Result
         .as_deref()
         .filter(|s| s.starts_with(MEMBER_PAGE_PREFIX));
     let unbacked = member.is_none() && unbacked(read, row)?;
-    let mut earliest: Option<i64> = None;
-    for (subject, at) in ledger {
-        let covers = match member {
+    Ok(ledger
+        .iter()
+        .filter(|(subject, _)| match member {
             Some(slug) => subject == slug,
-            None => {
-                subject == "*"
-                    || row.entity_slug.as_deref() == Some(subject.as_str())
-                    || (unbacked && !owned_memory_subject(&subject))
-            }
-        };
-        if covers {
-            earliest = Some(earliest.map_or(at, |e| e.min(at)));
-        }
-    }
-    Ok(earliest)
+            None => reaches(row, subject, unbacked),
+        })
+        .map(|(_, at)| *at)
+        .min())
 }
 
-/// A withdrawal under `subject` reaches `row`: every subject, the row's entity, an unbacked name
-/// key (unless the subject is an owned memory page), or the owned memory page the row sits on.
+/// A withdrawal under `subject` reaches `row` (`withdrawalReachedRowSql`): every subject, the row's
+/// entity, an unbacked name key (unless the subject is an owned memory page), or the owned memory page
+/// the row sits on.
 pub(super) fn withdrawal_covers(
     read: &dyn KvRead,
     row: &FactRecord,
     subject: &str,
 ) -> Result<bool> {
-    Ok(subject == "*"
+    Ok(reaches(row, subject, false) || (!owned_memory_subject(subject) && unbacked(read, row)?))
+}
+
+/// [`withdrawal_covers`] with `unbacked`, the row's [`unbacked`] test, already read.
+fn reaches(row: &FactRecord, subject: &str, unbacked: bool) -> bool {
+    subject == "*"
         || row.entity_slug.as_deref() == Some(subject)
-        || (unbacked(read, row)? && !owned_memory_subject(subject))
-        || (row.on_owned_memory_page() && row.source_markdown_slug.as_deref() == Some(subject)))
+        || (unbacked && !owned_memory_subject(subject))
+        || (row.on_owned_memory_page() && row.source_markdown_slug.as_deref() == Some(subject))
 }
 
 #[cfg(test)]

@@ -104,6 +104,64 @@ parityTest('a seeded en_US withdrawal keeps an already-active fact out of the st
 });
 
 /**
+ * The census and the batch beside a withdrawn fact and a control, with both facts asserted still active (the
+ * withdrawal is recorded after the facts exist, so the insert guard did not expire them). Normalized as scan().
+ */
+async function scanPair(e: BrainEngine, ids: { withdrawn: string; control: string }) {
+  const label = (id: string) => (id === ids.withdrawn ? 'withdrawn' : id === ids.control ? 'control' : `other:${id}`);
+  const rows = await e.readFactPreimages('default', [Number(ids.withdrawn), Number(ids.control)]);
+  expect(rows.map((row) => row.expired_at)).toEqual([null, null]);
+  const last = String(Math.max(Number(ids.withdrawn), Number(ids.control)));
+  const query = { sourceId: 'default', model: 'm1', dims: 2, afterId: '0', lastId: last, limit: 10 };
+  const census = await e.readStaleFactEmbeddingCensus(query);
+  const batch = await e.listStaleFactEmbeddingBatch(query);
+  return {
+    census: { count: census.count, lastId: label(census.lastId) },
+    batch: batch.map((row) => ({ id: label(row.id), fact: row.fact, version: typeof row.version, not_withdrawn: row.not_withdrawn })),
+  };
+}
+
+// Forget's one rule (withdrawalCoversRowSql) on the scope page: the scope page's own withdrawal covers a fact on it.
+parityTest('a scope-page withdrawal keeps a scope-page fact out of the stale-embedding census and flags it in the batch beside an eligible control', { methods: ['readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch', 'insertFactWithdrawal', 'insertFacts', 'readFactPreimages'] }, async (e) => {
+  await e.setConfig('embedding_model', 'm1');
+  await e.setConfig('embedding_dimensions', '2');
+  const { ids } = await e.insertFacts([
+    { fact: 'Scope page withdrawn fact', source: 'chat', visibility: 'private', row_num: 1, source_markdown_slug: 'memory/scope' },
+    { fact: 'Scope page control fact', source: 'chat', visibility: 'private', row_num: 2, source_markdown_slug: 'memory/scope' },
+  ], { source_id: 'default' });
+  expect(await e.insertFactWithdrawal('default', 'private', 'Scope page withdrawn fact', 'memory/scope', WITHDRAWN_AT)).toBe(true);
+  const out = await scanPair(e, { withdrawn: String(ids[0]), control: String(ids[1]) });
+  expect(out).toEqual({
+    census: { count: 1, lastId: 'control' },
+    batch: [
+      { id: 'withdrawn', fact: 'Scope page withdrawn fact', version: 'string', not_withdrawn: false },
+      { id: 'control', fact: 'Scope page control fact', version: 'string', not_withdrawn: true },
+    ],
+  });
+  return out;
+});
+
+// Forget's one rule on an unbacked name key (an entity with no `/` and no page): a withdrawal under any subject but
+// an owned memory page covers the fact, and a member page's withdrawal does not.
+parityTest('an unbacked-name withdrawal under another subject keeps the fact out of the stale-embedding census, and a member-page withdrawal does not', { methods: ['readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch', 'insertFactWithdrawal', 'readFactPreimages'] }, async (e) => {
+  await e.setConfig('embedding_model', 'm1');
+  await e.setConfig('embedding_dimensions', '2');
+  const withdrawn = await e.insertFact({ fact: 'Unbacked name withdrawn fact', entity_slug: 'bob-example', visibility: 'private', source: 'chat' }, { source_id: 'default' });
+  const control = await e.insertFact({ fact: 'Unbacked name control fact', entity_slug: 'bob-example', visibility: 'private', source: 'chat' }, { source_id: 'default' });
+  expect(await e.insertFactWithdrawal('default', 'private', 'Unbacked name withdrawn fact', 'people/carol-example', WITHDRAWN_AT)).toBe(true);
+  expect(await e.insertFactWithdrawal('default', 'private', 'Unbacked name control fact', 'memory/members/alice-example', WITHDRAWN_AT)).toBe(true);
+  const out = await scanPair(e, { withdrawn: String(withdrawn.id), control: String(control.id) });
+  expect(out).toEqual({
+    census: { count: 1, lastId: 'control' },
+    batch: [
+      { id: 'withdrawn', fact: 'Unbacked name withdrawn fact', version: 'string', not_withdrawn: false },
+      { id: 'control', fact: 'Unbacked name control fact', version: 'string', not_withdrawn: true },
+    ],
+  });
+  return out;
+});
+
+/**
  * The real caller, end to end (gbrain embed --stale --facts): embedStaleFacts on each arm with a stubbed provider, a
  * withdrawn fact and two eligible stale controls. The eligible facts embed, the withdrawn one is skipped (never sent to
  * the provider, still stale), and the batch installs through ONE installFactEmbeddings call, so the install's config

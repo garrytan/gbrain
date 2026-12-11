@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::embedding::{md5_hex, parse_vector, to_halfvec};
+use super::purge::{earliest_covering, unbacked};
 use super::{
     AUDIT_ROW_SOURCES, BY_SOURCE, FactRecord, fact_write_token, read_fact, text_key, with_id,
     write_fact,
@@ -25,7 +26,7 @@ use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::sources::read_source;
 use crate::trust::fingerprint::WithdrawalMatcher;
-use crate::trust::withdrawals::{withdrawal_hash_exactly, withdrawal_hash_under};
+use crate::trust::withdrawals::{LedgerCache, withdrawal_time};
 
 /// `readStaleFactEmbeddingCensus(opts)` and the scan fields of the other two members.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -120,35 +121,40 @@ fn stale_candidate(
     ))
 }
 
-/// Master's `notWithdrawnEmbeddingFactSql`, negated: whether a withdrawal of the fact's source
-/// and visibility covers it (a member-page fact by its page alone, any other fact by `*` or its
-/// entity).
-fn embedding_withdrawn(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    // The master embedding predicate intentionally checks only current and v1 fingerprints.
-    // `withdrawals_of` also accepts stored locale/v2 compatibility hashes for the write guard;
-    // using it here would make a fact ineligible when master would embed it.
-    let hashes = WithdrawalMatcher::load(read)?.hashes(&row.fact);
-    // A member-page fact: its page's own withdrawals alone, never `*` (GST-2346).
-    if let Some(slug) = row
-        .source_markdown_slug
-        .as_deref()
-        .filter(|slug| slug.starts_with("memory/members/"))
-    {
-        for hash in &hashes {
-            if withdrawal_hash_exactly(read, &row.source_id, &row.visibility, slug, hash)? {
-                return Ok(true);
+/// `notWithdrawnEmbeddingFactSql`, negated: whether a withdrawal covers the fact by forget's one rule,
+/// [`earliest_covering`] (`withdrawalCoversRowSql`): a member-page fact by its page alone, any other fact by `*`,
+/// its entity, the owned memory page it sits on (the scope page), or, on an unbacked name key, any subject but an
+/// owned memory page. The ledger is the withdrawals of the fact's source and visibility with one of the claim's
+/// current and v1 fingerprints ([`WithdrawalMatcher::hashes`], the hashes `withdrawals_of` reads too). The keyed
+/// subjects are read by direct key lookups. A fact on an unbacked name key can match any subject, so it takes its
+/// claim's rows from `ledgers`, which reads each source and visibility's ledger once per call, not once per fact.
+pub(super) fn embedding_withdrawn(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    ledgers: &mut LedgerCache,
+) -> Result<bool> {
+    let slug = row.source_markdown_slug.as_deref();
+    let member = slug.is_some_and(|slug| slug.starts_with("memory/members/"));
+    let ledger = if !member && unbacked(read, row)? {
+        ledgers.withdrawals_of(read, &row.source_id, &row.visibility, &row.fact)?
+    } else {
+        let hashes = WithdrawalMatcher::load(read)?.hashes(&row.fact);
+        let mut subjects = vec!["*", row.entity_slug.as_deref().unwrap_or("*")];
+        subjects.extend(slug);
+        subjects.dedup();
+        let mut ledger = Vec::new();
+        for subject in subjects {
+            for hash in &hashes {
+                if let Some(at) =
+                    withdrawal_time(read, &row.source_id, &row.visibility, subject, hash)?
+                {
+                    ledger.push((subject.to_string(), at));
+                }
             }
         }
-        return Ok(false);
-    }
-    // Any other fact: `*` or its entity (`withdrawal_hash_under` reads `*` with the subject).
-    let subject = row.entity_slug.as_deref().unwrap_or("*");
-    for hash in &hashes {
-        if withdrawal_hash_under(read, &row.source_id, &row.visibility, Some(subject), hash)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+        ledger
+    };
+    Ok(earliest_covering(read, row, &ledger)?.is_some())
 }
 
 /// The current base's `eligibleFactEmbedding AND staleFactEmbedding`: a stale candidate that no
@@ -159,9 +165,10 @@ fn embeddable_staleness(
     model: &str,
     dims: i64,
     now: i64,
+    ledgers: &mut LedgerCache,
 ) -> Result<Option<bool>> {
     match stale_candidate(read, row, model, dims, now)? {
-        Some(stale) if !embedding_withdrawn(read, row)? => Ok(Some(stale)),
+        Some(stale) if !embedding_withdrawn(read, row, ledgers)? => Ok(Some(stale)),
         _ => Ok(None),
     }
 }
@@ -200,6 +207,7 @@ impl Store {
         };
         let prefix = text_key(BY_SOURCE, &[&source.id]);
         let from = with_id(prefix.clone(), first);
+        let mut ledgers = LedgerCache::default();
         for_each_prefix_paged_from(read, &prefix, &from, 64, &mut |k, _| {
             let Some(id) = k.get(prefix.len()..).and_then(be8) else {
                 return Ok(true);
@@ -213,7 +221,7 @@ impl Store {
             if stale_candidate(read, &row, &q.model, dims, now)? != Some(true) {
                 return Ok(true);
             }
-            Ok(f(&row, !embedding_withdrawn(read, &row)?))
+            Ok(f(&row, !embedding_withdrawn(read, &row, &mut ledgers)?))
         })
     }
 
@@ -335,6 +343,8 @@ impl Store {
                 ));
             }
             let mut installed = 0u64;
+            // The install writes facts only, so the withdrawal ledgers read here hold for the whole write.
+            let mut ledgers = LedgerCache::default();
             for (id, row) in &rows {
                 let Some(id) = *id else { continue };
                 if fact_write_token(&*tx, id)?.as_deref() != Some(row.version.as_str()) {
@@ -344,7 +354,8 @@ impl Store {
                     continue;
                 };
                 if old.source_id != q.source_id
-                    || embeddable_staleness(&*tx, &old, &q.model, dims, now)? != Some(true)
+                    || embeddable_staleness(&*tx, &old, &q.model, dims, now, &mut ledgers)?
+                        != Some(true)
                 {
                     continue;
                 }
@@ -788,6 +799,239 @@ mod tests {
                 .unwrap()
                 .embedding
                 .is_none()
+        );
+    }
+
+    /// One fact saved by `insertFacts` (`row`), then the withdrawals `(claim subject)` recorded after it, read as
+    /// the census count, the batch's `not_withdrawn` flag and the install recheck's `installed` count.
+    fn embedding_scan_after_withdrawals(row: Value, withdrawals: &[&str]) -> (Value, Value, Value) {
+        let s = store();
+        let source = s
+            .upsert_source(&SourceInput {
+                id: "default".into(),
+                ..SourceInput::default()
+            })
+            .unwrap();
+        s.set_config("embedding_model", "m1").unwrap();
+        s.set_config("embedding_dimensions", "2").unwrap();
+        let fact = row["fact"].as_str().unwrap().to_string();
+        let id = s
+            .insert_facts(
+                &serde_json::from_value::<crate::facts::InsertFactsArgs>(
+                    json!({ "sourceId": "default", "rows": [row] }),
+                )
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_u64()
+            .unwrap();
+        let scan = StaleFactQuery {
+            source_id: "default".into(),
+            model: "m1".into(),
+            dims: 2.0,
+            after_id: "0".into(),
+            last_id: id.to_string(),
+            limit: 10.0,
+        };
+        let version = s.list_stale_fact_embedding_batch(&scan).unwrap()[0]["version"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for subject in withdrawals {
+            assert!(
+                s.insert_fact_withdrawal("default", "private", &fact, subject, None)
+                    .unwrap()
+            );
+        }
+        let census = s.read_stale_fact_embedding_census(&scan).unwrap()["count"].clone();
+        let flag = s.list_stale_fact_embedding_batch(&scan).unwrap()[0]["not_withdrawn"].clone();
+        let installed = s
+            .install_fact_embeddings(&InstallQuery {
+                source_id: "default".into(),
+                incarnation: source.incarnation.clone(),
+                model: "m1".into(),
+                dims: 2.0,
+                column_type: "halfvec".into(),
+                expect: ExpectedConfig {
+                    model: "m1".into(),
+                    dims: "2".into(),
+                },
+                rows: vec![InstallRow {
+                    id: id.to_string(),
+                    version,
+                    embedding: "[1,2]".into(),
+                }],
+            })
+            .unwrap()["installed"]
+            .clone();
+        (census, flag, installed)
+    }
+
+    /// Forget's one rule (`withdrawalCoversRowSql`): the scope page's own withdrawal covers a fact on the scope
+    /// page, so the census leaves it out, the batch flags it and the install recheck writes no vector.
+    #[test]
+    fn a_scope_page_withdrawal_keeps_its_fact_out_of_census_batch_and_install() {
+        let scope = json!({ "fact": "a scope fact", "visibility": "private", "source": "chat",
+            "source_markdown_slug": "memory/scope" });
+        assert_eq!(
+            embedding_scan_after_withdrawals(scope.clone(), &["people/bob-example"]),
+            (json!(1), json!(true), json!(1))
+        );
+        assert_eq!(
+            embedding_scan_after_withdrawals(scope, &["memory/scope"]),
+            (json!(0), json!(false), json!(0))
+        );
+    }
+
+    /// Forget's one rule on an unbacked name key (an entity with no `/` and no live page): a withdrawal under any
+    /// subject but an owned memory page covers the fact; a member page's withdrawal does not.
+    #[test]
+    fn an_unbacked_name_withdrawal_under_another_subject_keeps_its_fact_out_of_census_batch_and_install()
+     {
+        let unbacked = json!({ "fact": "an unbacked fact", "visibility": "private", "source": "chat",
+            "entity_slug": "bob-example" });
+        assert_eq!(
+            embedding_scan_after_withdrawals(
+                unbacked.clone(),
+                &["memory/members/alice-example", "memory/scope"]
+            ),
+            (json!(1), json!(true), json!(1))
+        );
+        assert_eq!(
+            embedding_scan_after_withdrawals(unbacked, &["people/carol-example"]),
+            (json!(0), json!(false), json!(0))
+        );
+    }
+
+    /// A [`KvRead`] that counts the entries its scans visit.
+    struct CountingRead<'a> {
+        inner: &'a dyn KvRead,
+        visited: std::cell::Cell<usize>,
+    }
+
+    impl KvRead for CountingRead<'_> {
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            self.inner.get(key)
+        }
+        fn scan(
+            &self,
+            start: &[u8],
+            end: &[u8],
+            reverse: bool,
+            f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+        ) -> Result<()> {
+            self.inner.scan(start, end, reverse, &mut |k, v| {
+                self.visited.set(self.visited.get() + 1);
+                f(k, v)
+            })
+        }
+    }
+
+    /// N stale facts on an unbacked name key beside W withdrawals of other claims: one scan call reads the ledger
+    /// once (about W entries visited, not N x W), and each fact gets the answer the per-fact ledger read gives.
+    #[test]
+    fn unbacked_facts_read_the_withdrawal_ledger_once_per_scan_not_once_per_fact() {
+        const N: usize = 40;
+        const W: usize = 150;
+        let s = store();
+        s.upsert_source(&SourceInput {
+            id: "default".into(),
+            ..SourceInput::default()
+        })
+        .unwrap();
+        let rows: Vec<Value> = (0..N)
+            .map(|i| {
+                json!({ "fact": format!("unbacked claim {i}"), "visibility": "private",
+                "source": "chat", "entity_slug": "bob-example" })
+            })
+            .collect();
+        let ids: Vec<u64> = s
+            .insert_facts(
+                &serde_json::from_value::<crate::facts::InsertFactsArgs>(
+                    json!({ "sourceId": "default", "rows": rows }),
+                )
+                .unwrap(),
+            )
+            .unwrap()["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_u64().unwrap())
+            .collect();
+        for i in 0..W {
+            let claim = format!("another claim {i}");
+            assert!(
+                s.insert_fact_withdrawal("default", "private", &claim, "people/x-example", None)
+                    .unwrap()
+            );
+        }
+        // Claim 0 is withdrawn under another subject (covers), claim 1 only on the scope page (does not).
+        assert!(
+            s.insert_fact_withdrawal(
+                "default",
+                "private",
+                "unbacked claim 0",
+                "people/carol-example",
+                None
+            )
+            .unwrap()
+        );
+        assert!(
+            s.insert_fact_withdrawal(
+                "default",
+                "private",
+                "unbacked claim 1",
+                "memory/scope",
+                None
+            )
+            .unwrap()
+        );
+        let read = s.read().unwrap();
+        let facts: Vec<FactRecord> = ids
+            .iter()
+            .map(|id| read_fact(&*read, *id).unwrap().unwrap())
+            .collect();
+        let per_fact = CountingRead {
+            inner: &*read,
+            visited: 0.into(),
+        };
+        let expected: Vec<bool> = facts
+            .iter()
+            .map(|row| {
+                let ledger = crate::trust::withdrawals::withdrawals_of(
+                    &per_fact,
+                    &row.source_id,
+                    &row.visibility,
+                    &row.fact,
+                )
+                .unwrap();
+                earliest_covering(&per_fact, row, &ledger)
+                    .unwrap()
+                    .is_some()
+            })
+            .collect();
+        let counted = CountingRead {
+            inner: &*read,
+            visited: 0.into(),
+        };
+        let mut ledgers = LedgerCache::default();
+        let got: Vec<bool> = facts
+            .iter()
+            .map(|row| embedding_withdrawn(&counted, row, &mut ledgers).unwrap())
+            .collect();
+        assert_eq!(got, expected);
+        assert_eq!(got.iter().filter(|w| **w).count(), 1);
+        assert!(got[0] && !got[1]);
+        // The per-fact read visits the whole ledger for every fact; the cached read visits it once.
+        assert!(
+            per_fact.visited.get() >= N * W,
+            "per-fact visited {}",
+            per_fact.visited.get()
+        );
+        assert!(
+            counted.visited.get() <= W + 2,
+            "cached visited {}",
+            counted.visited.get()
         );
     }
 }
