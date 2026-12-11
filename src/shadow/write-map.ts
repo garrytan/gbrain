@@ -262,6 +262,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-7375
   // part7b-74
   // part7b-76
+  // part8-83
+  'markTransactionReadOnly', 'sourceIdExists', 'entityFeatureCoverage', 'probeSlugSources',
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
   'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
   // The held-move planners' page and due reads: they select rows and never write.
@@ -320,6 +322,10 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-7375
   // part7b-74
   // part7b-76
+  // part8-83
+  'advanceSourcePurgeEpoch', 'claimFilePage', 'insertReasonPurgeTombstones', 'registerFileRow', 'upsertCliFileRow',
+  'upsertOpFileRow', 'upsertRawFileRow', 'upsertSyncFileRow', 'writeConnectorDbCursor', 'writeSourceSyncHeartbeat',
+  'writeOpCheckpointRecord',
   // Track 2 preserves fail-closed invalidation for converted caller writes and transaction guards.
   'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
   'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById',

@@ -17,6 +17,18 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // part7b-7375
   // part7b-74
   // part7b-76
+  // part8-83
+  'countFilesRegisteredElsewhere', 'countGitGapFactsOnPages', 'countGitGapLivePages', 'countGitGapTimelineOnPages',
+  'countGitGapUnreadFacts', 'countTakes', 'countUnreadableFilesAt', 'hasFileWithHash', 'listGitGapNewestPages',
+  'listOwnedContentRows', 'listReadableFilePaths', 'listReadableFileRows', 'listSourcePathPages',
+  'listSourcePathRows', 'markTransactionReadOnly', 'readFileOwner', 'readFirstSourceId', 'readGitGapPageBatch',
+  'readGitGapSourceRow', 'readGitGapSourceRows', 'readHeadBlockerRows', 'readPlainSyncSource',
+  'readReadableFileForUrl', 'readReadableFileForVerify', 'readReadablePageId', 'readRecoveringHeadRow',
+  'readSourceLocalPathForVerify', 'sourceIdExists', 'countDatedMeetingPages', 'countEntityPages',
+  'entityFeatureCoverage', 'listAliasTargets', 'listEmailAliasPages', 'listFactsForPage', 'listFileRowsForVerify',
+  'listOpenTwinRows', 'listPageTypePairs', 'listQualifiedSymbolNames', 'listSupportedChunkIds',
+  'listSymbolLanguages', 'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage',
+  'readPageIdInSource', 'readRetiredChunkVectors', 'readTextMentionPages',
   'readDreamJobStatus',
   'lockDreamMapConfigRow',
   'hasWakeTermsAcceptance',
@@ -315,6 +327,18 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   // part7b-7375
   // part7b-74
   // part7b-76
+  // part8-83
+  advanceSourcePurgeEpoch: 'readSourcePurgeEpoch for that source id',
+  claimFilePage: 'getFile for that path',
+  insertReasonPurgeTombstones: 'readReasonPurgeTombstones for that source and each commit/path pair',
+  registerFileRow: 'getFile for that path',
+  upsertCliFileRow: 'getFile for that storage path (compare the file fields)',
+  upsertOpFileRow: 'getFile for that path',
+  upsertRawFileRow: 'getFile for that storage path (compare the file fields)',
+  upsertSyncFileRow: 'getFile for that storage path (compare the file fields)',
+  writeConnectorDbCursor: 'readOpCheckpointRecord for that cursor row',
+  writeSourceSyncHeartbeat: 'getSource for that source id (compare its last_sync_at)',
+  writeOpCheckpointRecord: 'readOpCheckpointRecord for that operation',
   readWriteWatermarkRow: 'readWriteWatermarkRow for that source',
   readLedgerSource: 'readLedgerSource for that source',
   readSharedSkillCatalogIdentity: 'readPersistenceBrainId and readSharedSkillServingEpoch; the secret creation is idempotent, so retry only after those reads answer',
