@@ -9,6 +9,10 @@ name: Rust engine
 #              The boundary check (rust/scripts/check-store-boundaries.mjs, plain Node, no Rust
 #              needed) fails when a gbrain-store file adds an import across the planned crate boundaries that
 #              rust/scripts/store-boundaries/allowlist.tsv does not list (docs/designs/RUST_STORE_CRATE_BOUNDARIES.md).
+#              The text-rule ratchet (rust/scripts/check-text-rule-ratchet.mjs, plain Node) fails when a
+#              gbrain-store file adds `.trim()`, `.to_lowercase()`, `is_whitespace` or a float `.to_string()` above
+#              its ceiling in rust/scripts/text-rule-ratchet.tsv. Clippy also applies the workspace lints in
+#              rust/Cargo.toml: every `#[allow]` needs a reason and every `unsafe` block a `// SAFETY:` comment.
 #   linux-addon  builds the Linux x64 addon once per run (`bun run rust:build`) and hands it to every Linux job
 #              that loads it as a seven-day artifact, so no other Linux job installs Rust or builds the addon.
 #   addon      runs the Bun smoke test (rust/smoke/run.ts, including a `bun build --compile` executable) on
@@ -304,6 +308,11 @@ jobs:
         run: |
           node rust/scripts/check-store-boundaries.mjs --self-test
           node rust/scripts/check-store-boundaries.mjs
+      # Plain Node too: a hand-copied JavaScript or Postgres text rule shows before the Rust build.
+      - name: Text-rule ratchet (no new hand-copied trim, lowercase, whitespace or float printing)
+        run: |
+          node rust/scripts/check-text-rule-ratchet.mjs --self-test
+          node rust/scripts/check-text-rule-ratchet.mjs
       - name: Install Bun for boundary regression tests
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
@@ -346,6 +355,8 @@ jobs:
       - name: Format
         working-directory: rust
         run: cargo fmt --check
+      # The workspace lints in rust/Cargo.toml apply here: an `#[allow]` without a reason and an `unsafe`
+      # block without a `// SAFETY:` comment fail with the other warnings.
       - name: Clippy
         working-directory: rust
         run: cargo clippy --all-targets --locked -- -D warnings
