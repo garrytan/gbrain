@@ -1,6 +1,7 @@
 /** Caller-visible lexical membership for recall's direct keyless page arm. */
 import type { SearchOpts, SearchResult } from '../types.ts';
 import type { ParsedQueryOperators } from '../search/query-operators.ts';
+import { sanitizeLiteralWebsearchQuery } from '../search/query-operators.ts';
 import type { OperationContext } from './contract.ts';
 import { visibleOpHits } from './search-citation.ts';
 import { withoutHiddenCitationHits } from '../search/evidence.ts';
@@ -10,7 +11,7 @@ import type { DeliveryMeta } from '../search/evidence-delivery.ts';
 
 export async function visibleRecallKeywordRows(ctx: OperationContext, queryText: string, rows: SearchResult[],
   opts: SearchOpts, operators?: ParsedQueryOperators): Promise<SearchResult[]> {
-  const strictQuery = operators?.compiledWebsearchQuery ?? queryText;
+  const strictQuery = operators?.compiledWebsearchQuery ?? sanitizeLiteralWebsearchQuery(queryText);
   const relaxedQuery = operators?.compiledOrFallbackQuery;
   const groups = relaxedQuery
     ? [{ query: strictQuery, rows: rows.filter(r => !r.keyword_relaxed) },
