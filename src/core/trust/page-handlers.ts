@@ -83,7 +83,7 @@ export interface PageTrustState {
 export async function readPageTrustState(engine: BrainEngine, sourceId: string, slug: string): Promise<PageTrustState | null> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot || snapshot.page.deleted_at) return null;
-  const [row] = await engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE id = $1', [snapshot.page.id]);
+  const row = await engine.readRowTrustTier('pages', snapshot.page.id);
   return {
     pageId: snapshot.page.id, sourceId, slug, tier: storedTrustTier(row?.trust_tier), revision: snapshot.revision,
     hasMarker: Object.hasOwn(snapshot.page.frontmatter ?? {}, 'trust_tier'), snapshot,
@@ -121,8 +121,7 @@ export async function readPageVersion(engine: BrainEngine, pageId: number, versi
 
 /** The most recent version of a page (the content just before its latest archived write). */
 export async function latestPageVersionId(engine: BrainEngine, pageId: number): Promise<number | null> {
-  const [row] = await engine.executeRaw<{ id: number }>('SELECT id FROM page_versions WHERE page_id = $1 ORDER BY id DESC LIMIT 1', [pageId]);
-  return row ? Number(row.id) : null;
+  return engine.readLatestVersionId(pageId);
 }
 
 const ownerTrust = (tier: TrustTier, channel: string, via: OwnerConfirmation['via']): WriteTrust =>
@@ -153,7 +152,7 @@ export async function setRowTier(engine: BrainEngine, input: {
   const changed = await engine.transaction(async tx => {
     const run = async () => {
       if (input.expect && !(await input.expect(tx))) return false;
-      const [prior] = await tx.executeRaw<{ trust_tier: string }>(`SELECT trust_tier FROM ${input.table} WHERE id = $1`, [input.id]);
+      const prior = await tx.readRowTrustTier(input.table, input.id);
       const decision = JSON.stringify({ tier: input.tier, at: new Date().toISOString(), publication_id: publicationId, ...input.note });
       const update = () => tx.setRowTrustTier(input.table, input.id, input.tier, decision);
       const rows = input.ceiling ? await withTrustPromotion(tx, input.ceiling, update) : await update();
@@ -451,7 +450,7 @@ async function submitOwnerPage(engine: BrainEngine, input: PageActionInput, inte
   assertPersistenceAccepting(engine);
   await initializeLocalPersistence(ctx);
   const principal = await requestPrincipalForContext(ctx);
-  const [source] = await engine.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation, archived FROM sources WHERE id = $1', [input.sourceId]);
+  const source = await engine.readSourceWriteRow(input.sourceId);
   if (!source || source.archived) throw opError('source_changed', `Source ${input.sourceId} is archived or missing; nothing was changed.`, 'Restore the source first (the user\'s call).');
   const authority = await submissionAuthority(ctx, TRUST_OWNER_PAGE_OPERATION, input.sourceId, source.incarnation, input.slug);
   const snapshot = await engine.readPageSnapshot(input.slug, { sourceId: input.sourceId });
