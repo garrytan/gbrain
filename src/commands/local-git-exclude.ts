@@ -1,0 +1,129 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, relative, resolve } from 'node:path';
+import { execFileSync, spawnSync } from '../core/spawn.ts';
+import { GIT_READ_ENV, gitChildEnv } from '../core/git-env.ts';
+
+export interface LocalExcludeResult {
+  excludeFile: string | null;
+  excluded: string[];
+  skippedAlreadyIgnored: string[];
+}
+
+function realpathBestEffort(p: string): string {
+  const abs = resolve(p);
+  const tail: string[] = [];
+  let cur = abs;
+  while (true) {
+    try {
+      const real = realpathSync(cur);
+      return tail.length ? resolve(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return abs;
+      tail.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+/** Escape Git ignore pattern metacharacters so literal paths (e.g. Next.js `app/[id]/`) match verbatim. */
+function escapeGitIgnorePath(relPosix: string): string {
+  let escaped = relPosix.replace(/[\\[*?\]]/g, (ch) => `\\${ch}`);
+  escaped = escaped.replace(/ +$/g, (spaces) => spaces.replace(/ /g, '\\ '));
+  return escaped;
+}
+
+function isIgnoredByGit(root: string, relPosix: string, isDir: boolean): boolean {
+  const clean = relPosix.replace(/\/+$/, '');
+  if (!clean) return false;
+  const probe = isDir ? `${clean}/` : clean;
+  const check = spawnSync(
+    'git',
+    ['-C', root, '-c', 'core.excludesFile=', 'check-ignore', '-v', '-z', '--stdin'],
+    { input: `${probe}\0`, encoding: 'utf8', timeout: 5_000, env: gitChildEnv(GIT_READ_ENV) },
+  );
+  if (check.status !== 0 || !check.stdout) return false;
+  const parts = check.stdout.split('\0');
+  const pattern = parts[2] ?? '';
+  return pattern.length > 0 && !pattern.startsWith('!');
+}
+
+/**
+ * Record local repo-relative paths (such as `.gbrain-source` or `.gbrain/`) in
+ * the repository's local Git exclude file resolved via
+ * `git rev-parse --git-path info/exclude`, never modifying tracked `.gitignore`.
+ *
+ * Handles regular repositories, subdirectories, and linked Git worktrees
+ * (`git worktree add`), preserves backward compatibility when tracked `.gitignore`
+ * already ignores an entry, and fails soft outside Git repositories or on
+ * read-only `.git` directories.
+ */
+export function ensureLocalGitExclude(dir: string, targetPaths: readonly string[]): LocalExcludeResult {
+  const empty: LocalExcludeResult = { excludeFile: null, excluded: [], skippedAlreadyIgnored: [] };
+  if (targetPaths.length === 0) return empty;
+
+  let rootRaw: string;
+  let excludeRaw: string;
+  try {
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) return empty;
+    rootRaw = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {
+      stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv(GIT_READ_ENV),
+    }).toString('utf8').trim();
+    if (!rootRaw) return empty;
+    excludeRaw = execFileSync('git', ['-C', dir, 'rev-parse', '--git-path', 'info/exclude'], {
+      stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv(GIT_READ_ENV),
+    }).toString('utf8').trim();
+    if (!excludeRaw) return empty;
+  } catch {
+    return empty;
+  }
+
+  const root = realpathBestEffort(rootRaw);
+  const excludeFile = resolve(dir, excludeRaw);
+  let body = '';
+  try {
+    if (existsSync(excludeFile)) body = readFileSync(excludeFile, 'utf8');
+  } catch {
+    return empty;
+  }
+
+  const seenAdded = new Set<string>();
+  const toAppend: string[] = [];
+  const skippedAlreadyIgnored: string[] = [];
+
+  for (const rawTarget of targetPaths) {
+    if (!rawTarget || /[\r\n\0]/.test(rawTarget)) continue;
+    const resolvedTarget = realpathBestEffort(resolve(dir, rawTarget));
+    const relRaw = relative(root, resolvedTarget);
+    if (!relRaw || relRaw === '.' || relRaw === '..' || relRaw.startsWith('../') || relRaw.startsWith('..\\')) {
+      continue;
+    }
+    const isDir = rawTarget.endsWith('/') || (() => {
+      try { return statSync(resolvedTarget).isDirectory(); } catch { return false; }
+    })();
+    const relPosix = relRaw.split('\\').join('/').replace(/\/+$/, '');
+    if (!relPosix || /[\r\n\0]/.test(relPosix)) continue;
+    const escaped = escapeGitIgnorePath(relPosix);
+    const anchored = `/${escaped}${isDir ? '/' : ''}`;
+
+    if (seenAdded.has(anchored) || isIgnoredByGit(root, relPosix, isDir)) {
+      skippedAlreadyIgnored.push(anchored);
+      continue;
+    }
+    seenAdded.add(anchored);
+    toAppend.push(anchored);
+  }
+
+  if (toAppend.length === 0) {
+    return { excludeFile, excluded: [], skippedAlreadyIgnored };
+  }
+
+  try {
+    mkdirSync(dirname(excludeFile), { recursive: true });
+    const prefix = body.length > 0 && !body.endsWith('\n') ? '\n' : '';
+    appendFileSync(excludeFile, `${prefix}${toAppend.join('\n')}\n`, 'utf8');
+    return { excludeFile, excluded: toAppend, skippedAlreadyIgnored };
+  } catch {
+    return { excludeFile, excluded: [], skippedAlreadyIgnored };
+  }
+}
