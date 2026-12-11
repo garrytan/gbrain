@@ -335,7 +335,7 @@ function parseConnectFlags(args: string[]): ConnectFlags {
 async function resolveClientCreds(
   vault: CredentialVault,
   f: ConnectFlags,
-): Promise<{ client_id: string; client_secret: string } | null> {
+): Promise<{ client_id: string; client_secret: string; mode?: 'personal' | 'byo' } | null> {
   // 1. Explicit JSON file / stdin contents.
   if (f.clientJson) {
     let raw: string;
@@ -366,10 +366,21 @@ async function resolveClientCreds(
   }
   const account = typeof f.reauth === 'string' ? f.reauth : f.account;
   const existingEntry = account ? await vault.get(credentialId(GOOGLE_PROVIDER, account)) : null;
-  const existing = (existingEntry?.meta.client_id && isGrantVault(vault)
-    ? await vault.getClientById(GOOGLE_PROVIDER, existingEntry.meta.client_id, account)
-    : null) ?? await vault.getClient(GOOGLE_PROVIDER);
-  if (existing) return { client_id: existing.client_id, client_secret: existing.client_secret };
+  if (existingEntry?.meta.client_id && isGrantVault(vault)) {
+    const byId = await vault.getClientById(GOOGLE_PROVIDER, existingEntry.meta.client_id, account);
+    if (byId) {
+      const isPersonalClient = byId.mode === 'personal' || Boolean(byId.account) || existingEntry.meta.client_mode === 'personal';
+      if (isPersonalClient) {
+        if (!byId.account || byId.account === account!.toLowerCase()) {
+          return { client_id: byId.client_id, client_secret: byId.client_secret, mode: 'personal' };
+        }
+      } else {
+        return { client_id: byId.client_id, client_secret: byId.client_secret, mode: 'byo' };
+      }
+    }
+  }
+  const existing = await vault.getClient(GOOGLE_PROVIDER);
+  if (existing) return { client_id: existing.client_id, client_secret: existing.client_secret, mode: 'byo' };
   // 5. TTY prompt (readLineSafe returns '' immediately on non-TTY).
   const pastedId = await readLineSafe('Google OAuth client ID (or Enter to see setup steps): ', '', 120_000);
   if (pastedId.trim() !== '') {
@@ -406,7 +417,8 @@ async function finishConnect(
 ): Promise<CredentialEntry> {
   const clientId = client?.client_id;
   const email = knownEmail ?? (await proveGrantIdentity(tokens, clientId, fetchImpl));
-  if (f.account && email !== f.account) {
+  const expectedAccount = f.account ?? (client?.mode === 'personal' && typeof f.reauth === 'string' ? f.reauth : undefined);
+  if (expectedAccount && email !== expectedAccount) {
     // handleCredError is the single connect_error funnel emission point.
     throw new CredentialError('wrong_account_consented', undefined, `consented: ${email}`);
   }
@@ -678,7 +690,11 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
       setCliExitVerdict(2);
       return;
     }
-    const client: ConsentClient = { ...creds, mode: f.personal ? 'personal' : 'byo' };
+    const client: ConsentClient = {
+      client_id: creds.client_id,
+      client_secret: creds.client_secret,
+      mode: f.personal ? 'personal' : (creds.mode ?? 'byo'),
+    };
     // Refresh tokens are bound to the client that minted them: silently
     // replacing the stored client (stale env vars suffice) breaks every
     // sibling account's refresh with a misleading "revoked" diagnosis.
@@ -1031,13 +1047,20 @@ export async function runGoogleDisconnect(args: string[]): Promise<void> {
     process.exit(2);
   }
   const vault = openVault();
-  const deleted = await vault.delete(credentialId(GOOGLE_PROVIDER, email));
-  if (purgeClient) {
-    // A Personal-mode account's own client goes with it; --purge-client also
-    // removes the provider-wide client, as before.
-    const fileVault = vault as { deleteAccountClient?: (provider: string, account: string) => Promise<boolean> };
-    if (fileVault.deleteAccountClient) await fileVault.deleteAccountClient(GOOGLE_PROVIDER, email);
-    await vault.deleteClient(GOOGLE_PROVIDER);
+  const credId = credentialId(GOOGLE_PROVIDER, email);
+  const atomicVault = vault as {
+    disconnectAccount?: (id: string, provider: string, account: string, purgeClient: boolean) => Promise<boolean>;
+    deleteAccountClient?: (provider: string, account: string) => Promise<boolean>;
+  };
+  let deleted: boolean;
+  if (atomicVault.disconnectAccount) {
+    deleted = await atomicVault.disconnectAccount(credId, GOOGLE_PROVIDER, email, purgeClient);
+  } else {
+    deleted = await vault.delete(credId);
+    if (purgeClient) {
+      if (atomicVault.deleteAccountClient) await atomicVault.deleteAccountClient(GOOGLE_PROVIDER, email);
+      await vault.deleteClient(GOOGLE_PROVIDER);
+    }
   }
   emit(
     json,

@@ -613,6 +613,35 @@ export class FileVaultBackend implements GrantVault {
     });
   }
 
+  /**
+   * Atomically removes `id` and, when `purgeClient` is true, removes its account-scoped
+   * client plus its provider-wide issuer only if no remaining credential references it.
+   */
+  async disconnectAccount(id: string, provider: string, account: string, purgeClient: boolean): Promise<boolean> {
+    const acct = account.trim().toLowerCase();
+    return withVaultLock(this.path, () => {
+      const shape = this.read();
+      const removed = shape.credentials[id];
+      if (removed) delete shape.credentials[id];
+      const beforeClients = shape.clients.length;
+      if (purgeClient) {
+        const remainingByo = Object.values(shape.credentials).filter((e) => e.provider === provider && e.client_ref === 'byo');
+        const referencedIds = new Set(remainingByo.map((e) => e.meta.client_id).filter((cid): cid is string => Boolean(cid)));
+        const hasUnbound = remainingByo.some((e) => !e.meta.client_id);
+        shape.clients = shape.clients.filter((c) => {
+          if (c.provider !== provider) return true;
+          if (c.account === acct) return false;
+          if (c.account) return true;
+          if (hasUnbound) return true;
+          return referencedIds.has(c.client_id);
+        });
+      }
+      if (!removed && shape.clients.length === beforeClients) return false;
+      this.write(shape);
+      return Boolean(removed);
+    });
+  }
+
   async commitGrant(input: { entry: CredentialEntry; client?: ProviderClientRecord; expectedGeneration: number | null }): Promise<CredentialEntry> {
     return withVaultLock(this.path, () => {
       const shape = this.read();

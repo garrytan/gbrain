@@ -67,7 +67,19 @@ describe('gbrain sync surfaces deletes_withheld in human output and JSON envelop
     expect(firstAll.some(l => l.includes('Withheld 2 delete(s)'))).toBe(true);
 
     const firstEnvelope = buildSingleSyncJsonEnvelope('default', first) as Record<string, unknown>;
-    expect(firstEnvelope.deletes_withheld).toEqual(first.deletes_withheld);
+    const envWithheld = firstEnvelope.deletes_withheld as Record<string, unknown>;
+    expect(envWithheld).toMatchObject({
+      source_id: 'default',
+      count: 2,
+      reconcilable: 6,
+      set_hash: first.deletes_withheld?.set_hash,
+      newly_withheld: true,
+    });
+    expect(envWithheld.fix).toMatchObject({
+      next: 'ask_user',
+      argv: ['gbrain', 'sync', '--source', 'default', '--dry-run', '--json'],
+      verify: { argv: ['gbrain', 'sync', 'status', '--source', 'default', '--json'] },
+    });
 
     // 2. Follow-up idle tick while the same set stays withheld.
     const idle = await performManagedSync(engine, OPTS);

@@ -646,6 +646,33 @@ describe('GoogleApiClient transient 5xx / network retries (#10187)', () => {
     expect(transientBackoffMs(0)).toBeLessThanOrEqual(1000);
     expect(transientBackoffMs(10)).toBeLessThanOrEqual(16_000);
   });
+
+  test('retries transient socket errors while reading a 200 response body, but does not retry invalid JSON', async () => {
+    let bodyCalls = 0;
+    const hBody = makeHarness(() => {
+      bodyCalls++;
+      if (bodyCalls === 1) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => { throw Object.assign(new Error('socket closed mid-body'), { code: 'ECONNRESET' }); },
+        } as unknown as Response;
+      }
+      return json({ recovered: true });
+    });
+    const ok = await new GoogleApiClient(hBody.tokens, hBody.fetchImpl).fetchJSON<{ recovered: boolean }>(URL_, 'gmail');
+    expect(ok).toEqual({ recovered: true });
+    expect(bodyCalls).toBe(2);
+
+    let badJsonCalls = 0;
+    const hBad = makeHarness(() => {
+      badJsonCalls++;
+      return new Response('not-json{', { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    await expect(new GoogleApiClient(hBad.tokens, hBad.fetchImpl).fetchJSON(URL_, 'gmail')).rejects.toThrow();
+    expect(badJsonCalls).toBe(1);
+  });
 });
 
 // ── GmailClient ──────────────────────────────────────────────────────────────

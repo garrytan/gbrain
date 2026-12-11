@@ -142,12 +142,17 @@ export class GoogleApiClient {
     for (let attempt = 0; attempt <= maxAttempt; attempt++) {
       const token = await this.tokens.getAccessToken();
       let res: Response;
+      const readJSON = (response: Response) => opts.maxResponseBytes
+        ? readBoundedHttpBody(new Response(response.body), opts.maxResponseBytes, opts.signal ?? new AbortController().signal)
+          .then(bytes => JSON.parse(bytes.toString('utf8')))
+        : response.json();
       try {
         res = await this.fetchImpl(url, {
           redirect: 'manual',
           headers: { authorization: `Bearer ${token}` },
           ...(opts.signal ? { signal: opts.signal } : {}),
         });
+        if (res.ok) return (await readJSON(res)) as T;
       } catch (e) {
         if (opts.signal?.aborted || attempt >= transientRetries || !isTransientNetworkError(e)) throw e;
         const waitMs = transientBackoffMs(attempt);
@@ -159,11 +164,6 @@ export class GoogleApiClient {
         if (opts.signal?.aborted) opts.signal.throwIfAborted();
         continue;
       }
-      const readJSON = () => opts.maxResponseBytes
-        ? readBoundedHttpBody(new Response(res.body), opts.maxResponseBytes, opts.signal ?? new AbortController().signal)
-          .then(bytes => JSON.parse(bytes.toString('utf8')))
-        : res.json();
-      if (res.ok) return (await readJSON()) as T;
       if (res.status >= 300 && res.status < 400) {
         throw new CredentialError('upstream', `: HTTP ${res.status} redirect rejected on ${apiHint}`);
       }
@@ -173,7 +173,7 @@ export class GoogleApiClient {
         await this.tokens.forceRefresh();
         continue;
       }
-      const body = (await readJSON().catch(() => ({}))) as GoogleErrorBody;
+      const body = (await readJSON(res).catch(() => ({}))) as GoogleErrorBody;
       if (res.status === 403) {
         const reason = body.error?.errors?.[0]?.reason ?? '';
         const msg = body.error?.message ?? '';

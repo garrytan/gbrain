@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { runCreds } from '../src/commands/creds.ts';
-import { runGoogleCalendars, runGoogleConnect } from '../src/commands/google.ts';
+import { runGoogleCalendars, runGoogleConnect, runGoogleDisconnect } from '../src/commands/google.ts';
 import { CredentialError } from '../src/core/creds/errors.ts';
 import { exportBundle, importBundle } from '../src/core/creds/export.ts';
 import { GoogleTokenProvider, type FetchImpl } from '../src/core/creds/providers/google.ts';
@@ -837,6 +837,99 @@ describe('multi-account BYO Google OAuth clients (#9201)', () => {
       expect(existsSync(pendingPath)).toBe(true);
       const pending = JSON.parse(readFileSync(pendingPath, 'utf-8')) as { client_id: string };
       expect(pending.client_id).toBe(CLIENT_A.client_id);
+    });
+  });
+
+  test('ordinary --reauth of a Personal-mode account keeps client_mode personal instead of promoting to provider-wide BYO', async () => {
+    const home = freshHome();
+    await withEnv({
+      GBRAIN_HOME: home,
+      GOOGLE_CLIENT_ID: undefined,
+      GOOGLE_CLIENT_SECRET: undefined,
+      GBRAIN_OAUTH_RELAY_URL: undefined,
+    }, async () => {
+      const vault = new FileVaultBackend();
+      const personalClient: ProviderClientRecord = {
+        ...CLIENT_A,
+        account: 'alice@example.com',
+        mode: 'personal',
+      };
+      const alice = makeByoEntry('alice@example.com', {
+        meta: { ...makeByoEntry('alice@example.com').meta, client_id: personalClient.client_id, client_mode: 'personal' },
+      });
+      await vault.commitGrant({ entry: alice, client: personalClient, expectedGeneration: null });
+
+      const reauth = await captured(() => runGoogleConnect(['--reauth', 'alice@example.com', '--paste', '--json']));
+      expect(JSON.parse(reauth.out).status).toBe('awaiting_consent');
+      const pendingPath = join(home, '.gbrain', 'google-connect-pending.json');
+      const pending = JSON.parse(readFileSync(pendingPath, 'utf-8')) as { client_id: string; client_mode?: string };
+      expect(pending.client_id).toBe(personalClient.client_id);
+      expect(pending.client_mode).toBe('personal');
+    });
+  });
+
+  test('google disconnect --purge-client removes only the disconnected account unreferenced issuer and preserves sibling issuers', async () => {
+    const home = freshHome();
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const vault = new FileVaultBackend();
+      const alice = makeByoEntry('alice@example.com', { meta: { ...makeByoEntry('alice@example.com').meta, client_id: CLIENT_A.client_id } });
+      const bob = makeByoEntry('bob@example.com', { meta: { ...makeByoEntry('bob@example.com').meta, client_id: CLIENT_B.client_id } });
+      const carol = makeByoEntry('carol@example.com', { meta: { ...makeByoEntry('carol@example.com').meta, client_id: CLIENT_B.client_id } });
+      await vault.commitGrant({ entry: alice, client: CLIENT_A, expectedGeneration: null });
+      await vault.commitGrant({ entry: bob, client: CLIENT_B, expectedGeneration: null });
+      await vault.commitGrant({ entry: carol, client: CLIENT_B, expectedGeneration: null });
+
+      // Disconnecting Alice purges CLIENT_A (now unreferenced) while keeping CLIENT_B (used by Bob & Carol).
+      await captured(() => runGoogleDisconnect(['alice@example.com', '--purge-client', '--json']));
+      expect(readVaultJson(home).clients.map(c => c.client_id)).toEqual([CLIENT_B.client_id]);
+
+      // Disconnecting Bob keeps CLIENT_B because Carol still references it.
+      await captured(() => runGoogleDisconnect(['bob@example.com', '--purge-client', '--json']));
+      expect(readVaultJson(home).clients.map(c => c.client_id)).toEqual([CLIENT_B.client_id]);
+
+      // Disconnecting Carol purges CLIENT_B now that no account references it.
+      await captured(() => runGoogleDisconnect(['carol@example.com', '--purge-client', '--json']));
+      expect(readVaultJson(home).clients).toEqual([]);
+    });
+  });
+
+  test('creds import refuses unbound 0/2-client bundles and bound grants with missing issuers without mutating the destination vault', async () => {
+    const home = freshHome();
+    const pass = 'fixture-passphrase-9201';
+    const existing = makeByoEntry('existing@example.com', { meta: { ...makeByoEntry('existing@example.com').meta, client_id: CLIENT_A.client_id } });
+
+    const unboundZeroPath = join(home, 'unbound-zero.bundle.json');
+    const unboundTwoPath = join(home, 'unbound-two.bundle.json');
+    const missingBoundPath = join(home, 'missing-bound.bundle.json');
+    const unboundEntry = makeByoEntry('unbound@example.com');
+    delete unboundEntry.meta.client_id;
+    const missingIssuerEntry = makeByoEntry('existing@example.com', {
+      meta: { ...makeByoEntry('existing@example.com').meta, client_id: '999999-missing.apps.googleusercontent.com' },
+    });
+
+    writeFileSync(unboundZeroPath, JSON.stringify(exportBundle({ credentials: [unboundEntry], clients: [] }, pass)));
+    writeFileSync(unboundTwoPath, JSON.stringify(exportBundle({ credentials: [unboundEntry], clients: [CLIENT_A, CLIENT_B] }, pass)));
+    writeFileSync(missingBoundPath, JSON.stringify(exportBundle({ credentials: [missingIssuerEntry], clients: [] }, pass)));
+
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_TEST_PASS: pass }, async () => {
+      const vault = new FileVaultBackend();
+      await vault.commitGrant({ entry: existing, client: CLIENT_A, expectedGeneration: null });
+      const before = readVaultJson(home);
+
+      for (const bundlePath of [unboundZeroPath, unboundTwoPath, missingBoundPath]) {
+        const res = await captured(() => runCreds(['import', bundlePath, '--passphrase-env', 'GBRAIN_TEST_PASS', '--json']));
+        expect(res.exitCalled).toBe(1);
+        expect(JSON.parse(res.out).ok).toBe(false);
+        expect(readVaultJson(home)).toEqual(before);
+      }
+
+      // Export also refuses a bound BYO grant whose issuing client was removed from the vault.
+      await vault.deleteClient('google');
+      const expOut = join(home, 'broken-export.bundle.json');
+      const expRes = await captured(() => runCreds(['export', '--out', expOut, '--passphrase-env', 'GBRAIN_TEST_PASS', '--json']));
+      expect(expRes.exitCalled).toBe(1);
+      expect(JSON.parse(expRes.out).ok).toBe(false);
+      expect(existsSync(expOut)).toBe(false);
     });
   });
 });

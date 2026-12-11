@@ -344,11 +344,12 @@ interface ExistingThreadLoop {
   status: string;
   dedup_key: string;
   quote: string | null;
+  last_activity_at: string | Date | null;
 }
 
 async function loadThreadLlmLoops(engine: BrainEngine, sourceId: string, threadId: string): Promise<ExistingThreadLoop[]> {
   const rows = await engine.executeRaw<ExistingThreadLoop>(
-    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote FROM open_loops
+    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at FROM open_loops
       WHERE source_id = $1 AND thread_id = $2 AND detector = 'llm_extract'
         AND loop_type IN ('commitment_owed_by_me', 'commitment_owed_to_me', 'decision_pending')
       ORDER BY (status = 'open') DESC, id`,
@@ -450,7 +451,10 @@ export async function runLoopsExtract(
   // fulfil an older promise or add a fresh one. Keeping the oldest 12k silently
   // hid the latest reply on long threads. Bound the same payload size, but keep
   // the tail so the newest evidence is always visible to the judge.
-  const rawContent = (page.compiled_truth ?? '').slice(-12_000);
+  const fullBody = page.compiled_truth ?? '';
+  const bodyTruncated = fullBody.length > 12_000;
+  const snapshotRevision = page.knowledge_revision;
+  const rawContent = fullBody.slice(-12_000);
   let content = rawContent;
   for (const p of INJECTION_PATTERNS) content = content.replace(p.rx, p.replacement);
 
@@ -643,10 +647,19 @@ export async function runLoopsExtract(
     loopIds.push(id);
   }
 
-  const freshLoopIds = new Set(loopIds);
-  for (const prior of existingLoops) {
-    if (prior.status === 'open' && !freshLoopIds.has(prior.id)) {
-      await closeOpenLoop(engine, payload.sourceId, prior.id, 'dropped', 'superseded');
+  // Only retire omitted prior open loops when the judge saw the entire thread
+  // and no newer page revision or loop activity landed while extraction ran.
+  if (!bodyTruncated) {
+    const latestPage = await engine.getPage(payload.slug, { sourceId: payload.sourceId });
+    if (latestPage && latestPage.knowledge_revision === snapshotRevision) {
+      const freshLoopIds = new Set(loopIds);
+      const snapshotMs = Date.parse(messageDate);
+      for (const prior of existingLoops) {
+        if (prior.status !== 'open' || freshLoopIds.has(prior.id)) continue;
+        const priorMs = prior.last_activity_at ? Date.parse(String(prior.last_activity_at)) : Number.NaN;
+        if (Number.isFinite(snapshotMs) && Number.isFinite(priorMs) && priorMs > snapshotMs) continue;
+        await closeOpenLoop(engine, payload.sourceId, prior.id, 'dropped', 'superseded');
+      }
     }
   }
 

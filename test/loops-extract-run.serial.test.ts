@@ -1014,5 +1014,54 @@ describe('#10514 thread re-extraction retires prior open commitment and decision
       ['Reply to Alice', 'deterministic_thread', 'open', null],
     ]);
   });
+
+  test('does not drop omitted open loops when the thread exceeds the 12k judge window', async () => {
+    const threadId = 'th-truncated-10514';
+    const slug = 'emails/th-truncated-10514';
+    const padding = 'Older context line.\n'.repeat(700); // > 12,000 chars
+    await engine.putPage(slug, { type: 'email', title: 'Budget', compiled_truth: 'Alice: Please send the budget.\n' + padding + 'Bob: Thanks for the update.', frontmatter: { thread_id: threadId, date: '2026-08-25T10:00:00Z' } }, { sourceId: SRC });
+    await upsertOpenLoop(engine, {
+      sourceId: SRC, loopType: 'commitment_owed_by_me', detector: 'llm_extract', threadId, pageSlug: slug,
+      summary: 'Send the budget', dedupKey: 'commit:older-outside-window',
+      evidence: [{ page_slug: slug, quote: 'Please send the budget.' }], lastActivityAt: '2026-08-25T10:00:00Z',
+    });
+
+    chatImpl = async () => ({
+      text: JSON.stringify({ commitments: [], decisions_pending: [] }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug, sourceId: SRC });
+
+    const rows = await allRows(threadId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.status).toBe('open');
+  });
+
+  test('skips supersession when a newer page revision lands while the LLM call is in flight', async () => {
+    const threadId = 'th-race-10514';
+    const slug = 'emails/th-race-10514';
+    await engine.putPage(slug, { type: 'email', title: 'Deck', compiled_truth: 'Alice: Can you send the deck?', frontmatter: { thread_id: threadId, date: '2026-08-25T10:00:00Z' } }, { sourceId: SRC });
+
+    chatImpl = async () => {
+      // Simulate a newer revision landing and inserting a fresh loop while this older job is awaiting chat().
+      await engine.putPage(slug, { type: 'email', title: 'Deck', compiled_truth: 'Alice: Can you send the deck?\nBob: Also share the appendix.', frontmatter: { thread_id: threadId, date: '2026-08-26T10:00:00Z' } }, { sourceId: SRC });
+      await upsertOpenLoop(engine, {
+        sourceId: SRC, loopType: 'commitment_owed_by_me', detector: 'llm_extract', threadId, pageSlug: slug,
+        summary: 'Share the appendix', dedupKey: 'commit:newer-revision-loop',
+        evidence: [{ page_slug: slug, quote: 'Also share the appendix.' }], lastActivityAt: '2026-08-26T10:00:00Z',
+      });
+      return {
+        text: JSON.stringify({ commitments: [], decisions_pending: [] }),
+        stopReason: 'end',
+      };
+    };
+
+    await runLoopsExtract(engine, { slug, sourceId: SRC });
+
+    const rows = await allRows(threadId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.summary).toBe('Share the appendix');
+    expect(rows[0]!.status).toBe('open');
+  });
 });
 

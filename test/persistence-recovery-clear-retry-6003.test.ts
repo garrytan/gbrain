@@ -14,6 +14,7 @@ import {
   getWriteRequestById, prepareRecovery,
 } from '../src/core/persistence/journal.ts';
 import { claimWorktree, type WorktreeBinding } from '../src/core/persistence/ownership.ts';
+import { boundPublication } from '../src/core/persistence/publication-deadline.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 let engine: PGLiteEngine;
@@ -172,5 +173,77 @@ describe('clearResolvedRecovery transient lock-contention retry (#6003)', () => 
     expect(callerCalls).toBe(1);
     expect((await getWriteRequestById(engine, r1.id))?.recovery).toBeNull();
     expect((await getWriteRequestById(engine, r2.id))?.recovery).toBeNull();
+  });
+
+  test('falls back to fresh engine.transaction when boundPublication deadline has already passed', async () => {
+    const row = await commitRowWithRecovery('notes/retry-deadline');
+    let callerTxCalls = 0;
+    const deadlineTx = async <T>(_fn: (tx: BrainEngine) => Promise<T>): Promise<T> => {
+      callerTxCalls++;
+      throw Object.assign(new Error('publication deadline passed'), { code: 'publication_deadline' });
+    };
+    const callbacks: Array<() => void> = [];
+    await boundPublication(async () => {
+      await Promise.resolve();
+      callbacks[1]!();
+      await clearResolvedRecovery(engine, row.id, row, deadlineTx);
+    }, {
+      ceilingMs: 1,
+      graceMs: 1,
+      settleMs: 1,
+      later: (_ms, fn) => { callbacks.push(fn); return () => {}; },
+    });
+    expect(callerTxCalls).toBe(1);
+    expect((await getWriteRequestById(engine, row.id))?.recovery).toBeNull();
+  });
+
+  test('rethrows non-transient errors on attempt 1 without retrying', async () => {
+    const row = await commitRowWithRecovery('notes/retry-nontransient');
+    let attempts = 0;
+    const fatalEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') {
+          return async () => {
+            attempts++;
+            throw Object.assign(new Error('duplicate key violation'), { code: '23505' });
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as BrainEngine;
+
+    try {
+      await expect(clearResolvedRecovery(fatalEngine, row.id, row)).rejects.toThrow('duplicate key violation');
+      expect(attempts).toBe(1);
+      expect((await getWriteRequestById(engine, row.id))?.recovery).not.toBeNull();
+    } finally {
+      await clearResolvedRecovery(engine, row.id, row);
+    }
+  });
+
+  test('exhausts 4 attempts and rethrows when transient 55P03 persists', async () => {
+    const row = await commitRowWithRecovery('notes/retry-exhaust');
+    let attempts = 0;
+    const stuckEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') {
+          return async () => {
+            attempts++;
+            throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as BrainEngine;
+
+    try {
+      await expect(clearResolvedRecovery(stuckEngine, row.id, row)).rejects.toThrow('lock timeout');
+      expect(attempts).toBe(4);
+      expect((await getWriteRequestById(engine, row.id))?.recovery).not.toBeNull();
+    } finally {
+      await clearResolvedRecovery(engine, row.id, row);
+    }
   });
 });

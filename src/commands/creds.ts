@@ -751,11 +751,18 @@ async function runExport(args: string[]): Promise<void> {
     } else {
       client = await vault.getClient(e.provider);
     }
-    if (client) {
-      // Pin legacy single-client exports so import order on a multi-client vault stays exact.
-      e.meta = { ...e.meta, client_id: client.client_id };
-      pushClient(client);
+    if (!client) {
+      const msg = `Cannot export ${e.id}: its issuing OAuth client${e.meta.client_id ? ` (${e.meta.client_id})` : ''} is missing from the vault.`;
+      if (json) {
+        process.stdout.write(JSON.stringify({ ok: false, status: 'error', error: { message: msg } }, null, 2) + '\n');
+      } else {
+        console.error(msg);
+      }
+      process.exit(1);
     }
+    // Pin legacy single-client exports so import order on a multi-client vault stays exact.
+    e.meta = { ...e.meta, client_id: client.client_id };
+    pushClient(client);
   }
 
   const passphrase = await passphraseFrom(args);
@@ -821,16 +828,36 @@ async function runImport(args: string[]): Promise<void> {
   } catch (e) {
     return fail(e instanceof Error ? e.message : String(e));
   }
-  // Validate and bind legacy unbound BYO entries to their bundle's sole provider-wide client before mutating the vault.
-  for (const e of payload.credentials) {
-    if (e.client_ref !== 'byo' || e.meta.client_id) continue;
-    const providerWide = payload.clients.filter((c) => c.provider === e.provider && !c.account);
-    if (providerWide.length !== 1) {
-      return fail(`Cannot determine the issuing OAuth client for ${e.id}; export it again from the original vault.`);
-    }
-    e.meta = { ...e.meta, client_id: providerWide[0]!.client_id };
-  }
   const vault = openVault();
+  const destClientsByProvider = new Map<string, ProviderClientRecord[]>();
+  const getDestClients = async (provider: string): Promise<ProviderClientRecord[]> => {
+    const cached = destClientsByProvider.get(provider);
+    if (cached) return cached;
+    const list = isGrantVault(vault)
+      ? await vault.listClients(provider)
+      : ((await vault.getClient(provider)) ? [await vault.getClient(provider) as ProviderClientRecord] : []);
+    destClientsByProvider.set(provider, list);
+    return list;
+  };
+  // Validate every BYO entry (binding legacy unbound entries and requiring an exact account-compatible issuer) before mutating the vault.
+  for (const e of payload.credentials) {
+    if (e.client_ref !== 'byo') continue;
+    if (!e.meta.client_id) {
+      const providerWide = payload.clients.filter((c) => c.provider === e.provider && !c.account);
+      if (providerWide.length !== 1) {
+        return fail(`Cannot determine the issuing OAuth client for ${e.id}; export it again from the original vault.`);
+      }
+      e.meta = { ...e.meta, client_id: providerWide[0]!.client_id };
+    }
+    const acct = (e.meta.account ?? '').toLowerCase();
+    const matchesIssuer = (c: ProviderClientRecord) =>
+      c.provider === e.provider && c.client_id === e.meta.client_id && (!c.account || c.account === acct);
+    const inBundle = payload.clients.some(matchesIssuer);
+    const inDest = inBundle || (await getDestClients(e.provider)).some(matchesIssuer);
+    if (!inDest) {
+      return fail(`Cannot import ${e.id}: issuing OAuth client ${e.meta.client_id} is missing from both the bundle and destination vault.`);
+    }
+  }
   const committedClients = new Set<ProviderClientRecord>();
   // Each grant gets a fresh generation on this vault, committed together with
   // its issuing client so multi-client bundles retain every referenced issuer.
