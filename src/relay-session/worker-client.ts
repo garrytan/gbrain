@@ -983,6 +983,7 @@ export class RelayV2WorkerDaemon {
           leaseEpoch: cmd.expected_epoch,
           workerIncarnationId: this.workerIncarnationId,
           nativeSessionIdToLoad,
+          idempotencyKey: cmd.idempotency_key,
           approvalPolicy: cmd.session.approval_policy,
           extraAllowedEnvKeys,
           mcpPassthrough,
@@ -1258,13 +1259,12 @@ export class RelayV2WorkerDaemon {
     const actRec = this.activatedHandoffs.get(cmd.session_id);
     const driverInfo = this.probedDrivers.find((d) => d.driver_id === cmd.session.driver_id) ?? this.probedDrivers.find((d) => d.harness_id === cmd.session.harness_id);
     const locallyGone = this.locallyTerminatedSessions.get(cmd.session_id) === expectedEpoch;
+    const cmdIdemKey = typeof cmd.payload.command_idempotency_key === 'string' ? cmd.payload.command_idempotency_key : null;
     const baseReport = managed
-      ? managed.session.reconcile()
-      : {
-          outcome: (!locallyGone && cmd.session.native_session_id && (!this.opts.liveProbe || driverInfo?.supports_session_load) ? 'native_unconfirmable' : 'native_not_found') as 'native_unconfirmable' | 'native_not_found',
-          native_session_id: cmd.session.native_session_id,
-          pid: null, active_turn_id: null, last_stop_reason: null,
-        };
+      ? (typeof managed.session.reconcileWithServer === 'function'
+          ? await managed.session.reconcileWithServer(cmdIdemKey).then((r) => ({ ...managed.session.reconcile(), outcome: r.outcome, native_session_id: r.native_session_id ?? managed.session.nativeSessionId }))
+          : managed.session.reconcile())
+      : { outcome: (!locallyGone && cmd.session.native_session_id && (!this.opts.liveProbe || driverInfo?.supports_session_load) ? 'native_unconfirmable' : 'native_not_found') as 'native_unconfirmable' | 'native_not_found', native_session_id: cmd.session.native_session_id, pid: null, active_turn_id: null, last_stop_reason: null };
     const report = managed && actRec && actRec.leaseEpoch === expectedEpoch ? { ...baseReport, activation_confirmed: true, activation_receipt_id: actRec.activationReceiptId } : baseReport;
 
     const ackRes = await this.opts.rpc.ack({

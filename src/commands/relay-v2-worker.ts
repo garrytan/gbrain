@@ -57,16 +57,22 @@ function resolveEcosystemDriversFromFlags(
     ocUrl || ocUser || ocPassFile || hgUrl || hgTokenFile || hgAttach || clawUrl || clawTokenFile || clawKeyFile,
   );
   if (!hasAnyFlag) return base;
+  const priorOcUrl = base?.opencode_v2?.base_url ?? process.env.GBRAIN_RELAY_V2_OPENCODE_URL?.trim();
+  const ocEndpointChanged = Boolean(ocUrl && priorOcUrl !== ocUrl);
+  const priorHgUrl = base?.hermes_gateway?.url ?? process.env.GBRAIN_RELAY_V2_HERMES_GATEWAY_URL?.trim();
+  const hgEndpointChanged = Boolean(hgUrl && priorHgUrl !== hgUrl);
+  const priorClawUrl = base?.openclaw_gateway?.url ?? process.env.GBRAIN_RELAY_V2_OPENCLAW_GATEWAY_URL?.trim();
+  const clawEndpointChanged = Boolean(clawUrl && priorClawUrl !== clawUrl);
   return {
     ...(base ?? {}),
     ...(ocUrl || ocUser || ocPassFile
       ? {
           opencode_v2: {
             ...(base?.opencode_v2 ?? {}),
-            ...(ocUrl && base?.opencode_v2?.base_url && ocUrl !== base.opencode_v2.base_url ? { password: undefined, password_file: undefined } : {}),
+            ...(ocEndpointChanged ? { password: undefined, password_file: undefined, disable_env_credential_fallback: true } : {}),
             ...(ocUrl ? { base_url: ocUrl } : {}),
             ...(ocUser ? { username: ocUser } : {}),
-            ...(ocPassFile ? { password: undefined, password_file: ocPassFile } : {}),
+            ...(ocPassFile ? { password: undefined, password_file: ocPassFile, disable_env_credential_fallback: true } : {}),
           },
         }
       : {}),
@@ -74,9 +80,9 @@ function resolveEcosystemDriversFromFlags(
       ? {
           hermes_gateway: {
             ...(base?.hermes_gateway ?? {}),
-            ...(hgUrl && base?.hermes_gateway?.url && hgUrl !== base.hermes_gateway.url ? { token: undefined, token_file: undefined } : {}),
+            ...(hgEndpointChanged ? { token: undefined, token_file: undefined, disable_env_credential_fallback: true } : {}),
             ...(hgUrl ? { url: hgUrl } : {}),
-            ...(hgTokenFile ? { token: undefined, token_file: hgTokenFile } : hgAttach ? { token: undefined, token_file: undefined } : {}),
+            ...(hgTokenFile ? { token: undefined, token_file: hgTokenFile, disable_env_credential_fallback: true } : hgAttach ? { token: undefined, token_file: undefined, disable_env_credential_fallback: true } : {}),
             ...(hgAttach ? { use_attach_cli: true } : {}),
           },
         }
@@ -85,9 +91,9 @@ function resolveEcosystemDriversFromFlags(
       ? {
           openclaw_gateway: {
             ...(base?.openclaw_gateway ?? {}),
-            ...(clawUrl && base?.openclaw_gateway?.url && clawUrl !== base.openclaw_gateway.url ? { token: undefined, token_file: undefined } : {}),
+            ...(clawEndpointChanged ? { token: undefined, token_file: undefined, disable_env_credential_fallback: true } : {}),
             ...(clawUrl ? { url: clawUrl } : {}),
-            ...(clawTokenFile ? { token: undefined, token_file: clawTokenFile } : {}),
+            ...(clawTokenFile ? { token: undefined, token_file: clawTokenFile, disable_env_credential_fallback: true } : {}),
             ...(clawKeyFile ? { private_key_pem: undefined, private_key_file: clawKeyFile } : {}),
           },
         }

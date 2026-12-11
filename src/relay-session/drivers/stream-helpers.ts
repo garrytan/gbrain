@@ -130,6 +130,7 @@ export interface RelayV2ManagedSession {
   interruptTurn(timeoutMs?: number): Promise<boolean>;
   resolveApprovalDetailed(input: RelayV2ApprovalResolveInput): RelayV2ApprovalResolveOutcome | Promise<RelayV2ApprovalResolveOutcome>;
   reconcile(): RelayV2SessionReconcileReport;
+  reconcileWithServer?(commandIdempotencyKey?: string | null): Promise<{ outcome: RelayV2SessionReconcileReport['outcome']; native_session_id?: string | null; detail?: string }>;
   stopGraceful(graceMs?: number): Promise<{ stopped: boolean; exitCode: number | null; signal: NodeJS.Signals | null }>;
   killImmediateSync(reason?: string): void;
 }

@@ -26,7 +26,7 @@ import { relayDriverVersionIncompatibleError, relaySteerModeError } from '../err
 import { RelayV2StreamSanitizer, relayV2Sanitize, type RelayV2SanitizeOpts } from '../sanitize.ts';
 import { sha256Hex } from '../store-rows.ts';
 import type { RelayV2ApprovalActionKind } from '../types.ts';
-import { StatefulEnvelopeStripper, connectPinnedWebSocket, normalizeGatewayApprovalAction, readPrivateGatewaySecretFile, validateGatewayApprovalResolve, redactGatewayUrlForDisplay, resolveAndPinGatewayTarget, type GatewayTransportPolicyOptions, type PinnedWebSocketHandle } from './gateway-transport.ts';
+import { StatefulEnvelopeStripper, connectPinnedWebSocket, normalizeGatewayApprovalAction, pushBoundedBootFrame, readPrivateGatewaySecretFile, validateGatewayApprovalResolve, redactGatewayUrlForDisplay, resolveAndPinGatewayTarget, type GatewayTransportPolicyOptions, type PinnedWebSocketHandle } from './gateway-transport.ts';
 import { RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS, appendCappedUtf8Text, clampEventPayload, sliceUtf8OnCodepointBoundary, type RelayV2ApprovalResolveInput, type RelayV2ApprovalResolveOutcome, type RelayV2DriverApprovalEvent, type RelayV2DriverDescriptor, type RelayV2DriverEmittedEvent, type RelayV2ManagedSession, type RelayV2SessionReconcileReport, type RelayV2SessionSteerResult } from './stream-helpers.ts';
 import type { DriverApprovalResolution, DriverCapabilities, DriverCheckpointExport, DriverResumeRequest, DriverSessionHandle, DriverStartRequest, DriverSteerRequest, DriverSteerResult, NormalizedEventSink, ReconcileResult, SessionDriverAdapter } from './types.ts';
 
@@ -45,7 +45,7 @@ const DEFAULT_OPERATOR_SCOPES: readonly string[] = ['operator.read', 'operator.w
 const OPENCLAW_MAX_RAW_HYDRATION_BYTES = 256 * 1024;
 
 export interface OpenClawGatewayBaseOptions {
-  url?: string; token?: string; tokenFile?: string; deviceId?: string; privateKeyPem?: string; privateKeyFile?: string;
+  url?: string; token?: string; tokenFile?: string; disableEnvCredentialFallback?: boolean; deviceId?: string; privateKeyPem?: string; privateKeyFile?: string;
   role?: string; scopes?: readonly string[]; env?: Record<string, string | undefined>; policy?: GatewayTransportPolicyOptions; timeoutMs?: number;
 }
 
@@ -61,37 +61,10 @@ export interface OpenClawGatewayStartOptions extends OpenClawGatewayDriverOption
   onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; fenced: boolean; transportOnly?: boolean }) => void;
 }
 
-export interface OpenClawHydratedMessage {
-  messageId: string;
-  role: string;
-  text: string;
-  bytes: number;
-  truncated: boolean;
-  hydratedViaMessageGet: boolean;
-  redacted: boolean;
-}
-
-interface PendingOpenClawRpc {
-  resolve: (payload: Record<string, unknown>) => void;
-  reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-  method: string;
-  idempotencyKey?: string;
-}
-
-interface PendingOpenClawApproval {
-  nativeRequestId: string;
-  actionKind: RelayV2ApprovalActionKind;
-  canonicalActionSha256: string;
-  timer: ReturnType<typeof setTimeout>;
-}
-
-interface ResolvedDeviceIdentity {
-  deviceId: string;
-  publicKeyB64Url: string;
-  privateKey: KeyObject;
-  ephemeral: boolean;
-}
+export interface OpenClawHydratedMessage { messageId: string; role: string; text: string; bytes: number; truncated: boolean; hydratedViaMessageGet: boolean; redacted: boolean; }
+interface PendingOpenClawRpc { resolve: (payload: Record<string, unknown>) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout>; method: string; idempotencyKey?: string; }
+interface PendingOpenClawApproval { nativeRequestId: string; actionKind: RelayV2ApprovalActionKind; canonicalActionSha256: string; timer: ReturnType<typeof setTimeout>; }
+interface ResolvedDeviceIdentity { deviceId: string; publicKeyB64Url: string; privateKey: KeyObject; ephemeral: boolean; }
 
 export function stripOpenClawInternalContextEnvelopes(text: string): string {
   if (!text) return '';
@@ -112,9 +85,10 @@ function resolveOpenClawGatewayUrl(opts: { url?: string; env?: Record<string, st
   return typeof fromEnv === 'string' && fromEnv.trim().length > 0 ? { url: fromEnv.trim(), source: 'env' } : { url: null, source: 'missing' };
 }
 
-function resolveOpenClawToken(opts: { token?: string; tokenFile?: string; env?: Record<string, string | undefined> }): string | null {
+function resolveOpenClawToken(opts: { token?: string; tokenFile?: string; disableEnvCredentialFallback?: boolean; env?: Record<string, string | undefined> }): string | null {
   if (typeof opts.token === 'string' && opts.token.trim().length > 0) return opts.token.trim();
   if (opts.tokenFile && opts.tokenFile.trim().length > 0) return readPrivateGatewaySecretFile(opts.tokenFile.trim(), 'OpenClaw gateway token');
+  if (opts.disableEnvCredentialFallback) return null;
   const env = opts.env ?? process.env;
   const tokenPath = env[OPENCLAW_GATEWAY_TOKEN_PATH_ENV_VAR];
   if (typeof tokenPath === 'string' && tokenPath.trim().length > 0) return readPrivateGatewaySecretFile(tokenPath.trim(), 'OpenClaw gateway token');
@@ -200,6 +174,7 @@ async function performOpenClawV4Handshake(params: {
     let settled = false;
     let challengeReceived = false;
     const buffered: string[] = [];
+    const bufState = { bytes: 0 };
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -309,7 +284,7 @@ async function performOpenClawV4Handshake(params: {
           return;
         }
 
-        buffered.push(raw);
+        try { pushBoundedBootFrame(buffered, bufState, raw); } catch (err) { fail(err instanceof Error ? err : new Error(String(err))); }
       },
       onClose: (info) => fail(new Error('OpenClaw Gateway closed during v4 handshake (' + info.code + ': ' + info.reason + ')')),
       onError: (err) => fail(err),
@@ -439,12 +414,18 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
     beforeEmitStdout?: () => boolean;
     approvalTimeoutMs: number;
     timeoutMs: number;
+    initialRunningTurn?: boolean;
+    initialTurnStateUncertain?: boolean;
+    initialActiveTurnId?: string | null;
     onEvent: (ev: RelayV2DriverEmittedEvent) => void;
     onApprovalRequest?: (req: RelayV2DriverApprovalEvent) => void;
     onApprovalConflict?: (info: { native_request_id: string; reason: string }) => void;
     onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; fenced: boolean; transportOnly?: boolean }) => void;
   }) {
-    this.sessionId = params.sessionId; this.targetId = params.targetId; this.workspaceHandle = params.workspaceHandle; this.leaseEpoch = params.leaseEpoch; this.workerIncarnationId = params.workerIncarnationId;
+    this.sessionId = params.sessionId;
+    this._runningTurn = Boolean(params.initialRunningTurn);
+    this._turnStateUncertain = Boolean(params.initialTurnStateUncertain);
+    if (params.initialActiveTurnId) this._activeTurnId = params.initialActiveTurnId; this.targetId = params.targetId; this.workspaceHandle = params.workspaceHandle; this.leaseEpoch = params.leaseEpoch; this.workerIncarnationId = params.workerIncarnationId;
     this._nativeSessionId = params.nativeSessionId;
     this.deviceId = params.deviceId;
     this.ws = params.ws;
@@ -859,13 +840,16 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
     const payload = frame.payload && typeof frame.payload === 'object' && !Array.isArray(frame.payload)
       ? (frame.payload as Record<string, unknown>)
       : {};
-    const evSessionKey =
-      typeof payload.sessionKey === 'string'
-        ? payload.sessionKey
-        : typeof payload.sessionId === 'string'
-          ? payload.sessionId
-          : null;
-    if (evSessionKey !== null && evSessionKey !== this._nativeSessionId) return;
+    const foundKeys = new Set<string>();
+    const addKey = (o: unknown) => {
+      if (!o || typeof o !== 'object' || Array.isArray(o)) return;
+      const r = o as Record<string, unknown>;
+      for (const k of ['sessionKey', 'sessionId', 'session_id']) {
+        if (typeof r[k] === 'string' && (r[k] as string).length > 0) foundKeys.add(r[k] as string);
+      }
+    };
+    addKey(payload); addKey(payload.request); addKey(payload.approval); addKey(payload.message);
+    if (foundKeys.size !== 1 || !foundKeys.has(this._nativeSessionId)) return;
 
     if (evName === 'approval.requested') {
       this.handleApprovalRequested(payload);
@@ -968,7 +952,7 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
   }
 
   private handleSocketClosed(): void {
-    if (this._gracefullyStopped) return;
+    if (this._gracefullyStopped || this._fenced || this._exitNotified) return;
     if (this._pendingRpc.size > 0) {
       for (const call of this._pendingRpc.values()) {
         if (call.method === 'chat.send' || call.method === 'chat.steerNow') {
@@ -1179,9 +1163,9 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
     try {
       const desc = await this.sendRequest('sessions.describe', { sessionKey: this._nativeSessionId });
       const st = typeof desc.status === 'string' ? desc.status : '';
-      if (st === 'not_found') return { outcome: 'native_not_found', native_session_id: this._nativeSessionId };
+      if (st === 'not_found') { this._turnStateUncertain = false; this._ambiguousSendInFlight = false; this._runningTurn = false; return { outcome: 'native_not_found', native_session_id: this._nativeSessionId }; }
       if (st === 'running' || desc.activeRunId) {
-        this._ambiguousSendInFlight = false;
+        this._ambiguousSendInFlight = false; this._turnStateUncertain = false; this._runningTurn = true;
         return { outcome: 'native_running', native_session_id: this._nativeSessionId };
       }
       if (commandIdempotencyKey) {
@@ -1194,13 +1178,10 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
           return rec.idempotencyKey === commandIdempotencyKey || rec.runId === commandIdempotencyKey;
         });
         const windowIncomplete = hist.hasMore === true || hist.has_more === true || msgs.length >= histLimit;
-        this._ambiguousSendInFlight = false;
-        return {
-          outcome: found ? 'native_idle_applied' : windowIncomplete ? 'native_unconfirmable' : 'native_idle_not_applied',
-          native_session_id: this._nativeSessionId,
-        };
+        this._ambiguousSendInFlight = false; this._turnStateUncertain = false; this._runningTurn = false;
+        return { outcome: found ? 'native_idle_applied' : windowIncomplete ? 'native_unconfirmable' : 'native_idle_not_applied', native_session_id: this._nativeSessionId };
       }
-      this._ambiguousSendInFlight = false;
+      this._ambiguousSendInFlight = false; this._turnStateUncertain = false; this._runningTurn = false;
       return { outcome: 'native_idle_applied', native_session_id: this._nativeSessionId };
     } catch (err) {
       return {
@@ -1266,8 +1247,8 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
     this._alive = false;
     this._runningTurn = false;
     this.rejectPendingRpcs('OpenClawGatewaySession transport disposed');
-    this.ws.terminateSync();
     this.notifyExit(null, false, true);
+    this.ws.terminateSync();
   }
 
   killImmediateSync(_reason?: string): void {
@@ -1275,9 +1256,10 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
     this._transportDisconnected = true;
     this._alive = false;
     this._runningTurn = false;
+    try { if (this.ws.isOpen) this.ws.sendText(JSON.stringify({ type: 'req', id: 'oc_fence_' + (++this._rpcSeq), method: 'chat.abort', params: { sessionKey: this._nativeSessionId } })); } catch { /* silent-read-ok: best-effort abort before fence */ }
     this.rejectPendingRpcs('OpenClawGatewaySession fenced');
-    this.ws.terminateSync();
     this.notifyExit('SIGKILL', true, true);
+    this.ws.terminateSync();
   }
 }
 
@@ -1288,9 +1270,16 @@ function sendBootRequest(
   params: Record<string, unknown>,
   timeoutMs: number,
   bufferedOut: string[],
+  bufState: { bytes: number },
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let settled = false;
+    const pushBuf = (raw: string) => {
+      try { pushBoundedBootFrame(bufferedOut, bufState, raw); } catch (err) {
+        if (!settled) { settled = true; clearTimeout(timer); reject(err instanceof Error ? err : new Error(String(err))); }
+        ws.terminateSync();
+      }
+    };
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -1299,12 +1288,9 @@ function sendBootRequest(
     timer.unref?.();
     ws.setHandlers({
       onMessage: (raw) => {
-        if (settled) { bufferedOut.push(raw); return; }
+        if (settled) { pushBuf(raw); return; }
         const frame = parseJsonRecord(raw);
-        if (!frame || frame.type !== 'res' || String(frame.id ?? '') !== id) {
-          bufferedOut.push(raw);
-          return;
-        }
+        if (!frame || frame.type !== 'res' || String(frame.id ?? '') !== id) { pushBuf(raw); return; }
         settled = true;
         clearTimeout(timer);
         if (frame.ok !== true) {
@@ -1345,28 +1331,42 @@ function sendBootRequest(
 export async function startOpenClawGatewaySession(opts: OpenClawGatewayStartOptions): Promise<OpenClawGatewaySession> {
   const { url } = resolveOpenClawGatewayUrl({ url: opts.url, env: opts.env });
   if (!url) throw new Error('OpenClaw Gateway URL not configured (set ' + OPENCLAW_GATEWAY_URL_ENV_VAR + ' or worker config)');
-  const token = resolveOpenClawToken({ token: opts.token, tokenFile: opts.tokenFile, env: opts.env });
+  const token = resolveOpenClawToken({ token: opts.token, tokenFile: opts.tokenFile, disableEnvCredentialFallback: opts.disableEnvCredentialFallback, env: opts.env });
   const device = resolveOpenClawDeviceIdentity({ deviceId: opts.deviceId, privateKeyPem: opts.privateKeyPem, privateKeyFile: opts.privateKeyFile, env: opts.env });
   const timeoutMs = opts.timeoutMs ?? 10_000;
   const ws = await connectPinnedWebSocket({ url, ...(opts.policy ?? {}), timeoutMs });
 
   let nativeSessionId: string;
+  let initialRunningTurn = false;
+  let initialTurnStateUncertain = false;
+  let initialActiveTurnId: string | null = null;
   let buffered: string[] = [];
   try {
     const hs = await performOpenClawV4Handshake({ ws, token, device, role: opts.role ?? 'operator', scopes: opts.scopes ?? DEFAULT_OPERATOR_SCOPES, timeoutMs });
     buffered = hs.buffered;
+    const bufState = { bytes: buffered.reduce((acc, s) => acc + Buffer.byteLength(s, 'utf8'), 0) };
     if (opts.nativeSessionIdToLoad) {
-      const desc = await sendBootRequest(ws, 'oc_desc_1', 'sessions.describe', { sessionKey: opts.nativeSessionIdToLoad }, timeoutMs, buffered);
-      nativeSessionId = typeof desc.sessionKey === 'string' ? desc.sessionKey : opts.nativeSessionIdToLoad;
+      const desc = await sendBootRequest(ws, 'oc_desc_1', 'sessions.describe', { sessionKey: opts.nativeSessionIdToLoad }, timeoutMs, buffered, bufState);
+      if (typeof desc.sessionKey === 'string' && desc.sessionKey.length > 0 && desc.sessionKey !== opts.nativeSessionIdToLoad) {
+        throw new Error('openclaw_describe_session_key_mismatch');
+      }
+      nativeSessionId = opts.nativeSessionIdToLoad;
+      const st = typeof desc.status === 'string' ? desc.status : '';
+      if (st === 'running' || Boolean(desc.activeRunId)) {
+        initialRunningTurn = true;
+        initialActiveTurnId = typeof desc.activeRunId === 'string' ? desc.activeRunId : null;
+      } else if (st !== 'idle') {
+        initialTurnStateUncertain = true;
+      }
     } else {
       const created = await sendBootRequest(ws, 'oc_create_1', 'sessions.create', {
         cwd: opts.cwd, ...(opts.title ? { title: opts.title } : {}), ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}),
-      }, timeoutMs, buffered);
+      }, timeoutMs, buffered, bufState);
       const key = typeof created.sessionKey === 'string' ? created.sessionKey : typeof created.sessionId === 'string' ? created.sessionId : '';
       if (!key) throw new Error('OpenClaw Gateway sessions.create response missing sessionKey');
       nativeSessionId = key;
     }
-    await sendBootRequest(ws, 'oc_sub_1', 'sessions.subscribe', { sessionKey: nativeSessionId }, timeoutMs, buffered);
+    await sendBootRequest(ws, 'oc_sub_1', 'sessions.subscribe', { sessionKey: nativeSessionId }, timeoutMs, buffered, bufState);
   } catch (err) {
     ws.terminateSync();
     throw err;
@@ -1383,7 +1383,8 @@ export async function startOpenClawGatewaySession(opts: OpenClawGatewayStartOpti
     leaseEpoch: opts.leaseEpoch ?? 1, workerIncarnationId: opts.workerIncarnationId ?? 'winc_local',
     nativeSessionId, deviceId: device.deviceId, ws, sanitizeOpts,
     beforeEmitStdout: opts.beforeEmitStdout, approvalTimeoutMs: opts.approvalTimeoutMs ?? RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS,
-    timeoutMs, onEvent: opts.onEvent, onApprovalRequest: opts.onApprovalRequest, onApprovalConflict: opts.onApprovalConflict, onExit: opts.onExit,
+    timeoutMs, initialRunningTurn, initialTurnStateUncertain, initialActiveTurnId,
+    onEvent: opts.onEvent, onApprovalRequest: opts.onApprovalRequest, onApprovalConflict: opts.onApprovalConflict, onExit: opts.onExit,
   });
   if (buffered.length > 0) session.replayBufferedMessages(buffered);
   if (opts.initialPrompt && opts.initialPrompt.trim().length > 0) { try { await session.startInitialPrompt(opts.initialPrompt, { turnId: opts.idempotencyKey, timeoutMs }); } catch (err) { session.disposeLocalTransport(); throw err; } }

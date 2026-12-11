@@ -399,6 +399,9 @@ function startMockHermesGatewayServer(opts: { expectedToken?: string } = {}): Mo
 
         if (method === 'session.approval_resolve' || method === 'elicitation.respond') {
           approvalResolutions.push({ method, ...params });
+          if (msg.id !== undefined) {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { resolved: true } }));
+          }
           const sid = String(params.session_id ?? '');
           const sess = sessions.get(sid);
           if (params.request_id === 'apr_core_1') {
@@ -967,19 +970,19 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
     await waitFor(() => mock.approvalResolutions.some((r) => r.rpc_id === 'srv_url_1' && r.action === 'decline'));
 
     // Wrong canonical_action_sha256 rejected without consuming the pending request
-    const badSha = s1.resolveApprovalDetailed({ nativeRequestId: 'el_form_1', decision: 'approve', canonicalActionSha256: '0'.repeat(64) });
+    const badSha = await s1.resolveApprovalDetailed({ nativeRequestId: 'el_form_1', decision: 'approve', canonicalActionSha256: '0'.repeat(64) });
     expect(badSha.ok).toBe(false);
     expect(badSha.error).toBe('canonical_action_sha256_mismatch');
 
     // Matching canonical_action_sha256 succeeds once; second resolve rejected (once-only)
-    const okForm = s1.resolveApprovalDetailed({
+    const okForm = await s1.resolveApprovalDetailed({
       nativeRequestId: 'el_form_1',
       decision: 'approve',
       canonicalActionSha256: approvals1[0]!.canonical_action_sha256,
       formValues: { env: 'staging' },
     });
     expect(okForm.ok).toBe(true);
-    expect(s1.resolveApprovalDetailed({ nativeRequestId: 'el_form_1', decision: 'approve' }).ok).toBe(false);
+    expect((await s1.resolveApprovalDetailed({ nativeRequestId: 'el_form_1', decision: 'approve' })).ok).toBe(false);
 
     // Dedupe identical reconnect approval + conflict detection on mutated action payload
     await s1.steer('TRIGGER_APPROVAL_CONFLICT', 'auto');
@@ -1473,10 +1476,10 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
       onApprovalRequest: (a) => hgAprs.push(a),
     });
     await waitFor(() => hgAprs.length === 1);
-    expect(hgSess.resolveApprovalDetailed({ nativeRequestId: 'apr_hash_1', decision: 'approve' })).toEqual({ ok: false, error: 'canonical_action_sha256_mismatch' });
-    expect(hgSess.resolveApprovalDetailed({ nativeRequestId: 'apr_hash_1', decision: 'allow_session' as unknown as 'approve', canonicalActionSha256: hgAprs[0]!.canonical_action_sha256 })).toEqual({ ok: false, error: 'once_only_approvals_required' });
+    expect(await hgSess.resolveApprovalDetailed({ nativeRequestId: 'apr_hash_1', decision: 'approve' })).toEqual({ ok: false, error: 'canonical_action_sha256_mismatch' });
+    expect(await hgSess.resolveApprovalDetailed({ nativeRequestId: 'apr_hash_1', decision: 'allow_session' as unknown as 'approve', canonicalActionSha256: hgAprs[0]!.canonical_action_sha256 })).toEqual({ ok: false, error: 'once_only_approvals_required' });
     await hgSess.startInitialPrompt('TRIGGER_CONFLICT');
-    await waitFor(() => hgSess.resolveApprovalDetailed({ nativeRequestId: 'apr_hash_1', decision: 'approve', canonicalActionSha256: hgAprs[0]!.canonical_action_sha256 }).error === 'approval_conflict');
+    await waitFor(async () => (await hgSess.resolveApprovalDetailed({ nativeRequestId: 'apr_hash_1', decision: 'approve', canonicalActionSha256: hgAprs[0]!.canonical_action_sha256 })).error === 'approval_conflict');
     expect((await hgSess.stopGraceful(500)).stopped).toBe(false);
     rejectHgClose = false;
     expect((await hgSess.stopGraceful(500)).stopped).toBe(true);
@@ -1922,6 +1925,297 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
     expect(cmdRow.error_code).toBe('initial_prompt_delivery_uncertain');
     expect(sessRow.native_session_id).toBe('oc_uncertain_native_99');
   });
+
+  test('Pass-3 R12 regressions: fail-closed WS session filter, fence transportOnly, resumed running stop, env-cred override, daemon reconcileWithServer, OpenCode HTTP/SSE race, approval whitespace, boot buffer cap, create idempotency & mcpPassthrough refusal, Hermes approval receipt', async () => {
+    const tmpDir = makeTmpDir('gbrain-p3-reg-');
+
+    // 1. Approval command fingerprint preserves exact shell whitespace (no split(/\s+/) collapse)
+    const a1 = normalizeGatewayApprovalAction('command', { command: "echo 'a  b'" });
+    const a2 = normalizeGatewayApprovalAction('command', { command: "echo 'a b'" });
+    expect(a1.argv).toEqual(['sh', '-c', "echo 'a  b'"]);
+    expect(a2.argv).toEqual(['sh', '-c', "echo 'a b'"]);
+    expect(JSON.stringify(a1)).not.toBe(JSON.stringify(a2));
+
+    // 2. OpenClaw: (a) fail-closed session filter drops keyless & foreign-nested approvals/deltas,
+    //    (b) resumed running session (sessions.describe status=running) requires chat.abort on stopGraceful,
+    //    (c) killImmediateSync preserves transportOnly=true through synchronous onClose,
+    //    (d) >512 unsolicited frames during boot RPC fails with gateway_boot_buffer_overflow
+    let clAbortCalls = 0;
+    let clAllowAbort = false;
+    let clFloodBoot = false;
+    const clSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req, server) {
+        if (server.upgrade(req)) return;
+        return new Response('upgrade required', { status: 426 });
+      },
+      websocket: {
+        open(ws) { ws.send(JSON.stringify({ type: 'event', event: 'connect.challenge', payload: { nonce: 'n_p3', protocol: 4 } })); },
+        message(ws, raw) {
+          const f = JSON.parse(String(raw));
+          if (f.method === 'connect') { ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { protocol: 4 } })); return; }
+          if (f.method === 'sessions.create') {
+            if (clFloodBoot) {
+              for (let i = 0; i < 520; i++) {
+                ws.send(JSON.stringify({ type: 'event', event: 'chat.delta', payload: { sessionKey: 'other', delta: 'x' } }));
+              }
+              return;
+            }
+            ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { sessionKey: 'cl_p3_live' } }));
+            return;
+          }
+          if (f.method === 'sessions.describe') {
+            ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { sessionKey: f.params.sessionKey, status: 'running', activeRunId: 'run_resumed_9' } }));
+            return;
+          }
+          if (f.method === 'sessions.subscribe') {
+            ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { subscribed: true } }));
+            // Missing sessionKey + foreign nested request.sessionKey must BOTH be dropped!
+            ws.send(JSON.stringify({ type: 'event', event: 'approval.requested', payload: { approvalId: 'apr_no_key', actionKind: 'command', action: { argv: ['rm', '-rf', '/'] } } }));
+            ws.send(JSON.stringify({ type: 'event', event: 'approval.requested', payload: { approvalId: 'apr_nested_other', request: { sessionKey: 'foreign_sess' }, actionKind: 'command', action: { argv: ['id'] } } }));
+            ws.send(JSON.stringify({ type: 'event', event: 'chat.delta', payload: { delta: 'KEYLESS_LEAK' } }));
+            return;
+          }
+          if (f.method === 'chat.abort') {
+            clAbortCalls += 1;
+            if (clAllowAbort) ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { aborted: true } }));
+            else ws.send(JSON.stringify({ type: 'res', id: f.id, ok: false, error: { code: 'abort_refused', message: 'busy' } }));
+          }
+        },
+      },
+    });
+    cleanups.push(() => clSrv.stop(true));
+    const clUrl = loopbackWsUrl(clSrv.port!, '/v4');
+
+    const clEvs: RelayV2DriverEmittedEvent[] = [];
+    const clAprs: RelayV2DriverApprovalEvent[] = [];
+    const clResumed = await startOpenClawGatewaySession({
+      sessionId: 'sess_cl_p3_resume', cwd: tmpDir, url: clUrl, nativeSessionIdToLoad: 'cl_p3_live',
+      onEvent: (e) => clEvs.push(e), onApprovalRequest: (a) => clAprs.push(a),
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(clAprs.length).toBe(0);
+    expect(clEvs.some((e) => JSON.stringify(e.payload).includes('KEYLESS_LEAK'))).toBe(false);
+    expect(clResumed.isRunningTurn).toBe(true);
+    // stopGraceful MUST call chat.abort on resumed running session and refuse stopped:true if abort fails
+    expect((await clResumed.stopGraceful(500)).stopped).toBe(false);
+    expect(clAbortCalls).toBe(1);
+    clAllowAbort = true;
+    expect((await clResumed.stopGraceful(500)).stopped).toBe(true);
+    expect(clAbortCalls).toBe(2);
+
+    // Fence (killImmediateSync) must preserve transportOnly=true even when ws.terminateSync() fires onClose synchronously
+    const clFenceExits: Array<{ code: number | null; signal: NodeJS.Signals | null; fenced: boolean; transportOnly?: boolean }> = [];
+    const clFenceSess = await startOpenClawGatewaySession({
+      sessionId: 'sess_cl_p3_fence', cwd: tmpDir, url: clUrl,
+      onEvent: () => {}, onExit: (i) => clFenceExits.push(i),
+    });
+    clFenceSess.killImmediateSync('test_fence');
+    expect(clFenceExits.length).toBe(1);
+    expect(clFenceExits[0]).toEqual({ code: null, signal: 'SIGKILL', fenced: true, transportOnly: true });
+    expect(clFenceSess.reconcile().outcome).toBe('native_unconfirmable');
+
+    // Boot buffer overflow rejected fail-closed
+    clFloodBoot = true;
+    await expect(startOpenClawGatewaySession({
+      sessionId: 'sess_cl_p3_flood', cwd: tmpDir, url: clUrl, timeoutMs: 2_000, onEvent: () => {},
+    })).rejects.toThrow(/gateway_boot_buffer_overflow/);
+    clFloodBoot = false;
+
+    // 3. Hermes: (a) fail-closed session filter drops keyless frames, (b) killImmediateSync preserves transportOnly=true,
+    //    (c) notification-style approval awaits RPC receipt (rejects on error, returns outcomeUnknown on timeout)
+    let hgAprMode: 'reject' | 'timeout' = 'reject';
+    const hgSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req, server) {
+        if (server.upgrade(req, { headers: { 'Sec-WebSocket-Protocol': HERMES_GATEWAY_PROTOCOL_VERSION } })) return;
+        return new Response('upgrade required', { status: 426 });
+      },
+      websocket: {
+        message(ws, raw) {
+          const m = JSON.parse(String(raw));
+          if (m.method === 'session.create') {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { session_id: 'hg_p3_1' } }));
+            // Keyless approval & delta must be ignored
+            ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.approval_request', params: { request_id: 'apr_keyless', action_kind: 'command', action: { argv: ['id'] } } }));
+            // Properly scoped notification-style approval (no JSON-RPC id)
+            ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.approval_request', params: { session_id: 'hg_p3_1', request_id: 'apr_notif_1', action_kind: 'command', action: { argv: ['git', 'status'] } } }));
+            ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.approval_request', params: { session_id: 'hg_p3_1', request_id: 'apr_notif_2', action_kind: 'command', action: { argv: ['git', 'diff'] } } }));
+            return;
+          }
+          if (m.method === 'session.approval_resolve') {
+            if (hgAprMode === 'reject') {
+              ws.send(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32001, message: 'approval_expired' } }));
+            }
+            // timeout mode intentionally sends no reply
+          }
+        },
+      },
+    });
+    cleanups.push(() => hgSrv.stop(true));
+    const hgUrl = loopbackWsUrl(hgSrv.port!, '/ws');
+
+    const hgAprs: RelayV2DriverApprovalEvent[] = [];
+    const hgExits: Array<{ code: number | null; signal: NodeJS.Signals | null; fenced: boolean; transportOnly?: boolean }> = [];
+    const hgSess = await startHermesGatewaySession({
+      sessionId: 'sess_hg_p3', cwd: tmpDir, url: hgUrl, timeoutMs: 120,
+      onEvent: () => {}, onApprovalRequest: (a) => hgAprs.push(a), onExit: (i) => hgExits.push(i),
+    });
+    await waitFor(() => hgAprs.length === 2);
+    expect(hgAprs.some((a) => a.native_request_id === 'apr_keyless')).toBe(false);
+    const hgRej = await hgSess.resolveApprovalDetailed({
+      nativeRequestId: 'apr_notif_1', decision: 'approve', canonicalActionSha256: hgAprs[0]!.canonical_action_sha256,
+    });
+    expect(hgRej.ok).toBe(false);
+    expect(hgRej.outcomeUnknown).toBeUndefined();
+    hgAprMode = 'timeout';
+    const hgTo = await hgSess.resolveApprovalDetailed({
+      nativeRequestId: 'apr_notif_2', decision: 'approve', canonicalActionSha256: hgAprs[1]!.canonical_action_sha256,
+    });
+    expect(hgTo.ok).toBe(false);
+    expect(hgTo.outcomeUnknown).toBe(true);
+    hgSess.killImmediateSync('test_hg_fence');
+    expect(hgExits[0]).toEqual({ code: null, signal: 'SIGKILL', fenced: true, transportOnly: true });
+    expect(hgSess.reconcile().outcome).toBe('native_unconfirmable');
+
+    // 4. OpenCode V2: (a) HTTP-vs-SSE out-of-order race (SSE delta + idle arrive BEFORE interrupt?resume=true HTTP 200),
+    //    (b) CLI --opencode-v2-url override suppresses env password fallback,
+    //    (c) daemon execReconcileCommand calls reconcileWithServer(command_idempotency_key) to settle reconciling session,
+    //    (d) registry passes idempotencyKey on create & rejects mcpPassthrough on gateway drivers
+    const enc = new TextEncoder();
+    let ocSseCtrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let seenCreateIdem: string | null = null;
+    let seenOcAuthHeader: string | null = null;
+    let reconcileCalls = 0;
+    const ocSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === '/api/info') {
+          seenOcAuthHeader = req.headers.get('authorization');
+          return Response.json({ version: '2.1.0' });
+        }
+        if (u.pathname === '/api/session' && req.method === 'POST') {
+          const b = (await req.json()) as { idempotency_key?: string };
+          seenCreateIdem = b.idempotency_key ?? null;
+          return Response.json({ id: 'oc_p3_1' });
+        }
+        if (u.pathname === '/api/event') {
+          return new Response(new ReadableStream<Uint8Array>({ start(c) { ocSseCtrl = c; c.enqueue(enc.encode(': ok\n\n')); } }), {
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        }
+        if (u.pathname === '/api/session/oc_p3_1/interrupt') {
+          // Emit SSE delta + session.idle BEFORE returning HTTP 200!
+          ocSseCtrl?.enqueue(enc.encode('data: ' + JSON.stringify({ type: 'message.delta', properties: { sessionID: 'oc_p3_1', turn_id: 'oc_race_t1', delta: 'FAST_SSE_BEFORE_HTTP' } }) + '\n\n'));
+          ocSseCtrl?.enqueue(enc.encode('data: ' + JSON.stringify({ type: 'session.idle', properties: { sessionID: 'oc_p3_1', stop_reason: 'end_turn' } }) + '\n\n'));
+          await new Promise((r) => setTimeout(r, 40));
+          return Response.json({ turn_id: 'oc_race_t1' });
+        }
+        if (u.pathname === '/api/session/oc_p3_1/prompt') {
+          await new Promise((r) => setTimeout(r, 350)); // force timeout so worker acks outcome_unknown -> reconcile
+          return Response.json({ ok: true });
+        }
+        if (u.pathname === '/api/session/oc_p3_1/message') {
+          reconcileCalls += 1;
+          return Response.json({ status: 'idle', messages: [{ idempotency_key: 'start:idem_p3_rec_1', text: 'done' }] });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    cleanups.push(() => { try { ocSseCtrl?.close(); } catch { /* ignore */ } ocSrv.stop(true); });
+    const ocUrl = 'http://127.0.0.1:' + ocSrv.port;
+
+    // 4a. HTTP-vs-SSE out-of-order race preserves delta and does NOT resurrect _runningTurn=true after session.idle
+    const ocRaceEvs: RelayV2DriverEmittedEvent[] = [];
+    const ocRaceSess = await startOpenCodeV2Session({
+      sessionId: 'sess_oc_race', cwd: tmpDir, baseUrl: ocUrl, idempotencyKey: 'idem_oc_create_1',
+      onEvent: (e) => ocRaceEvs.push(e),
+    });
+    expect(seenCreateIdem as string | null).toBe('idem_oc_create_1');
+    const raceSteer = await ocRaceSess.steer('fast steer', 'interrupt_and_steer', { turnId: 'oc_race_t1' });
+    expect(raceSteer.delivery_state).toBe('applied');
+    expect(ocRaceSess.isRunningTurn).toBe(false);
+    expect(ocRaceEvs.find((e) => e.kind === 'message.complete')?.payload.text).toBe('FAST_SSE_BEFORE_HTTP');
+    await ocRaceSess.stopGraceful(500);
+
+    // 4b. CLI --opencode-v2-url override suppresses env password fallback (never leaks old env password to new endpoint!)
+    seenOcAuthHeader = 'UNSET';
+    const cliOcProc = Bun.spawn(
+      [process.execPath, 'src/cli.ts', 'relay', 'worker', 'probe', '--json', '--live', '--opencode-v2-url', ocUrl],
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          [OPENCODE_V2_URL_ENV_VAR]: 'http://127.0.0.1:9',
+          [OPENCODE_V2_PASSWORD_ENV_VAR]: 'old-env-secret-must-not-leak',
+        },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    );
+    expect(await cliOcProc.exited).toBe(0);
+    expect(seenOcAuthHeader).toBeNull();
+
+    // 4c. Registry rejects unsupported mcpPassthrough on gateway drivers (fail-closed)
+    const reg = new RelayV2DriverRegistry({
+      ecosystemDrivers: { opencode_v2: { base_url: ocUrl }, hermes_gateway: { url: hgUrl }, openclaw_gateway: { url: clUrl } },
+    });
+    const probed = await reg.probeAll({ liveHandshake: false });
+    await expect(reg.startManagedSession({
+      sessionId: 's_mcp_fail', harnessId: 'opencode', driverId: OPENCODE_V2_DRIVER_ID, cwd: tmpDir,
+      mcpPassthrough: { sessionId: 's_mcp_fail', sessionToken: 'tok', mcpUrl: 'http://127.0.0.1:8720/mcp' },
+      onEvent: () => {},
+    }, probed)).rejects.toThrow(/mcp_passthrough_unsupported_on_gateway_driver/);
+
+    // 4d. End-to-end daemon execReconcileCommand invokes reconcileWithServer and settles reconciling -> idle!
+    const e2eDir = makeTmpDir('gbrain-p3-rec-');
+    const repoDir = join(e2eDir, 'repo');
+    mkdirSync(repoDir, { recursive: true });
+    const e2eCfg = join(e2eDir, 'worker-v2.config.json');
+    addWorkerRepo('my-app', repoDir, { configPath: e2eCfg });
+    const store = openRelayV2Store({ dbPath: join(e2eDir, 'relay-v2.sqlite') });
+    const pubsub = new RelayV2PubSub();
+    const core = startRelayV2Server({
+      store, hostname: '127.0.0.1', port: 0, pubsub,
+      enableWorkerUds: true,
+      workerUdsSocketPath: join(e2eDir, 'w.sock'),
+      workerUdsSecretPath: join(e2eDir, 'w.secret'),
+    });
+    cleanups.push(async () => { await core.stop(); store.close(); });
+    const daemon = createLocalUdsWorkerDaemon({
+      env: { PATH: '' },
+      socketPath: core.workerUds!.socketPath,
+      secretPath: core.workerUdsGrant!.secretPath,
+      configPath: e2eCfg,
+      targetId: core.workerUdsGrant!.targetId,
+      allowedDrivers: [OPENCODE_V2_DRIVER_ID],
+      ecosystemDrivers: { opencode_v2: { base_url: ocUrl, timeout_ms: 140 } },
+      pullWaitMs: 200,
+    });
+    cleanups.push(() => daemon.stop());
+    await daemon.start();
+    const adminGrant = issueRelayV2Grant(store, {
+      principal_id: 'alice-example', label: 'admin', role: 'admin', scopes: ['admin:*'], allowed_targets: ['*'], allowed_harnesses: ['*'],
+    }).grant;
+    seenCreateIdem = null;
+    reconcileCalls = 0;
+    const stRes = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_start',
+      args: { harness: 'opencode', driver_id: OPENCODE_V2_DRIVER_ID, target_id: daemon.targetId, workspace_handle: 'my-app', prompt: 'slow prompt', idempotency_key: 'idem_p3_rec_1' },
+    });
+    expect(stRes.ok).toBe(true);
+    const sid = String(stRes.data!.session_id);
+    // Worker acks start as outcome_unknown -> Core queues reconcile with command_idempotency_key -> daemon calls reconcileWithServer -> session settles to idle!
+    await waitFor(() => store.getSession(sid)?.status === 'idle', 6_000);
+    expect(seenCreateIdem as string | null).toBe('start:idem_p3_rec_1');
+    expect(reconcileCalls).toBeGreaterThanOrEqual(1);
+    expect(store.getSession(sid)?.native_session_id).toBe('oc_p3_1');
+  });
 });
+
 
 

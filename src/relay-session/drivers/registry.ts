@@ -70,6 +70,7 @@ export interface EcosystemDriversConfig {
     username?: string;
     password?: string;
     password_file?: string;
+    disable_env_credential_fallback?: boolean;
     policy?: GatewayTransportPolicyOptions;
     timeout_ms?: number;
   };
@@ -77,6 +78,7 @@ export interface EcosystemDriversConfig {
     url?: string;
     token?: string;
     token_file?: string;
+    disable_env_credential_fallback?: boolean;
     use_attach_cli?: boolean;
     override_bin?: string;
     policy?: GatewayTransportPolicyOptions;
@@ -86,6 +88,7 @@ export interface EcosystemDriversConfig {
     url?: string;
     token?: string;
     token_file?: string;
+    disable_env_credential_fallback?: boolean;
     device_id?: string;
     private_key_pem?: string;
     private_key_file?: string;
@@ -130,6 +133,7 @@ export interface StartManagedSessionRequest {
   workerIncarnationId?: string;
   initialPrompt?: string;
   nativeSessionIdToLoad?: string;
+  idempotencyKey?: string;
   approvalPolicy?: string;
   extraAllowedEnvKeys?: readonly string[];
   mcpPassthrough?: { sessionId: string; sessionToken: string; mcpUrl: string };
@@ -183,6 +187,7 @@ export class RelayV2DriverRegistry {
       username: direct?.username ?? cfg?.username,
       password: direct?.password ?? cfg?.password,
       passwordFile: direct?.passwordFile ?? cfg?.password_file,
+      disableEnvCredentialFallback: direct?.disableEnvCredentialFallback ?? cfg?.disable_env_credential_fallback,
       policy: direct?.policy ?? cfg?.policy,
       timeoutMs: direct?.timeoutMs ?? cfg?.timeout_ms,
       env: this.opts.env,
@@ -199,6 +204,7 @@ export class RelayV2DriverRegistry {
       url,
       token: direct?.token ?? cfg?.token,
       tokenFile: direct?.tokenFile ?? cfg?.token_file,
+      disableEnvCredentialFallback: direct?.disableEnvCredentialFallback ?? cfg?.disable_env_credential_fallback,
       useAttachCli: direct?.useAttachCli ?? cfg?.use_attach_cli,
       overrideBin: direct?.overrideBin ?? cfg?.override_bin,
       policy: direct?.policy ?? cfg?.policy,
@@ -218,6 +224,7 @@ export class RelayV2DriverRegistry {
       url,
       token: direct?.token ?? cfg?.token,
       tokenFile: direct?.tokenFile ?? cfg?.token_file,
+      disableEnvCredentialFallback: direct?.disableEnvCredentialFallback ?? cfg?.disable_env_credential_fallback,
       deviceId: direct?.deviceId ?? cfg?.device_id,
       privateKeyPem: direct?.privateKeyPem ?? cfg?.private_key_pem,
       privateKeyFile: direct?.privateKeyFile ?? cfg?.private_key_file,
@@ -420,6 +427,7 @@ export class RelayV2DriverRegistry {
     }
 
     if (resolved.driverId === OPENCODE_V2_DRIVER_ID) {
+      if (req.mcpPassthrough) throw new Error('mcp_passthrough_unsupported_on_gateway_driver');
       const ocOpts = this.getOpenCodeV2Options();
       if (!ocOpts) throw new Error('opencode_v2_not_configured');
       return await startOpenCodeV2Session({
@@ -428,6 +436,7 @@ export class RelayV2DriverRegistry {
         cwd: req.cwd,
         initialPrompt: req.initialPrompt,
         nativeSessionIdToLoad: req.nativeSessionIdToLoad,
+        idempotencyKey: req.idempotencyKey ?? 'oc_create_' + req.sessionId,
         sanitizeOpts: req.sanitizeOpts,
         beforeEmitStdout: req.beforeEmitStdout,
         onEvent: req.onEvent,
@@ -436,6 +445,7 @@ export class RelayV2DriverRegistry {
     }
 
     if (resolved.driverId === HERMES_GATEWAY_DRIVER_ID) {
+      if (req.mcpPassthrough) throw new Error('mcp_passthrough_unsupported_on_gateway_driver');
       const hgOpts = this.getHermesGatewayOptions();
       if (!hgOpts) throw new Error('hermes_gateway_not_configured');
       return await startHermesGatewaySession({
@@ -448,6 +458,7 @@ export class RelayV2DriverRegistry {
         workerIncarnationId: req.workerIncarnationId,
         initialPrompt: req.initialPrompt,
         nativeSessionIdToLoad: req.nativeSessionIdToLoad,
+        idempotencyKey: req.idempotencyKey ?? 'hgw_create_' + req.sessionId,
         extraAllowedEnvKeys: req.extraAllowedEnvKeys,
         sanitizeOpts: req.sanitizeOpts,
         beforeEmitStdout: req.beforeEmitStdout,
@@ -459,6 +470,7 @@ export class RelayV2DriverRegistry {
     }
 
     if (resolved.driverId === OPENCLAW_GATEWAY_DRIVER_ID) {
+      if (req.mcpPassthrough) throw new Error('mcp_passthrough_unsupported_on_gateway_driver');
       const clawOpts = this.getOpenClawGatewayOptions();
       if (!clawOpts) throw new Error('openclaw_gateway_not_configured');
       return await startOpenClawGatewaySession({
@@ -471,6 +483,7 @@ export class RelayV2DriverRegistry {
         workerIncarnationId: req.workerIncarnationId,
         initialPrompt: req.initialPrompt,
         nativeSessionIdToLoad: req.nativeSessionIdToLoad,
+        idempotencyKey: req.idempotencyKey ?? 'ocgw_create_' + req.sessionId,
         sanitizeOpts: req.sanitizeOpts,
         beforeEmitStdout: req.beforeEmitStdout,
         onEvent: req.onEvent,

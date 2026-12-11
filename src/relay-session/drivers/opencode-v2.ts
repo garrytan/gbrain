@@ -78,6 +78,7 @@ export interface OpenCodeV2ProbeOptions {
   username?: string;
   password?: string;
   passwordFile?: string;
+  disableEnvCredentialFallback?: boolean;
   env?: Record<string, string | undefined>;
   policy?: GatewayTransportPolicyOptions;
   live?: boolean;
@@ -101,6 +102,7 @@ export interface OpenCodeV2StartOptions {
   username?: string;
   password?: string;
   passwordFile?: string;
+  disableEnvCredentialFallback?: boolean;
   title?: string;
   initialPrompt?: string;
   nativeSessionIdToLoad?: string;
@@ -119,6 +121,7 @@ export interface OpenCodeV2DriverOptions {
   username?: string;
   password?: string;
   passwordFile?: string;
+  disableEnvCredentialFallback?: boolean;
   env?: Record<string, string | undefined>;
   policy?: GatewayTransportPolicyOptions;
   timeoutMs?: number;
@@ -143,6 +146,7 @@ function resolveOpenCodeAuth(opts: {
   username?: string;
   password?: string;
   passwordFile?: string;
+  disableEnvCredentialFallback?: boolean;
   env?: Record<string, string | undefined>;
 }): { headers: Record<string, string>; secretNeedles: string[] } {
   const env = opts.env ?? process.env;
@@ -152,6 +156,7 @@ function resolveOpenCodeAuth(opts: {
     if (opts.passwordFile && opts.passwordFile.trim().length > 0) {
       return readPrivateGatewaySecretFile(opts.passwordFile.trim(), 'OpenCode V2 password');
     }
+    if (opts.disableEnvCredentialFallback) return null;
     const pathFromEnv = env[OPENCODE_V2_PASSWORD_PATH_ENV_VAR];
     if (typeof pathFromEnv === 'string' && pathFromEnv.trim().length > 0) {
       return readPrivateGatewaySecretFile(pathFromEnv.trim(), 'OpenCode V2 password');
@@ -396,6 +401,8 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
   private _exitNotified = false;
   private _activeTurnId: string | null = null;
   private _activeItemId: string | null = null;
+  private _lastCompletedTurnId: string | null = null;
+  private _pendingClientTurnId: string | null = null;
   private _lastStopReason: string | null = null;
   private _eventSeq = 0;
   private _turnText = { text: '', bytes: 0 };
@@ -413,10 +420,14 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
     sanitizeOpts: RelayV2SanitizeOpts;
     beforeEmitStdout?: () => boolean;
     timeoutMs: number;
+    initialRunningTurn?: boolean;
+    initialTurnStateUncertain?: boolean;
     onEvent: (ev: RelayV2DriverEmittedEvent) => void;
     onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; fenced: boolean; transportOnly?: boolean }) => void;
   }) {
     this.sessionId = params.sessionId;
+    this._runningTurn = Boolean(params.initialRunningTurn);
+    this._turnStateUncertain = Boolean(params.initialTurnStateUncertain);
     this._nativeSessionId = params.nativeSessionId;
     this.serverVersion = params.serverVersion;
     this.negotiatedProtocolVersion = 'opencode-v2/' + params.serverVersion;
@@ -503,6 +514,10 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
     this.streamSanitizer = new RelayV2StreamSanitizer(this.sanitizeOpts);
     this._runningTurn = false;
     this._turnStateUncertain = false;
+    this._lastCompletedTurnId = turnId;
+    this._activeTurnId = null;
+    this._activeItemId = null;
+    this._pendingClientTurnId = null;
     this._lastStopReason = stopReason;
     this.emitNormalized({
       kind: 'session.state',
@@ -512,6 +527,16 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
     });
     const waiters = this._turnWaiters.splice(0, this._turnWaiters.length);
     for (const w of waiters) w.resolve({ stopReason, turnId });
+  }
+
+  private beginTurn(turnId: string | null, itemId?: string | null, clientPending = false): void {
+    this._turnText = { text: '', bytes: 0 };
+    this.streamSanitizer = new RelayV2StreamSanitizer(this.sanitizeOpts);
+    this._activeTurnId = turnId;
+    this._activeItemId = itemId ?? null;
+    this._pendingClientTurnId = clientPending ? turnId : null;
+    this._runningTurn = true;
+    this._turnStateUncertain = false;
   }
 
   handleSseEvent(ev: PinnedSseEvent): void {
@@ -564,10 +589,15 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
             : typeof part.text === 'string'
               ? part.text
               : '';
-      if (typeof props.turn_id === 'string') this._activeTurnId = props.turn_id;
-      if (typeof props.message_id === 'string') this._activeItemId = props.message_id;
-      else if (typeof part.id === 'string') this._activeItemId = part.id;
-      this._runningTurn = true;
+      const inTurn = typeof props.turn_id === 'string' ? props.turn_id : null;
+      const inItem = typeof props.message_id === 'string' ? props.message_id : typeof part.id === 'string' ? part.id : null;
+      const adopting = Boolean(inTurn && this._pendingClientTurnId && this._activeTurnId === this._pendingClientTurnId);
+      if (!this._runningTurn || (inTurn && this._activeTurnId && inTurn !== this._activeTurnId && !adopting)) {
+        this.beginTurn(inTurn ?? this._activeTurnId, inItem);
+      } else {
+        if (inTurn) { this._activeTurnId = inTurn; this._pendingClientTurnId = null; }
+        if (inItem) this._activeItemId = inItem;
+      }
       if (delta.length > 0) {
         const pushed = this.streamSanitizer.push(delta);
         if (pushed.emit.length > 0) {
@@ -698,11 +728,13 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
   async startInitialPrompt(text: string, opts: { turnId?: string; timeoutMs?: number } = {}): Promise<void> {
     if (!this._alive) throw new Error('OpenCodeV2Session is closed');
     const turnId = opts.turnId ?? 'turn_' + randomUUID().slice(0, 12);
-    this._turnText = { text: '', bytes: 0 };
-    this.streamSanitizer = new RelayV2StreamSanitizer(this.sanitizeOpts);
-    this._activeTurnId = turnId;
-    this._activeItemId = 'msg_' + turnId;
-    this._runningTurn = true;
+    this.beginTurn(turnId, null, true);
+    this.emitNormalized({
+      kind: 'session.state',
+      turn_id: turnId,
+      item_id: null,
+      payload: { status: 'running', native_session_id: this._nativeSessionId },
+    });
     const path = '/api/session/' + encodeURIComponent(this._nativeSessionId) + '/prompt';
     let res: { statusCode: number; json: Record<string, unknown> | null; raw: string };
     try {
@@ -729,19 +761,16 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
       throw err;
     }
     this._turnStateUncertain = false;
-    this.emitNormalized({
-      kind: 'session.state',
-      turn_id: turnId,
-      item_id: null,
-      payload: { status: 'running', native_session_id: this._nativeSessionId },
-    });
     const serverTurnId =
       typeof res.json?.turnId === 'string'
         ? res.json.turnId
         : typeof res.json?.turn_id === 'string'
           ? res.json.turn_id
           : null;
-    if (serverTurnId) this._activeTurnId = serverTurnId;
+    if (serverTurnId && this._runningTurn && this._activeTurnId === turnId) {
+      this._activeTurnId = serverTurnId;
+      this._pendingClientTurnId = null;
+    }
   }
 
   async sendPromptTurn(
@@ -790,6 +819,13 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
     if (mode === 'interrupt_and_steer') {
       const turnId = opts.turnId ?? 'turn_' + randomUUID().slice(0, 12);
       const path = '/api/session/' + encodeURIComponent(this._nativeSessionId) + '/interrupt?resume=true';
+      this.beginTurn(turnId, null, true);
+      this.emitNormalized({
+        kind: 'session.state',
+        turn_id: turnId,
+        item_id: null,
+        payload: { status: 'running', interrupt_resumed: true },
+      });
       try {
         const res = await this.postJson(
           path,
@@ -803,6 +839,7 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
           opts.timeoutMs,
         );
         if (res.statusCode < 200 || res.statusCode >= 300) {
+          if (this._activeTurnId === turnId && this._turnText.bytes === 0) this._runningTurn = false;
           if (res.statusCode >= 500) this._turnStateUncertain = true;
           return {
             delivery_state: res.statusCode >= 500 ? 'outcome_unknown' : 'rejected',
@@ -817,17 +854,10 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
             : typeof res.json?.turn_id === 'string'
               ? res.json.turn_id
               : turnId;
-        this._turnText = { text: '', bytes: 0 };
-        this.streamSanitizer = new RelayV2StreamSanitizer(this.sanitizeOpts);
-        this._activeTurnId = resTurnId;
-        this._activeItemId = 'msg_' + resTurnId;
-        this._runningTurn = true;
-        this.emitNormalized({
-          kind: 'session.state',
-          turn_id: resTurnId,
-          item_id: null,
-          payload: { status: 'running', interrupt_resumed: true },
-        });
+        if (this._runningTurn && this._activeTurnId === turnId) {
+          this._activeTurnId = resTurnId;
+          this._pendingClientTurnId = null;
+        }
         return {
           delivery_state: 'applied',
           confirmed: true,
@@ -1029,9 +1059,9 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
     this._transportDisconnected = true;
     this._alive = false;
     this._runningTurn = false;
+    this.notifyExit(null, false, true);
     this._sseStream?.destroySync();
     this._sseStream = null;
-    this.notifyExit(null, false, true);
   }
 
   killImmediateSync(_reason?: string): void {
@@ -1039,9 +1069,9 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
     this._transportDisconnected = true;
     this._alive = false;
     this._runningTurn = false;
+    this.notifyExit('SIGKILL', true, true);
     this._sseStream?.destroySync();
     this._sseStream = null;
-    this.notifyExit('SIGKILL', true, true);
   }
 }
 
@@ -1054,6 +1084,7 @@ export async function startOpenCodeV2Session(opts: OpenCodeV2StartOptions): Prom
     username: opts.username,
     password: opts.password,
     passwordFile: opts.passwordFile,
+    disableEnvCredentialFallback: opts.disableEnvCredentialFallback,
     env: opts.env,
   });
   const policy = opts.policy ?? {};
@@ -1076,6 +1107,8 @@ export async function startOpenCodeV2Session(opts: OpenCodeV2StartOptions): Prom
   // 2. Create or verify existing OpenCode V2 session
   let nativeSessionId: string;
   let pinnedIp: string;
+  let initialRunningTurn = false;
+  let initialTurnStateUncertain = false;
   if (opts.nativeSessionIdToLoad) {
     const checkRes = await pinnedGatewayHttpRequest({
       url: baseUrl + '/api/session/' + encodeURIComponent(opts.nativeSessionIdToLoad) + '/message',
@@ -1088,6 +1121,10 @@ export async function startOpenCodeV2Session(opts: OpenCodeV2StartOptions): Prom
     if (checkRes.statusCode < 200 || checkRes.statusCode >= 300) {
       throw new Error('OpenCode V2 session resume failed with HTTP ' + checkRes.statusCode);
     }
+    const resumeObj = parseJsonObject(checkRes.body);
+    const resumeStatus = typeof resumeObj?.status === 'string' ? resumeObj.status : null;
+    if (resumeStatus === 'running' || resumeStatus === 'in_progress') initialRunningTurn = true;
+    else if (resumeStatus !== 'idle') initialTurnStateUncertain = true;
     nativeSessionId = opts.nativeSessionIdToLoad;
     pinnedIp = checkRes.pinnedIp;
   } else {
@@ -1140,6 +1177,8 @@ export async function startOpenCodeV2Session(opts: OpenCodeV2StartOptions): Prom
     sanitizeOpts,
     beforeEmitStdout: opts.beforeEmitStdout,
     timeoutMs,
+    initialRunningTurn,
+    initialTurnStateUncertain,
     onEvent: opts.onEvent,
     onExit: opts.onExit,
   });
@@ -1233,6 +1272,7 @@ export class OpenCodeV2Driver implements SessionDriverAdapter {
       username: this.opts.username,
       password: this.opts.password,
       passwordFile: this.opts.passwordFile,
+      disableEnvCredentialFallback: this.opts.disableEnvCredentialFallback,
       title: req.title,
       initialPrompt: req.prompt,
       nativeSessionIdToLoad,

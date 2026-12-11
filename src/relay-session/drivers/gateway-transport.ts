@@ -106,6 +106,18 @@ export function buildD1GatewayNetGuardPolicy(opts: GatewayTransportPolicyOptions
 
 const SHA256_HEX64_RE = /^[0-9a-f]{64}$/;
 const MAX_CHUNK_HEADER_BYTES = 4096;
+export const GATEWAY_MAX_BOOT_BUFFERED_FRAMES = 512;
+export const GATEWAY_MAX_BOOT_BUFFERED_BYTES = 2 * 1024 * 1024;
+
+/** Append a buffered handshake/boot frame with strict frame-count and aggregate byte caps. */
+export function pushBoundedBootFrame(buf: string[], state: { bytes: number }, raw: string): void {
+  const b = Buffer.byteLength(raw, 'utf8');
+  if (buf.length >= GATEWAY_MAX_BOOT_BUFFERED_FRAMES || state.bytes + b > GATEWAY_MAX_BOOT_BUFFERED_BYTES) {
+    throw new Error('gateway_boot_buffer_overflow');
+  }
+  buf.push(raw);
+  state.bytes += b;
+}
 
 /** Normalize driver approval payload into Core's exact RFC 8785 JCS schema; fail closed on missing required fields. */
 export function normalizeGatewayApprovalAction(
@@ -117,10 +129,11 @@ export function normalizeGatewayApprovalAction(
     ? (params.action as Record<string, unknown>)
     : params;
   if (actionKind === 'command') {
+    const shell = typeof raw.shell === 'string' && raw.shell.trim().length > 0 ? raw.shell.trim() : 'sh';
     const argv = Array.isArray(raw.argv) && raw.argv.length > 0 && raw.argv.every((x) => typeof x === 'string' && x.length > 0)
       ? [...(raw.argv as string[])]
       : typeof raw.command === 'string' && raw.command.trim().length > 0
-        ? raw.command.trim().split(/\s+/)
+        ? [shell, '-c', raw.command]
         : null;
     if (!argv) throw new Error('invalid_gateway_approval_command_argv');
     const cwd_rel = typeof raw.cwd_rel === 'string' && raw.cwd_rel.length > 0 ? raw.cwd_rel : '.';

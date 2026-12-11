@@ -709,6 +709,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
           workspaceHandle: cmd.session.workspace_handle ?? 'default',
           leaseEpoch: cmd.expected_epoch,
           workerIncarnationId: ctx.workerIncarnationId,
+          idempotencyKey: handoffId,
           approvalPolicy: cmd.session.approval_policy,
           sanitizeOpts: { allowedWorkspaceRoots: [cwd] },
           beforeEmitStdout: () => ctx.selfFence.checkSessionSync(cmd.session_id),

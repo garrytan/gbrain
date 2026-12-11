@@ -711,7 +711,7 @@ export function applyFenceBAckInTx(
         idem,
         sha256Hex(idem),
         ctx.leaseEpoch,
-        JSON.stringify({ reason: 'command_outcome_unknown', command_id: ctx.commandId }),
+        JSON.stringify({ reason: 'command_outcome_unknown', command_id: ctx.commandId, command_idempotency_key: ctx.cmd.idempotency_key }),
         ctx.nowIso,
         ctx.nowIso,
         new Date(ctx.nowMs + 300_000).toISOString(),
