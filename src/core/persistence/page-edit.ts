@@ -1441,3 +1441,16 @@ export async function editLockedPage(engine: BrainEngine, row: WriteRequest, sna
     ? applyPageEdits(snapshot.page, snapshot.tags, remoteView, target.edits, target.within, omitRows, undefined, hiddenSources)
     : applyPageSectionEdit(snapshot.page, snapshot.tags, remoteView, target.section, omitRows, undefined, hiddenSources);
 }
+
+/**
+ * A remote whole-page put_page replaces every byte, so it cannot carry the citation blocks its writer's read dropped
+ * (get_page hides them); writing a partial view back would delete them. It is refused while the page holds a block
+ * the stored writer cannot read, whatever the content holds, so a guessed copy confirms nothing. edit_page keeps them.
+ */
+export async function assertWholeReplaceSeesHidden(engine: BrainEngine, row: WriteRequest, page: { compiled_truth?: string | null; timeline?: string | null }) {
+  if (!row.authority.remote) return;
+  const hidden = await withCallerAccess(await storedWriterCallerAccess(engine, row.authority), () => hiddenEditSources(engine, row.source_id, page));
+  if (hidden.size === 0) return;
+  throw new OperationError('invalid_params', `put_page: ${row.slug} cites pages this caller cannot read, and a whole-page replace would delete those citations. Nothing was written.`,
+    'Change the page with edit_page, which keeps the citations you cannot read in place.');
+}

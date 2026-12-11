@@ -57,7 +57,7 @@ const INLINE_SECRETS = [INLINE_ONE, INLINE_WRAP, MARKER_BULLET, HIDDEN, material
 
 // The parser context around a hidden block is editable text: its newline, an opening fence or comment above it.
 const CONTEXT_SECTION_BODY = `# Context section\n\n## Notes\n\nnotes one\n\n## Details\n\nsection body one\n\n${citation('2026-05-02', SECRET)}\n  canary context continuation\n\nsection body two\n`;
-const CONTEXT_SLUGS = ['people/editpath-context-newline', 'people/editpath-context-fence', 'people/editpath-context-takes', 'people/editpath-context-benign', 'people/editpath-guess-right', 'people/editpath-guess-wrong'];
+const CONTEXT_SLUGS = ['people/editpath-context-newline', 'people/editpath-context-fence', 'people/editpath-context-takes', 'people/editpath-context-benign', 'people/editpath-guess-right', 'people/editpath-guess-wrong', 'people/editpath-put-unlisted', 'people/editpath-put-reader'];
 // A caller who guesses a hidden block exactly and writes that copy elsewhere must learn nothing: the original block
 // must still read as itself, where it was, so a right guess and a wrong guess get the same refusal.
 const HIDDEN_BLOCK = `${citation('2026-01-05', SECRET)}\n  canary indented continuation line`;
@@ -310,6 +310,42 @@ for (const kind of testBackends()) {
     expect(refused.text).toContain('citation');
     const stored = await local(engine, 'get_page', { slug: 'notes/editpath-chat', include_content: true });
     expect((stored.body as { content: string }).content).toContain(citation('2026-03-07', SECRET));
+  }, 180_000);
+
+  // A whole-page put_page cannot carry blocks its writer's read dropped, so a partial view written back would delete
+  // them. The write is refused whatever the content holds (a guessed copy too, so it confirms no guess); a writer who
+  // reads every cited page still replaces the page.
+  test(`a whole-page put_page after a partial get_page view is refused and keeps the hidden blocks (${kind})`, async () => {
+    const slug = 'people/editpath-put-unlisted';
+    const read = await remote(engine, unlisted, 'get_page', { slug, include_content: true });
+    const { content: seen, revision } = read.body as { content: string; revision: string };
+    expect(seen).not.toContain(SECRET);
+    expect(seen).toContain('public alpha');
+    const attempts = [seen.replace('public alpha', 'public ALPHA'), seen.replace('public alpha', `public alpha\n\n${HIDDEN_BLOCK}`),
+      seen.replace('public alpha', `public alpha\n\n${WRONG_BLOCK}`)];
+    const refusals: string[] = [];
+    for (const [i, content] of attempts.entries()) {
+      const out = await remote(engine, unlisted, 'put_page', { slug, expected_revision: revision, request_id: `editpath-put-${kind}-${i}`, content });
+      expect(out.isError).toBe(true);
+      expect(out.body.error).toBe('invalid_params');
+      expect(out.text).toContain('cannot read');
+      expect(out.text).not.toContain(SECRET);
+      refusals.push(String((out.body as { message?: string }).message ?? out.text));
+    }
+    expect(new Set(refusals).size).toBe(1);
+    const stored = await local(engine, 'get_page', { slug, include_content: true });
+    expect((stored.body as { content: string }).content).toContain(HIDDEN_BLOCK);
+    expect((stored.body as { content: string }).content).not.toContain('public ALPHA');
+    // A writer who reads the cited page sees the whole body, and its whole-page replace still lands.
+    const full = await remote(engine, reader, 'get_page', { slug: 'people/editpath-put-reader', include_content: true });
+    const fullBody = full.body as { content: string; revision: string };
+    expect(fullBody.content).toContain(SECRET);
+    const ok = await remote(engine, reader, 'put_page', { slug: 'people/editpath-put-reader', expected_revision: fullBody.revision,
+      request_id: `editpath-put-reader-${kind}`, content: fullBody.content.replace('public alpha', 'public ALPHA') });
+    expect(ok.isError).toBe(false);
+    const after = await local(engine, 'get_page', { slug: 'people/editpath-put-reader', include_content: true });
+    expect((after.body as { content: string }).content).toContain('public ALPHA');
+    expect((after.body as { content: string }).content).toContain(HIDDEN_BLOCK);
   }, 180_000);
 
   test(`the edit view hides an inline hidden paragraph, a wrapped one, and the marker above a hidden bullet (${kind})`, async () => {
