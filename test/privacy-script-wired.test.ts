@@ -160,11 +160,22 @@ describe('check-privacy.sh', () => {
       expect(r.stderr).not.toContain(compact11);
       expect(r.stderr).not.toContain(formatted);
 
-      writeFileSync(join(root, 'recipes/bad.md'), `Call ${formatted}\n`);
-      expect(spawnSync('git', ['add', 'recipes/bad.md'], { cwd: root }).status).toBe(0);
+      // Overwriting the working tree without re-staging must NOT hide a staged phone number.
+      writeFileSync(join(root, 'test/bad.test.ts'), 'const redacted = "415-555-0199";\n');
+      const rStagedStillFails = runPrivacy(root, ['--staged']);
+      expect(rStagedStillFails.status).toBe(1);
+      expect(rStagedStillFails.stderr).toContain('HARDCODED US PHONE NUMBER in test/bad.test.ts (line(s): 1,2,3)');
+      expect(spawnSync('git', ['add', 'test/bad.test.ts'], { cwd: root }).status).toBe(0);
+      expect(runPrivacy(root, ['--staged']).status).toBe(0);
+
+      // JSONL and NDJSON fixtures under test/ and recipes/ are also scanned.
+      writeFileSync(join(root, 'test/fixtures/chat.jsonl'), `{"phone":"${formatted}"}\n`);
+      writeFileSync(join(root, 'recipes/stream.ndjson'), `{"phone":"${compact11}"}\n`);
+      expect(spawnSync('git', ['add', 'test/fixtures/chat.jsonl', 'recipes/stream.ndjson'], { cwd: root }).status).toBe(0);
       const r2 = runPrivacy(root);
       expect(r2.status).toBe(1);
-      expect(r2.stderr).toContain('HARDCODED US PHONE NUMBER in recipes/bad.md (line(s): 1)');
+      expect(r2.stderr).toContain('HARDCODED US PHONE NUMBER in test/fixtures/chat.jsonl (line(s): 1)');
+      expect(r2.stderr).toContain('HARDCODED US PHONE NUMBER in recipes/stream.ndjson (line(s): 1)');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
