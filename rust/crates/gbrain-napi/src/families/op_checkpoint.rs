@@ -7,7 +7,7 @@ use napi_derive::napi;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::store_binding::{Brain, required};
+use crate::store_binding::{Brain, arg, required};
 use gbrain_store::persistence::{SyncImportPageQuery, SyncImportPageWindow};
 
 /// One row of `writeOpCheckpointRecords(op, rows)`.
@@ -315,16 +315,19 @@ impl Brain {
         })
     }
 
-    /// `readRepairBusyRows(sourceId, incarnation)`.
+    /// `readRepairBusyRows(sourceId, incarnation, opts)`.
     #[napi]
     pub fn read_repair_busy_rows<'env>(
         &self,
         env: &'env Env,
         source_id: String,
         incarnation: String,
+        opts: Option<Value>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_repair_busy_rows(&source_id, &incarnation)
+            let opts: gbrain_store::repair_plan_scans::RepairBusyOptions =
+                arg(opts, "readRepairBusyRows opts")?;
+            s.read_repair_busy_rows(&source_id, &incarnation, &opts)
         })
     }
 

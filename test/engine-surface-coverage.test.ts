@@ -62,6 +62,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // Real c1 reads: engine-parity/part7b-74-c1.test.ts.
   'readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt',
   // part7b-74-c2
+  'readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds',
   // part7b-76
   'countPageChunks', 'countPendingProjectionPages', 'probeTargetRows', 'projectionRebuildProgress', 'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readRetirementHop', 'readStoredSlugSpellings', 'readWindowChunk', 'resolveFrozenHits',
   // Real C1 reads: engine-parity/c1-count-bindings.test.ts and c1-privacy-bindings.test.ts.

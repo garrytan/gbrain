@@ -9,6 +9,7 @@ mod common;
 use common::{TempDir, open};
 use gbrain_store::Store;
 use gbrain_store::page_body::*;
+use gbrain_store::repair_plan_scans::RepairBusyOptions;
 use gbrain_store::sources::SourceInput;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -353,7 +354,11 @@ fn busy_rows_read_cursor_text_and_held_paths() {
             .unwrap();
     };
     let cursor = |run: &str, done: Value| json!([{"runId": run, "index": 3, "sourceId": "a-src", "incarnation": a, "done": done}]);
-    let busy = |source_id: &str, inc: &str| store.read_repair_busy_rows(source_id, inc).unwrap();
+    let busy = |source_id: &str, inc: &str| {
+        store
+            .read_repair_busy_rows(source_id, inc, &Default::default())
+            .unwrap()
+    };
     put(
         "sync-hold",
         "h1",
@@ -479,4 +484,68 @@ fn an_op_checkpoint_inserts_once_and_replaces_only_at_its_version() {
     );
     let kept = store.read_op_checkpoint_record(op, "fp", None).unwrap();
     assert_eq!(kept["completed_keys"], json!([{ "v": 2 }]));
+}
+
+#[test]
+fn busy_requests_honour_the_excluded_ids_and_the_sync_only_queued_filter() {
+    let dir = TempDir::new("repair-busy-requests");
+    let store = open(&dir);
+    let inc = source(&store, "a-src", json!({}));
+    store.lock_persistence_counters(&["brain".into()]).unwrap();
+    let admit = |n: u8, slug: &str, operation: &str, intent: Value| {
+        store
+            .insert_write_request(
+                &serde_json::from_value(json!({
+                    "principalKind": "local_cli", "principalId": "busy",
+                    "requestId": format!("b0000000-0000-4000-8000-0000000000b{n}"),
+                    "operation": operation, "sourceId": "a-src", "sourceIncarnation": inc,
+                    "slug": slug, "digest": "d", "intent": intent, "authority": {},
+                    "intentBytes": 10, "terminalReservation": 4096, "targetKind": "page",
+                    "protocolVersion": 1, "admitterVersion": "v", "counterKeys": ["brain"],
+                    "state": "queued",
+                }))
+                .unwrap(),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let plain = admit(1, "notes/plain", "put_page", json!({"path": "plain.md"}));
+    admit(2, "notes/job", "submit_job", json!({}));
+    admit(
+        3,
+        "notes/sync",
+        "put_page",
+        json!({"kind": "managed_sync_import"}),
+    );
+    admit(
+        4,
+        "notes/rename",
+        "put_page",
+        json!({"renameFrom": {"slug": "notes/old", "sourcePath": "old.md"}}),
+    );
+    let slugs = |opts: &RepairBusyOptions| -> Vec<String> {
+        store
+            .read_repair_busy_rows("a-src", &inc, opts)
+            .unwrap()
+            .pending
+            .into_iter()
+            .map(|p| p.slug.unwrap())
+            .collect()
+    };
+    let all = ["notes/plain", "notes/job", "notes/sync", "notes/rename"];
+    assert_eq!(slugs(&Default::default()), all);
+    assert_eq!(
+        slugs(&RepairBusyOptions {
+            ignore_non_sync_queued: true,
+            ..Default::default()
+        }),
+        &all[1..]
+    );
+    let excluded = RepairBusyOptions {
+        exclude_ids: vec![plain.to_uppercase()],
+        ..Default::default()
+    };
+    assert_eq!(slugs(&excluded), &all[1..]);
 }
