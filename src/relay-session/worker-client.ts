@@ -38,6 +38,17 @@ import {
   resolveDefaultRelayV2Dir,
   resolveDefaultRelayV2SecretPath,
 } from './paths.ts';
+import {
+  execWorkerHandoffAbort,
+  execWorkerHandoffActivate,
+  execWorkerHandoffExport,
+  execWorkerHandoffStage,
+  type ActivatedHandoffEntry,
+  type ActiveFenceCHandoffEntry,
+  type HandoffWorkerContext,
+  type StagedHandoffEntry,
+} from './handoff-worker.ts';
+import { validatePinnedGitRemoteUrl, validateRemoteName } from './handoff-git.ts';
 import { sha256Hex } from './store-rows.ts';
 import type {
   RelayV2ApprovalDecision,
@@ -53,8 +64,18 @@ import {
   sendWorkerUdsRequest,
 } from './worker-uds.ts';
 
-export const RELAY_V2_WORKER_HEARTBEAT_INTERVAL_MS = 5_000;
-export const RELAY_V2_WORKER_SELF_FENCE_MS = 20_000;
+import {
+  RELAY_V2_WORKER_HEARTBEAT_INTERVAL_MS,
+  RELAY_V2_WORKER_SELF_FENCE_MS,
+  WorkerSelfFenceMonitor,
+  type SelfFenceMonitorOptions,
+} from './worker-self-fence.ts';
+export {
+  RELAY_V2_WORKER_HEARTBEAT_INTERVAL_MS,
+  RELAY_V2_WORKER_SELF_FENCE_MS,
+  WorkerSelfFenceMonitor,
+  type SelfFenceMonitorOptions,
+};
 export const RELAY_V2_WORKER_PULL_WAIT_MS = 15_000;
 export const RELAY_V2_ARTIFACT_CHUNK_BYTES = 200 * 1024;
 
@@ -66,6 +87,7 @@ export interface WorkerRepoEntry {
   handle: string;
   root: string;
   description?: string;
+  pinned_push_remotes?: Record<string, string>;
   added_at: string;
 }
 
@@ -201,25 +223,32 @@ export function saveWorkerConfig(
 export function addWorkerRepo(
   handle: string,
   rawRoot: string,
-  opts: { description?: string; configPath?: string; env?: Record<string, string | undefined> } = {},
+  opts: { description?: string; pinnedPushRemotes?: Record<string, string>; allowLoopbackHttpForTest?: boolean; configPath?: string; env?: Record<string, string | undefined> } = {},
 ): WorkerRepoEntry {
   const cleanHandle = handle.trim();
-  if (!REPO_HANDLE_RE.test(cleanHandle)) {
-    throw new Error(`Invalid repo handle '${handle}': must match [A-Za-z0-9._-]{1,64}`);
-  }
+  if (!REPO_HANDLE_RE.test(cleanHandle)) throw new Error(`Invalid repo handle '${handle}': must match [A-Za-z0-9._-]{1,64}`);
   const absRoot = realpathSync(resolve(rawRoot));
-  const st = statSync(absRoot);
-  if (!st.isDirectory()) {
-    throw new Error(`Repo path is not a directory: ${absRoot}`);
-  }
-  // Containment check handles POSIX '/' root and ancestor/descendant overlap cleanly.
+  if (!statSync(absRoot).isDirectory()) throw new Error(`Repo path is not a directory: ${absRoot}`);
   assertWorktreeRootOutsideRelayDir(absRoot, resolveDefaultRelayV2Dir(opts.env));
-
+  let pinned: Record<string, string> | undefined;
+  if (opts.pinnedPushRemotes) {
+    pinned = {};
+    for (const [rName, rUrl] of Object.entries(opts.pinnedPushRemotes)) {
+      if (!validateRemoteName(rName)) throw new Error(`Invalid git remote name '${rName}'`);
+      const v = validatePinnedGitRemoteUrl(rUrl);
+      if (!v.ok) throw new Error(`Invalid pinned push remote '${rName}': ${v.reason}`);
+      if (v.allowLoopbackHttp && !opts.allowLoopbackHttpForTest) {
+        throw new Error(`Refusing plaintext loopback HTTP git remote '${rName}' outside tests; use https:// or SSH`);
+      }
+      pinned[rName] = rUrl.trim();
+    }
+  }
   const cfg = loadWorkerConfig(opts);
   const entry: WorkerRepoEntry = {
     handle: cleanHandle,
     root: absRoot,
     ...(opts.description ? { description: opts.description } : {}),
+    ...(pinned && Object.keys(pinned).length > 0 ? { pinned_push_remotes: pinned } : {}),
     added_at: new Date().toISOString(),
   };
   cfg.repos[cleanHandle] = entry;
@@ -467,89 +496,7 @@ export class RelayV2WorkerRpcClient {
   }
 }
 
-// ── Wall-Clock Self-Fence Monitor (5s Heartbeat / 20s Self-Fence < 30s TTL) ──
-
-export interface SelfFenceMonitorOptions {
-  selfFenceMs?: number;
-  now?: () => number;
-  onFenceSession: (sessionId: string, reason: string) => void;
-}
-
-export class WorkerSelfFenceMonitor {
-  private readonly selfFenceMs: number;
-  private readonly now: () => number;
-  private readonly onFenceSession: (sessionId: string, reason: string) => void;
-  private readonly sessions = new Map<string, { lastConfirmedWallMs: number; fenced: boolean }>();
-  private lastWorkerHeartbeatWallMs: number;
-
-  constructor(opts: SelfFenceMonitorOptions) {
-    this.selfFenceMs = opts.selfFenceMs ?? RELAY_V2_WORKER_SELF_FENCE_MS;
-    this.now = opts.now ?? Date.now;
-    this.onFenceSession = opts.onFenceSession;
-    this.lastWorkerHeartbeatWallMs = this.now();
-  }
-
-  trackSession(sessionId: string, nowMs: number = this.now()): void {
-    this.sessions.set(sessionId, { lastConfirmedWallMs: nowMs, fenced: false });
-  }
-
-  untrackSession(sessionId: string): void {
-    this.sessions.delete(sessionId);
-  }
-
-  recordHeartbeatSuccess(confirmedSessionIds: readonly string[], nowMs: number = this.now()): void {
-    this.lastWorkerHeartbeatWallMs = nowMs;
-    for (const sid of confirmedSessionIds) {
-      const entry = this.sessions.get(sid);
-      if (entry && !entry.fenced) {
-        entry.lastConfirmedWallMs = nowMs;
-      }
-    }
-  }
-
-  markFenced(sessionId: string, reason: string): void {
-    const entry = this.sessions.get(sessionId);
-    if (entry?.fenced) return;
-    if (entry) entry.fenced = true;
-    this.onFenceSession(sessionId, reason);
-  }
-
-  /**
-   * Synchronous wall-clock check executed BEFORE emitting ANY stdout byte
-   * (handles SIGSTOP/SIGCONT or host sleep/wake immediately on the first tick!).
-   */
-  checkSessionSync(sessionId: string): boolean {
-    const entry = this.sessions.get(sessionId);
-    if (!entry) return true;
-    if (entry.fenced) return false;
-    const elapsed = this.now() - entry.lastConfirmedWallMs;
-    if (elapsed >= this.selfFenceMs) {
-      entry.fenced = true;
-      this.onFenceSession(sessionId, `wall_clock_self_fence_exceeded_${elapsed}ms`);
-      return false;
-    }
-    return true;
-  }
-
-  /** Sweep all tracked sessions against wall clock (e.g., immediately after sleep/SIGCONT). */
-  sweepAll(): string[] {
-    const fencedNow: string[] = [];
-    const cur = this.now();
-    for (const [sid, entry] of this.sessions) {
-      if (entry.fenced) continue;
-      if (cur - entry.lastConfirmedWallMs >= this.selfFenceMs) {
-        entry.fenced = true;
-        fencedNow.push(sid);
-        this.onFenceSession(sid, `wall_clock_self_fence_exceeded_${cur - entry.lastConfirmedWallMs}ms`);
-      }
-    }
-    return fencedNow;
-  }
-
-  getLastWorkerHeartbeatWallMs(): number {
-    return this.lastWorkerHeartbeatWallMs;
-  }
-}
+// Wall-clock self-fence monitor lives in ./worker-self-fence.ts (re-exported above).
 
 // ── Worker Daemon Runtime ────────────────────────────────────────────────────
 
@@ -582,6 +529,7 @@ interface ManagedSession {
   leaseEpoch: number;
   harnessId: string;
   driverId: string;
+  cwd: string;
   session: RelayV2ManagedSession;
   pendingEvents: RelayV2DriverEmittedEvent[];
   flushPromise: Promise<void> | null;
@@ -615,6 +563,7 @@ export interface RelayV2WorkerDaemonOptions {
   selfFenceMs?: number;
   pullWaitMs?: number;
   liveProbe?: boolean;
+  allowLoopbackHttpGitRemote?: boolean;
   now?: () => number;
   onLog?: (msg: string) => void;
 }
@@ -629,12 +578,16 @@ export class RelayV2WorkerDaemon {
   private readonly sessions = new Map<string, ManagedSession>();
   private readonly startingSessions = new Map<string, number>();
   private readonly locallyTerminatedSessions = new Map<string, number>();
+  private readonly activeHandoffExports = new Map<string, { leaseEpoch: number; handoffId: string }>();
+  private readonly activeFenceCHandoffs = new Map<string, ActiveFenceCHandoffEntry>();
+  private readonly stagedHandoffs = new Map<string, StagedHandoffEntry>();
+  private readonly activatedHandoffs = new Map<string, ActivatedHandoffEntry>();
   private readonly stopping = new AbortController();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private fenceSweepTimer: ReturnType<typeof setInterval> | null = null;
   private pullLoopPromise: Promise<void> | null = null;
   private probedDrivers: RelayV2DriverDescriptor[] = [];
-  private registeredRepos = new Map<string, string>();
+  private registeredRepos = new Map<string, WorkerRepoEntry>();
   private started = false;
 
   constructor(opts: RelayV2WorkerDaemonOptions) {
@@ -699,12 +652,11 @@ export class RelayV2WorkerDaemon {
       if (r && typeof r.root === 'string') {
         try {
           const canon = realpathSync(r.root);
-          if (canon === r.root) this.registeredRepos.set(h, canon);
-        } catch { // silent-read-ok: skip missing repo roots at registration time
-        }
+          if (canon === r.root) this.registeredRepos.set(h, { ...r, root: canon });
+        } catch { /* silent-read-ok */ }
       }
     }
-    const allowedRoots = [...new Set(this.registeredRepos.values())];
+    const allowedRoots = [...new Set([...this.registeredRepos.values()].map((e) => e.root))];
     const availableDrivers = this.probedDrivers.filter((d) => d.available);
     const harnesses = [...new Set(availableDrivers.map((d) => d.harness_id))];
 
@@ -773,11 +725,11 @@ export class RelayV2WorkerDaemon {
   async sendHeartbeatOnce(): Promise<boolean> {
     if (this.stopping.signal.aborted) return false;
     this.selfFence.sweepAll();
-    const sessionEntries = [
-      ...[...this.sessions.values()].map((m) => ({ session_id: m.sessionId, lease_epoch: m.leaseEpoch, kind: 'active' })),
-      ...[...this.startingSessions.entries()]
-        .filter(([sid]) => !this.sessions.has(sid))
-        .map(([sid, epoch]) => ({ session_id: sid, lease_epoch: epoch, kind: 'active' })),
+    const sessionEntries: Array<Record<string, unknown>> = [
+      ...[...this.sessions.values()].filter((m) => !this.activeFenceCHandoffs.has(m.sessionId)).map((m) => ({ session_id: m.sessionId, lease_epoch: m.leaseEpoch, kind: 'active' })),
+      ...[...this.startingSessions.entries()].filter(([sid]) => !this.sessions.has(sid)).map(([sid, epoch]) => ({ session_id: sid, lease_epoch: epoch, kind: 'active' })),
+      ...[...this.activeHandoffExports.entries()].filter(([sid]) => !this.sessions.has(sid)).map(([sid, h]) => ({ session_id: sid, lease_epoch: h.leaseEpoch, kind: 'active' })),
+      ...[...this.activeFenceCHandoffs.entries()].map(([sid, h]) => ({ session_id: sid, lease_epoch: h.leaseEpoch, kind: h.kind, command_id: h.commandId, attempt_token: h.attemptToken })),
     ];
     const sentWallMs = this.now();
     const res = await this.opts.rpc.heartbeat({
@@ -804,12 +756,37 @@ export class RelayV2WorkerDaemon {
       sessions?: Array<{ session_id: string; accepted: boolean; fenced_reason?: string }>;
       kill_session_ids?: string[];
     };
+    const sentKindBySid = new Map<string, { kind: string; commandId?: string }>();
+    for (const entry of sessionEntries) {
+      if (typeof entry.session_id === 'string' && typeof entry.kind === 'string') {
+        sentKindBySid.set(entry.session_id, {
+          kind: entry.kind,
+          commandId: typeof entry.command_id === 'string' ? entry.command_id : undefined,
+        });
+      }
+    }
     const acceptedIds: string[] = [];
     for (const s of data.sessions ?? []) {
-      if (s.accepted) acceptedIds.push(s.session_id);
-      else if (s.fenced_reason !== 'session_reconciling') this.selfFence.markFenced(s.session_id, s.fenced_reason ?? 'core_fenced');
+      if (s.accepted) {
+        acceptedIds.push(s.session_id);
+        continue;
+      }
+      if (s.fenced_reason === 'session_reconciling') continue;
+      const sent = sentKindBySid.get(s.session_id);
+      if (sent && (sent.kind === 'handoff_stage' || sent.kind === 'handoff_abort')) {
+        // Staging/abort heartbeats never own a live child; ignore stale responses after handoff_activate has started.
+        continue;
+      }
+      if (sent && sent.kind === 'handoff_activate') {
+        const currentFenceC = this.activeFenceCHandoffs.get(s.session_id);
+        if (currentFenceC && sent.commandId && currentFenceC.commandId !== sent.commandId) continue;
+        if (!currentFenceC && this.sessions.has(s.session_id)) continue;
+      }
+      this.selfFence.markFenced(s.session_id, s.fenced_reason ?? 'core_fenced');
     }
     for (const killSid of data.kill_session_ids ?? []) {
+      const sent = sentKindBySid.get(killSid);
+      if (sent && (sent.kind === 'handoff_stage' || sent.kind === 'handoff_abort')) continue;
       this.selfFence.markFenced(killSid, 'core_kill_instruction');
     }
     // Anchor wall-clock renewal at sentWallMs (conservative lower bound before Core minted its TTL).
@@ -899,12 +876,11 @@ export class RelayV2WorkerDaemon {
       case 'reconcile':
         await this.execReconcileCommand(cmd);
         return;
-      case 'resume':
-        await this.execResumeCommand(cmd);
-        return;
-      case 'handoff_abort':
-        await this.ackCmd(cmd, { outcome: 'applied', native_receipt: { aborted: true } });
-        return;
+      case 'resume': await this.execResumeCommand(cmd); return;
+      case 'handoff_export': await execWorkerHandoffExport(this.buildHandoffCtx(), cmd); return;
+      case 'handoff_stage': await execWorkerHandoffStage(this.buildHandoffCtx(), cmd); return;
+      case 'handoff_activate': await execWorkerHandoffActivate(this.buildHandoffCtx(), cmd); return;
+      case 'handoff_abort': await execWorkerHandoffAbort(this.buildHandoffCtx(), cmd); return;
       default:
         await this.ackCmd(cmd, { outcome: 'rejected', error_code: `unsupported_command_${cmd.kind}` });
     }
@@ -922,21 +898,27 @@ export class RelayV2WorkerDaemon {
     });
   }
 
+  private resolveWorkspaceEntry(handle: string | null): { root: string; entry?: WorkerRepoEntry } | null {
+    const entry = (handle && this.registeredRepos.get(handle)) || ((!handle || handle === 'default') && this.registeredRepos.size === 1 ? [...this.registeredRepos.values()][0] : undefined);
+    if (!entry) return null;
+    try { const real = realpathSync(entry.root); return real === entry.root ? { root: real, entry } : null; } catch { return null; }
+  }
+
   private resolveWorkspaceRoot(handle: string | null): string | null {
-    // Resolve strictly from the Core-approved registered repo map pinned at register()!
-    let pinnedRoot: string | null = null;
-    if (handle && this.registeredRepos.has(handle)) {
-      pinnedRoot = this.registeredRepos.get(handle)!;
-    } else if ((!handle || handle === 'default') && this.registeredRepos.size === 1) {
-      pinnedRoot = [...this.registeredRepos.values()][0]!;
-    }
-    if (!pinnedRoot) return null;
-    try {
-      const real = realpathSync(pinnedRoot);
-      return real === pinnedRoot ? real : null;
-    } catch { // silent-read-ok: missing or swapped workspace root fails closed
-      return null;
-    }
+    return this.resolveWorkspaceEntry(handle)?.root ?? null;
+  }
+
+  private buildHandoffCtx(): HandoffWorkerContext {
+    return {
+      targetId: this.targetId, workerIncarnationId: this.workerIncarnationId, isolationLevel: this.opts.isolationLevel ?? 'same_uid_advisory',
+      allowLoopbackHttpGitRemote: this.opts.allowLoopbackHttpGitRemote === true, env: this.opts.env, rpc: this.opts.rpc, registry: this.registry,
+      selfFence: this.selfFence, stopping: this.stopping, now: this.now, probedDrivers: () => this.probedDrivers,
+      sessions: this.sessions, locallyTerminatedSessions: this.locallyTerminatedSessions, activeHandoffExports: this.activeHandoffExports,
+      activeFenceCHandoffs: this.activeFenceCHandoffs, stagedHandoffs: this.stagedHandoffs, activatedHandoffs: this.activatedHandoffs,
+      resolveWorkspaceEntry: (h) => this.resolveWorkspaceEntry(h), ackCmd: (c, x) => this.ackCmd(c, x),
+      recordLocallyTerminated: (s, e) => this.recordLocallyTerminated(s, e), enqueuePendingEvent: (m, ev) => this.enqueuePendingEvent(m, ev),
+      flushSessionEvents: (m) => this.flushSessionEvents(m), forwardApprovalRequest: (s, e, r) => this.forwardApprovalRequest(s, e, r), onLog: this.opts.onLog,
+    };
   }
 
   private async execStartCommand(cmd: PulledWorkerCommand): Promise<void> {
@@ -1002,6 +984,7 @@ export class RelayV2WorkerDaemon {
           sanitizeOpts: { allowedWorkspaceRoots: [cwd] },
           beforeEmitStdout: () => this.selfFence.checkSessionSync(cmd.session_id),
           onEvent: (ev) => {
+            if (this.activeHandoffExports.has(cmd.session_id) && ev.kind === 'session.state' && (ev.payload?.status === 'failed' || ev.payload?.status === 'completed')) return;
             if (!managedRef.current) {
               if (earlyEvents.length < 512 || ev.kind === 'session.state' || ev.kind === 'message.complete') earlyEvents.push(ev);
               return;
@@ -1033,7 +1016,7 @@ export class RelayV2WorkerDaemon {
       }
 
       const managed: ManagedSession = {
-        sessionId: cmd.session_id, leaseEpoch: cmd.expected_epoch, harnessId, driverId: session.driverId, session,
+        sessionId: cmd.session_id, leaseEpoch: cmd.expected_epoch, harnessId, driverId: session.driverId, cwd, session,
         pendingEvents: earlyEvents, flushPromise: null,
       };
       managedRef.current = managed;
@@ -1216,9 +1199,9 @@ export class RelayV2WorkerDaemon {
 
     const expectedEpoch = cmd.expected_epoch ?? cmd.session.lease_epoch;
     if (managed) {
-      this.selfFence.untrackSession(cmd.session_id);
       const stopRes = await managed.session.stopGraceful(1_500);
       if (stopRes.stopped) {
+        this.selfFence.untrackSession(cmd.session_id);
         this.recordLocallyTerminated(cmd.session_id, managed.leaseEpoch);
         this.sessions.delete(cmd.session_id);
       } else {
@@ -1257,16 +1240,23 @@ export class RelayV2WorkerDaemon {
   }
 
   private async execReconcileCommand(cmd: PulledWorkerCommand): Promise<void> {
-    const managed = this.sessions.get(cmd.session_id);
+    const rawManaged = this.sessions.get(cmd.session_id);
+    const expectedEpoch = cmd.expected_epoch ?? cmd.session.lease_epoch;
+    if (rawManaged && rawManaged.leaseEpoch !== expectedEpoch) {
+      this.selfFence.markFenced(cmd.session_id, `reconcile_epoch_mismatch_${rawManaged.leaseEpoch}_vs_${expectedEpoch}`);
+    }
+    const managed = rawManaged && rawManaged.leaseEpoch === expectedEpoch ? rawManaged : undefined;
+    const actRec = this.activatedHandoffs.get(cmd.session_id);
     const driverInfo = this.probedDrivers.find((d) => d.driver_id === cmd.session.driver_id) ?? this.probedDrivers.find((d) => d.harness_id === cmd.session.harness_id);
-    const locallyGone = this.locallyTerminatedSessions.get(cmd.session_id) === cmd.session.lease_epoch;
-    const report = managed
+    const locallyGone = this.locallyTerminatedSessions.get(cmd.session_id) === expectedEpoch;
+    const baseReport = managed
       ? managed.session.reconcile()
       : {
           outcome: (!locallyGone && cmd.session.native_session_id && (!this.opts.liveProbe || driverInfo?.supports_session_load) ? 'native_unconfirmable' : 'native_not_found') as 'native_unconfirmable' | 'native_not_found',
           native_session_id: cmd.session.native_session_id,
           pid: null, active_turn_id: null, last_stop_reason: null,
         };
+    const report = managed && actRec && actRec.leaseEpoch === expectedEpoch ? { ...baseReport, activation_confirmed: true, activation_receipt_id: actRec.activationReceiptId } : baseReport;
 
     const ackRes = await this.opts.rpc.ack({
       target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,

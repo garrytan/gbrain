@@ -1270,6 +1270,7 @@ async function handleSessionHandoff(opts: ExecuteRelayV2ToolOpts): Promise<Relay
     include_uncommitted: args.include_uncommitted !== false,
     force_interrupt: args.force_interrupt === true,
     allow_unverified_fork: args.allow_unverified_fork === true,
+    allow_sensitive_config_files: args.allow_sensitive_config_files === true,
     expected_epoch: expectedEpoch,
     idempotency_key: idempotencyKey,
     fork_prompt: forkPrompt,

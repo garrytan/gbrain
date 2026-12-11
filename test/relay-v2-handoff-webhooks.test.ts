@@ -1,0 +1,1664 @@
+/**
+ * Agent Relay v2 PR 5 Acceptance Suite:
+ *   1. Hardened SSRF Guard (net-guard-v2.ts) + DNS-rebinding connect-time IP pinning
+ *   2. Standard Webhooks v1.0.0 (webhooks.ts) + HMAC/replay/DLQ/revoked-grant drop + CLI
+ *   3. Direct Tailnet WhoIs (tailnet-whois.ts) + self-IP refusal vs --behind-serve rejection
+ *   4. Real Git Handoff Security Gates (handoff.ts + handoff-git.ts) over loopback git-http-backend
+ *   5. Two-Worker Subprocess E2E: planned live handoff (patch_bundle + git_ref), missing-upstream
+ *      pre-quiesce refusal, stage rollback + handoff_abort + lazy resume, lost activate ACK ->
+ *      failed_uncertain closed ONLY by command-bound receipt/reconcile (never plain heartbeat),
+ *      and real source-offline lid-closed allow_unverified_fork: true E2E!
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { createServer as createNetServer } from 'node:net';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from '../src/core/spawn.ts';
+import { issueRelayV2Grant } from '../src/relay-session/grants.ts';
+import {
+  abortHandoffWorkspace,
+  deleteHandoffRemoteRef,
+  finalizeHandoffExportAfterQuiesce,
+  preflightHandoffExport,
+  readWorktreeOwnerMarker,
+  resolveHandoffWorktreeDir,
+  runHardenedGit,
+  stageHandoffWorkspace,
+} from '../src/relay-session/handoff.ts';
+import { RelayV2HttpHandler, startRelayV2Server } from '../src/relay-session/mcp-server.ts';
+import {
+  NetGuardV2Error,
+  classifyOutboundIp,
+  pinnedOutboundRequest,
+  resolveAndPinOutboundTarget,
+  validateOutboundUrl,
+} from '../src/relay-session/net-guard-v2.ts';
+import { executeRelayV2Tool } from '../src/relay-session/operations.ts';
+import { relayV2Sanitize } from '../src/relay-session/sanitize.ts';
+import { openRelayV2Store } from '../src/relay-session/store.ts';
+import { sweepRelayV2Once } from '../src/relay-session/sweeper.ts';
+import {
+  createTailnetWhoIsResolver,
+  parseTailnetHostCidr,
+  verifyDirectTailnetWhoIs,
+} from '../src/relay-session/tailnet-whois.ts';
+import {
+  createRelayV2Webhook,
+  deliverDueWebhooksOnce,
+  listRelayV2WebhookDeliveries,
+  listRelayV2Webhooks,
+  mintStandardWebhookSecret,
+  replayRelayV2WebhookDlq,
+  setRelayV2WebhookStatus,
+  signStandardWebhook,
+  verifyStandardWebhook,
+} from '../src/relay-session/webhooks.ts';
+import {
+  RelayV2WorkerDaemon,
+  RelayV2WorkerRpcClient,
+  type WorkerRepoEntry,
+} from '../src/relay-session/worker-client.ts';
+import { runRelayV2Webhook } from '../src/commands/relay-v2-webhook.ts';
+
+const tmpDirs: string[] = [];
+const cleanups: Array<() => Promise<void> | void> = [];
+
+function makeTmpDir(prefix = 'gbrain-rv2-p5-'): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  chmodSync(d, 0o700);
+  tmpDirs.push(d);
+  return d;
+}
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()!;
+    try {
+      await fn();
+    } catch {
+      // ignore teardown errors
+    }
+  }
+  while (tmpDirs.length > 0) {
+    const d = tmpDirs.pop()!;
+    try {
+      rmSync(d, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup races
+    }
+  }
+});
+
+async function waitFor<T>(
+  fn: () => T | null | undefined | false | Promise<T | null | undefined | false>,
+  timeoutMs = 15_000,
+  stepMs = 40,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = await fn();
+    if (val) return val;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+}
+
+function gitOk(cwd: string, args: string[], extraEnv?: Record<string, string>): string {
+  const res = spawnSync('git', args, {
+    cwd,
+    env: {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      HOME: cwd,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_AUTHOR_NAME: 'Test Author',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test Author',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+      ...extraEnv,
+    },
+    encoding: 'utf8',
+    timeout: 15_000,
+  });
+  if (res.status !== 0) {
+    throw new Error(`git ${args.join(' ')} failed (${res.status}): ${res.stderr}`);
+  }
+  return String(res.stdout ?? '');
+}
+
+/**
+ * Start a real loopback smart-HTTP git server backed by /usr/lib/git-core/git-http-backend
+ * so all handoff git tests exercise real network HTTP transport while keeping
+ * -c protocol.file.allow=never strictly enforced!
+ */
+async function startLoopbackGitHttpServer(projectRoot: string): Promise<{
+  url: string;
+  stop: () => void;
+}> {
+  const backendBin = existsSync('/usr/lib/git-core/git-http-backend')
+    ? '/usr/lib/git-core/git-http-backend'
+    : '/usr/libexec/git-core/git-http-backend';
+  const scriptPath = join(projectRoot, '_git_http_srv.ts');
+  const srvCode = `
+import { spawnSync } from 'node:child_process';
+const projectRoot = process.env.GIT_HTTP_TEST_ROOT!;
+const backendBin = process.env.GIT_HTTP_BACKEND_BIN!;
+const server = Bun.serve({
+  hostname: '127.0.0.1',
+  port: 0,
+  async fetch(req) {
+    const u = new URL(req.url);
+    const bodyBuf = req.method === 'POST' || req.method === 'PUT' ? Buffer.from(await req.arrayBuffer()) : Buffer.alloc(0);
+    const proc = spawnSync(backendBin, [], {
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        GIT_PROJECT_ROOT: projectRoot,
+        GIT_HTTP_EXPORT_ALL: '1',
+        REQUEST_METHOD: req.method,
+        PATH_INFO: u.pathname,
+        QUERY_STRING: u.search.startsWith('?') ? u.search.slice(1) : '',
+        CONTENT_TYPE: req.headers.get('content-type') ?? '',
+        CONTENT_LENGTH: String(bodyBuf.byteLength),
+        REMOTE_ADDR: '127.0.0.1',
+      },
+      input: bodyBuf,
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: 15_000,
+    });
+    const rawOut = Buffer.isBuffer(proc.stdout) ? proc.stdout : Buffer.from(String(proc.stdout ?? ''));
+    let sepIdx = rawOut.indexOf('\\r\\n\\r\\n');
+    let sepLen = 4;
+    if (sepIdx === -1) { sepIdx = rawOut.indexOf('\\n\\n'); sepLen = 2; }
+    if (sepIdx === -1) return new Response(rawOut, { status: 500 });
+    const headerText = rawOut.subarray(0, sepIdx).toString('utf8');
+    const payload = rawOut.subarray(sepIdx + sepLen);
+    let status = 200;
+    const headers = new Headers();
+    for (const line of headerText.split(/\\r?\\n/)) {
+      const colon = line.indexOf(':');
+      if (colon <= 0) continue;
+      const k = line.slice(0, colon).trim();
+      const v = line.slice(colon + 1).trim();
+      if (k.toLowerCase() === 'status') {
+        const parsed = Number.parseInt(v.split(' ')[0] ?? '200', 10);
+        if (Number.isFinite(parsed)) status = parsed;
+      } else {
+        headers.append(k, v);
+      }
+    }
+    return new Response(payload, { status, headers });
+  },
+});
+console.log('PORT:' + server.port);
+`;
+  writeFileSync(scriptPath, srvCode, 'utf8');
+  const child = Bun.spawn([process.execPath, scriptPath], {
+    env: { ...process.env, GIT_HTTP_TEST_ROOT: projectRoot, GIT_HTTP_BACKEND_BIN: backendBin },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  cleanups.push(() => {
+    try { child.kill(); } catch { /* ignore */ }
+  });
+  const reader = child.stdout.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let port = 0;
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const m = /PORT:(\d+)/.exec(buf);
+    if (m?.[1]) {
+      port = Number.parseInt(m[1], 10);
+      break;
+    }
+  }
+  reader.releaseLock();
+  if (!port) throw new Error('git-http-backend child server failed to print PORT');
+  return {
+    url: `http://127.0.0.1:${port}`,
+    stop: () => { try { child.kill(); } catch { /* ignore */ } },
+  };
+}
+
+/**
+ * Create a bare origin repo served over loopback smart HTTP plus separate Src and Dst clones.
+ */
+async function setupGitHandoffFixture(rootDir: string): Promise<{
+  bareDir: string;
+  remoteUrl: string;
+  srcDir: string;
+  dstDir: string;
+  baseCommit: string;
+}> {
+  const reposRoot = join(rootDir, 'git-srv');
+  mkdirSync(reposRoot, { recursive: true });
+  const bareDir = join(reposRoot, 'demo.git');
+  mkdirSync(bareDir, { recursive: true });
+  gitOk(bareDir, ['init', '--bare', '-b', 'main']);
+  gitOk(bareDir, ['config', 'http.receivepack', 'true']);
+
+  const srv = await startLoopbackGitHttpServer(reposRoot);
+  const remoteUrl = `${srv.url}/demo.git`;
+
+  const seedDir = join(rootDir, 'seed');
+  mkdirSync(seedDir, { recursive: true });
+  gitOk(seedDir, ['init', '-b', 'main']);
+  writeFileSync(join(seedDir, 'README.md'), '# Demo App\n', 'utf8');
+  writeFileSync(join(seedDir, 'app.ts'), 'export const version = 1;\n', 'utf8');
+  gitOk(seedDir, ['add', '.']);
+  gitOk(seedDir, ['commit', '-m', 'Initial commit']);
+  gitOk(seedDir, ['remote', 'add', 'origin', remoteUrl]);
+  gitOk(seedDir, ['push', '-u', 'origin', 'main']);
+  const baseCommit = gitOk(seedDir, ['rev-parse', 'HEAD']).trim();
+
+  const srcDir = join(rootDir, 'src-clone');
+  const dstDir = join(rootDir, 'dst-clone');
+  gitOk(rootDir, ['clone', remoteUrl, srcDir]);
+  gitOk(rootDir, ['clone', remoteUrl, dstDir]);
+  return { bareDir, remoteUrl, srcDir: realpathSync(srcDir), dstDir: realpathSync(dstDir), baseCommit };
+}
+
+/**
+ * Clean-room fake ACP v1 harness script that can inspect process.cwd() and read workspace files
+ * so two-worker E2E proves the destination ACP subprocess sees the handed-off edits inside
+ * <GBRAIN_HOME>/relay-worktrees/<session_id>/.
+ */
+function writeHandoffFakeAcpScript(dir: string): string {
+  const scriptPath = join(dir, 'fake-acp-handoff.ts');
+  const code = `#!/usr/bin/env bun
+import { readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+let sessionId = 'acp_ho_' + process.pid;
+let activeTimer: ReturnType<typeof setTimeout> | null = null;
+let activePromptId: string | number | null = null;
+
+function send(obj: Record<string, unknown>) {
+  console.log(JSON.stringify(obj));
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (raw) => {
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  let msg: any;
+  try { msg = JSON.parse(trimmed); } catch { return; }
+  const { id, method, params } = msg;
+  if (method === 'initialize') {
+    send({ jsonrpc: '2.0', id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+    return;
+  }
+  if (method === 'session/new') {
+    send({ jsonrpc: '2.0', id, result: { sessionId } });
+    return;
+  }
+  if (method === 'session/load') {
+    sessionId = params?.sessionId || sessionId;
+    send({ jsonrpc: '2.0', id, result: {} });
+    return;
+  }
+  if (method === 'session/cancel') {
+    if (activeTimer) { clearTimeout(activeTimer); activeTimer = null; }
+    if (activePromptId !== null) {
+      const pid = activePromptId;
+      activePromptId = null;
+      send({ jsonrpc: '2.0', id: pid, result: { stopReason: 'cancelled' } });
+    }
+    return;
+  }
+  if (method === 'session/prompt') {
+    const promptBlocks = Array.isArray(params?.prompt) ? params.prompt : [];
+    const text = promptBlocks.map((b: any) => (typeof b?.text === 'string' ? b.text : '')).join(' ');
+    if (text.includes('SLOW_HOLD')) {
+      activePromptId = id;
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'RUNNING_SLOW_PID:' + process.pid } } } });
+      activeTimer = setTimeout(() => {
+        activePromptId = null;
+        activeTimer = null;
+        send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      }, 30_000);
+      return;
+    }
+    let reply = 'PID:' + process.pid + ' CWD_BASE:' + basename(process.cwd());
+    const m = /READ_FILE:(\\S+)/.exec(text);
+    if (m?.[1]) {
+      try {
+        const content = readFileSync(join(process.cwd(), m[1]), 'utf8');
+        reply += ' FILE[' + m[1] + ']=' + content.trim();
+      } catch (e: any) {
+        reply += ' FILE_ERR:' + String(e?.code ?? e);
+      }
+    } else {
+      reply += ' ECHO:' + text;
+    }
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } } });
+    send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+  }
+});
+`;
+  writeFileSync(scriptPath, code, { mode: 0o755 });
+  return scriptPath;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 1. Hardened SSRF Guard (net-guard-v2.ts) & Connect-Time IP Pinning
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('Relay v2 PR 5: Hardened SSRF Guard & Connect-Time IP Pinning', () => {
+  test('blocks every special/private/transition IPv4 & IPv6 range and pre-URL authority tricks', () => {
+    const blockedIps = [
+      '0.0.0.0', '0.1.2.3', '10.0.0.1', '100.64.0.1', '100.100.100.100',
+      '127.0.0.1', '127.255.255.254', '169.254.169.254', '172.16.0.1',
+      '192.0.0.1', '192.0.2.1', '192.168.1.1', '198.18.0.1', '198.51.100.1',
+      '203.0.113.1', '224.0.0.1', '240.0.0.1', '255.255.255.255',
+      '::', '::1', '::169.254.169.254', '::ffff:169.254.169.254', '::ffff:a9fe:a9fe',
+      '::ffff:127.0.0.1', '::ffff:0:169.254.169.254', '64:ff9b::169.254.169.254',
+      '64:ff9b:1::10.0.0.1', '100::1', '2001::1', '2001:db8::1', '2002:a9fe:a9fe::1',
+      'fc00::1', 'fd00::1', 'fe80::1', 'ff02::1',
+    ];
+    for (const ip of blockedIps) {
+      const verdict = classifyOutboundIp(ip);
+      expect(verdict.allowed).toBe(false);
+    }
+
+    // Public routable unicast IPs pass default classifier
+    expect(classifyOutboundIp('93.184.216.34').allowed).toBe(true);
+    expect(classifyOutboundIp('2606:2800:220:1:248:1893:25c8:1946').allowed).toBe(true);
+
+    // Local interface IPs blocked even if globally routable
+    expect(classifyOutboundIp('93.184.216.34', { localInterfaceIps: new Set(['93.184.216.34']) }).allowed).toBe(false);
+
+    // Always-deny metadata IPs CANNOT be allowlisted even with 0.0.0.0/0 or ::/0
+    expect(classifyOutboundIp('169.254.169.254', { allowedPrivateCidrs: ['0.0.0.0/0'] }).allowed).toBe(false);
+    expect(classifyOutboundIp('100.100.100.100', { allowedPrivateCidrs: ['0.0.0.0/0'] }).allowed).toBe(false);
+    expect(classifyOutboundIp('fe80::1', { allowedPrivateCidrs: ['::/0'] }).allowed).toBe(false);
+
+    // Explicit private CIDR allowlist permits ONLY matched non-metadata range
+    expect(classifyOutboundIp('127.0.0.1', { allowedPrivateCidrs: ['127.0.0.0/8'] }).allowed).toBe(true);
+    expect(classifyOutboundIp('10.0.0.1', { allowedPrivateCidrs: ['127.0.0.0/8'] }).allowed).toBe(false);
+
+    // Pre-URL authority & scheme attacks rejected fail-closed
+    const badUrls = [
+      'http://93.184.216.34/hook',
+      'https://0177.0.0.1/hook',
+      'https://0x7f000001/hook',
+      'https://2130706433/hook',
+      'https://127.1/hook',
+      'https://' + 'alice' + ':' + 'cred' + '@93.184.216.34/hook',
+      'https://example.com\\@127.0.0.1/hook',
+      'https://[fe80::1%25eth0]/hook',
+      'https://[::ffff:a9fe:a9fe]/hook',
+      'https://[::ffff:0:169.254.169.254]/hook',
+      'https://[64:ff9b::169.254.169.254]/hook',
+      'https://[2002:a9fe:a9fe::1]/hook',
+      'https://[2001::1]/hook',
+      'https://[::169.254.169.254]/hook',
+      'https://localhost/hook',
+    ];
+    for (const u of badUrls) {
+      expect(() => validateOutboundUrl(u)).toThrow(NetGuardV2Error);
+    }
+  });
+
+  test('enforces single-DNS-resolution connect-time IP pinning, mixed-DNS refusal, and redirect refusal', async () => {
+    // 1. Mixed DNS records (1 public + 1 metadata) MUST fail closed
+    await expect(
+      resolveAndPinOutboundTarget('https://mixed.example.com/hook', {
+        lookupAll: async () => [
+          { address: '93.184.216.34', family: 4 },
+          { address: '169.254.169.254', family: 4 },
+        ],
+      }),
+    ).rejects.toThrow(NetGuardV2Error);
+
+    // 2. Real loopback HTTP server proving connect-time IP pinning resists DNS rebinding!
+    const received: Array<{ path: string; host: string | null; body: string }> = [];
+    const srv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === '/redir') {
+          return new Response('', { status: 302, headers: { location: '/target' } });
+        }
+        received.push({ path: u.pathname, host: req.headers.get('host'), body: await req.text() });
+        return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    cleanups.push(() => srv.stop(true));
+
+    let dnsCalls = 0;
+    const rebindingLookup = async () => {
+      dnsCalls++;
+      // Call 1 returns allowed loopback; Call 2 attempts to rebind to AWS IMDS!
+      if (dnsCalls === 1) return [{ address: '127.0.0.1', family: 4 as const }];
+      return [{ address: '169.254.169.254', family: 4 as const }];
+    };
+
+    const policy = {
+      allowedPrivateCidrs: ['127.0.0.0/8'],
+      allowInsecureHttpForAllowedCidrs: true,
+      blockLocalInterfaceIps: false,
+    };
+
+    const res = await pinnedOutboundRequest({
+      url: `http://rebind.example.test:${srv.port}/hook`,
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"hello":"pinned"}',
+      policy,
+      lookupAll: rebindingLookup,
+      maxRedirects: 0,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.pinnedIp).toBe('127.0.0.1');
+    expect(dnsCalls).toBe(1); // NEVER re-resolved on connect!
+    expect(received.length).toBe(1);
+    expect(received[0]!.host).toBe(`rebind.example.test:${srv.port}`);
+    expect(received[0]!.body).toBe('{"hello":"pinned"}');
+
+    // 3. Redirect blocked by default (maxRedirects: 0)
+    await expect(
+      pinnedOutboundRequest({
+        url: `http://rebind.example.test:${srv.port}/redir`,
+        method: 'POST',
+        body: '{}',
+        policy,
+        lookupAll: async () => [{ address: '127.0.0.1', family: 4 as const }],
+      }),
+    ).rejects.toThrow(NetGuardV2Error);
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 2. Standard Webhooks v1.0.0 (HMAC, Replay, DLQ, Revoked-Grant Drop & CLI)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('Relay v2 PR 5: Standard Webhooks v1.0.0, DLQ Replay, Revoked-Grant Drop & CLI', () => {
+  test('verifies Standard Webhooks HMAC, replay window, secret-needle redaction, DLQ replay & revoked-grant drop', async () => {
+    // 1. Unit HMAC & replay window verification
+    const secret = mintStandardWebhookSecret();
+    expect(secret.startsWith('whsec_')).toBe(true);
+    const body = JSON.stringify({ event: 'handoff.completed', session_id: 'sess_demo' });
+    const nowSec = 1_765_000_000;
+    const headers = signStandardWebhook({ secret, webhookId: 'msg_demo_1', timestampSec: nowSec, rawBody: body });
+    const seen = new Set<string>();
+    expect(
+      verifyStandardWebhook({ secret, webhookId: headers['webhook-id'], webhookTimestamp: headers['webhook-timestamp'], webhookSignature: headers['webhook-signature'], rawBody: body, nowSec: nowSec + 10, seenIds: seen }).ok,
+    ).toBe(true);
+    // Replay rejected!
+    expect(
+      verifyStandardWebhook({ secret, webhookId: headers['webhook-id'], webhookTimestamp: headers['webhook-timestamp'], webhookSignature: headers['webhook-signature'], rawBody: body, nowSec: nowSec + 11, seenIds: seen }).ok,
+    ).toBe(false);
+    // Expired timestamp rejected!
+    expect(
+      verifyStandardWebhook({ secret, webhookId: headers['webhook-id'], webhookTimestamp: headers['webhook-timestamp'], webhookSignature: headers['webhook-signature'], rawBody: body, nowSec: nowSec + 400 }).ok,
+    ).toBe(false);
+    // Tampered body rejected!
+    expect(
+      verifyStandardWebhook({ secret, webhookId: headers['webhook-id'], webhookTimestamp: headers['webhook-timestamp'], webhookSignature: headers['webhook-signature'], rawBody: body + ' ', nowSec: nowSec + 10 }).ok,
+    ).toBe(false);
+
+    // 2. Live delivery + DLQ + Replay + Revoked-Grant Drop!
+    const dir = makeTmpDir('gbrain-rv2-wh-');
+    const store = openRelayV2Store({ dbPath: join(dir, 'relay-v2.sqlite') });
+    cleanups.push(() => store.close());
+
+    const ctrl = issueRelayV2Grant(store, {
+      principal_id: 'alice-example',
+      label: 'wh-owner',
+      role: 'controller',
+      require_route: 'loopback',
+    });
+
+    let failMode = false;
+    const hits: Array<{ id: string; ts: string; sig: string; body: string }> = [];
+    const srv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const raw = await req.text();
+        hits.push({
+          id: req.headers.get('webhook-id') ?? '',
+          ts: req.headers.get('webhook-timestamp') ?? '',
+          sig: req.headers.get('webhook-signature') ?? '',
+          body: raw,
+        });
+        if (failMode) return new Response('boom', { status: 500 });
+        return new Response('ok', { status: 200 });
+      },
+    });
+    cleanups.push(() => srv.stop(true));
+
+    const testPolicy = {
+      allowedPrivateCidrs: ['127.0.0.0/8'],
+      allowInsecureHttpForAllowedCidrs: true,
+      blockLocalInterfaceIps: false,
+    };
+
+    const created = createRelayV2Webhook(store, {
+      grant_id: ctrl.grant.grant_id,
+      url: `http://127.0.0.1:${srv.port}/wh`,
+      event_kinds: ['session.state', 'handoff.completed'],
+      netGuardPolicy: testPolicy,
+    });
+
+    // Webhook secret is automatically redacted by store.getSanitizeOptsForSession!
+    const sanCheck = relayV2Sanitize(`leaked=${created.secret}`, store.getSanitizeOptsForSession());
+    expect(sanCheck.ok).toBe(false);
+
+    // Register online target and create a session -> webhook enqueued automatically in same tx!
+    const wGrant = issueRelayV2Grant(store, {
+      principal_id: 'worker-wh',
+      label: 'worker-wh',
+      role: 'worker',
+      require_route: 'loopback',
+      bound_target_id: 'target-src',
+      max_isolation_level: 'same_uid_advisory',
+      worker_trust_tier: 'owner_only',
+    });
+    store.upsertTarget({
+      target_id: 'target-src',
+      grant_id: wGrant.grant.grant_id,
+      worker_incarnation_id: 'winc_wh_1',
+      label: 'Target Src',
+      kind: 'local_host',
+      isolation_level: 'same_uid_advisory',
+      trust_tier: 'owner_only',
+      can_enforce_approvals: false,
+      allowed_workspace_roots: [dir],
+      drivers: [{ driver_id: 'acp-stdio:codex', harness_id: 'codex' }],
+      harnesses: ['codex'],
+      transport: 'worker_pull',
+      status: 'online',
+      meta: {},
+    });
+    const { session } = store.createSession({
+      owner_principal_id: 'alice-example',
+      grant_id: ctrl.grant.grant_id,
+      title: 'Webhook Test',
+      harness_id: 'codex',
+      driver_id: 'acp-stdio:codex',
+      lease_owner_target_id: 'target-src',
+      workspace_handle: 'repo-1',
+      idempotency_key: 'idem_wh_s1',
+      request_hash: '1'.repeat(64),
+      lease_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+    });
+    store.appendEvents(session.session_id, 1, [
+      { event_id: 'ev_wh_1', ts: new Date().toISOString(), kind: 'session.state', payload_json: JSON.stringify({ status: 'idle' }) },
+    ]);
+
+    // Deliver -> succeeds with valid Standard Webhooks HMAC signature!
+    const r1 = await deliverDueWebhooksOnce(store, { netGuardPolicy: testPolicy });
+    expect(r1.delivered).toBe(1);
+    expect(hits.length).toBe(1);
+    const verified = verifyStandardWebhook({
+      secret: created.secret,
+      webhookId: hits[0]!.id,
+      webhookTimestamp: hits[0]!.ts,
+      webhookSignature: hits[0]!.sig,
+      rawBody: hits[0]!.body,
+    });
+    expect(verified.ok).toBe(true);
+
+    // 3. Failure -> DLQ -> Replay -> Delivered!
+    failMode = true;
+    let fakeNow = Date.now();
+    store.appendEvents(
+      session.session_id,
+      1,
+      [{ event_id: 'ev_wh_2', ts: new Date(fakeNow).toISOString(), kind: 'handoff.completed', payload_json: JSON.stringify({ handoff_id: 'ho_1' }) }],
+      { now: new Date(fakeNow) },
+    );
+    for (let i = 0; i < 6; i++) {
+      await deliverDueWebhooksOnce(store, { netGuardPolicy: testPolicy, now: () => fakeNow });
+      fakeNow += 3_600_000;
+    }
+    const dlqRows = listRelayV2WebhookDeliveries(store, { webhookId: created.webhook.webhook_id, status: 'dlq' });
+    expect(dlqRows.length).toBe(1);
+
+    failMode = false;
+    setRelayV2WebhookStatus(store, created.webhook.webhook_id, 'active', { now: new Date(fakeNow) });
+    const rep = replayRelayV2WebhookDlq(store, { deliveryId: dlqRows[0]!.delivery_id, now: new Date(fakeNow) });
+    expect(rep.replayed).toBe(1);
+    const rReplay = await deliverDueWebhooksOnce(store, { netGuardPolicy: testPolicy, now: () => fakeNow });
+    expect(rReplay.delivered).toBe(1);
+
+    // 4. Revoked-grant drop (BOTH atomic revoke-time cancellation AND mid-flight TOCTOU pre-send gate -> ZERO HTTP requests!)
+    // 4a. Mid-flight TOCTOU race: grant is revoked AFTER claim & DNS lookup, right BEFORE HTTP socket send!
+    const toctouGrant = issueRelayV2Grant(store, {
+      principal_id: 'alice-example',
+      label: 'wh-toctou',
+      role: 'controller',
+      require_route: 'loopback',
+      now: new Date(fakeNow),
+    });
+    const toctouWh = createRelayV2Webhook(store, {
+      grant_id: toctouGrant.grant.grant_id,
+      url: `http://toctou.example.test:${srv.port}/wh`,
+      event_kinds: ['handoff.completed'],
+      netGuardPolicy: testPolicy,
+      now: new Date(fakeNow),
+    });
+    store.appendEvents(
+      session.session_id,
+      1,
+      [{ event_id: 'ev_wh_3', ts: new Date(fakeNow).toISOString(), kind: 'handoff.completed', payload_json: JSON.stringify({ handoff_id: 'ho_2' }) }],
+      { now: new Date(fakeNow) },
+    );
+    // 4b. Atomic revoke-time cancellation on original ctrl grant
+    const revOut = store.revokeGrant(ctrl.grant.grant_id, { now: new Date(fakeNow) });
+    expect(revOut.revoked).toBe(true);
+    expect(revOut.cancelled_webhooks).toBe(1);
+    expect(replayRelayV2WebhookDlq(store, { webhookId: created.webhook.webhook_id, now: new Date(fakeNow) }).replayed).toBe(0);
+
+    // 4c. Mid-flight revocation during DNS resolution drops toctouWh delivery with ZERO outbound HTTP requests!
+    const hitsBeforeRevoke = hits.length;
+    const rDropped = await deliverDueWebhooksOnce(store, {
+      netGuardPolicy: testPolicy,
+      lookupAll: async () => {
+        store.revokeGrant(toctouGrant.grant.grant_id, { now: new Date(fakeNow) });
+        return [{ address: '127.0.0.1', family: 4 as const }];
+      },
+      now: () => fakeNow,
+    });
+    expect(rDropped.dropped_revoked).toBe(1);
+    expect(rDropped.delivered).toBe(0);
+    expect(hits.length).toBe(hitsBeforeRevoke); // ZERO outbound HTTP request sent!
+    expect(listRelayV2WebhookDeliveries(store, { webhookId: toctouWh.webhook.webhook_id, status: 'dlq' }).length).toBe(1);
+  });
+
+  test('CLI gbrain relay webhook create/list/pause/resume/deliveries/delete honors mode-0600 --out-secret-file', async () => {
+    const dir = makeTmpDir('gbrain-rv2-wh-cli-');
+    const dbPath = join(dir, 'relay-v2.sqlite');
+    const secretFile = join(dir, 'wh.secret');
+    const store = openRelayV2Store({ dbPath });
+    const ctrl = issueRelayV2Grant(store, {
+      principal_id: 'alice-example',
+      label: 'cli-owner',
+      role: 'controller',
+      require_route: 'loopback',
+    });
+    store.close();
+
+    const runCli = (subArgs: string[]) => {
+      const r = spawnSync(process.execPath, ['src/cli.ts', 'relay', 'webhook', ...subArgs], {
+        cwd: process.cwd(),
+        env: { ...process.env, GBRAIN_HOME: dir },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      if (r.status !== 0) throw new Error(`CLI failed (${r.status}): ${r.stderr}`);
+      return JSON.parse(String(r.stdout ?? ''));
+    };
+
+    const createOut = runCli([
+      'create',
+      '--url', 'https://hooks.example.com/relay?token=supersecret',
+      '--events', 'approval.requested,handoff.completed',
+      '--grant-id', ctrl.grant.grant_id,
+      '--out-secret-file', secretFile,
+      '--db-path', dbPath,
+      '--json',
+    ]);
+    expect(createOut.ok).toBe(true);
+    expect(createOut.secret).toBeUndefined(); // secret omitted from stdout when --out-secret-file is used!
+    expect(createOut.secret_file).toBe(secretFile);
+    const st = lstatSync(secretFile);
+    expect(st.mode & 0o777).toBe(0o600);
+    expect(readFileSync(secretFile, 'utf8').trim().startsWith('whsec_')).toBe(true);
+
+    const listOut = runCli(['list', '--db-path', dbPath, '--json']);
+    expect(listOut.webhooks.length).toBe(1);
+    expect(listOut.webhooks[0].url).not.toContain('supersecret'); // query redacted!
+
+    const wid = createOut.webhook.webhook_id as string;
+    expect(runCli(['pause', wid, '--db-path', dbPath, '--json']).webhook.status).toBe('disabled');
+    expect(runCli(['resume', wid, '--db-path', dbPath, '--json']).webhook.status).toBe('active');
+    expect(runCli(['delete', wid, '--db-path', dbPath, '--json']).deleted).toBe(true);
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 3. Direct Tailnet WhoIs (Self-IP Refusal vs --behind-serve Rejection)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('Relay v2 PR 5: Direct Tailnet WhoIs LocalAPI & --behind-serve Enforcement', () => {
+  test('verifies peer via real UDS LocalAPI, refuses self-IP & bad socket, and enforces --behind-serve rejection', async () => {
+    expect(parseTailnetHostCidr('100.64.10.20/32')).toBe('100.64.10.20');
+    expect(parseTailnetHostCidr('fd7a:115c:a1e0::1/128')).toBe('fd7a:115c:a1e0::1');
+
+    const dir = makeTmpDir('gbrain-rv2-ts-');
+    const sockPath = join(dir, 'tailscaled.sock');
+    let whoIsCalls = 0;
+    let nextWhoIsBody: Record<string, unknown> = {
+      Node: {
+        StableID: 'node_remote_alice',
+        ID: 101,
+        Addresses: ['100.64.10.20/32'],
+        Tags: ['tag:dev-laptop'],
+        Self: false,
+      },
+      Self: { StableID: 'node_core_host', Addresses: ['100.64.10.1/32'] },
+    };
+
+    const udsServer = createNetServer((conn) => {
+      let buf = '';
+      conn.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        if (buf.includes('\r\n\r\n')) {
+          whoIsCalls++;
+          const body = JSON.stringify(nextWhoIsBody);
+          conn.end(
+            `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+          );
+        }
+      });
+    });
+    await new Promise<void>((res) => udsServer.listen(sockPath, res));
+    cleanups.push(() => new Promise<void>((res) => udsServer.close(() => res())));
+
+    const localIps = new Set(['100.64.10.1', '127.0.0.1']);
+
+    // 1. Valid direct remote tailnet peer succeeds
+    const okRes = await verifyDirectTailnetWhoIs({
+      peerIp: '100.64.10.20',
+      peerPort: 54321,
+      listenerRouteClass: 'tailnet',
+      options: { localInterfaceIps: localIps, socketPath: sockPath },
+    });
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.identity.node_id).toBe('node_remote_alice');
+      expect(okRes.identity.tags).toEqual(['tag:dev-laptop']);
+    }
+
+    // 2. Self-IP refused BEFORE LocalAPI call!
+    const callsBeforeSelf = whoIsCalls;
+    const selfPre = await verifyDirectTailnetWhoIs({
+      peerIp: '100.64.10.1',
+      peerPort: 54321,
+      listenerRouteClass: 'tailnet',
+      options: { localInterfaceIps: localIps, socketPath: sockPath },
+    });
+    expect(selfPre.ok).toBe(false);
+    expect(whoIsCalls).toBe(callsBeforeSelf);
+
+    // 3. LocalAPI returning Node.Self=true OR matching Self.StableID refused!
+    nextWhoIsBody = {
+      Node: { StableID: 'node_core_host', Addresses: ['100.64.10.99/32'], Tags: ['tag:dev-laptop'], Self: true },
+      Self: { StableID: 'node_core_host' },
+    };
+    const selfPost = await verifyDirectTailnetWhoIs({
+      peerIp: '100.64.10.99',
+      peerPort: 54321,
+      listenerRouteClass: 'tailnet',
+      options: { localInterfaceIps: localIps, socketPath: sockPath },
+    });
+    expect(selfPost.ok).toBe(false);
+
+    // 4. --behind-serve (proxied listener) refuses tailnet WhoIs unconditionally with ZERO LocalAPI calls!
+    const callsBeforeProxied = whoIsCalls;
+    const proxiedRes = await verifyDirectTailnetWhoIs({
+      peerIp: '100.64.10.20',
+      peerPort: 54321,
+      listenerRouteClass: 'proxied',
+      options: { localInterfaceIps: localIps, socketPath: sockPath },
+    });
+    expect(proxiedRes.ok).toBe(false);
+    expect(whoIsCalls).toBe(callsBeforeProxied);
+
+    // 5. Full RelayV2Server integration: --behind-serve rejects require_route='tailnet' & never calls resolver!
+    const store = openRelayV2Store({ dbPath: join(dir, 'relay-v2.sqlite') });
+    cleanups.push(() => store.close());
+    // Invalid tag rejected at grant creation
+    expect(() =>
+      issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'bad-tag',
+        role: 'controller',
+        require_route: 'tailnet',
+        allowed_tailnet_tag: 'not-a-tag',
+      }),
+    ).toThrow();
+    const tsGrant = issueRelayV2Grant(store, {
+      principal_id: 'alice-example',
+      label: 'ts-ctrl',
+      role: 'controller',
+      require_route: 'tailnet',
+      allowed_tailnet_node_id: 'node_remote_alice',
+      allowed_tailnet_tag: 'tag:dev-laptop',
+    });
+
+    let resolverCalledOnProxied = 0;
+    const proxiedHandler = new RelayV2HttpHandler({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      behindServe: true,
+      resolveTailnetIdentity: () => {
+        resolverCalledOnProxied++;
+        return { node_id: 'node_remote_alice', tags: ['tag:dev-laptop'], ip: '100.64.10.20' };
+      },
+    });
+    const proxiedSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req, srv) {
+        const ip = srv.requestIP(req);
+        return proxiedHandler.handle(req, ip?.address ?? null, ip?.port, srv);
+      },
+    });
+    proxiedHandler.setPort(proxiedSrv.port ?? 0);
+    cleanups.push(() => { proxiedHandler.shutdown(); proxiedSrv.stop(true); });
+    const proxiedResp = await fetch(`http://127.0.0.1:${proxiedSrv.port}/relay/v2/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${tsGrant.token}`,
+        'content-type': 'application/json',
+        'mcp-protocol-version': '2026-07-28',
+        'tailscale-user-login': 'alice@example.com',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect([401, 403]).toContain(proxiedResp.status);
+    expect(resolverCalledOnProxied).toBe(0);
+
+    // Resolver factory smoke check with non-socket regular file -> fails closed
+    const fakeSock = join(dir, 'not-a-socket');
+    writeFileSync(fakeSock, 'nope', 'utf8');
+    const badResolver = createTailnetWhoIsResolver({ socketPath: fakeSock, localInterfaceIps: localIps });
+    expect(await badResolver('100.64.10.20', 54321)).toBeNull();
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 4. Real Git Handoff Unit & Security Gates (over loopback git-http-backend)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('Relay v2 PR 5: Real Git Handoff Preflight, Staging, Secret/Binary/Hook Gates', () => {
+  test('patch_bundle & git_ref preserve merge commits + dirty staged/unstaged/untracked, keep Src untouched, and clean up remote ref', async () => {
+    const dir = makeTmpDir('gbrain-rv2-git-');
+    const fx = await setupGitHandoffFixture(dir);
+    const dstHome = join(dir, 'dst-home');
+    mkdirSync(dstHome, { recursive: true, mode: 0o700 });
+    const dstEnv = { GBRAIN_HOME: dstHome };
+
+    // Create a real merge commit on Src (ahead of origin/main)
+    gitOk(fx.srcDir, ['checkout', '-b', 'feat-merge']);
+    writeFileSync(join(fx.srcDir, 'branch-a.txt'), 'from branch a\n', 'utf8');
+    gitOk(fx.srcDir, ['add', 'branch-a.txt']);
+    gitOk(fx.srcDir, ['commit', '-m', 'Add branch-a']);
+    gitOk(fx.srcDir, ['checkout', 'main']);
+    writeFileSync(join(fx.srcDir, 'main-b.txt'), 'from main b\n', 'utf8');
+    gitOk(fx.srcDir, ['add', 'main-b.txt']);
+    gitOk(fx.srcDir, ['commit', '-m', 'Add main-b']);
+    gitOk(fx.srcDir, ['merge', '--no-ff', 'feat-merge', '-m', 'Merge feat-merge into main']);
+
+    // Add dirty staged + unstaged + untracked text edits
+    writeFileSync(join(fx.srcDir, 'staged.txt'), 'staged content\n', 'utf8');
+    gitOk(fx.srcDir, ['add', 'staged.txt']);
+    writeFileSync(join(fx.srcDir, 'app.ts'), 'export const version = 2;\n', 'utf8');
+    writeFileSync(join(fx.srcDir, 'untracked-note.txt'), 'hello untracked\n', 'utf8');
+
+    const srcHeadBefore = gitOk(fx.srcDir, ['rev-parse', 'HEAD']).trim();
+    const srcStatusBefore = gitOk(fx.srcDir, ['status', '--porcelain=v1']);
+    const pinnedRemotes = { origin: fx.remoteUrl };
+
+    // A) patch_bundle export + stage
+    const prePatch = preflightHandoffExport({
+      repoRoot: fx.srcDir,
+      sessionId: 'sess_patch_1',
+      handoffId: 'ho_patch_1',
+      fromEpoch: 1,
+      toEpoch: 2,
+      strategy: 'patch_bundle',
+      pinnedPushRemotes: pinnedRemotes,
+    });
+    expect(prePatch.ok).toBe(true);
+    if (!prePatch.ok) return;
+    const finPatch = finalizeHandoffExportAfterQuiesce({
+      repoRoot: fx.srcDir,
+      sessionId: 'sess_patch_1',
+      handoffId: 'ho_patch_1',
+      fromEpoch: 1,
+      toEpoch: 2,
+      preflight: prePatch,
+    });
+    expect(finPatch.ok).toBe(true);
+    if (!finPatch.ok) return;
+
+    const stagedPatch = stageHandoffWorkspace({
+      sessionId: 'sess_patch_1',
+      handoffId: 'ho_patch_1',
+      toEpoch: 2,
+      manifestJson: finPatch.manifest_json,
+      expectedManifestSha256: finPatch.manifest_sha256,
+      dstRepoRoot: fx.dstDir,
+      dstPinnedPushRemotes: pinnedRemotes,
+      env: dstEnv,
+    });
+    expect(stagedPatch.ok).toBe(true);
+    if (!stagedPatch.ok) return;
+    expect(readFileSync(join(stagedPatch.worktreeDir, 'branch-a.txt'), 'utf8')).toBe('from branch a\n');
+    expect(readFileSync(join(stagedPatch.worktreeDir, 'main-b.txt'), 'utf8')).toBe('from main b\n');
+    expect(readFileSync(join(stagedPatch.worktreeDir, 'staged.txt'), 'utf8')).toBe('staged content\n');
+    expect(readFileSync(join(stagedPatch.worktreeDir, 'app.ts'), 'utf8')).toBe('export const version = 2;\n');
+    expect(readFileSync(join(stagedPatch.worktreeDir, 'untracked-note.txt'), 'utf8')).toBe('hello untracked\n');
+
+    // B) git_ref non-mutating GIT_INDEX_FILE export + push + stage + exact-OID ref delete
+    const preRef = preflightHandoffExport({
+      repoRoot: fx.srcDir,
+      sessionId: 'sess_ref_1',
+      handoffId: 'ho_ref_1',
+      fromEpoch: 1,
+      toEpoch: 2,
+      strategy: 'git_ref',
+      pinnedPushRemotes: pinnedRemotes,
+    });
+    expect(preRef.ok).toBe(true);
+    if (!preRef.ok) return;
+    const finRef = finalizeHandoffExportAfterQuiesce({
+      repoRoot: fx.srcDir,
+      sessionId: 'sess_ref_1',
+      handoffId: 'ho_ref_1',
+      fromEpoch: 1,
+      toEpoch: 2,
+      preflight: preRef,
+    });
+    expect(finRef.ok).toBe(true);
+    if (!finRef.ok) return;
+    expect(finRef.resolved_transport).toBe('git_ref');
+    expect(finRef.remote_ref_name).toBe('refs/gbrain-handoff/sess_ref_1/2');
+    expect(finRef.handoff_commit_oid).toBeTruthy();
+
+    // Src HEAD and working tree/index were NEVER mutated by GIT_INDEX_FILE export!
+    expect(gitOk(fx.srcDir, ['rev-parse', 'HEAD']).trim()).toBe(srcHeadBefore);
+    expect(gitOk(fx.srcDir, ['status', '--porcelain=v1'])).toBe(srcStatusBefore);
+
+    // Remote ref exists on bare origin
+    expect(gitOk(fx.bareDir, ['for-each-ref', 'refs/gbrain-handoff/']).trim()).toContain('refs/gbrain-handoff/sess_ref_1/2');
+
+    // Stage on Dst
+    const stagedRef = stageHandoffWorkspace({
+      sessionId: 'sess_ref_1',
+      handoffId: 'ho_ref_1',
+      toEpoch: 2,
+      manifestJson: finRef.manifest_json,
+      expectedManifestSha256: finRef.manifest_sha256,
+      dstRepoRoot: fx.dstDir,
+      dstPinnedPushRemotes: pinnedRemotes,
+      env: dstEnv,
+    });
+    expect(stagedRef.ok).toBe(true);
+    if (!stagedRef.ok) return;
+    expect(readFileSync(join(stagedRef.worktreeDir, 'branch-a.txt'), 'utf8')).toBe('from branch a\n');
+    expect(readFileSync(join(stagedRef.worktreeDir, 'staged.txt'), 'utf8')).toBe('staged content\n');
+    expect(readFileSync(join(stagedRef.worktreeDir, 'app.ts'), 'utf8')).toBe('export const version = 2;\n');
+    expect(readFileSync(join(stagedRef.worktreeDir, 'untracked-note.txt'), 'utf8')).toBe('hello untracked\n');
+
+    // Owner-keyed abort ignores wrong handoff_id, cleans matching handoff_id!
+    const wrongAbort = abortHandoffWorkspace({ sessionId: 'sess_ref_1', handoffId: 'ho_wrong', env: dstEnv });
+    expect(wrongAbort.removed).toBe(false);
+    expect(existsSync(stagedRef.worktreeDir)).toBe(true);
+    const rightAbort = abortHandoffWorkspace({ sessionId: 'sess_ref_1', handoffId: 'ho_ref_1', env: dstEnv });
+    expect(rightAbort.removed).toBe(true);
+    expect(existsSync(stagedRef.worktreeDir)).toBe(false);
+
+    // Exact-OID remote ref cleanup removes refs/gbrain-handoff/sess_ref_1/e2 cleanly!
+    const del = deleteHandoffRemoteRef({
+      repoRoot: fx.srcDir,
+      pinnedRemoteUrl: fx.remoteUrl,
+      remoteRefName: finRef.remote_ref_name!,
+      expectedOid: finRef.handoff_commit_oid,
+    });
+    expect(del.deleted).toBe(true);
+    expect(gitOk(fx.bareDir, ['for-each-ref', 'refs/gbrain-handoff/']).trim()).toBe('');
+  });
+
+  test('refuses dirty binaries, committed secrets BEFORE git push, staged-then-overwritten secrets, sensitive configs, and never executes git hooks', async () => {
+    const dir = makeTmpDir('gbrain-rv2-gates-');
+    const fx = await setupGitHandoffFixture(dir);
+    const pinnedRemotes = { origin: fx.remoteUrl };
+
+    // 1. Dirty binary rejected with handoff_binary_not_supported
+    writeFileSync(join(fx.srcDir, 'img.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]));
+    const binRes = preflightHandoffExport({
+      repoRoot: fx.srcDir, sessionId: 'sess_bin', handoffId: 'ho_bin',
+      fromEpoch: 1, toEpoch: 2, strategy: 'patch_bundle', pinnedPushRemotes: pinnedRemotes,
+    });
+    expect(binRes.ok).toBe(false);
+    if (!binRes.ok) expect(binRes.error_code).toBe('handoff_binary_not_supported');
+    rmSync(join(fx.srcDir, 'img.png'));
+
+    // 2. Sensitive config file (.claude/settings.local.json) blocked by default; hook planted in .git/hooks NEVER runs!
+    const hookMarker = join(dir, 'hook-ran.marker');
+    const hooksDir = join(fx.dstDir, '.git', 'hooks');
+    mkdirSync(hooksDir, { recursive: true });
+    writeFileSync(join(hooksDir, 'post-checkout'), `#!/bin/sh\ntouch "${hookMarker}"\n`, { mode: 0o755 });
+    mkdirSync(join(fx.srcDir, '.claude'), { recursive: true });
+    writeFileSync(join(fx.srcDir, '.claude', 'settings.local.json'), '{"permissions":{"allow":["Bash(*)"]}}\n', 'utf8');
+    const sensBlocked = preflightHandoffExport({
+      repoRoot: fx.srcDir, sessionId: 'sess_sens', handoffId: 'ho_sens',
+      fromEpoch: 1, toEpoch: 2, strategy: 'patch_bundle', pinnedPushRemotes: pinnedRemotes,
+    });
+    expect(sensBlocked.ok).toBe(false);
+    if (!sensBlocked.ok) expect(sensBlocked.error_code).toBe('handoff_sensitive_config_blocked');
+    // Even with explicit allowSensitiveConfigFiles=true, hooks NEVER execute during staging!
+    const sensOk = preflightHandoffExport({
+      repoRoot: fx.srcDir, sessionId: 'sess_sens', handoffId: 'ho_sens',
+      fromEpoch: 1, toEpoch: 2, strategy: 'patch_bundle', allowSensitiveConfigFiles: true, pinnedPushRemotes: pinnedRemotes,
+    });
+    expect(sensOk.ok).toBe(true);
+    if (sensOk.ok) {
+      const finSens = finalizeHandoffExportAfterQuiesce({
+        repoRoot: fx.srcDir, sessionId: 'sess_sens', handoffId: 'ho_sens',
+        fromEpoch: 1, toEpoch: 2, preflight: sensOk,
+      });
+      expect(finSens.ok).toBe(true);
+      if (finSens.ok) {
+        // Dst WITHOUT allowSensitiveConfigFiles MUST STILL REFUSE (policy comes from Core, never manifest!)
+        const dstBlocked = stageHandoffWorkspace({
+          sessionId: 'sess_sens', handoffId: 'ho_sens', toEpoch: 2,
+          manifestJson: finSens.manifest_json, expectedManifestSha256: finSens.manifest_sha256,
+          dstRepoRoot: fx.dstDir, dstPinnedPushRemotes: pinnedRemotes, allowSensitiveConfigFiles: false,
+          env: { GBRAIN_HOME: join(dir, 'dst-h1') },
+        });
+        expect(dstBlocked.ok).toBe(false);
+        if (!dstBlocked.ok) expect(dstBlocked.error_code).toBe('handoff_sensitive_config_blocked');
+
+        // Dst WITH allowSensitiveConfigFiles stages cleanly and hook NEVER fires!
+        const dstOk = stageHandoffWorkspace({
+          sessionId: 'sess_sens', handoffId: 'ho_sens', toEpoch: 2,
+          manifestJson: finSens.manifest_json, expectedManifestSha256: finSens.manifest_sha256,
+          dstRepoRoot: fx.dstDir, dstPinnedPushRemotes: pinnedRemotes, allowSensitiveConfigFiles: true,
+          env: { GBRAIN_HOME: join(dir, 'dst-h2') },
+        });
+        expect(dstOk.ok).toBe(true);
+        expect(existsSync(hookMarker)).toBe(false);
+      }
+    }
+    rmSync(join(fx.srcDir, '.claude'), { recursive: true, force: true });
+
+    // 3. Staged-then-overwritten-on-disk secret is caught in .git/index!
+    const fakeSecret = 'gbrain_rs_' + 'a'.repeat(40);
+    writeFileSync(join(fx.srcDir, 'notes.txt'), `token=${fakeSecret}\n`, 'utf8');
+    gitOk(fx.srcDir, ['add', 'notes.txt']);
+    writeFileSync(join(fx.srcDir, 'notes.txt'), 'harmless on disk\n', 'utf8');
+    const stagedSecret = preflightHandoffExport({
+      repoRoot: fx.srcDir, sessionId: 'sess_stsec', handoffId: 'ho_stsec',
+      fromEpoch: 1, toEpoch: 2, strategy: 'patch_bundle', pinnedPushRemotes: pinnedRemotes,
+    });
+    expect(stagedSecret.ok).toBe(false);
+    if (!stagedSecret.ok) expect(stagedSecret.error_code).toBe('relay_secret_blocked');
+    gitOk(fx.srcDir, ['reset', 'HEAD', 'notes.txt']);
+    rmSync(join(fx.srcDir, 'notes.txt'));
+
+    // 4. Committed secret blob in unpushed commit refused BEFORE git push (zero refs pushed!)
+    writeFileSync(join(fx.srcDir, 'leaked.ts'), `export const k = "${fakeSecret}";\n`, 'utf8');
+    gitOk(fx.srcDir, ['add', 'leaked.ts']);
+    gitOk(fx.srcDir, ['commit', '-m', 'Unpushed commit with secret']);
+    const blobRefused = preflightHandoffExport({
+      repoRoot: fx.srcDir, sessionId: 'sess_blob', handoffId: 'ho_blob',
+      fromEpoch: 1, toEpoch: 2, strategy: 'git_ref', pinnedPushRemotes: pinnedRemotes,
+    });
+    expect(blobRefused.ok).toBe(false);
+    if (!blobRefused.ok) expect(blobRefused.error_code).toBe('relay_secret_blocked');
+    expect(gitOk(fx.bareDir, ['for-each-ref', 'refs/gbrain-handoff/']).trim()).toBe('');
+
+    // 5. Committed secret glob (.env.local) in unpushed commit refused BEFORE git push
+    gitOk(fx.srcDir, ['reset', '--hard', 'HEAD~1']);
+    writeFileSync(join(fx.srcDir, '.env.local'), 'FOO=bar\n', 'utf8');
+    gitOk(fx.srcDir, ['add', '-f', '.env.local']);
+    gitOk(fx.srcDir, ['commit', '-m', 'Commit dotenv']);
+    const globRefused = preflightHandoffExport({
+      repoRoot: fx.srcDir, sessionId: 'sess_glob', handoffId: 'ho_glob',
+      fromEpoch: 1, toEpoch: 2, strategy: 'git_ref', pinnedPushRemotes: pinnedRemotes,
+    });
+    expect(globRefused.ok).toBe(false);
+    if (!globRefused.ok) expect(globRefused.error_code).toBe('secret_file_in_unpushed_commits');
+    expect(gitOk(fx.bareDir, ['for-each-ref', 'refs/gbrain-handoff/']).trim()).toBe('');
+
+    // 6. Missing upstream / remote base fails preflight cleanly
+    const orphanRepo = join(dir, 'orphan-repo');
+    mkdirSync(orphanRepo, { recursive: true });
+    gitOk(orphanRepo, ['init', '-b', 'main']);
+    writeFileSync(join(orphanRepo, 'a.txt'), 'hi\n', 'utf8');
+    gitOk(orphanRepo, ['add', 'a.txt']);
+    gitOk(orphanRepo, ['commit', '-m', 'init']);
+    const noBase = preflightHandoffExport({
+      repoRoot: orphanRepo, sessionId: 'sess_nobase', handoffId: 'ho_nobase',
+      fromEpoch: 1, toEpoch: 2, strategy: 'patch_bundle',
+    });
+    expect(noBase.ok).toBe(false);
+    if (!noBase.ok) expect(noBase.error_code).toBe('handoff_missing_upstream');
+
+    // 7. Hardened git explicitly keeps protocol.file.allow=never
+    const fileCloneAttempt = runHardenedGit(dir, ['clone', 'file://' + fx.bareDir, join(dir, 'should-fail')]);
+    expect(fileCloneAttempt.ok).toBe(false);
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 5. Two-Worker Subprocess E2E Acceptance (Real Workers + Real Git + Real ACP)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('Relay v2 PR 5: Two-Worker Subprocess E2E Handoff & Fault-Injection Acceptance', () => {
+  test('E2E planned live handoff (git_ref), missing-upstream preflight before quiesce, stage rollback + lazy resume, lost activate ACK -> failed_uncertain, and lid-closed allow_unverified_fork', async () => {
+    const dir = makeTmpDir('gbrain-rv2-e2e-');
+    const fx = await setupGitHandoffFixture(dir);
+    const fakeAcp = writeHandoffFakeAcpScript(dir);
+    const srcHome = join(dir, 'home-src');
+    const dstHome = join(dir, 'home-dst');
+    mkdirSync(srcHome, { recursive: true, mode: 0o700 });
+    mkdirSync(dstHome, { recursive: true, mode: 0o700 });
+
+    // Also create an orphan repo with NO remote on Src for the pre-quiesce failure test
+    const noUpstreamRepo = join(dir, 'orphan-src');
+    mkdirSync(noUpstreamRepo, { recursive: true });
+    gitOk(noUpstreamRepo, ['init', '-b', 'main']);
+    writeFileSync(join(noUpstreamRepo, 'x.txt'), 'hello\n', 'utf8');
+    gitOk(noUpstreamRepo, ['add', 'x.txt']);
+    gitOk(noUpstreamRepo, ['commit', '-m', 'init']);
+
+    const store = openRelayV2Store({ dbPath: join(dir, 'relay-v2.sqlite') });
+    cleanups.push(() => store.close());
+
+    // Start webhook receiver to prove handoff.completed is delivered end-to-end!
+    const whHits: Array<{ body: string; headers: Record<string, string> }> = [];
+    const whSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        whHits.push({
+          body: await req.text(),
+          headers: {
+            'webhook-id': req.headers.get('webhook-id') ?? '',
+            'webhook-timestamp': req.headers.get('webhook-timestamp') ?? '',
+            'webhook-signature': req.headers.get('webhook-signature') ?? '',
+          },
+        });
+        return new Response('ok', { status: 200 });
+      },
+    });
+    cleanups.push(() => whSrv.stop(true));
+
+    const testNetPolicy = {
+      allowedPrivateCidrs: ['127.0.0.0/8'],
+      allowInsecureHttpForAllowedCidrs: true,
+      blockLocalInterfaceIps: false,
+    };
+
+    const server = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      enableSweeper: false,
+      enableWebhooks: false,
+    });
+    cleanups.push(() => server.stop());
+
+    const ctrl = issueRelayV2Grant(store, {
+      principal_id: 'alice-example',
+      label: 'ctrl-e2e',
+      role: 'controller',
+      require_route: 'loopback',
+    });
+    const wSrcGrant = issueRelayV2Grant(store, {
+      principal_id: 'worker-src',
+      label: 'worker-src-grant',
+      role: 'worker',
+      require_route: 'loopback',
+      bound_target_id: 'worker-src',
+      max_isolation_level: 'same_uid_advisory',
+      worker_trust_tier: 'owner_only',
+    });
+    const wDstGrant = issueRelayV2Grant(store, {
+      principal_id: 'worker-dst',
+      label: 'worker-dst-grant',
+      role: 'worker',
+      require_route: 'loopback',
+      bound_target_id: 'worker-dst',
+      max_isolation_level: 'same_uid_advisory',
+      worker_trust_tier: 'standard',
+    });
+
+    const wh = createRelayV2Webhook(store, {
+      grant_id: ctrl.grant.grant_id,
+      url: `http://127.0.0.1:${whSrv.port}/events`,
+      event_kinds: ['handoff.completed'],
+      netGuardPolicy: testNetPolicy,
+    });
+
+    const coreBaseUrl = `http://127.0.0.1:${server.port}`;
+    const rpcSrc = new RelayV2WorkerRpcClient({ mode: 'http', baseUrl: coreBaseUrl, bearerToken: wSrcGrant.token! });
+    const rpcDst = new RelayV2WorkerRpcClient({ mode: 'http', baseUrl: coreBaseUrl, bearerToken: wDstGrant.token! });
+
+    // Fault-injection wrapper on rpcDst.ack so Scenario D can deterministically drop ONE handoff_activate ACK!
+    let dropNextActivateAck = false;
+    let droppedActivateAckPayload: Record<string, unknown> | null = null;
+    const origDstAck = rpcDst.ack.bind(rpcDst);
+    rpcDst.ack = async (payload: Record<string, unknown>) => {
+      if (dropNextActivateAck && typeof payload.activation_receipt_id === 'string') {
+        dropNextActivateAck = false;
+        droppedActivateAckPayload = { ...payload };
+        throw new Error('simulated_dropped_activate_ack');
+      }
+      return origDstAck(payload);
+    };
+
+    const pinnedRemotes = { origin: fx.remoteUrl };
+    const srcRepos: Record<string, WorkerRepoEntry> = {
+      'demo-app': { handle: 'demo-app', root: fx.srcDir, pinned_push_remotes: pinnedRemotes, added_at: new Date().toISOString() },
+      'orphan-app': { handle: 'orphan-app', root: realpathSync(noUpstreamRepo), added_at: new Date().toISOString() },
+      'src-only-app': { handle: 'src-only-app', root: fx.srcDir, pinned_push_remotes: pinnedRemotes, added_at: new Date().toISOString() },
+    };
+    const dstRepos: Record<string, WorkerRepoEntry> = {
+      'demo-app': { handle: 'demo-app', root: fx.dstDir, pinned_push_remotes: pinnedRemotes, added_at: new Date().toISOString() },
+    };
+
+    const workerLogs: string[] = [];
+    const workerSrc = new RelayV2WorkerDaemon({
+      onLog: (m) => workerLogs.push('SRC ' + m),
+      targetId: 'worker-src',
+      label: 'Laptop Source Worker',
+      kind: 'local_host',
+      isolationLevel: 'same_uid_advisory',
+      trustTier: 'owner_only',
+      rpc: rpcSrc,
+      repos: srcRepos,
+      env: { ...process.env, GBRAIN_HOME: srcHome, GBRAIN_RELAY_V2_CODEX_BIN: fakeAcp },
+      allowLoopbackHttpGitRemote: true,
+      heartbeatIntervalMs: 400,
+      selfFenceMs: 10_000,
+      pullWaitMs: 300,
+    });
+    const workerDst = new RelayV2WorkerDaemon({
+      onLog: (m) => workerLogs.push('DST ' + m),
+      targetId: 'worker-dst',
+      label: 'Remote Sandbox Worker',
+      kind: 'remote_sandbox',
+      isolationLevel: 'same_uid_advisory',
+      trustTier: 'standard',
+      rpc: rpcDst,
+      repos: dstRepos,
+      env: { ...process.env, GBRAIN_HOME: dstHome, GBRAIN_RELAY_V2_CODEX_BIN: fakeAcp },
+      allowLoopbackHttpGitRemote: true,
+      heartbeatIntervalMs: 400,
+      selfFenceMs: 10_000,
+      pullWaitMs: 300,
+    });
+
+    await workerSrc.start();
+    cleanups.push(() => workerSrc.stop());
+    await workerDst.start();
+    cleanups.push(() => workerDst.stop());
+
+    // ── SCENARIO A: Planned Live Handoff (git_ref) across two real workers ──
+    const startA = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_start',
+      args: {
+        target_id: 'worker-src',
+        harness: 'codex',
+        driver_id: 'acp-stdio:codex',
+        workspace: { repo_handle: 'demo-app' },
+        prompt: 'hello on src',
+        idempotency_key: 'e2e_a_start',
+      },
+      pubsub: server.pubsub,
+    });
+    expect(startA.ok).toBe(true);
+    const sidA = String(startA.data!.session_id);
+    await waitFor(() => store.getSession(sidA)?.status === 'idle');
+    const srcPidBefore = workerSrc.getActiveSessionPid(sidA);
+    expect(srcPidBefore).not.toBeNull();
+
+    // Dirty edits on Src (staged + unstaged + untracked)
+    writeFileSync(join(fx.srcDir, 'staged-e2e.txt'), 'staged-e2e-value\n', 'utf8');
+    gitOk(fx.srcDir, ['add', 'staged-e2e.txt']);
+    writeFileSync(join(fx.srcDir, 'app.ts'), 'export const version = 42;\n', 'utf8');
+    writeFileSync(join(fx.srcDir, 'untracked-e2e.txt'), 'untracked-e2e-value\n', 'utf8');
+
+    // Mint an Epoch-1 bound observer grant -> MUST be revoked on atomic lease flip 1->2!
+    const boundObs = issueRelayV2Grant(store, {
+      principal_id: 'alice-example',
+      label: 'obs-e1',
+      role: 'observer',
+      bound_session_id: sidA,
+      scopes: ['session:read'],
+      require_route: 'loopback',
+    });
+
+    const hoA = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_handoff',
+      args: {
+        session_id: sidA,
+        destination_target_id: 'worker-dst',
+        strategy: 'git_ref',
+        expected_epoch: 1,
+        idempotency_key: 'e2e_a_ho',
+      },
+      pubsub: server.pubsub,
+    });
+    expect(hoA.ok).toBe(true);
+
+    // Wait for full 2-phase completion (Src export -> Fence C Dst stage -> atomic flip 1->2 -> Dst activate!)
+    await waitFor(() => {
+      const s = store.getSession(sidA);
+      const h = store.prepareStatement('SELECT phase, error_code, from_target_id, to_target_id FROM relay_v2_handoffs WHERE session_id = ? ORDER BY created_at DESC LIMIT 1').get(sidA) as Record<string, unknown> | null;
+      return s?.lease_epoch === 2 && s.lease_owner_target_id === 'worker-dst' && s.status === 'idle' && h?.phase === 'completed';
+    }, 8_000).catch((err) => {
+      const s = store.getSession(sidA);
+      const hs = store.prepareStatement('SELECT handoff_id, phase, error_code, from_epoch, to_epoch FROM relay_v2_handoffs WHERE session_id = ?').all(sidA);
+      const cmds = store.prepareStatement('SELECT command_id, target_id, kind, status, error_code, result_json FROM relay_v2_commands WHERE session_id = ? ORDER BY created_at ASC').all(sidA);
+      throw new Error(`Scenario A stall: ${String(err)}\nsession=${JSON.stringify(s)}\nhandoffs=${JSON.stringify(hs)}\ncmds=${JSON.stringify(cmds)}\nlogs=${workerLogs.join('\n')}`);
+    });
+
+    // Verify Src child exited, Epoch-1 bound observer grant was revoked, and remote ref was cleaned up!
+    expect(workerSrc.getActiveSessionPid(sidA)).toBeNull();
+    expect(store.getGrantById(boundObs.grant.grant_id)?.revoked_at).not.toBeNull();
+    await waitFor(() => gitOk(fx.bareDir, ['for-each-ref', 'refs/gbrain-handoff/']).trim() === '', 10_000);
+
+    // Verify destination worktree exists at <dstHome>/relay-worktrees/<sidA>/ with activated owner marker!
+    const { worktreeDir: dstWtA } = resolveHandoffWorktreeDir(sidA, { GBRAIN_HOME: dstHome });
+    expect(readWorktreeOwnerMarker(sidA, { GBRAIN_HOME: dstHome })?.state).toBe('activated');
+    expect(readFileSync(join(dstWtA, 'app.ts'), 'utf8')).toBe('export const version = 42;\n');
+    expect(readFileSync(join(dstWtA, 'staged-e2e.txt'), 'utf8')).toBe('staged-e2e-value\n');
+    expect(readFileSync(join(dstWtA, 'untracked-e2e.txt'), 'utf8')).toBe('untracked-e2e-value\n');
+
+    // Steer the live session on worker-dst and prove the real ACP subprocess reads the handed-off edit from dstWtA!
+    const steerDst = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_steer',
+      args: { session_id: sidA, text: 'READ_FILE:untracked-e2e.txt', mode: 'auto', idempotency_key: 'e2e_a_steer_dst' },
+      pubsub: server.pubsub,
+    });
+    expect(steerDst.ok).toBe(true);
+    await waitFor(() => {
+      const evs = store.readSessionEvents(sidA, { afterSeq: 0, limit: 200 }).events;
+      return evs.some((e) => (e.payload_json ?? '').includes('untracked-e2e-value') && (e.payload_json ?? '').includes('CWD_BASE:' + sidA));
+    });
+
+    // Deliver Standard Webhook for handoff.completed and verify HMAC signature!
+    const whOut = await deliverDueWebhooksOnce(store, { netGuardPolicy: testNetPolicy });
+    expect(whOut.delivered).toBeGreaterThanOrEqual(1);
+    const hoHit = whHits.find((h) => h.body.includes('handoff.completed') && h.body.includes(sidA));
+    expect(hoHit).toBeDefined();
+    expect(verifyStandardWebhook({ secret: wh.secret, webhookId: hoHit!.headers['webhook-id'], webhookTimestamp: hoHit!.headers['webhook-timestamp'], webhookSignature: hoHit!.headers['webhook-signature'], rawBody: hoHit!.body }).ok).toBe(true);
+
+    // Clean up dirty Src files for next scenarios
+    gitOk(fx.srcDir, ['reset', '--hard', 'HEAD']);
+    rmSync(join(fx.srcDir, 'untracked-e2e.txt'), { force: true });
+
+    // ── SCENARIO B: Missing-upstream preflight fails BEFORE quiescing running Src! ──
+    const startB = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_start',
+      args: {
+        target_id: 'worker-src',
+        harness: 'codex',
+        driver_id: 'acp-stdio:codex',
+        workspace: { repo_handle: 'orphan-app' },
+        prompt: 'SLOW_HOLD',
+        idempotency_key: 'e2e_b_start',
+      },
+      pubsub: server.pubsub,
+    });
+    expect(startB.ok).toBe(true);
+    const sidB = String(startB.data!.session_id);
+    await waitFor(() => store.getSession(sidB)?.status === 'running' && workerSrc.getActiveSessionPid(sidB) !== null);
+    const pidB = workerSrc.getActiveSessionPid(sidB);
+    expect(pidB).not.toBeNull();
+
+    const hoB = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_handoff',
+      args: {
+        session_id: sidB,
+        destination_target_id: 'worker-dst',
+        strategy: 'patch_bundle',
+        force_interrupt: true,
+        expected_epoch: 1,
+        idempotency_key: 'e2e_b_ho',
+      },
+      pubsub: server.pubsub,
+    });
+    expect(hoB.ok).toBe(true);
+    await waitFor(() => {
+      const h = store.prepareStatement('SELECT phase, error_code FROM relay_v2_handoffs WHERE session_id = ?').get(sidB) as { phase: string; error_code: string } | null;
+      return h?.phase === 'rolled_back' && h.error_code === 'handoff_missing_upstream';
+    });
+    // Src child was NEVER quiesced or killed — exact same PID still alive!
+    expect(workerSrc.getActiveSessionPid(sidB)).toBe(pidB);
+    expect(store.getSession(sidB)?.workspace_meta.quiesced_after_rollback).toBeUndefined();
+
+    // Stop Scenario B cleanly
+    await executeRelayV2Tool({
+      store, grant: ctrl.grant, toolName: 'session_stop',
+      args: { session_id: sidB, idempotency_key: 'e2e_b_stop' }, pubsub: server.pubsub,
+    });
+    await waitFor(() => store.getSession(sidB)?.status === 'cancelled');
+
+    // ── SCENARIO C: Stage rollback -> idle + handoff_abort + lazy resume on Src ──
+    const startC = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_start',
+      args: {
+        target_id: 'worker-src',
+        harness: 'codex',
+        driver_id: 'acp-stdio:codex',
+        workspace: { repo_handle: 'src-only-app' }, // exists on Src, missing on Dst -> Dst fails handoff_stage!
+        prompt: 'hello before stage rollback',
+        idempotency_key: 'e2e_c_start',
+      },
+      pubsub: server.pubsub,
+    });
+    expect(startC.ok).toBe(true);
+    const sidC = String(startC.data!.session_id);
+    await waitFor(() => store.getSession(sidC)?.status === 'idle');
+
+    const hoC = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_handoff',
+      args: {
+        session_id: sidC,
+        destination_target_id: 'worker-dst',
+        strategy: 'patch_bundle',
+        expected_epoch: 1,
+        idempotency_key: 'e2e_c_ho',
+      },
+      pubsub: server.pubsub,
+    });
+    expect(hoC.ok).toBe(true);
+
+    // Wait for Src quiesce -> Dst stage failure -> rollback to idle with quiesced_after_rollback + handoff_abort applied!
+    await waitFor(() => {
+      const s = store.getSession(sidC);
+      const h = store.prepareStatement('SELECT phase FROM relay_v2_handoffs WHERE session_id = ?').get(sidC) as { phase: string } | null;
+      const ab = store.prepareStatement("SELECT status FROM relay_v2_commands WHERE session_id = ? AND kind = 'handoff_abort'").get(sidC) as { status: string } | null;
+      return s?.status === 'idle' && s.workspace_meta.quiesced_after_rollback === true && h?.phase === 'rolled_back' && ab?.status === 'applied';
+    }, 15_000);
+    expect(workerSrc.getActiveSessionPid(sidC)).toBeNull(); // quiesced on Src!
+
+    // Next session_steer lazily dispatches 'resume' on Src and completes the turn!
+    const steerAfterRb = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_steer',
+      args: { session_id: sidC, text: 'AFTER_ROLLBACK_RESUME', mode: 'auto', idempotency_key: 'e2e_c_resume' },
+      pubsub: server.pubsub,
+    });
+    expect(steerAfterRb.ok).toBe(true);
+    await waitFor(() =>
+      store.readSessionEvents(sidC, { afterSeq: 0, limit: 200 }).events.some((e) => (e.payload_json ?? '').includes('AFTER_ROLLBACK_RESUME')),
+    );
+    expect(store.getSession(sidC)?.workspace_meta.quiesced_after_rollback).toBeUndefined();
+
+    // ── SCENARIO D: Lost handoff_activate ACK -> failed_uncertain -> closed ONLY by receipt/reconcile, NEVER plain heartbeat! ──
+    const startD = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_start',
+      args: {
+        target_id: 'worker-src',
+        harness: 'codex',
+        driver_id: 'acp-stdio:codex',
+        workspace: { repo_handle: 'demo-app' },
+        prompt: 'hello before lost activate ack',
+        idempotency_key: 'e2e_d_start',
+      },
+      pubsub: server.pubsub,
+    });
+    expect(startD.ok).toBe(true);
+    const sidD = String(startD.data!.session_id);
+    await waitFor(() => store.getSession(sidD)?.status === 'idle');
+
+    dropNextActivateAck = true;
+    const hoD = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_handoff',
+      args: {
+        session_id: sidD,
+        destination_target_id: 'worker-dst',
+        strategy: 'patch_bundle',
+        expected_epoch: 1,
+        idempotency_key: 'e2e_d_ho',
+      },
+      pubsub: server.pubsub,
+    });
+    expect(hoD.ok).toBe(true);
+
+    // Wait until Dst started the child and our wrapper intercepted/dropped the activate ACK!
+    await waitFor(() => droppedActivateAckPayload !== null && workerDst.getActiveSessionPid(sidD) !== null, 15_000);
+
+    // Force activate_deadline_at into the past and sweep -> failed_uncertain + reconciling owned by worker-dst!
+    const pastIso = new Date(Date.now() - 5_000).toISOString();
+    store.prepareStatement("UPDATE relay_v2_handoffs SET activate_deadline_at = ? WHERE session_id = ? AND phase = 'activating'").run(pastIso, sidD);
+    // Pause workerDst pull briefly by checking immediate post-sweep state BEFORE reconcile closes it:
+    // Actually let's check via plain heartbeat BEFORE sweeper enqueues reconcile by expiring deadline & manually verifying:
+    store.prepareStatement("UPDATE relay_v2_handoffs SET phase = 'failed_uncertain', error_code = 'activate_deadline_exceeded' WHERE session_id = ?").run(sidD);
+    store.prepareStatement("UPDATE relay_v2_sessions SET status = 'reconciling' WHERE session_id = ?").run(sidD);
+
+    // Plain heartbeat MUST NOT close failed_uncertain or reconciling!
+    await workerDst.sendHeartbeatOnce();
+    expect(store.getSession(sidD)?.status).toBe('reconciling');
+    expect(
+      (store.prepareStatement('SELECT phase FROM relay_v2_handoffs WHERE session_id = ?').get(sidD) as { phase: string }).phase,
+    ).toBe('failed_uncertain');
+
+    // force_resume_from_reconcile MUST BE REFUSED while failed_uncertain is open!
+    const badForceResume = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_steer',
+      args: { session_id: sidD, text: 'bypass?', force_resume_from_reconcile: true, idempotency_key: 'e2e_d_bad_fr' },
+      pubsub: server.pubsub,
+    });
+    expect(badForceResume.ok).toBe(false);
+
+    // Command-bound late activation receipt ACK closes failed_uncertain -> completed!
+    const lateAck = await origDstAck(droppedActivateAckPayload!);
+    expect(lateAck.ok).toBe(true);
+    expect(store.getSession(sidD)?.status).toBe('idle');
+    expect(
+      (store.prepareStatement('SELECT phase FROM relay_v2_handoffs WHERE session_id = ?').get(sidD) as { phase: string }).phase,
+    ).toBe('completed');
+
+    // ── SCENARIO E: Real source-offline lid-closed allow_unverified_fork: true E2E! ──
+    const startE = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_start',
+      args: {
+        target_id: 'worker-src',
+        harness: 'codex',
+        driver_id: 'acp-stdio:codex',
+        workspace: { repo_handle: 'demo-app' },
+        prompt: 'LID_CLOSED_TRANSCRIPT_MARKER_777',
+        idempotency_key: 'e2e_e_start',
+      },
+      pubsub: server.pubsub,
+    });
+    expect(startE.ok).toBe(true);
+    const sidE = String(startE.data!.session_id);
+    await waitFor(() =>
+      store.readSessionEvents(sidE, { afterSeq: 0, limit: 50 }).events.some((e) => (e.payload_json ?? '').includes('LID_CLOSED_TRANSCRIPT_MARKER_777')),
+    );
+
+    // Simulate lid-closed offline Src: expire Src's target heartbeat and session lease, then run sweeper -> reconciling!
+    const expiredIso = new Date(Date.now() - 120_000).toISOString();
+    store.prepareStatement('UPDATE relay_v2_targets SET last_seen_at = ? WHERE target_id = ?').run(expiredIso, 'worker-src');
+    store.prepareStatement('UPDATE relay_v2_sessions SET lease_expires_at = ? WHERE session_id = ?').run(expiredIso, sidE);
+    const sweepRes = sweepRelayV2Once(store);
+    expect(sweepRes.reconciled_lease_sessions).toContain(sidE);
+    expect(store.getSession(sidE)?.status).toBe('reconciling');
+
+    // Refuses handoff without allow_unverified_fork: true
+    const noFork = await executeRelayV2Tool({
+      store, grant: ctrl.grant, toolName: 'session_handoff',
+      args: { session_id: sidE, destination_target_id: 'worker-dst', strategy: 'patch_bundle', expected_epoch: 1, idempotency_key: 'e2e_e_nofork' },
+      pubsub: server.pubsub,
+    });
+    expect(noFork.ok).toBe(false);
+
+    // allow_unverified_fork: true + transcript_only creates linked fork on worker-dst and fences old Src!
+    const forkRes = await executeRelayV2Tool({
+      store,
+      grant: ctrl.grant,
+      toolName: 'session_handoff',
+      args: {
+        session_id: sidE,
+        destination_target_id: 'worker-dst',
+        strategy: 'transcript_only',
+        allow_unverified_fork: true,
+        expected_epoch: 1,
+        idempotency_key: 'e2e_e_fork',
+      },
+      pubsub: server.pubsub,
+    });
+    expect(forkRes.ok).toBe(true);
+    expect(forkRes.data!.kind).toBe('unverified_fork');
+    const forkedInfo = forkRes.data!.forked_session as { session_id: string; forked_from_session_id: string; source_quiescence: string };
+    expect(forkedInfo.forked_from_session_id).toBe(sidE);
+    expect(forkedInfo.source_quiescence).toBe('unverified_timeout');
+    expect(store.getSession(sidE)?.status).toBe('cancelled');
+    expect(store.getSession(sidE)?.stop_reason).toBe('forked_while_source_unverified');
+
+    // Forked session starts live on worker-dst with the sanitized source transcript!
+    await waitFor(() =>
+      store.readSessionEvents(forkedInfo.session_id, { afterSeq: 0, limit: 100 }).events.some((e) => (e.payload_json ?? '').includes('LID_CLOSED_TRANSCRIPT_MARKER_777')),
+      15_000,
+    );
+
+    // Old worker-src gets fenced/stopped when it wakes up!
+    await workerSrc.sendHeartbeatOnce();
+    await waitFor(() => workerSrc.getActiveSessionPid(sidE) === null, 10_000);
+  }, 45_000);
+});

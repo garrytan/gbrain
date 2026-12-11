@@ -224,6 +224,7 @@ export const RELAY_V2_TOOL_DEFINITIONS: readonly RelayV2ToolDefinition[] = Objec
         include_uncommitted: { type: 'boolean' },
         force_interrupt: { type: 'boolean' },
         allow_unverified_fork: { type: 'boolean' },
+        allow_sensitive_config_files: { type: 'boolean' },
         expected_epoch: { type: 'integer', minimum: 1 },
         wait_ms: { type: 'integer', minimum: 0, maximum: 25000 },
         idempotency_key: { type: 'string', minLength: 1 },
