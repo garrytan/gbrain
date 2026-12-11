@@ -56,6 +56,7 @@ The freshness projection returns the stored `upstream_commit` and `upstream_behi
 - `listOwnedContentRows`: empty. A gbrain-owned content source needs a persistence brain, a worktree binding and a shared-skills
   receipt, none of which the store has, so no source qualifies.
 - `countDefaultSourceFiles`: the store scans the `default` source's page records; a page is file-backed when it records a source path.
+- `countSharedSourcePaths(sourceId, otherSourceId)`: the live pages of `sourceId` that record a source path which a live page of `otherSourceId` records too (doctor `default_source_local_path`). It reads `listPagesByOriginPath` for each source and counts the first source's pages whose path is in the second's set.
 - `listAdoptedSkillPackSourceIds`: the sources other than `default`, archived ones included, whose shared skill pack has at
   least one head that is not deleted. It reads `listDoctorSources`, then `readSharedSkillPack` and `listSharedSkillHeadKeys`
   for each source; this mirrors the `EXISTS` join of `shared_skill_packs` and `shared_skill_heads` on the source's

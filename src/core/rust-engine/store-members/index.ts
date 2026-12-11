@@ -210,6 +210,8 @@ listRecentReaderNarrowings: cut6,
 listUnknownReaders: cut7,
 listTrustClaimTargets: cut8,
 countDefaultSourceFiles: cut9,
+countSharedSourcePaths: callerCut1,
+countAccessReaderDrift: callerCut2,
 listAdoptedSkillPackSourceIds: cut10,
 listCheckoutRoots: cut11,
 listGuestSourceRows: cut12,
@@ -259,11 +261,11 @@ import { listStaleSyncSourceIds as cut1 } from './part6a-cli-sources.ts';
 import { lockAllSourceRows as cut2 } from './part6a-cli-sources.ts';
 import { readSoleSourceId as cut3 } from './part6a-cli-sources.ts';
 import { writeSourceUpstreamObservation as cut4 } from './part6a-cli-sources.ts';
-import { listMalformedReaderPages as cut5 } from './doctor-acc.ts';
+import { listMalformedReaderPages as cut5, countAccessReaderDrift as callerCut2 } from './doctor-acc.ts';
 import { listRecentReaderNarrowings as cut6 } from './doctor-acc.ts';
 import { listUnknownReaders as cut7 } from './doctor-acc.ts';
 import { listTrustClaimTargets as cut8 } from './doctor-facts-trust.ts';
-import { countDefaultSourceFiles as cut9 } from './doctor-sources.ts';
+import { countDefaultSourceFiles as cut9, countSharedSourcePaths as callerCut1 } from './doctor-sources.ts';
 import { listAdoptedSkillPackSourceIds as cut10 } from './doctor-sources.ts';
 import { listCheckoutRoots as cut11 } from './doctor-sources.ts';
 import { listGuestSourceRows as cut12 } from './doctor-sources.ts';

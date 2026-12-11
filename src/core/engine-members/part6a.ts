@@ -19,10 +19,14 @@ export interface Part6aMembers {
 listMalformedReaderPages(limit: number): Promise<DoctorAccSql.MalformedReaderPageRow[]>;
 listUnknownReaders(limit: number): Promise<DoctorAccSql.UnknownReaderRow[]>;
 listRecentReaderNarrowings(days: number, limit: number): Promise<DoctorAccSql.ReaderNarrowingRow[]>;
+/** How many pages brain-wide name readers whose stored readers differ from them (doctor `access_page_readers_backfill`). */
+countAccessReaderDrift(): Promise<number>;
 listGuestSourceRows(): Promise<DoctorSourcesSql.GuestSourceRow[]>;
 listCheckoutRoots(hostId: string | null): Promise<DoctorSourcesSql.CheckoutRootRow[]>;
 listPendingRoster(sourceIds: readonly string[] | null, hostId: string | null): Promise<DoctorSourcesSql.PendingRosterRow[]>;
 countDefaultSourceFiles(): Promise<DoctorSourcesSql.DefaultSourceFiles>;
+/** Live pages of `sourceId` that record a source path which a live page of `otherSourceId` records too (doctor `default_source_local_path`). */
+countSharedSourcePaths(sourceId: string, otherSourceId: string): Promise<number>;
 listAdoptedSkillPackSourceIds(): Promise<string[]>;
 listTrustClaimTargets(mode: DoctorFactsTrustSql.TrustClaimTargetMode, sourceIds?: readonly string[]): Promise<DoctorFactsTrustSql.TrustClaimTargetRow[]>;
 listPageAccessKeys(pageIds: readonly number[]): Promise<RepairAppliesSql.PageAccessKey[]>;

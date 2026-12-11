@@ -32,6 +32,8 @@ One read of the access checks is served from the page records as well (`crates/g
 
 The members built from it answer in TypeScript: `listMalformedReaderPages` (the pages whose readers are `["!nobody"]`, with the total), `listUnknownReaders` (each named reader that is no member, a removed member, no group or a group with no member, classified as the SQL does, with its page count and first page; members and groups from `readAccessMembers` and `readAccessGroups`) and `listRecentReaderNarrowings` (pages written in the window whose newest earlier version named no readers, newest first).
 
+`countAccessReaderDrift` (doctor `access_page_readers_backfill`) answers 0 without a store call: the store keeps no `page_readers` column and derives a page's readers from its frontmatter at every read, so the readers a page has stored cannot differ from the readers its frontmatter names.
+
 ## Credential reads
 
 `listActiveAccessTokenRows`, `listActiveOauthClientRows` and `listAttestCredentialRows` read the store's token and

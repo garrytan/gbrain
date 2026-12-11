@@ -212,7 +212,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readOpCheckpointRecord', 'readOpCheckpointRecords',
   // Part 6 diagnostics and maintenance reads are SELECT-only, but are deliberately not remote: the owner socket
   // cannot carry the diagnostic caller's authority or scope.
-  'countDefaultSourceFiles', 'countOffGridTakeWeights', 'countZeroWeightWithTakes', 'edgeValidityCounts',
+  'countAccessReaderDrift', 'countDefaultSourceFiles', 'countOffGridTakeWeights', 'countSharedSourcePaths', 'countZeroWeightWithTakes', 'edgeValidityCounts',
   'hasOAuthBoundSourceColumn', 'linkRelationshipKeysForPages', 'listAdoptedSkillPackSourceIds', 'listAttendedOriginSlugs',
   'listCatalogForeignKeys', 'listCheckoutRoots', 'listDanglingOAuthClients', 'listGuestSourceRows', 'listHeldFenceTakeRows',
   'listMalformedReaderPages', 'listPageAccessKeys', 'listPendingRoster', 'listRecentReaderNarrowings', 'listStaleSyncSourceIds',

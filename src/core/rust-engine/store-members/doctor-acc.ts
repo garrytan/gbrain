@@ -86,3 +86,10 @@ export const listRecentReaderNarrowings: Member<'listRecentReaderNarrowings'> = 
     .sort((a, b) => b.updated_us - a.updated_us || a.id - b.id);
   return narrowed.slice(0, limit).map(p => ({ source_id: p.source_id, slug: p.slug, readers: p.readers, writer: p.writer, updated_at: p.updated_at, total: narrowed.length }));
 };
+
+/**
+ * The store keeps no `page_readers` column: every read derives a page's readers from its frontmatter (the facts privacy
+ * reader), so the readers a page has stored can never differ from the readers its frontmatter names. None, as on a SQL
+ * brain whose pages were all written after member access (rust/docs/store/cli-reads-doctor-acc.md).
+ */
+export const countAccessReaderDrift: Member<'countAccessReaderDrift'> = async () => 0;

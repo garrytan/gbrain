@@ -8,6 +8,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { LATEST_VERSION } from '../migrate.ts';
+import type { CatalogForeignKey } from '../engine-sql/graduation-catalog.ts';
 import type { ColumnTransform, Inventory, InventoryClass, InventoryEntry, LossKind } from './engine-graduation.types.ts';
 
 type EngineKind = 'pglite' | 'postgres';
@@ -322,19 +323,9 @@ export async function assertRelationSet(engine: BrainEngine, kind: EngineKind, i
     });
 }
 
-interface ForeignKey { name: string; child: string; parent: string; childColumns: string[]; parentColumns: string[] }
-
-/** Every FK constraint in the current schema, read from pg_constraint. */
-export async function foreignKeys(engine: BrainEngine): Promise<readonly ForeignKey[]> {
-  const rows = await engine.executeRaw<{ name: string; child: string; parent: string; child_cols: string; parent_cols: string }>(`SELECT c.conname AS name,
-      ch.relname AS child, pa.relname AS parent,
-      (SELECT json_agg(a.attname ORDER BY k.ord) FROM unnest(c.conkey) WITH ORDINALITY k(n,ord) JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.n)::text AS child_cols,
-      (SELECT json_agg(a.attname ORDER BY k.ord) FROM unnest(c.confkey) WITH ORDINALITY k(n,ord) JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.n)::text AS parent_cols
-    FROM pg_constraint c JOIN pg_class ch ON ch.oid=c.conrelid JOIN pg_class pa ON pa.oid=c.confrelid
-    JOIN pg_namespace n ON n.oid=c.connamespace
-    WHERE c.contype='f' AND n.nspname=current_schema()
-    ORDER BY ch.relname COLLATE "C", c.conname COLLATE "C"`);
-  return rows.map(r => ({ name: r.name, child: r.child, parent: r.parent, childColumns: JSON.parse(r.child_cols), parentColumns: JSON.parse(r.parent_cols) }));
+/** Every FK constraint in the current schema. An engine that keeps no list of its references refuses by name. */
+export async function foreignKeys(engine: BrainEngine): Promise<readonly CatalogForeignKey[]> {
+  return engine.listCatalogForeignKeys();
 }
 
 /** Kahn's algorithm over parent -> child edges (self-FKs ignored), ties broken by name; throws on a cycle. */

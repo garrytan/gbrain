@@ -764,6 +764,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'readReplacementTarget': OOS.part5_facts_trust, 'readFactForForget': OOS.part5_facts_trust,
   'pruneHoldingPageVersions': OOS.helper, 'countPageVersionRows': OOS.helper,
   'part7FactsSql': OOS.helper, 'factsPurgeRaw': OOS.helper,
+  '_part7bSql': OOS.helper,
 
   "writeManualLinkTransitions": "out-of-scope:links (member=writeManualLinkTransitions; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",
   "writeLinkRelationshipState": "out-of-scope:links (member=writeLinkRelationshipState; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",
@@ -773,6 +774,8 @@ export const DOMAIN_OF: Record<string, string> = {
   "readDoctorSources": "out-of-scope:sources (member=readDoctorSources; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:147; approved=EMBER-part6-6a-prereqs)",
   "backfillSearchVectors": "out-of-scope:keyword_search (member=backfillSearchVectors; SQL=src/core/search-vector-backfill.ts; parity=test/engine-parity/part6-keyword-proof.test.ts:21)",
   "countDefaultSourceFiles": "out-of-scope:sources (member=countDefaultSourceFiles; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:97)",
+  "countSharedSourcePaths": "out-of-scope:sources (member=countSharedSourcePaths; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/doctor-callers-typed.test.ts:216)",
+  "countAccessReaderDrift": "out-of-scope:access_control (member=countAccessReaderDrift; SQL=src/core/engine-sql/doctor-acc.ts; parity=test/engine-parity/doctor-callers-typed.test.ts:247)",
   "countOffGridTakeWeights": "out-of-scope:takes (member=countOffGridTakeWeights; SQL=src/core/engine-sql/takes-reads.ts; parity=test/engine-parity/part6-takes-proof.test.ts:42)",
   "countZeroWeightWithTakes": "out-of-scope:salience (member=countZeroWeightWithTakes; SQL=src/core/engine-sql/takes-reads.ts; parity=test/engine-parity/part6-takes-proof.test.ts:117)",
   "deleteVolunteerEventsOlderThan": "out-of-scope:telemetry (member=deleteVolunteerEventsOlderThan; SQL=src/core/engine-sql/volunteer-events.ts; parity=test/engine-parity/part6-telemetry-proof.test.ts:56)",
