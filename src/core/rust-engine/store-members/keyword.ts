@@ -34,7 +34,7 @@ import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
+import { CALLER_RECORD, PAGE_ROWS_CALLER, callerTiers, refuseSeededCopyRead, refuseUnmodelledLineage, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
 
 type FuzzyHit = { slug: string; similarity: number } | null;
 
@@ -70,7 +70,7 @@ const PAGE_FILTERS = ['type', 'types', 'where', 'exclude_slugs'] as const;
 /** Visibility options the store cannot apply (safe chunks on their own, the trust floor, flag suppression). */
 const VISIBILITY = ['requireSafeChunks', 'minTrust', 'suppressFlagged'] as const;
 /** The members that serve `excludePrivate` (as the page policy of private-provenance.ts, with the safe-chunks rule it turns on). */
-const PRIVATE_PAGES_MEMBERS: readonly Member[] = ['searchKeyword', 'searchTitles', 'countKeywordPages'];
+const PRIVATE_PAGES_MEMBERS: readonly Member[] = ['searchKeyword', 'searchTitles', 'countKeywordPages', 'searchKeywordPages'];
 
 type Member = 'searchKeyword' | 'searchKeywordChunks' | 'countKeywordPages' | 'searchKeywordPages' | 'searchTitles';
 
@@ -78,7 +78,8 @@ type Member = 'searchKeyword' | 'searchKeywordChunks' | 'countKeywordPages' | 's
  * Checks every option `member` gets, refusing one it cannot answer exactly, and returns the store options. `witness`:
  * the citation witness's read of one page, which serves `excludePrivate` as the keyword count does.
  */
-function keywordOptions(member: Member, query: string, opts: (SearchOpts & { timeoutMs?: number }) | undefined, witness = false): Record<string, unknown> {
+async function keywordOptions(brain: StoreBrain, member: Member, query: string, opts: (SearchOpts & { timeoutMs?: number }) | undefined,
+  tiers?: () => Promise<PagePolicyOpts>, witness = false): Promise<Record<string, unknown>> {
   const privatePages = witness || PRIVATE_PAGES_MEMBERS.includes(member);
   if (typeof query !== 'string') refuseMember(member, 'a query that is not a string');
   if (hasCJK(query)) refuseMember(member, 'a CJK query (follow-up keyword-cjk)');
@@ -110,8 +111,9 @@ function keywordOptions(member: Member, query: string, opts: (SearchOpts & { tim
   const out: Record<string, unknown> = {};
   if (privatePages && o.excludePrivate) {
     // `buildVisibilityClause`: the page policy, and the safe-chunks rule unless `requireSafeChunks` says otherwise. A caller
-    // whose policy is wider than the store's refuses (private-provenance.ts).
-    out.excludePrivate = storePagePolicy(member, o.excludePrivate, member === 'countKeywordPages' || witness ? CALLER_RECORD : {});
+    // whose policy is wider than the store's refuses (private-provenance.ts). The tiers resolve only now, after the
+    // option checks above: an option the store cannot answer refuses before the seed-id read the record tier makes.
+    out.excludePrivate = await storePagePolicy(brain, member, o.excludePrivate, await (tiers?.() ?? Promise.resolve({})));
     out.requireSafeChunks = o.requireSafeChunks ?? true;
   }
   if (o.detail === 'low') out.detailLow = true;
@@ -206,7 +208,7 @@ function wholeCount(member: Member, value: unknown, what: string): number | unde
 }
 
 export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {
-  const options = keywordOptions('searchKeywordChunks', query, opts);
+  const options = await keywordOptions(brain, 'searchKeywordChunks', query, opts);
   const cap = searchLimitCap();
   if (opts?.limit && opts.limit > cap) {
     console.warn(`[gbrain] Warning: search limit clamped from ${opts.limit} to ${cap}`);
@@ -219,8 +221,13 @@ export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts]
 };
 
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
-  const options = keywordOptions('countKeywordPages', query, opts);
-  if (query.trim() === '') return 0;
+  const options = await keywordOptions(brain, 'countKeywordPages', query, opts, () => callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
+  if (query.trim() === '') {
+    // An empty query answers 0 on a native store, exactly as SQL does — including under a closed owner-only
+    // mark, because the lineage refusals run only for a real query. A seeded copy still refuses by name.
+    await refuseSeededCopyRead(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
+    return 0;
+  }
   await refuseUnmodelledLineage(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
   options.handles = slugHandles(query, true) ?? [];
   return Number(await storeCall({ member: 'countKeywordPages' }, () => brain.countKeywordPages(query, options)));
@@ -231,8 +238,14 @@ export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | 
     if (page?.readable) return readableScores(brain, query, opts, page.readable);
     if (page?.witness) return witnessRows(brain, query, opts, page.witness);
     if (page?.matchTexts) return matchTextScores(brain, query, page.matchTexts);
-    const options = keywordOptions('searchKeywordPages', query, opts);
-    if (query.trim() === '') return [];
+    const options = await keywordOptions(brain, 'searchKeywordPages', query, opts, () => callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
+    if (query.trim() === '') {
+      // An empty query answers [] on a native store, exactly as SQL does — including under a closed owner-only
+      // mark, because the lineage refusals run only for a real query. A seeded copy still refuses by name.
+      await refuseSeededCopyRead(brain, 'searchKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
+      return [];
+    }
+    await refuseUnmodelledLineage(brain, 'searchKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
     options.handles = slugHandles(query, true) ?? [];
     options.limit = wholeCount('searchKeywordPages', page?.limit, 'a page limit');
     options.offset = wholeCount('searchKeywordPages', page?.offset ?? 0, 'a page offset');
@@ -258,7 +271,7 @@ async function readableScores(brain: StoreBrain, query: string, opts: SearchOpts
   if (chunkIds.some(id => typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0)) refuseMember('searchKeywordPages', 'a readable chunk id that is not a whole number');
   if (texts.some(text => typeof text !== 'string')) refuseMember('searchKeywordPages', 'a readable text that is not a string');
   if (typeof query === 'string' && hasCJK(query)) return [];
-  const options = keywordOptions('searchKeywordPages', query, { keywordPhrase: opts?.keywordPhrase, source_boosts: opts?.source_boosts, detail: opts?.detail });
+  const options = await keywordOptions(brain, 'searchKeywordPages', query, { keywordPhrase: opts?.keywordPhrase, source_boosts: opts?.source_boosts, detail: opts?.detail });
   if (query.trim() === '') return [];
   options.readable = { chunkIds, texts };
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
@@ -274,8 +287,12 @@ async function witnessRows(brain: StoreBrain, query: string, opts: SearchOpts | 
   const { pageId, arm } = witness;
   if (typeof pageId !== 'number' || !Number.isSafeInteger(pageId)) refuseMember('searchKeywordPages', 'a witness page id that is not a whole number');
   if (arm !== 'text' && arm !== 'handle') refuseMember('searchKeywordPages', 'a witness arm that is not text or handle');
-  const options = keywordOptions('searchKeywordPages', query, opts, true);
-  if (query.trim() === '') return [];
+  const options = await keywordOptions(brain, 'searchKeywordPages', query, opts, () => callerTiers(brain, opts?.excludePrivate, CALLER_RECORD), true);
+  if (query.trim() === '') {
+    // The same empty-input rule as the page read: a native store answers [], a seeded copy still refuses by name.
+    await refuseSeededCopyRead(brain, 'searchKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
+    return [];
+  }
   await refuseUnmodelledLineage(brain, 'searchKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
   options.handles = arm === 'handle' ? slugHandles(query, true) ?? [] : [];
   options.witness = { pageId, arm };
@@ -286,7 +303,7 @@ async function witnessRows(brain: StoreBrain, query: string, opts: SearchOpts | 
 /** `buildKeywordTextMatchStatement`: one `{ score }` per text, 1 when it satisfies `query`. It reads no option. */
 async function matchTextScores(brain: StoreBrain, query: string, texts: string[]): Promise<SearchResult[]> {
   if (!Array.isArray(texts) || texts.some(text => typeof text !== 'string')) refuseMember('searchKeywordPages', 'match texts that are not a list of strings');
-  const options = keywordOptions('searchKeywordPages', query, undefined);
+  const options = await keywordOptions(brain, 'searchKeywordPages', query, undefined);
   if (texts.length === 0) return [];
   options.matchTexts = texts;
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
@@ -303,7 +320,8 @@ type Row = Record<string, unknown>;
  * are served as PGLite serves them.
  */
 export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {
-  const options = keywordOptions('searchKeyword', query, opts);
+  const options = await keywordOptions(brain, 'searchKeyword', query, opts);
+  await refuseUnmodelledLineage(brain, 'searchKeyword', options.excludePrivate as StorePrivacyPolicy | undefined);
   const cap = searchLimitCap();
   const limit = clampSearchLimit(opts?.limit, 20, cap);
   const offset = wholeCount('searchKeyword', opts?.offset || 0, 'an offset')!;
@@ -353,7 +371,8 @@ type TitleAttempt = { text: string; kind: TitleKind; limit: number; offset: numb
 export const searchTitles: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {
   // Chunk-grain code filters have no page-grain meaning: the SQL engines answer nothing.
   if (opts?.language || opts?.symbolKind) return [];
-  const options = keywordOptions('searchTitles', query, opts);
+  const options = await keywordOptions(brain, 'searchTitles', query, opts);
+  await refuseUnmodelledLineage(brain, 'searchTitles', options.excludePrivate as StorePrivacyPolicy | undefined);
   const cap = searchLimitCap();
   if (opts?.limit && opts.limit > cap) {
     console.warn(`[gbrain] Warning: search limit clamped from ${opts.limit} to ${cap}`);

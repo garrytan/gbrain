@@ -4,6 +4,7 @@
  * reaches the store through it (rust-engine/store-members/).
  */
 import { LATEST_SCHEMA_VERSION } from '../schema-migrations/latest.generated.ts';
+import { markStoreSeeded } from './store-members/private-provenance.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import type { RestoreCensus, RestoreQuarantinePlan, RestoreQuarantineReport } from './restore-types.ts';
 
@@ -296,30 +297,30 @@ export async function openRustStore(addon: object, databasePath: string, options
       throw mapStoreError(error, { member });
     }
   };
-  return {
+  const handle: RustStore = {
     brain,
     // An addon built before the held record cannot keep it or the global marks: it refuses by name, whether or not this
     // primary is held, rather than seed a store that a later hold or global mark would leave reading open.
-    importRelation: (seedId, relation, rows, digests) => call('importRelation', () => {
+    importRelation: (seedId, relation, rows, digests) => (markStoreSeeded(brain), call('importRelation', async () => {
       if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error(NO_HELD_RECORD);
       return brain.importRelation(seedId, relation, rows, digests ?? null);
-    }),
-    configureSeedFingerprintContext: (seedId, context) => call('configureSeedFingerprintContext', () => {
+    })),
+    configureSeedFingerprintContext: (seedId, context) => (markStoreSeeded(brain), call('configureSeedFingerprintContext', async () => {
       if (typeof brain.configureSeedFingerprintContext !== 'function') throw new Error('this Rust engine addon cannot validate seed fingerprint semantics');
       return brain.configureSeedFingerprintContext(seedId, context);
-    }),
-    holdOwnerOnly: seedId => call('seedOwnerOnlyHeld', () => {
+    })),
+    holdOwnerOnly: seedId => (markStoreSeeded(brain), call('seedOwnerOnlyHeld', async () => {
       if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error(NO_HELD_RECORD);
       return brain.seedOwnerOnlyHeld(seedId);
-    }),
+    })),
     storedSeedId: () => call('storedSeedId', () => {
       if (typeof brain.storedSeedId !== 'function') throw new Error(NO_STORED_SEED_ID);
       return brain.storedSeedId();
     }),
     replaceRelationRows: (seedId, relation, generation, keys, rows, digests) =>
-      call('replaceRelationRows', () => brain.replaceRelationRows(seedId, relation, generation, keys, rows, digests)),
+      (markStoreSeeded(brain), call('replaceRelationRows', () => brain.replaceRelationRows(seedId, relation, generation, keys, rows, digests))),
     replaceInterval: (seedId, relation, generation, lo, hi, rows, digests) =>
-      call('replaceInterval', () => brain.replaceInterval(seedId, relation, generation, lo, hi, rows, digests)),
+      (markStoreSeeded(brain), call('replaceInterval', () => brain.replaceInterval(seedId, relation, generation, lo, hi, rows, digests))),
     relationDigest: (seedId, relation, lo, hi) => call('relationDigest', () => brain.relationDigest(seedId, relation, lo, hi)),
     relationEntries: (seedId, relation, lo, hi, limit) => call('relationEntries', () => brain.relationEntries(seedId, relation, lo, hi, limit)),
     allocatorCheck: (seedId, primaryMax) => call('allocatorCheck', () => brain.allocatorCheck(seedId, primaryMax)),
@@ -336,6 +337,7 @@ export async function openRustStore(addon: object, databasePath: string, options
       try { await brain.close(); } finally { await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).catch(() => undefined); }
     },
   };
+  return handle;
 }
 
 /**

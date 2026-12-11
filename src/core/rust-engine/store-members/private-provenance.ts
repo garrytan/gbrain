@@ -29,14 +29,17 @@
  * by the schema version the context carries. The two forms are the same test, so the comparison reads both as one.
  */
 import { ownerOnlyPageSql } from '../../access/owner-only.ts';
+import { requestSignal } from '../../request-signal.ts';
 import {
   currentCallerAccess,
   ownerReadPolicyFragment,
   privacyAliasSql,
   callerAccessAllowedSql,
   privatePagesFilterForCaller,
+  privatePagesFilterFragment,
   remoteReadFloorSql,
   privateSnapshotFilterFragment,
+  callerAccessRecord,
   readPolicyFragment,
   withCallerAccess,
   withoutCallerAccess,
@@ -72,6 +75,8 @@ export interface StorePrivacyPolicy {
   satisfiedRuleIds?: string[];
   /** The prefixes the caller record reads as nobody (`CallerAccess.folderCoverage`). */
   folderCoverage?: Array<{ source_id: string; prefix: string }>;
+  /** A caller record's audience of several entries (privacy.rs `audience`): each entry must meet the page's readers. */
+  audience?: readonly (readonly string[])[];
   /** The policy is a caller record's rendering: its own coverage replaces the store's live pending prefixes. */
   callerRecord?: boolean;
 }
@@ -128,6 +133,9 @@ const FACT_FORMS = [
   { sql: privateFactFilterForCaller, memberCase: false },
 ] as const;
 
+/** The two callerless page forms the store judges, the fact forms' page twins (see storePageTextPolicy). */
+const PAGE_BASELINES = [privatePagesFilterForCaller, privatePagesFilterFragment] as const;
+
 /**
  * The store policy for a read under `excludePrivate`, or undefined when the read does not ask for it. `rendered` is
  * the fragment PGLite would add in the current context: privateProvenanceFilterUnderPolicy('facts'), or
@@ -137,29 +145,48 @@ const FACT_FORMS = [
  * that record the first form judges the caller's own member page by the identity (`memberPage`); the second has no
  * member-page case. Any other caller refuses.
  */
-export function storePrivacyPolicy(
+export async function storePrivacyPolicy(
+  brain: StoreBrain | null | undefined,
   member: string,
   excludePrivate: unknown,
   rendered: () => string,
-  opts: { callerReaders?: boolean } = {},
-): StorePrivacyPolicy | undefined {
+  opts: { callerReaders?: boolean; nativeStore?: boolean } = {},
+): Promise<StorePrivacyPolicy | undefined> {
   if (excludePrivate !== true) return undefined;
   const text = normalizeConceptInputs(rendered());
+  // The callerless fact forms serve a seeded copy's baseline: the shadow child answers its fact reads from the
+  // copy (test/rust-engine-private-reads.test.ts pins those bytes and the owner-only refusal names), so this tier
+  // carries no seeded-copy gate of its own; the callerReaders branch below keeps its gate for caller records.
   for (const form of FACT_FORMS) {
     const baseline = withoutCallerAccess(() => form.sql('facts'));
     if (text === normalizeConceptInputs(baseline)) return factPolicyFlags(member, baseline);
   }
   if (opts.callerReaders) {
+    const nativeStore = opts.nativeStore ?? (brain ? await storeNativeCached(brain) : undefined);
     const access = currentCallerAccess();
+    if (access.restricted !== false && nativeStore !== true) {
+      // The same refusal the page tier makes: a seeded copy of a restricted brain holds no folder rules or stamps to
+      // judge any caller by, so a caller policy fails closed instead of serving the copy's empty rulebook.
+      refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+    }
     const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
     const own = readers.identity.find(p => p.startsWith('member:'))?.slice('member:'.length);
     for (const form of FACT_FORMS) {
+      // The reader-only canonical keeps the record's remote policy and its restricted flag (readSchemaVersion picks
+      // the forms): an unrestricted record renders the short member-access SQL, a restricted one the full form, so a
+      // caller whose record carries either renders the same forms the canonical judges by.
       const canonical = withoutCallerAccess(() =>
-        withCallerAccess({ ...readers, hidePrivate: true }, () => form.sql('facts')));
+        withCallerAccess({ ...readers, hidePrivate: true, restricted: access.restricted, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => form.sql('facts')));
       if (text !== normalizeConceptInputs(canonical)) continue;
       const memberPage = own === undefined ? undefined : `${MEMBER_PAGE_PREFIX}${own}`;
       const judged = form.memberCase && memberPage !== undefined && canonical.includes(`pp.slug = '${memberPage}'`);
-      return { ...factPolicyFlags(member, canonical), ...readers, ...(judged ? { memberPage } : {}) };
+      // A captured record judges by its own coverage snapshot, not the live pending prefixes (callerRecord), and an
+      // unrestricted record renders the short form the store judges with `open`.
+      return {
+        ...factPolicyFlags(member, canonical), ...readers, ...(judged ? { memberPage } : {}),
+        ...(callerAccessRecord() !== null ? { callerRecord: true } : {}),
+        ...(access.restricted === false ? { open: true } : {}),
+      };
     }
   }
   refuseMember(member, 'excludePrivate for a caller whose member pages, grants or lineage widen the policy');
@@ -217,6 +244,135 @@ function factPolicyFlags(member: string, sql: string): StorePrivacyPolicy {
 }
 
 /**
+ * The caller tiers a page read under `excludePrivate` serves: the family's own tiers, plus the store's native
+ * rulebook when the read needs it. Two callers need the seed id: one on a restricted brain (only a native store
+ * holds the folder rules its record names), and one with a private-readable grant on a page-rows read (the grant
+ * refusal guards a seed copy, so a native store must be known to skip it; an unrestricted personal brain is the
+ * common shape). A caller with neither, and any read without `excludePrivate`, never reaches the seed check.
+ */
+export async function callerTiers(brain: StoreBrain, excludePrivate: unknown, tiers: PagePolicyOpts): Promise<PagePolicyOpts> {
+  if (!excludePrivate) return tiers;
+  return { ...tiers, nativeStore: await storeNativeCached(brain) };
+}
+
+/**
+ * Whether the store that will execute the read is native (no seed wrote to it): the store decides, never the
+ * caller record (a record replayed from a SQL primary onto a seeded copy would otherwise widen access). Cached on
+ * the store handle itself (a hidden property, so no module-level state collects handles), one seed-id read per
+ * handle per process. A failed read fails closed for that call only and is retried on the next: a transient
+ * failure never pins the store as a copy.
+ */
+const NATIVE_FLAG = Symbol.for('gbrain.rust-engine.nativeStore');
+const SEED_GENERATION = Symbol.for('gbrain.rust-engine.seedGeneration');
+const NATIVE_ROOT = Symbol.for('gbrain.rust-engine.nativeRoot');
+/**
+ * A transaction's Brain resolves its native flags on the root store that owns the data (rust-engine.ts binds it at
+ * transaction open). The binding rides on the handle itself (a hidden property, no module-level collection), the
+ * same way the cached flag does.
+ */
+export function bindStoreNativeRoot(brain: object, root: object): void {
+  // Non-enumerable, like the stamp's WeakSet membership: a transaction brain's root binding is invisible to
+  // spread and clone, and only ownSlot (the descriptor read) ever resolves it.
+  Object.defineProperty(brain, NATIVE_ROOT, { value: root, enumerable: false, configurable: false, writable: false });
+}
+/**
+ * An own-property read of one of the handle's hidden slots: `Reflect.getOwnPropertyDescriptor`, never a property
+ * read. A Proxy test double whose get trap invents a function for every property would otherwise defeat the slot
+ * (a fresh function each read is never the cached promise, and a write onto it never sticks), so every slot read
+ * goes through here. Writes stay plain assignment (no set trap invents values).
+ */
+function ownSlot(handle: object | null | undefined, slot: symbol): unknown {
+  // Null-safe: a nullish handle (nativeRootOf returning null, a missing brain) reads as no slot, never a TypeError.
+  if (!handle || (typeof handle !== 'object' && typeof handle !== 'function')) return undefined;
+  return Reflect.getOwnPropertyDescriptor(handle, slot)?.value;
+}
+function nativeRootOf(handle: object | null | undefined): object | null {
+  if (!handle || typeof handle !== 'object') return null;
+  return (ownSlot(handle, NATIVE_ROOT) as object | null | undefined) ?? handle;
+}
+/**
+ * The shadow runner's comparison-only stamp: a hidden marker on the store handle (the same pattern as NATIVE_ROOT,
+ * read through ownSlot) that says "this store exists to answer shadow comparisons, never to serve anyone." Only the
+ * shadow runner sets it — the shadow read child (src/shadow/child.ts, after its connect resolves) and the
+ * write-compare child (src/shadow/write-compare-child.ts), plus the shadow seed fixtures in test/helpers that open
+ * the comparison engines every shadow test reads through. Nothing else sets it: the replay copy
+ * (src/shadow/replay-copy.ts) replays writes through raw store operations and never resolves a policy-scoped read,
+ * and the shadow drills (src/shadow/drill.ts) probe with getStats, listPages and searchKeyword under no
+ * excludePrivate, so neither needs the stamp. Nothing else can reach it: the symbol is module-private, so no public
+ * engine method, caller record, owner-IPC route or remote route can name it, set it, or forward it, and a handle
+ * crossing a process boundary is rebuilt from the wire without it.
+ */
+/** The shadow runner's comparison-only stamp, in a module-private WeakSet keyed on the store's root handle: no
+ * symbol property exists to spread, clone or enumerate ({ ...stamped }, Object.assign({}, stamped) and
+ * structuredClone all read as unstamped), no public engine method can name or set it, and a handle crossing a
+ * process boundary is rebuilt without it. Only the shadow runner adds to it (markComparisonOnlyEngine's callers). */
+const COMPARISON_ONLY_STORES = new WeakSet<object>();
+/** The owner-IPC dispatch's request signals, in the same module-private WeakSet pattern: a socket client's read
+ * runs on the serving brain's own handle (the shadow child's included), so comparisonOnlyStore treats any request
+ * under a marked signal as unstamped, fail closed. A WeakSet add cannot fail on a frozen or sealed signal (it
+ * holds no property on the signal), so every dispatch is marked. */
+const OWNER_IPC_SIGNALS = new WeakSet<AbortSignal>();
+export function markOwnerIpcSignal(signal: AbortSignal): void {
+  OWNER_IPC_SIGNALS.add(signal);
+}
+export function isOwnerIpcSignal(signal: AbortSignal | undefined): boolean {
+  return signal !== undefined && OWNER_IPC_SIGNALS.has(signal);
+}
+export function markComparisonOnlyStore(handle: object | null | undefined): void {
+  const root = nativeRootOf(handle);
+  if (root !== null && typeof root === 'object') COMPARISON_ONLY_STORES.add(root);
+}
+export function comparisonOnlyStore(handle: object | null | undefined): boolean {
+  // An owner-IPC server dispatch never inherits the stamp: a socket client's reads run on the serving brain's own
+  // handle (the shadow child's included), so a marked request signal reads as unstamped, fail closed.
+  if (isOwnerIpcSignal(requestSignal())) return false;
+  if (!handle || typeof handle !== 'object') return false;
+  const root = nativeRootOf(handle);
+  return root !== null && typeof root === 'object' && COMPARISON_ONLY_STORES.has(root);
+}
+/** Stamps the engine a comparison runner reads through (its store handle, after connect): the shadow read child, the
+ * write-compare child, the replay child's Rust arm, and the shadow seed fixtures call this. */
+export function markComparisonOnlyEngine(engine: object): void {
+  const openStoreOf = (engine as { openStore?: (member: string) => { brain?: object } }).openStore;
+  const brain = typeof openStoreOf === 'function' ? openStoreOf.call(engine, 'getPage')?.brain : undefined;
+  markComparisonOnlyStore(brain);
+}
+/**
+ * A seed transition (a fingerprint context bound, an import, a hold, a relation replace): the store is a copy from
+ * here on, so its cached native flag flips to seeded and every caller policy that reaches it after refuses. The
+ * generation the transition bumped makes the seeded state sticky: an in-flight seed-id read that started before the
+ * claim and resolves after it cannot write its stale native answer over the seeded flag.
+ */
+export function markStoreSeeded(handle: object | null | undefined): void {
+  const slot = nativeRootOf(handle);
+  // A nullish handle has no root to stamp: nothing to mark, and the next read re-resolves (fail closed elsewhere).
+  if (!slot) return;
+  (slot as object & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number })[SEED_GENERATION] =
+    ((ownSlot(slot, SEED_GENERATION) as number | undefined) ?? 0) + 1;
+  (slot as object & { [NATIVE_FLAG]?: Promise<boolean> })[NATIVE_FLAG] = Promise.resolve(false);
+}
+export async function storeNativeCached(brain: StoreBrain | null | undefined): Promise<boolean> {
+  // A nullish brain cannot be proven native, so it reads as a copy: fail closed before any slot read (ownSlot is
+  // null-safe too, but this guard keeps the typed path explicit for every callerTiers member).
+  if (!brain) return false;
+  const handle = nativeRootOf(brain) as StoreBrain & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number };
+  const cached = ownSlot(handle, NATIVE_FLAG) as Promise<boolean> | undefined;
+  if (cached instanceof Promise) return await cached;
+  const generationAtStart = (ownSlot(handle, SEED_GENERATION) as number | undefined) ?? 0;
+  // silent-read-ok: fail closed: a failed seed-id read treats the store as a seeded copy for this call, so the caller
+  // refusals hold; nothing is cached, and the next call reads the seed id again.
+  try {
+    const native = (await brain.storedSeedId()) === null;
+    // A seed transition ran while this read was in flight: the stale answer is discarded, the seeded flag wins.
+    if (((ownSlot(handle, SEED_GENERATION) as number | undefined) ?? 0) !== generationAtStart) return false;
+    handle[NATIVE_FLAG] = Promise.resolve(native);
+    return native;
+  } catch { // silent-read-ok: fail closed: a failed seed-id read treats the store as a seeded copy for this call, so the caller refusals hold; nothing is cached and the next call reads it again.
+    return false;
+  }
+}
+
+/**
  * How a page family opts in to callers. `callerReaders` serves a reader identity and a private-readable grant;
  * `callerRecord` also serves a remote caller's record, and only on an unrestricted brain: the shadow seed does not copy
  * folder rules or the pages' folder-rule stamps, so on a restricted brain the store would show a member a page the
@@ -228,6 +384,13 @@ export interface PagePolicyOpts {
   callerReaders?: boolean;
   callerRecord?: boolean;
   pageRows?: boolean;
+  /**
+   * No seed has written to this store, so it holds its own folder rules, stamps and pages: the two shadow-safety
+   * refusals below guard only a seeded copy (the swap seed copies neither folder rules nor the pages' folder-rule
+   * stamps, so a copy would show a member a page its primary hides). A native store is its own primary, and the
+   * caller's record is read from its own rulebook, so the record tier serves it.
+   */
+  nativeStore?: boolean;
 }
 
 /** The opt-in of the shadow-compared page reads (getPage, listPages): readers, records, and page rows. */
@@ -239,36 +402,59 @@ export const CALLER_RECORD: PagePolicyOpts = { callerReaders: true, callerRecord
  * The store policy for a page read (`pageReadFilter`'s `excludePrivate`), or undefined when the read does not ask for
  * it. The read's page alias is `p`; a caller whose `privatePagesFilterForCaller('p')` is not the no-caller one refuses.
  */
-export function storePagePolicy(
+export async function storePagePolicy(
+  brain: StoreBrain | null | undefined,
   member: string,
   excludePrivate: unknown,
   opts: PagePolicyOpts = {},
-): StorePrivacyPolicy | undefined {
+): Promise<StorePrivacyPolicy | undefined> {
   if (!excludePrivate) return undefined;
-  return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), opts);
+  // A member that already resolved the flag through callerTiers passes it in; the ones that never do resolve it here.
+  return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), {
+    ...opts,
+    ...(opts.nativeStore === undefined && brain ? { nativeStore: await storeNativeCached(brain) } : {}),
+  });
 }
 
 /** The page policy an entry's free-text source mention uses before a timeline LIMIT. */
-export function storeSourceMentionPolicy(member: string, part: 'read' | 'access'): StorePrivacyPolicy {
-  const policy = storePagePolicy(member, true, CALLER_RECORD)!;
+export async function storeSourceMentionPolicy(brain: StoreBrain, member: string, part: 'read' | 'access'): Promise<StorePrivacyPolicy> {
+  const policy = (await storePagePolicy(brain, member, true, await callerTiers(brain, true, CALLER_RECORD)))!;
   // `access` is callerAccessAllowedSql: retain the caller identity/rules but
   // omit the privacy conjunct that the normal page filter adds.
   return part === 'access' ? { ...policy, entityPrivacy: false } : policy;
 }
 
 /** The store page policy a retirement hop applies: caller, remote-floor, member-access, or no policy. */
-export function retirementHopPolicy(privacy: RetirementPrivacy, member = 'readRetirementHop'): StorePrivacyPolicy | undefined {
+export async function retirementHopPolicy(brain: StoreBrain | null | undefined, privacy: RetirementPrivacy, member = 'readRetirementHop'): Promise<StorePrivacyPolicy | undefined> {
   if (privacy === 'none') return undefined;
-  if (privacy === 'caller') return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), { callerReaders: true });
-  if (privacy === 'floor') return storePageTextPolicy(member, () => remoteReadFloorSql('p'), { callerReaders: true });
+  if (privacy === 'caller') return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), { callerReaders: true, ...(brain ? { nativeStore: await storeNativeCached(brain) } : {}) });
+  if (privacy === 'floor') return storePageTextPolicy(member, () => remoteReadFloorSql('p'), { callerReaders: true, ...(brain ? { nativeStore: await storeNativeCached(brain) } : {}) });
   const text = callerAccessAllowedSql('p');
   const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
   if (text === baseline) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, baseline, 'p') };
   const access = currentCallerAccess();
+  // The same seeded-copy refusal the policy tiers make: an access-only caller whose store is a copy has its
+  // evaluator fail closed by name instead of judging the copy's empty rulebook, and a missing handle fails closed
+  // with the same refusal (it cannot be proven native). A stamped shadow store still refuses here for a restricted
+  // caller record (M4); the callerless member-access hop ignores the stamp by its own gate in cli-entities.ts.
+  if (!brain || (access.restricted !== false && (await storeNativeCached(brain)) !== true)) {
+    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+  }
   const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
-  const canonical = withoutCallerAccess(() => withCallerAccess({ ...readers, hidePrivate: true }, () => callerAccessAllowedSql('p')));
-  if (text === canonical) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, canonical, 'p'), ...readers };
-  refuseMember(member, 'a caller whose member pages, grants or lineage widen the member-access policy');}
+  // The access-only canonical keeps the record's remote policy and its restricted flag (readSchemaVersion picks the
+  // owner-only form), so a caller whose record carries either renders the form the canonical judges by.
+  const canonical = withoutCallerAccess(() => withCallerAccess({ ...readers, hidePrivate: true, restricted: access.restricted, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => callerAccessAllowedSql('p')));
+  if (text === canonical) {
+    // A captured record judges by its own coverage snapshot (callerRecord); an unrestricted one renders the short
+    // form the store judges with `open`.
+    return {
+      honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, canonical, 'p'), ...readers,
+      ...(callerAccessRecord() !== null ? { callerRecord: true } : {}),
+      ...(access.restricted === false ? { open: true } : {}),
+    };
+  }
+  refuseMember(member, 'a caller whose member pages, grants or lineage widen the member-access policy');
+}
 
 /**
  * The store page policy for a read whose page fragment over `p` is `rendered` in the current context: the caller's
@@ -282,42 +468,78 @@ export function storePageTextPolicy(
   opts: PagePolicyOpts = {},
 ): StorePrivacyPolicy {
   const text = normalizeConceptInputs(rendered());
-  const baseline = withoutCallerAccess(() => privatePagesFilterForCaller('p'));
-  if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(member, baseline);
+  // The callerless page baselines, as FACT_FORMS loops them: the caller form, and the plain fragment the world read
+  // and the remote floor render (they differ only when an operator relaxes remote privacy, which drops the caller
+  // form's privacy conjunct: the fragment still judges the page's own visibility, so the world read answers under
+  // both relax settings instead of refusing). Both forms sit behind the same seeded-copy / comparison-stamp rule:
+  // the gate runs in refuseUnmodelledLineage, after each member's owner-only guard, never here.
+  for (const form of PAGE_BASELINES) {
+    const baseline = withoutCallerAccess(() => form('p'));
+    if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(member, baseline);
+  }
   if (opts.callerReaders) {
     const access = currentCallerAccess();
-    if (opts.callerRecord && access.restricted !== false) {
-      // Checked before the reader-only form too: that form would drop a record's coverage snapshot, and on a restricted
-      // brain the store holds no folder rules to judge any caller by.
+    // The native-store flag: the store that executes the read resolved it (storeNativeCached, one read per store).
+    // Unset (a hand-built record, a member the tier never reached) fails closed with the same refusal.
+    const nativeStore = opts.nativeStore;
+    if (opts.callerReaders && access.restricted !== false && nativeStore !== true) {
+      // Checked before the reader-only form too: that form would drop a record's coverage snapshot, and a seeded copy
+      // of a restricted brain holds no folder rules to judge any caller by (the reader-only members a caller record
+      // does not reach, which no callerTiers passed in here, fail closed with it).
       refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
     }
-    if (opts.pageRows && access.privateReadableSources.length > 0) {
+    if (opts.pageRows && access.privateReadableSources.length > 0 && nativeStore !== true) {
       refuseMember(member, 'excludePrivate for a caller with a private-readable grant: the shadow reads its private pages as a leak', 'private_grant');
     }
     const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
-    const canonical = withoutCallerAccess(() =>
-      withCallerAccess({ ...readers, hidePrivate: true }, () => privatePagesFilterForCaller('p')));
-    if (text === normalizeConceptInputs(canonical)) return { ...pagePolicyFlags(member, canonical), ...readers };
+    // A remote caller's record (remoteCallerAccess) is tried before the reader-only form: with no satisfied rule and
+    // no covered prefix the two render the same text, and the record is what the SQL judges, so the store must judge
+    // the record too (its own folders and coverage, not the live rulebook). Its reader identity, grant, folder rules
+    // and pending prefixes, in the short member-access form of an unrestricted brain and the full form of a
+    // restricted one (the readers, folder rules, coverage and origin walk the record names), and the same two forms
+    // for an audience of several entries (the store judges every entry and the intersection of their folder rules).
+    // The reference keeps the record's remote policy, whose schema version picks the owner-only and concept-input
+    // forms (readSchemaVersion), so a shadow child with no engine scope renders the same forms as the request did.
     if (opts.callerRecord && callerStoreRecord(access)) {
-      // A remote caller's record (remoteCallerAccess) on an unrestricted brain (checked above): its reader identity, grant,
-      // folder rules and pending prefixes, in the short member-access form. The reference keeps the record's remote policy,
-      // whose schema version picks the owner-only and concept-input forms (readSchemaVersion), so a shadow child with no
-      // engine scope renders the same forms as the request did.
       const folders = {
         satisfiedRuleIds: [...access.satisfiedRuleIds],
         folderCoverage: access.folderCoverage.map(c => ({ source_id: c.source_id, prefix: c.prefix })),
       };
-      const record = withoutCallerAccess(() => withCallerAccess(
-        { ...readers, ...folders, hidePrivate: true, restricted: false, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) },
-        () => privatePagesFilterForCaller('p')));
-      if (text === normalizeConceptInputs(record)) {
-        return {
-          ...pagePolicyFlags(member, record), ...readers, callerRecord: true,
-          ...(folders.satisfiedRuleIds.length ? { satisfiedRuleIds: folders.satisfiedRuleIds } : {}),
-          ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
-          open: true,
-        };
+      const remotePolicy = access.remotePolicy ? { remotePolicy: access.remotePolicy } : {};
+      const entries = [...access.audienceIdentities];
+      const audience = entries.length > 1 ? { identity: [] as string[], audienceIdentities: entries } : {};
+      for (const restricted of [false, true] as const) {
+        for (const extra of [{}, audience] as const) {
+          if ('audienceIdentities' in extra && entries.length < 2) continue;
+          const record = withoutCallerAccess(() => withCallerAccess(
+            { ...readers, ...folders, ...extra, hidePrivate: true, restricted, ...remotePolicy },
+            () => privatePagesFilterForCaller('p')));
+          if (text === normalizeConceptInputs(record)) {
+            return {
+              ...pagePolicyFlags(member, record), ...readers, callerRecord: true,
+              ...(entries.length > 1 ? { audience: entries } : {}),
+              ...(folders.satisfiedRuleIds.length ? { satisfiedRuleIds: folders.satisfiedRuleIds } : {}),
+              ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
+              ...(restricted ? {} : { open: true }),
+            };
+          }
+        }
       }
+    }
+    // The reader-only canonical keeps the record's remote policy and its restricted flag (whose schema version picks
+    // the owner-only and concept-input forms): the request's record carries both, so the canonical must render the
+    // same forms or no reader-only caller with a remote policy would ever match, and an unrestricted record's short
+    // form must match its own rendering too.
+    const canonical = withoutCallerAccess(() =>
+      withCallerAccess({ ...readers, hidePrivate: true, restricted: access.restricted, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => privatePagesFilterForCaller('p')));
+    if (text === normalizeConceptInputs(canonical)) {
+      // A captured record judges by its own coverage snapshot (callerRecord), and an unrestricted one renders the
+      // short form the store judges with `open`.
+      return {
+        ...pagePolicyFlags(member, canonical), ...readers,
+        ...(callerAccessRecord() !== null ? { callerRecord: true } : {}),
+        ...(access.restricted === false ? { open: true } : {}),
+      };
     }
   }
   refuseMember(member, 'excludePrivate for a caller whose member pages, grants or lineage widen the policy');
@@ -332,24 +554,51 @@ export function storePageTextPolicy(
  * while the guard is on, the store included, so it needs neither. The state is one read before the member's own read:
  * a mark or owner-only source added between the two can only make the primary hide more, a diff, never a false match.
  */
+/**
+ * The seeded-copy half of refuseUnmodelledLineage's gate, factored out so the empty-input early returns
+ * (keyword count, keyword search, an empty access list) can run it alone: a policy-scoped read on a store that is
+ * not native holds no folder rules or stamps to judge by (the seed copies no access_rules rows), so the copy must
+ * never serve what the primary hides, and it fails closed by name. The shadow runner's comparison-only stamp is
+ * the one exemption (the shadow child's answers are comparison records, never answers a user sees). Only this
+ * half runs for an empty input: the owner-only lineage refusals stay with the non-empty path, so a native store
+ * answers 0 and [] byte-identically to SQL even under a closed owner-only mark.
+ */
+export async function refuseSeededCopyRead(brain: StoreBrain | null | undefined, member: string, policy: StorePrivacyPolicy | undefined): Promise<void> {
+  if (policy !== undefined && (!brain || (!comparisonOnlyStore(brain) && (await storeNativeCached(brain)) !== true))) {
+    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+  }
+}
+
 export async function refuseUnmodelledLineage(
-  brain: StoreBrain,
+  brain: StoreBrain | null | undefined,
   member: string,
   policy: StorePrivacyPolicy | undefined,
   opts: { slug?: string; rowLineage?: boolean } = {},
 ): Promise<void> {
-  if (policy?.ownerOnly !== 'lineage') return;
-  const state: { closed?: boolean; rowSecurity?: boolean; held?: boolean; mirrorGap?: string | null } =
-    await storeCall({ member, slug: opts.slug }, () => brain.ownerOnlyMarkState());
-  // A copy an older seed wrote reports closed and held because it cannot know, not because of a mark: the store's own
-  // read would refuse it with `shadow_reseed_required`, so this refusal names that code and the way out too.
-  if (typeof state.mirrorGap === 'string') throw reseedRequired(member, state.mirrorGap);
-  if (state.closed !== false || state.rowSecurity !== false) {
-    refuseMember(member, 'excludePrivate while a global owner-only mark closes lineage: the store does not read lineage closed', 'owner_only_closed');
+  // A nullish handle cannot be proven native, so a policy-scoped read on it fails closed by name here, before the
+  // owner-only mark read: a TypeError from brain.ownerOnlyMarkState() would close the read by crash instead of by
+  // a refusal a caller can act on (carbon NIT 1).
+  if (!brain) {
+    if (policy !== undefined) {
+      refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+    }
+    return;
   }
-  if (opts.rowLineage && state.held !== false) {
-    refuseMember(member, 'excludePrivate on a brain that holds owner-only data: the store keeps no timeline-row lineage', 'owner_only_lineage');
+  if (policy?.ownerOnly === 'lineage') {
+    const state: { closed?: boolean; rowSecurity?: boolean; held?: boolean; mirrorGap?: string | null } =
+      await storeCall({ member, slug: opts.slug }, () => brain.ownerOnlyMarkState());
+    // A copy an older seed wrote reports closed and held because it cannot know, not because of a mark: the store's own
+    // read would refuse it with `shadow_reseed_required`, so this refusal names that code and the way out too.
+    if (typeof state.mirrorGap === 'string') throw reseedRequired(member, state.mirrorGap);
+    if (state.closed !== false || state.rowSecurity !== false) {
+      refuseMember(member, 'excludePrivate while a global owner-only mark closes lineage: the store does not read lineage closed', 'owner_only_closed');
+    }
+    if (opts.rowLineage && state.held !== false) {
+      refuseMember(member, 'excludePrivate on a brain that holds owner-only data: the store keeps no timeline-row lineage', 'owner_only_lineage');
+    }
   }
+  // The seeded-copy gate, after the owner-only refusals (a marked store still refuses under its own name first).
+  await refuseSeededCopyRead(brain, member, policy);
 }
 
 /** The refusal the store gives a function-form read of a copy whose seed did not copy the owner-only marks (owner_only.rs `reseed_required`). */
@@ -368,7 +617,7 @@ function reseedRequired(member: string, found: string): Error {
  */
 function callerStoreRecord(access: ReturnType<typeof currentCallerAccess>): boolean {
   return !access.owner && !access.lineage && !access.labelledOnly && !access.ownerReadsRestricted && access.hidePrivate
-    && access.audience === null && access.audienceIdentities.length === 0 && access.audienceKindMembers.length === 0 && access.actor === null;
+    && access.audienceKindMembers.length === 0 && access.actor === null;
 }
 
 /** The process-setting and owner-only flags of a rendered page policy over `p`. */

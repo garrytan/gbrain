@@ -47,7 +47,7 @@ async function readScope(brain: StoreBrain, member: string, opts: PageReadScope 
   }
   const ignored = ['requireSafeChunks', 'excludePrivate', 'minTrust', 'suppressFlagged', ...(markerRead ? HYBRID_BAG_KEYS : [])];
   const taken = takeOptions(member, opts, ['sourceId', 'sourceIds'], ignored);
-  const excludePrivate = markerRead ? storePagePolicy(member, opts.excludePrivate) : undefined;
+  const excludePrivate = markerRead ? await storePagePolicy(brain, member, opts.excludePrivate) : undefined;
   await refuseUnmodelledLineage(brain, member, excludePrivate);
   return { ...taken, live: true, ...(excludePrivate ? { excludePrivate } : {}) };
 }

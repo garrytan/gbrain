@@ -8,6 +8,7 @@
  */
 import { finalizeLastSeen } from '../../chronicle/last-seen.ts';
 import type { ChronicleTimelineOpts, ChronicleTimelineRow, LastSeenOpts, LastSeenResult } from '../../types.ts';
+import type { StoreBrain } from '../store.ts';
 import { storeCall, takeOptions, type StoreMember } from './common.ts';
 import { storeSourceMentionPolicy } from './private-provenance.ts';
 
@@ -17,33 +18,33 @@ const UNREAD_SCOPE = ['requireSafeChunks', 'minTrust', 'suppressFlagged'] as con
 // getTimelineForDate ignores `kind` and getSince ignores `week` on PGLite; the store ignores them the same way.
 const CHRONICLE = ['week', 'kind', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions'] as const;
 
-function chronicleOptions(member: string, opts: ChronicleTimelineOpts | undefined): Record<string, unknown> {
+async function chronicleOptions(brain: StoreBrain, member: string, opts: ChronicleTimelineOpts | undefined): Promise<Record<string, unknown>> {
   const options = takeOptions(member, opts, CHRONICLE, UNREAD_SCOPE);
   return {
     ...options,
-    ...(opts?.hideSourceMentions ? { hideSourceMentions: storeSourceMentionPolicy(member, opts.hideSourceMentions) } : {}),
+    ...(opts?.hideSourceMentions ? { hideSourceMentions: await storeSourceMentionPolicy(brain, member, opts.hideSourceMentions) } : {}),
   };
 }
 
-export const getTimelineForDate: StoreMember<[date: string, opts?: ChronicleTimelineOpts], ChronicleTimelineRow[]> = (brain, date, opts) => {
-  const options = chronicleOptions('getTimelineForDate', opts);
+export const getTimelineForDate: StoreMember<[date: string, opts?: ChronicleTimelineOpts], ChronicleTimelineRow[]> = async (brain, date, opts) => {
+  const options = await chronicleOptions(brain, 'getTimelineForDate', opts);
   return storeCall({ member: 'getTimelineForDate' }, () => brain.getTimelineForDate(date, options));
 };
 
-export const getSince: StoreMember<[date: string, opts?: ChronicleTimelineOpts], ChronicleTimelineRow[]> = (brain, date, opts) => {
-  const options = chronicleOptions('getSince', opts);
+export const getSince: StoreMember<[date: string, opts?: ChronicleTimelineOpts], ChronicleTimelineRow[]> = async (brain, date, opts) => {
+  const options = await chronicleOptions(brain, 'getSince', opts);
   return storeCall({ member: 'getSince' }, () => brain.getSince(date, options));
 };
 
-export const getOnThisDay: StoreMember<[opts?: ChronicleTimelineOpts & { date?: string; limit?: number }], ChronicleTimelineRow[]> = (brain, opts) => {
+export const getOnThisDay: StoreMember<[opts?: ChronicleTimelineOpts & { date?: string; limit?: number }], ChronicleTimelineRow[]> = async (brain, opts) => {
   const options = takeOptions('getOnThisDay', opts, ['date', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions'], UNREAD_SCOPE);
-  if (opts?.hideSourceMentions) options.hideSourceMentions = storeSourceMentionPolicy('getOnThisDay', opts.hideSourceMentions);
+  if (opts?.hideSourceMentions) options.hideSourceMentions = await storeSourceMentionPolicy(brain, 'getOnThisDay', opts.hideSourceMentions);
   return storeCall({ member: 'getOnThisDay' }, () => brain.getOnThisDay(options));
 };
 
 export const getLastSeen: StoreMember<[entitySlug: string, opts?: LastSeenOpts], LastSeenResult> = async (brain, entitySlug, opts) => {
   const options = takeOptions('getLastSeen', opts, ['asof', 'sourceId', 'sourceIds', 'hideSourceMentions'], UNREAD_SCOPE);
-  if (opts?.hideSourceMentions) options.hideSourceMentions = storeSourceMentionPolicy('getLastSeen', opts.hideSourceMentions);
+  if (opts?.hideSourceMentions) options.hideSourceMentions = await storeSourceMentionPolicy(brain, 'getLastSeen', opts.hideSourceMentions);
   const row: { last_date: string | null; last_event_slug: string | null } =
     await storeCall({ member: 'getLastSeen', slug: entitySlug }, () => brain.getLastSeen(entitySlug, options));
   // The day count is the shared finalizer both SQL engines use.

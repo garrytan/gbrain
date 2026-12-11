@@ -166,6 +166,7 @@ test/engine-parity/access-credentials-direct.test.ts
 test/engine-parity/access-diagnostics-direct.test.ts
 test/engine-parity/access-group-diagnostics-direct.test.ts
 test/engine-parity/access-groups-direct.test.ts
+test/engine-parity/access-identity-direct.test.ts
 test/engine-parity/access-member-insert-direct.test.ts
 test/engine-parity/access-member-mutations-direct.test.ts
 test/engine-parity/access-policy-mutations-direct.test.ts
@@ -375,6 +376,7 @@ test/engine-parity/shared-sources-direct.test.ts
 test/engine-parity/sibling-reads-direct.test.ts
 test/engine-parity/slug-normalize.test.ts
 test/engine-parity/slug-purge-direct.test.ts
+test/engine-parity/snapshot-record-privacy.test.ts
 test/engine-parity/source-archive-direct.test.ts
 test/engine-parity/source-checkpoint-direct.test.ts
 test/engine-parity/source-checkpoint-reads-direct.test.ts

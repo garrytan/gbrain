@@ -631,12 +631,10 @@ src/core/npm-squat-check.ts	fs_import	1	W7: filesystem boundary moves to the loc
 src/core/oauth-provider.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/onboard/checks.ts	load_config	1	W6: settings plane out of the core
 src/core/onboard/history-import.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/onboard/init-nudge.ts	process_env	2	W6: settings plane out of the core
 src/core/onboard/mcp-onboarding.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/onboard/setup-history.ts	fs_import	1	W7: filesystem boundary moves to the local app (stats the session files setup's history import previews)
 src/core/onboard/mcp-onboarding.ts	process_env	1	W6: settings plane out of the core
 src/core/onboard/writeback-nudge.ts	load_config	1	W6: settings plane out of the core
-src/core/onboard/writeback-nudge.ts	process_env	1	W6: settings plane out of the core
 src/core/operation-load.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/ops/context.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ops/contract.ts	module_collection	1	W6: per-engine state, or mark as a constant table
@@ -908,7 +906,6 @@ src/core/planner-stats.ts	process_env	1	W6: settings plane out of the core
 src/core/pool-budget.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/pooler-notice.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/post-upgrade-notice.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/post-upgrade-notice.ts	process_env	2	W6: settings plane out of the core
 src/core/post-upgrade-reembed.ts	process_env	1	W6: settings plane out of the core
 src/core/postgres-engine.ts	process_env	2	W6: settings plane out of the core
 src/core/postgres-engine/init-schema-lock.ts	process_env	1	W6: settings plane out of the core
@@ -1333,3 +1330,4 @@ src/core/usage-ledger/paths.ts	process_env	1	GST-5756 standalone local usage.sql
 src/core/usage-ledger/queries.ts	fs_import	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: reads on-disk spool-state.json drop counters for status; stays
 src/core/usage-ledger/spool.ts	fs_import	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: manages bounded 0700/0600 JSONL harness spool files; stays
 src/core/rust-engine/relationship-refresh.ts	module_collection	2	Approved per-StoreBrain WeakMap retains fail-soft pack semantics without cross-brain process state or extending store lifetime.
+src/core/rust-engine/store-members/private-provenance.ts	module_collection	2	per-process unforgeable stamp of comparison-only shadow stores and the owner-IPC dispatch signals; holds only weak references, no settings or machine state

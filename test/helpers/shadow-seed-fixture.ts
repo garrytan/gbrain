@@ -8,6 +8,14 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { openRustStore } from '../../src/core/rust-engine/store.ts';
 import { openRustEngine } from '../../src/core/rust-engine.ts';
+
+/**
+ * Stamps the engine a shadow comparison reads through, comparison-only (private-provenance.ts): the shadow child's
+ * answers are comparison records, never answers a user sees, so the seeded-copy gate exempts them. Only the shadow
+ * runner stamps (the comparison engines the shadow fixtures open, after connect); no caller record, owner-IPC route
+ * or remote route can name or forward the stamp (the symbol is module-private and a handle is rebuilt from the wire).
+ */
+export { markComparisonOnlyEngine } from '../../src/core/rust-engine/store-members/private-provenance.ts';
 import { digestTable } from '../../src/core/persistence/graduation-digest.ts';
 import { runSeed, type SeedRecord } from '../../src/shadow/seed.ts';
 
