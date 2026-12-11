@@ -22,12 +22,21 @@ import type {
 } from '../../engine-sql/access-control.ts';
 import type { MemberSourceRow } from '../../engine-sql/handover-reads.ts';
 import type { LinkedMemberRow } from '../../engine-sql/access-members.ts';
+import type { StoreBrain } from '../store.ts';
 import { withDates } from '../store-codec.ts';
-import { storeCall, takeOptions, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { storeIsNative } from './private-provenance.ts';
+
+/** A seeded copy holds no folder rules or stamps (the swap seed copies neither), so its answers would show a caller a page the primary hides. */
+const refuseSeededFolderRules = async (member: string, brain: StoreBrain): Promise<void> => {
+  if (await storeIsNative(brain)) return;
+  refuseMember(member, 'the folder rules of a seeded copy: the seed copies no rules or stamps', 'folder_rules_unseeded');
+};
 
 /** Whether a page sits under a folder rule or a pending prefix; `timeoutMs` is not read (the store has no statement deadline). */
 export const isFolderRestricted: StoreMember<[sourceId: string, slug: string, opts?: { timeoutMs?: number }], boolean> = async (brain, sourceId, slug, opts) => {
   takeOptions('isFolderRestricted', opts, [], ['timeoutMs']);
+  await refuseSeededFolderRules('isFolderRestricted', brain);
   return await storeCall({ member: 'isFolderRestricted', sourceId }, () => brain.isFolderRestricted(sourceId, slug)) === true;
 };
 
@@ -36,8 +45,10 @@ export const readLiveMember: StoreMember<[via: MemberBindingVia, key: string], L
   storeCall({ member: 'readLiveMember' }, () => brain.readLiveMember(via, key)) as Promise<LiveMemberRow | null>;
 
 /** The applied folder rules any of `readers` meets, and every prefix that reads as nobody. */
-export const readFolderAccess: StoreMember<[readers: readonly string[]], FolderAccessRows> = (brain, readers) =>
-  storeCall({ member: 'readFolderAccess' }, () => brain.readFolderAccess([...readers])) as Promise<FolderAccessRows>;
+export const readFolderAccess: StoreMember<[readers: readonly string[]], FolderAccessRows> = async (brain, readers) => {
+  await refuseSeededFolderRules('readFolderAccess', brain);
+  return await storeCall({ member: 'readFolderAccess' }, () => brain.readFolderAccess([...readers])) as FolderAccessRows;
+};
 
 /** Whether any member carries the labelled-only grant, removed members included. */
 export const hasLabelledOnlyMember: StoreMember<[], boolean> = async brain =>

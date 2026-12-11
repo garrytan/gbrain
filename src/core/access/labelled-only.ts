@@ -72,14 +72,16 @@ export async function labelledOnlyFor(engine: Pick<BrainEngine, 'readAccessMembe
   const members = [...new Set(identities.flat().filter(p => p.startsWith('member:')).map(p => p.slice('member:'.length)).filter(id => ACCESS_ID_RE.test(id)))];
   if (!members.length) return false;
   try {
-    // The statement's own test, read through the typed members every engine serves: the member rows of any status
-    // (the statement filters none), and the owner's config value trimmed of spaces (JavaScript's `trim`, the twin
-    // of the `btrim` the statement ran); a row the engine
-    // cannot read counts as yes (fail closed: the grant only narrows).
+    // The statement's own test, read through the typed members every engine serves: one by-id read per wanted member
+    // (the statement filtered with `= ANY($1)`; a whole-table aggregate would scan every member row on every restricted
+    // request), and the owner's config value trimmed of spaces (JavaScript's `trim`, the twin of the `btrim` the
+    // statement ran). A row the engine cannot read counts as yes (fail closed: the grant only narrows).
     const owner = (await engine.getConfig(OWNER_MEMBER_KEY))?.trim() ?? null;
-    const wanted = new Set(members);
-    return (await engine.readAccessMembers({ includeRemoved: true }))
-      .some(row => wanted.has(row.id) && row.labelled_only === true && row.id !== owner);
+    for (const id of members) {
+      const [row] = await engine.readAccessMembers({ id });
+      if (row && row.labelled_only === true && row.id !== owner) return true;
+    }
+    return false;
   } catch {
     return true;
   }

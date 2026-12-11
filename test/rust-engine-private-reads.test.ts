@@ -726,3 +726,59 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
     });
   }
 });
+
+
+describe('a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon)', () => {
+  const members = STORE_MEMBERS as unknown as Record<string, (b: never, ...a: unknown[]) => Promise<unknown>>;
+  const refusalOf = async (fn: () => Promise<unknown>) => {
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
+    return fn().then(() => 'served', (e: unknown) => `${(e as { code?: string }).code}:${namedRefusalOf(e) ?? 'unnamed'}`);
+  };
+  // The recording fake answers every store method with an empty value, `storedSeedId` with undefined: the shape a
+  // seeded copy has (not null), so the store reads answer as a copy, never as a native store.
+  const recording = () => {
+    const calls: unknown[] = [];
+    const brain = new Proxy({}, { get: (_t, prop) => async (...args: unknown[]) => {
+      calls.push([String(prop), ...args]);
+      return prop === 'readPageSnapshot' ? null : prop === 'countKeywordPages' ? 0 : [];
+    } });
+    return { brain: brain as never, calls };
+  };
+  const RECORD = { identity: ['member:bob-example'], hidePrivate: true, applyRemoteReadPolicy: true };
+
+  test('isFolderRestricted refuses folder_rules_unseeded instead of answering unrestricted', async () => {
+    const brain = recording();
+    expect(await refusalOf(() => (members.isFolderRestricted!(brain.brain, 'default', 'notes/x')))).toBe('engine_capability_missing:folder_rules_unseeded');
+  });
+
+  test('readFolderAccess refuses folder_rules_unseeded the same way, before any rule row', async () => {
+    const brain = recording();
+    expect(await refusalOf(() => (members.readFolderAccess!(brain.brain, ['member:bob-example'])))).toBe('engine_capability_missing:folder_rules_unseeded');
+  });
+
+  test('a reader-only caller on a restricted brain refuses folder_rules_unseeded, as the record tier does', async () => {
+    const brain = recording();
+    const { withCallerAccess } = await import('../src/core/search/private-visibility.ts');
+    expect(await refusalOf(() => withCallerAccess(
+      { ...RECORD, restricted: true },
+      () => members.findPagesByTitles!(brain.brain, ['Note'], ['default'], ['note'], { excludePrivate: true }),
+    ))).toBe('engine_capability_missing:folder_rules_unseeded');
+  });
+
+  test('tightenToStoredPage fails closed to private when the folder check refuses', async () => {
+    const brain = recording();
+    const { tightenToStoredPage } = await import('../src/core/facts/visibility.ts');
+    const engineLike = { isFolderRestricted: (sourceId: string, slug: string) => members.isFolderRestricted!(brain.brain, sourceId, slug) } as never;
+    const visibility = await tightenToStoredPage(engineLike, 'default', 'world', { slug: 'notes/x', type: 'note' });
+    expect(visibility).toBe('private');
+  });
+
+  test('each folder member reads the seed id once before it refuses, and no rule row', async () => {
+    const a = recording();
+    await refusalOf(() => members.isFolderRestricted!(a.brain, 'default', 'notes/x')).catch(() => undefined);
+    expect(a.calls).toEqual([['storedSeedId']]);
+    const b = recording();
+    await refusalOf(() => members.readFolderAccess!(b.brain, ['member:bob-example'])).catch(() => undefined);
+    expect(b.calls).toEqual([['storedSeedId']]);
+  });
+});

@@ -276,9 +276,10 @@ export function storePageTextPolicy(
   if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(member, baseline);
   if (opts.callerReaders) {
     const access = currentCallerAccess();
-    if (opts.callerRecord && access.restricted !== false && !opts.nativeStore) {
+    if (opts.callerReaders && access.restricted !== false && !opts.nativeStore) {
       // Checked before the reader-only form too: that form would drop a record's coverage snapshot, and a seeded copy
-      // of a restricted brain holds no folder rules to judge any caller by.
+      // of a restricted brain holds no folder rules to judge any caller by (the reader-only members a caller record
+      // does not reach, which no callerTiers passed in here, fail closed with it).
       refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
     }
     if (opts.pageRows && access.privateReadableSources.length > 0 && !opts.nativeStore) {

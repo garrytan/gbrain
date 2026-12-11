@@ -483,6 +483,19 @@ describe('remote MCP access on a Rust engine', () => {
     const pgBob = await call(pg, 'get_page', { slug: RULED.slug }, { transport: 'http', auth: httpAuth('pglite', 'bob') });
     expect(errored(pgBob)).toBe(true);
     expect(text(pgBob)).not.toContain(RULED.canary);
+
+    // The same three denials a timeline read makes, byte-identical on both engines: a page that names a reader the
+    // caller is not, a private page, and a folder-ruled page all answer nothing for this member. On the Rust engine
+    // the timeline serves (the caller's record is judged), so these are real denials, not typed refusals.
+    await rustStore().putPage(RULED.slug, { type: 'note', title: 'Ruled plan', compiled_truth: `body of Ruled plan: ${RULED.canary}`, timeline: '' }, { sourceId: SRC_A });
+    const bobDenies: Array<[typeof ALICE_PAGE, string]> = [[ALICE_PAGE, 'readable_by'], [PRIVATE_PAGE, 'private'], [RULED, 'folder_ruled']];
+    for (const [page, kind] of bobDenies) {
+      const rustOut = await call(rust, 'get_timeline', { slug: page.slug }, { transport: 'http', auth: httpAuth('rust', 'bob') });
+      const pgOut = await call(pg, 'get_timeline', { slug: page.slug }, { transport: 'http', auth: httpAuth('pglite', 'bob') });
+      expect({ kind, canary: text(rustOut).includes(page.canary) }).toEqual({ kind, canary: false });
+      expect(text(pgOut)).not.toContain(page.canary);
+      expect(strip(body(rustOut))).toEqual(strip(body(pgOut)));
+    }
     // The Rust store refuses the same remote read today: the snapshot itself serves (the record is judged), and the
     // get_page op then stops at its first raw-SQL statement (the product gap in the header comment).
     const rustRead = await call(rust, 'get_page', { slug: RULED.slug }, { transport: 'http', auth: httpAuth('rust', 'alice') });

@@ -173,8 +173,11 @@ const SOURCE_PAIR = ['default', 'other'] as const;
  * check. When the store learns one of them, this list changes and the case above then asserts that caller's answers.
  */
 const RUST_CALLER_POLICY = {
-  served: ['a named member', 'a caller with a private-readable grant for the source'],
-  refused: ['a labelled-only member', 'an audience of two members', 'an owner read'],
+  // Every record here is restricted by default, and a restricted record fails closed on this direct call (it
+  // carries no native-store tier, so the store reads as a seeded copy): each caller refuses by name instead of
+  // serving. The parity cases above go through the members, which do carry the native tier, so they still serve.
+  served: [],
+  refused: ['a named member', 'a labelled-only member', 'an audience of two members', 'an owner read', 'a caller with a private-readable grant for the source'],
 };
 
 /** Where the legacy read lands in a brain with two allowed sources: the page's source and `self` or `target`, or `ambiguous`. */
@@ -413,7 +416,16 @@ describe('engine parity: a hidden page at an aliased slug fails closed', () => {
       try {
         policy = withCallerAccess(c.access, () => storePageTextPolicy('readPageSnapshot', () => privatePagesFilterForCaller('p'), { callerReaders: true }));
       } catch (e) {
-        expect(String((e as Error).message)).toContain('excludePrivate for a caller whose member pages, grants or lineage widen the policy');
+        // A caller the store cannot express is refused by name: the widened-policy refusal, or the restricted-record
+        // refusal (a seeded copy holds no folder rules, and this direct call carries no native-store tier, so a
+        // restricted record fails closed before its text is judged). Both names are pinned here; any other refusal
+        // (an unnamed one) fails this case.
+        const message = String((e as Error).message);
+        expect(
+          message.includes('excludePrivate for a caller whose member pages, grants or lineage widen the policy')
+            || message.includes('excludePrivate for a caller on a restricted brain: the store holds no folder rules'),
+          message,
+        ).toBe(true);
         refused.push(c.name);
         continue;
       }
