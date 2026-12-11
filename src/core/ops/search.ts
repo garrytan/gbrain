@@ -61,7 +61,7 @@ import { entitySavedFacts, stripCollapseColumns } from '../search/entity-facts.t
 import { FACT_MATCH_STOPWORDS, matchingSavedFacts } from '../search/saved-facts-match.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import { mentionCoverageNotice, readMentionCoverage } from '../mentions/coverage.ts';
-import { keepEnumeratedRows, keywordCountMeta, keywordCountWithheld, keywordOnlyBounds, parseSearchPaging, queryKeywordCountFilters, queryUnlistedCountFilters, readKeywordPage, startKeywordCount, withCountMeta } from '../search/keyword-paging.ts';
+import { keepEnumeratedRows, keywordCountMeta, keywordCountWithheld, keywordOnlyBounds, parseSearchPaging, queryKeywordCountFilters, queryUnlistedCountFilters, readKeywordPage, startKeywordCount, withCountMeta, withheldHybridMeta } from '../search/keyword-paging.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
 import { heldFilesNotice, stampHeldHits } from '../persistence/held-reads.ts';
 import { opError } from './contract.ts';
@@ -824,7 +824,7 @@ const search: Operation = {
 
     let capturedMeta: HybridSearchMeta | null = null;
     const searchDone = Promise.withResolvers<void>();
-    const keywordCount = ops.ftsExclusionsOmitted || await keywordCountWithheld(ctx) ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, readOpts, searchDone.promise));
+    const kwWithheld = await keywordCountWithheld(ctx), keywordCount = ops.ftsExclusionsOmitted || kwWithheld ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, readOpts, searchDone.promise));
     const resolving = offset === 0 ? startEntityResolution(ctx, ops.cleanQuery, { ...scope, excludePrivate }) : undefined;
     const explainPrep = await setup(() => prepareExplainTarget(ctx, p, scope, excludePrivate, 'search'));
     const pageCap = await setup(() => remotePageCap(ctx, p));
@@ -847,7 +847,7 @@ const search: Operation = {
       _timings: timings,
     };
     const found = await hybridSearchCached(ctx.engine, queryText, {
-      ...searchOpts, anyWordFill: true, onMeta: (m) => { capturedMeta = m; }, explain: p.explain === true, explainTarget: explainPrep?.trace,
+      ...searchOpts, anyWordFill: true, onMeta: (m) => { capturedMeta = withheldHybridMeta(m, kwWithheld); }, explain: p.explain === true, explainTarget: explainPrep?.trace,
     }).finally(searchDone.resolve);
     const opStages = async (hits: SearchResult[], first: boolean) => {
       const capped = capVectorOnlyPages(hits, pageCap);
@@ -1070,7 +1070,7 @@ const query: Operation = {
     emitQueryOperatorNotices(ctx, ops);
     const typeFilter = await setup(() => reconcileTypeFilter(ctx, querySourceScope, excludePrivate, types));
     types = typeFilter.types;
-    let capturedMeta: HybridSearchMeta | null = null; let queryEmbedding: Float32Array | null = null; const resolving = startEntityResolution(ctx, ops.cleanQuery, { ...querySourceScope, excludePrivate }), searchDone = Promise.withResolvers<void>(), keywordCount = ops.ftsExclusionsOmitted || await keywordCountWithheld(ctx) ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, { excludePrivate, requireSafeChunks: ctx.remote !== false, ...querySourceScope, ...queryKeywordCountFilters(p, where) }, searchDone.promise));
+    let capturedMeta: HybridSearchMeta | null = null; let queryEmbedding: Float32Array | null = null; const resolving = startEntityResolution(ctx, ops.cleanQuery, { ...querySourceScope, excludePrivate }), searchDone = Promise.withResolvers<void>(), kwWithheld = await keywordCountWithheld(ctx), keywordCount = ops.ftsExclusionsOmitted || kwWithheld ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, { excludePrivate, requireSafeChunks: ctx.remote !== false, ...querySourceScope, ...queryKeywordCountFilters(p, where) }, searchDone.promise));
     const [explainPrep, pageCap] = await setup(() => Promise.all([prepareExplainTarget(ctx, p, querySourceScope, excludePrivate, 'query'), remotePageCap(ctx, p)]));
     // v0.32.x search-lite: route the query op through hybridSearchCached so
     // token budget and intent weighting apply at the operation boundary.
@@ -1114,7 +1114,7 @@ const query: Operation = {
       intentWeighting: typeof p.intent_weighting === 'boolean' ? (p.intent_weighting as boolean) : undefined,
       // v0.36 cross-modal routing param.
       crossModal: p.cross_modal as 'text' | 'image' | 'both' | 'auto' | undefined,
-      anyWordFill: true, onMeta: (m) => { capturedMeta = m; }, onQueryEmbedding: (e) => { queryEmbedding = e; },
+      anyWordFill: true, onMeta: (m) => { capturedMeta = withheldHybridMeta(m, kwWithheld); }, onQueryEmbedding: (e) => { queryEmbedding = e; },
       // v0.36 (D15): per-call embedding column override. Resolver rejects
       // unknown names at hybrid entry with EmbeddingColumnNotRegisteredError;
       // the error surfaces back to the agent as the op error envelope.
@@ -1193,7 +1193,7 @@ const query: Operation = {
             until: typeof p.until === 'string' ? p.until : undefined,
             crossModal: p.cross_modal as 'text' | 'image' | 'both' | 'auto' | undefined,
             embeddingColumn: embeddingColumnParam,
-            onMeta: (m) => { escalatedMeta = m; }, _timings: timings,
+            onMeta: (m) => { escalatedMeta = withheldHybridMeta(m, kwWithheld); }, _timings: timings,
           });
           const regraded = gradeRetrievalConfidence(escalated, { query: ops.cleanQuery });
           crag.escalated = true;

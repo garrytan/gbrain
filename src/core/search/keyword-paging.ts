@@ -24,7 +24,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import type { DegradedStageEntry, SearchOpts, SearchResult } from '../types.ts';
+import type { DegradedStageEntry, HybridSearchMeta, SearchOpts, SearchResult } from '../types.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
 import { invalidParam } from '../ops/op-fix.ts';
 import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
@@ -211,6 +211,19 @@ export function withCountMeta(meta: Record<string, unknown>, extra: { meta: Reco
  */
 export async function keywordCountWithheld(ctx: Pick<OperationContext, 'engine' | 'remote'>): Promise<boolean> {
   return ctx.remote !== false && await accessRestrictionsPresent(ctx.engine);
+}
+
+/**
+ * Carbon 8a: the keyword arm names `keyword_zero` from its rows before the hidden-citation filter, so a word only a hidden
+ * bullet holds read as one keyword hit (no stage) and an absent word as none (the stage); the token budget meta counts
+ * those rows too (`kept`, `used`). A caller the count is withheld from (keywordCountWithheld) reads neither: the stage and
+ * the budget block are left out of its meta, as its retrieved count is the rows it was given. The trusted local caller and a
+ * remote caller on a brain with no members or readers lists keep both.
+ */
+export function withheldHybridMeta(meta: HybridSearchMeta, withheld: boolean): HybridSearchMeta {
+  if (!withheld) return meta;
+  const { token_budget: _budget, ...rest } = meta;
+  return { ...rest, ...(rest.degraded ? { degraded: rest.degraded.filter(d => d.stage !== 'keyword_zero') } : {}) };
 }
 
 /** Response meta for the hybrid path: `keyword_total` / `keyword_truncated`, or the unavailable stage. `entityResolved`: the query names an entity or fanned out to another name. */
