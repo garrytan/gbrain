@@ -6,6 +6,7 @@ import { protectedRegions } from './fence-scan.ts';
 import { PROTECTED_PAIRS } from './remote-body.ts';
 import { comparableFrontmatter, parseMarkdown } from './markdown.ts';
 import { inlineExportMarkdown } from './export-snapshot.ts';
+import { isMaterializedMarkerLine } from './timeline-marker.ts';
 
 /** The read and save paths use the same dated-bullet and indented-detail boundaries. */
 export function sourceBlocks(body: string): Array<{ source: string; text: string }> {
@@ -23,6 +24,9 @@ export function sourceBlocks(body: string): Array<{ source: string; text: string
     const source = at >= 0 ? (en ? en[3]! : cn![5]!).slice(0, at).trim() : '';
     const prior = blocks.at(-1);
     if (!protectedLine && !bullet && prior?.source && /^\s+\S/.test(line)) prior.text += `\n${line}`;
+    // A materialized marker line stands directly above its bullet and belongs to that bullet's block, so a cited
+    // bullet the reader cannot see hides its marker with it (the hash digests the hidden date, slug and summary).
+    else if (source && prior && !prior.source && isMaterializedMarkerLine(prior.text)) { prior.source = source; prior.text += `\n${line}`; }
     else blocks.push({ source, text: line });
   }
   return blocks;
