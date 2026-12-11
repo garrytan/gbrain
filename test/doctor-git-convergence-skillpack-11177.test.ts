@@ -48,7 +48,7 @@ describe('#11177 git_convergence includes untracked skillpack bundle files', () 
     writeFileSync(join(repo.root, 'skillpack.json'), JSON.stringify({
       name: 'example-pack',
       brain_resident: true,
-      skills: ['skills/existing-skill', 'skills/new-skill', '../escape'],
+      skills: ['skills/existing-skill', 'skills/new-skill'],
       shared_skills: {
         schema_version: 2,
         skills: [
@@ -59,7 +59,6 @@ describe('#11177 git_convergence includes untracked skillpack bundle files', () 
             files: [
               { path: 'skills/new-skill/SKILL.md' },
               { path: 'skills/new-skill/references/guide.md' },
-              { path: 'skills/../scratch.md' },
             ],
           },
         ],
@@ -107,12 +106,14 @@ describe('#11177 git_convergence includes untracked skillpack bundle files', () 
 
     mkdirSync(join(repo.root, 'brain', 'skills', 'beta'), { recursive: true });
     writeFileSync(join(repo.root, 'brain', 'skills', 'beta', 'SKILL.md'), 'Beta.\n');
+    writeFileSync(join(repo.root, 'brain', 'skills', 'beta', 'user guide.md'), 'Guide with spaces.\n');
     writeFileSync(join(repo.root, 'brain', 'skillpack.json'), JSON.stringify({ name: 'sub-pack', skills: ['skills/alpha', 'skills/beta'] }) + '\n');
 
     const check = await gitConvergenceCheck(engine);
     expect(check?.status).toBe('warn');
     const rootEntry = (check!.details as { roots: Array<{ uncommitted_pages?: string[] }> }).roots[0]!;
-    expect(rootEntry.uncommitted_pages).toEqual(['brain/skillpack.json', 'brain/skills/beta/SKILL.md']);
+    expect(rootEntry.uncommitted_pages).toEqual(['brain/skillpack.json', 'brain/skills/beta/SKILL.md', 'brain/skills/beta/user guide.md']);
+    expect(check!.fix?.argv).toContain('brain/skills/beta/user guide.md');
   }), 120_000);
 
   test('includes newly published skills whose names contain underscores (matching canonical skillName validator)', () => withBrain('pglite', async ({ engine, home }) => {
@@ -258,5 +259,91 @@ describe('#11177 git_convergence includes untracked skillpack bundle files', () 
     const rootEntry = (check!.details as { roots: Array<{ uncommitted_pages?: string[]; uncommitted_pages_total?: number }> }).roots[0]!;
     expect(rootEntry.uncommitted_pages?.length).toBe(200);
     expect(rootEntry.uncommitted_pages_total).toBe(504);
+  }), 120_000);
+
+  test('withholds automatic commit and excludes forbidden secret/credential/traversal paths from uncommitted_pages', () => withBrain('pglite', async ({ engine, home }) => {
+    const repo = makeRepo(home, 'forbidden');
+    mkdirSync(join(repo.root, 'skills', 'seed-skill'), { recursive: true });
+    writeFileSync(join(repo.root, 'skills', 'seed-skill', 'SKILL.md'), 'Seed.\n');
+    writeFileSync(join(repo.root, 'skillpack.json'), JSON.stringify({
+      name: 'forbidden-pack',
+      brain_resident: true,
+      skills: ['skills/seed-skill'],
+      shared_skills: { schema_version: 2, skills: [{ name: 'seed-skill', revision: 'r1', files: [{ path: 'skills/seed-skill/SKILL.md' }] }] },
+    }) + '\n');
+    git(repo.root, 'add', '.');
+    git(repo.root, 'commit', '-q', '-m', 'Seed');
+    git(repo.root, 'push', '-q', 'origin', 'HEAD');
+
+    await bindSource(engine, 'default', repo);
+    await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+    harden(repo);
+
+    mkdirSync(join(repo.root, 'skills', 'new-skill'), { recursive: true });
+    writeFileSync(join(repo.root, 'skills', 'new-skill', 'SKILL.md'), 'New.\n');
+    writeFileSync(join(repo.root, 'skills', 'new-skill', 'secrets.json'), '{}');
+    writeFileSync(join(repo.root, 'scratch.md'), 'outside');
+    writeFileSync(join(repo.root, 'skillpack.json'), JSON.stringify({
+      name: 'forbidden-pack',
+      brain_resident: true,
+      skills: ['skills/seed-skill', 'skills/new-skill'],
+      shared_skills: {
+        schema_version: 2,
+        skills: [
+          { name: 'seed-skill', revision: 'r1', files: [{ path: 'skills/seed-skill/SKILL.md' }] },
+          { name: 'new-skill', revision: 'r2', files: [{ path: 'skills/new-skill/SKILL.md' }, { path: 'skills/new-skill/secrets.json' }, { path: 'skills/../scratch.md' }] },
+        ],
+      },
+    }) + '\n');
+
+    const check = await gitConvergenceCheck(engine);
+    expect(check?.status).toBe('warn');
+    expect(check?.fix).toBeUndefined();
+    expect(check?.fix_unavailable_reason).toBe('no_safe_automatic_fix');
+    const rootEntry = (check!.details as { roots: Array<{ uncommitted_pages?: string[] }> }).roots[0]!;
+    expect(rootEntry.uncommitted_pages).not.toContain('skills/new-skill/secrets.json');
+    expect(rootEntry.uncommitted_pages).not.toContain('scratch.md');
+  }), 120_000);
+
+  test('keeps full commit closure when dirty skillpack.json updates already-tracked assets past the 200-path display cap', () => withBrain('pglite', async ({ engine, home }) => {
+    const repo = makeRepo(home, 'trackedupdate');
+    mkdirSync(join(repo.root, 'notes'), { recursive: true });
+    mkdirSync(join(repo.root, 'skills', 'zeta-skill'), { recursive: true });
+    writeFileSync(join(repo.root, 'skills', 'zeta-skill', 'SKILL.md'), 'Old zeta.\n');
+    writeFileSync(join(repo.root, 'skillpack.json'), JSON.stringify({
+      name: 'tracked-pack',
+      brain_resident: true,
+      skills: ['skills/zeta-skill'],
+      shared_skills: { schema_version: 2, skills: [{ name: 'zeta-skill', revision: 'r1', files: [{ path: 'skills/zeta-skill/SKILL.md' }] }] },
+    }) + '\n');
+    for (let i = 0; i < 205; i++) {
+      writeFileSync(join(repo.root, 'notes', 'n-' + String(i).padStart(3, '0') + '.md'), 'Note ' + i + '\n');
+    }
+    git(repo.root, 'add', '.');
+    git(repo.root, 'commit', '-q', '-m', 'Seed tracked assets');
+    git(repo.root, 'push', '-q', 'origin', 'HEAD');
+
+    await bindSource(engine, 'default', repo);
+    await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+    harden(repo);
+
+    for (let i = 0; i < 205; i++) {
+      writeFileSync(join(repo.root, 'notes', 'n-' + String(i).padStart(3, '0') + '.md'), 'Edited ' + i + '\n');
+    }
+    writeFileSync(join(repo.root, 'skills', 'zeta-skill', 'SKILL.md'), 'Updated zeta.\n');
+    writeFileSync(join(repo.root, 'skillpack.json'), JSON.stringify({
+      name: 'tracked-pack',
+      brain_resident: true,
+      skills: ['skills/zeta-skill'],
+      shared_skills: { schema_version: 2, skills: [{ name: 'zeta-skill', revision: 'r2', files: [{ path: 'skills/zeta-skill/SKILL.md' }] }] },
+    }) + '\n');
+
+    const check = await gitConvergenceCheck(engine);
+    expect(check?.status).toBe('warn');
+    const rootEntry = (check!.details as { roots: Array<{ uncommitted_pages?: string[]; uncommitted_pages_total?: number }> }).roots[0]!;
+    expect(rootEntry.uncommitted_pages?.length).toBe(200);
+    expect(rootEntry.uncommitted_pages_total).toBe(207);
+    expect(check!.fix?.argv).toContain('skillpack.json');
+    expect(check!.fix?.argv).toContain('skills/zeta-skill/SKILL.md');
   }), 120_000);
 });

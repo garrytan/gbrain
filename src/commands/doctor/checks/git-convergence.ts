@@ -49,7 +49,7 @@ import { APPROVED_FILE, POLICY_FILE } from '../../../core/access/policy-git.ts';
 import { readCredentialRefusal } from '../../../core/git/commit-push.ts';
 import { CREDENTIAL_HELPER_KEYS_WHY, credentialHelperKeysArgv, describeHelpers, type CredentialRefusalState } from '../../../core/git/push-credential.ts';
 import { OperationError } from '../../../core/ops/contract.ts';
-import { skillName, skillPath } from '../../../core/shared-skills/manifest.ts';
+import { FORBIDDEN_SKILL_FILE_RE, isAllowedSharedSkillFilePath, skillName, skillPath } from '../../../core/shared-skills/manifest.ts';
 
 export const GIT_CONVERGENCE_WARN_MS = 6 * 3_600_000;
 export const GIT_CONVERGENCE_FAIL_MS = 24 * 3_600_000;
@@ -66,79 +66,100 @@ function validSkillName(value: unknown): string | null {
   }
 }
 
-function validSkillFilePath(value: unknown, expectedSkill?: string): string | null {
+function validSharedSkillFilePath(value: unknown, expectedSkill: string): string | null {
   try {
     const normalized = skillPath(value);
-    if (!normalized.startsWith('skills/')) return null;
-    if (expectedSkill && !normalized.startsWith(`skills/${expectedSkill}/`) && !normalized.startsWith('skills/conventions/')) return null;
-    return normalized;
+    return isAllowedSharedSkillFilePath(normalized, expectedSkill) ? normalized : null;
   } catch (error) {
     if (error instanceof OperationError && error.code === 'invalid_params') return null;
     throw error;
   }
 }
 
+function isSafeLegacySkillPath(rel: string): boolean {
+  if (!rel.startsWith('skills/') || /[\x00-\x1f\x7f]/.test(rel) || FORBIDDEN_SKILL_FILE_RE.test(rel)) return false;
+  return rel.split('/').every(seg => seg.length > 0 && seg !== '.' && seg !== '..');
+}
+
+interface SkillpackBundleDiscovery { hasManifest: boolean; files: string[]; incomplete: boolean }
+
 /**
  * #11177: when tracked uncommitted pages include a skillpack.json, include untracked canonical
  * bundle files declared by that manifest under skills/ so doctor never proposes a partial commit
  * that publishes skillpack.json without the new skill files it references.
  */
-function untrackedSkillpackFiles(root: string, pages: readonly string[], timedOut: Set<string>): string[] {
+function untrackedSkillpackFiles(root: string, pages: readonly string[], timedOut: Set<string>): SkillpackBundleDiscovery {
   const extra: string[] = [];
+  let hasManifest = false;
+  let incomplete = false;
   for (const manifestPath of pages) {
     if (manifestPath !== 'skillpack.json' && !manifestPath.endsWith('/skillpack.json')) continue;
+    hasManifest = true;
     const abs = join(root, manifestPath);
-    if (!existsSync(abs)) continue;
+    if (!existsSync(abs)) { incomplete = true; continue; }
     let parsed: { skills?: unknown; shared_skills?: { skills?: unknown } } | null = null;
     try {
       const st = lstatSync(abs);
-      if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_SKILLPACK_MANIFEST_BYTES) continue;
+      if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_SKILLPACK_MANIFEST_BYTES) { incomplete = true; continue; }
       const raw = JSON.parse(readFileSync(abs, 'utf8'));
       if (raw && typeof raw === 'object' && !Array.isArray(raw)) parsed = raw;
     } catch (error) {
-      if (error instanceof SyntaxError || ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) continue;
+      if (error instanceof SyntaxError || ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) { incomplete = true; continue; }
       throw error;
     }
-    if (!parsed) continue;
+    if (!parsed) { incomplete = true; continue; }
     const dir = manifestPath.includes('/') ? manifestPath.slice(0, manifestPath.lastIndexOf('/')) : '';
     const prefix = dir ? `${dir}/` : '';
-    const specs: string[] = [];
+    const explicitSpecs: string[] = [];
+    const legacyDirSpecs: string[] = [];
     const explicitSkills = new Set<string>();
     const sharedSkills = parsed.shared_skills && typeof parsed.shared_skills === 'object' && Array.isArray(parsed.shared_skills.skills)
       ? parsed.shared_skills.skills : null;
     if (sharedSkills) {
       for (const entry of sharedSkills) {
-        if (!entry || typeof entry !== 'object') continue;
+        if (!entry || typeof entry !== 'object') { incomplete = true; continue; }
         const name = validSkillName((entry as { name?: unknown }).name);
         const files = (entry as { files?: unknown }).files;
-        if (name && Array.isArray(files)) {
-          explicitSkills.add(`skills/${name}`);
-          for (const file of files) {
-            const fp = validSkillFilePath((file as { path?: unknown } | null)?.path, name);
-            if (fp) specs.push(`${prefix}${fp}`);
-          }
+        if (!name || !Array.isArray(files)) { incomplete = true; continue; }
+        explicitSkills.add(`skills/${name}`);
+        for (const file of files) {
+          const fp = validSharedSkillFilePath((file as { path?: unknown } | null)?.path, name);
+          if (!fp) { incomplete = true; continue; }
+          explicitSpecs.push(`${prefix}${fp}`);
         }
       }
     }
     if (Array.isArray(parsed.skills)) {
       for (const entry of parsed.skills) {
-        if (typeof entry !== 'string' || !entry.startsWith('skills/')) continue;
+        if (typeof entry !== 'string' || !entry.startsWith('skills/')) { incomplete = true; continue; }
         const name = validSkillName(entry.slice('skills/'.length));
-        if (name && !explicitSkills.has(`skills/${name}`)) specs.push(`${prefix}skills/${name}/`);
+        if (!name) { incomplete = true; continue; }
+        if (!explicitSkills.has(`skills/${name}`)) legacyDirSpecs.push(`${prefix}skills/${name}/`);
       }
     }
-    if (!specs.length) continue;
-    const listed = git(root, ['status', '--porcelain', '-uall', '-z', '--', ...specs], timedOut);
-    if (!listed) continue;
     const skillsPrefix = `${prefix}skills/`;
-    for (const entry of listed.split('\0')) {
-      if (!entry.startsWith('?? ')) continue;
-      const file = entry.slice(3);
-      if (!file.startsWith(skillsPrefix) || !validSkillFilePath(file.slice(prefix.length))) continue;
-      extra.push(file);
+    if (explicitSpecs.length) {
+      const listed = git(root, ['status', '--porcelain', '-uall', '-z', '--', ...explicitSpecs], timedOut);
+      if (listed === null) { incomplete = true; continue; }
+      for (const entry of listed.split('\0')) {
+        if (!entry.startsWith('?? ')) continue;
+        const file = entry.slice(3);
+        if (!file.startsWith(skillsPrefix) || FORBIDDEN_SKILL_FILE_RE.test(file.slice(prefix.length))) { incomplete = true; continue; }
+        extra.push(file);
+      }
+    }
+    if (legacyDirSpecs.length) {
+      const listed = git(root, ['status', '--porcelain', '-uall', '-z', '--', ...legacyDirSpecs], timedOut);
+      if (listed === null) { incomplete = true; continue; }
+      for (const entry of listed.split('\0')) {
+        if (!entry.startsWith('?? ')) continue;
+        const file = entry.slice(3);
+        if (!file.startsWith(skillsPrefix) || !isSafeLegacySkillPath(file.slice(prefix.length))) { incomplete = true; continue; }
+        extra.push(file);
+      }
     }
   }
-  return [...new Set(extra)].sort();
+  return { hasManifest, files: [...new Set(extra)].sort(), incomplete };
 }
 
 interface RootReport { root: string; source_ids: string[]; branch: string | null; ahead: number; behind: number; dirty: number;
@@ -293,20 +314,20 @@ export async function gitConvergenceCheck(engine: BrainEngine, now = Date.now())
     if (report.dirty) report.porcelain = readPorcelain(report.root);
     if (report.ahead && report.behind) { report.diverged = true; if (report.status === 'ok') report.status = 'warn'; }
   }
-  const commitTargets = new Map<string, string[] | 'closure_too_large'>();
+  const commitTargets = new Map<string, string[] | 'closure_incomplete'>();
   for (const report of reports) {
     const prefixes = unwatched.get(canonicalPath(report.root));
     if (!prefixes) continue;
     const allTracked = [...new Set(tracked.get(report.root) ?? [])].filter(path => prefixes.some(prefix => !prefix || path.startsWith(`${prefix}/`)));
-    const bundleFiles = untrackedSkillpackFiles(report.root, allTracked, timedOut);
-    const allPages = bundleFiles.length ? [...new Set([...allTracked, ...bundleFiles])] : allTracked;
+    const bundle = untrackedSkillpackFiles(report.root, allTracked, timedOut);
+    const allPages = bundle.files.length ? [...new Set([...allTracked, ...bundle.files])] : allTracked;
     if (report.ahead === 0 && !allPages.length) continue;
     report.stranded = true;
     if (allPages.length) {
       report.uncommitted_pages = allPages.slice(0, MAX_DIRTY_PATHS);
       if (allPages.length > MAX_DIRTY_PATHS) report.uncommitted_pages_total = allPages.length;
-      commitTargets.set(report.root, bundleFiles.length
-        ? (allPages.length <= MAX_COMMIT_PATHS ? allPages : 'closure_too_large')
+      commitTargets.set(report.root, bundle.hasManifest
+        ? (!bundle.incomplete && allPages.length <= MAX_COMMIT_PATHS ? allPages : 'closure_incomplete')
         : report.uncommitted_pages);
     }
     if (report.status === 'ok') report.status = 'warn';
@@ -373,10 +394,10 @@ export async function gitConvergenceCheck(engine: BrainEngine, now = Date.now())
   const uncommitted = stranded.find(r => r.uncommitted_pages);
   if (uncommitted) {
     const target = commitTargets.get(uncommitted.root) ?? uncommitted.uncommitted_pages!;
-    if (target === 'closure_too_large') {
+    if (target === 'closure_incomplete') {
       const total = uncommitted.uncommitted_pages_total ?? uncommitted.uncommitted_pages!.length;
       return { name: 'git_convergence', status, details, fix_unavailable_reason: 'no_safe_automatic_fix',
-        message: `Git checkouts have not converged with their upstream: ${lines.join(' | ')}. ${uncommitted.root} has ${total} uncommitted file(s) including skillpack.json and declared skills/ bundle files (exceeding the ${MAX_COMMIT_PATHS}-file automatic commit bound), so no partial commit command was generated. Review the checkout and commit skillpack.json together with its declared skills/ files using gbrain git commit-push, then push. ${remedy}; this compares with the last fetched upstream and does not fetch.${boundNote}` };
+        message: `Git checkouts have not converged with their upstream: ${lines.join(' | ')}. ${uncommitted.root} has ${total} uncommitted file(s) including skillpack.json whose declared skills/ bundle closure could not be safely auto-committed (forbidden/unsafe path, incomplete enumeration, or exceeds the ${MAX_COMMIT_PATHS}-file automatic commit bound), so no partial commit command was generated. Review the checkout and commit skillpack.json together with its valid skills/ files using gbrain git commit-push, then push. ${remedy}; this compares with the last fetched upstream and does not fetch.${boundNote}` };
     }
     const pages = target;
     const push: Action = { argv: ['gbrain', 'git', 'commit-push', '--push-only', '--keep-checkout', '--scan-secrets', '--path', uncommitted.root], consent: [], actor: 'agent', requires_exclusive: false,

@@ -218,12 +218,15 @@ export function planCorpusWindows(
       if (scrubShadow) {
         const kept = recallSpans.length ? projectTextSpans(slice, sliceStart, recallSpans) : slice;
         if (!recallSpans.length || kept.trim().length > 0) modelParts.push(header + kept);
+        const baseBytes = Buffer.byteLength(kept, 'utf8');
         if (!cls.noise) {
-          const projected = projectSpansOntoSlice(slice, sliceStart, cls.spans);
-          shadowStrippedBytes += Math.max(0, Buffer.byteLength(slice, 'utf8') - Buffer.byteLength(projected, 'utf8'));
+          const projected = recallSpans.length
+            ? projectTextSpans(slice, sliceStart, [...cls.spans, ...recallSpans])
+            : projectSpansOntoSlice(slice, sliceStart, cls.spans);
+          shadowStrippedBytes += Math.max(0, baseBytes - Buffer.byteLength(projected, 'utf8'));
           if (projected.trim().length > 0) shadowSurviving++;
         } else {
-          shadowStrippedBytes += Buffer.byteLength(slice, 'utf8');
+          shadowStrippedBytes += baseBytes;
         }
         return;
       }

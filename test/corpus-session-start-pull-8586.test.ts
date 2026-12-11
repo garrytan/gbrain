@@ -118,6 +118,17 @@ describe('#8586 skip harness session-start pull block in first user turn', () =>
     const onlyPull = parseCorpusTurns('[user]\n<gbrain_turn_context>\nPulled context\n</gbrain_turn_context>');
     const emptyWins = planCorpusWindows(onlyPull, { turn: 0, offset: 0 }, 8000, new Set(), { scrubberMode: 'on' });
     expect(emptyWins.map(w => w.text).join('').trim()).toBe('');
+
+    const noisePlusPull = parseCorpusTurns([
+      '[user]',
+      '<command-name>/clear</command-name>',
+      '<gbrain_recall>',
+      'Pulled fact only.',
+      '</gbrain_recall>',
+    ].join('\n'));
+    const shadowWins = planCorpusWindows(noisePlusPull, { turn: 0, offset: 0 }, 8000, new Set(), { scrubberMode: 'shadow' });
+    expect(shadowWins[0]?.shadowWouldSkip).toBe(true);
+    expect(shadowWins[0]?.text).not.toContain('Pulled fact only.');
   });
 
   test('runCorpusWindows strips first-user-turn <gbrain_recall> before calling extract on SessionEnd transcripts', async () => {
