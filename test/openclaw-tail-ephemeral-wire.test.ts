@@ -2086,6 +2086,34 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
         ) as { payload?: { contents?: unknown } } | undefined;
         expect(JSON.stringify(modReq?.payload?.contents ?? '')).toContain('Default mode task');
 
+        // 1b. Omitted promptCacheMode with allowConversationAccess: true ONLY (no allowModelRequest) MUST fall back
+        // directly to legacy instead of silently activating SQLite-persisting before_prompt_build Layout B.
+        const implicitNoModelHooks: string[] = [];
+        let implicitNoModelFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+        pluginEntry.register({
+          pluginConfig: { workspaceDir: ws, contextFolding: false },
+          config: {
+            plugins: {
+              entries: {
+                'gbrain-context-engine': {
+                  enabled: true,
+                  hooks: { allowModelRequest: false, allowConversationAccess: true, allowPromptModification: true },
+                },
+              },
+            },
+          },
+          registerContextEngine: (id, factory) => { if (id === 'gbrain-context-engine') implicitNoModelFactory = factory; },
+          on: (name) => { implicitNoModelHooks.push(name); },
+        });
+        expect(implicitNoModelHooks).toEqual([]);
+        const implicitNoModelRes = await implicitNoModelFactory({ workspaceDir: ws }).assemble({
+          sessionId: 's-def-no-mr',
+          sessionKey: 'agent:main:main',
+          messages: [],
+          prompt: 'Check tasks',
+        });
+        expect(implicitNoModelRes.systemPromptAddition).toContain('Default mode task');
+
         // 2. Omitted promptCacheMode on older host lacking api.on / before_model_request -> falls back automatically to legacy.
         let fallbackFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
         pluginEntry.register({

@@ -119,8 +119,11 @@ runtime compactor, set any of:
 
 By default (`tail_ephemeral` mode), `gbrain-context-engine` keeps
 `systemPromptAddition` byte-frozen across turns to maximize provider
-prompt-cache hits, and automatically falls back to `before_prompt_build` or
-`legacy` on hosts or configs without `before_model_request` hook grants. To
+prompt-cache hits whenever `before_model_request` is granted, and falls back
+directly to `legacy` on hosts or configs lacking `allowModelRequest` so
+private context is never written into stored user transcripts without explicit
+opt-in (setting `promptCacheMode: "tail_ephemeral"` explicitly keeps
+`before_prompt_build` Layout B fallback). To
 opt back into `legacy` mode (placing all context together in
 `systemPromptAddition`), set any of:
 

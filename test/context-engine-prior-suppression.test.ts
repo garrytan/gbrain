@@ -707,6 +707,13 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
         ],
       },
       {
+        label: 'compound shell command where a LATER gbrain get is partial (full first && partial second)',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_sh_mix', name: 'bash', arguments: { command: `gbrain get notes/other && gbrain get ${TARGET_SLUG} --section Thresholds` } }] },
+          { role: 'toolResult', toolCallId: 'p_sh_mix', toolName: 'bash', content: `---\ntitle: Other\n---\nOther body\n[gbrain] section Thresholds: lines 1-2\n## Thresholds\nfloor 0.9 for ${TARGET_SLUG}` },
+        ],
+      },
+      {
         label: 'fetch returning quarantined empty body (metadata.quarantined.body_omitted)',
         prior: [
           { role: 'assistant', content: [{ type: 'toolCall', id: 'p_f_quar', name: 'fetch', arguments: { id: TARGET_SLUG } }] },
@@ -829,6 +836,20 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
       ],
     });
     expect(afterCliBanner.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
+
+    // Shell CLI gbrain get with leading [outside guest ...] banner before full YAML frontmatter MUST suppress.
+    const cliGuestFullMd = `[outside guest: read-only]\n---\ntitle: ${TARGET_TITLE}\n---\n# ${TARGET_TITLE}\nFull body of ${TARGET_SLUG}.`;
+    const afterCliGuest = await ce.assemble({
+      sessionId: 'gst6257-cli-guest-full',
+      messages: [
+        { role: 'user', content: 'Read Calibration Ledger as guest.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'cg1', name: 'bash', arguments: { command: `gbrain get ${TARGET_SLUG}` } }] },
+        { role: 'toolResult', toolCallId: 'cg1', toolName: 'bash', content: cliGuestFullMd },
+        { role: 'assistant', content: 'Read.' },
+        { role: 'user', content: 'Check Calibration Ledger again.' },
+      ],
+    });
+    expect(afterCliGuest.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
 
     // Compound shell command where a LATER unrelated segment uses a pipe MUST NOT mark the full gbrain get as clipped.
     const afterFullPlusLaterPipe = await ce.assemble({
