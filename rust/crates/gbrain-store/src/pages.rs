@@ -368,9 +368,6 @@ pub struct TagsQuery {
     pub source_ids: Option<Vec<String>>,
     pub live_only: bool,
     pub exclude_private: Option<crate::facts::PrivacyPolicy>,
-    /// The slug is read as sent, not lowercased, so a page a seed stored under a capital spelling is
-    /// found by that spelling only, as the SQL engines' stored-slug read does.
-    pub exact_slug: bool,
 }
 
 /// Options of `addTag` and `addPageTagsById`: the page's source and who claims the tags.
@@ -438,9 +435,6 @@ pub struct VersionsOptions {
     pub source_id: Option<String>,
     pub source_ids: Option<Vec<String>>,
     pub limit: Option<usize>,
-    /// The slug is read as sent, not lowercased, so a page a seed stored under a capital spelling is
-    /// found by that spelling only, as the SQL engines' stored-slug read does.
-    pub exact_slug: bool,
     /// `false` leaves `compiled_truth` and `timeline` out. Default true.
     pub include_body: Option<bool>,
     /// `excludePrivate`: the caller's page policy. A live page it hides lists no snapshot, and a
@@ -588,20 +582,8 @@ pub fn validate_slug(slug: &str) -> Result<String> {
 }
 
 /// `normalizeSlug`: lowercase, then Unicode NFC.
-fn normal_slug(slug: &str) -> String {
+pub(crate) fn normal_slug(slug: &str) -> String {
     unicode_normalization::UnicodeNormalization::nfc(slug.to_lowercase().as_str()).collect()
-}
-
-/// The slug a page write, or a tag or version read or write, resolves in `source`: the exact spelling the
-/// caller sent when a page of the source holds it (a seed or a brain swapped from PGLite/Postgres kept it),
-/// else the normal form. A write by a stored spelling then changes that row in place, keeping its stored
-/// slug, as the SQL engines' stored-slug write path (`withStoredSlug`) does; a spelling no page holds keeps
-/// storing and reading the normal form.
-pub(crate) fn resolve_stored_slug(read: &dyn KvRead, source: &str, slug: &str) -> Result<String> {
-    if slug != normal_slug(slug) && read_page(read, source, slug)?.is_some() {
-        return Ok(slug.to_owned());
-    }
-    Ok(normal_slug(slug))
 }
 
 fn blank(text: &str) -> bool {
@@ -2048,15 +2030,11 @@ impl Store {
         })
     }
 
-    /// `getTags(slug, opts)`, sorted. A page the `exclude_private` page policy hides has no tags.
+    /// `getTags(slug, opts)`, sorted. A page the `exclude_private` page policy hides has no tags. The slug
+    /// is matched as sent, as the SQL engines' `slug = $1` matches it.
     pub fn get_tags(&self, slug: &str, scope: &ReadScope) -> Result<Vec<String>> {
         let read = self.read()?;
-        let slug = if scope.exact_slug {
-            slug.to_owned()
-        } else {
-            slug.to_lowercase()
-        };
-        let page = find_in_scope(&*read, &slug, &scope.source_id, &scope.source_ids, true)?;
+        let page = find_in_scope(&*read, slug, &scope.source_id, &scope.source_ids, true)?;
         let page = match (page, &scope.exclude_private) {
             (Some(page), Some(policy)) if page_hidden(&*read, &page, policy)? => None,
             (page, _) => page,
@@ -2067,21 +2045,16 @@ impl Store {
     }
 
     /// `getTags(slug, { sourceId?, sourceIds?, liveOnly?, excludePrivate? })`, sorted: no tags for
-    /// a page `liveOnly` or the page policy drops.
+    /// a page `liveOnly` or the page policy drops. The slug is matched as sent, as `slug = $1` matches it.
     pub fn get_tags_query(&self, slug: &str, query: &TagsQuery) -> Result<Vec<String>> {
         let read = self.read()?;
-        let slug = if query.exact_slug {
-            slug.to_owned()
-        } else {
-            slug.to_lowercase()
-        };
         let mut tags = BTreeSet::new();
         let sources: Vec<&str> = match &query.source_ids {
             Some(ids) if !ids.is_empty() => ids.iter().map(String::as_str).collect(),
             _ => vec![query.source_id.as_deref().unwrap_or(DEFAULT_SOURCE)],
         };
         for source in sources {
-            let Some(page) = read_page(&*read, source, &slug)? else {
+            let Some(page) = read_page(&*read, source, slug)? else {
                 continue;
             };
             if query.live_only && (page.deleted_at_us.is_some() || page_marked(&*read, page.id)?) {
@@ -2114,9 +2087,7 @@ impl Store {
     ) -> Result<()> {
         self.write(|tx| {
             let source = source_id.unwrap_or(DEFAULT_SOURCE);
-            let Some(mut page) =
-                read_page(&*tx, source, &resolve_stored_slug(&*tx, source, slug)?)?
-            else {
+            let Some(mut page) = read_page(&*tx, source, slug)? else {
                 return Err(StoreError::new(
                     PAGE_NOT_FOUND,
                     format!("addTag failed: page \"{slug}\" (source={source}) not found"),
@@ -2166,9 +2137,7 @@ impl Store {
     ) -> Result<()> {
         self.write(|tx| {
             let source = source_id.unwrap_or(DEFAULT_SOURCE);
-            let Some(mut page) =
-                read_page(&*tx, source, &resolve_stored_slug(&*tx, source, slug)?)?
-            else {
+            let Some(mut page) = read_page(&*tx, source, slug)? else {
                 return Ok(());
             };
             let pruned: Vec<String> = page
@@ -2195,8 +2164,7 @@ impl Store {
     pub fn remove_tag(&self, slug: &str, tag: &str, source_id: Option<&str>) -> Result<()> {
         self.write(|tx| {
             let source = source_id.unwrap_or(DEFAULT_SOURCE);
-            if let Some(mut page) =
-                read_page(&*tx, source, &resolve_stored_slug(&*tx, source, slug)?)?
+            if let Some(mut page) = read_page(&*tx, source, slug)?
                 && page.tags.iter().any(|t| t == tag)
             {
                 page.tags.retain(|t| t != tag);
@@ -2253,8 +2221,7 @@ impl Store {
         )?;
         self.write(|tx| {
             let source = options.source_id.as_deref().unwrap_or(DEFAULT_SOURCE);
-            let Some(page) = read_page(&*tx, source, &resolve_stored_slug(&*tx, source, slug)?)?
-            else {
+            let Some(page) = read_page(&*tx, source, slug)? else {
                 return Err(StoreError::new(
                     PAGE_NOT_FOUND,
                     format!("createVersion failed: page \"{slug}\" (source={source}) not found"),
@@ -2296,18 +2263,14 @@ impl Store {
 
     /// `getVersions(slug, opts)`, newest first; under `excludePrivate`, only the versions the page
     /// and version policies keep, each with its reason only when its successor does not withhold it.
+    /// The slug is matched as sent, as the SQL engines' `p.slug = $1` matches it.
     pub fn get_versions(&self, slug: &str, options: &VersionsOptions) -> Result<Vec<Value>> {
         let read = self.read()?;
-        let slug = if options.exact_slug {
-            slug.to_owned()
-        } else {
-            slug.to_lowercase()
-        };
         let include_body = options.include_body.unwrap_or(true);
         let mut rows: Vec<(VersionRecord, Option<String>)> = Vec::new();
         let sources = scope_sources(&*read, &options.source_id, &options.source_ids)?;
         for id in sources {
-            if let Some(page) = read_page(&*read, &id, &slug)? {
+            if let Some(page) = read_page(&*read, &id, slug)? {
                 let policy = options.exclude_private.as_ref();
                 if let Some(policy) = policy
                     && page_hidden(&*read, &page, policy)?

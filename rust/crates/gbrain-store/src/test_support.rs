@@ -324,6 +324,15 @@ fn mu_store_over(kv: RedbKv) -> Store {
 /// A multi-user store with the commit log on the concurrent store over an in-memory file, on `env` (the primary
 /// fence's unit tests, `primary/tests.rs`).
 pub(crate) fn mu_logged_store(env: Arc<dyn Env>) -> Store {
+    mu_logged_store_retaining(env, None)
+}
+
+/// [`mu_logged_store`] whose commit log keeps at most `bytes` of records (retention trims the rest).
+pub(crate) fn mu_logged_store_with_retention(env: Arc<dyn Env>, bytes: u64) -> Store {
+    mu_logged_store_retaining(env, Some(bytes))
+}
+
+fn mu_logged_store_retaining(env: Arc<dyn Env>, log_retention_bytes: Option<u64>) -> Store {
     let kv = RedbKv::open_backend(Box::<MemFile>::default()).unwrap();
     Store::open_kv(
         Arc::new(crate::occ_kv::OccKv::new(kv).unwrap()),
@@ -334,6 +343,7 @@ pub(crate) fn mu_logged_store(env: Arc<dyn Env>) -> Store {
             multiuser_writes: crate::MultiUserWrites {
                 commit_log: true,
                 host_id: Some("d0000000-0000-4000-8000-0000000000d1".into()),
+                log_retention_bytes,
                 ..Default::default()
             },
             ..OpenOptions::default()

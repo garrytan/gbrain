@@ -83,7 +83,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/chunk-queries.ts", "9d67ceb0ccfd43b4fa905e738e14d27670911c91b1a1519051f0576eb248d20a"],
 
-  ["store-members/chunks.ts", "2171160e23e575c7929e9f02ef0b201d1ec73b6704596352df07e265d011309a"],
+  ["store-members/chunks.ts", "230511bf031685535515a72f771ccc7b4fd141da71f66d326044f579a303b142"],
 
   ["store-members/cli-entities.ts", "30bd142ee87e90958f53f626b0dec16052429bfa1fb7887b7bce5d6ad6ad49e5"],
 
@@ -415,7 +415,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-visibility.ts", "63f855053421c14bf9b94e692e675644a30b88f1c446f0d1d11c2542ce54d33e"],
 
-  ["store-members/pages.ts", "9bc09bf5eaef8194b0e1fab0acf3be583251804d83d7767958a9e27490e8cda8"],
+  ["store-members/pages.ts", "af3a614db3a13880d89edd72683dce05202fd87d945c7ff060bd476f96f0a175"],
 
   ["store-members/persistence-admission.ts", "26229901938b1899e7320a221b6ead98f1494bae771d959ad770b3302e0c6a4b"],
 
@@ -511,7 +511,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/synopsis-tier.ts", "4e88ac47990e45538c728fc006cd6b746fd0dbf864ab0ad562b145e4f3cf9b93"],
 
-  ["store-members/tags.ts", "902ef161cb8c644db06eba3f2d4de9996a4bb3537583097839016d41c8a3c32b"],
+  ["store-members/tags.ts", "a7451b56a07e9a730f0437ce96636aab69f176a244fd7185bf4e5e3d3af34458"],
 
   ["store-members/tail-reads.ts", "bd8db5e5c1e38e8e200178661725474007e8478e629472106b2fa288adc4c64b"],
 
@@ -549,7 +549,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/vectors.ts", "7130f4497a0fd3324700640cd9185cb8ace56177cadbcd5d0dc25a62febd6fe0"],
 
-  ["store-members/versions.ts", "f716a08951705ab699597253bfd6c18a5d3feb1f2d35e32dc34fb116b940cac9"],
+  ["store-members/versions.ts", "19c2559ce4d105f0ca2c0e681e39a34494deead72a1a3f706e55a0f053013ebd"],
 
   ["store-members/visibility-scans.ts", "d6241fbcb7fe624e4baf15f78c007c216524097000e4464b075c82ed95fc82ee"],
 

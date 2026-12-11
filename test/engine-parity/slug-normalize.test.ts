@@ -55,6 +55,8 @@ import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { randomUUID } from 'node:crypto';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { runTakes } from '../../src/commands/takes.ts';
+import { withStoredSlug } from '../../src/core/utils.ts';
+import { exaQueryForPerson, readPeople } from '../../src/core/entities/evidence/people.ts';
 
 const arms = parityArms(testBackends());
 // Write operations start a persistence consumer keyed on the engine the case receives (the harness's recording
@@ -98,6 +100,28 @@ async function rustLegacySpellingStop(engine: BrainEngine, stored: string, title
   const page = await engine.putPage(stored, { type: 'note', title, compiled_truth: 'Old.', timeline: '' });
   expect(page.slug).toBe(stored.toLowerCase().normalize('NFC'));
   throw capabilityMissing('pages', 'a page under an older decomposed or capitalised slug spelling (the Rust store keeps every slug in normal form)', 'partial');
+}
+
+/**
+ * Stores one page under the capital spelling `stored` (and nothing else yet): a Rust seed keeps a primary's stored spelling
+ * (seed/core.rs) and needs an empty store, so it runs first in its case; the SQL arms rename a normal-form row.
+ */
+async function storeCapitalRow(engine: BrainEngine, backend: string, stored: string, seedId: string, id: string, type = 'note'): Promise<void> {
+  const lower = stored.toLowerCase();
+  if (backend === 'rust') {
+    const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
+    const now = new Date().toISOString();
+    await seedPages(store.brain, seedId, [{ id, source_id: 'default', slug: stored, type, title: 'Cap', compiled_truth: 'Stored.',
+      timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }]);
+  } else {
+    await engine.putPage(lower, { type, title: 'Cap', compiled_truth: 'Stored.', timeline: '' });
+    await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, lower]);
+  }
+}
+
+/** The run's thrown message, or 'ok'. */
+async function outcome(run: () => Promise<unknown>): Promise<string> {
+  try { await run(); return 'ok'; } catch (error) { return (error as Error).message; }
 }
 
 function ctx(engine: BrainEngine): OperationContext {
@@ -518,6 +542,167 @@ describe('engine parity: slug normal form', () => {
         { slug: lower, body: 'New.', deleted: false },
         { slug: stored, body: 'Old.', deleted: false },
       ],
+    });
+    return result;
+  });
+
+  parityTest('a tag, version or chunk write by a capital spelling no page holds misses as the SQL engines do, and the lowercase page is untouched', { methods: ['putPage', 'addTag', 'removeTag', 'pruneFrontmatterTags', 'createVersion', 'upsertChunks', 'deleteChunks', 'getTags', 'getChunks', 'getVersions'] }, async (engine) => {
+    const lower = 'notes/lower-only';
+    const capital = 'Notes/Lower-Only';
+    await engine.putPage(lower, { type: 'note', title: 'Lower', compiled_truth: 'Body.', timeline: '' });
+    await engine.addTag(lower, 'manual');
+    await engine.addTag(lower, 'fm', { tagSource: 'frontmatter' });
+    await engine.upsertChunks(lower, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Kept.' }]);
+    // Each SQL statement compares `slug = $1` as sent: no page is stored as Notes/Lower-Only, so addTag and createVersion
+    // throw not-found and removeTag, pruneFrontmatterTags and deleteChunks change nothing. None falls back to the normal form.
+    const result = {
+      addTag: await outcome(() => engine.addTag(capital, 'added')),
+      removeTag: await outcome(() => engine.removeTag(capital, 'manual')),
+      prune: await outcome(() => engine.pruneFrontmatterTags(capital, [])),
+      createVersion: await outcome(() => engine.createVersion(capital)),
+      deleteChunks: await outcome(() => engine.deleteChunks(capital)),
+      tags: await engine.getTags(lower),
+      chunks: (await engine.getChunks(lower, { includeUnsealed: true })).map(c => c.chunk_text),
+      versions: (await engine.getVersions(lower)).length,
+    };
+    expect(result).toEqual({
+      addTag: 'addTag failed: page "Notes/Lower-Only" (source=default) not found',
+      removeTag: 'ok',
+      prune: 'ok',
+      createVersion: 'createVersion failed: page "Notes/Lower-Only" (source=default) not found',
+      deleteChunks: 'ok',
+      tags: ['fm', 'manual'],
+      chunks: ['Kept.'],
+      versions: 0,
+    });
+    return result;
+  });
+
+  parityTest('upsertChunks by a capital spelling writes the normal-form page unless the stored-slug scope names that spelling, as validateSlug does', { methods: ['putPage', 'upsertChunks', 'getChunks'] }, async (engine, backend) => {
+    const stored = 'Notes/Cap-Chunks';
+    const lower = 'notes/cap-chunks';
+    await storeCapitalRow(engine, backend, stored, 'seed-cap-chunks', '90081');
+    await engine.putPage(lower, { type: 'note', title: 'Lower', compiled_truth: 'Lower.', timeline: '' });
+    const texts = async (slug: string) => (await engine.getChunks(slug, { includeUnsealed: true })).map(c => c.chunk_text);
+    await engine.upsertChunks(stored, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Unscoped.' }]);
+    const unscoped = { stored: await texts(stored), lower: await texts(lower) };
+    await engine.transaction(tx => withStoredSlug(stored, () =>
+      tx.upsertChunks(stored, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Scoped.' }])));
+    const result = { unscoped, scoped: { stored: await texts(stored), lower: await texts(lower) } };
+    expect(result).toEqual({
+      unscoped: { stored: [], lower: ['Unscoped.'] },
+      scoped: { stored: ['Scoped.'], lower: ['Unscoped.'] },
+    });
+    return result;
+  });
+
+  parityTest('sealChunks by a capital spelling seals the normal-form page unless the stored-slug scope names that spelling, as validateSlug does', { methods: ['putPage', 'sealChunks', 'getChunks'] }, async (engine, backend) => {
+    const stored = 'Notes/Cap-Seal';
+    const lower = 'notes/cap-seal';
+    await storeCapitalRow(engine, backend, stored, 'seed-cap-seal', '90085');
+    await engine.putPage(lower, { type: 'note', title: 'Lower', compiled_truth: 'Lower.', timeline: '' });
+    const texts = async (slug: string) => (await engine.getChunks(slug, { includeUnsealed: true })).map(c => c.chunk_text);
+    // SQL sealChunks runs validateSlug first, then reads the page snapshot and its revision at that key: with no scope the
+    // normal-form page, under withStoredSlug the row stored under the scope's exact spelling (its revision, not the twin's).
+    await engine.sealChunks(stored, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Unscoped.' }]);
+    const unscoped = { stored: await texts(stored), lower: await texts(lower) };
+    await engine.transaction(tx => withStoredSlug(stored, () =>
+      tx.sealChunks(stored, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Scoped.' }])));
+    const result = { unscoped, scoped: { stored: await texts(stored), lower: await texts(lower) } };
+    expect(result).toEqual({
+      unscoped: { stored: [], lower: ['Unscoped.'] },
+      scoped: { stored: ['Scoped.'], lower: ['Unscoped.'] },
+    });
+    return result;
+  });
+
+  parityTest('a page key locked under the stored-slug scope is not a scope for a later put: an unscoped put in that transaction writes the normal form', { methods: ['lockPageKeys', 'putPage', 'listPages'] }, async (engine, backend) => {
+    const stored = 'Notes/Cap-Locked';
+    const lower = 'notes/cap-locked';
+    await storeCapitalRow(engine, backend, stored, 'seed-cap-locked', '90091');
+    // validateSlug keeps the scope's spelling, so the lock holds the exact capital key; the put after it runs with no
+    // scope, so the SQL engines store the normal form beside the capital row. A held key never stands in for the scope.
+    const written = await engine.transaction(async tx => {
+      await withStoredSlug(stored, () => tx.lockPageKeys([{ sourceId: 'default', slug: stored }]));
+      return tx.putPage(stored, { type: 'note', title: 'Cap', compiled_truth: 'New.', timeline: '' });
+    });
+    const rows = (await engine.listPages({ includeDeleted: true }))
+      .filter(p => p.slug.toLowerCase() === lower)
+      .sort((a, b) => a.slug.localeCompare(b.slug))
+      .map(p => ({ slug: p.slug, body: p.compiled_truth }));
+    const result = { written: written.slug, rows };
+    expect(result).toEqual({
+      written: lower,
+      rows: [{ slug: lower, body: 'New.' }, { slug: stored, body: 'Stored.' }],
+    });
+    return result;
+  });
+
+  parityTest('getTags and getVersions by a capital spelling read the row stored under it, not its lowercase twin, as slug = $1 does', { methods: ['putPage', 'addTag', 'createVersion', 'getTags', 'getVersions'] }, async (engine, backend) => {
+    const stored = 'Notes/Cap-Tags';
+    const lower = 'notes/cap-tags';
+    await storeCapitalRow(engine, backend, stored, 'seed-cap-tags', '90095');
+    await engine.addTag(stored, 'held');
+    await engine.createVersion(stored);
+    await engine.putPage(lower, { type: 'note', title: 'Lower', compiled_truth: 'Lower.', timeline: '' });
+    await engine.addTag(lower, 'twin');
+    await engine.putPage('notes/lower-tags', { type: 'note', title: 'Only', compiled_truth: 'Only.', timeline: '' });
+    await engine.addTag('notes/lower-tags', 'only');
+    await engine.createVersion('notes/lower-tags');
+    const titles = async (slug: string) => (await engine.getVersions(slug)).map(v => v.title);
+    const result = {
+      tags: { stored: await engine.getTags(stored), lower: await engine.getTags(lower), unheld: await engine.getTags('Notes/Lower-Tags') },
+      versions: { stored: await titles(stored), lower: await titles(lower), unheld: await titles('Notes/Lower-Tags') },
+    };
+    expect(result).toEqual({
+      tags: { stored: ['held'], lower: ['twin'], unheld: [] },
+      versions: { stored: ['Cap'], lower: [], unheld: [] },
+    });
+    return result;
+  });
+
+  parityTest('a rejected revision check by a capital spelling reports the revision at the key validateSlug chose: the scope\'s exact row, else the normal form', { methods: ['putPage'] }, async (engine, backend) => {
+    const stored = 'Notes/Cap-Rev';
+    const lower = 'notes/cap-rev';
+    await storeCapitalRow(engine, backend, stored, 'seed-cap-rev', '90099');
+    const storedRev = (await engine.transaction(tx => withStoredSlug(stored, () =>
+      tx.putPage(stored, { type: 'note', title: 'Cap', compiled_truth: 'Held.', timeline: '' })))).knowledge_revision;
+    const twinRev = (await engine.putPage(lower, { type: 'note', title: 'Lower', compiled_truth: 'Lower.', timeline: '' })).knowledge_revision;
+    const reported = async (scoped: boolean) => {
+      try {
+        await engine.transaction(tx => {
+          const put = () => tx.putPage(stored, { type: 'note', title: 'Cap', compiled_truth: 'Stale.', timeline: '' }, { expectedRevision: randomUUID() });
+          return scoped ? withStoredSlug(stored, put) : put();
+        });
+        return 'ok';
+      } catch (error) {
+        const current = (error as { currentRevision?: unknown }).currentRevision;
+        return current === storedRev ? 'stored row' : current === twinRev ? 'normal-form row' : `other: ${String(current)}`;
+      }
+    };
+    const result = { revisions: typeof storedRev === 'string' && storedRev !== twinRev, scoped: await reported(true), unscoped: await reported(false) };
+    expect(result).toEqual({ revisions: true, scoped: 'stored row', unscoped: 'normal-form row' });
+    return result;
+  });
+
+  parityTest('the Exa company clue reads the sensitivity tags of the company row stored under a capital spelling, not its twin', { methods: ['putPage', 'addTag', 'removeTag', 'addLink', 'getTags', 'getLinks', 'listEntityKeyRows'] }, async (engine, backend) => {
+    const stored = 'Companies/Cap-Family';
+    const lower = 'companies/cap-family';
+    const person = 'people/cap-clue-example';
+    await storeCapitalRow(engine, backend, stored, 'seed-cap-family', '90097', 'company');
+    await engine.putPage(lower, { type: 'company', title: 'Twin', compiled_truth: 'Twin.', timeline: '' });
+    await engine.putPage(person, { type: 'person', title: 'Cap Clue Example', compiled_truth: 'Person.', timeline: '' });
+    // gbrain-allow-direct-insert: test fixture edge
+    await engine.addLink(person, stored, '', 'works_at', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId: 'default' });
+    await engine.addTag(stored, 'family');
+    const query = async () => exaQueryForPerson(engine, (await readPeople(engine, '', true)).get(`default\t${person}`)!);
+    // A family tag on the linked company keeps its title out of the query; the twin has no tag and must not stand in.
+    const tagged = await query();
+    await engine.removeTag(stored, 'family');
+    const result = { tagged, untagged: await query() };
+    expect(result).toEqual({
+      tagged: { blocked: 'no_clue' },
+      untagged: { query: 'Cap Clue Example Cap', name: 'Cap Clue Example', clue: 'Cap' },
     });
     return result;
   });

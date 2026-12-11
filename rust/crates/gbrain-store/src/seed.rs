@@ -330,6 +330,32 @@ fn check_seed_id(seed_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether the log meta proves the log holds every record since it began: no retention trim (a trim is not
+/// logged, so a real write may be gone without a trace) and no promotion lineage (a promoted follower's
+/// history began on another store). A store with no log meta has logged nothing.
+fn log_meta_proves_fresh(meta: Option<&crate::commit_log::LogMeta>) -> bool {
+    meta.is_none_or(|meta| meta.trimmed_through.is_none() && meta.lineage.is_empty())
+}
+
+/// Whether a commit-log record is the store's own open-time upkeep, which leaves the store fresh for a seed.
+/// Fail closed: only an open with an origin of its own can prove it, and only for a record on that open's
+/// host with no writer, no persistence request ids and at least one op, every op on an open-time key. (A
+/// commit's primary-lease fence is never written to its record, `CommitMeta::fence`, so no record carries one.)
+fn own_open_time_write(
+    record: &crate::commit_log::CommitRecord,
+    own_open: Option<&crate::commit_log::scope::RowOrigin>,
+    open_time: &[Vec<u8>],
+) -> bool {
+    record.origin.writer_id.is_empty()
+        && record.write_ids.is_empty()
+        && !record.ops.is_empty()
+        && own_open.is_some_and(|open| record.origin.host_id == open.host_id)
+        && record
+            .ops
+            .iter()
+            .all(|(op_key, _)| open_time.iter().any(|k| k.as_slice() == op_key))
+}
+
 /// The manifest of `seed_id`: the stored one, or a new one when the store is fresh. `own_open` is the
 /// origin of the store's own open running the seed (host and incarnation; absent while multi-user mode
 /// is off, when the commit log holds nothing).
@@ -413,18 +439,15 @@ fn claim(
             // itself committed while opening — the config-route brain is opened twice, so the seeding open's
             // incarnation differs from the first one — and a member write, even one confined to the
             // open-time keys, always names a principal and never counts as the store's own.
-            let own_open_time_write = own_open
-                .map(|open| record.origin.host_id == open.host_id)
-                .unwrap_or(record.origin.writer_id.is_empty())
-                && record
-                    .ops
-                    .iter()
-                    .all(|(op_key, _)| open_time.iter().any(|k| k.as_slice() == op_key));
+            let own_open_time_write = own_open_time_write(&record, own_open, &open_time);
             if !own_open_time_write {
                 foreign = Some(String::from_utf8_lossy(key).into_owned());
                 break;
             }
         }
+    }
+    if foreign.is_none() && !log_meta_proves_fresh(crate::commit_log::read_meta(&*tx)?.as_ref()) {
+        foreign = Some(String::from_utf8_lossy(&crate::commit_log::meta_key()).into_owned());
     }
     if let Some(key) = foreign {
         return Err(StoreError::new(

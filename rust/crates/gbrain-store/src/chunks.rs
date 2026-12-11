@@ -1328,6 +1328,11 @@ pub struct UpsertChunksOptions {
     pub page_id: Option<u64>,
     /// With `page_id` and chunks: the caller stamps the version itself, so the write leaves it.
     pub defer_seal: bool,
+    /// `true` (a write running under `withStoredSlug` for exactly this slug): the page is found by
+    /// the slug as sent, as the SQL engines' `validateSlug` keeps the scope's spelling. `false` (the
+    /// default, no scope): the page is found by the slug's normal form, so a capital spelling never
+    /// writes the row stored under it.
+    pub exact_slug: bool,
 }
 
 /// PGLite's `chunkWriteInvalidations` for a plain `upsertChunks`: true unless the page is above
@@ -1449,7 +1454,13 @@ impl Store {
         let now_us = self.env.now_micros();
         self.write(|tx| {
             let source = options.source_id.as_deref().unwrap_or(DEFAULT_SOURCE);
-            let Some(mut page) = read_page(&*tx, source, &crate::pages::resolve_stored_slug(&*tx, source, slug)?)? else {
+            // SQL's upsertChunks runs `validateSlug`: the normal form unless the stored-slug scope names this slug.
+            let write_slug = if options.exact_slug {
+                slug.to_owned()
+            } else {
+                crate::pages::normal_slug(slug)
+            };
+            let Some(mut page) = read_page(&*tx, source, &write_slug)? else {
                 return Err(StoreError::new(
                     PAGE_NOT_FOUND,
                     format!("upsertChunks failed: page \"{slug}\" (source={source}) not found"),
@@ -1594,11 +1605,8 @@ impl Store {
     pub fn delete_chunks(&self, slug: &str, source_id: Option<&str>) -> Result<()> {
         self.write(|tx| {
             let source = source_id.unwrap_or(DEFAULT_SOURCE);
-            if let Some(mut page) = read_page(
-                &*tx,
-                source,
-                &crate::pages::resolve_stored_slug(&*tx, source, slug)?,
-            )? {
+            // SQL's deleteChunks matches `slug = $1` as sent: a spelling no page holds deletes nothing.
+            if let Some(mut page) = read_page(&*tx, source, slug)? {
                 // PGLite: removing chunks voids the seal that certified them (#8502).
                 let had_chunks = !read_chunks(&*tx, page.id)?.is_empty();
                 clear_chunks(tx, page.id)?;

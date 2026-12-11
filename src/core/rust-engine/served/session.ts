@@ -386,6 +386,9 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
           ...(typeof frame.stored_slug === 'string' ? { storedSlug: frame.stored_slug } : {}) });
       return;
     }
+    // A stored-slug scope is checked as a claim only on a transaction the client holds (session-calls.ts runInTransaction);
+    // outside one it is refused rather than dropped, so a write never lands on another spelling (EMBER-mu-1c N7).
+    if (frame.stored_slug !== undefined) { replyDirect(id, member, ownerIpcRefusal(member, 'a write under a stored-slug scope runs only inside a transaction the client holds')); return; }
     // Request ids (decision 6).
     let entry: ReturnType<RequestTable['begin']> | null = null;
     const req = frame.req;
