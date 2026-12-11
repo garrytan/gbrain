@@ -20,7 +20,7 @@ export async function sourceMentionPolicy(ctx: Pick<OperationContext, 'engine' |
   if (ctx.remote === false && ctx.applyRemoteReadPolicy !== true) return {};
   // Only engines that apply the WHERE-clause conjunct get the option; any other engine (a third kind
   // included) answers through quoteTimelineRows' row-by-row fallback instead.
-  if (!ctx.engine.capabilities.has('timeline_source_mentions')) return {};
+  if (!ctx.engine?.capabilities?.has('timeline_source_mentions')) return {};
   return { hideSourceMentions: await remoteReadPolicyPart(ctx.engine) };
 }
 
