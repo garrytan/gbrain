@@ -19,6 +19,8 @@ const HIDDEN_WORD = 'canaryhiddenkeyword', PUBLIC_WORD = 'canarypublickeyword', 
 // the segment stream), and a page that cites only a readable page, under its own word.
 const SEG_PARENT = 'people/keyword-seg-parent', SEG_UNMARKED = 'people/keyword-seg-unmarked', SEG_CLEAN = 'notes/keyword-seg-clean';
 const SEG_WORD = 'canarysegmentedkeyword';
+// CJK pages under their own words (the CJK keyword statement scores the whole chunk, hidden citation included).
+const CJK_PUBLIC = '公开词汇', CJK_HIDDEN = '秘密词汇', CJK_ABSENT = '不存在词汇', CJK_PARENT = 'people/keyword-cjk-parent', CJK_OTHER = 'people/keyword-cjk-other';
 type Auth = { token: string; principal: { kind: 'legacy_token'; id: string }; member: { id: string; groups: string[] }; scopes: string[]; sourceId: string; allowedSources: string[] };
 async function search(engine: BrainEngine, auth: Auth, query: string, match: 'keyword' | 'recall' = 'keyword') {
   const out = await dispatchToolCall(engine, match === 'recall' ? 'recall' : 'search', { query, ...(match === 'keyword' ? { match } : {}), limit: 10 }, { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
@@ -44,6 +46,12 @@ for (const kind of testBackends()) {
     // A second readable page that shares the public word, so an exclusion and a relaxed retry have a neighbour to rank against.
     await engine.putPage(OTHER, { type: 'person', title: 'Other', compiled_truth: `${PUBLIC_WORD} other thing`, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await installFixtureChunks(engine, OTHER, [{ chunk_index: 0, chunk_text: `${PUBLIC_WORD} other thing`, chunk_source: 'compiled_truth', token_count: 5 }]);
+    const cjkParent = `${CJK_PUBLIC} 测试\n\n- **2026-12-01** | ${HIDDEN} — ${CJK_HIDDEN}`;
+    await engine.putPage(CJK_PARENT, { type: 'person', title: 'Keyword cjk parent', compiled_truth: cjkParent, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await installFixtureChunks(engine, CJK_PARENT, [{ chunk_index: 0, chunk_text: cjkParent, chunk_source: 'compiled_truth', token_count: 20 }]);
+    const cjkOther = `${CJK_PUBLIC} 其他内容`;
+    await engine.putPage(CJK_OTHER, { type: 'person', title: 'Keyword cjk other', compiled_truth: cjkOther, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await installFixtureChunks(engine, CJK_OTHER, [{ chunk_index: 0, chunk_text: cjkOther, chunk_source: 'compiled_truth', token_count: 5 }]);
     const segParent = [`# Seg parent\n${PUBLIC_WORD} seg\n`, `- **2026-12-01** | ${HIDDEN} — ${HIDDEN_WORD}\n`];
     await publishCitedSegmentedPage(engine, SEG_PARENT, [{ text: segParent[0]!, cite: [] }, { text: segParent[1]!, cite: [HIDDEN] }]);
     await publishCitedSegmentedPage(engine, SEG_UNMARKED, segParent.map(text => ({ text })));
@@ -119,6 +127,29 @@ for (const kind of testBackends()) {
       expect(out.error).toBe(false);
       expect(out.text.includes(HIDDEN_WORD)).toBe(false);
       if (mode === 'recall public') expect(out.text).toContain('keyword-parent');
+    }
+  }, 180_000);
+  // The CJK keyword statement scores the whole chunk, so a row that lost a hidden citation line to redaction carries a score
+  // earned by the hidden text. For a remote caller such a row is dropped; a row with nothing redacted keeps its score.
+  const cjkModes: Array<[string, Record<string, unknown>]> = [['keyword mode', { match: 'keyword' }], ['hybrid', {}]];
+  for (const [mode, extra] of cjkModes) for (const [label, query] of [['the readable word alone', (w: string) => `${CJK_PUBLIC} ${w}`], ['the readable word or the word', (w: string) => `${CJK_PUBLIC} OR ${w}`], ['the word or the readable word', (w: string) => `${w} OR ${CJK_PUBLIC}`]] as const) {
+    test(`a CJK ${mode} search for ${label} gives a hidden-only word the response of an absent word (${kind})`, async () => {
+      const call = async (word: string) => {
+        const out = await dispatchToolCall(engine, 'search', { query: query(word), limit: 10, ...extra }, { remote: true, transport: 'http', auth: unlisted, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+        expect(out.isError).not.toBe(true);
+        return out.content.map(x => x.text).join('\n').split(word).join('WORD');
+      };
+      const hidden = await call(CJK_HIDDEN);
+      expect(hidden).toBe(await call(CJK_ABSENT));
+      expect(hidden.includes(CJK_PARENT)).toBe(false);
+    }, 180_000);
+  }
+  test(`a CJK keyword search keeps a row with no hidden citation, and drops the row that lost one (${kind})`, async () => {
+    for (const tool of [{ query: CJK_PUBLIC, limit: 10, match: 'keyword' }, { query: CJK_PUBLIC, limit: 10 }]) {
+      const out = await dispatchToolCall(engine, 'search', tool, { remote: true, transport: 'http', auth: unlisted, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+      expect(out.isError).not.toBe(true);
+      const text = out.content.map(x => x.text).join('\n');
+      expect([text.includes(CJK_OTHER), text.includes(CJK_PARENT)]).toEqual([true, false]);
     }
   }, 180_000);
 }

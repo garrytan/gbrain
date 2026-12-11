@@ -1553,12 +1553,13 @@ export class PostgresEngine implements BrainEngine {
     // tokenize CJK, so the FTS path below returns empty; route to the
     // shared term-by-term ILIKE fallback instead. ASCII path unchanged.
     if (hasCJK(query)) {
+      // A remote caller's view (SearchOpts.visibleKeyword) judges these rows like the strict statement's: a row that lost a hidden citation line is dropped.
       return this._searchKeywordCJK(query, {
         limit, offset, sourceFactorCase, hardExcludeClause,
         visibilityClause: buildVisibilityClause('p', 's', { ...opts, chunkAlias: 'cc' }),
         detailFilter: detailLow ? `AND cc.chunk_source = 'compiled_truth'` : '',
         opts, dedup: true,
-      });
+      }).then(rows => opts?.visibleKeyword ? opts.visibleKeyword.strict(query, rows, opts, { limit, offset }) : rows);
     }
 
     const params: unknown[] = [collapseWebsearchDashRuns(query)];

@@ -1626,13 +1626,13 @@ export class PGLiteEngine implements BrainEngine {
     // v0.32.7: CJK query branch. PGLite uses websearch_to_tsquery('english')
     // which can't tokenize CJK; queries return empty. Switch to ILIKE on
     // chunk_text with term-frequency-count ranking when the query contains
-    // CJK characters. ASCII path stays exactly the same below.
+    // CJK characters. ASCII path stays exactly the same below. A remote caller's hook (SearchOpts.visibleKeyword) judges the rows as it judges the strict statement's.
     if (hasCJK(query)) {
       return this._searchKeywordCJK(query, {
         limit, offset, sourceFactorCase,
         hardExcludeClause, visibilityClause, detailFilter, opts,
         dedup: true,
-      }).finally(settle);
+      }).finally(settle).then(rows => opts?.visibleKeyword ? opts.visibleKeyword.strict(query, rows, opts, { limit, offset }) : rows);
     }
 
     // v0.20.0 Cathedral II Layer 10 C1/C2: language + symbol-kind filters.

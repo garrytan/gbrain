@@ -7,6 +7,10 @@
  * hidden text is recovered with a score from a different statement. Compared across two calls, those scores tell a
  * remote caller that a word exists in text it cannot read. A row whose text was redacted for the caller is therefore
  * scored again by the same score expression the statement used (engine.searchKeywordPages with `readable`), over the vector of the text the caller can read.
+ *
+ * A CJK query is scored by a different statement (term-frequency sum, contiguous bonus, position tiebreaker, over the
+ * whole chunk) that has no readable form yet, so a row whose text was redacted fails closed instead: it is dropped,
+ * never shown with a score the hidden text earned. Rows whose text is unchanged keep their score.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { SearchOpts, SearchResult } from '../types.ts';
@@ -20,8 +24,9 @@ const keyOf = (row: SearchResult) => `${row.page_id}:${row.chunk_id}`;
  * Rows keep their order unless a score changed, then they are stably ordered by score.
  */
 export async function rescoreReadable(engine: BrainEngine, rankQuery: string, opts: SearchOpts, before: SearchResult[], shown: SearchResult[], all = false): Promise<SearchResult[]> {
-  if (shown.length === 0 || hasCJK(rankQuery)) return shown;
+  if (shown.length === 0) return shown;
   const was = new Map(before.map(row => [keyOf(row), row.chunk_text] as const));
+  if (hasCJK(rankQuery)) return shown.filter(row => typeof row.chunk_text !== 'string' || was.get(keyOf(row)) === row.chunk_text);
   const todo = shown.filter(row => typeof row.chunk_id === 'number' && typeof row.chunk_text === 'string' && (all || was.get(keyOf(row)) !== row.chunk_text));
   if (todo.length === 0) return shown;
   const rows = await engine.searchKeywordPages(opts.rankQuery ?? rankQuery, opts, { limit: todo.length, readable: { chunkIds: todo.map(row => row.chunk_id), texts: todo.map(row => row.chunk_text) } });
