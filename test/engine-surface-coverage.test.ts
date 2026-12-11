@@ -53,6 +53,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // part7b-7375
   // part7b-74
   // part7b-74-a1
+  'listAgentSessionTakeCandidates', 'listCapturedFactsForClassification', 'listExpiredFactIds', 'listFenceRewriteRows', 'listInactiveTakeIds', 'listOtherAttributedFactIds', 'listSessionFactTwins', 'listSessionFactsForClassification', 'listSettledSessionFacts', 'readEntityRehomeState', 'listPagelessEntityFacts', 'readRepairBrainId',
   // part7b-74-a2
   // part7b-74-b
   // part7b-74-c1
