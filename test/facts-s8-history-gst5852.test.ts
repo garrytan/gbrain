@@ -148,6 +148,15 @@ describe('GST-5852 Fix 1 & Fix 2: chronological range endpoints, un-dated histor
       'What is the first step to current compliance?',
       'Walk through the installation steps.',
       'Trace the bug in auth.ts.',
+      // Red-team negative controls: infinitive 'to start' current-value & procedural 'step by step' / 'one by one' / 'in order'
+      'Who is the latest to start at Acme Example?',
+      'Who is the newest to start on the team?',
+      'Which vendor is the most recent to start?',
+      'Explain step by step how to configure the backup.',
+      'Explain step by step how to configure logging in Postgres.',
+      'Run the migration scripts one by one.',
+      'Check the HTTP headers in order.',
+      'Walk me through what to install on Linux.',
     ];
     expect(negativeControls.length).toBeGreaterThanOrEqual(39);
     for (const q of negativeControls) {
@@ -155,6 +164,8 @@ describe('GST-5852 Fix 1 & Fix 2: chronological range endpoints, un-dated histor
       expect(isTemporalHistoryQuery(q, AS_OF)).toBe(false);
       expect(slotHistoryDimension(q, AS_OF)).toBeNull();
     }
+    // Procedural how-to veto keeps hasHistoryCue false even when a domain noun appears
+    expect(hasHistoryCue('Explain step by step how to configure roles in Postgres.', AS_OF)).toBe(false);
   });
 });
 
@@ -465,6 +476,16 @@ for (const backend of testBackends()) {
         { depth: { keyword: 10, cosine: 10, entity: 20 } },
       );
       expect(twoKeys.candidates.filter(c => c.entity)).toHaveLength(0);
+
+      // Filtered poolUnbackedKeys ignores out-of-filter keys so they never cause false ambiguity
+      const filteredPool = await collectFactCandidates(
+        engine,
+        'What is the latest update about Ana Example?',
+        { sourceIds: [sourceId, otherSource], worldOnly: false, excludePrivate: false },
+        null,
+        { depth: { keyword: 10, cosine: 10, entity: 20 }, filters: { since: new Date('2025-01-01T00:00:00Z') } },
+      );
+      expect(filteredPool.candidates.some(c => c.entity && c.entity_slug === 'ana-example' && c.source_id === sourceId)).toBe(true);
 
       // Unbacked entity also admitted by matchQueryFacts when verb differs
       const matched = await matchQueryFacts(engine, 'Summarize Ana Example status.', { sourceIds: [sourceId], remote: false });

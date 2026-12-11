@@ -76,18 +76,25 @@ export function hasTemporalCue(query: string): boolean {
 }
 
 const HISTORY_CUE = /\b(before|earlier|earliest|previous(ly)?|prior|former(ly)?|used to|originally|first|history|historically|timeline|ever|over time|over the years|chronolog\w*|sequence|ago|back then|at the time|no longer|any ?more|in the past|stints?|changed|changes|changing|evolv\w*|progression|trajectory)\b/i;
+const CHRONO_START_NONVERB = String.raw`(?:oldest|earliest|first|initial|beginning)`;
 const CHRONO_START_ANCHOR = String.raw`(?:oldest|earliest|first|initial|start|beginning)`;
 const CHRONO_END_ANCHOR = String.raw`(?:newest|latest|most\s+recent(?:ly)?|current(?:\s+one)?|(?:the\s+)?present|today|now)`;
 const CHRONO_RANGE_CONNECTOR = String.raw`(?:to|through|until|till|up\s+to|and\s+ending\s+(?:with|at))`;
 const CHRONO_FIRST_VETO = String.raw`(?!\s+(?:quarter|half|name|time|place|step|class|day|week|month|year|round|draft|version|edition|floor|line|page|item|part|row|column|entry|option|choice)\b)`;
 const CHRONO_POSSESSIVE = String.raw`(?:(?:the|her|his|their|its|our|my)\s+)?`;
-const CHRONO_RANGE_ENDPOINT_SRC = String.raw`\b(?:(?:from|starting\s+(?:with|from|at))\s+${CHRONO_POSSESSIVE}${CHRONO_START_ANCHOR}(?:\s+[\p{L}\p{N}'’-]+){0,2}\s+${CHRONO_RANGE_CONNECTOR}\s+${CHRONO_POSSESSIVE}${CHRONO_END_ANCHOR}|${CHRONO_START_ANCHOR}(?:\s+${CHRONO_RANGE_CONNECTOR}\s+|-to-)(?:the\s+)?${CHRONO_END_ANCHOR}|(?:from\s+)?(?:the\s+)?(?:most\s+recent|latest|newest)\s+first${CHRONO_FIRST_VETO}|(?:from\s+)?(?:the\s+)?(?:most\s+recent|latest|newest|current(?:\s+one)?)\s+(?:back\s+)?to\s+(?:the\s+)?${CHRONO_START_ANCHOR})\b`;
+const CHRONO_RANGE_ENDPOINT_SRC = String.raw`\b(?:(?:from|starting\s+(?:with|from|at))\s+${CHRONO_POSSESSIVE}${CHRONO_START_ANCHOR}(?:\s+[\p{L}\p{N}'’-]+){0,2}\s+${CHRONO_RANGE_CONNECTOR}\s+${CHRONO_POSSESSIVE}${CHRONO_END_ANCHOR}|${CHRONO_START_ANCHOR}(?:\s+${CHRONO_RANGE_CONNECTOR}\s+|-to-)(?:the\s+)?${CHRONO_END_ANCHOR}|(?:from\s+)?(?:the\s+)?(?:most\s+recent|latest|newest)\s+first${CHRONO_FIRST_VETO}|from\s+(?:the\s+)?(?:most\s+recent|latest|newest|current(?:\s+one)?)\s+(?:back\s+)?to\s+(?:the\s+)?${CHRONO_START_ANCHOR}|(?:the\s+)?(?:most\s+recent|latest|newest|current(?:\s+one)?)\s+(?:back\s+to\s+(?:the\s+)?${CHRONO_START_ANCHOR}|to\s+(?:the\s+${CHRONO_START_ANCHOR}|${CHRONO_START_NONVERB})))\b`;
 const CHRONO_RANGE_ENDPOINT_RE = new RegExp(CHRONO_RANGE_ENDPOINT_SRC, 'iu');
 const CHRONO_RANGE_ENDPOINT_GLOBAL = new RegExp(CHRONO_RANGE_ENDPOINT_SRC, 'giu');
 const CHRONO_ORDER_CUE = new RegExp(
-  String.raw`\b(?:(?:from|since)\s+the\s+(?:start|beginning|outset)|start\s+to\s+finish|beginning\s+to\s+end|step\s+by\s+step|one\s+by\s+one|over\s+the\s+course\s+of|succession|successive|track\s+record|in\s+(?:(?:chronological|time|date|reverse(?:\s+chronological)?)\s+)?order(?!\s+to\b)|(?:starting\s+(?:with|from|at)|from)\s+(?:the\s+)?(?:oldest|earliest|first${CHRONO_FIRST_VETO})|(?:oldest|earliest)\s+(?:first|to|through|until|till)|(?:newest|latest)\s+(?:first|to|through)|most\s+recent\s+(?:first${CHRONO_FIRST_VETO}|to\s+(?:the\s+)?(?:oldest|earliest|first))|(?:trace|walk(?:\s+me)?\s+through)\s+(?:the\s+)?(?:history|timeline|changes?|progression|succession|career|tenure|record|evolution|every|all|where|who|which|what|(?:[\p{L}\p{N}'’.-]+\s+){0,3}[\p{L}\p{N}'’.-]+['’]s\s+(?:history|timeline|changes?|progression|succession|career|tenure|record|roles?|titles?|jobs?|positions?|employers?|companies|cities|locations?|headquarters|hq|vendors?|suppliers?|leads?|leaders?|managers?|salaries|compensation)))\b`,
+  String.raw`\b(?:(?:from|since)\s+the\s+(?:start|beginning|outset)|start\s+to\s+finish|beginning\s+to\s+end|over\s+the\s+course\s+of|succession|successive|track\s+record|in\s+(?:chronological|time|date|reverse(?:\s+chronological)?)\s+order|(?:starting\s+(?:with|from|at)|from)\s+(?:the\s+)?(?:oldest|earliest|first${CHRONO_FIRST_VETO})|(?:oldest|earliest|newest|latest|most\s+recent)\s+first${CHRONO_FIRST_VETO}|(?:trace|walk(?:\s+me)?\s+through)\s+(?:the\s+)?(?:history|timeline|changes?|progression|succession|career|tenure|record|evolution|every|all|(?:where|who|which|what)(?!\s+to\b)|(?:[\p{L}\p{N}'’.-]+\s+){0,3}[\p{L}\p{N}'’.-]+['’]s\s+(?:history|timeline|changes?|progression|succession|career|tenure|record|roles?|titles?|jobs?|positions?|employers?|companies|cities|locations?|headquarters|hq|vendors?|suppliers?|leads?|leaders?|managers?|salaries|compensation)))\b`,
   'iu',
 );
+const PROCEDURAL_ORDER_CUE = /\b(?:step[\s-]+by[\s-]+step|one\s+by\s+one|in\s+order(?!\s+to\b))\b/i;
+const PROCEDURAL_HOWTO_VETO = /\bhow\s+to\b/i;
+const PROCEDURAL_HISTORY_ANCHOR = /\b(?:roles?|titles?|jobs?|positions?|employers?|companies|firms|organizations?|cities|towns|places|locations?|offices?|headquarters|hq|addresses?|vendors?|suppliers?|providers?|contractors?|leads?|leaders?|managers?|heads?|directors?|ceos?|ctos?|cfos?|coos?|vps?|owners?|stints?|tenures?|careers?|moves?|changes?|transitions?|shifts?|updates?|events?|milestones?|versions?|history|timeline|progression|evolution|succession|lived|worked|held|served|led|managed|directed|used|hired|moved|relocated|switched|changed|replaced|owned|ran|has\s+had|have\s+had|had\s+been|used\s+to|over\s+time)\b/i;
+const hasChronoOrderCue = (query: string): boolean =>
+  CHRONO_ORDER_CUE.test(query)
+  || (PROCEDURAL_ORDER_CUE.test(query) && !PROCEDURAL_HOWTO_VETO.test(query) && PROCEDURAL_HISTORY_ANCHOR.test(query));
 const CURRENT_VALUE_CUE = /\b(now|nowadays|currently|current|latest(?!\s+first)|most recent(?:ly)?|newest(?!\s+first)|today|these days|at the moment|at present|presently|as of (?:today|now))\b/i;
 const PRESENT_ENDPOINT_CUE = /\b(?:(?:up\s+to|until|till|through|vs\.?|versus|compared\s+(?:to|with))\s+(?:today|now|the\s+present)|(?:(?:from|since)\s+[^?,.;]{1,40}?\s+(?:to|until|till|through)|between\s+[^?,.;]{1,40}?\s+and)\s+(?:today|now|the\s+present))\b/gi;
 const PAST_REFERENCE_CUE = /\b(?:(?:before|prior\s+to|earlier\s+than|until|till)\s+(?:[^?,.;]{0,32}?\b)?(?:current|currently|latest|most\s+recent(?:ly)?|today|now|present)\b|(?:latest|most\s+recent(?:ly)?|newest)\s+[^?,.;]{1,32}?\b(?:before|prior\s+to|until|till|in|as\s+of)\s+(?:(?:19|20)\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+(?:19|20)\d{2}|q[1-4]\s+(?:19|20)\d{2})\b)/gi;
@@ -136,7 +143,7 @@ function parseTemporalWindows(query: string, asOf = today()): ParsedTemporalWind
     const adjusted = applyWindowDirection(query, m.index, endIdx, { start: m.start, end: m.end }, asOf);
     if (adjusted) rawEntries.push({ pos: m.index, range: adjusted });
   }
-  const hasOtherHistoryCue = HISTORY_CUE.test(query) || CHRONO_ORDER_CUE.test(query) || CHRONO_RANGE_ENDPOINT_RE.test(query);
+  const hasOtherHistoryCue = HISTORY_CUE.test(query) || hasChronoOrderCue(query) || CHRONO_RANGE_ENDPOINT_RE.test(query);
   for (const m of query.matchAll(/\b((?:19|20)\d{2})\b/gi)) {
     const pos = m.index ?? 0;
     const endIdx = pos + m[0].length;
@@ -191,7 +198,7 @@ export function isCurrentValueQuery(query: string): boolean {
 export function hasHistoryCue(query: string, asOf = today()): boolean {
   if (isCurrentValueQuery(query)) return false;
   return HISTORY_CUE.test(query)
-    || CHRONO_ORDER_CUE.test(query)
+    || hasChronoOrderCue(query)
     || CHRONO_RANGE_ENDPOINT_RE.test(query)
     || parseTemporalWindows(query, asOf).some(w => w.historical);
 }
@@ -406,7 +413,7 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     const history = policy.dated ? await readSlotHistory(engine, query, scope, readScope).catch(() => { historyUnavailable = true; return null; }) : null;
     const pinned = new Set((history?.rows ?? []).map(c => Number(c.id)));
     const { candidates, stems } = await collectFactCandidates(engine, query, scope, opts.queryEmbedding,
-      { depth: { keyword: 50, cosine: 50, entity: policy.maxRows }, cosineForAll: true, history: policy.dated && hasHistoryCue(query) });
+      { depth: { keyword: 50, cosine: 50, entity: policy.maxRows }, cosineForAll: true, history: policy.dated && hasHistoryCue(query), resolvedEntity: history?.entity });
     const ranked = scoreFactCandidates(query, candidates, queryTerms(query), stems)
       .filter(s => admitted(s, 'reserve') && !pinned.has(Number(s.candidate.id))).map(s => s.candidate);
     const seen = new Set([...pinned, ...ranked.map(c => Number(c.id))]);

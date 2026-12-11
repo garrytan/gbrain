@@ -1047,6 +1047,8 @@ export async function entityKeys(engine: BrainEngine, sourceId: string, slug: st
 
 export interface SlotHistory {
   keys: EntityKeys;
+  /** Resolved entity identity ({ source_id, slug }) so callers like applyFactReserve avoid repeating entity lookup. */
+  entity?: { source_id: string; slug: string };
   /** Tier 1 pinned history rows (slotted stints and/or topic-matched dated facts), newest-first for budget packing. */
   rows: FactCandidate[];
   /** Bounded Tier 2 entity-dated fallback placed after scored pool candidates when lexical overlap is sparse. */
@@ -1262,18 +1264,19 @@ export async function readSlotHistory(
         cross_entity: true,
       })),
     ];
+    const entity = { source_id: named.source_id, slug: named.entity_slug };
     const slotted = orderSlotStints(slotRows, windows, keys.canonical, unslottedTransitions);
     if (!windows.length) {
       const slottedHeads = slotted.filter(e => !e.isRestatement).map(e => e.row);
       const slottedRestatements = slotted.filter(e => e.isRestatement).map(e => e.row);
-      return { keys, rows: [...slottedHeads, ...tier1.map(e => e.row), ...slottedRestatements], fallbackRows: fallback };
+      return { keys, entity, rows: [...slottedHeads, ...tier1.map(e => e.row), ...slottedRestatements], fallbackRows: fallback };
     }
     const merged = [
       ...slotted.map((e, order) => ({ ...e, isSlotted: true, order })),
       ...tier1.map((e, order) => ({ ...e, isSlotted: false, order })),
     ];
     merged.sort((a, b) => b.dateTier - a.dateTier || Number(b.isSlotted) - Number(a.isSlotted) || a.order - b.order);
-    return { keys, rows: interleaveByWindow(merged, windows.length).map(e => e.row), fallbackRows: fallback };
+    return { keys, entity, rows: interleaveByWindow(merged, windows.length).map(e => e.row), fallbackRows: fallback };
   }
 
   const [datedRows, crossRows] = await Promise.all([
@@ -1288,7 +1291,7 @@ export async function readSlotHistory(
   const crossEntityIds = uniqueCross.length ? new Set(uniqueCross.map(r => Number(r.id))) : undefined;
   const combined = uniqueCross.length ? [...datedRows, ...uniqueCross] : datedRows;
   const { tier1, fallback } = selectTemporalFacts(attrQuery, allDims, keys, page?.title ?? null, combined, false, windows, undefined, page?.type ?? null, crossEntityIds);
-  return { keys, rows: tier1.map(e => e.row), fallbackRows: fallback };
+  return { keys, entity: { source_id: named.source_id, slug: named.entity_slug }, rows: tier1.map(e => e.row), fallbackRows: fallback };
 }
 
 /**

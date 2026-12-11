@@ -144,6 +144,8 @@ export interface FactPoolOpts {
   history?: boolean;
   /** Search and score a literalQuestion on its literalTerms instead of no terms (recall). */
   literalFallback?: boolean;
+  /** Pre-resolved named entity (e.g. from readSlotHistory) to avoid repeating entity resolution in the same request. */
+  resolvedEntity?: { source_id: string; slug: string } | null;
 }
 
 export interface FactCandidate {
@@ -326,14 +328,18 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     });
   };
   const entityFacts = async (): Promise<Row[]> => {
-    const sourceIds = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
-    const page = await namedEntity(engine, question, { sourceIds, excludePrivate: scope.excludePrivate });
-    const unbacked = page ? null : await matchUnbackedKey(engine, question, scope);
-    const named = page
-      ? { source_id: page.source_id, slug: page.slug }
-      : unbacked
-        ? { source_id: unbacked.source_id, slug: unbacked.entity_slug }
-        : null;
+    let named = opts.resolvedEntity;
+    if (named === undefined) {
+      const sourceIds = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
+      const page = await namedEntity(engine, question, { sourceIds, excludePrivate: scope.excludePrivate });
+      const unbackedFilters = opts.history ? { ...opts.filters, includeExpired: true } : opts.filters;
+      const unbacked = page ? null : await matchUnbackedKey(engine, question, scope, unbackedFilters);
+      named = page
+        ? { source_id: page.source_id, slug: page.slug }
+        : unbacked
+          ? { source_id: unbacked.source_id, slug: unbacked.entity_slug }
+          : null;
+    }
     if (!named) return [];
     const p = armParams(allSim ? simParams : []);
     // GST-3170: a future-dated fact ranks as of when it was written, and #10288 an undated one as of when it was saved;
@@ -708,9 +714,9 @@ export async function readEntityDatedFacts(
  * GBRA-574 F (D1): the distinct (source_id, entity_slug) pairs among `keys` that hold an active fact in the pool under
  * its read policy and have no live page at that slug (an unbacked name key), at most `limit`, by source then slug.
  */
-export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>> {
+export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope, keys: readonly string[], limit: number, filters?: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {
   if (!keys.length) return [];
-  const { where, params } = poolPredicate(scope, undefined);
+  const { where, params } = poolPredicate(scope, filters);
   const n = params.length;
   return engine.executeRaw<{ source_id: string; entity_slug: string }>(
     `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where} AND f.entity_slug = ANY($${n + 1}::text[])
@@ -735,8 +741,8 @@ function keyCandidates(query: string): string[] {
 }
 
 /** D1 + GST-5852: the one unbacked name key the question names in the authorized pool, or null for none or several. */
-export async function matchUnbackedKey(engine: BrainEngine, query: string, scope: FactPoolScope): Promise<{ source_id: string; entity_slug: string } | null> {
-  const matches = await poolUnbackedKeys(engine, scope, keyCandidates(query), MAX_KEY_MATCHES);
+export async function matchUnbackedKey(engine: BrainEngine, query: string, scope: FactPoolScope, filters?: FactPoolFilters): Promise<{ source_id: string; entity_slug: string } | null> {
+  const matches = await poolUnbackedKeys(engine, scope, keyCandidates(query), MAX_KEY_MATCHES, filters);
   const inside = (short: string, long: string) => short.length < long.length && ('-' + long + '-').includes('-' + short + '-');
   const outer = matches.filter(m => !matches.some(o => inside(m.entity_slug, o.entity_slug)));
   return outer.length === 1 ? outer[0]! : null;
