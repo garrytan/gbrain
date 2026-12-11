@@ -123,6 +123,23 @@ export async function headBlob(root: string, path: string, signal?: AbortSignal)
   return quiet(gitRead(root, ['rev-parse', '--verify', '--quiet', `HEAD:./${relative(root, path).split(sep).join('/')}`], signal), signal);
 }
 
+/**
+ * #11404: fail-closed check for whether `path` (inside `root`) is absent from `HEAD`.
+ * Returns `true` only when `git ls-tree -r HEAD -- :(literal)<rel>` exits 0 with empty stdout;
+ * returns `false` when HEAD tracks the path or when git cannot be queried reliably.
+ */
+export async function isHeadPathAbsent(root: string, path: string, signal?: AbortSignal): Promise<boolean> {
+  const rel = relative(root, path).split(sep).join('/');
+  if (!rel || rel === '.' || rel.startsWith('..') || rel.startsWith('/')) return false;
+  try {
+    const out = await gitRead(root, ['ls-tree', '-r', 'HEAD', '--', `:${'(literal)'}${rel}`], signal);
+    return out.trim().length === 0;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return false;
+  }
+}
+
 /** The bytes of blob `blob` in `root`'s repository as text, or null when Git cannot read it. */
 export async function blobText(root: string, blob: string, signal?: AbortSignal): Promise<string | null> {
   return gitRead(root, ['cat-file', 'blob', blob], signal).then(out => out, error => { if (signal?.aborted) throw error; return null; });

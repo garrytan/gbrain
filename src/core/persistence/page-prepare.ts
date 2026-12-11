@@ -19,7 +19,7 @@ import { assertLargePageReplacement } from './large-page-guard.ts';
 import { applyInference } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
-import { committedBlob, committedPendingImport, headBlob, pendingImportRefusal, SYNC_HELD } from './pending-import.ts';
+import { committedBlob, committedPendingImport, headBlob, isHeadPathAbsent, pendingImportRefusal, SYNC_HELD } from './pending-import.ts';
 import { sourceCanonicalGit } from './git-door.ts';
 import { assertLfsTarget, ignoredTarget, isNeverFiledDerivedPage, isPrivacyClass, renderedPageForClass, strictPageClass } from './git-declared.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -529,7 +529,7 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     ?? (capturedPath ? join(root, capturedPath) : snapshot ? slugPathFile(root, row.slug, await scannerSlugRootMode(engine, row.source_id, root)) : join(root, `${row.slug}.md`));
   if (isWindowsColonTarget(relative(root, candidate))) { if (!options.allowMissing && publishesDatabaseOnly(root, row.slug, snapshot)) return undefined; throw colonSlugWindowsRefusal(row.slug, row.source_id); }
   const path = await resolvePreparedFileTarget(binding.local_path, root, candidate, options.deleting === true && content === null && options.allowMissing === true
-    ? { checkHeadAbsent: binding.canonical_git === true ? async () => (await headBlob(root, candidate)) === null : undefined, onAbsentOverlong: rel => { if (options.excludeTombstone && snapshot && unimportedBySync(rel, options.excludeTombstone.patterns)) options.excludeTombstone.onExcluded(rel); } } : undefined);
+    ? { checkHeadAbsent: binding.canonical_git === true ? () => isHeadPathAbsent(root, candidate) : undefined, onAbsentOverlong: rel => { if (options.excludeTombstone && snapshot && unimportedBySync(rel, options.excludeTombstone.patterns)) options.excludeTombstone.onExcluded(rel); } } : undefined);
   if (path === null) return undefined;
   if (!isWriteTargetContained(path, root)) throw opError('source_changed', 'The canonical file target is outside its registered source.',
     `The file of ${row.slug} resolves outside source ${row.source_id}'s registered root (a symlinked directory or a moved checkout), so nothing was written. Inspect the owner before resubmitting; how to repair the checkout is the user's decision.`,

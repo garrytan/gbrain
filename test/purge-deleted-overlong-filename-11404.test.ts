@@ -15,6 +15,7 @@
  *    real claimed worktree and real filesystem symlinks.
  */
 import { describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +25,7 @@ import {
   resolveDeleteFileTarget,
   resolveNativeFileTargetForDelete,
 } from '../src/core/persistence/native-file-target.ts';
+import { isHeadPathAbsent } from '../src/core/persistence/pending-import.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -202,4 +204,28 @@ for (const backend of testBackends()) describe(`[${backend}] #11404: purge-delet
       rmSync(outside, { recursive: true, force: true });
     }
   }, 120_000);
+});
+
+describe('#11404: isHeadPathAbsent fail-closed git check', () => {
+  test('returns true only when git confirms absence, and false when tracked or when git fails', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'gbrain-11404-git-'));
+    const nonGit = mkdtempSync(join(tmpdir(), 'gbrain-11404-nongit-'));
+    try {
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+      mkdirSync(join(repo, 'notes'), { recursive: true });
+      writeFileSync(join(repo, 'notes', 'tracked[1].md'), 'hello\n');
+      execFileSync('git', ['add', '.'], { cwd: repo });
+      execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo });
+
+      expect(await isHeadPathAbsent(repo, join(repo, 'notes', 'tracked[1].md'))).toBe(false);
+      expect(await isHeadPathAbsent(repo, join(repo, OVERLONG_REL))).toBe(true);
+      // Fail-closed when directory is not a valid git repository (transient/broken git error).
+      expect(await isHeadPathAbsent(nonGit, join(nonGit, OVERLONG_REL))).toBe(false);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(nonGit, { recursive: true, force: true });
+    }
+  });
 });
