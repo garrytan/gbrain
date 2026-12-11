@@ -563,7 +563,7 @@ serve them.
 | `listSettledSessionFacts`, `reattributeSessionFacts`, `listOtherAttributedFactIds` | `facts` | `attributed_to`, `context`, `superseded_by`, `row_num`; the re-attribution appends its note once and runs in a transaction. |
 | `listFenceRewriteRows`, `expireCapturedFacts`, `listExpiredFactIds` | `facts` | `row_num`, `expired_at`, `context`; the expiry puts its context before the fact's own. |
 | `listPagelessEntityFacts`, `readEntityRehomeState`, `rehomeEntityFacts`, `listSourceIncarnations` | `facts`, `pages`, `sources` | Live-page lookups by (source, slug), database-only facts keyed by entity, and the source `incarnation` as text. |
-| `listActiveSourceIds` (served) | `sources` | The source ids in byte order; `archived` is false or unset. |
+| `listActiveSourceIds` (native only: its caller `facts/claim-conflicts.ts` refuses on a Rust brain before it reads) | `sources` | The source ids in byte order; `archived` is false or unset. |
 | `readRepairBrainId` (served) | `persistence_brain` | The brain id row, or null (callers fall back to `host`). The TypeScript member answers what `readPersistenceBrainId` answers. |
 | `listAgentSessionTakeCandidates`, `retireSessionTakes`, `listInactiveTakeIds` (served) | `takes`, `facts` | The `consolidated_into` and `consolidated_at` columns of facts and the take columns `kind`, `holder`, `active`, `resolved_at`, `created_at`. |
 | `listSettledSessionFacts`, `reattributeSessionFacts`, `listOtherAttributedFactIds` (served) | `facts` | `attributed_to`, `context`, `superseded_by`, `row_num`; the re-attribution appends its note once and runs in a transaction. |
@@ -657,6 +657,8 @@ statement its caller ran, except `listNearestFacts`, which binds the embedding m
 and the six of `facts/recall.rs` (below). `expireDerivedFacts`, `deactivateDerivedTakes`, `softDeleteDerivedPages`,
 `markNeedsRederive` and `listDerivedRows` are named `pages` in `rust-engine/members/facts.ts` and refuse with
 `engine_capability_missing` (no Rust store member yet). The other members of the table have no adapter on a Rust brain.
+No code in `src/` calls `readPendingWriteReceipt`, `readFactActivity`, `expireFactSuperseded`, `expireFactAtDate`,
+`listFactsToRetireFromPage`, `recordDerivationEdges` or `readFactForForget` yet, so their adapters serve no caller.
 
 | Group | Members | What the store would need |
 | --- | --- | --- |
@@ -781,21 +783,25 @@ fact gate (row 32e-b-4). `hnswIterativeScan` only changes the Postgres plan, so 
 Parity: `test/engine-parity/recall-members.test.ts` (edges of each member and the pool functions a search and a recall call, whole),
 and the same members in `facts-rest-sites.test.ts`.
 
-## Quote and slot-history reads (`facts/quoted.rs`)
+## Quote and slot-history reads (`facts/quote.rs`, `facts/quoted.rs`)
 
-Three `facts-recall.ts` members serve the reads that decide how a fact or a page reaches a model (`search/transcript-quote.ts`)
-and the bare-name page lookup of a slot-history question (`search/slot-history.ts` `entityKeys`). The TypeScript members are
-`rust-engine/store-members/facts-quoted.ts`; the napi family is `families/facts_quoted.rs`.
+`search/transcript-quote.ts` decides how a fact reaches a model. Its quoted-page read (`factsFromQuotedPages`) calls the
+BrainEngine member `listFactQuotedPageMatches`, which a Rust brain serves (`rust-engine/store-members/facts-trust.ts`;
+napi family `families/facts_trust.rs`). Its tier floor for an untrusted reader (`ownerTierFacts`, reached from
+`quoteFacts`) runs its own `SELECT ... trust_tier` through `engine.executeRaw`, which is `raw_sql` on a Rust brain
+(`rust-engine/members.ts`) and refuses. The bare-name page lookup of a slot-history question (`search/slot-history.ts`
+`entityKeys`) also reads through `executeRaw` and refuses on a Rust brain.
 
-| Member | What the store does |
+The store also has the native methods below. The SQL statements of the first two are in `src/core/engine-sql/facts-trust.ts`.
+No TypeScript code calls any of the three, so they serve no BrainEngine call yet.
+
+| Native method | What the store does |
 | --- | --- |
 | `listFactsFromQuotedPages(ids, pageTypes, backstopSessions)` | Of `ids`, the facts taken from a page of one of `pageTypes` in the fact's own source: the page `source_markdown_slug` names, or the page a backstop fact's `source_session` names (the first `(source, prefix)` pair whose source is the fact's and whose prefix starts the session; the slug is the rest). A soft-deleted page counts. Or the page a `derivation_inputs` edge of the fact names (input table `pages`, an id of 1 to 18 digits, leading zeros allowed), in any source, soft-deleted or not, as the SQL joins `pages.id`. Ascending ids. |
 | `listOwnerTierFacts({ ids, floor })` | Of `ids`, the facts whose stored tier ranks at or above `floor` (`trustRankSql`: a name that is no tier ranks 0; an empty name, a record from before the store kept the column, is `unknown`). A floor that names no tier is refused. |
 | `listReadablePageSlugs(sourceId, slugs, scope, limit)` | Of `slugs` in `sourceId`, the pages `pageReadFilter(.., live = true)` admits under `scope` (the chunk reads' page policy: privacy, trust floor and flag suppression, not soft-deleted, not quarantined, a live source), at most `limit`. The scope's own `sourceId` / `sourceIds` do not narrow the read. The SQL has no `ORDER BY`; the store keeps the asked order. |
 
-The TypeScript member of `listReadablePageSlugs` resolves the privacy policy as the chunk reads do (a caller's readers are
-allowed) and ignores `requireSafeChunks`, which `pageReadFilter` does not read.
-Parity: `test/engine-parity/facts-quoted.test.ts`.
+Parity of the served quoted-page read: `test/engine-parity/facts-quoted-page-matches.test.ts`.
 
 ## Write-path, repair and fence-cycle reads (`facts/write_path.rs`)
 
@@ -884,16 +890,14 @@ after the subject. A NUL byte in any text is refused. Pinned by `test/engine-par
 
 ## Slot-history reads (`facts/quoted.rs`)
 
-`listReadablePageSlugs` serves the bare-name page lookup of a slot-history question (`search/slot-history.ts`
-`entityKeys`). The TypeScript member is `rust-engine/store-members/facts-quoted.ts`; the napi family is
-`families/facts_quoted.rs`. The quote reads of `search/transcript-quote.ts` are `facts/quote.rs` (see Group 5).
+`listReadablePageSlugs` is the native method for the bare-name page lookup of a slot-history question
+(`search/slot-history.ts` `entityKeys`; napi family `families/facts_quoted.rs`). No TypeScript member calls it yet:
+`entityKeys` reads through `executeRaw`, which refuses on a Rust brain. The quote reads of `search/transcript-quote.ts`
+are under "Quote and slot-history reads" above.
 
-| Member | What the store does |
+| Native method | What the store does |
 | --- | --- |
 | `listReadablePageSlugs(sourceId, slugs, scope, limit)` | Of `slugs` in `sourceId`, the pages `pageReadFilter(.., live = true)` admits under `scope` (the chunk reads' page policy: privacy, trust floor and flag suppression, not soft-deleted, not quarantined, a live source), at most `limit`. The scope's own `sourceId` / `sourceIds` do not narrow the read, and `requireSafeChunks` is not read. The SQL has no `ORDER BY`; the store keeps the asked order. |
-
-The TypeScript member resolves the privacy policy as the chunk reads do (a caller's readers are allowed) and ignores
-`requireSafeChunks`, which `pageReadFilter` does not read. Parity: `test/engine-parity/facts-quoted.test.ts`.
 
 
 ## Group 5: search relevance and trust reads (`facts/trust.rs`)
