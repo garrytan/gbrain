@@ -552,7 +552,10 @@ impl Store {
             row.insert(
                 "flagged".into(),
                 json!(crate::trust::activation_suppressed(
-                    &*read, "facts", r.id, r.tier()
+                    &*read,
+                    "facts",
+                    r.id,
+                    r.tier()
                 )?),
             );
             row.insert("page_exists".into(), json!(page_exists));
