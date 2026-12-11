@@ -348,7 +348,7 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     sampleImportedDirSlugs(sourceId: string, dirUris: string[]) { return sourcesImpl.sampleImportedDirSlugs(this, sourceId, dirUris); }
     sampleDefaultHashTwinSlugs(targetSourceId: string) { return sourcesImpl.sampleDefaultHashTwinSlugs(this, targetSourceId); }
     readSourceRow(sourceId: string) { return sourcesImpl.readSourceRow(this, sourceId); }
-    markSourceSynced(sourceId: string) { return sourcesImpl.markSourceSynced(this.engineSql, sourceId); }
+    markSourceSynced(sourceId: string, opts?: sourcesImpl.SourceSyncStampOptions) { return sourcesImpl.markSourceSynced(this.engineSql, sourceId, opts); }
     readFolderAccess(readers: readonly string[]) { return accessControlImpl.readFolderAccess(this, readers); }
     readLiveMember(via: MemberBindingVia, key: string) { return accessControlImpl.readLiveMember(this, via, key); }
     readMayActFor(via: MayActForVia, key: string): Promise<string[] | string | null> { return accessControlImpl.readMayActFor(this, via, key); }

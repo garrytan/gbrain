@@ -5,6 +5,7 @@ import type { PageReadScope } from '../types.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { readFilter, rows } from './search-reads.ts';
+import type { CodeReadScope } from '../code-intel/read-scope.ts';
 
 /** The search filters `hasUnsealedPages` reads beside the page read scope. */
 export type UnsealedPageScope = PageReadScope & { types?: string[]; excludeSlugPrefixes?: string[] };
@@ -53,4 +54,71 @@ export async function resolveFrozenHits(exec: LegacyUnscopedRead, hits: FrozenHi
             AND CASE WHEN h.chunk_id > 0 THEN cc.id = h.chunk_id ELSE cc.chunk_index = 0 END
       WHERE ${readFilter('p', scope, true)} AND ${trustedSql(servedTextProjectionFilter('p'))} ${safe}`,
   );
+}
+
+/** `codeReadFilter(params, scope)` (code-intel/read-scope.ts) as a fragment: the source clause is bound. */
+function codeFilter(scope: CodeReadScope): SqlFragment {
+  const policy = scope.allSources && scope.sourceIds === undefined ? { ...scope, sourceId: undefined } : scope;
+  const none = trustedSql(scope.sourceIds?.length === 0 ? 'FALSE' : 'TRUE');
+  const safe = requiresSafeChunks(scope) ? sqlFragment` AND ${trustedSql(safeChunksFilter('p'))}` : sqlFragment``;
+  return sqlFragment`${readFilter('p', policy, true)} AND ${none} AND ${trustedSql(servedTextProjectionFilter('p'))}${safe}`;
+}
+
+/**
+ * The distinct qualified symbol names on served live pages of `sourceId`, in name order, at most `limit`: names whose
+ * bare or qualified name equals `symbol` (`exact`), or whose qualified name contains it (ILIKE, unescaped) (`contains`)
+ * (the recursive code walk's disambiguation).
+ */
+export async function listQualifiedSymbolNames(
+  exec: LegacyUnscopedRead, sourceId: string, symbol: string, opts: { match: 'exact' | 'contains'; limit: number },
+): Promise<string[]> {
+  const where = opts.match === 'exact'
+    ? sqlFragment`AND (symbol_name = ${symbol} OR symbol_name_qualified = ${symbol})`
+    : sqlFragment`AND symbol_name_qualified ILIKE ${`%${symbol}%`}`;
+  const found = await rows<{ symbol_name_qualified: string }>(exec,
+    // Byte order (COLLATE "C") whatever the server locale, as PGLite and the Rust store sort.
+    // chunk-visibility-ok: the served projection filter of codeReadFilter is master's visibility test here
+    sqlFragment`SELECT DISTINCT symbol_name_qualified COLLATE "C" AS symbol_name_qualified
+         FROM content_chunks
+         JOIN pages p ON p.id = content_chunks.page_id
+        WHERE p.source_id = ${sourceId} AND ${codeFilter({})}
+          AND symbol_name_qualified IS NOT NULL
+          ${where}
+        ORDER BY symbol_name_qualified
+        LIMIT ${opts.limit}`,
+  );
+  return found.map(r => r.symbol_name_qualified);
+}
+
+/**
+ * The distinct languages of the chunks of served live pages of `sourceId` that define `qualified`, in byte order
+ * (the recursive code walk's language gate). Not only code pages: a namesake in any served page counts.
+ */
+export async function listSymbolLanguages(exec: LegacyUnscopedRead, sourceId: string, qualified: string): Promise<string[]> {
+  const found = await rows<{ language: string }>(exec,
+    // Byte order (COLLATE "C"), as PGLite and the Rust store sort; master's text had no ORDER BY (its caller only asks
+    // whether some language is supported, so the order never changed an answer).
+    // chunk-visibility-ok: the served projection filter of codeReadFilter is master's visibility test here
+    sqlFragment`SELECT DISTINCT content_chunks.language COLLATE "C" AS language
+         FROM content_chunks
+         JOIN pages p ON p.id = content_chunks.page_id
+        WHERE p.source_id = ${sourceId} AND ${codeFilter({})}
+          AND content_chunks.symbol_name_qualified = ${qualified}
+          AND content_chunks.language IS NOT NULL
+        ORDER BY language`,
+  );
+  return found.map(r => r.language);
+}
+
+/**
+ * Which of the chunks `chunkIds` are written in one of `languages`, in id order (the walk keeps only edges whose origin
+ * chunk is in a supported language). Any stored chunk row, as master's read: the edges named them.
+ */
+export async function listSupportedChunkIds(exec: LegacyUnscopedRead, chunkIds: readonly number[], languages: readonly string[]): Promise<number[]> {
+  if (chunkIds.length === 0 || languages.length === 0) return [];
+  const found = await rows<{ id: number | string }>(exec,
+    // chunk-visibility-ok: reads the language of chunk ids an edge read already returned, as master did
+    sqlFragment`SELECT id FROM content_chunks WHERE id = ANY(${[...chunkIds]}::int[]) AND language = ANY(${[...languages]}::text[]) ORDER BY id`,
+  );
+  return found.map(r => Number(r.id));
 }

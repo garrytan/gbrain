@@ -2,8 +2,11 @@ import {getFtsLanguage} from '../fts-language.ts';
 
 import type { LegacyUnscopedRead } from './brands.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { sqlFragment, trustedSql } from './fragment.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import { rows } from './search-reads.ts';
+import type { EntityTypeFilter } from '../schema-pack/entity-types.ts';
+import { entityTypePredicateSql } from '../schema-pack/entity-types.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
 
 /** One returned link context worldLinkContexts checks (eligibility/fence-overlay.ts): its row index, stored edge and text. */
 export interface LinkContextMatch { i: number; link_source: string | null; context: string; page_id: number | null }
@@ -46,4 +49,64 @@ export async function wordLexemes(exec: LegacyUnscopedRead, words: string[]): Pr
     sqlFragment`SELECT w, tsvector_to_array(to_tsvector(${getFtsLanguage()}::regconfig, w)) AS lexemes FROM unnest(${words}::text[]) AS w`);
   return new Map(found.map(r => [r.w,
     Array.isArray(r.lexemes) ? r.lexemes : typeof r.lexemes === 'string' ? r.lexemes.replace(/^\{|\}$/g, '').split(',').filter(Boolean) : []]));
+}
+
+/**
+ * Live entity pages under `filter`: unquarantined ones with `excludeQuarantined` (doctor graph_coverage), in one
+ * source with `sourceId` (doctor orphan_ratio).
+ */
+export async function countEntityPages(exec: LegacyUnscopedRead, filter: EntityTypeFilter, opts?: { sourceId?: string; excludeQuarantined?: boolean }): Promise<number> {
+  const isEntity = entityTypePredicateSql('pages', filter);
+  const { text, params } = opts?.excludeQuarantined
+    ? renderFragment(sqlFragment`SELECT COUNT(*)::int AS count FROM pages WHERE pages.deleted_at IS NULL AND ${isEntity} AND ${trustedSql(quarantineFilterFragment('pages'))}`)
+    : renderFragment(sqlFragment`SELECT COUNT(*)::int AS count FROM pages
+      WHERE ${isEntity} AND pages.deleted_at IS NULL
+        ${opts?.sourceId ? sqlFragment`AND pages.source_id = ${opts.sourceId}::text` : sqlFragment``}`);
+  return Number((await exec.executeRaw<{ count: number }>(text, params))[0]?.count ?? 0);
+}
+
+/** The page feature `entityFeatureCoverage` looks for: an inbound link, or a timeline entry. */
+export type EntityCoverageFeature = 'links' | 'timeline';
+
+/** The row that marks a sampled entity `s` as having each feature. */
+const COVERAGE_FEATURE_MATCH = {
+  links: 'SELECT 1 FROM links f WHERE f.to_page_id = s.id',
+  timeline: 'SELECT 1 FROM timeline_entries f WHERE f.page_id = s.id',
+} as const;
+
+/**
+ * `{ sampleSize, matched }` over the live unquarantined entity pages under `filter`: how many there are (or how
+ * many a TABLESAMPLE BERNOULLI of `samplePercent` drew) and how many of them have `feature` (doctor
+ * entity_link_coverage and timeline_coverage, onboard impact capture). Both counts come from the same sampled
+ * rows, so the ratio never exceeds 100%.
+ */
+export async function entityFeatureCoverage(exec: LegacyUnscopedRead, filter: EntityTypeFilter, feature: EntityCoverageFeature, opts?: { samplePercent?: number }): Promise<{ sampleSize: number; matched: number }> {
+  if (!Object.hasOwn(COVERAGE_FEATURE_MATCH, feature)) throw new Error(`entityFeatureCoverage: unknown feature ${String(feature)}`);
+  const pct = opts?.samplePercent;
+  if (pct !== undefined && !(Number.isFinite(pct) && pct > 0 && pct <= 100)) {
+    throw new Error(`entityFeatureCoverage: samplePercent must be a number in (0, 100], got ${String(pct)}`);
+  }
+  const sample = pct === undefined ? '' : `TABLESAMPLE BERNOULLI (${pct})`;
+  const { text, params } = renderFragment(sqlFragment`WITH sampled_entities AS (
+         SELECT p.id
+           FROM pages p ${trustedSql(sample)}
+          WHERE ${entityTypePredicateSql('p', filter)} AND p.deleted_at IS NULL AND ${trustedSql(quarantineFilterFragment('p'))}
+       )
+       SELECT
+         COUNT(*)::int AS sample_size,
+         COUNT(*) FILTER (
+           WHERE EXISTS (${trustedSql(COVERAGE_FEATURE_MATCH[feature])})
+         )::int AS matched
+         FROM sampled_entities s`);
+  const row = (await exec.executeRaw<{ sample_size: number; matched: number }>(text, params))[0];
+  return { sampleSize: Number(row?.sample_size ?? 0), matched: Number(row?.matched ?? 0) };
+}
+
+/** Live meeting pages with an effective date: what extract-timeline-from-meetings can read (doctor timeline_coverage). */
+export async function countDatedMeetingPages(exec: LegacyUnscopedRead): Promise<number> {
+  const rows = await exec.executeRaw<{ count: number }>(
+    `SELECT COUNT(*)::int AS count FROM pages
+         WHERE type = 'meeting' AND effective_date IS NOT NULL AND deleted_at IS NULL`,
+  );
+  return Number(rows[0]?.count ?? 0);
 }
