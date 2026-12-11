@@ -18,7 +18,7 @@ import { mintLegacyToken } from '../../src/core/token-mint.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { quotePageText } from '../../src/core/search/transcript-quote.ts';
-import { citationReads } from '../../src/core/search/hidden-citation-chunks.ts';
+import { citationReads, withoutHiddenCitationChunks } from '../../src/core/search/hidden-citation-chunks.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
 import { parityArms } from './harness.ts';
@@ -164,4 +164,16 @@ parityTest('the trusted local caller and a reader of the cited page get every ch
     expect(Object.keys(ownerOut).filter(k => bare(kept[k]!.body) !== bare(ownerOut[k]!.body))).toEqual([]);
     return { localReads, chunks: stored.length };
   } finally { reads.mockRestore(); }
+});
+
+parityTest('a saved-fact hit (no page row) reaches a remote reader; a page hit whose page is gone still drops', {
+  methods: ['getChunkWindows'],
+}, async engine => {
+  // A query's facts arm hands back rows with page_id 0 (result_type fact, already admitted by the facts arm); they cite
+  // no page, so the citation resolver has nothing to locate and must not treat them as a missing page.
+  const fact = { result_type: 'fact', page_id: 0, chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Saved fact (fact): zqfactkept' };
+  const gone = { page_id: 987654321, chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'zqpagegone' };
+  const kept = await withoutHiddenCitationChunks({ engine, remote: true, sourceId: 'default' } as never, [fact, gone]);
+  expect(kept.map(r => r.chunk_text)).toEqual([fact.chunk_text]);
+  return { kept: kept.length };
 });
