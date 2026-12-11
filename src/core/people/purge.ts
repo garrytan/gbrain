@@ -19,11 +19,13 @@ export async function sweepPeopleStores(tx: Pick<BrainEngine, 'executeRaw'>, sou
   const ids = [...scope.factIds ?? []], slugs = [...scope.slugs ?? []];
   const receipts = present?.receipts ? (await tx.executeRaw(`UPDATE people_promotion_receipts r SET plan = '{}'::jsonb, target_slug = '~purged/' || r.id, state = 'invalidated',
       invalidated_reason = 'purged', updated_at = now()
-    WHERE r.source_id = $1 AND r.state <> 'invalidated' AND (r.target_slug = ANY($3::text[])
-      OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.plan->'moves', '[]'::jsonb)) m
-        WHERE (m->>'id')::bigint = ANY($2::bigint[]) OR m->>'page' = ANY($3::text[])
-          OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = r.source_id AND f.id = (m->>'id')::bigint))
-      OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.plan->'ineligible', '[]'::jsonb)) i WHERE (i->>'id')::bigint = ANY($2::bigint[])))
+    WHERE r.state <> 'invalidated' AND (
+      (COALESCE(r.plan->>'target_source_id', r.source_id) = $1 AND r.target_slug = ANY($3::text[]))
+      OR (r.source_id = $1 AND (
+        EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.plan->'moves', '[]'::jsonb)) m
+          WHERE (m->>'id')::bigint = ANY($2::bigint[]) OR m->>'page' = ANY($3::text[])
+            OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = r.source_id AND f.id = (m->>'id')::bigint))
+        OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.plan->'ineligible', '[]'::jsonb)) i WHERE (i->>'id')::bigint = ANY($2::bigint[])))))
     RETURNING 1`, [sourceId, ids, slugs])).length : 0;
   const labels = present?.labels ? (await tx.executeRaw(`DELETE FROM people_candidate_labels l WHERE l.source_id = $1 AND (l.fact_ids && $2::bigint[]
       OR EXISTS (SELECT 1 FROM unnest(l.fact_ids) AS x(id) WHERE NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = l.source_id AND f.id = x.id))

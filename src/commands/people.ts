@@ -11,8 +11,9 @@ import { exitCliError } from '../cli/cli-error.ts';
 import { loadConfig } from '../core/config.ts';
 import { assertPeopleOwner } from '../core/people/access.ts';
 
-export const PEOPLE_USAGE = `Usage: gbrain people candidates [--source <id>] [--json]
+export const PEOPLE_USAGE = `Usage: gbrain people candidates [--source <id>] [--into-source <id>] [--json]
        gbrain people promote <candidate> [--source <id>] [--into <slug> | --slug <slug> --name "<Full Name>"]
+                             [--into-source <id>] [--visibility private|world]
                              [--alias "<name>"]... [--facts <id,id,...>] (--dry-run | --expect <digest>) [--json]
        gbrain people reject <candidate> [--source <id>] [--json]
        gbrain people hold <candidate> [--source <id>] [--json]
@@ -85,15 +86,17 @@ export async function runPeople(engine: BrainEngine, args: string[]): Promise<vo
 }
 
 async function runCandidates(engine: BrainEngine, rest: string[]): Promise<void> {
-  const { flags, on, positional } = parseFlags(rest, ['--source'], ['--json']);
+  const { flags, on, positional } = parseFlags(rest, ['--source', '--into-source'], ['--json']);
   if (positional.length) usageError(`Unknown argument: ${positional[0]}`);
   const sourceId = await sourceOf(engine, flags);
+  const intoSource = flags['--into-source']?.at(-1);
+  if (intoSource && !isValidSourceId(intoSource)) usageError(`Invalid target source id "${intoSource}".`);
   const { listCandidates } = await import('../core/people/candidates.ts');
   const { planPromote } = await import('../core/people/plan.ts');
-  const report = await listCandidates(engine, sourceId);
+  const report = await listCandidates(engine, sourceId, { targetSourceId: intoSource });
   const planned: Array<(typeof report.candidates)[number] & { digest: string | null; blocked: string | null; movable: number; ineligible: number; suggested_aliases: string[]; label: string | null }> = [];
   for (const c of report.candidates) {
-    const plan = await planPromote(engine, { sourceId, candidate: c.candidate_id, found: c });
+    const plan = await planPromote(engine, { sourceId, intoSource, candidate: c.candidate_id, found: c });
     planned.push({ ...c, digest: plan.blocked ? null : plan.digest, blocked: plan.blocked?.reason ?? null, movable: plan.moves.length,
       ineligible: plan.ineligible.length, suggested_aliases: plan.suggested_aliases, label: plan.label });
   }
@@ -104,8 +107,12 @@ async function runCandidates(engine: BrainEngine, rest: string[]): Promise<void>
     for (const c of planned) {
       lines.push('', `${c.name || c.key}  [${c.candidate_id}]${c.held ? '  held: name shared by two people' : ''}${c.flags.includes('assistant_name') ? '  (an assistant product name)' : ''}`,
         `  ${c.facts.length} facts in ${c.conversations.length} conversations, ${c.first_seen.slice(0, 10)} to ${c.last_seen.slice(0, 10)}; ${c.movable} movable, ${c.ineligible} not movable`);
-      if (c.duplicate.pages.length) lines.push(`  ${c.duplicate.status === 'merge_suggestion' ? 'Same name as' : 'Matches'} ${c.duplicate.pages.join(', ')}`);
-      if (c.duplicate.near) lines.push(`  Similar name: ${c.duplicate.near}`);
+      if (c.duplicate.pages.length) {
+        const matched = c.duplicate.matches?.length ? c.duplicate.matches.map(m => m.source_id === sourceId ? m.slug : `${m.source_id}:${m.slug}`)
+          : c.duplicate.source_id && c.duplicate.source_id !== sourceId ? c.duplicate.pages.map(slug => `${c.duplicate.source_id}:${slug}`) : c.duplicate.pages;
+        lines.push(`  ${c.duplicate.status === 'merge_suggestion' ? 'Same name as' : 'Matches'} ${matched.join(', ')}`);
+      }
+      if (c.duplicate.near) lines.push(`  Similar name: ${c.duplicate.near_source_id && c.duplicate.near_source_id !== sourceId ? `${c.duplicate.near_source_id}:${c.duplicate.near}` : c.duplicate.near}`);
       if (c.label) lines.push(`  Model check says: ${c.label.replace(/_/g, ' ')} (advisory)`);
       if (c.suggested_aliases.length) lines.push(`  Suggested aliases (not applied): ${c.suggested_aliases.join(', ')}`);
       lines.push(c.digest ? `  Preview: gbrain people promote ${c.candidate_id} --source ${sourceId} --dry-run   (digest ${c.digest})`
@@ -120,20 +127,26 @@ async function runCandidates(engine: BrainEngine, rest: string[]): Promise<void>
 }
 
 async function runPromote(engine: BrainEngine, rest: string[]): Promise<void> {
-  const { flags, on, positional } = parseFlags(rest, ['--source', '--into', '--slug', '--name', '--alias', '--facts', '--expect'], ['--dry-run', '--json']);
+  const { flags, on, positional } = parseFlags(rest, ['--source', '--into', '--into-source', '--visibility', '--slug', '--name', '--alias', '--facts', '--expect'], ['--dry-run', '--json']);
   if (positional.length !== 1) usageError('Name exactly one candidate id.');
   if (flags['--into'] && (flags['--slug'] || flags['--name'])) usageError('--into merges into an existing page; it takes no --slug or --name.');
   if (!on.has('--dry-run') && !flags['--expect']) usageError('Preview first with --dry-run, then pass the digest it prints with --expect.');
+  const intoSource = flags['--into-source']?.at(-1);
+  if (intoSource && !isValidSourceId(intoSource)) usageError(`Invalid target source id "${intoSource}".`);
+  const rawVis = flags['--visibility']?.at(-1);
+  if (rawVis !== undefined && rawVis !== 'private' && rawVis !== 'world') usageError(`--visibility must be private or world; got "${rawVis}".`);
+  const visibility = rawVis as 'private' | 'world' | undefined;
   const facts = flags['--facts']?.flatMap(v => v.split(',')).map(v => v.trim()).filter(Boolean);
   if (facts?.some(v => !/^[0-9]+$/.test(v))) usageError('--facts takes fact row ids separated by commas.');
   const sourceId = await sourceOf(engine, flags);
   const { promote } = await import('../core/people/promote.ts');
-  const report = await promote(contextFor(engine, sourceId), { sourceId, candidate: positional[0]!, into: flags['--into']?.at(-1), slug: flags['--slug']?.at(-1),
+  const report = await promote(contextFor(engine, sourceId), { sourceId, candidate: positional[0]!, into: flags['--into']?.at(-1), intoSource, visibility, slug: flags['--slug']?.at(-1),
     name: flags['--name']?.at(-1), aliases: flags['--alias'], facts: facts?.map(Number), expect: flags['--expect']?.at(-1), dryRun: on.has('--dry-run') });
   print(on.has('--json'), report, () => {
     if (report.status === 'would_promote' || report.status === 'blocked') {
       const p = report.plan!;
-      const lines = [`Preview (nothing written): ${p.mode === 'create' ? `create private page ${p.target}` : `merge into ${p.target}`}${p.title ? ` titled "${p.title}"` : ''}, type ${p.type}.`,
+      const targetLabel = p.target_source_id !== p.source_id ? `${p.target_source_id}:${p.target}` : p.target;
+      const lines = [`Preview (nothing written): ${p.mode === 'create' ? `create ${p.target_private ? 'private' : 'world'} page ${targetLabel}` : `merge into ${targetLabel}`}${p.title ? ` titled "${p.title}"` : ''}, type ${p.type}.`,
         `  Moves ${p.moves.length} fact(s): ${p.moves.map(m => m.id).join(', ') || 'none'}`,
         ...(p.ineligible.length ? [`  Not movable: ${p.ineligible.map(i => `${i.id} (${i.reason})`).join(', ')}`] : []),
         ...(p.aliases.length ? [`  Aliases added: ${p.aliases.join(', ')}`] : []),
