@@ -4,23 +4,23 @@
  * src/cli.ts (refactor wave 1, W4 cli); the record lives in src/cli/command-table.ts.
  */
 import { finishCliTeardown } from '../../core/cli-force-exit.ts';
+import { loadConfig } from '../../core/config.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import type { CliDispatchContext } from '../command-table.ts';
 
 export async function run(args: string[], ctx: CliDispatchContext): Promise<void> {
   const { connectEngine } = ctx;
-  // Dream mirrors doctor's pattern: filesystem phases run without a DB,
-  // so an engine connection failure is non-fatal. runCycle honestly
-  // reports DB phases as skipped when engine is null. v0.41.13 (#1422):
-  // bind + surface the error on stderr so the user knows WHY DB phases
-  // were skipped instead of seeing a silent "lint + backlinks done"
-  // and assuming the cycle actually ran. Pre-fix, foxhoundinc reported
-  // the cycle exiting 0 on PostgreSQL with every DB phase silently no-op.
+  // Filesystem phases still run when the DB is unreachable so operators get
+  // local lint/backlink signal, but a configured brain whose database failed
+  // to connect marks the cycle failed (exit 1, reason: database_unreachable)
+  // rather than exiting 0 with "Brain is healthy" (#10053).
   const { runDream } = await import('../../commands/dream.ts');
   let eng: BrainEngine | null = null;
+  let databaseUnreachable = false;
   try {
     eng = await connectEngine();
   } catch (err) {
+    databaseUnreachable = loadConfig() != null;
     const msg = err instanceof Error ? err.message : String(err);
     process.stderr.write(
       `[dream] WARNING: could not connect to DB (${msg}). ` +
@@ -29,7 +29,7 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
     );
   }
   try {
-    await runDream(eng, args);
+    await runDream(eng, args, { databaseUnreachable });
   } finally {
     // #1471 invariant tripwire (the dream-cycle owner): `eng` created the
     // module singleton (first module connector) and is torn down LAST,

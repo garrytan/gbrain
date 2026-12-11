@@ -9,9 +9,11 @@ import type { Action } from '../agent-output.ts';
 import { catalogFix, policyFix, skillHeadFix } from './fixes.ts';
 import { enforceClientSlugFence, enforceSubagentSlugFence } from '../ops/context.ts';
 import { authorizeStoredRequest, authorizeWrite, submissionAuthority } from '../persistence/authority.ts';
-import { admitWrite, assertReplayIntent, getWriteRequest, intentDigest } from '../persistence/journal.ts';
+import { admitWrite, assertReplayIntent, assertSkillBundleGitConsumers, canonicalSkillOperation, getWriteRequest, intentDigest, isSkillGitOperation } from '../persistence/journal.ts';
 import { initializeLocalPersistence, pageMutationSource, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
+import { classifyGitCheckout } from '../git-checkout.ts';
+import { belongsToGitCheckout } from '../persistence/root-registry.ts';
 import { assertSharedSkillPersistence } from '../persistence/protocol.ts';
 import { assertPersistenceAccepting, waitForWrite, writeResponse } from '../persistence/service.ts';
 import { digest, requireUuid, sha256, stableJson } from '../persistence/digest.ts';
@@ -263,7 +265,8 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
     await assertStoredSkillCapability(ctx.engine, prior.authority, 'skill_editor');
     await assertOwnerOnlySkillAuthority(ctx.engine, prior.source_id, prior.authority);
     for (const target of (prior.authority as SkillAuthority).skillSlugsUsed ?? [prior.slug]) await authorizeWrite(ctx.engine, prior.authority, prior.operation, target);
-    assertReplayIntent(prior, intentDigest({ operation, sourceId, slug, callerIntent }));
+    const replayOp = canonicalSkillOperation(prior.operation) === operation ? prior.operation : operation;
+    assertReplayIntent(prior, intentDigest({ operation: replayOp, sourceId, slug, callerIntent }));
     return writeResponse(await waitForWrite(ctx.engine, prior, ctx.config, ctx.writeWaitMs));
   }
   await assertSharedSkillPersistence(ctx.engine);
@@ -275,6 +278,9 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
       { fix: catalogFix(sourceId) });
   }
   const { binding, root } = await sourceRoot(ctx.engine, sourceId, source.incarnation, ctx);
+  const gitBacked = isGitBackedSkillWorktree(binding.local_path);
+  if (gitBacked) await assertSkillBundleGitConsumers(ctx.engine, binding.worktree_id, sourceId);
+  const persistedOperation = gitBacked ? (operation === 'delete_skill' ? 'delete_skill_git' : 'put_skill_git') : operation;
   const authority: SkillAuthority = await submissionAuthority(ctx, operation, sourceId, source.incarnation, slug);
   await assertStoredSkillCapability(ctx.engine, authority, 'skill_editor');
   await assertOwnerOnlySkillAuthority(ctx.engine, sourceId, authority);
@@ -459,7 +465,7 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
   const intent: PublicationIntent = { pack_id: packId, name, expected_revision: expected, policy_epoch: policy.epoch,
     affected: affected.map(r => ({ name: r.name, revision: r.revision ?? null })), expected_pack_revision: pack?.revision ?? null,
     manifest_before_hash: manifestBytes ? sha256(manifestBytes) : null, original_manifest: manifestMetadata, before_hashes: beforeHashes, proposals, extra_files: extraFiles };
-  const row = await admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation, sourceId, sourceIncarnation: source.incarnation, slug, requestId,
+  const row = await admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation: persistedOperation, sourceId, sourceIncarnation: source.incarnation, slug, requestId,
     targetKind: 'skill_bundle', protocolVersion: 2, callerIntent, intent: intent as unknown as Record<string, unknown>, authority,
     worktreeId: binding.worktree_id, topologyGeneration: binding.topology_generation });
   return writeResponse(await waitForWrite(ctx.engine, row, ctx.config, ctx.writeWaitMs));
@@ -474,8 +480,12 @@ async function assertOwnerOnlySkillAuthority(engine: BrainEngine, sourceId: stri
     'Use a credential bound to the brain owner (without an attested non-owner actor, shared-room audience, or slug fence), or target a shared skills source.');
 }
 
+function isGitBackedSkillWorktree(localPath: string | null | undefined): boolean {
+  return Boolean(localPath && classifyGitCheckout(localPath) === 'git' && belongsToGitCheckout(localPath));
+}
+
 export async function prepareSharedSkillMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig): Promise<PreparedMutation> {
-  if (!['put_skill', 'delete_skill'].includes(row.operation) || row.target_kind !== 'skill_bundle' || row.protocol_version !== 2 || !row.intent) {
+  if (!['put_skill', 'delete_skill', 'put_skill_git', 'delete_skill_git'].includes(row.operation) || row.target_kind !== 'skill_bundle' || row.protocol_version !== 2 || !row.intent) {
     throw opError('unsupported_mutation_protocol', 'Unsupported shared skill publication target.',
       `Write request ${row.request_id} is not a shared-skill publication this gbrain can prepare; it was probably accepted by another gbrain version. Run gbrain upgrade on every host that serves this brain; the request stays journaled for inspection.`);
   }
@@ -485,7 +495,7 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
   await authorizeStoredRequest(engine, row);
   await assertStoredSkillCapability(engine, row.authority, 'skill_editor');
   await assertOwnerOnlySkillAuthority(engine, row.source_id, row.authority);
-  const { root } = await sourceRoot(engine, row.source_id, row.source_incarnation);
+  const { binding, root } = await sourceRoot(engine, row.source_id, row.source_incarnation);
   const [currentPack] = await engine.executeRaw<PackRow>('SELECT * FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [row.source_id, row.source_incarnation]);
   const keys = await headKeys(engine, row.source_id, row.source_incarnation, intent.pack_id);
   const inventory = packInventory(currentPack, keys, row.source_id);
@@ -510,7 +520,7 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
     const files = proposed ? proposed.files : rebuildDependentClosure(target.name, old!.files, replacement);
     const metadata = { ...(proposed ? proposed.metadata : old!.metadata), file_policy: files.map(f => ({ file_class: f.file_class, audience: f.audience })) };
     return { name: target.name, revision: randomUUID(), metadata,
-      deleted: target.name === intent.name && row.operation === 'delete_skill',
+      deleted: target.name === intent.name && canonicalSkillOperation(row.operation) === 'delete_skill',
       files };
   });
   // A request accepted before this check existed is checked here too, before it touches the checkout.
@@ -543,8 +553,16 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
     throw opError('invalid_params', 'The complete canonical publication exceeds the file-set bound.',
       `Request ${row.request_id} would write ${changedFiles.size + Object.keys(intent.extra_files).length + 1} files and ${totalBytes} bytes; one publication may write at most ${SHARED_SKILL_LIMITS.packFiles} files and ${SHARED_SKILL_LIMITS.bundleBytes} bytes. Split the shared-conventions edit into smaller changes and resubmit each with a new request_id.`);
   }
+  const gitBacked = isGitBackedSkillWorktree(binding.local_path);
+  if (isSkillGitOperation(row.operation) && !gitBacked) {
+    throw opError('source_changed', 'The canonical Git checkout is no longer present for this skill publication.',
+      `Source ${row.source_id}'s worktree is no longer a Git checkout after request ${row.request_id} was accepted, so nothing was published. Inspect git status on the brain host and resubmit with a new request_id.`,
+      { fix: ownerStatusFix(row.source_id) });
+  }
+  const baseOperation = canonicalSkillOperation(row.operation);
   return {
     target: 'skill_bundle', sourceExclusive: true, observedRevision: intent.expected_revision,
+    ...(gitBacked ? { gitCommit: { subject: `shared-skills: ${baseOperation} ${intent.pack_id}`, line: `pack=${intent.pack_id}` } } : {}),
     files: [...changedFiles].map(([path, file]) => ({ path: join(root, path), root, content: file ? Buffer.from(file.content, 'base64') : null,
       expectedBeforeHash: intent.before_hashes[path] ?? null })).concat([{ path: join(root, 'skillpack.json'), root,
         content: Buffer.from(manifestContent), expectedBeforeHash: intent.manifest_before_hash },

@@ -26,8 +26,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'fs';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { execFileSync } from '../spawn.ts';
+import { pgFirstHostPort } from '../pg-tls.ts';
 import { gbrainPath, loadConfig } from '../config.ts';
 import { getEffectiveNiceness } from './niceness.ts';
 import { VERSION } from '../../version.ts';
@@ -90,17 +91,65 @@ export function workerRegistryDir(): string {
  * Used to tag + filter registry entries so multiple DBs under one GBRAIN_HOME
  * don't cross-report.
  */
-export function currentBrainId(): string {
+function djb2Id(key: string): string {
+  let h = 5381;
+  for (let i = 0; i < key.length; i++) h = ((h << 5) + h + key.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+
+/**
+ * Canonicalize a database URL or path so cosmetic differences (query params,
+ * postgres:// vs postgresql://, default port 5432, host casing, trailing
+ * slash, or rotated passwords) map to the same brain_id (#9229).
+ */
+export function canonicalBrainKey(cfg: { database_url?: string; database_path?: string } | null | undefined): string {
+  const url = cfg?.database_url;
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'postgres:' || parsed.protocol === 'postgresql:') {
+        const rawUser = parsed.searchParams.get('user') ?? parsed.searchParams.get('username') ?? parsed.username;
+        const user = rawUser ? `${encodeURIComponent(rawUser)}@` : '';
+        const host = parsed.hostname.toLowerCase();
+        const queryPort = parsed.searchParams.get('port');
+        const port = parsed.port || (queryPort && /^\d+$/.test(queryPort) ? queryPort : '') || String(pgFirstHostPort(url)?.port ?? 5432);
+        const dbParam = parsed.searchParams.get('database');
+        const db = dbParam !== null ? `/${encodeURIComponent(dbParam)}` : (parsed.pathname || '/');
+        const behaviorParams = [...parsed.searchParams.entries()]
+          .filter(([k]) => k === 'options' || k === 'search_path' || k === 'currentSchema' || (!host && k === 'host'))
+          .sort(([a, av], [b, bv]) => (a === b ? av.localeCompare(bv) : a.localeCompare(b)));
+        const qs = behaviorParams.length ? `?${new URLSearchParams(behaviorParams).toString()}` : '';
+        if (!host) return `postgres://${user}${db}${qs}`;
+        return `postgres://${user}${host}:${port}${db}${qs}`;
+      }
+    } catch {
+      // Unparseable URL falls back to raw string.
+    }
+    return url;
+  }
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizing configured database_path purely to compute an in-memory brain_id hash; never used for filesystem I/O
+  if (cfg?.database_path) return resolve(cfg.database_path);
+  return 'default';
+}
+
+function currentBrainIds(): [string, string] {
   try {
     const cfg = loadConfig();
-    const key = cfg?.database_url ?? cfg?.database_path ?? 'default';
-    // Tiny non-crypto hash (djb2) — we only need a stable short discriminator.
-    let h = 5381;
-    for (let i = 0; i < key.length; i++) h = ((h << 5) + h + key.charCodeAt(i)) | 0;
-    return (h >>> 0).toString(36);
+    const canonical = djb2Id(canonicalBrainKey(cfg));
+    const legacy = djb2Id(cfg?.database_url ?? cfg?.database_path ?? 'default');
+    return [canonical, legacy];
   } catch {
-    return 'default';
+    return ['default', 'default'];
   }
+}
+
+export function currentBrainId(): string {
+  return currentBrainIds()[0];
+}
+
+/** Pre-#9229 raw-URL brain_id hash, used for backward-compatible lookup of live pre-upgrade workers/supervisors. */
+export function legacyBrainId(): string {
+  return currentBrainIds()[1];
 }
 
 function entryPath(pid: number): string {
@@ -254,7 +303,7 @@ export function readWorkers(
     throw new WorkerRegistryUnreadableError(dir, errno ?? 'unknown', e);
   }
 
-  const brainId = currentBrainId();
+  const acceptedBrainIds = new Set<string>(currentBrainIds());
   const live: LiveWorker[] = [];
 
   for (const f of files) {
@@ -274,7 +323,7 @@ export function readWorkers(
     }
 
     // Only this brain's workers (multi-DB under one GBRAIN_HOME).
-    if (entry.brain_id && entry.brain_id !== brainId) continue;
+    if (entry.brain_id && !acceptedBrainIds.has(entry.brain_id)) continue;
 
     // PID-reuse guard: if the live pid demonstrably started well after this
     // entry was written, the pid was recycled — don't report a stranger.

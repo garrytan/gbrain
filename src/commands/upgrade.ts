@@ -15,7 +15,7 @@ import { isThinClient, loadConfig, gbrainPath } from '../core/config.ts';
 import { clearSnooze, clearUpdateCache, currentReleaseChannel, writeJustUpgraded, writeSwapReceipt, type ReleaseChannel } from '../core/self-upgrade.ts';
 import { handleRestartOnly, preflightHostRestart } from './upgrade-restart.ts';
 import { resolveStableRelease } from '../core/stable-channel.ts';
-import { channelTarget, runUpgradeDryRun } from './upgrade-channel.ts';
+import { channelTarget, resolveAlphaChannelPin, runUpgradeDryRun, upstreamChannelPin } from './upgrade-channel.ts';
 export { parseChannelArg, resolveStableRelease } from '../core/stable-channel.ts';
 import { MOVEMENT_SUPERVISOR_STEP } from './movement-step.ts';
 import {
@@ -120,7 +120,7 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
       console.log('Upgrading via bun...');
       const bunGlobalRoot = resolveBunGlobalRoot();
       const pinned = await replacePinnedInstall(bunGlobalRoot, opts.targetVersion ?? null, { oldVersion, upgradeEnv, checkBunFloor, recovery, phase: 'pinned-reinstall' });
-      if (pinned) { if (pinned === 'refused') return; upgraded = pinned === 'installed'; break; }
+      if (pinned) { if (pinned === 'current') writeSwapReceipt({ outcome: 'not_installed', from: oldVersion, installed: oldVersion }); if (pinned === 'refused' || pinned === 'current') return; upgraded = pinned === 'installed'; break; }
       if (checkBunFloor && refuseForBunFloor(await readPackageTarget(globalGbrainSpec(bunGlobalRoot)), opts.targetVersion)) return;
       try {
         execFileSync('bun', ['update', BUN_BACKEND, 'gbrain'], { cwd: bunGlobalRoot, env: upgradeEnv, stdio: 'inherit', timeout: 120_000 });
@@ -326,7 +326,12 @@ function restartOntoNewBuild([gbrain, ...entry]: string[], stopMcp: boolean, new
  * release (remove, then add the tag). null when the install is not pinned, or a requested version is not published (#6662
  * then reports it after the no-op update).
  */
-async function replacePinnedInstall(globalRoot: string, requested: string | null, ctx: StableInstallContext): Promise<'installed' | 'failed' | 'refused' | null> {
+async function replacePinnedInstall(globalRoot: string, requested: string | null, ctx: StableInstallContext): Promise<'installed' | 'failed' | 'refused' | 'current' | null> {
+  const channelPin = upstreamChannelPin(globalGbrainSpec(globalRoot));
+  if (channelPin) {
+    const decision = resolveAlphaChannelPin(channelPin, requested, ctx.oldVersion, probeReleaseTag, latestPublishedVersion);
+    return decision.kind === 'replace' ? installStableRelease('bun', { version: decision.target, commit: '' }, ctx) : decision.kind;
+  }
   const pin = bunGlobalExactTagPin(globalRoot, true);
   const plan = pin ? planPinnedReinstall(requested, ctx.oldVersion) : null;
   if (!plan?.version || plan.unpublished) return null;
@@ -438,7 +443,12 @@ export async function readInstallTargetFloor(method: string, channel: ReleaseCha
     const link = detectBunLink();
     return link ? readBunLinkTarget(link.repoRoot).target : { ok: false, failedRead: 'the bun-link source clone could not be found' };
   }
-  return readPackageTarget(method === 'bun' ? globalGbrainSpec(resolveBunGlobalRoot()) : null);
+  const spec = method === 'bun' ? globalGbrainSpec(resolveBunGlobalRoot()) : null;
+  if (upstreamChannelPin(spec)) {
+    const version = latestPublishedVersion();
+    return version ? readPackageTarget(`github:${GBRAIN_GITHUB_REPO}#v${version}`) : { ok: false, failedRead: "the alpha channel's latest published release could not be resolved" };
+  }
+  return readPackageTarget(spec);
 }
 
 /**

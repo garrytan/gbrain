@@ -1619,7 +1619,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 19 link verbs)",
+            "message": "Active pack: gbrain-base-v2 v1.8.0 (29 types, 19 link verbs)",
             "name": "schema_pack_active",
             "priority": "hygiene",
             "status": "ok"
@@ -5754,7 +5754,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack gbrain-base-v2@1.7.0+c897d4c4 is current (no successor declared)",
+            "message": "Active pack gbrain-base-v2@1.8.0+10d9451c is current (no successor declared)",
             "name": "pack_upgrade_available",
             "priority": "hygiene",
             "status": "ok"
@@ -5762,7 +5762,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "5 distinct typed values (pack gbrain-base-v2 declares 28)",
+            "message": "5 distinct typed values (pack gbrain-base-v2 declares 29)",
             "name": "type_proliferation",
             "priority": "hygiene",
             "status": "ok"
@@ -7726,7 +7726,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 19 link verbs)",
+            "message": "Active pack: gbrain-base-v2 v1.8.0 (29 types, 19 link verbs)",
             "name": "schema_pack_active",
             "priority": "hygiene",
             "status": "ok"
@@ -11873,7 +11873,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack gbrain-base-v2@1.7.0+c897d4c4 is current (no successor declared)",
+            "message": "Active pack gbrain-base-v2@1.8.0+10d9451c is current (no successor declared)",
             "name": "pack_upgrade_available",
             "priority": "hygiene",
             "status": "ok"
@@ -11881,7 +11881,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "5 distinct typed values (pack gbrain-base-v2 declares 28)",
+            "message": "5 distinct typed values (pack gbrain-base-v2 declares 29)",
             "name": "type_proliferation",
             "priority": "hygiene",
             "status": "ok"
