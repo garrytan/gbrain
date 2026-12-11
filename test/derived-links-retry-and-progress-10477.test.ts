@@ -9,6 +9,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { replaceDerivedLinksBatchOrReplay, type DerivedLinkBatchItem } from '../src/core/derived-links.ts';
 import { PageRevisionConflictError } from '../src/core/page-state/types.ts';
 import { runExtract } from '../src/commands/extract.ts';
+import { compareWalkRef, filterResumedWalkRefs, seedPendingRetry, type ExtractDbLinksCheckpoint } from '../src/core/extract-db-progress.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 function item(slug: string): DerivedLinkBatchItem {
@@ -189,4 +190,32 @@ describe('extract all --source db cross-rerun links progress (#10477)', () => {
     await runExtract(run3Engine, ['all', '--source', 'db', '--json']);
     expect(run3Slugs.length).toBe(106);
   }, 120_000);
+
+  test('filterResumedWalkRefs uses deterministic JS code-unit order independent of DB collation and preserves seeded retry entries', () => {
+    const t = new Date('2026-12-01T00:00:00Z');
+    // Simulate glibc en_US.UTF-8 collation order ('notes/a' < 'notes/ab' < 'notes/a-z' < 'notes/B'), which disagrees with JS UTF-16 order.
+    const dbOrder = [
+      { source_id: 'default', slug: 'notes/a', updated_at: t },
+      { source_id: 'default', slug: 'notes/ab', updated_at: t },
+      { source_id: 'default', slug: 'notes/a-z', updated_at: t },
+      { source_id: 'default', slug: 'notes/B', updated_at: t },
+    ];
+    const firstPassOrder = filterResumedWalkRefs(dbOrder, null);
+    expect(firstPassOrder.map(r => r.slug)).toEqual(['notes/B', 'notes/a', 'notes/a-z', 'notes/ab']);
+    expect(compareWalkRef(firstPassOrder[0]!, firstPassOrder[1]!)).toBeLessThan(0);
+
+    // Interrupt after flushing index 1 ('notes/a') with 'notes/B' deferred to retry.
+    const cp: ExtractDbLinksCheckpoint = {
+      scope: 's',
+      readAt: '2026-12-01T00:00:01Z',
+      cursor: { source_id: 'default', slug: 'notes/a' },
+      retry: [{ source_id: 'default', slug: 'notes/B' }],
+    };
+    const resumed = new Map<string, string>();
+    const pending = filterResumedWalkRefs(dbOrder, cp, resumed);
+    expect(pending.map(r => r.slug)).toEqual(['notes/B', 'notes/a-z', 'notes/ab']);
+    expect([...resumed.keys()]).toEqual(['default\0notes/a']);
+    const seeded = seedPendingRetry(cp);
+    expect(seeded.has('default\0notes/B')).toBe(true);
+  });
 });

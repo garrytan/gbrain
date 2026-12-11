@@ -214,7 +214,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
         : undefined;
       // #9739 / #8638: only annotate rows expired by this transaction so retries never grow facts.context; keeps stored trust tier.
       if (reason && expiredAny) await withTrustKeep(tx, ['facts'], () => tx.executeRaw(`UPDATE facts SET context=concat_ws(' | ',NULLIF(context,''),$3::text)
-        WHERE source_id=$1 AND id=ANY($2::int[])`, [sourceId, expiredIds, `forgotten: ${reason}`]));
+        WHERE source_id=$1 AND id=ANY($2::bigint[])`, [sourceId, expiredIds, `forgotten: ${reason}`]));
       // Internal post-commit signal for local-only compiled-summary staleness warnings;
       // receiptFor() strips _affected_withdrawal unconditionally so remote/public receipts never see it.
       // Pages are capped at 32 slugs (~2 KiB max) to stay strictly inside the 16 KiB journal outcome reservation.

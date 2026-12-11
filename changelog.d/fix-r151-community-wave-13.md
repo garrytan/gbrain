@@ -2,7 +2,7 @@
 
 ### Fixed
 - Keep `forget` and `forget_fact` consistent when expiring live copies of a claim that already has an active withdrawal ledger row by bumping the withdrawal version, setting `expired` accurately, and annotating `facts.context` only for the rows expired by that transaction.
-- Interleave newest and oldest pending pages inside `extract_atoms` discovery queries so high-churn workspaces drain older backlogs without scanning full history or projecting `compiled_truth`.
+- Interleave newest and oldest pending pages inside `extract_atoms` discovery queries so high-churn workspaces drain older backlogs without loading `compiled_truth` or starving older pending pages.
 - Retry transient connection and DNS drops in derived link batch writes before replaying per-page, and persist cross-rerun progress for `gbrain extract all --source db` so interrupted walks resume cleanly while still re-extracting edited pages.
 - Guard Postgres derived-link writes with a bounded `lock_timeout` restored on completion (without running `pg_settings` queries on PGLite or Rust) and report contended pages as `skipped_lock_busy` instead of aborting the batch.
 - Run `scanPurgeTrailers` during `gbrain forget --purge --dry-run` and surface a non-retryable `reason_purge_scan_failed` error pointing to `gbrain sources status` and `gbrain sources set-path` when a source checkout path is missing or non-directory.

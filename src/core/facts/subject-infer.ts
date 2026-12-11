@@ -87,11 +87,11 @@ export async function isEntityInferenceEnabled(engine: BrainEngine): Promise<boo
 const ROLE_AND_TERM_TOKENS = new Set([
   'ceo', 'cfo', 'cto', 'coo', 'cmo', 'cpo', 'cro', 'ciso', 'cio', 'chro', 'cso', 'cdo', 'vp', 'svp', 'evp', 'avp', 'gm', 'pm', 'tpm', 'hr', 'qa', 'ops', 'sre', 'swe', 'dba',
   'api', 'sdk', 'ai', 'ml', 'llm', 'llms', 'rag', 'mcp', 'cli', 'ide', 'mvp', 'kpi', 'kpis', 'okr', 'okrs', 'arr', 'mrr', 'roi', 'cac', 'ltv', 'nps', 'csat', 'ebitda', 'gaap',
-  'ipo', 'loi', 'nda', 'rfp', 'rfi', 'rfq', 'sow', 'sla', 'msa', 'saas', 'b2b', 'b2c', 'b2g', 'd2c', 'gtm', 'plg', 'icp', 'tam', 'smb', 'esg', 'r&d', 'p&l', 'm&a',
-  'soc2', 'hipaa', 'gdpr', 'pii', 'sso', 'mfa', 'rbac', 'jwt', 'sql', 'csv', 'pdf', 'json', 'yaml', 'html', 'css', 'http', 'https', 'dns', 'tls', 'ssl', 'vpn', 'ssh', 'url', 'uri', 'uuid',
-  'devops', 'finops', 'revops', 'secops', 'mlops', 'cpu', 'gpu', 'ram', 'ssd', 'ci', 'cd',
-  'pr', 'ui', 'ux', 'q1', 'q2', 'q3', 'q4', 'h1', 'h2', 'fy', 'yoy', 'mom', 'qoq', 'ytd', 'mtd',
-  'eod', 'eow', 'eta', 'pto', 'ooo', 'wfh', 'asap', 'faq', 'fyi', 'rsvp', 'tldr', 'aka', 'etc', 'diy', 'tbd', 'n/a',
+  'ipo', 'loi', 'nda', 'rfp', 'rfi', 'rfq', 'sow', 'sla', 'msa', 'saas', 'b2b', 'b2c', 'b2g', 'd2c', 'gtm', 'plg', 'icp', 'smb', 'esg', 'r&d', 'p&l', 'm&a',
+  'soc2', 'hipaa', 'gdpr', 'pii', 'sso', 'mfa', 'rbac', 'jwt', 'sql', 'csv', 'pdf', 'json', 'yaml', 'html', 'css', 'http', 'https', 'dns', 'tls', 'ssl', 'vpn', 'ssh', 'url', 'uuid',
+  'devops', 'finops', 'revops', 'secops', 'mlops', 'cpu', 'gpu', 'ssd', 'ci',
+  'pr', 'ui', 'ux', 'q1', 'q2', 'q3', 'q4', 'h1', 'h2', 'fy', 'yoy', 'qoq', 'ytd', 'mtd',
+  'eod', 'eow', 'pto', 'ooo', 'wfh', 'asap', 'faq', 'fyi', 'rsvp', 'tldr', 'etc', 'diy', 'tbd', 'n/a',
 ]);
 
 export const NON_NAME_TOKENS_ENV_VAR = 'GBRAIN_FACTS_NON_NAME_TOKENS';

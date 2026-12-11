@@ -68,6 +68,22 @@ describe('mention link-syntax & balanced-paren URL masking (#9741)', () => {
     ]);
   });
 
+  test('handles emoji UTF-16 offsets, apostrophes in markdown link URLs, and linear time on unclosed delimiters', () => {
+    expect(scan('🚀 see https://example.com/Widget_Co')).toEqual([]);
+    const piped = 'See [[🚀/p|Acme Example]] today.';
+    expect(scan(piped).map(h => [h.slug, h.offset])).toEqual([
+      ['projects/acme-example', piped.indexOf('Acme Example')],
+    ]);
+    const apos = "(see [bio](people/O'Brien.md) — Acme Example's team)";
+    expect(scan(apos).map(h => [h.slug, h.offset])).toEqual([
+      ['projects/acme-example', apos.indexOf('Acme Example')],
+    ]);
+    const t0 = performance.now();
+    expect(scan('[['.repeat(30_000) + ' ' + ']('.repeat(30_000))).toEqual([]);
+    // gstack-timing-ok: regression guard proving O(N) linear time vs quadratic blowup on unclosed delimiters
+    expect(performance.now() - t0).toBeLessThan(1_000);
+  });
+
   test('MENTION_EXTRACTOR_VERSION is bumped to 8 in versions.ts and re-exported without shadowing', () => {
     expect(CANONICAL_VERSION).toBe(8);
     expect(PASS_VERSION).toBe(CANONICAL_VERSION);
@@ -166,5 +182,18 @@ for (const backend of testBackends()) describe(`mention prefilter round trips ($
         WHERE f.slug = 'notes/n1' AND l.link_source = 'mentions' ORDER BY t.slug`,
     );
     expect(linked.map(r => r.slug)).toEqual(['companies/nova-a', 'companies/nova-b', 'companies/nova-c']);
+
+    // Overlapping names across two sources (source A adds "Orbit Labs", source B adds "Orbit") both invalidate matching pages.
+    await page(engine, 'notes/overlap', 'note', 'Overlap', 'Spoke with Orbit Labs and Orbit today.', { sourceId: 'default' });
+    await runMentionPass(engine);
+    await page(engine, 'companies/orbit-labs', 'company', 'Orbit Labs', 'Labs.', { sourceId: 'src-a' });
+    await page(engine, 'companies/orbit', 'company', 'Orbit', 'Core.', { sourceId: 'src-b' });
+    const overlapPass = await runMentionPass(engine);
+    expect(overlapPass.state).toBe('complete');
+    const overlapLinks = await engine.executeRaw<{ slug: string }>(
+      `SELECT t.slug FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id
+        WHERE f.slug = 'notes/overlap' AND l.link_source = 'mentions' ORDER BY t.slug`,
+    );
+    expect(overlapLinks.map(r => r.slug)).toEqual(['companies/orbit', 'companies/orbit-labs']);
   }, 60_000);
 });

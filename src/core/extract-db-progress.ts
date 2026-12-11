@@ -81,14 +81,31 @@ export async function clearExtractDbLinksCheckpoint(engine: Pick<BrainEngine, 'u
   await engine.unsetConfig(EXTRACT_DB_LINKS_PROGRESS_KEY).catch(() => undefined);
 }
 
+/** Deterministic JS code-unit order shared by the walk and cursor comparison regardless of DB collation. */
+export function compareWalkRef(
+  a: { source_id: string; slug: string },
+  b: { source_id: string; slug: string },
+): number {
+  if (a.source_id !== b.source_id) return a.source_id < b.source_id ? -1 : 1;
+  if (a.slug !== b.slug) return a.slug < b.slug ? -1 : 1;
+  return 0;
+}
+
+export function seedPendingRetry(
+  checkpoint: ExtractDbLinksCheckpoint | null,
+): Map<string, { source_id: string; slug: string }> {
+  const map = new Map<string, { source_id: string; slug: string }>();
+  for (const r of checkpoint?.retry ?? []) map.set(`${r.source_id}\0${r.slug}`, r);
+  return map;
+}
+
 /** True when `ref` was cleanly completed in an earlier interrupted run and has not been modified since. */
 export function isRefCoveredByCheckpoint(
   ref: { source_id: string; slug: string; updated_at: Date },
   checkpoint: ExtractDbLinksCheckpoint,
   retryKeys: ReadonlySet<string>,
 ): boolean {
-  const { source_id: curSrc, slug: curSlug } = checkpoint.cursor;
-  if (ref.source_id > curSrc || (ref.source_id === curSrc && ref.slug > curSlug)) return false;
+  if (compareWalkRef(ref, checkpoint.cursor) > 0) return false;
   if (retryKeys.has(`${ref.source_id}\0${ref.slug}`)) return false;
   return ref.updated_at.getTime() <= Date.parse(checkpoint.readAt);
 }
@@ -98,10 +115,11 @@ export function filterResumedWalkRefs<T extends { source_id: string; slug: strin
   checkpoint: ExtractDbLinksCheckpoint | null,
   resumedLinks?: Map<string, string>,
 ): T[] {
-  if (!checkpoint) return [...refs];
+  const ordered = [...refs].sort(compareWalkRef);
+  if (!checkpoint) return ordered;
   const retryKeys = new Set(checkpoint.retry.map(r => `${r.source_id}\0${r.slug}`));
   const pending: T[] = [];
-  for (const ref of refs) {
+  for (const ref of ordered) {
     if (isRefCoveredByCheckpoint(ref, checkpoint, retryKeys)) {
       resumedLinks?.set(`${ref.source_id}\0${ref.slug}`, checkpoint.readAt);
     } else {

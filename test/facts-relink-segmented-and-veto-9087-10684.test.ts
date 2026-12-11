@@ -106,6 +106,12 @@ for (const backend of testBackends()) describe(`facts relink segmented pages & v
     expect(dryWithTokens.linked).toBe(1);
     expect(dryWithTokens.linked_by_tier.mention).toBe(1);
 
+    // Common personal/kinship names like Ram and Mom still veto mention relinking when no page exists.
+    const ramVeto = await inferFactSubject(engine, 'default', { fact: 'Ram met Acme Example yesterday.', mode: 'relink' });
+    expect(ramVeto).toMatchObject({ slug: null, reason: 'ambiguous', vetoed_by: ['Ram'] });
+    const momVeto = await inferFactSubject(engine, 'default', { fact: 'Mom called Acme Example yesterday.', mode: 'relink' });
+    expect(momVeto).toMatchObject({ slug: null, reason: 'ambiguous', vetoed_by: ['Mom'] });
+
     // If a real entity page actually exists for ZXQ, resolution runs first and it STILL competes!
     await engine.putPage('companies/zxq', { type: 'company', title: 'ZXQ', compiled_truth: '# ZXQ', timeline: '', frontmatter: {} });
     const realPage = await inferFactSubject(engine, 'default', { fact: 'Acme Example passed the ZXQ audit.', mode: 'relink' });

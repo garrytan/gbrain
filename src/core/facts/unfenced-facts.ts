@@ -72,7 +72,7 @@ import { assertLifetimeIdHeadroom } from '../persistence/journal.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { maintenancePreflight, planFactFenceAdoption, submitFactFenceAdoption, submitPlannedFactFenceAdoption, type HeldDrop, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
-import { segmentedBodyMatchesFile } from '../page-body/segment-facts.ts';
+
 import { pageBodyOverCeilingError } from '../page-body/page-shape.ts';
 import { segmentedOverCeiling, wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { resolveFactWriteTarget } from '../persistence/fact-write-target.ts';
@@ -84,6 +84,7 @@ import { UNBOUND_WRITE_KEY } from '../persistence/unbound-source.ts';
 import { contentHash } from '../utils.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody } from './file-body-guard.ts';
+import { segmentedBodyMatchesFile } from '../page-body/segment-facts.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { commitFactFenceFile, gitPathState } from './fence-write.ts';
 import { isOwnedClone } from '../url-clone.ts';
@@ -689,35 +690,59 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
     const stored = page && await readStoredBody(engine, sourceId, entitySlug);
     if (!page || !stored) { outcome.skipped_no_page += group.length; return; }
     if (bodyUnread(page)) {
-      // #9740: enforce the 24 MiB whole-body ceiling explicitly, compare the segmented body with the disk file,
-      // then publish through the coordinator (preserving segmented storage) and mirror the updated fence back to disk.
+      // #9740: enforce the 24 MiB whole-body ceiling, materialize one snapshot so drift comparison and OCC expectedRevision
+      // refer to the exact same revision, validate the staged .tmp file before DB adoption, and abort cleanly on mid-write drift.
       if (segmentedOverCeiling(page)) throw pageBodyOverCeilingError(page, 'extract_facts');
-      if (await segmentedBodyMatchesFile(engine, page, filePath) !== 'fresh') {
+      const snapshot = await engine.readPageSnapshot(entitySlug, { sourceId });
+      if (!snapshot) { outcome.skipped_no_page += group.length; return; }
+      if (segmentedOverCeiling(snapshot.page)) throw pageBodyOverCeilingError(snapshot.page, 'extract_facts');
+      if (await segmentedBodyMatchesFile(engine, snapshot.page, filePath) !== 'fresh') {
         outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before'));
         return;
       }
-      const snapshot = await wholeBodySnapshot(engine, await engine.readPageSnapshot(entitySlug, { sourceId }), 'extract_facts');
-      if (!snapshot) { outcome.skipped_no_page += group.length; return; }
+      const confirmed = await engine.readPageSnapshot(entitySlug, { sourceId });
+      if (!confirmed || confirmed.revision !== snapshot.revision) {
+        outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before'));
+        return;
+      }
       const planned = await planFence(engine, sourceId, entitySlug, bytes, group);
       if ('warnings' in planned) { outcome.failed_pages.push(`${entitySlug} (${planned.warnings.join('; ')})`); return; }
       recordUnadoptable(outcome, entitySlug, planned.rejected);
       if (planned.assignments.length === 0) return;
       const durable = isDurabilityHardened(writeRoot);
       const prewrite = durable ? gitPathState(writeRoot, filePath) : 'clean';
-      assertPersistenceAccepting(engine);
-      if (!currentVerifiedLocalWriter()) await registerLocalWriter(engine, 'cli');
-      const writer = await submissionAuthority({ engine, remote: false, sourceId } as OperationContext, 'submit_job', sourceId, snapshot.sourceIncarnation, 'maintenance');
-      await submitFactFenceAdoption(engine, { writer, binding: null }, entitySlug, { content: planned.body, expectedRevision: snapshot.revision,
-        assignments: planned.assignments.map(a => ({ id: Number(a.id), row_num: a.row_num })), file: false });
-      assertSourceFilesystemActive();
-      if (readFileSync(filePath, 'utf-8') === bytes) {
-        const tmpPath = `${filePath}.tmp`;
-        writeFileSync(tmpPath, planned.body, 'utf-8');
-        renameSync(tmpPath, filePath);
-        if (durable) await commitFactFenceFile(writeRoot, filePath, entitySlug, sourceId, prewrite);
-      } else {
-        outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'during'));
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      writeFileSync(tmpPath, planned.body, 'utf-8');
+      const tmpBody = readFileSync(tmpPath, 'utf-8');
+      const parsed = parseFactsFence(tmpBody);
+      if (parsed.warnings.length > 0) {
+        outcome.failed_pages.push(`${entitySlug} (${parsed.warnings.join('; ')})`);
+        return;
       }
+      try {
+        assertSourceFilesystemActive();
+        if (readFileSync(filePath, 'utf-8') !== bytes) {
+          rmSync(tmpPath, { force: true });
+          outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'during'));
+          return;
+        }
+        assertPersistenceAccepting(engine);
+        if (!currentVerifiedLocalWriter()) await registerLocalWriter(engine, 'cli');
+        const writer = await submissionAuthority({ engine, remote: false, sourceId } as OperationContext, 'submit_job', sourceId, snapshot.sourceIncarnation, 'maintenance');
+        await submitFactFenceAdoption(engine, { writer, binding: null }, entitySlug, { content: tmpBody, expectedRevision: snapshot.revision,
+          assignments: planned.assignments.map(a => ({ id: Number(a.id), row_num: a.row_num })), file: false });
+        assertSourceFilesystemActive();
+        if (readFileSync(filePath, 'utf-8') !== bytes) {
+          rmSync(tmpPath, { force: true });
+          outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'during'));
+          return;
+        }
+        renameSync(tmpPath, filePath);
+      } catch (err) {
+        rmSync(tmpPath, { force: true });
+        throw err;
+      }
+      if (durable) await commitFactFenceFile(writeRoot, filePath, entitySlug, sourceId, prewrite);
       outcome.fenced += planned.assignments.length;
       outcome.pages_touched += 1;
       outcome.fenced_slugs.push(entitySlug);

@@ -942,15 +942,18 @@ function hasKatakanaMatchBoundary(
  *   - Bare URLs (`https://...`, `http://...`, `www....`) -> handles balanced parentheses
  */
 function maskLinkSyntax(text: string): string {
-  const chars = Array.from(text);
+  // Iterate UTF-16 code units so indices stay 1-to-1 with text.slice and Mention.offset even around surrogate pairs/emoji.
+  const chars = text.split('');
   const len = chars.length;
   const blankRange = (start: number, end: number) => {
     for (let k = start; k < end; k++) if (chars[k] !== '\n') chars[k] = ' ';
   };
+  let noBracketCloseUntil = -1;
+  let noParenCloseUntil = -1;
   let i = 0;
   while (i < len) {
-    // 1. Wikilinks: [[target]] or [[target|display]] on a single line.
-    if (chars[i] === '[' && i + 1 < len && chars[i + 1] === '[') {
+    // 1. Wikilinks: [[target]] or [[target|display]] on a single line (O(N): cache failed scan to EOL).
+    if (chars[i] === '[' && i + 1 < len && chars[i + 1] === '[' && i >= noBracketCloseUntil) {
       let j = i + 2;
       let pipe = -1;
       let closed = -1;
@@ -969,9 +972,10 @@ function maskLinkSyntax(text: string): string {
         }
         continue;
       }
+      noBracketCloseUntil = j;
     }
-    // 2. Markdown link/image destination: ](...) with balanced parens and optional <...> / quoted title.
-    if (chars[i] === ']' && i + 1 < len && chars[i + 1] === '(') {
+    // 2. Markdown link/image destination: ](...) with balanced parens and optional <...> / whitespace-preceded quoted title.
+    if (chars[i] === ']' && i + 1 < len && chars[i + 1] === '(' && i >= noParenCloseUntil) {
       let j = i + 2;
       let depth = 1;
       let inAngle = false;
@@ -985,7 +989,7 @@ function maskLinkSyntax(text: string): string {
           if (ch === '>') inAngle = false;
         } else if (ch === '<' && j === i + 2) {
           inAngle = true;
-        } else if (ch === '"' || ch === "'") {
+        } else if ((ch === '"' || ch === "'") && j > i + 2 && /\s/.test(chars[j - 1]!)) {
           quote = ch;
         } else if (ch === '(') {
           depth++;
@@ -999,6 +1003,7 @@ function maskLinkSyntax(text: string): string {
         i = j;
         continue;
       }
+      noParenCloseUntil = j;
     }
     // 3. Bare URLs: https://..., http://..., www.... with balanced parentheses.
     if ((i === 0 || !/[A-Za-z0-9_]/.test(chars[i - 1]!)) && (chars[i] === 'h' || chars[i] === 'H' || chars[i] === 'w' || chars[i] === 'W')) {

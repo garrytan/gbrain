@@ -54,7 +54,7 @@ import { collectWantedLinks, isWantedPagesEnabled, wantedReadAt } from '../core/
 import { readLineGrammarSettings, statedRelationTypes } from '../core/line-grammar.ts';
 import { effectiveLinkExtractorWatermark, linkExtractorWatermarkFor } from '../core/link-extraction-watermark.ts';
 import { concurrentWriteSkipLine, replaceDerivedLinksBatchOrReplay, replaceDerivedLinksDeferringConflicts, settingsChangedSkipLine, unknownSourceSkipLine, type DerivedLinkBatchItem, type UnknownSourceSkip } from '../core/derived-links.ts';
-import { clearExtractDbLinksCheckpoint, extractDbLinksScope, filterResumedWalkRefs, loadExtractDbLinksCheckpoint, saveExtractDbLinksCheckpoint } from '../core/extract-db-progress.ts';
+import { clearExtractDbLinksCheckpoint, compareWalkRef, extractDbLinksScope, filterResumedWalkRefs, loadExtractDbLinksCheckpoint, saveExtractDbLinksCheckpoint, seedPendingRetry } from '../core/extract-db-progress.ts';
 import { pageSnapshotKey } from '../core/page-snapshot-batch.ts';
 import { PageRevisionConflictError, type PageSnapshot } from '../core/page-state/types.ts';
 import { LostWrites, extractionWrite, timelineSnapshotRefs } from '../core/extract-watermark.ts';
@@ -1967,7 +1967,7 @@ async function extractLinksFromDB(
   const checkpoint = progressScope ? await loadExtractDbLinksCheckpoint(engine, progressScope) : null;
   const activeRefs = filterResumedWalkRefs(walkRefs, checkpoint, opts?.resumedLinks);
   const checkpointReadAt = checkpoint?.readAt ?? readAt;
-  const checkpointRetry: Array<{ source_id: string; slug: string }> = [];
+  const pendingRetry = seedPendingRetry(checkpoint);
   let checkpointCursor = checkpoint?.cursor ?? null;
   let skippedSettingsChanged = 0, skippedConcurrentWrite = 0, skippedLockBusy = 0;
   const unknownSource: UnknownSourceSkip[] = [];
@@ -1982,16 +1982,16 @@ async function extractLinksFromDB(
       if (jsonMode) process.stderr.write(JSON.stringify({ event: 'batch_error', size: item.links.length, code: 'graph_write_failed' }) + '\n');
     });
     writes.forEach(({ slug, source_id, item }, i) => {
-      const written = results[i];
-      if (written === 'settings_changed') { skippedSettingsChanged++; checkpointRetry.push({ source_id, slug }); }
-      else if (written === 'concurrent_write') { skippedConcurrentWrite++; checkpointRetry.push({ source_id, slug }); }
-      else if (written === 'lock_busy') { skippedLockBusy++; checkpointRetry.push({ source_id, slug }); }
-      else if ('unknownSource' in written) { unknownSource.push({ slug, source_id, missing_source: written.unknownSource }); checkpointRetry.push({ source_id, slug }); }
-      else { created += written.created; processed++; if (!dryRun) opts?.completed?.add(extractCompletionKey(source_id, slug, item.origin.expectedRevision)); }
-      if (!checkpointCursor || source_id > checkpointCursor.source_id || (source_id === checkpointCursor.source_id && slug > checkpointCursor.slug)) checkpointCursor = { source_id, slug };
+      const written = results[i], key = `${source_id}\0${slug}`;
+      if (written === 'settings_changed') { skippedSettingsChanged++; pendingRetry.set(key, { source_id, slug }); }
+      else if (written === 'concurrent_write') { skippedConcurrentWrite++; pendingRetry.set(key, { source_id, slug }); }
+      else if (written === 'lock_busy') { skippedLockBusy++; pendingRetry.set(key, { source_id, slug }); }
+      else if ('unknownSource' in written) { unknownSource.push({ slug, source_id, missing_source: written.unknownSource }); pendingRetry.set(key, { source_id, slug }); }
+      else { pendingRetry.delete(key); created += written.created; processed++; if (!dryRun) opts?.completed?.add(extractCompletionKey(source_id, slug, item.origin.expectedRevision)); }
+      if (!checkpointCursor || compareWalkRef({ source_id, slug }, checkpointCursor) > 0) checkpointCursor = { source_id, slug };
       progress.tick(1);
     });
-    if (progressScope && checkpointCursor) await saveExtractDbLinksCheckpoint(engine, { scope: progressScope, readAt: checkpointReadAt, cursor: checkpointCursor, retry: checkpointRetry });
+    if (progressScope && checkpointCursor) await saveExtractDbLinksCheckpoint(engine, { scope: progressScope, readAt: checkpointReadAt, cursor: checkpointCursor, retry: [...pendingRetry.values()] });
   }
   let snapshotBatch = { start: 0, covered: 0, snapshots: new Map<string, PageSnapshot>() };
   let wantedPages = false;
@@ -2031,7 +2031,7 @@ async function extractLinksFromDB(
         { ...linkOpts, temporal: true })
       : await extractPageLinks(slug, page.compiled_truth + '\n' + page.timeline, page.frontmatter, page.type, resolver, linkOpts);
     unresolved.push(...extracted.unresolved);
-    if (!extracted.attendanceComplete) { skippedAttendanceIncomplete++; checkpointRetry.push({ source_id, slug }); continue; }
+    if (!extracted.attendanceComplete) { skippedAttendanceIncomplete++; pendingRetry.set(`${source_id}\0${slug}`, { source_id, slug }); continue; }
 
     for (const c of extracted.candidates) {
       // v0.32.8 F10 cross-source link resolution, extracted to the shared pure

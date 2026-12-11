@@ -459,8 +459,9 @@ export async function pagesMatchingNames(
   allowCrossSource: boolean,
   deadline: number,
   scopeAllSources = false,
-  onMatch?: (pageId: number, hits: Mention[] | 'segmented') => void,
+  onSqlRow?: (row: { id: number; slug: string; source_id: string; body_storage: string; body: string }) => void,
 ): Promise<{ ids: number[]; through: number | null }> {
+  if (added.size === 0) return { ids: [], through: null };
   const out: number[] = [];
   const names = [...added.values()].flat().map(e => e.tokens.filter(t => /^[\x20-\x7e]+$/.test(t)));
   const ascii = names.length > 0 && names.every(tokens => tokens.length > 0);
@@ -505,9 +506,10 @@ export async function pagesMatchingNames(
     if (!rows.length) break;
     for (const r of rows) {
       if (r.body === null) continue;
-      if (r.body_storage === 'segmented') { out.push(Number(r.id)); onMatch?.(Number(r.id), 'segmented'); continue; }
+      if (onSqlRow) { onSqlRow({ id: Number(r.id), slug: r.slug, source_id: r.source_id, body_storage: r.body_storage, body: r.body }); continue; }
+      if (r.body_storage === 'segmented') { out.push(Number(r.id)); continue; }
       const hits = findMentionedEntities(r.body, added, { fromSlug: r.slug, fromSourceId: r.source_id, allowCrossSource });
-      if (hits.length) { out.push(Number(r.id)); onMatch?.(Number(r.id), hits); }
+      if (hits.length) out.push(Number(r.id));
     }
     if (ascii) {
       after = Number(rows[0]!.window_max_id ?? rows[rows.length - 1]!.id);
@@ -622,13 +624,22 @@ async function saveAllEntries(
     const mergedAdded = crossDiffs.flatMap(d => d.added);
     const mergedRemoved = crossDiffs.flatMap(d => d.removed);
     const scanDeadline = deadline === Infinity ? Infinity : Date.now() + Math.max(0, deadline - Date.now()) / 2;
-    for (const d of crossDiffs) sharedMatched.set(d.sourceId, { ids: new Set(), through: null });
-    const { through } = await pagesMatchingNames(engine, allSources, scanGazetteer(gazetteer, mergedAdded, mergedRemoved), true, scanDeadline, true, (pageId, hits) => {
-      if (hits === 'segmented') {
-        for (const entry of sharedMatched.values()) entry.ids.add(pageId);
+    const perSourceGaz = crossDiffs.map(d => ({
+      sourceId: d.sourceId,
+      gaz: scanGazetteer(gazetteer, d.added, d.removed),
+      ids: new Set<number>(),
+    }));
+    for (const entry of perSourceGaz) sharedMatched.set(entry.sourceId, { ids: entry.ids, through: null });
+    const { through } = await pagesMatchingNames(engine, allSources, scanGazetteer(gazetteer, mergedAdded, mergedRemoved), true, scanDeadline, true, row => {
+      if (row.body_storage === 'segmented') {
+        for (const entry of perSourceGaz) entry.ids.add(row.id);
         return;
       }
-      for (const h of hits) sharedMatched.get(h.source_id)?.ids.add(pageId);
+      for (const entry of perSourceGaz) {
+        if (entry.gaz.size > 0 && findMentionedEntities(row.body, entry.gaz, { fromSlug: row.slug, fromSourceId: row.source_id, allowCrossSource: true }).length) {
+          entry.ids.add(row.id);
+        }
+      }
     });
     for (const entry of sharedMatched.values()) entry.through = through;
   }
