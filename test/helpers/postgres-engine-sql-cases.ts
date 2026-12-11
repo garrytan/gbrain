@@ -764,6 +764,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'readReplacementTarget': OOS.part5_facts_trust, 'readFactForForget': OOS.part5_facts_trust,
   'pruneHoldingPageVersions': OOS.helper, 'countPageVersionRows': OOS.helper,
   'part7FactsSql': OOS.helper, 'factsPurgeRaw': OOS.helper,
+  '_part7bSql': OOS.helper,
 
   "writeManualLinkTransitions": "out-of-scope:links (member=writeManualLinkTransitions; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",
   "writeLinkRelationshipState": "out-of-scope:links (member=writeLinkRelationshipState; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",
