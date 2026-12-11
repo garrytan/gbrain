@@ -140,7 +140,7 @@ parityTest('the persistence reads find a spent batch request, list its pending m
   const noCounters = await e.readPrincipalCounters('p71a-no-such-counter');
   expect(spent?.request_id).toBe(requestId); expect(sameDigest).toBeNull(); expect(otherPrincipal).toBeNull();
   expect(pending).toHaveLength(1); expect(pending[0]!.request_id).toBe(requestId); expect(noPending).toEqual([]);
-  expect(stored).toEqual({ generation: 'gen-1', attempt: 2, rows: [] }); expect(noStored).toBeNull(); expect(noCounters).toBeNull();
+  expect(stored as unknown).toEqual({ generation: 'gen-1', attempt: 2, rows: [] }); expect(noStored).toBeNull(); expect(noCounters).toBeNull();
   return { spent: spent?.request_id, sameDigest, otherPrincipal, pending: pending.map(r => ({ request_id: r.request_id, state: r.state, error_code: r.error_code, members: r.members })), noPending, stored, noStored,
     counters: counters && { outstanding: Number(counters.outstanding_count), bytes: Number(counters.terminal_bytes), lifetime: Number(counters.lifetime_ids) }, noCounters };
 }));
