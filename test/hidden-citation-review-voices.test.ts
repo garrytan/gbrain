@@ -8,7 +8,7 @@
  *   the fan-out's own alias search does not find a page that names the alias only in a hidden citation. The vector
  *   path of the same rule is in hidden-citation-alias-vector.serial.test.ts.
  * - A room mark is judged on the citations in the delivered body: when the reader sees a quotation the room's members
- *   cannot read, the page is not marked readable for the room.
+ *   cannot read, the page is not marked readable for the room, segmented pages included; a late judgment is unknown.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -23,6 +23,8 @@ import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/privat
 import { scanCitations, unitSources } from '../src/core/timeline-source-blocks.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
+import { __setRoomDeadlineForTests } from '../src/core/access/room.ts';
+import { importSegmented, pageContent } from './helpers/segmented-privacy-fixture.ts';
 
 const OWNER = 'owner-example';
 const UNLISTED = 'unlisted-example';
@@ -130,4 +132,28 @@ for (const kind of testBackends()) {
     // Control: a page with no hidden citation is readable for the same room.
     expect((await read('tickets/voices-stoat')).room_access.readable).toBe(true);
   }, 120_000);
+
+  test(`a segmented page is not marked able to read a quotation its members cannot read, and a late check is never readable (${kind})`, async () => {
+    const prose = ('Segmented freight prose line. '.repeat(40) + '\n\n').repeat(1400);
+    await importSegmented(engine, 'notes/voices-seg-quote', pageContent(`Segmented freight notes.\n\nCopper Stoat segmented renewal.\nPer the call. [Source: ${HIDDEN}, 2026-01-04]\n\n${prose}`));
+    await importSegmented(engine, 'notes/voices-seg-plain', pageContent(`Segmented plain notes.\n\n${prose}`));
+    const read = async (slug: string) => {
+      const out = await dispatchToolCall(engine, 'get_page', { slug },
+        { remote: true, transport: 'http', auth: owner, sourceId: 'default', takesHoldersAllowList: ['world'], room: { header: UNLISTED } } as never);
+      expect(out.isError ?? false).toBe(false);
+      return JSON.parse(out.content[0]!.text) as { room_access: { readable: unknown; reason?: string } } & Record<string, unknown>;
+    };
+    const quoted = await read('notes/voices-seg-quote');
+    // The owner reads the cited page, so the window holding the quotation is delivered.
+    expect(JSON.stringify(quoted)).toContain('Copper Stoat segmented renewal.');
+    expect(quoted.room_access.readable).toBe(false);
+    // Control: a segmented page with no hidden citation is readable for the same room.
+    expect((await read('notes/voices-seg-plain')).room_access.readable).toBe(true);
+    // A judgment that misses the room deadline fails closed: unknown, never readable.
+    __setRoomDeadlineForTests({ ms: 1, delay: () => new Promise(r => setTimeout(r, 50)) });
+    try {
+      const late = await read('notes/voices-seg-quote');
+      expect(late.room_access).toEqual({ readable: 'unknown', reason: 'deadline' });
+    } finally { __setRoomDeadlineForTests(null); }
+  }, 180_000);
 }
