@@ -314,6 +314,25 @@ for (const kind of testBackends()) {
       });
     }, 300_000);
 
+    test(`capy-r17 (4), Capy 01M9GRFTXHMGEBDG5W41CXDD4N: past 64K, a sourceless dash bullet reads as no citation and only a pipe bullet stays fail-closed (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // Capy's shapes, each longer than the 64K line head: dash bullets that name no source, and a pipe bullet
+        // with no source delimiter anywhere. Only a separator that holds '|' can still start a source past the head.
+        const emDash = `- **2026-01-01** — EM_DASH_SOURCELESS ${'e'.repeat(PAST_HEAD)}`;
+        const enDash = `- **2026-01-01** – EN_DASH_SOURCELESS ${'n'.repeat(PAST_HEAD)}`;
+        const pipe = `- **2026-01-01** | PIPE_NO_DELIMITER ${'p'.repeat(PAST_HEAD)}`;
+        const truth = `Intro\n${emDash}\n${enDash}\n${pipe}\nTail line.\n`;
+        const { id } = await createSegmentedPage(engine, { slug: 'notes/sourceless-long', truth });
+        const snap = (await engine.readPageSnapshot('notes/sourceless-long', { sourceId: 'default' }))!;
+        const streamed = await segmentedHiddenCitationLineTexts(engine, 'default', { id, generation: snap.bodyGeneration! }, async () => true);
+        // The pipe bullet's delimiter could sit past the head, so its head alone is judged hidden; the dash bullets never.
+        expect([...streamed]).toEqual([pipe.slice(0, CITATION_LINE_HEAD_CHARS)]);
+        expect((await hiddenCitationLineTexts(`Intro\n${emDash}\n${enDash}\nTail line.\n`, async () => true)).size).toBe(0);
+        // The receipts of a segmented page holding the dash bullets keep the real diff, as the same page inline does.
+        await expectRealReceiptsInlineAndSegmented('notes/sourceless-dash', `${emDash}\n${enDash}\n`);
+      });
+    }, 300_000);
+
     test(`finding 1, Capy pipe: a bare separator run is no open pipe head and keeps the real receipt diff, inline and segmented alike (${kind})`, async () => {
       await fixture(kind, async () => {
         // A run of pipes or dashes, then text: no date, so the whole-body grammar reads no citation at any length.
