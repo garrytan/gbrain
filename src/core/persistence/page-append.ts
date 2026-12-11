@@ -20,7 +20,7 @@
  * which mines those bytes alone (#7122, effect-links.ts); timeline rows and fence projections of the appended text follow
  * PR 4's incremental derivation.
  */
-import { normalizeSlug } from '../utils.ts';
+import { normalizeSlug, withStoredSlug } from '../utils.ts';
 import { createHash } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import type { BrainEngine } from '../engine.ts';
@@ -54,6 +54,8 @@ import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, type RegionTail } from '../page-body/tail-digest.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { pageIdentityError } from './page-identity.ts';
+import { remoteTargetUnreadable } from './page-visibility.ts';
+import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { remoteLinkHint } from './page-advisories.ts';
 import { applySegmentedBody, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { StreamedFileContent } from './large-file.ts';
@@ -178,13 +180,31 @@ export async function admitPageAppend(ctx: OperationContext, input: AppendPageIn
   } catch (error) {
     if (!(error instanceof OperationError) || (error.canonical ?? error.code) !== 'tail_changed') throw error;
     const sourceId = String(error.receiptFields?.source_id ?? input.source_id ?? ctx.sourceId ?? 'default');
-    const slug = normalizeSlug(String(error.receiptFields?.slug ?? input.slug));
-    const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId });
+    // The journaled row's slug is the spelling the write addressed (a page stored before slugs were lowercased keeps its
+    // own, legacy-slug-put.ts); only a slug the caller typed is normalized.
+    const slug = typeof error.receiptFields?.slug === 'string' && error.receiptFields.slug ? error.receiptFields.slug : normalizeSlug(input.slug);
+    const snapshot = await readableTailSnapshot(ctx, sourceId, slug);
     const hidden = ctx.remote === false ? undefined : (at: string) => callerTargetHidden(ctx.engine, sourceId, at);
     const found = snapshot && !snapshot.page.deleted_at ? await regionTail(ctx.engine, snapshot, intent.region, hidden) : null;
     const tail = found && !(ctx.remote !== false && found.guarded) ? found : null;
     Object.assign(error, tailChangedError(sourceId, slug, tail));
     throw error;
+  }
+}
+
+/**
+ * The page a tail_changed refusal reads the current tail of, as the caller may see it: a remote caller gets none when
+ * the page became private or unreadable (or was removed) while the append was queued, or when that cannot be checked.
+ */
+async function readableTailSnapshot(ctx: OperationContext, sourceId: string, slug: string): Promise<PageSnapshot | null> {
+  // A stored spelling that is not in normal form is read as that exact spelling on every engine (the Rust store reads it from withStoredSlug).
+  const read = <T>(run: () => Promise<T>) => slug === normalizeSlug(slug) ? run() : withStoredSlug(slug, run);
+  if (ctx.remote === false) return read(() => ctx.engine.readPageSnapshot(slug, { sourceId }));
+  try {
+    return await read(async () => await remoteTargetUnreadable(ctx.engine, ctx.remote, sourceId, slug) ? null
+      : ctx.engine.readPageSnapshot(slug, { sourceId, excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote) }));
+  } catch {
+    return null;
   }
 }
 
