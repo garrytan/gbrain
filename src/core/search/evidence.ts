@@ -34,6 +34,9 @@ import type { SearchResult } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { filterSourceBlocks } from '../timeline-source-blocks.ts';
 import { withoutHiddenCitationChunks } from './hidden-citation-chunks.ts';
+import { parseQueryOperatorsSafe } from './query-operators.ts';
+import { collapseWebsearchDashRuns } from './sql-ranking.ts';
+import { cjkMatchGroups, hasCJK } from '../cjk.ts';
 // `remoteTargetHidden` loads lazily: a static import of persistence/page-visibility.ts from here closes a
 // module-init cycle (page-visibility → search/private-visibility → crag → evidence) that leaves crag's
 // rerank-gate constants uninitialized when a test file imports this module first (seen as "Cannot access
@@ -156,8 +159,10 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
   const { remoteTargetHidden } = await import('../persistence/page-visibility.ts');
   const refs = new Map((await ctx.engine.listPageRefsByIds([...new Set(rows.map(r => Number(r.page_id)))]))
     .map(r => [Number(r.id), String(r.source_id)] as const));
-  const lexemes = queryLexemes(String(p.query ?? ''));
-  const kept: SearchResult[] = [];
+  const raw = String(p.query ?? '');
+  const query = collapseWebsearchDashRuns(parseQueryOperatorsSafe(raw).compiledWebsearchQuery).trim();
+  const kept: Array<SearchResult | null> = [];
+  const recheck: Array<{ at: number; text: string }> = [];
   // C3-5: a hit cut inside a hidden citation block (no bullet line for the text filter below) never surfaces.
   for (const row of await withoutHiddenCitationChunks(ctx, rows, p)) {
     const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
@@ -167,30 +172,15 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     if (visible === text) { kept.push(row); continue; }
     // A chunk that held only hidden citation text never surfaces; a vector/hybrid hit keeps its visible text.
     if (!visible.trim()) continue;
-    // A keyword-only hit stays only when its query still matches the visible text and title (every required lexeme),
-    // so a query for hidden words answers the same as a query for words that are nowhere at all.
-    if (lexemes.length > 0 && row.keyword_hit === true) {
-      const haystack = `${visible}\n${row.title ?? ''}`.toLowerCase();
-      if (!lexemes.every(lexeme => haystack.includes(lexeme))) continue;
-    }
+    // N3-4: a keyword-only hit stays only when its query still matches the visible text and title by the engine's own
+    // full-text match (CJK: the engine's substring terms), so a query for hidden words answers like one for absent words.
+    if (query && row.keyword_hit === true) recheck.push({ at: kept.length, text: `${visible}\n${row.title ?? ''}` });
     kept.push({ ...row, chunk_text: visible });
   }
-  return kept;
-}
-
-/** D4: the query's lexemes with a light stem (running -> run, runs -> run), small terms included, unique and sorted. */
-function queryLexemes(query: string): string[] {
-  const out = new Set<string>();
-  for (let token of query.toLowerCase().split(/\s+/).map(t => t.trim()).filter(Boolean)) {
-    if (/^["'(]/.test(token)) token = token.replace(/^["'(]+/, '');
-    if (/[").,;:!?]$/.test(token)) token = token.replace(/["')\.,;:!?]+$/, '');
-    if (!token || token.length < 2) continue;
-    for (const suffix of ['ing', 'ed', 'es', 's']) {
-      if (token.length > suffix.length + 2 && token.endsWith(suffix)) { token = token.slice(0, -suffix.length); break; }
-    }
-    if (token.length >= 3 && token.at(-1) === token.at(-2)) token = token.slice(0, -1);
-    out.add(token);
-  }
-  return [...out];
+  const matched = recheck.length === 0 ? [] : hasCJK(raw)
+    ? recheck.map(r => cjkMatchGroups(raw).some(g => g.every(t => r.text.toLowerCase().includes(t.toLowerCase()))))
+    : await ctx.engine.matchTextsToWebsearch(recheck.map(r => r.text), query);
+  recheck.forEach((r, i) => { if (matched[i] !== true) kept[r.at] = null; });
+  return kept.filter((r): r is SearchResult => r !== null);
 }
 

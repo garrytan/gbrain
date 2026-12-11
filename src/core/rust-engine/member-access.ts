@@ -70,7 +70,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'deletePageViewDigests', 'deletePurgedStagingParts', 'deriveAccessReaders', 'discoverOntologyDimensions',
   'edgeClosureLanded', 'edgeValidityCounts', 'ensureFactsKeywordIndex', 'entityFeatureCoverage', 'entityGraphCoverage',
   'expireMemoryProposals', 'factReadableUnder', 'factRelinkAttemptsTableExists', 'factsOrAliasesMayMatch',
-  'fetchSyncImportPageCursor', 'filterPageIdsByFrontmatter', 'filterPagesAtRevision', 'filterUnarchivedSourceIds',
+  'fetchSyncImportPageCursor', 'filterPageIdsByFrontmatter', 'filterPagesAtRevision', 'filterUnarchivedSourceIds', 'matchTextsToWebsearch',
   'findActiveAccessTokens', 'findActiveSingleFact', 'findAnomalies', 'findBulkFactDays', 'findByTitleFuzzy',
   'findCandidateDuplicates', 'findCardRows', 'findCodeDefinitions', 'findCodeRefChunks', 'findConsolidatedTakeIds',
   'findConsolidatedTakes', 'findConsolidationPageIds', 'findDuplicatePage', 'findDuplicatePages',

@@ -3,7 +3,8 @@
 //! Store methods for: findByTitleFuzzy, searchKeyword (`searchKeywordArm` and
 //! `keywordRareTermPages`), searchKeywordChunks, the CJK fallback of both (`searchKeywordCjk`), countKeywordPages, searchKeywordPages and
 //! searchTitles (`searchTitlesAttempts`), and the frontmatter check on finished search rows
-//! (`filterPageIdsByFrontmatter`).
+//! (`filterPageIdsByFrontmatter`), and the websearch match of texts a keyword hit is re-checked on
+//! (`matchTextsToWebsearch`).
 //!
 //! One `#[napi] impl Brain` block per family file; each method decodes its arguments, runs one
 //! `Store` call on the pool through `Brain::run`, and resolves plain JSON.
@@ -178,6 +179,21 @@ impl Brain {
         self.run(env, move |s| {
             let a: FrontmatterIdsArgs = required(args, "filterPageIdsByFrontmatter args")?;
             s.filter_page_ids_by_frontmatter(&a.ids, &a.where_fields)
+        })
+    }
+
+    /// `matchTextsToWebsearch(texts, query)`: one flag per text, whether it matches the websearch
+    /// query by the keyword statement's chunk match.
+    #[napi]
+    pub fn match_texts_to_websearch<'env>(
+        &self,
+        env: &'env Env,
+        texts: Option<Value>,
+        query: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let texts: Vec<String> = arg(texts, "matchTextsToWebsearch texts")?;
+            s.match_texts_to_websearch(&texts, &query)
         })
     }
 }

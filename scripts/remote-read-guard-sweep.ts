@@ -25,6 +25,7 @@ import { OWNER_IPC_REMOTE_READS } from '../src/core/rust-engine/owner-ipc/routes
 export const TEXT_ONLY_READS: ReadonlyMap<string, string> = new Map([
   ['computeFactFingerprints', 'the SQL fingerprint of each text (gbrain_fact_fingerprint over unnest of the texts)'],
   ['wordLexemes', 'the full-text lexemes of each word (to_tsvector over unnest of the words)'],
+  ['matchTextsToWebsearch', 'whether each text matches the websearch query (to_tsvector @@ websearch_to_tsquery over unnest of the texts)'],
   ['matchHeadStems', 'a pure function of its heads and terms (served-remote-g1-facts-recall)'],
   ['normalizeFenceLines', 'a pure fence-line normalization of the bodies and timelines it is given (served-remote-g1-body)'],
 ]);

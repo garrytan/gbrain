@@ -365,7 +365,7 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   // The multi-source drift probe (engine-sql/doctor-pages.ts probeSlugSources, doctor multi_source_drift): SELECT only.
   'probeSlugSources',
   // Batch 12: row-lock and existence reads (SELECTs only) of the persistence, repair and secret-store lanes.
-  'filterPageIdsByFrontmatter', 'lockEffectRow', 'secretEntryExists',
+  'filterPageIdsByFrontmatter', 'lockEffectRow', 'secretEntryExists', 'matchTextsToWebsearch',
   // Lane 15 reads whose names carry no read prefix: the schema-pack sync probe and the who-read tally.
   'probeUntypedPathPrefix', 'tallyAccessReadsOfPages',
   // Lane 17: the git-gap census marks its transaction read-only and writes nothing (engine-sql/git-gap-census.ts).

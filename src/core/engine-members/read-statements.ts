@@ -160,6 +160,8 @@ export interface ReadStatementMembers {
   countChunkColumnCoverage(column: string): Promise<EmbeddingCatalogSql.ChunkColumnCoverage>;
   /** The ids among `ids` whose page frontmatter holds every `where` key (search's frontmatter check on finished rows), in no set order. */
   filterPageIdsByFrontmatter(ids: number[], where: FrontmatterWhere): Promise<number[]>;
+  /** Per text, whether it matches the websearch `query` by the keyword statement's full-text match (engine-sql/websearch-match.ts); reads no table. */
+  matchTextsToWebsearch(texts: string[], query: string): Promise<boolean[]>;
 
   // Entity and mention reads (engine-sql/entity-reads.ts): the statements the CLI ran through executeRaw.
   /** The newest mention pass time (ISO, UTC, whole seconds) over every source or one source; null when no pass ran. */

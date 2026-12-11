@@ -6,10 +6,10 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2600/2631
+# covered: 2601/2632
 # lifecycle: 21/22
 # pages: 157/158
-# search: 8/8
+# search: 9/9
 # search_reads: 11/11
 # link_reads: 15/15
 # link_temporal: 22/22
@@ -333,14 +333,15 @@ listQuestionEvidenceJoin	pages	yes	1	no	yes	yes	refuses:pages
 hasNewQuestionPages	pages	yes	1	no	yes	yes	refuses:pages
 hasNewQuestionFacts	pages	yes	1	no	yes	yes	serves
 lockQuestionEvidenceRows	pages	yes	1	no	yes	yes	refuses:pages
-searchKeyword	search	yes	60	yes	yes	yes	serves
+searchKeyword	search	yes	59	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
-searchKeywordPages	search	yes	18	no	yes	yes	serves
+searchKeywordPages	search	yes	19	no	yes	yes	serves
 searchTitles	search	yes	23	yes	yes	yes	serves
 searchVector	search	yes	22	yes	yes	yes	serves
 getEmbeddingsByChunkIds	search	yes	2	no	yes	yes	serves
 searchKeywordChunks	search	yes	18	yes	yes	yes	serves
 filterPageIdsByFrontmatter	search	yes	3	no	yes	yes	serves
+matchTextsToWebsearch	search	yes	2	no	yes	yes	serves
 cosinesByChunkIds	search_reads	yes	3	no	yes	yes	serves
 hasSupersedeEdges	search_reads	yes	3	no	yes	yes	serves
 supersedingPageSlugs	search_reads	yes	15	no	yes	yes	serves

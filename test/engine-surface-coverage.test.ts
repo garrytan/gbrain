@@ -479,6 +479,9 @@ const INTERFACE_METHODS: readonly string[] = [
   'searchKeyword', 'countKeywordPages', 'searchKeywordPages', 'searchTitles', 'searchVector', 'getEmbeddingsByChunkIds',
   // The frontmatter check on finished search rows (engine-sql/frontmatter-ids.ts; covered by test/engine-parity/query-filters.test.ts)
   'filterPageIdsByFrontmatter',
+  // The visible-text recheck of a keyword hit beside a hidden citation (engine-sql/websearch-match.ts; covered by
+  // test/engine-parity/hidden-citation-keyword-match.test.ts)
+  'matchTextsToWebsearch',
   // Chunks
   'upsertChunks', 'sealChunks', 'getChunks', 'getChunkPage', 'getChunkWindows', 'readWindowChunk', 'countPageChunks', 'countStaleChunks', 'sumStaleChunkChars', 'setPageEmbeddingSignature', 'readPageProvenanceComplete',
   'invalidateStaleSignatureEmbeddings', 'invalidateContentDriftEmbeddings', 'listStaleChunks',

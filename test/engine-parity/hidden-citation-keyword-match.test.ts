@@ -50,7 +50,7 @@ async function search(engine: BrainEngine, query: string, auth?: Caller) {
 const PUBLIC_QUERIES = ['zqbirch studies', 'zqbirch cities', 'zqbirch management', 'zqbirch alpha -excluded', 'zqbirch alpha of the work'];
 
 parityTest('a public keyword hit on a chunk that also holds a hidden citation surfaces by the engine full-text match', {
-  methods: ['putPage', 'searchKeyword'],
+  methods: ['putPage', 'searchKeywordPages', 'matchTextsToWebsearch'],
 }, async engine => {
   configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
   await engine.putPage(HIDDEN, { type: 'meeting', title: 'Birch private', compiled_truth: 'Private.', timeline: '',
@@ -71,4 +71,22 @@ parityTest('a public keyword hit on a chunk that also holds a hidden citation su
     .toEqual({ hidden: false, absent: false, leak: false });
   expect(found[`zqbirch ${SECRET}`]!.local).toBe(true);
   return found;
+});
+
+// The engine member the gate above calls: each text the caller sends is matched against a websearch query with the
+// engine's own stemming, stopwords and operators. It reads no table, so every engine answers the same booleans.
+parityTest('matchTextsToWebsearch matches each text by stems, stopwords, negation, phrases and OR', {
+  methods: ['matchTextsToWebsearch'],
+}, async engine => {
+  const texts = ['One study of a city where teams manage work.', 'Nothing here.'];
+  const answers: Record<string, boolean[]> = {};
+  for (const query of ['studies cities management', 'the work -excluded', 'work -teams', '"manage work"', 'zqnowhere or nothing', 'of the']) {
+    answers[query] = await engine.matchTextsToWebsearch(texts, query);
+  }
+  expect(answers).toEqual({
+    'studies cities management': [true, false], 'the work -excluded': [true, false], 'work -teams': [false, false],
+    '"manage work"': [true, false], 'zqnowhere or nothing': [false, true], 'of the': [false, false],
+  });
+  expect(await engine.matchTextsToWebsearch([], 'work')).toEqual([]);
+  return answers;
 });

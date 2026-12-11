@@ -223,6 +223,7 @@ export const NO_MEMORY_TEXT: Readonly<Record<string, string>> = Object.freeze({
   readPersistenceBrainId: 'the brain\'s persistence identity from the persistence_brain singleton row',
   readTransactionSettings: 'the values of named transaction-local session settings (code constants), no table rows',
   wordLexemes: 'the text search lexemes of the words the caller sends; it reads no table',
+  matchTextsToWebsearch: 'whether each text the caller sends matches its websearch query; it reads no table',
   normalizeFenceLines: 'the caller\'s own body and timeline text, normalized line by line; it reads no table',
   getWorktreeBinding: 'a source\'s writer binding paths for one host (source registry settings)',
   listSourceLocalPaths: 'the local paths of the source registry rows; a member key gets only its granted sources\' paths (remote-registry-guard.ts)',

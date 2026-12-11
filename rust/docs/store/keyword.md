@@ -19,6 +19,7 @@ Code: `rust/crates/gbrain-store/src/keyword.rs` and its `keyword/` modules, the 
 | `countKeywordPages(query, opts?)` | served (`keyword/page_search.rs`) |
 | `searchKeywordPages(query, opts, page)` | served (`keyword/page_search.rs`) |
 | `searchTitles(query, opts?)` | served (`keyword/titles.rs`), the hybrid title arm |
+| `matchTextsToWebsearch(texts, query)` | served (`keyword/websearch_match.rs`): one flag per text, whether `to_tsvector(fts_input(text))` matches `websearch_to_tsquery(query)`; reads no table (`src/core/engine-sql/websearch-match.ts`; the reader re-check in `search/evidence.ts`) |
 
 The building blocks are stable and shared with other families: the pg_trgm scorer (`keyword/trgm.rs`), the `english`
 text search port (`keyword/tsearch.rs`, `keyword/parser.rs`, `keyword/stem.rs`) and the `ts_rank` / `ts_rank_cd`

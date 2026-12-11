@@ -202,6 +202,12 @@ export const filterPageIdsByFrontmatter: StoreMember<[ids: number[], where: Fron
     () => brain.filterPageIdsByFrontmatter({ ids, where: whereFields('filterPageIdsByFrontmatter', where) })) as Promise<number[]>;
 };
 
+/** Per text, whether it matches the websearch query by the keyword statement's chunk match (English postings only, as searchKeyword). */
+export const matchTextsToWebsearch: StoreMember<[texts: string[], query: string], boolean[]> = async (brain, texts, query) => {
+  if (getFtsLanguage() !== 'english') refuseMember('matchTextsToWebsearch', `the keyword index holds English postings; FTS language ${getFtsLanguage()}`);
+  return texts.length === 0 ? [] : storeCall({ member: 'matchTextsToWebsearch' }, () => brain.matchTextsToWebsearch(texts, query)) as Promise<boolean[]>;
+};
+
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
   const options = keywordOptions(brain, 'countKeywordPages', query, opts);
   if (query.trim() === '') return 0;
