@@ -11,6 +11,12 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  // part7b-71a
+  // part7b-71b
+  // part7b-72
+  // part7b-7375
+  // part7b-74
+  // part7b-76
   'readDreamJobStatus',
   'lockDreamMapConfigRow',
   'hasWakeTermsAcceptance',
@@ -303,6 +309,12 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  // part7b-71a
+  // part7b-71b
+  // part7b-72
+  // part7b-7375
+  // part7b-74
+  // part7b-76
   readWriteWatermarkRow: 'readWriteWatermarkRow for that source',
   readLedgerSource: 'readLedgerSource for that source',
   readSharedSkillCatalogIdentity: 'readPersistenceBrainId and readSharedSkillServingEpoch; the secret creation is idempotent, so retry only after those reads answer',
@@ -752,6 +764,12 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
  * and no operator inspection is required.
  */
 export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new Set([
+  // part7b-71a
+  // part7b-71b
+  // part7b-72
+  // part7b-7375
+  // part7b-74
+  // part7b-76
   'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts',
   'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders',
   'rewriteTimelineRow', 'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact',

@@ -18,6 +18,12 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  // part7b-71a
+  // part7b-71b
+  // part7b-72
+  // part7b-7375
+  // part7b-74
+  // part7b-76
   'readDoctorSources',
   'readChronicleBackfillBatch',
   'readChronicleRow',
@@ -333,6 +339,12 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // part7b-71a
+  // part7b-71b
+  // part7b-72
+  // part7b-7375
+  // part7b-74
+  // part7b-76
   'pruneHoldingPageVersions', 'insertFactWithdrawal', 'insertWriteRequest',
   'backfillSearchVectors',
   'ensureFactsKeywordIndex',

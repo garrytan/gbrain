@@ -217,6 +217,12 @@ const OOS = {
 } as const;
 
 export const DOMAIN_OF: Record<string, string> = {
+  // part7b-71a
+  // part7b-71b
+  // part7b-72
+  // part7b-7375
+  // part7b-74
+  // part7b-76
   'advanceEffectRow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
   'lockNoopEmbeddingWindow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
   'maxFenceRowNum': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
