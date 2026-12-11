@@ -252,12 +252,12 @@ export async function hardenedGitAsync(
           return;
         }
         const err = error as NodeJS.ErrnoException & { killed?: boolean; code?: string | number };
-        if (err.code === 'ABORT_ERR' || err.name === 'AbortError' || err.code === 'ETIMEDOUT' || err.killed) {
-          resolveResult({ ok: false, reason: 'timeout' });
-          return;
-        }
         if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || err.code === 'ENOBUFS') {
           resolveResult({ ok: false, reason: 'too_large' });
+          return;
+        }
+        if (err.code === 'ABORT_ERR' || err.name === 'AbortError' || err.code === 'ETIMEDOUT' || err.killed) {
+          resolveResult({ ok: false, reason: 'timeout' });
           return;
         }
         if (typeof err.code === 'number') {

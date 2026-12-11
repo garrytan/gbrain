@@ -50,14 +50,17 @@ function persistedSourceStrategy(context: ManagedSyncContext): string {
  * continuity so neither automatic nor explicit rebind can adopt an unrelated repo
  * or roll back past already-synced history).
  */
-function collectRequiredCommits(state: CheckoutRebindDbState): string[] {
+function collectRequiredCommits(state: CheckoutRebindDbState): { ok: true; commits: string[] } | { ok: false; invalidBookmark: string } {
   const commits = new Set<string>(state.authoredGitCommits);
   for (const source of state.boundSources) {
-    if (source.last_commit && COMMIT_SHA_RE.test(source.last_commit)) {
+    if (source.last_commit !== null) {
+      if (!COMMIT_SHA_RE.test(source.last_commit)) {
+        return { ok: false, invalidBookmark: source.last_commit };
+      }
       commits.add(source.last_commit);
     }
   }
-  return [...commits].sort();
+  return { ok: true, commits: [...commits].sort() };
 }
 
 function validateRebindDbState(
@@ -159,12 +162,28 @@ function validateRebindDbState(
       ),
     };
   }
+  const requiredCheck = collectRequiredCommits(state);
+  if (!requiredCheck.ok) {
+    return {
+      ok: false,
+      refusal: opError(
+        'recovery_required',
+        'Refusing to rebind checkout identity because a bound source has a malformed Git bookmark.',
+        'Inspect gbrain sources writer status --json and repair the source bookmark before rebinding checkout identity.',
+        { detail: 'checkout_invalid_bookmark' },
+      ),
+    };
+  }
   if (!input.explicit) {
     const allBoundReadOnlyCode = state.boundSources.length > 0 && state.boundSources.every(
       source => !source.canonical_git && (source.strategy === 'code' || source.mirror_read_only),
     );
+    const hasSyncedBookmark = state.boundSources.some(
+      source => source.last_commit !== null && COMMIT_SHA_RE.test(source.last_commit),
+    );
     const eligible = !input.durableGit
       && allBoundReadOnlyCode
+      && hasSyncedBookmark
       && !state.hasHistoricalFileOrGitWrite;
     if (!eligible) {
       return {
@@ -317,7 +336,9 @@ export async function maybeRebindLocalCheckout(
 
     const deadlineAt = Date.now() + VERIFY_BUDGET_MS;
     const remainingMs = () => deadlineAt - Date.now();
-    const requiredCommits = collectRequiredCommits(firstState);
+    const firstCommits = collectRequiredCommits(firstState);
+    if (!firstCommits.ok) return { rebound: false };
+    const requiredCommits = firstCommits.commits;
     let pinnedHead: string | null = null;
     const verifiedCommits = new Set<string>();
     if (requiredCommits.length > 0) {
@@ -400,8 +421,9 @@ export async function maybeRebindLocalCheckout(
         if (explicit) throw secondCheck.refusal;
         return false;
       }
-      const secondCommits = collectRequiredCommits(secondState);
-      const commitsStillVerified = secondCommits.every(sha => verifiedCommits.has(sha));
+      const secondCommitsCheck = collectRequiredCommits(secondState);
+      if (!secondCommitsCheck.ok) return false;
+      const commitsStillVerified = secondCommitsCheck.commits.every(sha => verifiedCommits.has(sha));
       const filesStillVerified = secondState.uncommittedDiskWrites.every(
         row => verifiedFiles.has(row.relative_path) && verifiedFiles.get(row.relative_path) === row.expected_hash,
       );
@@ -416,7 +438,18 @@ export async function maybeRebindLocalCheckout(
         return false;
       }
       if (pinnedHead !== null) {
-        const currentHead = await readPinnedHead(root, Math.max(1_000, remainingMs()), input.opts.signal);
+        const left = remainingMs();
+        if (input.opts.signal?.aborted || left <= 0) {
+          const refusal = opError(
+            'recovery_required',
+            'Checkout identity rebind verification timed out or was cancelled before publication.',
+            'Retry gbrain sync --rebind-checkout once the host is less busy.',
+            { detail: 'checkout_rebind_verify_timeout' },
+          );
+          if (explicit) throw refusal;
+          return false;
+        }
+        const currentHead = await readPinnedHead(root, left, input.opts.signal);
         if (currentHead !== pinnedHead) {
           const refusal = opError(
             'recovery_required',
@@ -429,6 +462,16 @@ export async function maybeRebindLocalCheckout(
         }
       }
       for (const [relPath, expectedHash] of verifiedFiles) {
+        if (input.opts.signal?.aborted || remainingMs() <= 0) {
+          const refusal = opError(
+            'recovery_required',
+            'Checkout identity rebind verification timed out or was cancelled before publication.',
+            'Retry gbrain sync --rebind-checkout once the host is less busy.',
+            { detail: 'checkout_rebind_verify_timeout' },
+          );
+          if (explicit) throw refusal;
+          return false;
+        }
         if (!matchesExpectedCheckoutFile(root, relPath, expectedHash)) {
           const refusal = opError(
             'recovery_required',
@@ -448,6 +491,6 @@ export async function maybeRebindLocalCheckout(
     serr(`[sync] rebound local checkout identity for source ${input.context.sourceId} (${explicit ? '--rebind-checkout' : 'read-only code source'}): ${root}`);
     return { rebound: true, mode: explicit ? 'explicit' : 'code_auto' };
   } finally {
-    lock.release();
+    await lock.release();
   }
 }

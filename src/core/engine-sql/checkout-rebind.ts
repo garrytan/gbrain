@@ -71,7 +71,7 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
     `SELECT e.id::text AS id, e.kind, e.state, e.error_code, (e.recovery IS NOT NULL) AS recovering
      FROM persistence_effects e
      JOIN persistence_requests r ON r.id=e.request_id
-     WHERE (e.worktree_id=$1::uuid OR r.worktree_id=$1::uuid)
+     WHERE COALESCE(e.worktree_id, r.worktree_id)=$1::uuid
        AND (
          e.recovery IS NOT NULL
          OR (
@@ -97,8 +97,7 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
     `SELECT (
       EXISTS (
         SELECT 1 FROM persistence_requests r
-        JOIN persistence_source_bindings b ON b.source_id=r.source_id AND b.source_incarnation=r.source_incarnation
-        WHERE b.worktree_id=$1::uuid
+        WHERE r.worktree_id=$1::uuid
           AND (
             r.operation IN ('put_skill','delete_skill')
             OR COALESCE(r.outcome->'persistence'->>'file_written','')='true'
@@ -108,8 +107,7 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
       OR EXISTS (
         SELECT 1 FROM persistence_effects e
         JOIN persistence_requests r ON r.id=e.request_id
-        JOIN persistence_source_bindings b ON b.source_id=r.source_id AND b.source_incarnation=r.source_incarnation
-        WHERE b.worktree_id=$1::uuid AND e.kind IN ('git','withdrawal-mirror')
+        WHERE COALESCE(e.worktree_id, r.worktree_id)=$1::uuid AND e.kind IN ('git','withdrawal-mirror')
       )
     ) AS has_writes`,
     [worktreeId],
@@ -119,17 +117,15 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
       EXISTS (
         SELECT 1 FROM persistence_effects e
         JOIN persistence_requests r ON r.id=e.request_id
-        JOIN persistence_source_bindings b ON b.source_id=r.source_id AND b.source_incarnation=r.source_incarnation
-        WHERE b.worktree_id=$1::uuid AND e.kind='git' AND e.state='committed'
-          AND e.outcome->>'reason'='durability_not_enabled' AND e.recovery IS NULL
+        WHERE COALESCE(e.worktree_id, r.worktree_id)=$1::uuid AND e.kind='git' AND e.state='committed'
           AND COALESCE((e.data->>'source_scan')::boolean,false)=false
-          AND (e.data ? 'targets' OR e.data->>'relative_path' IS NULL)
+          AND NOT (COALESCE(e.outcome->>'commit','') ~ '^[0-9a-f]{40,64}$')
+          AND ((e.data ? 'targets') OR (e.outcome->>'reason'='durability_not_enabled' AND e.data->>'relative_path' IS NULL))
       )
       OR EXISTS (
         SELECT 1 FROM persistence_effects e
         JOIN persistence_requests r ON r.id=e.request_id
-        JOIN persistence_source_bindings b ON b.source_id=r.source_id AND b.source_incarnation=r.source_incarnation
-        WHERE b.worktree_id=$1::uuid AND e.kind='withdrawal-mirror' AND e.state='committed'
+        WHERE COALESCE(e.worktree_id, r.worktree_id)=$1::uuid AND e.kind='withdrawal-mirror' AND e.state='committed'
           AND NOT EXISTS (
             SELECT 1 FROM persistence_effects g
             WHERE g.request_id=e.request_id AND g.kind='git' AND g.state='committed'
@@ -138,8 +134,7 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
       )
       OR EXISTS (
         SELECT 1 FROM persistence_requests r
-        JOIN persistence_source_bindings b ON b.source_id=r.source_id AND b.source_incarnation=r.source_incarnation
-        WHERE b.worktree_id=$1::uuid AND r.operation IN ('put_skill','delete_skill') AND r.state='committed'
+        WHERE r.worktree_id=$1::uuid AND r.operation IN ('put_skill','delete_skill') AND r.state='committed'
           AND NOT EXISTS (
             SELECT 1 FROM persistence_effects g
             WHERE g.request_id=r.id AND g.kind='git' AND g.state='committed'
@@ -147,11 +142,17 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
           )
       )
       OR EXISTS (
-        SELECT 1 FROM persistence_effects e
-        JOIN persistence_requests r ON r.id=e.request_id
-        JOIN persistence_source_bindings b ON b.source_id=r.source_id AND b.source_incarnation=r.source_incarnation
-        JOIN pages p ON p.source_id=r.source_id AND p.slug=r.slug AND p.knowledge_revision=e.revision
-        WHERE b.worktree_id=$1::uuid AND e.kind='git' AND e.state='failed' AND (e.data ? 'settled')
+        SELECT 1 FROM (
+          SELECT DISTINCT ON (e.data->>'relative_path')
+            e.state, (e.data ? 'settled') AS settled
+          FROM persistence_effects e
+          JOIN persistence_requests r ON r.id=e.request_id
+          WHERE COALESCE(e.worktree_id, r.worktree_id)=$1::uuid AND e.kind='git'
+            AND COALESCE((e.data->>'source_scan')::boolean,false)=false
+            AND e.data->>'relative_path' IS NOT NULL
+          ORDER BY e.data->>'relative_path', e.id DESC
+        ) latest
+        WHERE latest.state='failed' AND latest.settled
       )
     ) AS has_unverifiable`,
     [worktreeId],
@@ -160,35 +161,37 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
     `SELECT DISTINCT sha FROM (
       SELECT r.outcome->'persistence'->>'git_commit' AS sha
       FROM persistence_requests r
-      JOIN persistence_source_bindings b ON b.source_id=r.source_id AND b.source_incarnation=r.source_incarnation
-      WHERE b.worktree_id=$1::uuid AND r.operation<>'fast_import_head'
+      WHERE r.worktree_id=$1::uuid AND r.operation<>'fast_import_head'
         AND r.outcome->'persistence'->>'git_commit' ~ '^[0-9a-f]{40,64}$'
       UNION
       SELECT e.outcome->>'commit' AS sha
       FROM persistence_effects e
       JOIN persistence_requests r ON r.id=e.request_id
-      JOIN persistence_source_bindings b ON b.source_id=r.source_id AND b.source_incarnation=r.source_incarnation
-      WHERE b.worktree_id=$1::uuid AND e.kind='git' AND e.state='committed'
+      WHERE COALESCE(e.worktree_id, r.worktree_id)=$1::uuid AND e.kind='git' AND e.state='committed'
         AND e.outcome->>'commit' ~ '^[0-9a-f]{40,64}$'
     ) commits ORDER BY sha`,
     [worktreeId],
   );
   const uncommittedDiskWrites = await tx.executeRaw<UncommittedDiskWriteRow>(
-    `SELECT DISTINCT ON (e.data->>'relative_path')
-       e.data->>'relative_path' AS relative_path,
-       e.data->>'expected_hash' AS expected_hash,
-       r.slug,
-       r.source_id
-     FROM persistence_effects e
-     JOIN persistence_requests r ON r.id=e.request_id
-     JOIN persistence_source_bindings b ON b.source_id=r.source_id AND b.source_incarnation=r.source_incarnation
-     JOIN pages p ON p.source_id=r.source_id AND p.slug=r.slug AND p.knowledge_revision=e.revision
-     WHERE b.worktree_id=$1::uuid AND e.kind='git' AND e.state='committed'
-       AND e.outcome->>'reason'='durability_not_enabled' AND e.recovery IS NULL
-       AND COALESCE((e.data->>'source_scan')::boolean,false)=false
-       AND e.data->>'relative_path' IS NOT NULL
-       AND NOT (e.data ? 'targets')
-     ORDER BY e.data->>'relative_path', e.id DESC`,
+    `SELECT relative_path, expected_hash, slug, source_id
+     FROM (
+       SELECT DISTINCT ON (e.data->>'relative_path')
+         e.data->>'relative_path' AS relative_path,
+         e.data->>'expected_hash' AS expected_hash,
+         e.outcome->>'reason' AS reason,
+         e.state,
+         r.slug,
+         r.source_id
+       FROM persistence_effects e
+       JOIN persistence_requests r ON r.id=e.request_id
+       WHERE COALESCE(e.worktree_id, r.worktree_id)=$1::uuid AND e.kind='git'
+         AND e.recovery IS NULL
+         AND COALESCE((e.data->>'source_scan')::boolean,false)=false
+         AND e.data->>'relative_path' IS NOT NULL
+         AND NOT (e.data ? 'targets')
+       ORDER BY e.data->>'relative_path', e.id DESC
+     ) latest
+     WHERE latest.state='committed' AND latest.reason='durability_not_enabled'`,
     [worktreeId],
   );
   return {

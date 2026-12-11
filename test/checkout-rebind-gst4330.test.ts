@@ -32,7 +32,7 @@ import { inspectLivePhysicalRootForRebind } from '../src/core/persistence/physic
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { parseSyncFlags } from '../src/commands/sync/args.ts';
-import { assertHardenedGitArgs } from '../src/core/hardened-git.ts';
+import { assertHardenedGitArgs, hardenedGitAsync } from '../src/core/hardened-git.ts';
 import { SYNC_FLAGS } from '../src/core/sync-flags.ts';
 import { NON_PLAIN_SYNC_FLAGS } from '../src/core/persistence/soak-counters.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -536,6 +536,113 @@ for (const kind of testBackends()) describe(`safe local checkout identity rebind
       await expect(
         performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, rebindCheckout: true }),
       ).rejects.toMatchObject({ code: 'recovery_required', detail: 'checkout_unverifiable_local_writes' });
+    });
+
+    // Also covers durability-enabled v2 targets effects whose outcome has no commit SHA.
+    await withManagedSource({ files: { 'notes/multi2.md': '# Multi2\n\nv1\n' }, config: { strategy: 'markdown' } }, async (f) => {
+      await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true });
+      const reqId = randomUUID();
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests(id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,worktree_id,digest,authority,state,intent_bytes,terminal_reservation,outcome)
+         VALUES($1::uuid,'local_cli',$2,$3::uuid,'put_page',$4,$5::uuid,'notes/multi2',$6::uuid,'d','{}'::jsonb,'committed',1,1,'{"persistence":{"file_written":true}}'::jsonb)`,
+        [reqId, randomUUID(), randomUUID(), f.sourceId, f.incarnation, f.worktreeId],
+      );
+      await engine.executeRaw(
+        `INSERT INTO persistence_effects(request_id,kind,data,state,source_id,source_incarnation,worktree_id,outcome)
+         VALUES($1::uuid,'git','{"version":2,"targets":[{"relative_path":"notes/multi2.md"}]}'::jsonb,'committed',$2,$3::uuid,$4::uuid,'{"git":"committed","push":"skipped"}'::jsonb)`,
+        [reqId, f.sourceId, f.incarnation, f.worktreeId],
+      );
+      recreateCheckoutDirectory(f.root, { keepStamp: false });
+
+      await expect(
+        performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, rebindCheckout: true }),
+      ).rejects.toMatchObject({ code: 'recovery_required', detail: 'checkout_unverifiable_local_writes' });
+    });
+  }, 60_000);
+
+  test('protects local-only deletes after page purge, refuses unsynced auto-rebind, and detects mid-rebind mutation under FOR UPDATE', async () => {
+    // 1. Unsynced code source (last_commit IS NULL) never auto-rebinds without an existing bookmark.
+    await withManagedSource({ files: { 'src/fresh.ts': 'export const f = 1;\n' }, config: { strategy: 'code' } }, async (f) => {
+      const beforeIno = readPhysicalRootReservation(f.root)!.initialInode;
+      recreateCheckoutDirectory(f.root, { keepStamp: false });
+      const unsynced = await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, strategy: 'code' });
+      expect(unsynced.status).toBe('blocked_by_failures');
+      expect(readPhysicalRootReservation(f.root)!.initialInode).toBe(beforeIno);
+    });
+
+    // 2. Local-only delete (expected_hash: null) whose page row was purged still refuses if restored backup brings the file back.
+    await withManagedSource({ files: { 'notes/gone.md': '# Gone\n\nsecret\n' }, config: { strategy: 'markdown' } }, async (f) => {
+      await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true });
+      const reqId = randomUUID();
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests(id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,worktree_id,digest,authority,state,intent_bytes,terminal_reservation,outcome)
+         VALUES($1::uuid,'local_cli',$2,$3::uuid,'delete_page',$4,$5::uuid,'notes/gone',$6::uuid,'d','{}'::jsonb,'committed',1,1,'{"persistence":{"file_written":true}}'::jsonb)`,
+        [reqId, randomUUID(), randomUUID(), f.sourceId, f.incarnation, f.worktreeId],
+      );
+      await engine.executeRaw(
+        `INSERT INTO persistence_effects(request_id,kind,data,state,source_id,source_incarnation,worktree_id,outcome)
+         VALUES($1::uuid,'git','{"relative_path":"notes/gone.md","expected_hash":null}'::jsonb,'committed',$2,$3::uuid,$4::uuid,'{"git":"skipped","reason":"durability_not_enabled","push":"skipped"}'::jsonb)`,
+        [reqId, f.sourceId, f.incarnation, f.worktreeId],
+      );
+      // Simulate page row purged after retention window while backup restores notes/gone.md.
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw(`DELETE FROM pages WHERE source_id=$1 AND slug='notes/gone'`, [f.sourceId]);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      recreateCheckoutDirectory(f.root, { keepStamp: false });
+
+      await expect(
+        performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, rebindCheckout: true }),
+      ).rejects.toMatchObject({ code: 'recovery_required', detail: 'checkout_missing_uncommitted_writes' });
+    });
+
+    // 3. hardenedGitAsync maps already-aborted AbortSignal to timeout and unknown SHA to exit.
+    await withManagedSource({ files: { 'notes/async.md': '# Async\n' }, config: { strategy: 'markdown' } }, async (f) => {
+      const ac = new AbortController();
+      ac.abort();
+      const aborted = await hardenedGitAsync(f.root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { timeoutMs: 5_000, maxBytes: 4096, signal: ac.signal });
+      expect(aborted).toEqual({ ok: false, reason: 'timeout' });
+      const missing = await hardenedGitAsync(f.root, ['merge-base', '--is-ancestor', '0'.repeat(40), 'HEAD'], { timeoutMs: 5_000, maxBytes: 4096, stderr: true });
+      expect(missing.ok).toBe(false);
+      if (!missing.ok) expect(missing.reason).toBe('exit');
+    });
+
+    // 4. Mid-rebind file mutation between first verification and FOR UPDATE publication refuses with rebind_state_changed.
+    await withManagedSource({ files: { 'notes/race.md': '# Race\n\nv1\n' }, config: { strategy: 'markdown' } }, async (f) => {
+      await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true });
+      const expectedBody = '# Race\n\nv2 uncommitted\n';
+      const reqId = randomUUID();
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests(id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,worktree_id,digest,authority,state,intent_bytes,terminal_reservation,outcome)
+         VALUES($1::uuid,'local_cli',$2,$3::uuid,'put_page',$4,$5::uuid,'notes/race',$6::uuid,'d','{}'::jsonb,'committed',1,1,'{"persistence":{"file_written":true}}'::jsonb)`,
+        [reqId, randomUUID(), randomUUID(), f.sourceId, f.incarnation, f.worktreeId],
+      );
+      await engine.executeRaw(
+        `INSERT INTO persistence_effects(request_id,kind,data,state,source_id,source_incarnation,worktree_id,outcome)
+         VALUES($1::uuid,'git',$2::text::jsonb,'committed',$3,$4::uuid,$5::uuid,'{"git":"skipped","reason":"durability_not_enabled","push":"skipped"}'::jsonb)`,
+        [reqId, JSON.stringify({ relative_path: 'notes/race.md', expected_hash: sha256(expectedBody) }), f.sourceId, f.incarnation, f.worktreeId],
+      );
+      const beforeIno = readPhysicalRootReservation(f.root)!.initialInode;
+      recreateCheckoutDirectory(f.root, { keepStamp: false });
+      writeFileSync(join(f.root, 'notes/race.md'), expectedBody);
+
+      const origTx = engine.transaction.bind(engine);
+      let rebindTxCalls = 0;
+      (engine as { transaction: typeof engine.transaction }).transaction = (async (fn: any) => {
+        rebindTxCalls += 1;
+        // On the second transaction (Phase C FOR UPDATE re-check), mutate the verified file on disk.
+        if (rebindTxCalls === 2) writeFileSync(join(f.root, 'notes/race.md'), '# Race\n\nmutated mid-rebind\n');
+        return origTx(fn);
+      }) as typeof engine.transaction;
+      try {
+        await expect(
+          performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, rebindCheckout: true }),
+        ).rejects.toMatchObject({ code: 'recovery_required', detail: 'rebind_state_changed' });
+      } finally {
+        (engine as { transaction: typeof engine.transaction }).transaction = origTx;
+      }
+      expect(readPhysicalRootReservation(f.root)!.initialInode).toBe(beforeIno);
+      expect(existsSync(join(f.root, PHYSICAL_ROOT_MARKER))).toBe(false);
     });
   }, 60_000);
 });

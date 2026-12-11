@@ -148,17 +148,26 @@ export function applyLocalCheckoutRebind(snapshot: LivePhysicalRootRebindSnapsho
     // reservation first so another brain's concurrent scan sees it, then verify
     // zero overlap/foreign ownership and remove only our new reservation on failure.
     restorePhysicalRootReservation(target);
+    // Verify THIS attempt actually created the reservation (restorePhysicalRootReservation
+    // is O_EXCL no-op on EEXIST) so a losing race can never unlink another brain's record.
+    const written = readPhysicalRootReservation(root);
+    if (!written || digest(written) !== digest(target)) {
+      throw physicalRootError('Another ownership reservation was created concurrently for this checkout.');
+    }
     try {
       if (describeForeignPhysicalRoot(root, target.brainId)) throw foreignPhysicalRootError();
       assertNoPhysicalRootOverlap(root);
     } catch (error) {
       const reservationPath = physicalRootReservationPath(root);
-      try {
-        unlinkSync(reservationPath);
-        flushDirectory(dirname(reservationPath));
-      } catch (cleanupError) {
-        const code = (cleanupError as NodeJS.ErrnoException | undefined)?.code;
-        if (code !== 'ENOENT') throw cleanupError;
+      const currentRes = readPhysicalRootReservation(root);
+      if (currentRes && digest(currentRes) === digest(target)) {
+        try {
+          unlinkSync(reservationPath);
+          flushDirectory(dirname(reservationPath));
+        } catch (cleanupError) {
+          const code = (cleanupError as NodeJS.ErrnoException | undefined)?.code;
+          if (code !== 'ENOENT') throw cleanupError;
+        }
       }
       throw error;
     }
@@ -181,7 +190,7 @@ export function matchesExpectedCheckoutFile(root: string, relativePath: string, 
   if (!isWriteTargetContained(target, root)) return false;
   let fd: number;
   try {
-    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
     fd = openSync(target, flags);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
