@@ -4,15 +4,16 @@
  * their own copy of which subjects cover a fact, and none had the scope-page arm of the canonical rule
  * (withdrawalCoversFactSql), nor the backfill the unbacked-name-key arm. So a forgotten scope claim stayed eligible for
  * embedding and its text went to the embedding provider, and the same claim saved again on the scope page was stored
- * active. Each case below states the canonical answer and checks that the backfill, the guards and the migration that
- * expires the rows left active agree with it. Both backends (Postgres through the e2e twin).
+ * active. Each case below states the canonical answer and checks that the backfill and the guards agree with it, and
+ * that the migration, which only replaces the guard functions, changes no row. Both backends (Postgres through the e2e twin).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { embedStaleFacts } from '../src/core/embed-facts.ts';
-import { countStaleFactEmbeddings } from '../src/core/facts/embedding-identity.ts';
+import { countStaleFactEmbeddings, notWithdrawnEmbeddingFactSql } from '../src/core/facts/embedding-identity.ts';
+import { factFingerprintsLateralSql } from '../src/core/facts/withdrawal-join-sql.ts';
 import { factWithdrawalSubjectSql, MEMBER_PAGE_PREFIX, SCOPE_PAGE_SLUG, withdrawalCoversFactSql } from '../src/core/access/member-facts.ts';
 import { readFactsEmbeddingDim } from '../src/core/embedding-dim-check.ts';
 import { FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../src/core/facts/insert-guard-schema.ts';
@@ -139,24 +140,37 @@ for (const backend of testBackends()) describe(`scope-page withdrawal vs embeddi
     expect(await backfill()).not.toContain(claim);
   });
 
-  test('the migration expires only the active scope-page rows a memory/scope withdrawal covers, keeping last_write_*', async () => {
+  test('the bulk eligibility scans never probe the withdrawal ledger once per fact (no per-row SubPlan on fact_withdrawals)', async () => {
+    const rows = await engine.executeRaw<Record<string, string>>(`EXPLAIN (COSTS OFF) SELECT count(*) FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
+      WHERE f.source_id = $1 AND ${notWithdrawnEmbeddingFactSql('fp')}`, [SOURCE]);
+    const lines = rows.map(r => String(Object.values(r)[0]));
+    const indent = (line: string) => line.length - line.trimStart().length;
+    const perRowProbes = lines.flatMap((line, i) => {
+      if (!/^\s*SubPlan\b/.test(line)) return [];
+      const body: string[] = [];
+      for (let j = i + 1; j < lines.length && indent(lines[j]) > indent(line); j++) body.push(lines[j]);
+      return body.filter(l => /\bon fact_withdrawals\b/.test(l));
+    });
+    expect(perRowProbes).toEqual([]);
+  });
+
+  test('the migration changes no fact row and upgrades a managed brain that holds a covered scope-page row', async () => {
     const migration = MIGRATIONS.find(m => m.name === 'scope_page_withdrawal_guards');
-    expect(migration?.sql).toContain('memory/scope');
+    expect(migration).toBeDefined();
     const covered = 'a scope claim left active before the fix';
-    const otherVisibility = 'a scope claim withdrawn only in private';
-    const ordinary = 'an ordinary claim the scope page withdrawal must not reach';
     const coveredId = await placedFact(covered, 'memory/scope', null);
-    const otherVisibilityId = await placedFact(otherVisibility, 'memory/scope', null);
-    const ordinaryId = await placedFact(ordinary, 'notes/plain-example', 'people/carol-example');
     await withdraw('memory/scope', covered);
-    await withdraw('memory/scope', otherVisibility, 'private');
-    await withdraw('memory/scope', ordinary);
     const before = await state(coveredId);
     expect(before).toMatchObject({ covered: true, expired: false });
-    await runMigrationSQL(engine, migration!, migration!.sql);
-    await migration!.handler!(engine);
-    expect(await state(coveredId)).toMatchObject({ covered: true, expired: true, last_written_at: before.last_written_at });
-    expect(await state(otherVisibilityId)).toMatchObject({ covered: false, expired: false });
-    expect(await state(ordinaryId)).toMatchObject({ covered: false, expired: false });
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+    try {
+      await runMigrationSQL(engine, migration!, migration!.sql);
+      await migration!.handler!(engine);
+    } finally {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    }
+    // The row stays as it was; the backfill skips it by the canonical rule, as for every row left active before the fix.
+    expect(await state(coveredId)).toMatchObject({ covered: true, expired: false, last_written_at: before.last_written_at });
+    expect(await backfill()).not.toContain(covered);
   });
 });

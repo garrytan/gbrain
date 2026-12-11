@@ -5775,8 +5775,8 @@
         "idempotent": true,
         "name": "scope_page_withdrawal_guards",
         "sql": {
-          "length": 1360,
-          "sha256": "cd1c8d02ac3a4b8f5a3e6012854281511276f1aa4ef07b48aef30ac404cb6885"
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         },
         "sqlFor": "absent",
         "transaction": "absent",

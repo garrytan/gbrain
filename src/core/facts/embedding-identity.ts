@@ -19,7 +19,9 @@ export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_
 // w.fact_hash is the sole hash-/merge-joinable equality on unanalyzed
 // fact_withdrawals tables; point UPDATEs and correlated SubPlans omit fpAlias
 // and keep '=' so fact_withdrawals_pkey keeps its (source_id, visibility)
-// index prefix.
+// index prefix. A bulk ('distinct') scan tests the unbacked-entity arm inside
+// its anti-join: behind an OR it would be a SubPlan that reads the ledger once
+// per fact. The bounded '=' probes keep the gate outside (withdrawalCoversRowSplitSql).
 export function notWithdrawnEmbeddingFactSql(
   fpAlias?: string,
   opts: { sourceIdExpr?: string; keyMatch?: 'distinct' | 'equal' } = {},
@@ -30,8 +32,11 @@ export function notWithdrawnEmbeddingFactSql(
       ? { fpExpr: `${fpAlias}.fp`, fpV1Expr: `${fpAlias}.fp_v1`, keyMatch: opts.keyMatch ?? 'distinct' }
       : { keyMatch: opts.keyMatch ?? 'equal' }),
   };
+  const unbacked = match.keyMatch === 'distinct'
+    ? notWithdrawnFactSql({ subjectSql: `${WITHDRAWAL_COVERS.rowUnbacked} AND ${WITHDRAWAL_COVERS.subjectReachesUnbacked}`, ...match })
+    : `(NOT ${WITHDRAWAL_COVERS.rowUnbacked} OR ${notWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.subjectReachesUnbacked, ...match })})`;
   return `(${notWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.keyed, ...match })}
-    AND (NOT ${WITHDRAWAL_COVERS.rowUnbacked} OR ${notWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.subjectReachesUnbacked, ...match })}))`;
+    AND ${unbacked})`;
 }
 
 export const retainedFactEmbedding = `${retainedFactEmbeddingBase}
