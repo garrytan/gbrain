@@ -13,6 +13,7 @@
  *    - a frame with no claim takes the old path: the put stores the normal form, even when the transaction holds a lock on
  *      the exact capital key (a lock is not a claim, so a client cannot create a capital row by locking its key first);
  *    - the claim reads the put's source from its options (args[2]), never from a source a hostile PageInput carries;
+ *    - a callback the owner calls back on the client carries the scope only when the claim held;
  *    - a remote caller's claim reads no page (no existence oracle): a read never consults it, and a source outside the
  *      caller's member claim is not checked, so the reply is the same whether or not the page lives there.
  * 2. Fails on: a server that drops the claim (the scoped write lands on a lowercase twin), one that trusts it unchecked
@@ -30,7 +31,7 @@ import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
 import { servedConnectionOf } from '../src/core/rust-engine/served/store-returning.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
-import { withStoredSlug } from '../src/core/utils.ts';
+import { currentStoredSlug, withStoredSlug } from '../src/core/utils.ts';
 import { withMemberClaim } from '../src/core/member-claim.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { createRustSource, loadRustArmAddon, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
@@ -179,6 +180,32 @@ for (const route of ['env', 'config'] as const) describeAddon(`a served write's 
       expect(await answers('Notes/Absent')).toEqual(live);
       expect(probes).toEqual([]);
     } finally { proto.readPageSnapshot = real; }
+  });
+
+  test('a callback carries the stored-slug scope back to the client only when the owner\'s claim held', async () => {
+    // The owner's putPage is replaced, for this test, by one that calls a function the PageInput carries: the served
+    // wire sends it back to the client as a cbcall, and the function reports the scope it runs under there.
+    const proto = Object.getPrototypeOf(owner) as { putPage: (...a: unknown[]) => unknown };
+    const real = proto.putPage;
+    proto.putPage = function (this: unknown, ...a: unknown[]) {
+      const probe = (a[1] as { probe?: unknown } | undefined)?.probe;
+      return typeof probe === 'function' ? (probe as () => Promise<string>)().then(seen => ({ slug: seen })) : real.apply(this, a);
+    };
+    const seen = async (slug: string, claim: string) => {
+      const conn = servedConnectionOf(client) as unknown as Conn;
+      const ref = await conn.txn('begin', {}) as string;
+      try {
+        const input = { type: 'note', title: 'T', compiled_truth: 'B.', timeline: '', probe: async () => currentStoredSlug() ?? 'no scope' };
+        return (await withStoredSlug(claim, () => conn.request('call', 'putPage', [slug, input, { sourceId: 'default' }], { txn: ref })) as { slug: string }).slug;
+      } finally { await conn.txn('rollback', { txn: ref }).catch(() => undefined); }
+    };
+    try {
+      expect({
+        held: await seen('Notes/Cap', 'Notes/Cap'),
+        'no page': await seen('Notes/None', 'Notes/None'),
+        'a deleted page': await seen('Notes/Gone', 'Notes/Gone'),
+      }).toEqual({ held: 'Notes/Cap', 'no page': 'no scope', 'a deleted page': 'no scope' });
+    } finally { proto.putPage = real; }
   });
 
   test('a frame with no claim takes the old path, even when the transaction holds the exact capital key', async () => {

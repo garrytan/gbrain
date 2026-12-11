@@ -147,7 +147,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
       callbacks.set(cb, { resolve: v => { finish(); resolve(v); }, reject: e => { finish(); reject(e); }, timer, call });
       // The stored-slug scope the client's transaction frame named (served/client.ts `request`)
       // rides the callback frame back to the client, which runs the callback under it
-      // (EMBER-mu-r9-item1-A); the owner verified the claim before dispatching it.
+      // (EMBER-mu-r9-item1-A); it is on the call only when the owner's claim check held (runInTransaction).
       const storedSlug = (call as { storedSlug?: unknown }).storedSlug;
       let encoded: Wire;
       try { encoded = encodeCallbackArgs(args, borrowed); } catch (error) { clearTimeout(timer); callbacks.delete(cb); finish(); reject(error); return; }
@@ -226,8 +226,9 @@ export function sessionCalls(ctx: SessionCallsContext) {
       // The stored-slug claim (EMBER-mu-r9-item1-A): verified against the callback's target slug and
       // the live row it names in the caller's permitted scope below, before the callback runs scoped.
       const storedSlug = typeof frameOpts.storedSlug === 'string' ? frameOpts.storedSlug : undefined;
-      const fake: ServedCall = { id, member, write: !ownerMemberOnlyReads(member), done: false,
-        ...(storedSlug !== undefined ? { storedSlug } : {}), reply: f => { fake.done = true; writeFrame(f, member); } };
+      // `storedSlug` is set on the call only once the claim holds (below), so a callback never carries an unchecked one.
+      const fake: ServedCall & { storedSlug?: string } = { id, member, write: !ownerMemberOnlyReads(member), done: false,
+        reply: f => { fake.done = true; writeFrame(f, member); } };
       let decoded: unknown;
       try {
         decoded = decodeValue(args, { onFunction: wire => rebuildFunction(wire, fake), onTxRef: wire => txns.get(String(wire.id))?.engine });
@@ -248,6 +249,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
         && await storedSlugClaimHolds(open.engine, member, storedSlug, decoded as unknown[], { access, claim: frameOpts.claim ?? null, remote });
       const scopedCall = () => withStoredSlug(storedSlug!, () => withMemberClaim(frameOpts.claim ?? null, () => (access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke))));
       const unscopedCall = () => withMemberClaim(frameOpts.claim ?? null, () => (access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke)));
+      if (claimed) fake.storedSlug = storedSlug;
       const call = claimed ? scopedCall : unscopedCall;
       const run = inScope ? () => inScope(call) : call;
       // A call cancelled, closed or past its deadline while its store was resolved ends without running; the deadline is
