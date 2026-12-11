@@ -487,6 +487,7 @@ test/shared-skills-writer-boundary.test.ts	(file-level)	7	readFileSync
 test/ship-policy-stamp-files.test.ts	.gstack/ship-policy.json stamp_files coverage	3	readFileSync
 test/skill-resolver-contract.test.ts	build input (the --from-json catalog)	2	readFileSync
 test/skill-resolver-contract.test.ts	turn input	1	readFileSync
+test/skill-resolver-contract.test.ts	turn output and build receipt	4	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: codex project catalog	2	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: compiled binaries	1	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: delivery per harness	5	readFileSync
