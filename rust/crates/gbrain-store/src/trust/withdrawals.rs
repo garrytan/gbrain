@@ -281,20 +281,6 @@ pub(crate) fn seed_withdrawal(
     Ok(true)
 }
 
-/// Whether a withdrawal of exactly `subject` (not `*`) in this source and visibility has this
-/// fact hash: the member-page rule, where only the page's own withdrawals cover its facts.
-pub(crate) fn withdrawal_hash_exactly(
-    read: &dyn KvRead,
-    source_id: &str,
-    visibility: &str,
-    subject: &str,
-    hash: &str,
-) -> Result<bool> {
-    Ok(read
-        .get(&key(&[source_id, visibility, subject, hash]))?
-        .is_some())
-}
-
 /// `EXISTS (SELECT 1 FROM fact_withdrawals WHERE source_id = $source AND visibility = $visibility
 /// AND fact_hash = $hash AND ($subject IS NULL OR subject = '*' OR subject = $subject))`: a withdrawal
 /// at `visibility` with exactly `hash`, under subject `*` or `subject`, any subject when None.

@@ -589,7 +589,7 @@ listActiveFactsForEntity	fact_subject_reads_direct	yes	1	no	yes	yes	serves
 readFactSubject	fact_subject_reads_direct	yes	1	no	yes	yes	serves
 listFenceHoldRows	fence_holds_direct	yes	3	no	yes	yes	serves
 lockGenerationKey	fence_holds_direct	yes	2	no	yes	yes	serves
-readFactPreimages	fact_preimages_direct	yes	6	no	yes	yes	serves
+readFactPreimages	fact_preimages_direct	yes	8	no	yes	yes	serves
 restoreFactPreimage	fact_preimages_direct	yes	1	no	yes	yes	serves
 listFactIdsBySourcePrefix	fact_preimages_direct	yes	1	no	yes	yes	serves
 expireFactRows	fact_preimages_direct	yes	2	no	yes	yes	serves
@@ -794,7 +794,7 @@ readLinkContextOriginPages	link_reads	no	0	no	-	-	-
 getLatestCalibrationProfile	calibration_profiles	no	0	no	-	-	-
 insertCalibrationProfile	calibration_profiles	no	0	no	-	-	-
 purgeCalibrationProfilesByWave	calibration_profiles	no	0	no	-	-	-
-insertFactWithdrawal	trust	yes	2	no	yes	yes	serves
+insertFactWithdrawal	trust	yes	4	no	yes	yes	serves
 isFactPurged	trust	yes	1	no	yes	yes	serves
 readSourcePurgeFlags	trust	no	0	no	-	-	-
 listPurgedTakeRows	trust	no	0	no	-	-	-
@@ -1149,7 +1149,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	46	yes	yes	yes	serves
-insertFacts	facts	yes	32	no	yes	yes	serves
+insertFacts	facts	yes	33	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves
 listFactsByEntity	facts	yes	20	yes	yes	yes	serves
@@ -1416,8 +1416,8 @@ expireAndDetachFact	part7_facts_exact21	yes	1	no	yes	yes	serves
 expireFactInPlace	part7_facts_exact21	yes	1	no	yes	yes	serves
 expireFactsByIds	part7_facts_exact21	yes	1	no	yes	yes	serves
 factsOrAliasesMayMatch	part7_facts_exact21	yes	1	no	yes	yes	serves
-readStaleFactEmbeddingCensus	part7_facts_exact21	yes	3	no	yes	yes	serves
-listStaleFactEmbeddingBatch	part7_facts_exact21	yes	3	no	yes	yes	serves
+readStaleFactEmbeddingCensus	part7_facts_exact21	yes	5	no	yes	yes	serves
+listStaleFactEmbeddingBatch	part7_facts_exact21	yes	5	no	yes	yes	serves
 installFactEmbeddings	part7_facts_exact21	yes	6	no	yes	yes	serves
 linkConversationFact	part7_facts_exact21	yes	1	no	yes	yes	serves
 lockPageById	part7_facts_exact21	yes	1	no	yes	yes	serves

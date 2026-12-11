@@ -665,8 +665,8 @@ pub(crate) fn earliest_withdrawal(read: &dyn KvRead, row: &FactRecord) -> Result
 /// The earliest time of the `(subject, withdrawn_at)` withdrawals of `row`'s claim whose subject covers
 /// `row`, forget's one rule (`withdrawalCoversRowSql`, src/core/facts/withdrawal-schema.ts): a row on a
 /// member page (`memory/members/..`) only by that page's own withdrawals (GST-2346); any other row as
-/// [`withdrawal_covers`] says. The insert guard ([`earliest_withdrawal`]) and the embedding backfill's
-/// check (`doctor.rs`) both read it.
+/// [`withdrawal_covers`] says. The insert guard ([`earliest_withdrawal`]), the embedding backfill's
+/// check (`doctor.rs`) and the stale-fact census, batch and install (`embed_backfill.rs`) all read it.
 pub(crate) fn earliest_covering(
     read: &dyn KvRead,
     row: &FactRecord,
