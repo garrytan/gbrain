@@ -218,7 +218,7 @@ async function evidencePlanFor(ctx: OperationContext, p: Record<string, unknown>
  */
 async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], plan: EvidencePlan | null,
   scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean } }> {
-  const deliveryScope = { ...scope, requireSafeChunks: ctx.remote !== false };
+  const deliveryScope = { ...scope, requireSafeChunks: appliesHiddenCitationPolicy(ctx) };
   const { plan: applied, longPages } = await selectLongPages(ctx.engine, plan, results, deliveryScope);
   if (!applied) return { rows: results };
   const q = operators ? operators.cleanQuery : (typeof p.query === 'string' ? p.query : undefined);
@@ -426,7 +426,7 @@ async function buildRetrievalResponseMeta(
   // the wall time is the slowest read's round trips, not their sum. The answer-feedback write still runs last.
   const factsGuard = withheldFactsGuard(); // a failed hidden-citation check withholds the saved facts and says so
   const [safeIndexPending, [readiness, pendingCount, rebuild], entityFacts, matched, held, sourceFreshness, embeddingHeld, filterNotice] = await Promise.all([
-    timed('safe_index', ctx.remote !== false && hasUnsealedPagesInScope(ctx, scope, excludePrivate, { types: opts.types, excludeSlugPrefixes })),
+    timed('safe_index', appliesHiddenCitationPolicy(ctx) && hasUnsealedPagesInScope(ctx, scope, excludePrivate, { types: opts.types, excludeSlugPrefixes })),
     timed('readiness', probeProjectionReadiness(ctx.engine, readinessScope).then(async r => r.status === 'projection_pending'
       ? [r, ...await Promise.all([countPendingProjections(ctx.engine, readinessScope, relevance), countProjectionRebuild(ctx.engine, readinessScope)])] as const
       : [r, null, null] as const)),
@@ -620,13 +620,13 @@ export async function prepareExplainTarget(
   let probe;
   try {
     probe = await probeTarget(ctx.engine, slug,
-      { ...scope, excludePrivate, requireSafeChunks: ctx.remote !== false }, await chunkManifestReads(ctx.engine));
+      { ...scope, excludePrivate, requireSafeChunks: appliesHiddenCitationPolicy(ctx) }, await chunkManifestReads(ctx.engine));
   } catch (e) {
     // explain_target was asked for: an engine that cannot run the probe refuses instead of explaining nothing.
     rethrowCapabilityRefusal(e);
     return { trace: new TargetTrace({ slug, sourceId }) };
   }
-  const early = diagnoseProbe({ slug, sourceId }, probe, { requireSafeChunks: ctx.remote !== false, retry });
+  const early = diagnoseProbe({ slug, sourceId }, probe, { requireSafeChunks: appliesHiddenCitationPolicy(ctx), retry });
   if (early && (early.code === 'target_not_found_or_not_visible' || early.code === 'target_ambiguous')) return { early };
   const resolvedSource = sourceId ?? (probe.length === 1 ? probe[0].source_id : undefined);
   return { trace: new TargetTrace({ slug, sourceId: resolvedSource }), ...(early ? { early } : {}) };
@@ -779,7 +779,7 @@ const search: Operation = {
     // hybrid `search` contract (privacy/cost: no query text to an embedding
     // provider). Defaults to cheap-hybrid (D4/D15).
     const keywordOnly = (await setup(() => ctx.engine.getConfig('search.mcp_keyword_only'))) === 'true';
-    const readOpts = { excludePrivate, requireSafeChunks: ctx.remote !== false, ...scope, ...(where ? { where } : {}) };
+    const readOpts = { excludePrivate, requireSafeChunks: appliesHiddenCitationPolicy(ctx), ...scope, ...(where ? { where } : {}) };
 
     if (keywordOnly || paging.match === 'keyword') {
       if (types) {
@@ -836,7 +836,7 @@ const search: Operation = {
       offset,
       expansion: false,
       excludePrivate,
-      requireSafeChunks: ctx.remote !== false,
+      requireSafeChunks: appliesHiddenCitationPolicy(ctx),
       takesHoldersAllowList: readHolders(ctx),
       ...(types ? { types } : {}),
       ...(where ? { where } : {}),
@@ -858,11 +858,11 @@ const search: Operation = {
       const declarations = new DeclarationMemo();
       const fanned = offset === 0
         ? await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primary, ops.cleanQuery, { ...scope, excludePrivate },
-          { excludePrivate, requireSafeChunks: ctx.remote !== false, ...(types ? { types } : {}), ...scope }, () => declarations.scan(primary, ops.cleanQuery), resolving))
+          { excludePrivate, requireSafeChunks: appliesHiddenCitationPolicy(ctx), ...(types ? { types } : {}), ...scope }, () => declarations.scan(primary, ops.cleanQuery), resolving))
         : { results: primary };
       let results = filterExcludedRows(fanned.results.map(r => ({ ...r })), ops);
       if (first) await emitFanoutNotices(ctx, fanned.fanout, scope, excludePrivate);
-      results = filterExcludedRows(await keepFrontmatterMatches(ctx.engine, await timings.stage('anchoring', () => anchorOpResults(ctx.engine, p, ops.cleanQuery, results, { ...scope, excludePrivate, requireSafeChunks: ctx.remote !== false, filtered: !!types || !!where, evidencePlan: !!plan })), where), ops);
+      results = filterExcludedRows(await keepFrontmatterMatches(ctx.engine, await timings.stage('anchoring', () => anchorOpResults(ctx.engine, p, ops.cleanQuery, results, { ...scope, excludePrivate, requireSafeChunks: appliesHiddenCitationPolicy(ctx), filtered: !!types || !!where, evidencePlan: !!plan })), where), ops);
       stampDeepResearchIds(results);
       return { capped, declarations, fanned, results };
     };
@@ -887,9 +887,9 @@ function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryT
     const { rows: primaryRows, meta: pageCapMeta } = capVectorOnlyPages(await withoutHiddenCitationHits(ctx, p, hits), pageCap);
     const declarations = new DeclarationMemo();
     const fanned = await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primaryRows, queryText, { ...querySourceScope, excludePrivate },
-      { excludePrivate, requireSafeChunks: ctx.remote !== false, ...(types ? { types } : {}), ...querySourceScope }, () => declarations.scan(primaryRows, queryText), resolving));
+      { excludePrivate, requireSafeChunks: appliesHiddenCitationPolicy(ctx), ...(types ? { types } : {}), ...querySourceScope }, () => declarations.scan(primaryRows, queryText), resolving));
     if (first) await emitFanoutNotices(ctx, fanned.fanout, querySourceScope, excludePrivate);
-    const results = await applyQueryArms(ctx.engine, p, queryText, filterExcludedRows(fanned.results, operators), { ...querySourceScope, excludePrivate, requireSafeChunks: ctx.remote !== false, filtered: !!types || !!where, evidencePlan: !!plan, evidenceBudget: plan?.budgetTokens, remote: ctx.remote !== false, queryEmbedding, rowCap: () => resolveEffectiveLimit(ctx, p), timer: timings, operators, hideHiddenCitations: appliesHiddenCitationPolicy(ctx) });
+    const results = await applyQueryArms(ctx.engine, p, queryText, filterExcludedRows(fanned.results, operators), { ...querySourceScope, excludePrivate, requireSafeChunks: appliesHiddenCitationPolicy(ctx), filtered: !!types || !!where, evidencePlan: !!plan, evidenceBudget: plan?.budgetTokens, remote: ctx.remote !== false, queryEmbedding, rowCap: () => resolveEffectiveLimit(ctx, p), timer: timings, operators, hideHiddenCitations: appliesHiddenCitationPolicy(ctx) });
     return { pageCapMeta, declarations, fanned, results, grade: gradeRetrievalConfidence(results, { query: queryText }) };
   };
 }
@@ -1027,7 +1027,7 @@ const query: Operation = {
         offset: (p.offset as number) || 0,
         embeddingColumn: 'embedding_image',
         excludePrivate,
-        requireSafeChunks: ctx.remote !== false,
+        requireSafeChunks: appliesHiddenCitationPolicy(ctx),
         takesHoldersAllowList: readHolders(ctx),
         ...(types ? { types } : {}), ...(where ? { where } : {}),
         ...querySourceScope,
@@ -1073,7 +1073,7 @@ const query: Operation = {
     emitQueryOperatorNotices(ctx, ops);
     const typeFilter = await setup(() => reconcileTypeFilter(ctx, querySourceScope, excludePrivate, types));
     types = typeFilter.types;
-    let capturedMeta: HybridSearchMeta | null = null; let queryEmbedding: Float32Array | null = null; const resolving = startEntityResolution(ctx, ops.cleanQuery, { ...querySourceScope, excludePrivate }), searchDone = Promise.withResolvers<void>(), kwWithheld = await keywordCountWithheld(ctx), keywordCount = ops.ftsExclusionsOmitted || kwWithheld ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, { excludePrivate, requireSafeChunks: ctx.remote !== false, ...querySourceScope, ...queryKeywordCountFilters(p, where) }, searchDone.promise));
+    let capturedMeta: HybridSearchMeta | null = null; let queryEmbedding: Float32Array | null = null; const resolving = startEntityResolution(ctx, ops.cleanQuery, { ...querySourceScope, excludePrivate }), searchDone = Promise.withResolvers<void>(), kwWithheld = await keywordCountWithheld(ctx), keywordCount = ops.ftsExclusionsOmitted || kwWithheld ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, { excludePrivate, requireSafeChunks: appliesHiddenCitationPolicy(ctx), ...querySourceScope, ...queryKeywordCountFilters(p, where) }, searchDone.promise));
     const [explainPrep, pageCap] = await setup(() => Promise.all([prepareExplainTarget(ctx, p, querySourceScope, excludePrivate, 'query'), remotePageCap(ctx, p)]));
     // v0.32.x search-lite: route the query op through hybridSearchCached so
     // token budget and intent weighting apply at the operation boundary.
@@ -1091,7 +1091,7 @@ const query: Operation = {
       limit: (p.limit as number) || pagePlanHits(plan).limit,
       offset: (p.offset as number) || 0,
       excludePrivate,
-      requireSafeChunks: ctx.remote !== false, decide: { remote: ctx.remote !== false, answerability: true },
+      requireSafeChunks: appliesHiddenCitationPolicy(ctx), decide: { remote: ctx.remote !== false, answerability: true },
       takesHoldersAllowList: readHolders(ctx),
       expansion: expandParam,
       expandFn: expandParam === false ? undefined : expandQuery,
@@ -1172,7 +1172,7 @@ const query: Operation = {
           let escalatedMeta: HybridSearchMeta | null = null; // a remote or --as reader's re-run is graded on the rows it may see
           const escalated = await withoutHiddenCitationHits(ctx, p, await hybridSearchCached(ctx.engine, queryText, {
             excludePrivate,
-            requireSafeChunks: ctx.remote !== false,
+            requireSafeChunks: appliesHiddenCitationPolicy(ctx),
             takesHoldersAllowList: readHolders(ctx),
             limit: Math.max(effectiveLimit, 50),
             offset: (p.offset as number) || 0,
@@ -1335,7 +1335,7 @@ const assemble_evidence: Operation = {
       return_window: p.return_window as number | undefined,
       budget_tokens: p.token_budget as number | undefined,
       detail: p.detail as 'low' | 'medium' | 'high' | undefined,
-      caller: { remote: ctx.remote !== false, ...scope, excludePrivate },
+      caller: { remote: ctx.remote !== false, requireSafeChunks: appliesHiddenCitationPolicy(ctx), ...scope, excludePrivate },
     });
     return { ...out, results: ctx.remote !== false ? await withoutHiddenCitationHits(ctx, p, out.results) : await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, out.results), scope.minTrust) };
   },

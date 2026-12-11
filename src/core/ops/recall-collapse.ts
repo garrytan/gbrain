@@ -10,6 +10,7 @@ import { dedupResults } from '../search/dedup.ts';
 import { collapseResults } from '../search/collapse.ts';
 import { markKeywordHits } from '../search/evidence.ts';
 import { stampEvidenceSafe } from './context.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { stampContentFlags } from '../search/hybrid.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -41,7 +42,7 @@ export async function recallKeylessKeywordRows(
   const kwOpts: SearchOpts = {
     limit: fetchLimit,
     excludePrivate,
-    requireSafeChunks: ctx.remote !== false,
+    requireSafeChunks: appliesHiddenCitationPolicy(ctx),
     ...searchScope,
     onKeywordIncomplete: reason => {
       stages.push({ stage: 'keyword_candidates_incomplete', reason });

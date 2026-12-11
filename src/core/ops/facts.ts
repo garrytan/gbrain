@@ -579,7 +579,7 @@ const recall: Operation = {
       bumpLastRetrievedAt(ctx.engine, searchResults.map(r => r.page_id));
       const applied = recallDeliveryPlan(effectivePlan(evidencePlan, searchResults), p.budget_policy, queryOps!.cleanQuery, budgetTokens, rows);
       if (applied) {
-        ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, { ...searchScope, excludePrivate, requireSafeChunks: ctx.remote !== false }, { query: queryOps!.cleanQuery }));
+        ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, { ...searchScope, excludePrivate, requireSafeChunks: appliesHiddenCitationPolicy(ctx) }, { query: queryOps!.cleanQuery }));
         if (queryOps!.hasExclusions) searchResults = filterExcludedRows(searchResults, queryOps!);
       }
       searchResults = await stampPageTrust(ctx.engine, searchResults, eligibility.floor, undefined, worldOnlyFacts(ctx.remote));
@@ -1496,7 +1496,7 @@ async function recallPageRows(
   const searched = !keywordOnly || await keylessChainQuestion(ctx, operators?.cleanQuery ?? queryText);
   const rows = searched
     ? await hybridSearchCached(ctx.engine, queryText, {
-      limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
+      limit, expansion: false, excludePrivate, requireSafeChunks: (await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx),
       takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
       onMeta: m => { stages.push(...(m.degraded ?? [])); },
     })

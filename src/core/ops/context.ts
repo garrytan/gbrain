@@ -27,7 +27,7 @@ import { isSearchMode } from '../search/mode.ts';
 import { stampEvidence, type EvidenceOpts } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { SearchResult, HybridSearchMeta, PageReadScope, PageReadPolicy } from '../types.ts';
-import { ownerWidened, resolveExcludePrivatePages, isPrivatePage } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, ownerWidened, resolveExcludePrivatePages, isPrivatePage } from '../search/private-visibility.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { assertMemberPageWriter, assertScopePageWriter } from '../access/member-facts.ts';
 import { pageNotVisibleError, remoteTargetHidden } from '../persistence/page-visibility.ts';
@@ -770,7 +770,7 @@ export async function readPolicyOpts(
   return {
     ...scope,
     excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
-    requireSafeChunks: ctx.remote !== false,
+    requireSafeChunks: appliesHiddenCitationPolicy(ctx),
     takesHoldersAllowList: readHolders(ctx),
   };
 }

@@ -15,7 +15,7 @@ import { hiddenCutTrace, type TargetTrace } from './explain-target.ts';
 async function targetHeldByHiddenText(ctx: OperationContext, p: Record<string, unknown>, trace: TargetTrace, results: readonly SearchResult[]): Promise<boolean> {
   if (results.some(r => trace.matches(r)) || !trace.observations.some(o => o.present)) return false;
   try {
-    const chunks = await ctx.engine.getChunks(trace.target.slug, { ...(trace.target.sourceId ? { sourceId: trace.target.sourceId } : {}), requireSafeChunks: ctx.remote !== false });
+    const chunks = await ctx.engine.getChunks(trace.target.slug, { ...(trace.target.sourceId ? { sourceId: trace.target.sourceId } : {}), requireSafeChunks: appliesHiddenCitationPolicy(ctx) });
     const rows = chunks.map(c => ({ slug: trace.target.slug, page_id: c.page_id, title: '', type: 'note', chunk_text: c.chunk_text, chunk_source: c.chunk_source, chunk_id: c.id, chunk_index: c.chunk_index, score: 0, stale: false, keyword_hit: true }) as SearchResult);
     const kept = await withoutHiddenCitationHits(ctx, { ...p }, rows);
     return kept.length !== rows.length || kept.some((r, i) => r.chunk_text !== rows[i].chunk_text);

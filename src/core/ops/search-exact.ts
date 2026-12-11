@@ -190,7 +190,7 @@ const search_exact: Operation = {
       ...(params.slugPrefix ? { slugPrefix: params.slugPrefix, ...alsoPrefixes('slugPrefixAlso', params.slugPrefix) } : {}),
       excludeSlugPrefixes,
       excludePrivate,
-      remote: ctx.remote !== false,
+      remote: appliesHiddenCitationPolicy(ctx), // a --as preview scans what the member's key may read: sealed chunks, readable pages
       ...(floor ? { minTrust: floor } : {}),
       limit: params.limit,
       ...(params.after !== undefined ? { afterPageId: params.after } : {}),

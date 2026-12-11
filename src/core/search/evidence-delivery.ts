@@ -1631,7 +1631,7 @@ export interface AssembleEvidenceInput {
   return_window?: number;
   budget_tokens?: number;
   detail?: 'low' | 'medium' | 'high';
-  caller?: { remote?: boolean; sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; minTrust?: import('../trust/tier.ts').TrustTier };
+  caller?: { remote?: boolean; requireSafeChunks?: boolean; sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; minTrust?: import('../trust/tier.ts').TrustTier };
   /**
    * Library only (trusted local, never an MCP param): the packing for this
    * call's explicit `auto` budget, winning over search.auto_packing, so an
@@ -1715,7 +1715,7 @@ export async function assembleEvidenceForHits(engine: BrainEngine, input: Assemb
   const scope: DeliveryScope = {
     ...(input.caller?.sourceIds && input.caller.sourceIds.length > 0 ? { sourceIds: input.caller.sourceIds } : input.caller?.sourceId ? { sourceId: input.caller.sourceId } : {}),
     excludePrivate,
-    requireSafeChunks: remote,
+    requireSafeChunks: input.caller?.requireSafeChunks ?? remote,
     ...(input.caller?.minTrust ? { minTrust: input.caller.minTrust } : {}),
     ...(input.detail ? { detail: input.detail } : {}),
   };
