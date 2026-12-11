@@ -329,7 +329,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/token-grant-writes.ts", "db306af092200912f265926188f9e8347f333e7555f4b4f20e0ab8f06360c16e"],
 
-  ["store-members/token-live-grants.ts", "770a345567eb30c2a3831e9e9d29537c1417d061dd369ddcbcb9ffed35663b17"],
+  ["store-members/token-live-grants.ts", "6e81996842415d6b086880b3ad0f3d69bf8bdf25f48af9186802d1e402d0aea5"],
 
   ["store-members/token-lock-touch.ts", "3904642a8254c173f3b3c73a35de0b5d46d6638e8fd00765770171f50eeeebff"],
 
