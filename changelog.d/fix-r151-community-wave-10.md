@@ -1,0 +1,9 @@
+**Six community-reported fixes across link resolution, belief drift scanning, dream synthesis, take proposals, and schema-pack inheritance.**
+
+### Fixed
+- Frontmatter and slug link resolution now follows `merged_into` and `superseded_by` chains to the live target page across exact, directory-hint, alias, basename, fuzzy, and live lookups, and drops dead-end retirement chains instead of linking retired stubs.
+- Belief drift scanning now ignores `derived.hidden` events with empty state hashes so purge derivation walks no longer report false belief drift while genuine unlogged mutations are still caught.
+- The `propose_takes` cycle phase now marks pending proposals from an older page body as `superseded` once a newer body extracts cleanly or hits cache, keeping stale claims out of the review queue without affecting accepted, rejected, or other pages' proposals.
+- Dream significance triage now catches thrown, classifiable provider content-block refusals and routes them through the existing per-transcript `triage_unreliable` retry backoff path instead of aborting the whole synthesis pass, while sanitizing unknown provider block strings and continuing to rethrow configuration, budget, policy, abort, and transient errors.
+- Dream synthesis verification now keeps year-exact ISO dates resolved from relative phrases (`yesterday`, `today`, `tomorrow`, and tense-aware weekdays) anchored to the transcript filename or YAML frontmatter `date`, while preserving speaker attribution on decision claims and refusing cross-year matches.
+- Schema-pack inheritance now merges `link_types` per layer so a pack declaring multiple inference rules for the same verb keeps all of them in order while child and earlier `borrow_from` layers still override lower layers, and frontmatter link validation matches target types against the rules scoped to the page type.

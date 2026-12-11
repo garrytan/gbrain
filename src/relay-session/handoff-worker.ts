@@ -35,6 +35,7 @@ import type {
   WorkerRpcCallResult,
   WorkerSelfFenceMonitor,
 } from './worker-client.ts';
+import { handleManagedSessionExit, type DetachedSessionMeta } from './worker-recovery.ts';
 
 export interface WorkerManagedSessionLike {
   sessionId: string;
@@ -92,6 +93,7 @@ export interface HandoffWorkerContext {
   now: () => number;
   probedDrivers: () => readonly RelayV2DriverDescriptor[];
   sessions: Map<string, WorkerManagedSessionLike>;
+  detachedSessions: Map<string, DetachedSessionMeta>;
   locallyTerminatedSessions: Map<string, number>;
   activeHandoffExports: Map<string, { leaseEpoch: number; handoffId: string }>;
   activeFenceCHandoffs: Map<string, ActiveFenceCHandoffEntry>;
@@ -255,6 +257,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
         managed.flushRetryTimer = null;
       }
       ctx.sessions.delete(cmd.session_id);
+      ctx.detachedSessions.delete(cmd.session_id);
     } else if (
       cmd.session.native_session_id &&
       ctx.locallyTerminatedSessions.get(cmd.session_id) !== cmd.expected_epoch
@@ -709,6 +712,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
           workspaceHandle: cmd.session.workspace_handle ?? 'default',
           leaseEpoch: cmd.expected_epoch,
           workerIncarnationId: ctx.workerIncarnationId,
+          idempotencyKey: handoffId,
           approvalPolicy: cmd.session.approval_policy,
           sanitizeOpts: { allowedWorkspaceRoots: [cwd] },
           beforeEmitStdout: () => ctx.selfFence.checkSessionSync(cmd.session_id),
@@ -726,17 +730,13 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
           onApprovalRequest: (req) => {
             void ctx.forwardApprovalRequest(cmd.session_id, cmd.expected_epoch, req);
           },
-          onExit: (info) => {
-            ctx.recordLocallyTerminated(cmd.session_id, cmd.expected_epoch);
-            if (info.fenced) {
-              if (managedRef.current) managedRef.current.pendingEvents.length = 0;
-              ctx.sessions.delete(cmd.session_id);
-              return;
-            }
-            ctx.selfFence.untrackSession(cmd.session_id);
-            if (managedRef.current) void ctx.flushSessionEvents(managedRef.current);
-            ctx.sessions.delete(cmd.session_id);
-          },
+          onExit: (info) => handleManagedSessionExit({
+            sessionId: cmd.session_id, leaseEpoch: cmd.expected_epoch, harnessId, driverId: selectedDriverId, cwd,
+            workspaceHandle: cmd.session.workspace_handle ?? 'default', approvalPolicy: cmd.session.approval_policy,
+            managedRef, fallbackNativeSessionId: () => startedSession?.nativeSessionId ?? null,
+            sessions: ctx.sessions, detachedSessions: ctx.detachedSessions, selfFence: ctx.selfFence,
+            recordLocallyTerminated: ctx.recordLocallyTerminated, flushSessionEvents: ctx.flushSessionEvents,
+          }, info),
         },
         drivers,
       );
@@ -765,6 +765,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
         ...(handoffContext ? { pendingHandoffContext: handoffContext } : {}),
       };
       managedRef.current = managed;
+      ctx.detachedSessions.delete(cmd.session_id);
       ctx.sessions.set(cmd.session_id, managed);
       ctx.activatedHandoffs.set(cmd.session_id, {
         handoffId,
@@ -809,6 +810,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
           session.killImmediateSync(`handoff_activate_ack_rejected_${ackRes.status}`);
           ctx.selfFence.untrackSession(cmd.session_id);
           ctx.sessions.delete(cmd.session_id);
+          ctx.detachedSessions.delete(cmd.session_id);
         }
         return;
       }
