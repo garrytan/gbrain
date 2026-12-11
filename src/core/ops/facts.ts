@@ -940,7 +940,7 @@ const context_pack: Operation = {
         ...(c.references_unavailable ? { references_unavailable: c.references_unavailable } : {}),
       })),
       open_threads,
-      facts: (ctx.remote === false ? (() => { const byId = new Map(rawFacts.map((r) => [r.id, r])); return facts.map((f) => byId.get(f.id) ?? f); })() : facts).map((f) => ({
+      facts: (!(await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx) ? (() => { const byId = new Map(rawFacts.map((r) => [r.id, r])); return facts.map((f) => byId.get(f.id) ?? f); })() : facts).map((f) => ({
         fact: f.fact,
         kind: f.kind,
         entity_slug: f.entity_slug,
@@ -1268,7 +1268,7 @@ const delta: Operation = {
       protocol_version: MEMORY_VERBS_VERSION,
       since: effectiveSince,
       pages,
-      facts: (ctx.remote === false ? rawFacts.slice(0, facts.length) : facts).map((f) => ({
+      facts: (!(await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx) ? rawFacts.slice(0, facts.length) : facts).map((f) => ({
         id: f.id,
         fact: f.fact,
         kind: f.kind,

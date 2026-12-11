@@ -23,7 +23,7 @@ import { federatedSearchScope, parseSourceIdParam } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import type { FactRow } from '../engine.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
-import { currentCallerAccess, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, currentCallerAccess, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 import { currentReadMode, scopeReadAccess } from '../access/scope-read.ts';
 import { callerMember, memberPageSlug, ownMemberFactIds, SCOPE_PAGE_SLUG } from '../access/member-facts.ts';
 import { markedScopeSources, sourceNotAttested, withoutScopeSources } from '../access/attest-sources.ts';
@@ -153,7 +153,7 @@ async function recallSources(ctx: OperationContext, p: Record<string, unknown>):
 }
 
 async function recallFacts(ctx: OperationContext, query: string, maxChars: number, sources: string[], asScope: boolean): Promise<{ facts: RecallFact[]; truncated: boolean; text: string }> {
-  const remote = ctx.remote !== false;
+  const remote = appliesHiddenCitationPolicy(ctx); // a --as preview ranks and redacts as the member's remote key does
   const read: ReadPolicy = { excludePrivate: asScope && remote ? true : await resolveExcludePrivatePages(ctx.engine, ctx.remote), eligibility: await resolveReadEligibility(ctx, {}) };
   const own = asScope || !sources.length ? [] : await ownRecentFacts(ctx, sources, read);
   const { rankFactsByQuestion } = await import('../facts/question-recall.ts');
