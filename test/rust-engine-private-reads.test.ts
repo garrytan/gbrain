@@ -975,7 +975,7 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
       .toBe('engine_capability_missing:folder_rules_unseeded');
   });
 
-  // Capy 01M9K3SQDHCEYTF78RW5ZWS03F: a native store under a closed global owner-only mark (the recording
+  // A native store under a closed global owner-only mark (the recording
   // double's ownerOnlyMarkState reports it) answers 0 and [] for empty inputs — only the seeded-copy half of the
   // gate runs there, never the owner-only lineage refusals. A real query under the same mark still refuses
   // owner_only_closed: the record carries a remote policy schemaVersion (>= OWNER_ONLY_LINEAGE_SINCE 320, so the
@@ -1034,8 +1034,8 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
     bindStoreNativeRoot(txOfUnstamped, unstamped);
     expect(comparisonOnlyStore(txOfUnstamped)).toBe(false);
     // A frozen or sealed dispatch signal is marked all the same (the WeakSet holds no property on the signal, so
-    // Object.freeze cannot refuse it), and a read under it never takes the comparison-only exemption (capy
-    // 01M9JVX3): the mark failing is not a path — a marked signal reads unstamped even on a stamped store.
+    // Object.freeze cannot refuse it), and a read under it never takes the comparison-only exemption: the mark
+    // failing is not a path — a marked signal reads unstamped even on a stamped store.
     const { markOwnerIpcSignal } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
     const { withRequestSignal } = await import('../src/core/request-signal.ts');
     const frozen = Object.freeze(new AbortController().signal) as never as AbortSignal;

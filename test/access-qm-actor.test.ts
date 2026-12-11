@@ -588,7 +588,7 @@ describe('serverInfo.description (GST-359 item 6)', () => {
 });
 
 
-// The attested record's native-store flag tests (Capy 01M9HY87BNF6P4FA4R4S01VC9C) were removed with the flag
+// The attested record's native-store flag tests were removed with the flag
 // itself: native-vs-seeded is a property of the store that executes the read (storeNativeCached in
 // private-provenance.ts), never of the caller record, so there is no record field left to test. The
 // store-side refusal is pinned in test/engine-parity/snapshot-record-privacy.test.ts (the seeded-copy case).

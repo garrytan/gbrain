@@ -458,7 +458,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);
 
-  // Capy 01M9K3SQDHCEYTF78RW5ZWS03F: the empty-input early returns (keyword count, keyword search, an empty
+  // The empty-input early returns (keyword count, keyword search, an empty
   // access list) answer 0 and [] on a native store, exactly as SQL does for an empty input, on every arm
   // byte-identically. A global owner-only mark cannot sit on a native Rust store through any engine member
   // (executeRaw refuses raw_sql; only a seeded copy carries marks), so the closed-mark half of the finding is
@@ -647,8 +647,8 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     expect(reader).toBe('served');
   }, 60_000);
 
-  // A read that starts before a seed claim, resolving after it, cannot overwrite the seeded flag (Capy
-  // 01M9J8J5AYF3M9XF18N9P71PXA): the seeded state is sticky, so the next restricted read still refuses.
+  // A read that starts before a seed claim, resolving after it, cannot overwrite the seeded flag:
+  // the seeded state is sticky, so the next restricted read still refuses.
   test('an in-flight seed-id read that resolves after a seed claim does not unseed the handle', async () => {
     const arm = arms().find((a) => a.backend === 'rust');
     if (!arm) return;
