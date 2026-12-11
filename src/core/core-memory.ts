@@ -24,6 +24,7 @@ import { proactiveEligibility } from './eligibility/registry.ts';
 import { compactTrustLabel, needsDataEnvelope, renderTrustedText, trustFields } from './eligibility/labels.ts';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { heldRowsForCaller } from './eligibility/fence-overlay.ts';
+import { withoutHiddenSourceBullets } from './ops/timeline-quote.ts';
 import { CORE_BLOCK_FOOTER, CORE_BLOCK_HEADER_PREFIX } from './context/pack-headings.ts';
 
 export const CORE_DEFAULT_MAX_CHARS = 4000;
@@ -241,7 +242,11 @@ export interface ListCorePagesOpts {
    * Accounting reads (coreUsage) leave it unset.
    */
   eligibility?: ReadEligibility;
-  /** GST-2957: the reader's OperationContext.remote; a reader whose fact reads are world-only (worldOnlyFacts) gets no held rows. */
+  /**
+   * GST-2957: the reader's OperationContext.remote; a reader whose fact reads are world-only (worldOnlyFacts) gets no held rows.
+   * Carbon 4: a remote reader's pages also lose each citation bullet whose cited page it cannot read. Unset is a local
+   * hook or accounting read (no caller): the delivery verb passes `ctx.remote !== false`.
+   */
   remote?: boolean;
 }
 
@@ -276,6 +281,7 @@ export async function listCorePages(exec: RawExec, opts: ListCorePagesOpts = {})
       compiled = (await (await import('./page-body/ingest.ts')).materializeSegmentedBody(exec, r.id, r.source_id)).compiled_truth;
     }
     const omitRows = opts.remote === undefined ? undefined : await heldRowsForCaller(exec, opts.remote, { sourceId: r.source_id, slug: r.slug, compiled_truth: compiled });
+    if (opts.remote === true) compiled = await withoutHiddenSourceBullets({ engine: exec }, r.source_id, compiled);
     pages.push(toCorePage({
       source_id: r.source_id, slug: r.slug, title: r.title ?? r.slug, compiled_truth: compiled, ...(omitRows?.size ? { omitRows } : {}),
       frontmatter: r.frontmatter,
