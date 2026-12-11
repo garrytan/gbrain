@@ -91,6 +91,17 @@ test/engine-parity/generation-write-parity.test.ts	served
 test/engine-parity/git-durability-credential.test.ts	served
 test/engine-parity/guest-note-save.test.ts	served
 test/engine-parity/harness-consumer-stop.test.ts	served
+test/engine-parity/hidden-citation-carbon-chunk-reads.test.ts	served
+test/engine-parity/hidden-citation-carbon-core-memory.test.ts	served
+test/engine-parity/hidden-citation-carbon-entity-names.test.ts	served
+test/engine-parity/hidden-citation-carbon-insights.test.ts	served
+test/engine-parity/hidden-citation-carbon-markers.test.ts	served
+test/engine-parity/hidden-citation-carbon-search-oracles.test.ts	served
+test/engine-parity/hidden-citation-carbon-slices.test.ts	served
+test/engine-parity/hidden-citation-carbon-srf.test.ts	served
+test/engine-parity/hidden-citation-carbon-think.test.ts	served
+test/engine-parity/hidden-citation-carbon-timeline.test.ts	served
+test/engine-parity/hidden-citation-n23-surfaces.test.ts	served
 test/engine-parity/hidden-citation-segment-fallback.test.ts	served
 test/engine-parity/holding-page-purges.test.ts	served
 test/engine-parity/hot-memory-meta.test.ts	served
