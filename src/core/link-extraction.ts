@@ -1945,8 +1945,8 @@ export function makeResolver(
               ? results.find(r => hints.some(h => r.slug.startsWith(`${h}/`)))
               : results[0];
             if (top && (!isIdentityEntity(top.slug, top.type) || sameEntityName(trimmed, top.title, top.slug))) {
-              const live = await resolveLive(top.slug, top as { source_id?: string });
-              if (live) { cache.set(cacheKey, live); return live; }
+              const topPage = typeof engine.getPage === 'function' ? await engine.getPage(top.slug, opts.sourceId ? { sourceId: opts.sourceId } : undefined) : null; // gbrain-allow-unscoped-getpage: read-only retirement check on a live-search candidate
+              const live = await resolveLive(top.slug, topPage); if (live) { cache.set(cacheKey, live); return live; }
             }
           }
         } catch { /* search errors are non-fatal; fall through to null */ }

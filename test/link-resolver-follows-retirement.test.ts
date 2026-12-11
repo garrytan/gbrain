@@ -75,6 +75,23 @@ describe('link resolver retirement (#11205)', () => {
     const r = makeResolver(engine, { mode: 'batch' });
     expect(await r.resolve('teams/unscoped-old')).toBe('teams/unscoped-live');
   });
+
+  test('live-mode keyword search fallback follows merged_into and drops dead-end retired pages', async () => {
+    // Use a minimal wrapper engine where exact/fuzzy miss so Step 4 (searchKeyword) is exercised directly.
+    const liveEngine = {
+      getPage: engine.getPage.bind(engine),
+      readRetirementHop: engine.readRetirementHop.bind(engine),
+      findByTitleFuzzy: async () => null,
+      searchKeyword: async (q: string) => q === 'Retired Keyword'
+        ? [{ slug: 'teams/x', title: 'X', type: 'concept', score: 0.95 }]
+        : q === 'Deadend Keyword'
+          ? [{ slug: 'teams/z', title: 'Z', type: 'concept', score: 0.95 }]
+          : [],
+    };
+    const r = makeResolver(liveEngine as never, { mode: 'live' });
+    expect(await r.resolve('Retired Keyword')).toBe('teams/x-abc123');
+    expect(await r.resolve('Deadend Keyword')).toBeNull();
+  });
 });
 
 describe('extractFrontmatterLinks with multi-rule pack verbs (#10773)', () => {
