@@ -12,7 +12,7 @@
  *    hidden tail leaks its digest to a remote caller, or the file and the database disagree.
  * 3. PGLite always; PostgreSQL when DATABASE_URL is set (test/postgres-unit-arms.txt).
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -34,6 +34,9 @@ const TIMED = 'notes/append-timed';
 const TIMED_TWIN = 'notes/append-timed-twin';
 const FILED_TIMED = 'notes/append-filed-timed';
 const CITED = 'meetings/append-cited-private';
+const DEEP = 'notes/append-deep-cite';
+const CITE_OPEN = 'notes/append-cite-open';
+const OPEN_TARGET = 'notes/append-open-target';
 const fm = (title: string) => `---\ntitle: ${title}\ntype: note\n---\n\n`;
 
 for (const kind of testBackends()) {
@@ -146,6 +149,53 @@ for (const kind of testBackends()) {
       expect({ isError: remote.isError, chunks: remote.body }).toEqual({ isError: false, chunks: [] });
       // The trusted local caller's chunks are unchanged by the remote read.
       expect((await brain.call('get_chunks', { slug: LOG, limit: 20 })).body).toEqual(local.body);
+    }, 600_000);
+    test('a hidden citation in an earlier segment whose detail run reaches past the last 4 KiB keeps the tail guarded (neon MUST 1)', async () => {
+      // Runs after the N3-6 b test, which writes CITED (a page the remote caller cannot read).
+      const detail = Array.from({ length: 20_000 }, (_, i) => `  continuation ${String(i).padStart(5, '0')} of the cited entry, public filler words only here`).join('\n');
+      await brain.seed(DEEP, fm('Deep cite') + conversationBody(300_000, { seed: 21 }) + `\n\n- **2025-06-20** | ${CITED} — zqdeepcitedheader\n${detail}\n`);
+      expect((await brain.body(DEEP)).storage).toBe('segmented');
+      const rows = await brain.engine.executeRaw<{ sha256: Uint8Array; byte_len: number }>(`SELECT m.sha256, m.byte_len FROM page_body_manifest m
+          JOIN pages p ON p.id = m.page_id WHERE p.source_id = 'default' AND p.slug = $1 AND m.staging_id IS NULL AND m.gen_to IS NULL AND m.region = 'truth'
+          ORDER BY m.seq`, [DEEP]);
+      expect(rows.length).toBeGreaterThan(1);
+      const last = rows[rows.length - 1]!;
+      const lastText = Buffer.from((await brain.engine.readSegmentTexts('default', [last.sha256])).get(Buffer.from(last.sha256).toString('hex'))!).toString('utf8');
+      // The fixture's point: the header sits in an earlier segment and the last segment is all continuation, over 4 KiB of it.
+      expect({ cites: lastText.includes(CITED), continuation: /^\s+\S/.test(lastText), over: Number(last.byte_len) > 4096 }).toEqual({ cites: false, continuation: true, over: true });
+      const tail = (await none(DEEP)).size.tail_sha256;
+      expect(tail).toMatch(/^[0-9a-f]{64}$/);
+      expect((await none(DEEP, true)).size.tail_sha256).toBeUndefined();
+      const guess = await append(DEEP, 'remote guess', { expected_tail_sha256: '0'.repeat(64) }, true);
+      expect(guess.body.error).toBe('tail_changed');
+      expect(JSON.parse(guess.body.detail).current_tail_sha256).toBeNull();
+      expect(JSON.stringify(guess.body)).not.toContain(tail);
+      const replay = await append(DEEP, 'remote replay of the deep digest', { expected_tail_sha256: tail }, true);
+      expect(replay.body.error).toBe('tail_changed');
+      expect((await brain.body(DEEP)).truth.includes('remote replay of the deep digest')).toBe(false);
+      expect(await append(DEEP, 'local append on the deep tail', { expected_tail_sha256: tail })).toMatchObject({ isError: false });
+    }, 600_000);
+    test('a failed hidden-citation check on a tail_changed refusal withholds the tail (neon MUST 1, fail closed)', async () => {
+      expect(await brain.call('put_page', { slug: OPEN_TARGET, content: fm('Open target') + 'Public.\n', request_id: randomUUID() })).toMatchObject({ isError: false });
+      expect(await brain.call('put_page', { slug: CITE_OPEN, content: fm('Cite open') + `Intro.\n- **2025-06-21** | ${OPEN_TARGET} — an open citation\n`, request_id: randomUUID() })).toMatchObject({ isError: false });
+      const tail = (await none(CITE_OPEN)).size.tail_sha256;
+      expect(tail).toMatch(/^[0-9a-f]{64}$/);
+      // The check reads fine: the cited page is not hidden, so the remote caller sees the tail.
+      expect((await none(CITE_OPEN, true)).size.tail_sha256).toBe(tail);
+      const read = brain.engine.readPageHiddenFromCaller.bind(brain.engine);
+      let fired = 0;
+      const spy = spyOn(brain.engine, 'readPageHiddenFromCaller').mockImplementation(async (sourceId, slug, opts) => {
+        if (slug === OPEN_TARGET) { fired++; throw new Error('forced visibility read failure'); }
+        return read(sourceId, slug, opts);
+      });
+      try {
+        const guess = await append(CITE_OPEN, 'remote guess on a failing check', { expected_tail_sha256: '0'.repeat(64) }, true);
+        expect(guess.body.error).toBe('tail_changed');
+        expect(JSON.parse(guess.body.detail).current_tail_sha256).toBeNull();
+        expect(JSON.stringify(guess.body)).not.toContain(tail);
+      } finally { spy.mockRestore(); }
+      expect(fired).toBeGreaterThan(0);
+      expect((await brain.body(CITE_OPEN)).truth.includes('remote guess on a failing check')).toBe(false);
     }, 600_000);
   });
 
