@@ -439,7 +439,7 @@ export function register(api: PluginApi) {
   const hookCaps = promptCacheMode === 'tail_ephemeral'
     ? readHookCapabilities(api)
     : { canModelRequest: false, canPromptBuild: false, initialMode: 'legacy' as EphemeralDeliveryMode };
-  const tailCoordinator = promptCacheMode === 'tail_ephemeral'
+  const tailCoordinator = promptCacheMode === 'tail_ephemeral' && hookCaps.initialMode !== 'legacy'
     ? new TurnTailCoordinator({ initialMode: hookCaps.initialMode, hasPromptBuildHook: hookCaps.canPromptBuild })
     : undefined;
 

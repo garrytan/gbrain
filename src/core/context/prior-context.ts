@@ -96,10 +96,10 @@ const SLUG_LINE_ANCHOR_RE = /#line=[1-9]\d*(?:-[1-9]\d*)?$/;
 const SHELL_PARTIAL_GET_FLAG_RE = /(?:^|\s)--(?:grep|section|lines|bytes|around[-_]chunk[-_]id|cursor|outline[-_]from)(?:=|\s|$)/i;
 const SHELL_PARTIAL_GET_BODY_RE = /(?:^|\s)--body(?:=|\s+)['"]?(?:none|outline|window|grep|section)['"]?(?:\s|$)/i;
 const SHELL_KNOWN_AS_OF_FLAG_RE = /(?:^|\s)--known[-_]as[-_]of(?:=|\s|$)/i;
-const SHELL_LINE_ANCHOR_RE = /#line=[1-9]\d*(?:-[1-9]\d*)?(?:['"\s]|$)/;
-const SHELL_PAGE_READ_CMD_RE = /(?:^|[;&|()\s])(?:\S+\/)?gbrain\s+get(?:\s|$)/i;
-const SHELL_PIPE_CLIP_RE = /\|\s*(?:head|tail|sed|cut|grep|rg|awk)(?:\s|$)/i;
+const SHELL_LINE_ANCHOR_CAPTURE_RE = /(#line=[1-9]\d*(?:-[1-9]\d*)?)(?:['"\s]|$)/;
+const SHELL_GLOBAL_VALUE_FLAGS = new Set(['--brain', '--source', '--timeout', '--config', '--home', '--cwd']);
 const CLI_PARTIAL_HEADER_RE = /^\[gbrain\] (?:partial page[:( ]|grep |section )/;
+const CLI_STATUS_HEADER_PREFIX = '[gbrain] ';
 const CLI_GREP_BLOCK_RE = /^-- lines \d+-\d+ \(match at \d+/;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -245,9 +245,23 @@ function parseJsonIgnoringGbrainTrailer(core: string): { ok: true; value: unknow
   return { ok: false };
 }
 
+function stripLeadingCliStatusHeaders(core: string): string {
+  let rest = core;
+  while (rest.startsWith(CLI_STATUS_HEADER_PREFIX)) {
+    const nl = rest.indexOf('\n');
+    const first = (nl === -1 ? rest : rest.slice(0, nl)).trim();
+    if (CLI_PARTIAL_HEADER_RE.test(first)) break;
+    if (nl === -1) return '';
+    rest = rest.slice(nl + 1).trimStart();
+  }
+  return rest;
+}
+
 function parseToolPayload(text: string): ParsedToolPayload {
-  const core = stripGbrainNoticeTrailer(text);
-  if (!core) return { core: '', jsonObj: null, jsonParsed: null };
+  const rawCore = stripGbrainNoticeTrailer(text);
+  if (!rawCore) return { core: '', jsonObj: null, jsonParsed: null };
+  const core = stripLeadingCliStatusHeaders(rawCore);
+  if (!core) return { core: rawCore, jsonObj: null, jsonParsed: null };
   if (core.startsWith('{') || core.startsWith('[')) {
     const jsonParsed = parseJsonIgnoringGbrainTrailer(core);
     const jsonObj = jsonParsed.ok && isRecord(jsonParsed.value) ? jsonParsed.value : null;
@@ -296,17 +310,67 @@ function getShellCommand(rawArgs: unknown): string | null {
   return null;
 }
 
-function isShellPageReadCommand(cmd: string): boolean {
-  return SHELL_PAGE_READ_CMD_RE.test(cmd);
+interface ShellGbrainGetMatch {
+  segment: string;
+  stage: string;
+  hasPipe: boolean;
 }
 
-function isPartialShellGetCommand(cmd: string): boolean {
-  if (!isShellPageReadCommand(cmd)) return false;
-  if (SHELL_PIPE_CLIP_RE.test(cmd)) return true;
-  if (SHELL_PARTIAL_GET_BODY_RE.test(cmd)) return true;
+function stripShellQuotes(token: string): string {
+  if (token.length >= 2 && ((token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'")))) {
+    return token.slice(1, -1);
+  }
+  return token;
+}
+
+function findShellGbrainGetSegment(cmd: string): ShellGbrainGetMatch | null {
+  const segments = cmd.split(/&&|\|\||[;\n]/);
+  for (const rawSeg of segments) {
+    const segment = rawSeg.trim();
+    if (!segment) continue;
+    const pipeIdx = segment.indexOf('|');
+    const stage = (pipeIdx === -1 ? segment : segment.slice(0, pipeIdx)).trim();
+    if (!stage) continue;
+    const tokens = stage.split(/\s+/);
+    let idx = 0;
+    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!)) idx++;
+    if (idx >= tokens.length) continue;
+    const bin = stripShellQuotes(tokens[idx]!).toLowerCase();
+    if (bin !== 'gbrain' && !bin.endsWith('/gbrain')) continue;
+    idx++;
+    while (idx < tokens.length) {
+      const tok = tokens[idx]!;
+      if (tok === '--') {
+        idx++;
+        break;
+      }
+      if (!tok.startsWith('-')) break;
+      const eqIdx = tok.indexOf('=');
+      const flagName = (eqIdx === -1 ? tok : tok.slice(0, eqIdx)).toLowerCase();
+      idx++;
+      if (eqIdx === -1 && SHELL_GLOBAL_VALUE_FLAGS.has(flagName) && idx < tokens.length) {
+        idx++;
+      }
+    }
+    if (idx < tokens.length && stripShellQuotes(tokens[idx]!).toLowerCase() === 'get') {
+      return { segment, stage, hasPipe: pipeIdx !== -1 };
+    }
+  }
+  return null;
+}
+
+function isExplicitPartialShellGet(match: ShellGbrainGetMatch): boolean {
+  if (match.hasPipe) return true;
+  if (SHELL_PARTIAL_GET_BODY_RE.test(match.stage)) return true;
   // Historical reads (`--known-as-of`) set aside current-page selectors and return the full recorded page.
-  if (SHELL_KNOWN_AS_OF_FLAG_RE.test(cmd)) return false;
-  return SHELL_PARTIAL_GET_FLAG_RE.test(cmd) || SHELL_LINE_ANCHOR_RE.test(cmd);
+  if (SHELL_KNOWN_AS_OF_FLAG_RE.test(match.stage)) return false;
+  return SHELL_PARTIAL_GET_FLAG_RE.test(match.stage);
+}
+
+function getShellLineAnchorSuffix(match: ShellGbrainGetMatch): string | null {
+  if (SHELL_KNOWN_AS_OF_FLAG_RE.test(match.stage)) return null;
+  const m = SHELL_LINE_ANCHOR_CAPTURE_RE.exec(match.stage);
+  return m?.[1] ?? null;
 }
 
 function hasPositiveOutlineFrom(v: unknown): boolean {
@@ -347,7 +411,8 @@ function isExplicitPartialPageCall(normToolName: string | null, rawArgs: unknown
   }
   if (!normToolName || SHELL_TOOL_NAMES.has(normToolName)) {
     const cmd = getShellCommand(rawArgs);
-    if (cmd && isPartialShellGetCommand(cmd)) return true;
+    const match = cmd ? findShellGbrainGetSegment(cmd) : null;
+    if (match && isExplicitPartialShellGet(match)) return true;
   }
   return false;
 }
@@ -578,8 +643,17 @@ function shouldIncludeToolResult(
     if (isExplicitPartialPageCall(norm, rawToolArgs)) return false;
     const parsed = parseToolPayload(getPayloadText());
     const cmd = getShellCommand(rawToolArgs);
-    if (cmd && isShellPageReadCommand(cmd)) {
-      return isCompletePageRead('get_page', parsed);
+    const shellGet = cmd ? findShellGbrainGetSegment(cmd) : null;
+    if (shellGet) {
+      const anchorSuffix = getShellLineAnchorSuffix(shellGet);
+      if (anchorSuffix !== null) {
+        return (
+          isOpenedPageParsed(parsed) &&
+          typeof parsed.jsonObj?.slug === 'string' &&
+          parsed.jsonObj.slug.endsWith(anchorSuffix)
+        );
+      }
+      return isOpenedPageParsed(parsed);
     }
     if (parsed.jsonObj ? looksLikePageRecord(parsed.jsonObj) && isPartialPageRecord(parsed.jsonObj) : isPartialCliPageText(parsed.core)) {
       return false;
@@ -614,7 +688,16 @@ function shouldIncludeToolResultBlock(
     if (isExplicitPartialPageCall(norm, rawToolArgs)) return false;
     const parsed = parseToolPayload(getPayloadText());
     const cmd = getShellCommand(rawToolArgs);
-    if (cmd && isShellPageReadCommand(cmd)) {
+    const shellGet = cmd ? findShellGbrainGetSegment(cmd) : null;
+    if (shellGet) {
+      const anchorSuffix = getShellLineAnchorSuffix(shellGet);
+      if (anchorSuffix !== null) {
+        return (
+          isOpenedPageParsed(parsed) &&
+          typeof parsed.jsonObj?.slug === 'string' &&
+          parsed.jsonObj.slug.endsWith(anchorSuffix)
+        );
+      }
       return isOpenedPageParsed(parsed);
     }
     if (parsed.jsonObj ? looksLikePageRecord(parsed.jsonObj) && isPartialPageRecord(parsed.jsonObj) : isPartialCliPageText(parsed.core)) {

@@ -693,6 +693,20 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
         ],
       },
       {
+        label: 'shell gbrain get --json piped into jq -r .slug (bare slug stdout has no page body)',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_sh_jq', name: 'bash', arguments: { command: `gbrain get ${TARGET_SLUG} --json | jq -r .slug` } }] },
+          { role: 'toolResult', toolCallId: 'p_sh_jq', toolName: 'bash', content: TARGET_SLUG },
+        ],
+      },
+      {
+        label: 'global-flag-first shell gbrain --brain work get piped into head -5',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_sh_bf', name: 'bash', arguments: { command: `gbrain --brain work get ${TARGET_SLUG} | head -5` } }] },
+          { role: 'toolResult', toolCallId: 'p_sh_bf', toolName: 'bash', content: `---\ntitle: ${TARGET_TITLE}\n---\nfirst lines` },
+        ],
+      },
+      {
         label: 'fetch returning quarantined empty body (metadata.quarantined.body_omitted)',
         prior: [
           { role: 'assistant', content: [{ type: 'toolCall', id: 'p_f_quar', name: 'fetch', arguments: { id: TARGET_SLUG } }] },
@@ -792,6 +806,42 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
       { role: 'user', content: 'Follow-up on literal page.' },
     ]);
     expect(literalPriorText).toContain(literalLineSlug);
+
+    // Shell CLI gbrain get on literal #line= slug returning matching full JSON MUST also suppress.
+    const shellLiteralPriorText = getPriorContextText([
+      { role: 'user', content: 'Read the literal page via CLI.' },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'tls1', name: 'bash', arguments: { command: `gbrain get '${literalLineSlug}' --json` } }] },
+      { role: 'toolResult', toolCallId: 'tls1', toolName: 'bash', content: literalFullJson },
+      { role: 'user', content: 'Follow-up.' },
+    ]);
+    expect(shellLiteralPriorText).toContain(literalLineSlug);
+
+    // Shell CLI gbrain get with merged stderr status banner ([gbrain] revision / valid_time) + full Markdown MUST suppress.
+    const cliBannerFullMd = `[gbrain] revision rev-42 (2026-04-01)\n[gbrain] valid_time 2026-04-01\n---\ntitle: ${TARGET_TITLE}\n---\n# ${TARGET_TITLE}\nFull body of ${TARGET_SLUG}.`;
+    const afterCliBanner = await ce.assemble({
+      sessionId: 'gst6257-cli-banner-full',
+      messages: [
+        { role: 'user', content: 'Read full Calibration Ledger via CLI.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'cb1', name: 'bash', arguments: { command: `gbrain get ${TARGET_SLUG} --include-content` } }] },
+        { role: 'toolResult', toolCallId: 'cb1', toolName: 'bash', content: cliBannerFullMd },
+        { role: 'assistant', content: 'Read.' },
+        { role: 'user', content: 'Check Calibration Ledger again.' },
+      ],
+    });
+    expect(afterCliBanner.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
+
+    // Compound shell command where a LATER unrelated segment uses a pipe MUST NOT mark the full gbrain get as clipped.
+    const afterFullPlusLaterPipe = await ce.assemble({
+      sessionId: 'gst6257-full-plus-later-pipe',
+      messages: [
+        { role: 'user', content: 'Read Calibration Ledger and inspect files.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'lp1', name: 'bash', arguments: { command: `gbrain get ${TARGET_SLUG} --json && ls | grep md` } }] },
+        { role: 'toolResult', toolCallId: 'lp1', toolName: 'bash', content: GET_PAGE_JSON },
+        { role: 'assistant', content: 'Done.' },
+        { role: 'user', content: 'Check Calibration Ledger again.' },
+      ],
+    });
+    expect(afterFullPlusLaterPipe.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
 
     // known_as_of read that set aside grep/lines (set_aside.ignored) and returned the full recorded page MUST suppress.
     const knownAsOfFullJson = JSON.stringify({
