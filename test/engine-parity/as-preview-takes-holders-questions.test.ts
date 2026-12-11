@@ -90,3 +90,10 @@ parityTest('takes_list: a --as preview of the owner still reads every holder',
     return seen;
   });
 
+parityTest('whois: a --as preview finds no private page by name, as a remote member finds none',
+  { methods: ['putPage', 'listExactIdentityCandidates'] }, async engine => {
+    const seen = await threeWays(engine, 'whois', { query: WHOIS_NAME }, t => t.includes('whois-hidden-example'));
+    expect(seen).toEqual({ remote: false, as: false, local: true });
+    return seen;
+  });
+
