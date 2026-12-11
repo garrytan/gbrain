@@ -236,13 +236,15 @@ export async function findExperts(
     slug: c.slug,
     source_id: c.source_id ?? 'default',
   }));
-  const salienceMap = await engine.getSalienceScores(refs, opts).catch((e: unknown) => {
+  // The hit filter is this function's own option, not a store option: the Rust store refuses an option it does not know.
+  const { readableHits: _readableHits, ...storeOpts } = opts;
+  const salienceMap = await engine.getSalienceScores(refs, storeOpts).catch((e: unknown) => {
     rethrowCapabilityRefusal(e);
     return new Map<string, number>();
   });
   // Admission must happen AFTER optional work: that work can race a source or
   // visibility edit. This read is required for trusted local callers too.
-  const dateMap = await engine.getEffectiveDates(refs, opts);
+  const dateMap = await engine.getEffectiveDates(refs, storeOpts);
 
   // 4. Build the ranking-function input shape.
   const now = Date.now();
