@@ -179,7 +179,7 @@ getPage	pages	yes	419	yes	yes	yes	serves
 readPageSnapshot	pages	yes	175	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	21	no	yes	yes	serves
-putPage	pages	yes	1779	yes	yes	yes	serves
+putPage	pages	yes	1780	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -333,7 +333,7 @@ listQuestionEvidenceJoin	pages	yes	1	no	yes	yes	refuses:pages
 hasNewQuestionPages	pages	yes	1	no	yes	yes	refuses:pages
 hasNewQuestionFacts	pages	yes	1	no	yes	yes	serves
 lockQuestionEvidenceRows	pages	yes	1	no	yes	yes	refuses:pages
-searchKeyword	search	yes	59	yes	yes	yes	serves
+searchKeyword	search	yes	60	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	18	no	yes	yes	serves
 searchTitles	search	yes	23	yes	yes	yes	serves
