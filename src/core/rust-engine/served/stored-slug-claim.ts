@@ -49,6 +49,14 @@ function claimedSources(member: string, storedSlug: string, args: unknown[]): st
 }
 
 /**
+ * Whether a stored-slug scope reaches this call at all: a listed write whose slots name `storedSlug`. Only such a call
+ * sends the scope on the wire; every other call is the same with or without it.
+ */
+export function storedSlugApplies(member: string, storedSlug: string, args: unknown[]): boolean {
+  return Array.isArray(args) && claimedSources(member, storedSlug, args) !== null;
+}
+
+/**
  * Whether the claim holds: the member is a listed write, its target is `storedSlug` byte for byte, every source it
  * writes that slug in is inside the caller's write grant (the member claim's source; no claim: an entitled caller),
  * and in each of them a live page stored under exactly that spelling is one the caller may read. The read runs under

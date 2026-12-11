@@ -18,6 +18,7 @@
  */
 import net, { type Socket } from 'node:net';
 import { currentStoredSlug, withStoredSlug } from '../../utils.ts';
+import { storedSlugApplies } from './stored-slug-claim.ts';
 import tls from 'node:tls';
 import { randomUUIDv7 } from 'bun';
 import { requestSignal } from '../../request-signal.ts';
@@ -462,9 +463,11 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
     // Read-your-writes (I-2): a token the caller holds (read-position.ts) goes with the call; only a server with positions reads it.
     const minPosition = caps.has('positions') ? currentReadPosition() : undefined;
     // The stored-slug scope the caller's write named (slug-params.ts `writeByStoredSpelling`, set
-    // by the consumer around the operation it replays): the frame carries it so the owner can
-    // verify the claim before running the callback scoped (EMBER-mu-r9-item1-A).
-    const storedSlug = currentStoredSlug();
+    // by the consumer around the operation it replays): the frame carries it, for a listed write it
+    // reaches (served/stored-slug-claim.ts), so the owner can verify the claim before running the
+    // call scoped inside a transaction, or refuse it outside one (EMBER-mu-r9-item1-A, EMBER-mu-1c N7).
+    const slugScope = kind === 'call' ? currentStoredSlug() : undefined;
+    const storedSlug = slugScope !== undefined && storedSlugApplies(member, slugScope, args) ? slugScope : undefined;
     const frame: Record<string, unknown> = {
       t: kind, id, [kind === 'fn' ? 'name' : 'member']: member, args: wireArgs, req: randomUUIDv7(), remote,
       ...(storedSlug !== undefined ? { stored_slug: storedSlug } : {}),

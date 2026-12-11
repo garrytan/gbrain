@@ -208,6 +208,21 @@ for (const route of ['env', 'config'] as const) describeAddon(`a served write's 
     } finally { proto.putPage = real; }
   });
 
+  test('outside a transaction, a write under a stored-slug scope is refused and a read sends no scope', async () => {
+    // EMBER-mu-1c N7: the owner checks a claim only on a transaction the client holds, so a scoped write outside one is
+    // refused (nothing is written), and the client sends the scope only on a listed write it reaches.
+    const conn = servedConnectionOf(client) as unknown as Conn;
+    const code = (p: Promise<unknown>) => p.then(() => 'ran', (e: { code?: string }) => e?.code ?? String(e));
+    const input = { type: 'note', title: 'New', compiled_truth: 'New.', timeline: '' };
+    expect({
+      put: await withStoredSlug('Notes/Cap', () => code(conn.request('call', 'putPage', ['Notes/Cap', input, { sourceId: 'default' }]))),
+      read: await withStoredSlug('Notes/Cap', () => conn.request('call', 'getTags', ['Notes/Cap'])),
+      'put of another slug': await withStoredSlug('Notes/Cap', () => code(conn.request('call', 'putPage', ['Notes/Other', input, { sourceId: 'default' }]))),
+      page: ((await owner.getPage('Notes/Cap')) as { compiled_truth?: string } | null)?.compiled_truth,
+    }).toEqual({ put: 'engine_capability_missing', read: [], 'put of another slug': 'ran', page: 'Old.' });
+    await owner.deletePage('notes/other').catch(() => undefined);
+  });
+
   test('a frame with no claim takes the old path, even when the transaction holds the exact capital key', async () => {
     expect({
       plain: await putInTxn('Notes/Cap'),
