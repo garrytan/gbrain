@@ -36,7 +36,7 @@ name: Rust engine
 #              three golden fixtures are recomputed on PGLite 0.5.16 and compared (check mode, no
 #              files are written). Needs network: npm for PGLite 0.5.16, raw.githubusercontent.com for
 #              PostgreSQL's wparser_def.c. Third-party notices: third-party/postgresql/NOTICE.md.
-#   scope      reads a pull request's changed files and picks the advisory check and addon cells.
+#   scope      reads a pull request's changed files and picks the checks job, the advisory check and addon cells.
 #
 # Compiler cache: a build of the addon (linux-addon, the macOS cell) runs rustc through sccache 0.19.0 (a pinned
 # prebuilt binary checked against its SHA-256), with its cache directory saved under Cargo.lock and the toolchain.
@@ -57,6 +57,11 @@ name: Rust engine
 #     that change rust/**, the loader files (src/core/rust-engine.ts, src/core/rust-engine/**) or
 #     this workflow file (a change to the cell's own steps is tested on macOS before it lands).
 #     macOS runners are the landing line's bottleneck. Covered by every push to master.
+#   - The checks job runs on a pull request only when it changes a file the job reads: rust/**,
+#     a Cargo.toml or Cargo.lock, this workflow file, the two files outside rust/ that cargo tests
+#     read, or the scripts, tests and design document its other steps run (the list is in the
+#     scope job). A skipped job counts as passed. Every other event (push to master,
+#     workflow_dispatch, the daily schedule, merge_group if it is ever added) always runs it.
 #   - The cargo-deny advisory check runs on a pull request only when it changes rust/** (which
 #     holds rust/Cargo.lock), so a new RustSec advisory cannot turn an unrelated pull request red.
 #     Covered by every push to master and the daily Rust engine schedule, which runs only `checks`.
@@ -75,6 +80,17 @@ on:
     paths:
       - 'rust/**'
       - 'scripts/ci-bun-install.ts'
+      - 'scripts/ci-bounded-run.ts'
+      - 'bunfig.toml'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'rustfmt.toml'
+      - '.rustfmt.toml'
+      - 'clippy.toml'
+      - '.clippy.toml'
+      - 'rust-toolchain'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
       - 'scripts/ci-rust-*'
       - 'scripts/ci-full-suite-tree.sh'
       - 'scripts/ci-manifest.ts'
@@ -113,6 +129,8 @@ on:
       - 'test/e2e/shadow-write*.test.ts'
       - 'test/helpers/shadow-*.ts'
       - 'test/helpers/follow-*.ts'
+      - 'internal/docs/designs/RUST_ENGINE_INTERFACES.md'
+      - 'test/fixtures/shadow-seed-without-format-record/**'
       - 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md'
       - '.github/workflows/rust-engine.yml'
   push:
@@ -120,6 +138,17 @@ on:
     paths:
       - 'rust/**'
       - 'scripts/ci-bun-install.ts'
+      - 'scripts/ci-bounded-run.ts'
+      - 'bunfig.toml'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'rustfmt.toml'
+      - '.rustfmt.toml'
+      - 'clippy.toml'
+      - '.clippy.toml'
+      - 'rust-toolchain'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
       - 'scripts/ci-rust-*'
       - 'scripts/ci-full-suite-tree.sh'
       - 'scripts/ci-manifest.ts'
@@ -146,6 +175,8 @@ on:
       - '**/scripts/rust-unit-arms.ts'
       - 'test/rust-cli-parity.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
+      - 'internal/docs/designs/RUST_ENGINE_INTERFACES.md'
+      - 'test/fixtures/shadow-seed-without-format-record/**'
       - 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md'
       - '.github/workflows/rust-engine.yml'
   workflow_dispatch:
@@ -177,6 +208,7 @@ jobs:
       pull-requests: read
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
+      checks: ${{ steps.scope.outputs.checks }}
       targets: ${{ steps.scope.outputs.targets }}
     steps:
       - id: scope
@@ -185,17 +217,49 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           REPO: ${{ github.repository }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
         run: |
           set -euo pipefail
           rust=true
           macos=true
+          checks=true
+          # What the checks job reads: rust/ (with every Cargo.toml and Cargo.lock), this workflow, the two files
+          # outside rust/ that cargo tests read (gbrain-store/tests/keys_registry.rs and src/seed/format_tests.rs),
+          # and the dependency manifests, scripts, tests and design document its non-cargo steps install, run or read.
+          # The Bun test preloads and the source they load are not listed: test.yml runs both Bun test files here
+          # on every pull request.
+          checks_paths='^(rust/|(.*/)?Cargo\.(toml|lock)$|\.github/workflows/rust-engine\.yml$|package\.json$|bun\.lock$'
+          checks_paths+='|internal/docs/designs/RUST_ENGINE_INTERFACES\.md$|test/fixtures/shadow-seed-without-format-record/'
+          checks_paths+='|docs/designs/RUST_STORE_CRATE_BOUNDARIES\.md$|test/rust-engine-store-boundaries\.test\.ts$'
+          checks_paths+='|test/scripts/rust-ci-evidence\.test\.ts$|scripts/ci-rust-|scripts/ci-(manifest|executed-counts|bun-install)\.ts$'
+          checks_paths+='|scripts/ci-full-suite-tree\.sh$|scripts/ci-bounded-run\.ts$|bunfig\.toml$'
+          # Rust tool configuration at the repository root: cargo, rustfmt, clippy and rustup also read it from rust/.
+          checks_paths+='|\.?(rustfmt|clippy)\.toml$|rust-toolchain(\.toml)?$|\.cargo/)'
           if [ "$EVENT" = pull_request ]; then
+            pr_state() { gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.base.sha) \(.base.ref)"'; }
+            before=$(pr_state) || before=unread
+            # One read of the file list: "F <name>" per changed file, then "P <old name>" for a renamed one. A line
+            # break inside a name becomes a space, so each file is exactly one F line.
             if [[ "$CHANGED_FILES" =~ ^[0-9]{1,4}$ ]] && [ "$CHANGED_FILES" -lt 3000 ] \
-              && files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename'); then
+              && records=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
+                --jq '.[] | "F \(.filename | gsub("\n"; " "))", (.previous_filename // empty | "P \(gsub("\n"; " "))")'); then
+              files=$(sed -n 's/^F //p' <<< "$records")
               grep -Eq '^rust/' <<< "$files" || rust=false
               grep -Eq '^(rust/|src/core/rust-engine(\.ts$|/)|\.github/workflows/rust-engine\.yml$)' <<< "$files" || macos=false
+              # checks narrows only on a complete list (one record per changed file) read while the pull
+              # request's head and base stayed this run's head and base; anything else runs it.
+              if [ "$before" = "$HEAD_SHA $BASE_SHA $BASE_REF" ] && [ "$(pr_state)" = "$before" ] \
+                && [ "$(grep -c '^F ' <<< "$records")" = "$CHANGED_FILES" ]; then
+                # Only grep's no-match status (1) skips checks; an error (2) keeps it.
+                names=$(cut -c3- <<< "$records")
+                matched=0
+                grep -Eq "$checks_paths" <<< "$names" || matched=$?
+                if [ "$matched" -eq 1 ]; then checks=false; fi
+              fi
             fi
           fi
           linux='{"target":"linux-x64-glibc","runner":"ubuntu-latest"}'
@@ -203,15 +267,19 @@ jobs:
           # loading an unsigned .node with process.dlopen.
           darwin='{"target":"darwin-arm64","runner":"macos-26"}'
           if [ "$macos" = true ]; then targets="[$linux,$darwin]"; else targets="[$linux]"; fi
-          echo "scope: event=$EVENT rust=$rust macos=$macos"
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          echo "scope: event=$EVENT rust=$rust macos=$macos checks=$checks"
+          { echo "rust=$rust"; echo "checks=$checks"; echo "targets=$targets"; } >> "$GITHUB_OUTPUT"
 
   checks:
     name: Format, clippy, unit tests, cargo-deny
     needs: scope
+    # Event parity: named exception, see the header. Skipped (which counts as passed) only on a pull request
+    # that changes nothing this job reads.
+    # A scope job that failed or timed out leaves the output empty, so the job runs.
+    if: ${{ !cancelled() && needs.scope.outputs.checks != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # A cold cargo test takes about 21 minutes on these runners, after about 4 minutes of cache restore.
+    timeout-minutes: 45
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
