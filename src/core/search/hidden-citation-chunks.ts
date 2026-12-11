@@ -26,6 +26,8 @@ export const citationReads = {
 
 export interface CitationChunk {
   page_id: number | string;
+  /** 'fact': a saved-fact hit (page_id 0) cites no page; the facts arm already admitted it, so it passes unchanged. */
+  result_type?: string | null;
   chunk_index?: number | null;
   chunk_source?: string | null;
   chunk_text?: unknown;
@@ -50,6 +52,7 @@ export async function withoutHiddenCitationChunks<T extends CitationChunk>(ctx: 
     (await import('../persistence/page-visibility.ts')).remoteSourceHidesAnyOnce(call ?? ctx, ctx.engine, sourceId);
   const want = new Map<number, Set<number>>();
   for (const r of rows) {
+    if (r.result_type === 'fact') continue;
     const id = Number(r.page_id);
     if (cache.has(id)) continue;
     const set = want.get(id) ?? new Set<number>();
@@ -68,7 +71,7 @@ export async function withoutHiddenCitationChunks<T extends CitationChunk>(ctx: 
       cache.set(id, page ? await pageView(ctx, page, sourceHides).catch((): PageView => ({ drop: true })) : { drop: true });
     }));
   }
-  return rows.filter(r => keep(cache.get(Number(r.page_id)), r));
+  return rows.filter(r => r.result_type === 'fact' || keep(cache.get(Number(r.page_id)), r));
 }
 
 async function pageView(ctx: OperationContext, page: ChunkWindowPage, sourceHides: (sourceId: string) => Promise<boolean>): Promise<PageView> {
