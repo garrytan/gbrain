@@ -28,8 +28,10 @@ import {
   GmailClient,
   GoogleApiClient,
   GoogleCursorExpiredError,
+  isTransientNetworkError,
   PeopleClient,
   rateLimitBackoffMs,
+  transientBackoffMs,
   type FetchImpl,
 } from '../src/core/google/google-clients.ts';
 
@@ -534,6 +536,115 @@ describe('GoogleApiClient retry exhaustion + 403 mapping', () => {
     await expect(
       client.drainPages<string>(build, pick, 'gmail', { maxPages: 2 }),
     ).rejects.toThrow(/pagination cap/);
+  });
+});
+
+describe('GoogleApiClient transient 5xx / network retries (#10187)', () => {
+  const URL_ = 'https://people.googleapis.com/v1/people/me/connections';
+
+  test('503 with Retry-After: 0 then success retries once without refreshing token', async () => {
+    let apiCalls = 0;
+    const h = makeHarness(() => {
+      apiCalls++;
+      if (apiCalls === 1) return json({ error: { code: 503, message: 'Service unavailable.' } }, 503, { 'retry-after': '0' });
+      return json({ ok: true });
+    });
+    const logs: string[] = [];
+    const client = new GoogleApiClient(h.tokens, h.fetchImpl, (m) => logs.push(m));
+    const body = await client.fetchJSON<{ ok: boolean }>(URL_, 'people');
+    expect(body.ok).toBe(true);
+    expect(apiCalls).toBe(2);
+    expect(h.tokenPosts()).toBe(0);
+    expect(logs.some((l) => l.startsWith('[google] HTTP 503 on people; retrying in 0s (transient, attempt 1/3)'))).toBe(true);
+  });
+
+  test('always-503 exhausts default transient retry budget (3 retries, 4 calls) and throws upstream', async () => {
+    let apiCalls = 0;
+    const h = makeHarness(() => {
+      apiCalls++;
+      return json({ error: { code: 503, message: 'Service unavailable.' } }, 503, { 'retry-after': '0' });
+    });
+    const client = new GoogleApiClient(h.tokens, h.fetchImpl);
+    let thrown: unknown;
+    try {
+      await client.fetchJSON(URL_, 'people');
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(CredentialError);
+    expect((thrown as CredentialError).code).toBe('upstream');
+    expect((thrown as Error).message).toContain('HTTP 503 on people');
+    expect(apiCalls).toBe(4);
+  });
+
+  test('socket reset thrown by fetch is retried then succeeds', async () => {
+    let apiCalls = 0;
+    const h = makeHarness(() => {
+      apiCalls++;
+      if (apiCalls === 1) {
+        throw Object.assign(new Error('The socket connection was closed unexpectedly.'), { code: 'ECONNRESET' });
+      }
+      return json({ ok: true });
+    });
+    const logs: string[] = [];
+    const client = new GoogleApiClient(h.tokens, h.fetchImpl, (m) => logs.push(m));
+    const body = await client.fetchJSON<{ ok: boolean }>(URL_, 'people');
+    expect(body.ok).toBe(true);
+    expect(apiCalls).toBe(2);
+    expect(logs.some((l) => l.includes('(transient, attempt 1/3)'))).toBe(true);
+  });
+
+  test('transientRetries: 0 restores fail-fast on 5xx and persistent socket resets rethrow original error', async () => {
+    let calls502 = 0;
+    const h502 = makeHarness(() => {
+      calls502++;
+      return json({ error: { message: 'bad gateway' } }, 502);
+    });
+    await expect(new GoogleApiClient(h502.tokens, h502.fetchImpl).fetchJSON(URL_, 'people', { transientRetries: 0 })).rejects.toBeInstanceOf(CredentialError);
+    expect(calls502).toBe(1);
+
+    let callsReset = 0;
+    const reset = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    const hReset = makeHarness(() => {
+      callsReset++;
+      throw reset;
+    });
+    await expect(new GoogleApiClient(hReset.tokens, hReset.fetchImpl).fetchJSON(URL_, 'people', { transientRetries: 1 })).rejects.toBe(reset);
+    expect(callsReset).toBe(2);
+  });
+
+  test('non-network errors, AbortError, 400, and mid-backoff aborts do not retry', async () => {
+    for (const err of [new TypeError('Invalid URL'), Object.assign(new Error('aborted'), { name: 'AbortError' })]) {
+      let calls = 0;
+      const h = makeHarness(() => { calls++; throw err; });
+      await expect(new GoogleApiClient(h.tokens, h.fetchImpl).fetchJSON(URL_, 'people')).rejects.toBe(err);
+      expect(calls).toBe(1);
+    }
+
+    let calls400 = 0;
+    const h400 = makeHarness(() => { calls400++; return json({ error: { message: 'Invalid argument' } }, 400); });
+    await expect(new GoogleApiClient(h400.tokens, h400.fetchImpl).fetchJSON('https://gmail.googleapis.com/gmail/v1/fake', 'gmail')).rejects.toBeInstanceOf(CredentialError);
+    expect(calls400).toBe(1);
+
+    const ac = new AbortController();
+    let callsAbort = 0;
+    const hAbort = makeHarness(() => {
+      callsAbort++;
+      setTimeout(() => ac.abort(), 15);
+      return json({ error: { message: 'unavailable' } }, 503, { 'retry-after': '10' });
+    });
+    await expect(new GoogleApiClient(hAbort.tokens, hAbort.fetchImpl).fetchJSON(URL_, 'people', { signal: ac.signal })).rejects.toThrow();
+    expect(callsAbort).toBe(1);
+  });
+
+  test('isTransientNetworkError and transientBackoffMs classify errors and bound delays', () => {
+    expect(isTransientNetworkError(Object.assign(new Error('x'), { code: 'ECONNRESET' }))).toBe(true);
+    expect(isTransientNetworkError(new TypeError('fetch failed', { cause: Object.assign(new Error('y'), { code: 'UND_ERR_SOCKET' }) }))).toBe(true);
+    expect(isTransientNetworkError(new TypeError('fetch failed', { cause: Object.assign(new Error('aborted'), { name: 'AbortError' }) }))).toBe(false);
+    expect(isTransientNetworkError(new TypeError('Invalid URL'))).toBe(false);
+    expect(transientBackoffMs(0)).toBeGreaterThanOrEqual(500);
+    expect(transientBackoffMs(0)).toBeLessThanOrEqual(1000);
+    expect(transientBackoffMs(10)).toBeLessThanOrEqual(16_000);
   });
 });
 

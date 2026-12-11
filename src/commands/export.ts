@@ -3,7 +3,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { scannerSlugRootMode } from '../core/write-through.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
-import { loadStorageConfig, isDbOnly } from '../core/storage-config.ts';
+import { DERIVE_PHASE_DB_ONLY_DEFAULTS, loadStorageConfig, isDbOnly, isNeverFiledDerivedPage } from '../core/storage-config.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
 import { ALL_SOURCES, assertValidSourceId } from '../core/source-id.ts';
 import { resolveRestoreTarget, restoreFilePath } from '../core/restore-target.ts';
@@ -137,6 +137,10 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
             const target = exportPagePath(key.slug, Number(key.raw_count) > 0);
             if (restoreOnly && storage && repo) {
               if (!isDbOnly(key.slug, storage)) continue;
+              if (!key.source_path && DERIVE_PHASE_DB_ONLY_DEFAULTS.some(prefix => key.slug.startsWith(prefix))) {
+                const recorded = await tx.getPage(key.slug, { sourceId: key.source_id });
+                if (recorded && isNeverFiledDerivedPage(key.slug, recorded)) continue;
+              }
               if (existsSync(nativeFileTarget(repo, restoreFilePath(repo, key.slug, key.source_path, Number(key.source_path_bytes), await scannerSlugRootMode(tx, batchSource, repo))))) continue;
             }
             if (Number(key.bytes) > (key.segmented ? segmentedLimit : EXPORT_PAYLOAD_LIMIT)) throw new Error('Export page payload limit exceeded. No destination output was published.');

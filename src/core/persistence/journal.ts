@@ -36,7 +36,8 @@ import { CAPACITY_VERIFY } from './capacity-verify.ts';
 import { readManagedMode } from './managed-mode.ts';
 import { hostIdFor } from './identity.ts';
 import { MANAGED_SYNC_PASS_OP } from './sync-pass-row.ts';
-import { BACKOFF_ELAPSED } from './transient-retry.ts';
+import { BACKOFF_ELAPSED, transientDatabaseFailure } from './transient-retry.ts';
+import { publicationDeadlinePassed } from './publication-deadline.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
 import { sameAttestedActor } from '../access/member-facts.ts';
 import {
@@ -1006,6 +1007,30 @@ export async function prepareRecoveries(engine: BrainEngine, members: { row: Wri
   });
 }
 
+const RECOVERY_CLEAR_MAX_ATTEMPTS = 4;
+const RECOVERY_CLEAR_RETRY_DELAYS_MS = [50, 100, 200];
+
+/** Retries recovery cleanup on transient DB contention (55P03/40P01/40001) or post-commit deadline abort while the publisher still holds the worktree lock. */
+async function runRecoveryClearTransaction<T>(
+  engine: BrainEngine,
+  transaction: <R>(fn: (tx: BrainEngine) => Promise<R>) => Promise<R>,
+  fn: (tx: BrainEngine) => Promise<T>,
+): Promise<T> {
+  const freshTx = <R>(work: (tx: BrainEngine) => Promise<R>) => engine.transaction(work);
+  let runner = transaction;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await runner(fn);
+    } catch (error) {
+      const deadlineAbort = runner !== freshTx && publicationDeadlinePassed();
+      if (attempt + 1 >= RECOVERY_CLEAR_MAX_ATTEMPTS || (!transientDatabaseFailure(error) && !deadlineAbort)) throw error;
+      runner = freshTx;
+      const delayMs = RECOVERY_CLEAR_RETRY_DELAYS_MS[attempt] ?? RECOVERY_CLEAR_RETRY_DELAYS_MS[RECOVERY_CLEAR_RETRY_DELAYS_MS.length - 1]!;
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 /** Clears the resolved recovery records of a committed group in one transaction; a record that changed is cleared on its own. */
 export async function clearResolvedRecoveries(engine: BrainEngine, rows: WriteRequest[],
   transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T> = fn => engine.transaction(fn)): Promise<void> {
@@ -1013,7 +1038,7 @@ export async function clearResolvedRecoveries(engine: BrainEngine, rows: WriteRe
   if (resolved.length < 2) { for (const row of resolved) await clearResolvedRecovery(engine, row.id, row, transaction); return; }
   for (const row of resolved) for (const file of recoveryFiles(row.recovery!)) assertRecoveryStagingAbsent(file);
   const worktree = resolved[0]!.worktree_id;
-  const cleared = new Set((await transaction(async tx => {
+  const cleared = new Set((await runRecoveryClearTransaction(engine, transaction, async tx => {
     await declareDurablePersistence(tx);
     const keys = ['brain', ...(worktree ? [`worktree:${worktree}`] : [])];
     await lockCounters(tx, keys);
@@ -1117,7 +1142,7 @@ export async function clearResolvedRecovery(engine: BrainEngine, id: string, kno
   const row = known ?? await getWriteRequestById(engine, id);
   if (!row?.recovery || !isTerminal(row)) return;
   if (known) for (const file of recoveryFiles(row.recovery)) assertRecoveryStagingAbsent(file);
-  await transaction(async tx => {
+  await runRecoveryClearTransaction(engine, transaction, async tx => {
     const keys = ['brain', ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])];
     if (known) {
       // The settings, the counter lock and the clear of the exact known record are sent together.

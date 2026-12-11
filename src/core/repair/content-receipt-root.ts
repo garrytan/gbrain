@@ -23,11 +23,11 @@ import { inspectPersistenceBrain } from '../persistence/managed-mode.ts';
 import { previewChangedError, previewHash } from '../persistence/preview-approval.ts';
 import { storedManifestScope, worktreeManifest, type StoredWorktreeManifest } from '../persistence/worktree-manifest.ts';
 import { staleOwnedContent } from '../shared-skills/content-freshness.ts';
-import { ownedContentReceipt, rootIdentity } from '../shared-skills/receipt-root.ts';
+import { ownedContentReceipt, rootIdentity, sameRootIdentity, type RootFilesystemIdentity } from '../shared-skills/receipt-root.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
 
 type Verdict = { source_id: string; class: 'rebind' | 'not_owner_host' | 'root_missing' | 'source_path_mismatch' | 'tree_mismatch'; detail: string; fix?: Action;
-  key: string; raw: string; next?: { root: string; root_identity: { device: number; inode: number } } };
+  key: string; raw: string; next?: { root: string; root_identity: RootFilesystemIdentity } };
 type ReceiptItem = RepairItem & { key: string; raw: string; next: NonNullable<Verdict['next']> };
 
 const previewCommand = (scope: RepairScope) => `gbrain repair content-receipt-root${scope.source_ids.length === 1 ? ` --source ${scope.source_ids[0]}` : ''}`;
@@ -113,7 +113,7 @@ export const contentReceiptRootRepair: RepairHandler = {
       const [row] = await tx.executeRaw<{ value: string }>('SELECT value FROM config WHERE key=$1 FOR UPDATE', [key]);
       if (row?.value !== raw) return { applied: false, outcome: 'kept', reason: 'changed_since_preview' };
       const now = rootIdentity(next.root);
-      if (now?.root_identity.device !== next.root_identity.device || now.root_identity.inode !== next.root_identity.inode) return { applied: false, outcome: 'kept', reason: 'root_changed_since_preview' };
+      if (!now || !sameRootIdentity(now.root_identity, next.root_identity)) return { applied: false, outcome: 'kept', reason: 'root_changed_since_preview' };
       const backup = `${key}.backup`;
       await tx.executeRaw('INSERT INTO config(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value',
         [backup, JSON.stringify({ previous: raw, replaced_at: new Date().toISOString(), source_id })]);

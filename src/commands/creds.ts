@@ -715,7 +715,6 @@ async function runExport(args: string[]): Promise<void> {
   }
 
   const entries: CredentialEntry[] = [];
-  const providers = new Set<string>();
   for (const m of chosen) {
     // Testing-mode custody warning (D3-A): the 7-day expiry travels with the tokens.
     if (m.provider === 'google' && m.client_ref === 'byo' && m.consent_publish_state !== 'production') {
@@ -726,24 +725,36 @@ async function runExport(args: string[]): Promise<void> {
       );
     }
     const full = await vault.get(m.id);
-    if (full) {
-      entries.push(full);
-      providers.add(full.provider);
-    }
+    if (full) entries.push(full);
   }
-  // Refresh tokens are bound to the client that minted them: byo clients
-  // MUST travel with their tokens or the bundle imports dead credentials.
+  // Refresh tokens are bound to the client that minted them: every selected byo
+  // account's issuing client (provider-wide or personal) travels with the bundle.
   const clients: ProviderClientRecord[] = [];
-  for (const p of providers) {
-    const c = await vault.getClient(p);
-    if (c) clients.push(c);
-  }
-  // Personal-mode accounts carry their own client record (GST-3849).
-  if (isGrantVault(vault)) {
-    for (const e of entries) {
-      if (!e.meta.client_id) continue;
-      const own = await vault.getClientById(e.provider, e.meta.client_id, e.meta.account);
-      if (own?.account && !clients.some((c) => c.client_id === own.client_id && c.account === own.account)) clients.push(own);
+  const pushClient = (c: ProviderClientRecord) => {
+    if (!clients.some((p) => p.provider === c.provider && p.client_id === c.client_id && (p.account ?? '') === (c.account ?? ''))) {
+      clients.push(c);
+    }
+  };
+  for (const e of entries) {
+    if (e.client_ref !== 'byo') continue;
+    let client: ProviderClientRecord | null = null;
+    if (e.meta.client_id) {
+      client = isGrantVault(vault)
+        ? await vault.getClientById(e.provider, e.meta.client_id, e.meta.account)
+        : await vault.getClient(e.provider);
+      if (client && (client.client_id !== e.meta.client_id || (client.account && client.account !== (e.meta.account ?? '').toLowerCase()))) {
+        client = null;
+      }
+    } else if (isGrantVault(vault)) {
+      const wide = (await vault.listClients(e.provider)).filter((c) => !c.account);
+      client = wide.length === 1 ? wide[0]! : null;
+    } else {
+      client = await vault.getClient(e.provider);
+    }
+    if (client) {
+      // Pin legacy single-client exports so import order on a multi-client vault stays exact.
+      e.meta = { ...e.meta, client_id: client.client_id };
+      pushClient(client);
     }
   }
 
@@ -810,13 +821,42 @@ async function runImport(args: string[]): Promise<void> {
   } catch (e) {
     return fail(e instanceof Error ? e.message : String(e));
   }
-  const vault = openVault();
-  for (const c of payload.clients) await vault.putClient(c);
-  // Each grant gets a fresh generation on this vault, so a refresh already in
-  // flight against the grant it replaces can never write into it.
+  // Validate and bind legacy unbound BYO entries to their bundle's sole provider-wide client before mutating the vault.
   for (const e of payload.credentials) {
-    if (isGrantVault(vault)) await vault.commitGrant({ entry: e, expectedGeneration: grantGeneration(await vault.get(e.id)) });
-    else await vault.put(e);
+    if (e.client_ref !== 'byo' || e.meta.client_id) continue;
+    const providerWide = payload.clients.filter((c) => c.provider === e.provider && !c.account);
+    if (providerWide.length !== 1) {
+      return fail(`Cannot determine the issuing OAuth client for ${e.id}; export it again from the original vault.`);
+    }
+    e.meta = { ...e.meta, client_id: providerWide[0]!.client_id };
+  }
+  const vault = openVault();
+  const committedClients = new Set<ProviderClientRecord>();
+  // Each grant gets a fresh generation on this vault, committed together with
+  // its issuing client so multi-client bundles retain every referenced issuer.
+  for (const e of payload.credentials) {
+    const acct = (e.meta.account ?? '').toLowerCase();
+    const matchingClient = e.client_ref === 'byo' && e.meta.client_id
+      ? payload.clients.find((c) => c.provider === e.provider && c.client_id === e.meta.client_id && c.account === acct)
+        ?? payload.clients.find((c) => c.provider === e.provider && c.client_id === e.meta.client_id && !c.account)
+      : undefined;
+    if (isGrantVault(vault)) {
+      await vault.commitGrant({
+        entry: e,
+        ...(matchingClient ? { client: matchingClient } : {}),
+        expectedGeneration: grantGeneration(await vault.get(e.id)),
+      });
+      if (matchingClient) committedClients.add(matchingClient);
+    } else {
+      if (matchingClient) {
+        await vault.putClient(matchingClient);
+        committedClients.add(matchingClient);
+      }
+      await vault.put(e);
+    }
+  }
+  for (const c of payload.clients) {
+    if (!committedClients.has(c)) await vault.putClient(c);
   }
   if (json) {
     process.stdout.write(

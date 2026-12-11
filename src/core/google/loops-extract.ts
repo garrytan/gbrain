@@ -26,7 +26,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { managedFactWritePreflight } from '../facts/managed-fact-write.ts';
-import { loadSuppressions, upsertOpenLoop, type LoopType } from '../loops/loops-store.ts';
+import { closeOpenLoop, loadSuppressions, upsertOpenLoop, type LoopType } from '../loops/loops-store.ts';
 import { isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
@@ -338,16 +338,37 @@ function uniqueByQuote<T extends { quote: string }>(items: T[], direction: (item
  * before this keyed on the model's text), open rows first. An item without a
  * verified quote keys on its text.
  */
-async function loopDedupKey(engine: BrainEngine, sourceId: string, threadId: string, loopType: LoopType,
-  direction: string, text: string, quote: string): Promise<string> {
+interface ExistingThreadLoop {
+  id: number;
+  loop_type: LoopType;
+  status: string;
+  dedup_key: string;
+  quote: string | null;
+}
+
+async function loadThreadLlmLoops(engine: BrainEngine, sourceId: string, threadId: string): Promise<ExistingThreadLoop[]> {
+  const rows = await engine.executeRaw<ExistingThreadLoop>(
+    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote FROM open_loops
+      WHERE source_id = $1 AND thread_id = $2 AND detector = 'llm_extract'
+        AND loop_type IN ('commitment_owed_by_me', 'commitment_owed_to_me', 'decision_pending')
+      ORDER BY (status = 'open') DESC, id`,
+    [sourceId, threadId],
+  );
+  return rows.map((row) => ({ ...row, id: Number(row.id) }));
+}
+
+function resolveLoopDedupKey(
+  existing: readonly ExistingThreadLoop[],
+  threadId: string,
+  loopType: LoopType,
+  direction: string,
+  text: string,
+  quote: string,
+): string {
   const q = quoteKey(quote);
   if (!q) return `commit:${sha8(JSON.stringify({ t: threadId, d: direction, x: text.toLowerCase() }))}`;
-  const rows = await engine.executeRaw<{ dedup_key: string; quote: string }>(
-    `SELECT dedup_key, evidence->0->>'quote' AS quote FROM open_loops
-      WHERE source_id = $1 AND thread_id = $2 AND loop_type = $3 AND detector = 'llm_extract'
-        AND COALESCE(evidence->0->>'quote', '') <> ''
-      ORDER BY (status = 'open') DESC, id`, [sourceId, threadId, loopType]);
-  return rows.find((row) => quoteKey(row.quote) === q)?.dedup_key ?? `commit:${sha8(JSON.stringify({ t: threadId, d: direction, q }))}`;
+  return existing.find((row) => row.loop_type === loopType && row.quote && quoteKey(row.quote) === q)?.dedup_key
+    ?? `commit:${sha8(JSON.stringify({ t: threadId, d: direction, q }))}`;
 }
 
 export async function runLoopsExtract(
@@ -497,6 +518,7 @@ export async function runLoopsExtract(
   extraction.commitments = uniqueByQuote(extraction.commitments, (c) => c.direction);
   extraction.decisions_pending = uniqueByQuote(extraction.decisions_pending, () => 'decision');
 
+  const existingLoops = await loadThreadLlmLoops(engine, payload.sourceId, threadId);
   const loopIds: number[] = [];
   const messageDate = typeof fm.date === 'string' ? fm.date : new Date().toISOString();
   // #5575 I2/B3: the model read only this email page, so its commitment facts carry the page's tier
@@ -562,7 +584,7 @@ export async function runLoopsExtract(
     }
 
     // Projection 2 — the loop row itself.
-    const dedupKey = await loopDedupKey(engine, payload.sourceId, threadId, loopType, c.direction, c.text, c.quote);
+    const dedupKey = resolveLoopDedupKey(existingLoops, threadId, loopType, c.direction, c.text, c.quote);
     const { id } = await upsertOpenLoop(engine, {
       sourceId: payload.sourceId,
       dedupKey,
@@ -605,7 +627,7 @@ export async function runLoopsExtract(
   }
 
   for (const d of extraction.decisions_pending) {
-    const dedupKey = await loopDedupKey(engine, payload.sourceId, threadId, 'decision_pending', 'decision', d.text, d.quote);
+    const dedupKey = resolveLoopDedupKey(existingLoops, threadId, 'decision_pending', 'decision', d.text, d.quote);
     const { id } = await upsertOpenLoop(engine, {
       sourceId: payload.sourceId,
       dedupKey,
@@ -619,6 +641,13 @@ export async function runLoopsExtract(
       lastActivityAt: messageDate,
     });
     loopIds.push(id);
+  }
+
+  const freshLoopIds = new Set(loopIds);
+  for (const prior of existingLoops) {
+    if (prior.status === 'open' && !freshLoopIds.has(prior.id)) {
+      await closeOpenLoop(engine, payload.sourceId, prior.id, 'dropped', 'superseded');
+    }
   }
 
   return {

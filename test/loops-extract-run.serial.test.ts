@@ -927,3 +927,92 @@ describe('#7289 the dedup key is the thread, direction and verbatim quote, not t
   });
 });
 
+describe('#10514 thread re-extraction retires prior open commitment and decision loops', () => {
+  const allRows = (threadId: string) => engine.executeRaw<{ summary: string; loop_type: string; detector: string; status: string; closed_by: string | null }>(
+    `SELECT summary, loop_type, detector, status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2 ORDER BY id`,
+    [SRC, threadId],
+  );
+
+  test('re-extraction with a new quote supersedes earlier open decision and commitment loops instead of stacking siblings', async () => {
+    const slug = 'emails/2026/08/2026-08-25-venue-thread-10514a';
+    const threadId = 'thread-10514a';
+    await engine.putPage(slug, {
+      type: 'email',
+      title: 'Re: venue',
+      compiled_truth: 'Alice: Which venue should we book?\n\nMe: I will send the quote today.\n\nAlice: Please decide on the venue soon.\nMe: I will share the final invoice tomorrow.\n',
+      frontmatter: { thread_id: threadId, date: '2026-08-25T10:00:00Z' },
+    }, { sourceId: SRC });
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [{ direction: 'owed_by_me', text: 'Send the quote today', counterparty_name: '', counterparty_email: '', due_iso: null, quote: 'I will send the quote today.' }],
+        decisions_pending: [{ text: 'Choose a venue', quote: 'Which venue should we book?' }],
+      }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug, sourceId: SRC });
+
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [{ direction: 'owed_by_me', text: 'Share the final invoice tomorrow', counterparty_name: '', counterparty_email: '', due_iso: null, quote: 'I will share the final invoice tomorrow.' }],
+        decisions_pending: [{ text: 'Decide on the venue', quote: 'Please decide on the venue soon.' }],
+      }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug, sourceId: SRC });
+
+    const rows = await allRows(threadId);
+    expect(rows.map((r) => [r.summary, r.status, r.closed_by])).toEqual([
+      ['Send the quote today', 'dropped', 'superseded'],
+      ['Choose a venue', 'dropped', 'superseded'],
+      ['Share the final invoice tomorrow', 'open', null],
+      ['Decide on the venue', 'open', null],
+    ]);
+  });
+
+  test('re-extraction returning zero loops retires prior open llm_extract loops without touching manual closes or deterministic loops', async () => {
+    const slug = 'emails/2026/08/2026-08-25-settled-thread-10514b';
+    const threadId = 'thread-10514b';
+    await engine.putPage(slug, {
+      type: 'email',
+      title: 'Re: contract',
+      compiled_truth: 'Alice: Can you approve the draft?\n\nMe: Approved, go ahead.\n',
+      frontmatter: { thread_id: threadId, date: '2026-08-25T12:00:00Z' },
+    }, { sourceId: SRC });
+
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [],
+        decisions_pending: [{ text: 'Approve the draft', quote: 'Can you approve the draft?' }],
+      }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug, sourceId: SRC });
+
+    const manualClosed = await upsertOpenLoop(engine, {
+      sourceId: SRC, loopType: 'decision_pending', detector: 'llm_extract', threadId, pageSlug: slug,
+      summary: 'Already handled manually', dedupKey: 'commit:manual-closed-10514b',
+      evidence: [{ page_slug: slug }], lastActivityAt: '2026-08-25T09:00:00Z',
+    });
+    await engine.executeRaw(`UPDATE open_loops SET status = 'done', closed_at = now(), closed_by = 'manual' WHERE id = $1`, [manualClosed.id]);
+
+    await upsertOpenLoop(engine, {
+      sourceId: SRC, loopType: 'unanswered_inbound', detector: 'deterministic_thread', threadId, pageSlug: slug,
+      summary: 'Reply to Alice', dedupKey: 'thread:det-10514b',
+      evidence: [{ page_slug: slug }], lastActivityAt: '2026-08-25T12:00:00Z',
+    });
+
+    chatImpl = async () => ({
+      text: JSON.stringify({ commitments: [], decisions_pending: [] }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug, sourceId: SRC });
+
+    const rows = await allRows(threadId);
+    expect(rows.map((r) => [r.summary, r.detector, r.status, r.closed_by])).toEqual([
+      ['Approve the draft', 'llm_extract', 'dropped', 'superseded'],
+      ['Already handled manually', 'llm_extract', 'done', 'manual'],
+      ['Reply to Alice', 'deterministic_thread', 'open', null],
+    ]);
+  });
+});
+

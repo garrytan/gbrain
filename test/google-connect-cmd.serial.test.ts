@@ -21,9 +21,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { runCreds } from '../src/commands/creds.ts';
 import { runGoogleCalendars, runGoogleConnect } from '../src/commands/google.ts';
 import { CredentialError } from '../src/core/creds/errors.ts';
-import type { CredentialEntry, ProviderClientRecord, VaultFileShape } from '../src/core/creds/vault.ts';
+import { exportBundle, importBundle } from '../src/core/creds/export.ts';
+import { GoogleTokenProvider, type FetchImpl } from '../src/core/creds/providers/google.ts';
+import { FileVaultBackend, type CredentialEntry, type ProviderClientRecord, type VaultFileShape } from '../src/core/creds/vault.ts';
 import {
   currentExitCode,
   _resetCliExitVerdictForTests,
@@ -661,6 +664,179 @@ describe('runGoogleCalendars', () => {
         'gbrain sources add <id> --kind google --account a@example.com --services calendar --calendar-id "<id>"',
       );
       expect(() => JSON.parse(r.out)).toThrow(); // human mode is not JSON
+    });
+  });
+});
+
+describe('multi-account BYO Google OAuth clients (#9201)', () => {
+  const SECRET_A = 'fixture-first';
+  const SECRET_B = 'fixture-second';
+  const CLIENT_A: ProviderClientRecord = {
+    provider: 'google',
+    client_id: '111111-first.apps.googleusercontent.com',
+    client_secret: SECRET_A,
+    created_at: '2026-06-01T00:00:00.000Z',
+  };
+  const CLIENT_B: ProviderClientRecord = {
+    provider: 'google',
+    client_id: '222222-second.apps.googleusercontent.com',
+    client_secret: SECRET_B,
+    created_at: '2026-06-02T00:00:00.000Z',
+  };
+
+  function makeByoEntry(account: string, over: Partial<CredentialEntry> = {}): CredentialEntry {
+    const expiredAccess = 'expired-fixture';
+    const initialRefresh = `refresh-${account}`;
+    return {
+      id: `google:${account}`,
+      provider: 'google',
+      kind: 'oauth2',
+      client_ref: 'byo',
+      secret: {
+        access_token: expiredAccess,
+        refresh_token: initialRefresh,
+        expiry: '2020-01-01T00:00:00.000Z',
+      },
+      meta: {
+        account,
+        scopes: ['openid', 'email', GMAIL_SCOPE],
+        client_id: CLIENT_A.client_id,
+        connected_at: '2026-06-01T00:00:00.000Z',
+        consent_publish_state: 'production',
+      },
+      ...over,
+    };
+  }
+
+  function readVaultJson(home: string): VaultFileShape {
+    return JSON.parse(readFileSync(join(home, '.gbrain', 'credentials.json'), 'utf-8')) as VaultFileShape;
+  }
+
+  test('retains both provider-wide BYO clients when a second account connects and refreshes each with its issuer', async () => {
+    const home = freshHome();
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const vault = new FileVaultBackend();
+      const alice = makeByoEntry('alice@example.com', { meta: { ...makeByoEntry('alice@example.com').meta, client_id: CLIENT_A.client_id } });
+      const bob = makeByoEntry('bob@example.com', { meta: { ...makeByoEntry('bob@example.com').meta, client_id: CLIENT_B.client_id } });
+      await vault.commitGrant({ entry: alice, client: CLIENT_A, expectedGeneration: null });
+      await vault.commitGrant({ entry: bob, client: CLIENT_B, expectedGeneration: null });
+
+      const calls: URLSearchParams[] = [];
+      const fetchImpl: FetchImpl = async (_url, init) => {
+        const body = new URLSearchParams(String(init?.body ?? ''));
+        calls.push(body);
+        const nextAccess = `fresh-${calls.length}`;
+        const nextRefresh = `rotated-${calls.length}`;
+        return Response.json({
+          access_token: nextAccess,
+          refresh_token: nextRefresh,
+          expires_in: 3600,
+          scope: `openid email ${GMAIL_SCOPE}`,
+        });
+      };
+
+      const reopened = new FileVaultBackend();
+      await new GoogleTokenProvider(reopened, alice.id, fetchImpl).forceRefresh();
+      await new GoogleTokenProvider(reopened, bob.id, fetchImpl).forceRefresh();
+
+      expect(calls.map(c => c.get('client_id'))).toEqual([CLIENT_A.client_id, CLIENT_B.client_id]);
+      expect(calls.map(c => c.get('client_secret'))).toEqual([CLIENT_A.client_secret, CLIENT_B.client_secret]);
+      expect((await reopened.get(alice.id))?.secret.refresh_token).toBe('rotated-1');
+      expect((await reopened.get(bob.id))?.secret.refresh_token).toBe('rotated-2');
+      expect((await reopened.getClient('google'))?.client_id).toBe(CLIENT_B.client_id);
+    });
+  });
+
+  test('pins legacy unbound BYO entries before adding a second client, leaves relay untouched, and refuses ambiguous legacy refresh', async () => {
+    const home = freshHome();
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const vault = new FileVaultBackend();
+      await vault.putClient(CLIENT_A);
+      const legacy = makeByoEntry('legacy@example.com');
+      delete legacy.meta.client_id;
+      const relay = makeByoEntry('relay@example.com', { client_ref: 'hosted-relay' });
+      delete relay.meta.client_id;
+      await vault.put(legacy);
+      await vault.put(relay);
+
+      await vault.putClient(CLIENT_B);
+      expect((await vault.get(legacy.id))?.meta.client_id).toBe(CLIENT_A.client_id);
+      expect((await vault.get(relay.id))?.meta.client_id).toBeUndefined();
+
+      const ambiguous = makeByoEntry('ambig@example.com');
+      delete ambiguous.meta.client_id;
+      await vault.put(ambiguous);
+      const calls: string[] = [];
+      const fetchImpl: FetchImpl = async (url) => { calls.push(String(url)); return Response.json({}); };
+      await expect(new GoogleTokenProvider(vault, ambiguous.id, fetchImpl).forceRefresh()).rejects.toMatchObject({
+        code: 'client_record_mismatch',
+      });
+      expect(calls).toEqual([]);
+    });
+  });
+
+  test('creds export and import preserve distinct issuing BYO clients and pin legacy bundles safely', async () => {
+    const srcHome = freshHome();
+    const dstHome = freshHome();
+    const pass = 'synthetic-passphrase-9201';
+    const bundlePath = join(srcHome, 'multi.bundle.json');
+
+    await withEnv({ GBRAIN_HOME: srcHome, GBRAIN_TEST_PASS: pass }, async () => {
+      const vault = new FileVaultBackend();
+      const alice = makeByoEntry('alice@example.com', { meta: { ...makeByoEntry('alice@example.com').meta, client_id: CLIENT_A.client_id } });
+      const bob = makeByoEntry('bob@example.com', { meta: { ...makeByoEntry('bob@example.com').meta, client_id: CLIENT_B.client_id } });
+      await vault.commitGrant({ entry: alice, client: CLIENT_A, expectedGeneration: null });
+      await vault.commitGrant({ entry: bob, client: CLIENT_B, expectedGeneration: null });
+
+      const expAll = await captured(() => runCreds(['export', '--out', bundlePath, '--ids', `${alice.id},${bob.id}`, '--passphrase-env', 'GBRAIN_TEST_PASS', '--json']));
+      expect(JSON.parse(expAll.out).ok).toBe(true);
+      const payload = importBundle(JSON.parse(readFileSync(bundlePath, 'utf-8')), pass);
+      expect(payload.clients.map(c => c.client_id)).toEqual([CLIENT_A.client_id, CLIENT_B.client_id]);
+    });
+
+    await withEnv({ GBRAIN_HOME: dstHome, GBRAIN_TEST_PASS: pass }, async () => {
+      const imp = await captured(() => runCreds(['import', bundlePath, '--passphrase-env', 'GBRAIN_TEST_PASS', '--json']));
+      expect(JSON.parse(imp.out).status).toBe('imported');
+      const v = new FileVaultBackend();
+      expect((await v.listClients('google')).map(c => c.client_id)).toEqual([CLIENT_A.client_id, CLIENT_B.client_id]);
+    });
+
+    const legacyHome = freshHome();
+    const legacyBundle = join(legacyHome, 'legacy.bundle.json');
+    const legEntry = makeByoEntry('legacy-imp@example.com');
+    delete legEntry.meta.client_id;
+    writeFileSync(legacyBundle, JSON.stringify(exportBundle({ credentials: [legEntry], clients: [CLIENT_B] }, pass)));
+    await withEnv({ GBRAIN_HOME: legacyHome, GBRAIN_TEST_PASS: pass }, async () => {
+      const v = new FileVaultBackend();
+      const existing = makeByoEntry('existing@example.com', { meta: { ...makeByoEntry('existing@example.com').meta, client_id: CLIENT_A.client_id } });
+      await v.commitGrant({ entry: existing, client: CLIENT_A, expectedGeneration: null });
+      const imp = await captured(() => runCreds(['import', legacyBundle, '--passphrase-env', 'GBRAIN_TEST_PASS', '--json']));
+      expect(JSON.parse(imp.out).status).toBe('imported');
+      expect((await v.get(legEntry.id))?.meta.client_id).toBe(CLIENT_B.client_id);
+      expect(readVaultJson(legacyHome).clients.map(c => c.client_id)).toEqual([CLIENT_A.client_id, CLIENT_B.client_id]);
+    });
+  });
+
+  test('google connect --reauth uses the account issuing client instead of the latest sibling client', async () => {
+    const home = freshHome();
+    await withEnv({
+      GBRAIN_HOME: home,
+      GOOGLE_CLIENT_ID: undefined,
+      GOOGLE_CLIENT_SECRET: undefined,
+      GBRAIN_OAUTH_RELAY_URL: undefined,
+    }, async () => {
+      const vault = new FileVaultBackend();
+      const alice = makeByoEntry('alice@example.com', { meta: { ...makeByoEntry('alice@example.com').meta, client_id: CLIENT_A.client_id } });
+      const bob = makeByoEntry('bob@example.com', { meta: { ...makeByoEntry('bob@example.com').meta, client_id: CLIENT_B.client_id } });
+      await vault.commitGrant({ entry: alice, client: CLIENT_A, expectedGeneration: null });
+      await vault.commitGrant({ entry: bob, client: CLIENT_B, expectedGeneration: null });
+
+      const reauth = await captured(() => runGoogleConnect(['--reauth', 'alice@example.com', '--paste', '--json']));
+      expect(JSON.parse(reauth.out).status).toBe('awaiting_consent');
+      const pendingPath = join(home, '.gbrain', 'google-connect-pending.json');
+      expect(existsSync(pendingPath)).toBe(true);
+      const pending = JSON.parse(readFileSync(pendingPath, 'utf-8')) as { client_id: string };
+      expect(pending.client_id).toBe(CLIENT_A.client_id);
     });
   });
 });

@@ -162,7 +162,7 @@ function hasRefreshClient(e: CredentialEntry, clients: readonly ProviderClientRe
     if (chosen.account && chosen.account !== acct) return false;
     return true;
   }
-  return clients.some((c) => c.provider === e.provider && !c.account);
+  return clients.filter((c) => c.provider === e.provider && !c.account).length === 1;
 }
 
 export function redactEntry(e: CredentialEntry): CredentialMeta {
@@ -299,6 +299,41 @@ export function vaultVersionFor(shape: Pick<VaultFileShape, 'clients'>): 1 | 2 {
 
 function sameClientSlot(a: ProviderClientRecord, b: ProviderClientRecord): boolean {
   return a.provider === b.provider && (a.account ?? '') === (b.account ?? '');
+}
+
+/**
+ * Updates `shape.clients` for `rec`: per-account records replace only their own
+ * account slot; provider-wide BYO records replace any same-id record and prune
+ * unreferenced stale provider-wide clients while retaining every provider-wide
+ * client still referenced by an existing credential (pinning legacy unbound BYO
+ * entries to the sole prior client first so sibling accounts stay refreshable).
+ */
+function upsertClientRecord(shape: VaultFileShape, rec: ProviderClientRecord): void {
+  if (rec.account) {
+    shape.clients = shape.clients.filter((c) => !sameClientSlot(c, rec));
+    shape.clients.push(rec);
+    return;
+  }
+  const priorWide = shape.clients.filter((c) => c.provider === rec.provider && !c.account);
+  if (priorWide.length === 1 && priorWide[0]!.client_id !== rec.client_id) {
+    for (const entry of Object.values(shape.credentials)) {
+      if (entry.provider === rec.provider && entry.client_ref === 'byo' && !entry.meta.client_id) {
+        entry.meta.client_id = priorWide[0]!.client_id;
+      }
+    }
+  }
+  const referencedIds = new Set<string>();
+  for (const entry of Object.values(shape.credentials)) {
+    if (entry.provider === rec.provider && entry.client_ref === 'byo' && entry.meta.client_id) {
+      referencedIds.add(entry.meta.client_id);
+    }
+  }
+  shape.clients = shape.clients.filter((c) => {
+    if (c.provider !== rec.provider || c.account) return true;
+    if (c.client_id === rec.client_id) return false;
+    return referencedIds.has(c.client_id);
+  });
+  shape.clients.push(rec);
 }
 
 const LOCK_WAIT_MS = 5_000;
@@ -530,9 +565,9 @@ export class FileVaultBackend implements GrantVault {
     });
   }
 
-  /** The provider-wide client (the v1 record); per-account records are read by id or account. */
+  /** The latest provider-wide client (the v1 default); per-account and sibling BYO records are read by id. */
   async getClient(provider: string): Promise<ProviderClientRecord | null> {
-    return this.read().clients.find((c) => c.provider === provider && !c.account) ?? null;
+    return this.read().clients.findLast((c) => c.provider === provider && !c.account) ?? null;
   }
 
   async listClients(provider: string): Promise<ProviderClientRecord[]> {
@@ -545,12 +580,11 @@ export class FileVaultBackend implements GrantVault {
     return own ?? matches.find((c) => !c.account) ?? matches[0] ?? null;
   }
 
-  /** Replaces the record in the same slot (provider-wide, or the same account); other accounts' records stay. */
+  /** Stores `rec` without dropping provider-wide clients still referenced by existing credentials or other accounts' clients. */
   async putClient(rec: ProviderClientRecord): Promise<void> {
     withVaultLock(this.path, () => {
       const shape = this.read();
-      shape.clients = shape.clients.filter((c) => !sameClientSlot(c, rec));
-      shape.clients.push(rec);
+      upsertClientRecord(shape, rec);
       this.write(shape);
     });
   }
@@ -590,8 +624,7 @@ export class FileVaultBackend implements GrantVault {
       const next = Math.max(currentGen ?? 0, shape.grant_generations?.[input.entry.id] ?? 0) + 1;
       const entry: CredentialEntry = { ...input.entry, meta: { ...input.entry.meta, grant_generation: next } };
       if (input.client) {
-        shape.clients = shape.clients.filter((c) => !sameClientSlot(c, input.client!));
-        shape.clients.push(input.client);
+        upsertClientRecord(shape, input.client);
       }
       shape.credentials[entry.id] = entry;
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [entry.id]: next };

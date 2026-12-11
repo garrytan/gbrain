@@ -23,6 +23,7 @@
 import { CredentialError } from '../creds/errors.ts';
 import type { GoogleAccessProvider } from './access.ts';
 import { apiEnableLink, projectNumberFromClientId } from '../creds/providers/google.ts';
+import { abortableSleep } from '../embed-retry.ts';
 import { parseRetryAfterMs } from '../github-source.ts';
 import { readBoundedHttpBody } from '../guarded-http.ts';
 import {
@@ -60,6 +61,33 @@ const DEFAULT_RETRIES = 2;
  * succeeded.
  */
 const DEFAULT_RATE_LIMIT_RETRIES = 6;
+
+const DEFAULT_TRANSIENT_RETRIES = 3;
+
+const TRANSIENT_BACKOFF_CAP_MS = 16_000;
+
+const TRANSIENT_HTTP_STATUSES = new Set([500, 502, 503, 504]);
+
+const TRANSIENT_NETWORK_CODES = /^(ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|ESOCKETTIMEDOUT|EAI_AGAIN|DNS_ETIMEOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_SOCKET)$/;
+
+export function transientBackoffMs(attempt: number): number {
+  const base = Math.min(TRANSIENT_BACKOFF_CAP_MS, 2 ** attempt * 1_000);
+  const half = base / 2;
+  return Math.round(half + Math.random() * half);
+}
+
+export function isTransientNetworkError(e: unknown): boolean {
+  let cur: unknown = e;
+  for (let depth = 0; depth < 5 && cur !== undefined && cur !== null; depth++) {
+    const obj = cur as { code?: unknown; name?: unknown; cause?: unknown };
+    if (obj.name === 'AbortError' || obj.name === 'RetryAbortError') return false;
+    if (typeof obj.code === 'string' && TRANSIENT_NETWORK_CODES.test(obj.code)) return true;
+    if (obj.name === 'TimeoutError') return true;
+    cur = obj.cause;
+  }
+  const msg = e instanceof Error ? e.message : String(e);
+  return /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EPIPE)\b|socket connection was closed unexpectedly|socket hang up|fetch failed/i.test(msg);
+}
 
 /** Backoff ceiling for a rate-limit retry with no Retry-After header. */
 const RATE_LIMIT_BACKOFF_CAP_MS = 60_000;
@@ -101,7 +129,7 @@ export class GoogleApiClient {
   async fetchJSON<T>(
     url: string,
     apiHint: ApiHint,
-    opts: { signal?: AbortSignal; retries?: number; rateLimitRetries?: number; maxResponseBytes?: number } = {},
+    opts: { signal?: AbortSignal; retries?: number; rateLimitRetries?: number; transientRetries?: number; maxResponseBytes?: number } = {},
   ): Promise<T> {
     const retries = opts.retries ?? DEFAULT_RETRIES;
     // Rate-limit-class failures get their OWN (larger) retry budget — see
@@ -109,14 +137,28 @@ export class GoogleApiClient {
     // whichever budget is larger; each branch below still checks its own
     // budget, so a plain 401 exhausts at `retries` exactly as before.
     const rateLimitRetries = opts.rateLimitRetries ?? DEFAULT_RATE_LIMIT_RETRIES;
-    const maxAttempt = Math.max(retries, rateLimitRetries);
+    const transientRetries = opts.transientRetries ?? DEFAULT_TRANSIENT_RETRIES;
+    const maxAttempt = Math.max(retries, rateLimitRetries, transientRetries);
     for (let attempt = 0; attempt <= maxAttempt; attempt++) {
       const token = await this.tokens.getAccessToken();
-      const res = await this.fetchImpl(url, {
-        redirect: 'manual',
-        headers: { authorization: `Bearer ${token}` },
-        ...(opts.signal ? { signal: opts.signal } : {}),
-      });
+      let res: Response;
+      try {
+        res = await this.fetchImpl(url, {
+          redirect: 'manual',
+          headers: { authorization: `Bearer ${token}` },
+          ...(opts.signal ? { signal: opts.signal } : {}),
+        });
+      } catch (e) {
+        if (opts.signal?.aborted || attempt >= transientRetries || !isTransientNetworkError(e)) throw e;
+        const waitMs = transientBackoffMs(attempt);
+        this.log(
+          `[google] ${e instanceof Error ? e.message : String(e)} on ${apiHint}; retrying in ${Math.round(waitMs / 1000)}s ` +
+            `(transient, attempt ${attempt + 1}/${transientRetries})`,
+        );
+        await abortableSleep(waitMs, opts.signal);
+        if (opts.signal?.aborted) opts.signal.throwIfAborted();
+        continue;
+      }
       const readJSON = () => opts.maxResponseBytes
         ? readBoundedHttpBody(new Response(res.body), opts.maxResponseBytes, opts.signal ?? new AbortController().signal)
           .then(bytes => JSON.parse(bytes.toString('utf8')))
@@ -155,13 +197,21 @@ export class GoogleApiClient {
             `[google] HTTP ${res.status}; retrying in ${Math.round(waitMs / 1000)}s ` +
               `(rate limit, attempt ${attempt + 1}/${rateLimitRetries})`,
           );
-          await new Promise<void>((resolve) => {
-            const t = setTimeout(resolve, waitMs);
-            opts.signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
-          });
+          await abortableSleep(waitMs, opts.signal);
+          if (opts.signal?.aborted) opts.signal.throwIfAborted();
           continue;
         }
         throw new CredentialError('rate_limited', undefined, `HTTP ${res.status} on ${url}`);
+      }
+      if (TRANSIENT_HTTP_STATUSES.has(res.status) && attempt < transientRetries) {
+        const waitMs = parseRetryAfterMs(res.headers.get('retry-after')) ?? transientBackoffMs(attempt);
+        this.log(
+          `[google] HTTP ${res.status} on ${apiHint}; retrying in ${Math.round(waitMs / 1000)}s ` +
+            `(transient, attempt ${attempt + 1}/${transientRetries})`,
+        );
+        await abortableSleep(waitMs, opts.signal);
+        if (opts.signal?.aborted) opts.signal.throwIfAborted();
+        continue;
       }
       // 404 / 410 surface to callers — cursor-expiry handling is theirs.
       if (res.status === 404 || res.status === 410) {

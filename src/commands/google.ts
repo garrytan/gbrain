@@ -364,7 +364,11 @@ async function resolveClientCreds(
       : undefined;
     return own ? { client_id: own.client_id, client_secret: own.client_secret } : null;
   }
-  const existing = await vault.getClient(GOOGLE_PROVIDER);
+  const account = typeof f.reauth === 'string' ? f.reauth : f.account;
+  const existingEntry = account ? await vault.get(credentialId(GOOGLE_PROVIDER, account)) : null;
+  const existing = (existingEntry?.meta.client_id && isGrantVault(vault)
+    ? await vault.getClientById(GOOGLE_PROVIDER, existingEntry.meta.client_id, account)
+    : null) ?? await vault.getClient(GOOGLE_PROVIDER);
   if (existing) return { client_id: existing.client_id, client_secret: existing.client_secret };
   // 5. TTY prompt (readLineSafe returns '' immediately on non-TTY).
   const pastedId = await readLineSafe('Google OAuth client ID (or Enter to see setup steps): ', '', 120_000);
@@ -605,7 +609,11 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
       // The consent is bound to the client it started with: its secret rides
       // in the pending record (older pending records fall back to the stored
       // provider-wide client, which then must be that same client).
-      const stored = pending.client_secret ? null : await vault.getClient(GOOGLE_PROVIDER);
+      const stored = pending.client_secret
+        ? null
+        : isGrantVault(vault)
+          ? await vault.getClientById(GOOGLE_PROVIDER, pending.client_id, pending.account_hint)
+          : await vault.getClient(GOOGLE_PROVIDER);
       const client = pending.client_secret
         ? { client_id: pending.client_id, client_secret: pending.client_secret }
         : stored && stored.client_id === pending.client_id ? stored : null;
@@ -675,7 +683,8 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
     // replacing the stored client (stale env vars suffice) breaks every
     // sibling account's refresh with a misleading "revoked" diagnosis.
     // Warn loudly; proceeding is still legal (BYO users rotate clients).
-    const priorClient = f.personal ? null : await vault.getClient(GOOGLE_PROVIDER);
+    // GrantVault retains sibling accounts' issuing BYO clients; only legacy single-slot vaults replace them.
+    const priorClient = f.personal || isGrantVault(vault) ? null : await vault.getClient(GOOGLE_PROVIDER);
     if (priorClient && priorClient.client_id !== creds.client_id) {
       const accounts = await vault.list({ provider: GOOGLE_PROVIDER });
       if (accounts.length > 0) {
