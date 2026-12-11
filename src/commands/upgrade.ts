@@ -11,7 +11,7 @@ import { isHumanStderr, isHumanStdout, type InteractiveProbe } from '../core/int
 import { forwardProgressPast, hostWorkOwedForVersion, hostWorkOwedMessage, indexCompletedEntries, migrationLedgerSummary, wedgedLedgerHint } from '../core/migration-ledger.ts';
 import { loadCompletedMigrations } from '../core/preferences.ts';
 import { MIGRATIONS_RUNNING_EXIT_CODE, readMigrationLockHolder } from '../core/migration-orchestration-lock.ts';
-import { loadConfig, gbrainPath } from '../core/config.ts';
+import { isThinClient, loadConfig, gbrainPath } from '../core/config.ts';
 import { clearSnooze, clearUpdateCache, currentReleaseChannel, writeJustUpgraded, writeSwapReceipt, type ReleaseChannel } from '../core/self-upgrade.ts';
 import { handleRestartOnly, preflightHostRestart } from './upgrade-restart.ts';
 import { resolveStableRelease } from '../core/stable-channel.ts';
@@ -291,7 +291,9 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
       fromVersion: oldVersion,
       toVersion: newVersion,
       error: e instanceof Error ? e.message : String(e),
-      recover: 'Run: gbrain apply-migrations --yes',
+      recover: isThinClient(loadConfig())
+        ? 'Re-run: gbrain post-upgrade (database migrations run on the brain host)'
+        : 'Run: gbrain apply-migrations --yes',
     });
   }
   // Run features scan to show what's new and what to fix
@@ -540,6 +542,9 @@ export async function describeMigrationFailure(error: unknown, newVersion: strin
     const holder = config ? await readMigrationLockHolder(config) : null;
     return `Migrations: running (host ${holder?.host ?? 'unknown'}, pid ${holder?.pid ?? 'unknown'}) in another apply-migrations. `
       + 'Wait for it to finish; `gbrain doctor` shows migration progress.';
+  }
+  if (isThinClient(loadConfig())) {
+    return 'Migrations: post-upgrade did not finish on this thin-client install; local database migrations do not run here (run `gbrain apply-migrations --yes` on the brain host if host migrations are pending).';
   }
   const ledger = newVersion ? loadCompletedMigrations() : [];
   const history = indexCompletedEntries(ledger);
@@ -971,10 +976,12 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   // A1's hasPendingMigrations probe in connectEngine is belt-and-suspenders
   // for any path that bypasses upgrade (autopilot, direct CLI on stale brain).
   try {
-    const { loadConfig: lcSchema, toEngineConfig: toCfgSchema } = await import('../core/config.ts');
+    const { loadConfig: lcSchema, toEngineConfig: toCfgSchema, isThinClient: isThinSchema } = await import('../core/config.ts');
     const { createEngine } = await import('../core/engine-factory.ts');
     const cfgSchema = lcSchema();
-    if (cfgSchema) {
+    if (cfgSchema && isThinSchema(cfgSchema)) {
+      report.schema = 'skipped_thin_client';
+    } else if (cfgSchema) {
       const engine = await createEngine(toCfgSchema(cfgSchema));
       try {
         await engine.connect(toCfgSchema(cfgSchema));
@@ -1186,7 +1193,7 @@ async function printSearchModeBanner(json = false): Promise<void> {
 interface PostUpgradeReport {
   status: 'ok' | 'failed';
   apply_migrations?: { exit_code: number };
-  schema?: 'up_to_date' | 'skipped';
+  schema?: 'up_to_date' | 'skipped' | 'skipped_thin_client';
   warnings: string[];
 }
 
