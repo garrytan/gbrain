@@ -66,6 +66,27 @@ for (const kind of testBackends()) {
       expect(hidden).not.toContain('__keywordCandidateSuperset');
     }, 180_000);
   }
+  // The operator's keyword-only route counts the pages a query matches: a word only hidden text holds must neither add a page to that
+  // count nor leave a count above zero beside an empty result.
+  for (const [shape, query] of [['excluding the word', (w: string) => `${PUBLIC_WORD} -${w}`], ['the word alone', (w: string) => w], ['the word, excluding a readable word', (w: string) => `${w} -${PUBLIC_WORD}`]] as const) {
+    test(`keyword-only search ${shape} gives a hidden-only word the results and keyword_total of an absent word (${kind})`, async () => {
+      await engine.setConfig('search.mcp_keyword_only', 'true');
+      try {
+        const call = async (word: string) => {
+          const out = await dispatchToolCall(engine, 'search', { query: query(word), limit: 10 }, { remote: true, transport: 'http', auth: unlisted, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+          expect(out.isError).not.toBe(true);
+          const rows = JSON.parse(out.content[0]!.text) as unknown[];
+          const total = Number(/Keyword matches: (\d+)/.exec(out.content.map(x => x.text).join('\n'))?.[1] ?? 0);
+          return { rows, total, text: out.content.map(x => x.text).join('\n').split(word).join('WORD') };
+        };
+        const hidden = await call(HIDDEN_WORD), absent = await call(ABSENT_WORD);
+        expect(hidden.text).toBe(absent.text);
+        expect(hidden.rows).toEqual(absent.rows);
+        expect(hidden.total).toBe(absent.total);
+        for (const r of [hidden, absent]) if (r.rows.length === 0) expect(r.total).toBe(0);
+      } finally { await engine.setConfig('search.mcp_keyword_only', 'false'); }
+    }, 180_000);
+  }
   for (const mode of ['keyword', 'recall hidden', 'recall public', 'oracle', 'short oracle']) test(`${mode} ignores hidden citation terms (${kind})`, async () => {
     if (mode === 'oracle' || mode === 'short oracle') {
       const prefix = mode === 'oracle' ? PUBLIC_WORD : 'xy';

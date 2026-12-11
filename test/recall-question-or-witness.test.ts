@@ -76,7 +76,9 @@ for (const backend of testBackends()) describe(`recall question-path visibility 
     const bob = await recall(reader, { question: QUESTION });
     const absent = await recall(reader, { question: ABSENT_QUESTION });
     expect(bob).toEqual(absent);
-    expect(resultRows(bob).map(r => r.slug)).not.toContain(PARENT);
+    // The readable "Alice ... owner" still matches the relaxed any-word query, so the parent stays; only the hidden text must not appear.
+    expect(resultRows(bob).map(r => r.slug)).toContain(PARENT);
+    expect(JSON.stringify(bob)).not.toContain('Bob countersigned');
   }, 120_000);
 
   test('the owner, who can read the citation, keeps the page on the same question', async () => {

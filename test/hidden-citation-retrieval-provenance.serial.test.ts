@@ -159,7 +159,8 @@ for (const backend of testBackends()) describe(`citation retrieval provenance ($
     let retrieved: SearchResult[] = [];
     const pass = spyOn(hybrid,'hybridSearchCached').mockImplementation(async (eng, q, opts) => {
       retrievals++;
-      const rows=await original(eng,q,{...opts,onMeta:m=>{lastMeta=m;opts?.onMeta?.(m);}});
+      // Drop the arm-level visibleKeyword so raw pre-filter rows still reach the downstream provenance-witness guard under test.
+      const rows=await original(eng,q,{...opts,visibleKeyword:undefined,onMeta:m=>{lastMeta=m;opts?.onMeta?.(m);}});
       retrieved=rows; return rows;
     });
     const call = async (auth:Auth, query:string) => {
@@ -200,7 +201,8 @@ for (const backend of testBackends()) describe(`citation retrieval provenance ($
     let retrieved:SearchResult[]=[];
     const original=hybrid.hybridSearchCached;
     const track=spyOn(hybrid,'hybridSearchCached').mockImplementation(async(eng,q,opts)=>{
-      const rows=await original(eng,q,{...opts,onMeta:m=>{lastMeta=m;opts?.onMeta?.(m);}});retrieved=rows;return rows;
+      // Drop the arm-level visibleKeyword so raw pre-filter rows still reach the downstream provenance-witness guard under test.
+      const rows=await original(eng,q,{...opts,visibleKeyword:undefined,onMeta:m=>{lastMeta=m;opts?.onMeta?.(m);}});retrieved=rows;return rows;
     });
     const call=async(auth:Auth, token:string)=>{
       variant=relaxed?`${token} ${ABSENT}`:token;
@@ -282,7 +284,10 @@ for (const backend of testBackends()) describe(`citation retrieval provenance ($
     gateway.__setEmbedTransportForTests((async(args:any)=>({embeddings:args.values.map(()=>Array.from({length:1536},(_,i)=>i===0?1:0))})) as never);
     const vector=new Float32Array(1536);vector[0]=1;
     let retrieved:SearchResult[]=[];const original=hybrid.hybridSearchCached;
-    const track=spyOn(hybrid,'hybridSearchCached').mockImplementation(async(eng,q,opts)=>{retrieved=await original(eng,q,opts);return retrieved;});
+    const track=spyOn(hybrid,'hybridSearchCached').mockImplementation(async(eng,q,opts)=>{
+      // Drop the arm-level visibleKeyword so raw pre-filter rows still reach the downstream provenance-witness guard under test.
+      retrieved=await original(eng,q,{...opts,visibleKeyword:undefined});return retrieved;
+    });
     try{
       await engine.putPage(other,{type:'note',title:'Independent semantic result',compiled_truth:'Unrelated semantic text.',timeline:'',frontmatter:{}});
       await installFixtureChunks(engine,other,[{chunk_index:0,chunk_text:'Unrelated semantic text.',chunk_source:'compiled_truth',token_count:10,embedding:vector}]);
