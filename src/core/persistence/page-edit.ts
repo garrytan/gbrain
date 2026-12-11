@@ -332,11 +332,11 @@ export function citationBlocks(body: string): Array<{ source: string; text: stri
  * citation names (a qualified `[[src:slug]]` names its own source, else the citing page's); the caller's own
  * missing-page rule answers a name that names no page. No target is a label, not a citation.
  */
-export async function resolveCitationTargets(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string): Promise<CitationTarget[]> {
+export async function resolveCitationTargets(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string, budget?: CitationBudget): Promise<CitationTarget[]> {
   const out = new Map<string, CitationTarget>();
   // Review m1 finding 4: a source-qualified link (`[[src:slug]]`) cites the page in the source it names, so it is
   // judged there (aliases included), never as a dangling name in the citing page's own source.
-  for (const target of await citationSlugs(engine, sourceId, pageSlug, source)) {
+  for (const target of await citationSlugs(engine, sourceId, pageSlug, source, budget)) {
     const slug = await engine.resolveSlugWithAlias(target.slug, target.sourceId);
     out.set(`${target.sourceId}\0${slug}`, { slug, sourceId: target.sourceId });
   }
@@ -346,15 +346,29 @@ export async function resolveCitationTargets(engine: BrainEngine, sourceId: stri
 /** Carbon r12 MUST 2: whether a citation is hidden — any page it names is (a bullet citing a public page and a hidden
  * one hides). No target is a label, not a citation: nothing to hide. A failure of `hidden` is thrown. */
 export async function citationHidden(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string,
-  hidden: (slug: string, sourceId: string) => Promise<boolean>): Promise<boolean> {
-  for (const target of await resolveCitationTargets(engine, sourceId, pageSlug, source)) if (await hidden(target.slug, target.sourceId)) return true;
+  hidden: (slug: string, sourceId: string) => Promise<boolean>, budget?: CitationBudget): Promise<boolean> {
+  for (const target of await resolveCitationTargets(engine, sourceId, pageSlug, source, budget)) if (await hidden(target.slug, target.sourceId)) return true;
   return false;
 }
 
 /** A citation's resolved page: its slug (aliases followed) and the source it lives in. */
 export interface CitationTarget { slug: string; sourceId: string }
 
-async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string): Promise<CitationTarget[]> {
+/** /ship r3 (EMBER-11321-ship3 A1): one remote edit's scan resolves at most MAX_CITED_SOURCES_CHECKED citation links, a
+ * line naming many pages spending one per link, refused before the lookup past it; the stored owner speaking for
+ * itself (checked once, on overflow) stays exempt. */
+export interface CitationBudget { left: number; exempt: () => Promise<boolean> }
+export function citationBudget(engine: BrainEngine, authority: WriteAuthority): CitationBudget {
+  let owner: Promise<boolean> | undefined;
+  return { left: MAX_CITED_SOURCES_CHECKED, exempt: () => owner ??= storedOwnerSpeaksForItself(engine, authority) };
+}
+const citationLimit = () => editError('edit_citation_limit', `This page cites more than ${MAX_CITED_SOURCES_CHECKED} distinct pages, over the limit one edit of this connection can check.`,
+  'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+async function spend(budget: CitationBudget | undefined, links: number): Promise<void> {
+  if (budget && (budget.left -= links) < 0 && !(await budget.exempt())) throw citationLimit();
+}
+
+async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string, budget?: CitationBudget): Promise<CitationTarget[]> {
   // MUST 4 (carbon r2): the link extractor's own resolution — extractBodyLinks over the citation line, its five
   // entityRef passes plus the markdown-ref block's page-relative and root-relative resolution — so a citation
   // resolves exactly as the same link on the page does, every shape the extractor admits (mixed-case and .MD
@@ -365,7 +379,11 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
   // spaces (same length, so link indexes still point into the source) and the extractor reads the link it is.
   const flat = source.replace(/\[(?!\[)((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(/g, (_m, label: string) => `[${label.replace(/[[\]]/g, ' ')}](`);
   const masked = [...flat.matchAll(/\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+/g)].map(m => [m.index, m.index + m[0].length] as const);
+  const unmasked = (link: { pass: number; index: number }) => link.pass !== 5 || !masked.some(([from, to]) => link.index >= from && link.index < to);
+  let spent = 0;
   if (pageSlug) {
+    // A1: the line's link spans, counted with no database read, are spent before any lookup resolves them.
+    if (budget) await spend(budget, spent = new Set((await extractBodyLinks(pageSlug, flat, 'note', { resolve: async () => null, resolveBasenameMatches: async () => [] })).links.filter(unmasked).map(link => link.index)).size);
     // MUST 4 (carbon r3): the extractor's own basename resolution, not a narrower probe. The real resolver keys
     // every live slug's raw, lowercased and slugified tail (link-extraction.ts buildBasenameIndex), so a name the
     // href did not lowercase still matches — slugs are stored in normalizeSlug form, so the one normal form of the
@@ -385,7 +403,7 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
     // Carbon r13 MUST A: the bare-path pass (5) does not mask a markdown link's label or a URL, so a path-shaped run
     // inside one (`[on/off](...)`, `https://example.com/foo/bar`) is not a target. Beside an authored link a bare path
     // is a target only when it names a live page here; a lone bare path keeps the missing-equals-unreadable rule.
-    const kept = links.filter(link => link.pass !== 5 || !masked.some(([from, to]) => link.index >= from && link.index < to));
+    const kept = links.filter(unmasked);
     const authored = kept.some(link => link.pass !== 5);
     // Carbon r12 MUST 2: every link in the source is a target (one per link span: the first live candidate of its
     // resolutions, else its first). A candidate in another source is taken as named, never probed there: whether a
@@ -404,6 +422,7 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
       }
       targets.push({ slug: pick.targetSlug, sourceId: pick.targetSourceId ?? sourceId });
     }
+    await spend(budget, Math.max(0, targets.length - spent));
     if (targets.length) return targets;
   }
   // Carbon r14 MUST 1: an external URL or a link to one names no page here, so it leaves the bare fallback; what is
@@ -420,6 +439,7 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
   // Capy 01M9G10Y20CPJ7P8C9703J1GZS: an alias row is not a pages row, so the live-page test alone missed a
   // rename: a bare name slug_aliases points at resolves to its canonical page and stays a citation of it, hidden
   // or not — a bare word is a label only when neither a live page nor an alias resolves it.
+  if (bare) await spend(budget, 1);
   if (bare && !/[/[]/.test(rest)) {
     const aliased = await engine.resolveSlugWithAlias(bare, sourceId);
     if (aliased !== bare) return [{ slug: aliased, sourceId }];
@@ -433,7 +453,7 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
  * A failure of `hidden` is thrown, never read as visible. `opts.pageSlug` resolves markdown-linked citations (`[x](/a/b.md)`)
  * to the page they point at, as extractPageLinks does; `opts.only` resolves just those sources (the append tail window). */
 export async function hiddenCitations(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string, sourceId: string) => Promise<boolean>,
-  opts: { pageSlug?: string; only?: ReadonlySet<string> } = {}): Promise<ReadonlySet<string> | undefined> {
+  opts: { pageSlug?: string; only?: ReadonlySet<string>; budget?: CitationBudget } = {}): Promise<ReadonlySet<string> | undefined> {
   if (!body.includes('|')) return undefined;
   const distinct = new Set(citationBlocks(body).map(block => block.source).filter(Boolean));
   const sources = opts.only ? [...distinct].filter(source => opts.only!.has(source)) : [...distinct];
@@ -441,7 +461,7 @@ export async function hiddenCitations(engine: BrainEngine, sourceId: string, bod
   for (const source of sources) {
     // A citation hides (or not) the pages its links or wikilinks point at, not the literal link text. No target is
     // a label, not a citation (citationHidden): nothing to hide.
-    if (await citationHidden(engine, sourceId, opts.pageSlug, source, hidden)) out.add(source);
+    if (await citationHidden(engine, sourceId, opts.pageSlug, source, hidden, opts.budget)) out.add(source);
   }
   return out.size ? out : undefined;
 }
@@ -461,11 +481,11 @@ export async function assertEditCitationsStillReadable(tx: BrainEngine, row: Wri
     const spliced = await splicePage(tx, locked.page.id!);
     if (spliced) {
       const sources = await segmentedCitationSources(tx, row.authority, spliced);
-      const cannotRead = writerCannotRead(tx, row.authority);
+      const cannotRead = writerCannotRead(tx, row.authority), budget = citationBudget(tx, row.authority);
       for (const source of sources) {
         if (preparedHidden?.has(source)) continue;
         // No target is a label, not a citation (citationHidden): nothing to re-check.
-        if (await citationHidden(tx, row.source_id, row.slug, source, cannotRead)) {
+        if (await citationHidden(tx, row.source_id, row.slug, source, cannotRead, budget)) {
           throw new OperationError('permission_denied', 'A page this edit quotes is no longer readable by this connection, so it was not published.',
             'Read the page again, then submit the edit with a new request_id.');
         }
@@ -494,7 +514,7 @@ export async function hiddenCitationSources(engine: BrainEngine, authority: Writ
     throw editError('edit_citation_limit', `This page cites ${distinct.size} distinct pages, over the ${MAX_CITED_SOURCES_CHECKED} one edit of this connection can check.`,
       'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
   }
-  return hiddenCitations(engine, authority.sourceId, body, writerCannotRead(engine, authority), { pageSlug, only: distinct });
+  return hiddenCitations(engine, authority.sourceId, body, writerCannotRead(engine, authority), { pageSlug, only: distinct, budget: citationBudget(engine, authority) });
 }
 
 function bodySegments(body: string, remote: boolean, segmented: boolean, omitRows?: ReadonlySet<number>, hiddenSources?: ReadonlySet<string>): Segment[] {
@@ -1567,12 +1587,12 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
  */
 export async function assertSegmentedCitationsReadable(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>, pageSlug?: string): Promise<void> {
   const sources = await segmentedCitationSources(engine, authority, page);
-  const cannotRead = writerCannotRead(engine, authority);
+  const cannotRead = writerCannotRead(engine, authority), budget = citationBudget(engine, authority);
   for (const source of sources) {
     // A citation resolves to the page its link or wikilink points at, exactly as hiddenCitations resolves it for the
     // whole-body scan; an unresolvable name answers through cannotRead's own missing-page rule. A null resolution
     // is a label, not a citation (citationHidden): nothing to check.
-    if (await citationHidden(engine, authority.sourceId, pageSlug, source, cannotRead)) {
+    if (await citationHidden(engine, authority.sourceId, pageSlug, source, cannotRead, budget)) {
       throw editError('edit_protected_span', 'This page cites a page this connection cannot read, so it cannot be edited here.',
         'Ask the owner to share the cited page, or edit it from a connection that can read every page it cites.');
     }
@@ -1755,17 +1775,11 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
     carry = lines.pop() ?? '';
     await carryStep();
     scan(lines.join('\n'));
-    if (sources.size > MAX_CITED_SOURCES_CHECKED && !ownerCapExempt) {
-      throw editError('edit_citation_limit', `This page cites more than ${MAX_CITED_SOURCES_CHECKED} distinct pages, over the limit one edit of this connection can check.`,
-        'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
-    }
+    if (sources.size > MAX_CITED_SOURCES_CHECKED && !ownerCapExempt) throw citationLimit();
   }
   if (cut !== null) await extendCut(carry + decoder.decode(), true); // the cut line ends with the page: its held bytes resolve here, never dropped (Capy, PR 11321)
   else scan(carry + decoder.decode());
-  if (sources.size > MAX_CITED_SOURCES_CHECKED && !ownerCapExempt) {
-    throw editError('edit_citation_limit', `This page cites more than ${MAX_CITED_SOURCES_CHECKED} distinct pages, over the limit one edit of this connection can check.`,
-      'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
-  }
+  if (sources.size > MAX_CITED_SOURCES_CHECKED && !ownerCapExempt) throw citationLimit();
   return sources;
 }
 
