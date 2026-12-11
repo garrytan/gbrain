@@ -133,7 +133,7 @@ async function gitEffect(engine: BrainEngine, sourceId: string, state: string, d
   return row!.id;
 }
 async function purge(engine: BrainEngine, sourceId: string, id: number, extra: Record<string, unknown> = {}) {
-  const dry = await run(engine, sourceId, 'purge_fact', { id, source_id: sourceId, dry_run: true });
+  const dry = await run(engine, sourceId, 'purge_fact', { id, source_id: sourceId, ...extra, dry_run: true });
   return run(engine, sourceId, 'purge_fact', { id, source_id: sourceId, confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID(), ...extra });
 }
 async function refusal(p: Promise<unknown>): Promise<Record<string, any>> {

@@ -18,6 +18,9 @@
  *    that typed refusal; the MCP case runs on every arm and compares the hidden and missing answers byte for byte.
  */
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { operationsByName } from '../../src/core/operations.ts';
@@ -25,6 +28,7 @@ import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../../src/core/search/private-visibility.ts';
 import { createSource, parityArms, resetArm, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { withEnv } from '../helpers/with-env.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
 
@@ -117,17 +121,24 @@ describe('engine parity: get_backlinks hidden target equals missing target', () 
   });
 
   test('MCP: the hidden and missing answers are byte-identical on every arm', async () => {
-    for (const arm of arms()) {
-      await resetArm(arm);
-      await seed(arm.engine);
-      const opts = { remote: true, transport: 'stdio' as const, sourceId: 'default', takesHoldersAllowList: ['world'], config: { engine: arm.backend } };
-      for (const params of READS) {
-        const call = async (slug: string) => JSON.stringify(await dispatchToolCall(arm.engine, 'get_backlinks', { slug, ...params }, opts as never));
-        const missing = await call(MISSING);
-        for (const hidden of Object.keys(HIDDEN)) {
-          expect({ backend: arm.backend, hidden, params, got: await call(hidden) }).toEqual({ backend: arm.backend, hidden, params, got: missing });
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-backlinks-hidden-'));
+    try {
+      await withEnv({ GBRAIN_BACKUP_CHECK: 'off', GBRAIN_NO_ONBOARD_NUDGE: '1', GBRAIN_HOME: home }, async () => {
+        for (const arm of arms()) {
+          await resetArm(arm);
+          await seed(arm.engine);
+          const opts = { remote: true, transport: 'stdio' as const, sourceId: 'default', takesHoldersAllowList: ['world'], config: { engine: arm.backend } };
+          for (const params of READS) {
+            const call = async (slug: string) => JSON.stringify(await dispatchToolCall(arm.engine, 'get_backlinks', { slug, ...params }, opts as never));
+            const missing = await call(MISSING);
+            for (const hidden of Object.keys(HIDDEN)) {
+              expect({ backend: arm.backend, hidden, params, got: await call(hidden) }).toEqual({ backend: arm.backend, hidden, params, got: missing });
+            }
+          }
         }
-      }
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   }, 120_000);
 });

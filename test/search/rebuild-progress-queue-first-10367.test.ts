@@ -17,7 +17,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 
 const IMAGES = 60;
 const NOTES = 600;
-type PlanNode = { 'Node Type'?: string; 'Subplan Name'?: string; 'CTE Name'?: string; 'Relation Name'?: string; Plans?: PlanNode[] };
+type PlanNode = { 'Node Type'?: string; 'Subplan Name'?: string; 'CTE Name'?: string; 'Relation Name'?: string; 'Index Name'?: string; Plans?: PlanNode[] };
 const relations = (n: PlanNode): string[] => [...(n['Relation Name'] ? [n['Relation Name']] : []), ...(n.Plans ?? []).flatMap(relations)];
 const find = (n: PlanNode, hit: (n: PlanNode) => boolean): PlanNode[] => [...(hit(n) ? [n] : []), ...(n.Plans ?? []).flatMap(c => find(c, hit))];
 
@@ -69,6 +69,75 @@ for (const kind of testBackends()) {
       expect(relations(queueReads[0]!)).not.toContain('pages');
       const scans = find(plan[0]!.Plan, n => n['Node Type'] === 'CTE Scan' && n['CTE Name'] === queueReads[0]!['Subplan Name']!.slice(4));
       expect(scans.length).toBeGreaterThan(0);
+      expect(find(plan[0]!.Plan, n => n['Index Name'] === 'idx_pages_slug_trgm')).toEqual([]);
+    }, 60_000);
+
+    test('scope, source, archive, privacy, prefix, deleted, and segmented-image filters match across backends (GST-6297)', async () => {
+      await run(`INSERT INTO sources(id,name,archived) VALUES ('archived-example','archived-example',true) ON CONFLICT (id) DO UPDATE SET archived = true`);
+      const queueTextJob = async (sourceId: string, slug: string) => {
+        await run(`INSERT INTO page_projection_jobs (source_incarnation, slug, revision, reason)
+          SELECT s.incarnation, $2, gen_random_uuid(), 'protocol_activation' FROM sources s WHERE s.id = $1
+          ON CONFLICT (source_incarnation, slug) DO UPDATE SET reason = 'protocol_activation', updated_at = now()`, [sourceId, slug]);
+      };
+      const clearTextJobs = async () => {
+        await run(`DELETE FROM page_projection_jobs WHERE slug NOT LIKE 'media/i%'`);
+      };
+      try {
+        // Out-of-scope source and empty sourceIds return null; matching source returns progress.
+        await queueTextJob('default', 'notes/n1');
+        expect(await countProjectionRebuild(engine, { sourceIds: ['queue-first-example'], excludePrivate: true })).toBeNull();
+        expect(await countProjectionRebuild(engine, { sourceId: 'queue-first-example', excludePrivate: true })).toBeNull();
+        expect(await countProjectionRebuild(engine, { sourceIds: [], excludePrivate: true })).toBeNull();
+        const active = await countProjectionRebuild(engine, { sourceIds: ['default', 'queue-first-example'], excludePrivate: true });
+        expect(active).not.toBeNull();
+        expect(active!.total).toBeGreaterThan(0);
+
+        // Excluded slug prefix, wrong type, and wrong pageKind hide the queued text job.
+        expect(await countProjectionRebuild(engine, { sourceIds: ['default'], excludeSlugPrefixes: ['notes/'] })).toBeNull();
+        expect(await countProjectionRebuild(engine, { sourceIds: ['default'], types: ['concept'] })).toBeNull();
+        expect(await countProjectionRebuild(engine, { sourceIds: ['default'], pageKind: 'code' })).toBeNull();
+        await clearTextJobs();
+
+        // Orphaned queue row (no matching page) returns null.
+        await queueTextJob('default', 'notes/nonexistent-slug');
+        expect(await countProjectionRebuild(engine, { sourceIds: ['default'] })).toBeNull();
+        await clearTextJobs();
+
+        // Archived source returns null even when unscoped.
+        await run(`INSERT INTO pages (source_id, slug, type, page_kind, title, compiled_truth, timeline, frontmatter, content_hash)
+          VALUES ('archived-example', 'notes/arch1', 'note', 'markdown', 'Archived', 'Body', '', '{}'::jsonb, md5('arch1'))
+          ON CONFLICT (source_id, slug) DO NOTHING`);
+        await queueTextJob('archived-example', 'notes/arch1');
+        expect(await countProjectionRebuild(engine, {})).toBeNull();
+        await clearTextJobs();
+
+        // Private page is hidden when excludePrivate is true and counted when false.
+        await run(`INSERT INTO pages (source_id, slug, type, page_kind, title, compiled_truth, timeline, frontmatter, content_hash)
+          VALUES ('default', 'notes/private-example', 'note', 'markdown', 'Private', 'Body', '', '{"visibility":"private"}'::jsonb, md5('priv1'))
+          ON CONFLICT (source_id, slug) DO UPDATE SET frontmatter = '{"visibility":"private"}'::jsonb, deleted_at = NULL`);
+        await queueTextJob('default', 'notes/private-example');
+        expect(await countProjectionRebuild(engine, { sourceIds: ['default'], excludePrivate: true })).toBeNull();
+        expect(await countProjectionRebuild(engine, { sourceIds: ['default'], excludePrivate: false })).not.toBeNull();
+        await clearTextJobs();
+
+        // Soft-deleted page returns null.
+        await run(`INSERT INTO pages (source_id, slug, type, page_kind, title, compiled_truth, timeline, frontmatter, content_hash, deleted_at)
+          VALUES ('default', 'notes/deleted-example', 'note', 'markdown', 'Deleted', 'Body', '', '{}'::jsonb, md5('del1'), now())
+          ON CONFLICT (source_id, slug) DO UPDATE SET deleted_at = now()`);
+        await queueTextJob('default', 'notes/deleted-example');
+        expect(await countProjectionRebuild(engine, { sourceIds: ['default'] })).toBeNull();
+        await clearTextJobs();
+
+        // Segmented image counts as an active text rebuild.
+        await run(`INSERT INTO pages (source_id, slug, type, page_kind, body_storage, body_bytes, title, compiled_truth, timeline, frontmatter, content_hash)
+          VALUES ('default', 'media/segmented-example', 'image', 'image', 'segmented', 128, 'Seg', NULL, NULL, '{}'::jsonb, md5('seg1'))
+          ON CONFLICT (source_id, slug) DO UPDATE SET body_storage = 'segmented', body_bytes = 128, compiled_truth = NULL, timeline = NULL, deleted_at = NULL`);
+        await queueTextJob('default', 'media/segmented-example');
+        expect(await countProjectionRebuild(engine, { sourceIds: ['default'] })).not.toBeNull();
+      } finally {
+        await clearTextJobs();
+        await run(`DELETE FROM pages WHERE slug IN ('notes/arch1', 'notes/private-example', 'notes/deleted-example', 'media/segmented-example')`);
+      }
     }, 60_000);
   });
 }

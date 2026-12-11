@@ -82,15 +82,37 @@
             "routing",
             "description",
             "vector",
-            "body"
+            "body",
+            "composed"
           ],
-          "description": "The strongest way it matched: named in the turn, picked by the model picker (skills.resolver.router), else the first matched field of name, triggers, routing, description, then vector (it matched on meaning alone: its cosine to the message is at or above the cosine floor), then body. An adapter that wants a floor drops body-only (or description-only) suggestions."
+          "description": "The strongest way it matched: named in the turn, picked by the model picker (skills.resolver.router), else the first matched field of name, triggers, routing, description, then vector (it matched on meaning alone: its cosine to the message is at or above the cosine floor), then body, or composed when expanded as a skill dependency. An adapter that wants a floor drops body-only (or description-only) suggestions."
         },
         "path": {
           "type": "string",
           "description": "The SKILL.md path, when the catalog knows it."
         },
         "catalog": {
+          "type": "string"
+        },
+        "composed_for": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "compose_mode": {
+          "enum": [
+            "required",
+            "optional"
+          ]
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "role": {
           "type": "string"
         }
       }
@@ -162,7 +184,8 @@
           "enum": [
             1,
             2,
-            3
+            3,
+            4
           ]
         },
         "variant": {
@@ -210,10 +233,33 @@
     },
     "suggestions": {
       "type": "array",
-      "maxItems": 8,
+      "maxItems": 104,
+      "description": "Primary matches (at most 8, bounded by contains/maxContains) plus any expanded composed skill dependencies (at most 12 children per primary, bounded by maxItems and block_tokens).",
       "items": {
         "$ref": "#/$defs/suggestion"
-      }
+      },
+      "contains": {
+        "type": "object",
+        "required": [
+          "match_strength"
+        ],
+        "properties": {
+          "match_strength": {
+            "enum": [
+              "named",
+              "picked",
+              "name",
+              "triggers",
+              "routing",
+              "description",
+              "vector",
+              "body"
+            ]
+          }
+        }
+      },
+      "minContains": 0,
+      "maxContains": 8
     },
     "block": {
       "type": "string",
@@ -362,6 +408,141 @@
               }
             }
           ]
+        }
+      }
+    },
+    "compose": {
+      "type": "object",
+      "description": "Present only when composed skill dependencies were evaluated during the turn.",
+      "additionalProperties": false,
+      "required": [
+        "groups",
+        "diagnostics",
+        "block_tokens",
+        "evicted_primaries"
+      ],
+      "properties": {
+        "disabled": {
+          "type": "boolean"
+        },
+        "config_invalid": {
+          "type": "string"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "primary",
+              "status",
+              "required_children",
+              "optional_children"
+            ],
+            "properties": {
+              "primary": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "runnable",
+                  "incomplete_required",
+                  "deferred",
+                  "optional_omitted"
+                ]
+              },
+              "required_children": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "optional_children": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "reason": {
+                "type": "string"
+              },
+              "fix": {
+                "type": "string"
+              },
+              "withheld": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "parent": {
+                "type": "string"
+              },
+              "child": {
+                "type": "string"
+              },
+              "catalog": {
+                "type": "string"
+              },
+              "cycle": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "fix": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "block_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "evicted_primaries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "body_tokens_estimated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "message"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "compose_deadline",
+                "compose_internal"
+              ]
+            },
+            "message": {
+              "type": "string"
+            }
+          }
         }
       }
     },

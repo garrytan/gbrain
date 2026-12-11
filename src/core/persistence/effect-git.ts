@@ -339,9 +339,75 @@ function pinMatchesTreeEntry(pin: GitHeadPin, entry: { mode: string; type: strin
   return normMode === pin.mode && entry.oid === pin.head_blob_before;
 }
 
+export async function captureGitHeadPins(
+  root: string,
+  relativePaths: readonly string[],
+  signal?: AbortSignal,
+): Promise<Record<string, GitHeadPin> | null> {
+  const paths = [...new Set(relativePaths)].filter(Boolean);
+  if (!paths.length) return {};
+  return withSession(root, signal, undefined, false, async session => {
+    const prefix = (await git(session, ['rev-parse', '--show-prefix'])).stdout.replace(/\n$/, '');
+    const baseline = await git(session, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    const baselineSha = baseline.code === 0 ? baseline.stdout.trim() : null;
+    let treeEntries: Map<string, { mode: string; type: string; oid: string }> | null = null;
+    if (baselineSha !== null) {
+      treeEntries = await readExactTreeEntries(session, baselineSha, prefix, paths);
+    } else {
+      const sym = await git(session, ['symbolic-ref', '--quiet', 'HEAD']);
+      const symRef = sym.code === 0 ? sym.stdout.trim() : '';
+      if (symRef) {
+        const exists = await git(session, ['show-ref', '--exists', '--', symRef]);
+        if (exists.code === 2) treeEntries = new Map();
+      }
+    }
+    if (!treeEntries) return null;
+    const pins: Record<string, GitHeadPin> = {};
+    for (const p of paths) {
+      const entry = treeEntries.get(p);
+      if (!entry) {
+        pins[p] = { mode: 'absent', head_blob_before: 'absent' };
+      } else if (entry.type === 'blob') {
+        const mode: '100644' | '100755' = /^100[0-7]{3}$/.test(entry.mode)
+          ? (parseInt(entry.mode, 8) & 0o100 ? '100755' : '100644')
+          : '100644';
+        pins[p] = { mode, head_blob_before: entry.oid };
+      } else {
+        return null;
+      }
+    }
+    return pins;
+  // silent-read-ok: null is the fail-closed signal that refuses skill-bundle publication when Git HEAD is unreadable
+  }).catch(() => null);
+}
+
+/**
+ * #10357: reads the SHA-256 hash of `relativePath` at `HEAD` (or `null` when absent at `HEAD`, `undefined` if `HEAD` is
+ * unborn or unreadable). Used to confirm whether an unexplained working-tree mismatch is already durable in `HEAD`.
+ */
+export async function gitHeadFileHash(
+  root: string,
+  relativePath: string,
+  signal?: AbortSignal,
+): Promise<string | null | undefined> {
+  return withSession(root, signal, undefined, false, async session => {
+    const prefix = (await git(session, ['rev-parse', '--show-prefix'])).stdout.replace(/\n$/, '');
+    const baseline = await git(session, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    if (baseline.code !== 0) return undefined;
+    const treeEntries = await readExactTreeEntries(session, baseline.stdout.trim(), prefix, [relativePath]);
+    if (!treeEntries) return undefined;
+    const entry = treeEntries.get(relativePath);
+    if (!entry) return null;
+    if (entry.type !== 'blob') return undefined;
+    const bytes = await gitBytes(session, ['cat-file', 'blob', entry.oid]);
+    return bytes ? createHash('sha256').update(bytes).digest('hex') : undefined;
+  // silent-read-ok: undefined keeps working-tree mismatches fail-closed when Git HEAD cannot be verified
+  }).catch(() => undefined);
+}
+
 export async function commitGitTargets(root: string, relativePaths: string[], signal?: AbortSignal,
   notes?: ReadonlyMap<string, GitCommitNote>, owner?: GitEffectOwner, expected?: ReadonlyMap<string, string | null>,
-  commits?: Map<string, string>, headPins?: ReadonlyMap<string, GitHeadPin | 'conflict'>): Promise<Map<string, GitOutcome | OperationError>> {
+  commits?: Map<string, string>, headPins?: ReadonlyMap<string, GitHeadPin | 'conflict'>, atomic = false): Promise<Map<string, GitOutcome | OperationError>> {
   const results = new Map<string, GitOutcome | OperationError>();
   await withSession(root, signal, owner, true, async session => {
     // One ls-files, one status, one add and one diff for the group; targets
@@ -456,6 +522,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
         }
       }
     }
+    if (atomic && (pinFailed.size > 0 || results.size > 0)) return;
     const tracked = new Set((await list(['ls-files', '-z'])).split('\0').filter(Boolean));
     const dirty = new Set((await list(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'])).split('\0').filter(Boolean)
       .map(entry => entry.slice(3)).map(path => path.startsWith(prefix) ? path.slice(prefix.length) : path));
@@ -527,6 +594,10 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
         else if (indexed.has(path)) changed.push({ requested, path });
         else results.set(requested, { git: 'unchanged' });
       }
+    }
+    if (atomic && [...results.values()].some(v => v instanceof OperationError)) {
+      await restoreIndex(session, prefix, paths, indexBefore);
+      return;
     }
     if (!changed.length) return;
     // Only these paths are committed; unrelated staged paths stay staged. After a lost

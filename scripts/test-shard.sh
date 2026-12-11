@@ -114,6 +114,13 @@ if [ "$DRY_RUN_LIST" = "1" ]; then
   exit 0
 fi
 
+# Isolate each shard's gbrain home so an ambient GBRAIN_HOME or paired shards
+# running concurrently under scripts/test-shard-pack.sh never share state files
+# such as backup-status.json. Leave HOME untouched for Bun/Cargo caches.
+SHARD_GBRAIN_HOME=$(mktemp -d "${TMPDIR:-/tmp}/gbrain-shard-${SHARD_INDEX}.XXXXXX")
+trap 'rm -rf "$SHARD_GBRAIN_HOME"' EXIT
+export GBRAIN_HOME="$SHARD_GBRAIN_HOME"
+
 # Snapshot fast-path (after the dry-run exit so list-only calls stay
 # instant): ~370 PGLite-booting matrix files pay ~3.1s cold init each
 # without it. The echo inside makes silent cold-init regressions visible

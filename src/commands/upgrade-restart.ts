@@ -235,14 +235,15 @@ async function hostSources(withHeartbeats = true): Promise<{ sources: ProcessSou
       notes.push(`The consumer heartbeat rows could not be read (${(error as Error).message}); builds come from the PID file, the worker registry and process start times.`);
     }
   }
-  const { DEFAULT_PID_FILE } = await import('../core/minions/supervisor.ts');
+  const { resolveExistingSupervisorPidFile } = await import('../core/minions/supervisor.ts');
+  const activePidFile = resolveExistingSupervisorPidFile();
   const uid = process.getuid?.();
   if (readProcessTable(uid, [process.pid]) === null) notes.push('ps could not run, so processes come from the heartbeat rows, the PID file and the worker registry, and no MCP server is signalled.');
   const sources: ProcessSources = {
     heartbeats,
     supervisor: () => {
-      const status = readSupervisorPid(DEFAULT_PID_FILE);
-      return status.running && status.pid !== null ? { pid: status.pid, version: readSupervisorBuild(DEFAULT_PID_FILE)?.version ?? null } : null;
+      const status = readSupervisorPid(activePidFile);
+      return status.running && status.pid !== null ? { pid: status.pid, version: readSupervisorBuild(activePidFile)?.version ?? null } : null;
     },
     workers: () => { try { return readWorkers(() => null).map(w => ({ pid: w.pid, version: w.version ?? null })); } catch { return []; } },
     processTable: () => readProcessTable(uid),
@@ -251,7 +252,7 @@ async function hostSources(withHeartbeats = true): Promise<{ sources: ProcessSou
     home: brainHome(),
     exclude: [process.pid, process.ppid],
   };
-  return { sources, notes, close, pidFile: DEFAULT_PID_FILE };
+  return { sources, notes, close, pidFile: activePidFile };
 }
 
 /**
