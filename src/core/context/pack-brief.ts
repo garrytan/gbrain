@@ -9,6 +9,7 @@ import { verbError } from '../ops/contract.ts';
 import { paramUse } from '../ops/op-fix.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { assembleBrief, briefView, BRIEF_INTENTS, resolvePullCounterparty } from './proactive-brief.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 
 /**
  * context_pack's pull brief (wave 5 D5): null unless `counterparty` is given.
@@ -28,7 +29,7 @@ export async function contextPackBrief(
       `Pass ${paramUse(ctx, 'intent', 'meeting')} or omit it.`,
     );
   }
-  const local = ctx.remote === false;
+  const local = !appliesHiddenCitationPolicy(ctx);
   const label = {
     delivery: 'pull' as const,
     intent: (p.intent as string | undefined) ?? null,
