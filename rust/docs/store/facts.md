@@ -749,8 +749,10 @@ compares each with its reference rendering, as the other privacy members do. Und
 judged by the owner's identity (`gbrain_access_origin_hidden_for`: an origin closes the page only when it names readers and
 none is the owner), and the owner-only test is off. The store keeps no folder rule, pending coverage or audience member, so
 those parts of the rule pass. A non-empty `satisfied` list refuses. An owner identity with no valid member principal (the SQL
-owner rule renders `FALSE`) does not refuse: the member sends the member page policy with `denyOtherPages`, so a withdrawn
-row on `page` itself still counts and a row on any other page does not. A whole `remember` on a brain
+owner rule renders `FALSE`) does not refuse: the member sends the member page policy with `denyOtherPages`. A withdrawn
+row on `page` itself still counts. A row off the page counts only when neither its source page nor its entity page has a
+pages row (a soft-deleted page still has one), as the SQL's two `NOT EXISTS` tests give when the rule is `FALSE`; the
+parity case is in `test/engine-parity/first-day-fact-bindings.test.ts`. A whole `remember` on a brain
 with no signing key goes through the persistence consumer, which calls `readReplacementTarget` and `readFactVisibility`
 only; `readSupersessionReplacement`, `linkSupersededFact` and `readFactEntitySlugById` run only in the legacy
 `writeSingleFact` path, so only the member case exercises them.

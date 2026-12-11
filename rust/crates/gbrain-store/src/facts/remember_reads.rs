@@ -149,7 +149,8 @@ pub struct ReplacementTargetArgs {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MemberWithdrawalArgs {
-    /// The SQL owner policy is FALSE when the owner has no valid member identity.
+    /// The SQL owner policy is FALSE when the owner has no valid member identity: a row off the page then counts only
+    /// when neither its source page nor its entity page has a pages row (a soft-deleted page still has one).
     #[serde(default)]
     pub deny_other_pages: bool,
     pub source_id: String,
@@ -562,7 +563,17 @@ impl Store {
                 return Ok(true);
             }
             if args.deny_other_pages {
-                return Ok(false);
+                // The SQL owner rule renders `FALSE` here, so `NOT EXISTS (SELECT 1 FROM pages .. AND NOT FALSE)` holds
+                // only when the row's source page and entity page have no pages row: such a row stays readable.
+                for slug in [f.source_markdown_slug.as_deref(), f.entity_slug.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if read_page(&*read, &f.source_id, slug)?.is_some() {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
             }
             if !args.owner && f.visibility != "world" {
                 return Ok(false);
