@@ -7,8 +7,9 @@
  *    An `#anchor` names no other page (verify-1): 513 distinct anchors on one page cost one target too.
  *  - MUST 1: a self-link is charged too (the real pass looks it up before the extractor drops it), so 512 distinct
  *    targets plus one self-link are refused with no database read; 2048 self-links, anchored or not, are one target:
- *    their result is unchanged and they cost the reads two of them cost, and a few self-links beside a real citation
- *    behave as before.
+ *    they cost the reads two of them cost, and a few self-links beside a real citation behave as before.
+ *  - capy-r17 (1): a self-link cites the page itself, judged by that page's readability alone: anchored or not, one or
+ *    many, wikilink or markdown, inline and segmented classify alike (none on a readable page, hidden on a hidden one).
  *  - MUST 2: the tail digest (get_page body:'none', append_page's tail_changed) and the receipt diff
  *    (get_write_request, list_write_requests) scan citations under the same budget: 2048 links to one page give the
  *    same output with one alias lookup per scan (append_page scans twice: its write's tail check and its refusal's
@@ -98,13 +99,17 @@ async function call(name: string, params: Record<string, unknown>, target: Brain
 }
 
 let pages = 0;
-/** The remote member's inline or segmented citation scan of `body` on a page at `slug`: the refusal code, 'hidden'
- * (an inline scan that found a hidden citation, a segmented scan's edit_protected_span), or 'none'. */
-async function scan(path: 'inline' | 'segmented', slug: string, body: string, target: BrainEngine, writer: WriteAuthority = authority): Promise<string> {
+/** The remote member's inline or segmented citation scan of `body` on a page at `slug` (created with `frontmatter`): the
+ * refusal code, 'hidden' (an inline scan that found a hidden citation, a segmented scan's edit_protected_span), or 'none'. */
+async function scan(path: 'inline' | 'segmented', slug: string, body: string, target: BrainEngine, writer: WriteAuthority = authority,
+  frontmatter: Record<string, unknown> = {}): Promise<string> {
   try {
-    if (path === 'inline') return (await hiddenCitationSources(target, writer, body, slug))?.size ? 'hidden' : 'none';
-    else {
-      await createSegmentedPage(engine, { slug, truth: body });
+    // Both paths judge a page that exists (capy-r17 (1)): a self-link cites it, so its own readability decides.
+    if (path === 'inline') {
+      await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'Self.', timeline: '', frontmatter }, { sourceId: 'default' });
+      return (await hiddenCitationSources(target, writer, body, slug))?.size ? 'hidden' : 'none';
+    } else {
+      await createSegmentedPage(engine, { slug, truth: body, meta: { frontmatter } });
       const { splicePage } = await import('../src/core/page-body/splice.ts');
       const page = await splicePage(engine, (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.id!);
       await assertSegmentedCitationsReadable(target, writer, page!, slug);
@@ -160,19 +165,18 @@ for (const kind of testBackends()) {
       const got: unknown[] = [], want: unknown[] = [];
       for (const path of ['inline', 'segmented'] as const) {
         const distinct = Array.from({ length: 512 }, (_, i) => `[[c/${i}]]`);
-        const anchoredSelf = path === 'inline' ? 'hidden' : 'none';
         const cases: Array<[string, (slug: string, base: string) => string, string, number | string | null]> = [
           // [name, citation lines for the page at slug, refusal, database reads (null: not pinned; a name: the same
           // reads as that case, so an anchor costs no lookup of its own)]
           ['512 distinct targets plus one self-wikilink', slug => line([...distinct, `[[${slug}#a]]`]), 'edit_citation_limit', 0],
           ['512 distinct targets plus one same-directory self markdown link', (_slug, base) => line([...distinct, `[x](${base}.md)`]), 'edit_citation_limit', 0],
-          ['2048 identical self-wikilinks', slug => line(Array.from({ length: 2048 }, () => `[[${slug}]]`)), 'hidden', null],
-          ['2048 identical self markdown links', (_slug, base) => line(Array.from({ length: 2048 }, () => `[x](${base}.md)`)), 'hidden', null],
-          // The anchored results are 391abf2f46's (a segmented page's self-wikilinks to itself pass there too).
-          ['two self-wikilinks with distinct anchors', slug => line([`[[${slug}#s0]]`, `[[${slug}#s1]]`]), anchoredSelf, null],
-          ['2048 self-wikilinks with distinct anchors', slug => line(Array.from({ length: 2048 }, (_, i) => `[[${slug}#s${i}]]`)), anchoredSelf, 'two self-wikilinks with distinct anchors'],
-          ['two same-directory self markdown links with distinct anchors', (_slug, base) => line([`[x](${base}.md#s0)`, `[x](${base}.md#s1)`]), 'hidden', null],
-          ['2048 same-directory self markdown links with distinct anchors', (_slug, base) => line(Array.from({ length: 2048 }, (_, i) => `[x](${base}.md#s${i})`)), 'hidden', 'two same-directory self markdown links with distinct anchors'],
+          // A self-link cites the page itself (capy-r17 (1)): on a page the writer reads, none hides, anchored or not.
+          ['2048 identical self-wikilinks', slug => line(Array.from({ length: 2048 }, () => `[[${slug}]]`)), 'none', null],
+          ['2048 identical self markdown links', (_slug, base) => line(Array.from({ length: 2048 }, () => `[x](${base}.md)`)), 'none', null],
+          ['two self-wikilinks with distinct anchors', slug => line([`[[${slug}#s0]]`, `[[${slug}#s1]]`]), 'none', null],
+          ['2048 self-wikilinks with distinct anchors', slug => line(Array.from({ length: 2048 }, (_, i) => `[[${slug}#s${i}]]`)), 'none', 'two self-wikilinks with distinct anchors'],
+          ['two same-directory self markdown links with distinct anchors', (_slug, base) => line([`[x](${base}.md#s0)`, `[x](${base}.md#s1)`]), 'none', null],
+          ['2048 same-directory self markdown links with distinct anchors', (_slug, base) => line(Array.from({ length: 2048 }, (_, i) => `[x](${base}.md#s${i})`)), 'none', 'two same-directory self markdown links with distinct anchors'],
           ['two self-links beside a hidden citation', (slug, base) => line([`[[${slug}#a]]`, `[x](${base}.md)`, `[[${CITED}]]`]), 'hidden', null],
         ];
         const measured = new Map<string, number>();
@@ -185,6 +189,30 @@ for (const kind of testBackends()) {
           got.push({ name, path, refusal, reads: reads === null ? null : aliases() + raw(), boundedReads: aliases() + raw() <= 64 });
           want.push({ name, path, refusal: refused, reads: typeof reads === 'string' ? measured.get(reads) : reads, boundedReads: true });
         }
+      }
+      expect(got).toEqual(want);
+    });
+  }, 300_000);
+
+  test(`capy-r17 (1), Capy 01M9J0RX82574JJWDCZRCVPJWN: a self-link classifies by its page alone, anchored or not, inline and segmented (${kind})`, async () => {
+    await fixture(kind, async () => {
+      const rows: Array<[string, (slug: string, base: string) => string]> = [
+        ['[[slug]]', slug => `[[${slug}]]`],
+        ['[[slug#a]]', slug => `[[${slug}#a]]`],
+        ['[x](base.md)', (_slug, base) => `[x](${base}.md)`],
+        ['[x](base.md#a)', (_slug, base) => `[x](${base}.md#a)`],
+        ['two identical self-wikilinks', slug => `[[${slug}]] [[${slug}]]`],
+        ['two self-wikilinks with distinct anchors', slug => `[[${slug}#s0]] [[${slug}#s1]]`],
+        ['two identical self markdown links', (_slug, base) => `[x](${base}.md) [x](${base}.md)`],
+        ['two self markdown links with distinct anchors', (_slug, base) => `[x](${base}.md#s0) [x](${base}.md#s1)`],
+      ];
+      const got: unknown[] = [], want: unknown[] = [];
+      // The anchor changes only the charge key: the page itself decides, readable (none) or not (hidden), on both paths.
+      for (const readable of [true, false]) for (const [name, links] of rows) for (const path of ['inline', 'segmented'] as const) {
+        const base = `anchored-${pages++}`, slug = `notes/${base}`;
+        const refusal = await scan(path, slug, `Budget intro\n${line([links(slug, base)])}\n`, engine, authority, readable ? {} : { readable_by: ['budget-owner'] });
+        got.push({ readable, name, path, refusal });
+        want.push({ readable, name, path, refusal: readable ? 'none' : 'hidden' });
       }
       expect(got).toEqual(want);
     });
