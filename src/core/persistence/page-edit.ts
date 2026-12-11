@@ -18,7 +18,7 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { sanitizeText } from '../batch-rows.ts';
-import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, parseMarkdown, needsEmptyTimelineSentinel, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, parseMarkdownHead, splitBody, needsEmptyTimelineSentinel, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { insertNoNewlineMarkers, splitLines, unifiedDiff } from '../skillpack/diff-text.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { scanCanonicalFences, targetFenceRefusal } from '../fence-repair/refusal.ts';
@@ -85,7 +85,8 @@ export type ParsedEditTarget =
 export interface EditWorkLimits { maxScanBytes?: number; maxGrowthBytes?: number; }
 /** A stored-body byte range (truth bytes then timeline bytes, as get_page window reads return it in `edit_target`) that every match must lie in. */
 export interface EditWithin { byte_start: number; byte_end: number; }
-interface Segment { canonical: string; view: string; editable: boolean; }
+/** `hiddenCite` marks a citation unit this caller cannot read (editTextSegments): never editable, and checked in place after an edit. */
+interface Segment { canonical: string; view: string; editable: boolean; hiddenCite?: true }
 
 const MARKERS = [FACTS_FENCE_BEGIN, FACTS_FENCE_END, TAKES_FENCE_BEGIN, TAKES_FENCE_END];
 const MARKER_PATTERN = new RegExp(MARKERS.map(m => m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
@@ -359,7 +360,7 @@ function editTextSegments(run: string, remote: boolean, hiddenSources?: Readonly
   for (const [from, to] of spans) {
     visible += piece(cursor, from);
     flush();
-    out.push({ canonical: piece(from, to), view: '', editable: false });
+    out.push({ canonical: piece(from, to), view: '', editable: false, hiddenCite: true });
     cursor = to;
   }
   visible += piece(cursor, lines.length);
@@ -392,33 +393,59 @@ function hiddenCitationRanges(truth: string, hidden: ReadonlySet<string>): Array
   for (const line of lines) starts.push(starts[starts.length - 1]! + Buffer.byteLength(line, 'utf8') + 1);
   return spans.map(([from, to]) => ({ start: starts[from]!, end: starts[to]! - 1 }));
 }
+/** A hidden citation unit's place in the page content: its offset and its text, both with surrounding whitespace trimmed. */
+interface HiddenAnchor { at: number; text: string }
+const anchor = (at: number, text: string): HiddenAnchor => ({ at: at + text.length - text.trimStart().length, text: text.trim() });
+
+/** Where each hidden citation unit of these segments sits in their joined canonical text. */
+function hiddenAnchors(segments: readonly Segment[]): HiddenAnchor[] {
+  const out: HiddenAnchor[] = [];
+  let at = 0;
+  for (const segment of segments) {
+    if (segment.hiddenCite) out.push(anchor(at, segment.canonical));
+    at += segment.canonical.length;
+  }
+  return out;
+}
+
 /**
- * The hidden units' text, in order, as the read grammar finds them in these bodies (truth, then timeline): each merged
- * hidden line span, marker run above a bullet included.
+ * The hidden units a later get_page reads in `content`, each placed in it: the stored split of truth and timeline
+ * (parseMarkdown's), each trimmed as it is stored, under the read grammar. Null when the body is not a plain suffix of
+ * the content or its timeline is a bare section spliced out of the truth, so no unit can be placed.
  */
-function hiddenBlocks(bodies: readonly string[], hidden: ReadonlySet<string>): string[] {
-  return bodies.flatMap(body => {
-    const { lines, units } = scanCitations(body);
-    return hiddenLineSpans(units, hidden).map(([from, to]) => lines.slice(from, to).join('\n'));
+function hiddenUnitsIn(content: string, hidden: ReadonlySet<string>): HiddenAnchor[] | null {
+  const body = parseMarkdownHead(content).body;
+  if (!content.endsWith(body)) return null;
+  const lines = body.split('\n');
+  const split = findTimelineSplitIndex(lines);
+  if (split === -1 && splitBody(body).timeline !== '') return null;
+  const starts = [0];
+  for (const line of lines) starts.push(starts[starts.length - 1]! + line.length + 1);
+  const base = content.length - body.length;
+  const regions: Array<[number, number]> = split === -1 ? [[0, lines.length]] : [[0, split], [split + 1, lines.length]];
+  return regions.flatMap(([from, to]) => {
+    const raw = lines.slice(from, to).join('\n');
+    const offset = base + starts[from]! + raw.length - raw.trimStart().length;
+    const scanned = scanCitations(raw.trim());
+    const at = [0];
+    for (const line of scanned.lines) at.push(at[at.length - 1]! + line.length + 1);
+    return hiddenLineSpans(scanned.units, hidden).map(([a, b]) => anchor(offset + at[a]!, scanned.lines.slice(a, b).join('\n')));
   });
 }
 
 /**
  * A hidden unit's bytes are protected, but what makes them a unit is editable context: the newline above a bullet, a
- * blank line, a code fence or comment opened (or closed) above it. So the finished body is read again, exactly as a
- * later get_page reads it (the stored split of truth and timeline, the same grammar, the same hidden sources): every
- * hidden unit the page held must still be found there, byte for byte and in order, or the edit is refused before
- * anything is published. Units the caller's own new text adds are not checked: the caller already holds that text.
- * The refusal names no text and no source.
+ * blank line, a facts or takes fence opened above it. So the finished content is read again, exactly as a later
+ * get_page reads it: every hidden unit the page held must still be read there as the same unit, at the place its
+ * protected bytes now sit, or the edit is refused before anything is published. A unit found anywhere else does not
+ * count, so a copy the caller writes (a guess at the hidden text) can never stand in for the original: a right guess
+ * and a wrong one get the same refusal. Units the caller's own new text adds are not checked: the caller already holds
+ * that text. The refusal names no text and no source.
  */
-function assertHiddenCitationsRecognized(page: Page, content: string, hidden: ReadonlySet<string>): void {
-  // Both sides are the trimmed bodies parseMarkdown stores, so trailing whitespace the parse drops is not a difference.
-  const kept = hiddenBlocks([(page.compiled_truth ?? '').trim(), (page.timeline ?? '').trim()], hidden);
+function assertHiddenUnitsInPlace(content: string, kept: readonly HiddenAnchor[], hidden: ReadonlySet<string>): void {
   if (kept.length === 0) return;
-  const next = parseMarkdown(content, page.slug);
-  let found = 0;
-  for (const block of hiddenBlocks([next.compiled_truth, next.timeline ?? ''], hidden)) if (block === kept[found]) found++;
-  if (found === kept.length) return;
+  const found = new Set((hiddenUnitsIn(content, hidden) ?? []).map(unit => `${unit.at}\u0000${unit.text}`));
+  if (kept.every(unit => found.has(`${unit.at}\u0000${unit.text}`))) return;
   throw editError('edit_protected_span', 'These edits would change how protected page text around them is read, so nothing was written.',
     'Keep each edit inside ordinary text: do not delete the blank line between paragraphs, join paragraphs, or open a code fence or comment without closing it in the same edit.');
 }
@@ -583,7 +610,7 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
     segments = nextSegments;
   });
   const content = join(segments, 'canonical');
-  if (remote && hiddenSources?.size) assertHiddenCitationsRecognized(page, content, hiddenSources);
+  if (remote && hiddenSources?.size) assertHiddenUnitsInPlace(content, hiddenAnchors(segments), hiddenSources);
   return { content, before, after: join(segments, 'view') };
 }
 
@@ -771,7 +798,13 @@ export function applyPageSectionEdit(
   const newTruth = newTruthBuf.toString('utf8');
   const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows, hiddenSources);
   const content = join(afterSegments, 'canonical');
-  if (remote && hiddenSources?.size) assertHiddenCitationsRecognized(page, content, hiddenSources);
+  if (remote && hiddenSources?.size) {
+    // The page's own hidden units, moved by the section's change in length when they sit after it.
+    const truthAt = serializePageToMarkdown({ ...page, compiled_truth: '', timeline: '' }, tags).length - 1;
+    const after = truthAt + truthBuf.subarray(0, rep.end).toString('utf8').length;
+    const shift = newTruth.length - truth.length;
+    assertHiddenUnitsInPlace(content, hiddenAnchors(beforeSegments).map(unit => unit.at >= after ? { ...unit, at: unit.at + shift } : unit), hiddenSources);
+  }
   return { content, before, after: join(afterSegments, 'view') };
 }
 

@@ -57,7 +57,15 @@ const INLINE_SECRETS = [INLINE_ONE, INLINE_WRAP, MARKER_BULLET, HIDDEN, material
 
 // The parser context around a hidden block is editable text: its newline, an opening fence or comment above it.
 const CONTEXT_SECTION_BODY = `# Context section\n\n## Notes\n\nnotes one\n\n## Details\n\nsection body one\n\n${citation('2026-05-02', SECRET)}\n  canary context continuation\n\nsection body two\n`;
-const CONTEXT_SLUGS = ['people/editpath-context-newline', 'people/editpath-context-fence', 'people/editpath-context-takes', 'people/editpath-context-benign'];
+const CONTEXT_SLUGS = ['people/editpath-context-newline', 'people/editpath-context-fence', 'people/editpath-context-takes', 'people/editpath-context-benign', 'people/editpath-guess-right', 'people/editpath-guess-wrong'];
+// A caller who guesses a hidden block exactly and writes that copy elsewhere must learn nothing: the original block
+// must still read as itself, where it was, so a right guess and a wrong guess get the same refusal.
+const HIDDEN_BLOCK = `${citation('2026-01-05', SECRET)}\n  canary indented continuation line`;
+const WRONG_BLOCK = `${citation('2026-01-05', 'canary-editpath-wrong-guess')}\n  canary indented continuation line`;
+const fenceAndCopy = (copy: string) => [
+  { old_text: 'public alpha', new_text: `public alpha\n\n${copy}\n\n${FACTS_FENCE_BEGIN}` },
+  { old_text: 'public beta', new_text: `${FACTS_FENCE_END}\n\npublic beta` },
+];
 
 type Auth = {
   token: string;
@@ -459,6 +467,33 @@ for (const kind of testBackends()) {
     expect(ok.content).toContain('notes rewritten');
     expect(ok.content).toContain(`${citation('2026-05-02', SECRET)}\n  canary context continuation\n`);
   }, 120_000);
+
+  test(`a guessed copy of a hidden block cannot stand in for it, and a right guess is refused like a wrong one (${kind})`, async () => {
+    const snap = await snapshotOf(engine, 'people/editpath-oracle-parent');
+    const codes: Array<string | undefined> = [];
+    // Two ways to unmake the original unit: wrap it in a facts fence, or glue it onto new text on its line.
+    const glueAndCopy = (copy: string) => [{ old_text: 'public alpha\n\n', new_text: `public alpha\n\n${copy}\n\nprefix ` }];
+    for (const shape of [fenceAndCopy, glueAndCopy]) for (const copy of [HIDDEN_BLOCK, WRONG_BLOCK]) {
+      let error: OperationError | undefined;
+      try { applyPageEdits(snap.page, snap.tags, true, shape(copy), undefined, undefined, undefined, new Set([HIDDEN])); }
+      catch (e) { error = e as OperationError; }
+      codes.push(error?.code);
+      expect(`${error?.message} ${error?.suggestion} ${error?.detail}`).not.toContain(SECRET);
+    }
+    expect(codes).toEqual(['edit_protected_span', 'edit_protected_span', 'edit_protected_span', 'edit_protected_span']);
+
+    const outcomes: Array<{ error: unknown; text: string }> = [];
+    for (const [slug, copy] of [['people/editpath-guess-right', HIDDEN_BLOCK], ['people/editpath-guess-wrong', WRONG_BLOCK]] as const) {
+      const { refused, stored, read } = await refusedContextEdit(slug, fenceAndCopy(copy), slug.replace('people/', ''));
+      expect(refused.isError).toBe(true);
+      outcomes.push({ error: refused.body.error, text: refused.text.replaceAll(slug, '<slug>') });
+      expect(stored).toContain(`public alpha\n\n${HIDDEN_BLOCK}\n\npublic beta`);
+      expect(stored).not.toContain(FACTS_FENCE_BEGIN);
+      expect(read).not.toContain(SECRET);
+    }
+    expect(outcomes[0]).toEqual(outcomes[1]);
+    expect(outcomes[0]!.error).toBe('edit_protected_span');
+  }, 180_000);
 
   test(`a benign edit around a hidden bullet still publishes and keeps its bytes (${kind})`, async () => {
     const slug = 'people/editpath-context-benign';
