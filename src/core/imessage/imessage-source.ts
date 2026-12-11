@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
-import { withConnectorSync, pendingConnectorResult, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
+import { withConnectorSync, pendingConnectorResult, rethrowConnectorWriteError, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
@@ -434,7 +434,9 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     await save(true);
     await holds.complete();
     if (!managed) {
-      await engine.executeRaw('UPDATE sources SET last_sync_at=now(), newest_content_at=COALESCE($1::timestamptz, newest_content_at) WHERE id=$2', [newest(), sourceId]).catch(() => undefined);
+      await engine.markSourceSynced(sourceId, { newestContentAt: newest() }).catch(error => {
+        rethrowConnectorWriteError(error);
+      });
     }
   } catch (error) {
     if (stopsRun(error) && !(error as { name?: string }).name?.startsWith('Lock')) {

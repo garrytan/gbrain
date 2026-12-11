@@ -1408,7 +1408,7 @@ export class PGLiteEngine implements BrainEngine {
     };
     return opts?.inline && this._pageTransaction ? write(this) : this.transaction(write);
   }
-  async deletePage(slug: string, opts?: { sourceId?: string }): Promise<void> {
+  async deletePage(slug: string, opts?: { sourceId?: string; ifUnchanged?: { revision: string | null; contentHash: string | null } }): Promise<void> {
     return pagesImpl.deletePage(this.engineSql, slug, opts);
   }
   /**
@@ -3546,7 +3546,7 @@ Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entrie
 
 import { Part7FactsSqlMembers } from './engine-sql/part7-facts-facade.ts';
 import { Track2RepairSqlFacade } from './engine-sql/track2-repair-facade.ts';
-import { PART7B_SQL_FACADES } from './engine-sql/part7b-facades.ts';
+import { PART7B_SQL_FACADES, PART8_SQL_FACADES } from './engine-sql/part8-facades.ts';
 import type { FactsRepairMembers } from './engine-members/facts-repair-composition.ts';
 export interface PGLiteEngine extends FactsRepairMembers {}
-for (const facade of [Track2RepairSqlFacade, Part7FactsSqlMembers, ...PART7B_SQL_FACADES]) Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(facade.prototype)).filter(([name]) => name !== 'constructor')));
+for (const facade of [Track2RepairSqlFacade, Part7FactsSqlMembers, ...PART7B_SQL_FACADES, ...PART8_SQL_FACADES]) Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(facade.prototype)).filter(([name]) => name !== 'constructor')));

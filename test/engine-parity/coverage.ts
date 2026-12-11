@@ -51,6 +51,23 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part8-83
+  chunks_p8_83: ['listQualifiedSymbolNames', 'listSupportedChunkIds', 'listSymbolLanguages'],
+  doctor_pages_p8_83: ['probeSlugSources'],
+  doctor_search_p8_83: ['listPageTypePairs'],
+  entity_identities_p8_83: ['readCanonicalTwin'],
+  entity_reads_p8_83: ['readImageSealProbe', 'readTextMentionPages'],
+  facts_cycle_p8_83: ['listFactsForPage'],
+  facts_purge_p8_83: ['insertReasonPurgeTombstones'],
+  facts_repair_p8_83: ['listOpenTwinRows'],
+  link_reads_p8_83: ['countDatedMeetingPages', 'countEntityPages', 'entityFeatureCoverage'],
+  pages_p8_83: ['advanceSourcePurgeEpoch', 'listEmailAliasPages', 'listSourcePathPages', 'listSourcePathRows', 'readFirstSourceId', 'readMeetingPage', 'readPlainSyncSource', 'readSourcesNotReadable', 'writeConnectorDbCursor', 'writeSourceSyncHeartbeat'],
+  persistence_journal_p8_83: ['readHeadBlockerRows', 'readRecoveringHeadRow'],
+  raw_files_p8_83: ['claimFilePage', 'countFilesRegisteredElsewhere', 'countUnreadableFilesAt', 'hasFileWithHash', 'listFileRowsForVerify', 'listReadableFilePaths', 'listReadableFileRows', 'readFileOwner', 'readPageIdInSource', 'readReadableFileForUrl', 'readReadableFileForVerify', 'readReadablePageId', 'readSourceLocalPathForVerify', 'registerFileRow', 'sourceIdExists', 'upsertCliFileRow', 'upsertOpFileRow', 'upsertRawFileRow', 'upsertSyncFileRow'],
+  repair_bookkeeping_p8_83: ['listAliasTargets', 'listOwnedContentRows'],
+  segmented_body_p8_83: ['readRetiredChunkVectors'],
+  takes_p8_83: ['countTakes'],
+  write_misc_p8_83: ['countGitGapFactsOnPages', 'countGitGapLivePages', 'countGitGapTimelineOnPages', 'countGitGapUnreadFacts', 'listGitGapNewestPages', 'markTransactionReadOnly', 'readGitGapPageBatch', 'readGitGapSourceRow', 'readGitGapSourceRows', 'writeOpCheckpointRecord'],
   // part7b-76
   c1a_page_delivery: ['readWindowChunk', 'countPageChunks', 'readStoredSlugSpellings', 'readRetirementHop', 'probeTargetRows', 'resolveFrozenHits'],
   c1a_readiness: ['countPendingProjectionPages', 'projectionRebuildProgress', 'readProjectionReadinessGeneration', 'readProjectionReadiness'],

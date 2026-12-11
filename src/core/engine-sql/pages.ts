@@ -216,8 +216,16 @@ export async function putPage(
     return rowToPage(rows[0]);
   }
 
-export async function deletePage(exec: SqlExecutor, slug: string, opts?: { sourceId?: string }): Promise<void> {
+export async function deletePage(exec: SqlExecutor, slug: string, opts?: { sourceId?: string; ifUnchanged?: { revision: string | null; contentHash: string | null } }): Promise<void> {
     const sourceId = opts?.sourceId ?? 'default';
+    const guard = opts?.ifUnchanged;
+    if (guard) {
+      const { revision, contentHash } = guard;
+      await exec.run(sqlFragment`DELETE FROM pages WHERE slug = ${slug} AND source_id = ${sourceId}
+        AND ((${revision}::text IS NOT NULL AND knowledge_revision::text = ${revision}::text)
+          OR (${revision}::text IS NULL AND knowledge_revision IS NULL AND content_hash IS NOT DISTINCT FROM ${contentHash}::text))`);
+      return;
+    }
     await exec.run(sqlFragment`DELETE FROM pages WHERE slug = ${slug} AND source_id = ${sourceId}`);
   }
 

@@ -405,7 +405,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     state.item_holds = holds.finish();
     await save(true);
     await holds.complete();
-    if (!managed) await engine.executeRaw('UPDATE sources SET last_sync_at=now() WHERE id=$1', [sourceId]).catch(() => undefined);
+    if (!managed) await engine.markSourceSynced(sourceId).catch(() => undefined);
   } catch (error) {
     if (stopsRun(error) && !(error as { name?: string }).name?.startsWith('Lock')) {
       try { state.item_holds = holds.holds.finish().state; await save(false); } catch { /* the original error is what the caller sees */ }

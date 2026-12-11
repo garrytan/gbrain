@@ -76,7 +76,10 @@ fn census_batches_and_newest_pages_read_live_pages_by_id() {
     for slug in ["c", "a", "b"] {
         put(&store, slug);
     }
-    assert_eq!(store.count_git_gap_live_pages("default").unwrap(), 3);
+    assert_eq!(
+        store.count_git_gap_live_pages("default", None).unwrap(),
+        json!(3)
+    );
     let batch = store
         .read_git_gap_page_batch("default", Some("0"), None, false)
         .unwrap();

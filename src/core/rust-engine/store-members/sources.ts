@@ -1,7 +1,7 @@
 import type { SyncCheckpointAdvance } from '../../engine-sql/sources.ts';
 /** Source members (BrainEngine listAllSources, updateSourceConfig, getSource, listSourceLocalPaths, getSourceStrictness). */
 import type { SourceDetailRow, SourceRow } from '../../engine.ts';
-import type { ImportOriginDirRow, SlugSampleRow } from '../../engine-sql/sources.ts';
+import type { ImportOriginDirRow, SlugSampleRow, SourceSyncStampOptions } from '../../engine-sql/sources.ts';
 import type { StoredSpellingScope } from '../../engine-sql/slug-spellings.ts';
 import { toSource, withDates } from '../store-codec.ts';
 import { storeCall, takeOptions, type StoreMember } from './common.ts';
@@ -28,8 +28,8 @@ export const getSourceStrictness: StoreMember<[sourceId: string], boolean> = (br
   storeCall({ member: 'getSourceStrictness', sourceId }, () => brain.getSourceStrictness(sourceId));
 
 /** Sets the source's last sync time to the store clock; false for an unknown source, which changes nothing. */
-export const markSourceSynced: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
-  storeCall({ member: 'markSourceSynced', sourceId }, () => brain.markSourceSynced(sourceId, {}));
+export const markSourceSynced: StoreMember<[sourceId: string, opts?: SourceSyncStampOptions], boolean> = (brain, sourceId, opts) =>
+  storeCall({ member: 'markSourceSynced', sourceId }, () => brain.markSourceSynced(sourceId, takeOptions('markSourceSynced', opts, ['incarnation', 'newestContentAt'])));
 
 /** The duplicate-import check's reads (engine-sql/sources.ts `listImportOriginDirs`): rows in (source, directory) byte order. */
 export const listImportOriginDirs: StoreMember<[excludeSourceId: string], ImportOriginDirRow[]> = async (brain, excludeSourceId) =>

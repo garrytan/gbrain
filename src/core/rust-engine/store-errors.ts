@@ -42,6 +42,20 @@ export function isAbortedTransaction(error: unknown): boolean {
   return storeErrorCode(error) === 'invalid_state' && error instanceof Error && error.message.startsWith('the transaction is aborted:');
 }
 
+/**
+ * What Postgres and PGLite throw for a statement sent on a transaction a failed statement aborted: SQLSTATE `25P02`
+ * (`in_failed_sql_transaction`) with this message. The settings member `markTransactionReadOnly` answers the store's
+ * aborted-transaction refusal with it; the other members pass the store's error through.
+ */
+export function inFailedSqlTransaction(): Error {
+  return Object.assign(new Error('current transaction is aborted, commands ignored until end of transaction block'), { code: '25P02' });
+}
+
+/** Maps what a transaction settings member's store call rejected with: the aborted refusal as Postgres words it, else `mapStoreError`. */
+export function mapSettingsError(error: unknown, member: string): unknown {
+  return isAbortedTransaction(error) ? inFailedSqlTransaction() : mapStoreError(error, { member });
+}
+
 /** True for the rejections that are about a page's revision, which the page members re-read before they map. */
 export function isRevisionRejection(error: unknown): boolean {
   const code = storeErrorCode(error);

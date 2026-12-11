@@ -34,7 +34,7 @@ import { decodeGuardedIsobmffImage, parseMaxImagePixelsConfig, readOptionalEngin
 import { continueDeferredProjection, DEFERRED_CHUNK_REPLACEMENT, installPageEmbeddings, installPageProjection, preparePageProjection, projectionBelowSafeFence, queuePageProjection,
   readProjectionSnapshot, resealSafeChunks, sealPageTextProjection, stampEmbeddingInputs, type ProjectionSnapshot } from './page-state/projections.ts';
 import { sanitizeText } from './batch-rows.ts';
-import { hasProtectedBody, OCR_REQUIRED_ERROR, provenanceDistrusted, safeChunksFilter } from './search/safe-chunks.ts';
+import { hasProtectedBody, OCR_REQUIRED_ERROR, provenanceDistrusted } from './search/safe-chunks.ts';
 import { planEmbeddingReuse } from './embed-reuse.ts';
 import { reuseStoredChunkVectors, type KeptChunkRow } from './import-chunk-reuse.ts';
 import { applyMoveWaves, planImportChunkWrites } from './page-state/chunk-moves.ts';
@@ -80,6 +80,7 @@ import type { PageBodyPolicy } from './page-body/limits.ts';
 import { assertOriginUnclaimed, isOriginClaimRefusal } from './persistence/origin-guard.ts';
 import { fileBodyMatchesStored, readStoredBody } from './facts/file-body-guard.ts';
 import { currentEngineScope, needsEngineScope, runInEngineScope, withEngineScope } from './engine-scope.ts';
+import { forwardWholeOperation } from './rust-engine/owner-ipc/whole-op.ts';
 
 /**
  * The parsed page metadata returned by importFromContent. Callers (specifically
@@ -337,9 +338,8 @@ export async function importFromContent(
     onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void;
   } & ImportFenceOptions = {},
 ): Promise<ImportResult> {
-  // Normalize BEFORE any tx write: putPage lowercases via validateSlug but
-  // upsertChunks used to query by the caller's raw slug, so a mixed-case slug
-  // created the page row then failed the chunk upsert with "Page not found",
+  // Normalize BEFORE any tx write: putPage lowercases via validateSlug but upsertChunks used to query by the
+  // caller's raw slug, so a mixed-case slug created the page row then failed the chunk upsert with "Page not found",
   // rolling back the whole import (#430).
   const rawSlug = slug;
   slug = validateSlug(slug);
@@ -352,13 +352,14 @@ export async function importFromContent(
   // silently fabricated a duplicate at (default, slug) — causing later
   // bare-slug subqueries (getTags, deleteChunks, etc.) to crash with 21000.
   const sourceId = opts.sourceId;
-  // Reject oversized payloads before any parsing, chunking, or embedding happens.
+  // Reject oversized or refused payloads (executable frontmatter) before any engine access, chunking or embedding; a client of a Rust brain's owner screens here too.
   // Uses Buffer.byteLength to count UTF-8 bytes the same way disk size would,
   // so the network path behaves identically to the file path.
   const screen = screenImportContent({ content, path: slug + '.md', ...(opts.activePack ? { activePack: opts.activePack } : {}), ...(opts.fenceScreen === undefined ? { fences: opts.fences ?? 'lenient' } : {}), ...(opts.holdNoncanonicalPrivate ? { holdNoncanonicalPrivate: true } : {}) });
   if (screen.status === 'refused') {
     return { slug, status: screen.refusal.code === 'file_too_large' ? 'skipped' : 'error', chunks: 0, error: screen.refusal.message, refusal: screen.refusal, skip_reason: screen.refusal.code };
   }
+  const viaOwner = forwardWholeOperation<ImportResult>(engine, 'importFromContent', [slug, content, opts]); if (viaOwner) return viaOwner;
   const parsed = (screen as { parsed: ParsedMarkdown }).parsed;
   if (!opts.prepare) await assertUnmanagedCanonicalWriter(engine, 'direct content import', { sourceId: sourceId ?? 'default' });
   const importScreened = async (): Promise<ImportResult> => {
@@ -1022,6 +1023,7 @@ export async function importFromFile(
     content_author?: string | null;
   } = {},
 ): Promise<ImportResult> {
+  const viaOwner = forwardWholeOperation<ImportResult>(engine, 'importFromFile', [filePath, relativePath, opts]); if (viaOwner) return viaOwner;
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importFromFile(engine, filePath, relativePath, opts));
   // Defense-in-depth: reject symlinks before reading content.
   const lstat = lstatSync(filePath);
@@ -1829,6 +1831,7 @@ export async function importImageFile(
   relativePath: string,
   opts: ImportImageOptions = {},
 ): Promise<ImportResult> {
+  const viaOwner = forwardWholeOperation<ImportResult>(engine, 'importImageFile', [filePath, relativePath, opts]); if (viaOwner) return viaOwner;
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importImageFile(engine, filePath, relativePath, opts));
   const imageOriginUri = getImportOriginUri(opts) ?? (!opts.prepare ? pathToFileURL(realpathOrResolve(filePath)).href : undefined);
   if (!opts.prepare) await assertUnmanagedCanonicalWriter(engine, 'direct file import', { sourceId: opts.sourceId ?? 'default' });
@@ -1880,13 +1883,10 @@ export async function importImageFile(
     // OCR text this run would build (--no-embed, OCR budget skip, provider
     // error). Legacy rows without `ocr_status` count as OCR'd when they hold
     // OCR text.
-    const sealed = await engine.executeRaw<{ has_visual: boolean }>(
-      `SELECT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL) AS has_visual
-         FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ${safeChunksFilter('p')}`,
-      [sourceOpts.sourceId, imageSlug]);
+    const seal = await engine.readImageSealProbe(sourceOpts.sourceId, imageSlug);
     const ocrWanted = !opts.noEmbed && process.env.GBRAIN_EMBEDDING_IMAGE_OCR === 'true';
     const ocrDone = (existing.frontmatter as Record<string, unknown>)?.ocr_status === 'done' || existing.compiled_truth.trim() !== '';
-    const indexComplete = !!sealed[0] && (opts.noEmbed || sealed[0].has_visual) && (!ocrWanted || ocrDone);
+    const indexComplete = !!seal && (opts.noEmbed || seal.has_visual) && (!ocrWanted || ocrDone);
     if (indexComplete && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {
       if (opts.prepare) return opts.prepare({ slug: imageSlug, observedRevision: existing.knowledge_revision ?? null, noop: true,
         result: { slug: imageSlug, status: 'skipped', chunks: 0 }, validate: async () => {}, apply: async () => {} });

@@ -9,7 +9,7 @@
  * header; the pages keep the external-untrusted tier; and on a brain with a Git checkout no message text reaches the
  * checkout, a commit or a push.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +22,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { runIMessageSync } from '../src/core/imessage/imessage-source.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { parseIMessageSourceConfig } from '../src/core/imessage/source-config.ts';
 import { imessageHelper } from '../src/core/apple/helper-client.ts';
 import { imessageChatKey, imessagePagePath } from '../src/core/imessage/render.ts';
@@ -128,6 +129,10 @@ for (const kind of testBackends()) describe(`repo-less brain (${kind})`, () => {
     expect(rows.map(r => r.body).join('\n')).not.toContain('Too old');
     const [cursor] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM op_checkpoints WHERE op=$1', [CONNECTOR_DB_CURSOR_OP]);
     expect(cursor!.n).toBeGreaterThan(0);
+    // A clean run on an unmanaged brain stamps the last sync time and the newest content time (markSourceSynced).
+    const stamped = (await engine.listSourceRecords()).find(r => r.id === id)!;
+    expect(stamped.last_sync_at).not.toBeNull();
+    expect(stamped.newest_content_at ?? null).not.toBeNull();
 
     const again = await run(id, cfg, fake, { now: NOW + 60_000 });
     expect(again.added + again.modified + again.deleted).toBe(0);
@@ -140,6 +145,17 @@ for (const kind of testBackends()) describe(`repo-less brain (${kind})`, () => {
     const { id, cfg } = await imessageSource();
     expect((await run(id, cfg, fake)).added).toBe(4);
     expect(fake.calls.filter(c => c.startsWith('/v1/imessage/thread:')).length).toBeGreaterThan(5);
+  });
+
+  test('a typed marker refusal stops instead of reporting connector success', async () => {
+    const fake = mac();
+    const { id, cfg } = await imessageSource();
+    const marker = spyOn(engine, 'markSourceSynced').mockRejectedValue(capabilityMissing('sources', 'markSourceSynced'));
+    try {
+      await expect(run(id, cfg, fake)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    } finally {
+      marker.mockRestore();
+    }
   });
 
   test('an edit and an unsend in the lookback re-render the day and retire its facts; a day emptied there is deleted', async () => {

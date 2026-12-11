@@ -24,6 +24,18 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-7375
   // part7b-74
   // part7b-76
+  // part8-83
+  'countFilesRegisteredElsewhere', 'countGitGapFactsOnPages', 'countGitGapLivePages', 'countGitGapTimelineOnPages',
+  'countGitGapUnreadFacts', 'countTakes', 'countUnreadableFilesAt', 'hasFileWithHash', 'listGitGapNewestPages',
+  'listOwnedContentRows', 'listReadableFilePaths', 'listReadableFileRows', 'listSourcePathPages',
+  'listSourcePathRows', 'readFileOwner', 'readFirstSourceId', 'readGitGapPageBatch', 'readGitGapSourceRow',
+  'readGitGapSourceRows', 'readHeadBlockerRows', 'readPlainSyncSource', 'readReadableFileForUrl',
+  'readReadableFileForVerify', 'readReadablePageId', 'readRecoveringHeadRow', 'readSourceLocalPathForVerify',
+  'readSourcesNotReadable', 'sourceIdExists', 'countDatedMeetingPages', 'countEntityPages', 'entityFeatureCoverage',
+  'listAliasTargets', 'listEmailAliasPages', 'listFactsForPage', 'listFileRowsForVerify', 'listOpenTwinRows',
+  'listPageTypePairs', 'listQualifiedSymbolNames', 'listSupportedChunkIds', 'listSymbolLanguages',
+  'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage', 'readPageIdInSource',
+  'readRetiredChunkVectors', 'readTextMentionPages',
   'readDoctorSources',
   'readChronicleBackfillBatch',
   'readChronicleRow',
@@ -349,6 +361,10 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-7375
   // part7b-74
   // part7b-76
+  // part8-83
+  'advanceSourcePurgeEpoch', 'claimFilePage', 'insertReasonPurgeTombstones', 'markTransactionReadOnly',
+  'registerFileRow', 'upsertCliFileRow', 'upsertOpFileRow', 'upsertRawFileRow', 'upsertSyncFileRow',
+  'writeConnectorDbCursor', 'writeSourceSyncHeartbeat', 'writeOpCheckpointRecord',
   'pruneHoldingPageVersions', 'insertFactWithdrawal', 'insertWriteRequest',
   'backfillSearchVectors',
   'ensureFactsKeywordIndex',

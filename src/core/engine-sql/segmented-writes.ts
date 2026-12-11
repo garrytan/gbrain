@@ -152,3 +152,23 @@ export async function installSegmentedVectors(tx: Raw, pageId: number, column: R
   }
   return installed;
 }
+
+/** A stored vector of a retired occurrence's visible chunk, with what reuse checks it against. */
+export interface RetiredChunkVectorRow {
+  chunk_text: string; chunk_source: string; embedding: unknown; token_count: number | null; model: string | null;
+  embedding_input_hash: string | null; contextual_retrieval_mode: string | null; slug: string; source_id: string; corpus_generation: string | null;
+}
+
+/**
+ * The visible chunk rows of `occurrences` on page `pageId` that store a vector in `column` (an embedding column name),
+ * in chunk_index order, with the page fields vector reuse checks.
+ */
+export async function readRetiredChunkVectors(tx: Raw, pageId: number, occurrences: readonly number[], column: string): Promise<RetiredChunkVectorRow[]> {
+  const col = quoteIdentifier(column);
+  const { text, params } = renderFragment(sqlFragment`SELECT c.chunk_text, c.chunk_source, c.${trustedSql(col)} AS embedding, c.token_count, c.model, c.embedding_input_hash, p.contextual_retrieval_mode,
+            p.slug, p.source_id, p.corpus_generation
+       FROM content_chunks c JOIN pages p ON p.id = c.page_id
+      WHERE c.page_id = ${pageId} AND c.occurrence_id = ANY(${[...occurrences]}::bigint[]) AND c.${trustedSql(col)} IS NOT NULL AND ${trustedSql(chunkGenerationFilter('p', 'c'))}
+      ORDER BY c.chunk_index`);
+  return tx.executeRaw<RetiredChunkVectorRow>(text, params);
+}
