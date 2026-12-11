@@ -137,15 +137,17 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
     if (resolved.status === 'pack_unavailable') degraded = 'person_types_unavailable';
     const { text, params } = exactIdentityStatement({
       probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: [...new Set(emails.flatMap(e => [...(spellings.get(e) ?? [e])]))].sort() },
-      sourceIds, types: resolved.filter, emailsOnly: true, includeCopyMeta: true, limit: CANDIDATE_CAP,
+      sourceIds, types: resolved.filter, emailsOnly: true, includeCopyMeta: true, limit: CANDIDATE_CAP + 1,
     });
     const wanted = new Set(emails);
-    const matchedRows = (await engine.executeRaw<ExactIdentityRow>(text, params))
+    const rawMatched = await engine.executeRaw<ExactIdentityRow>(text, params);
+    const truncated = rawMatched.length > CANDIDATE_CAP;
+    const matchedRows = rawMatched.slice(0, CANDIDATE_CAP)
       .filter(r => frontmatterEmails(r).some(e => wanted.has(e)));
     pages = matchedRows.map(r => ({ slug: r.slug, source_id: r.source_id }));
     let own = matchedRows.length === 1 ? matchedRows : matchedRows.filter(r => !connectorSources.has(r.source_id));
-    if (own.length > 1) own = filterDeclaredCopyPages(own);
-    if (own.length === 1) entity = { slug: own[0]!.slug, source_id: own[0]!.source_id, basis: 'identifier_page' };
+    if (!truncated && own.length > 1) own = filterDeclaredCopyPages(own);
+    if (!truncated && own.length === 1) entity = { slug: own[0]!.slug, source_id: own[0]!.source_id, basis: 'identifier_page' };
   }
   return { member, identifiers, entity, pages, conflicts, skipped_sources: skipped, ...(degraded ? { degraded } : {}) };
 }
@@ -182,23 +184,26 @@ function parseIdentityLinks(raw: unknown): Array<{ entity_id: string; canonical:
 function filterDeclaredCopyPages(candidates: ExactIdentityRow[]): ExactIdentityRow[] {
   const key = (p: { source_id: string; slug: string }) => `${p.source_id}:${p.slug}`;
   const candidateKeys = new Set(candidates.map(key));
-  const copies = new Set<string>();
-  const pointsToOtherCandidate = (row: { source_id: string; slug: string }, raw: unknown): boolean => {
+  const targets = new Map<string, Set<string>>(candidates.map(c => [key(c), new Set<string>()]));
+  const addPointerTargets = (row: { source_id: string; slug: string }, raw: unknown): void => {
     const ptr = normalizePagePointer(raw);
-    if (!ptr) return false;
+    if (!ptr) return;
     const selfKey = key(row);
     if (ptr.source_id !== null) {
       const targetKey = `${ptr.source_id}:${ptr.slug}`;
-      return targetKey !== selfKey && candidateKeys.has(targetKey);
+      if (targetKey !== selfKey && candidateKeys.has(targetKey)) targets.get(selfKey)!.add(targetKey);
+      return;
     }
-    return candidates.some(c => c.slug === ptr.slug && key(c) !== selfKey);
+    for (const c of candidates) {
+      const ck = key(c);
+      if (c.slug === ptr.slug && ck !== selfKey) targets.get(selfKey)!.add(ck);
+    }
   };
   const byEntity = new Map<string, Array<{ key: string; canonical: boolean }>>();
   for (const row of candidates) {
     const k = key(row);
-    if (pointsToOtherCandidate(row, row.canonical_page) || pointsToOtherCandidate(row, row.redirect_to)) {
-      copies.add(k);
-    }
+    addPointerTargets(row, row.canonical_page);
+    addPointerTargets(row, row.redirect_to);
     for (const l of parseIdentityLinks(row.identity_links)) {
       const list = byEntity.get(l.entity_id) ?? [];
       list.push({ key: k, canonical: l.canonical });
@@ -206,10 +211,29 @@ function filterDeclaredCopyPages(candidates: ExactIdentityRow[]): ExactIdentityR
     }
   }
   for (const members of byEntity.values()) {
-    if (!members.some(m => m.canonical)) continue;
+    const canonicalKeys = members.filter(m => m.canonical).map(m => m.key);
+    if (canonicalKeys.length === 0) continue;
     for (const m of members) {
-      if (!m.canonical) copies.add(m.key);
+      if (m.canonical) continue;
+      for (const ck of canonicalKeys) {
+        if (ck !== m.key) targets.get(m.key)!.add(ck);
+      }
     }
   }
-  return candidates.filter(c => !copies.has(key(c)));
+  const roots = candidates.filter(c => targets.get(key(c))!.size === 0);
+  if (roots.length !== 1) return candidates;
+  const winnerKey = key(roots[0]!);
+  const reachesWinner = (start: string): boolean => {
+    const seen = new Set<string>([start]);
+    const queue = [start];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (cur === winnerKey) return true;
+      for (const next of targets.get(cur) ?? []) {
+        if (!seen.has(next)) { seen.add(next); queue.push(next); }
+      }
+    }
+    return false;
+  };
+  return candidates.every(c => reachesWinner(key(c))) ? [roots[0]!] : candidates;
 }

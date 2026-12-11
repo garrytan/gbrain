@@ -34,6 +34,8 @@ import { resolveBrainId } from '../brain-resolver.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
 
 export const BRAIN_AUDIENCE_KEY = 'brain.audience';
+/** Internal marker distinguishing an automatic init/setup personal stamp from an explicit operator declaration. */
+export const BRAIN_AUDIENCE_ORIGIN_KEY = '_internal.brain.audience_origin';
 /** Distinct non-automation clients active in 30d that count as shared evidence. */
 export const SHARED_CLIENT_THRESHOLD = 3;
 
@@ -57,6 +59,29 @@ export interface DeclaredBrainAudience {
  * Read the declared `brain.audience` value using the same DB-authoritative +
  * host-brain file-mirror precedence as `classifyBrainAudience`.
  */
+type BrainConfigMirror = { audience?: string; audience_auto?: boolean };
+
+/** True when config.json's brain.audience was auto-stamped by solo init/setup (not operator-set). */
+export function isAutoStampedAudience(cfg: GBrainConfig | null | undefined): boolean {
+  return (cfg?.brain as BrainConfigMirror | undefined)?.audience_auto === true;
+}
+
+/** Write an explicit brain.audience to config.json and clear any auto-stamp marker. */
+export function writeExplicitFileAudience(cfg: GBrainConfig, audience: 'personal' | 'shared'): void {
+  const next: BrainConfigMirror = { ...(cfg.brain as BrainConfigMirror | undefined), audience };
+  delete next.audience_auto;
+  cfg.brain = next;
+}
+
+/** Remove brain.audience and any auto-stamp marker from config.json; returns true if anything changed. */
+export function clearFileAudience(cfg: GBrainConfig | null | undefined): boolean {
+  const b = cfg?.brain as BrainConfigMirror | undefined;
+  if (!b || (!('audience' in b) && !('audience_auto' in b))) return false;
+  delete b.audience;
+  delete b.audience_auto;
+  return true;
+}
+
 export async function readDeclaredBrainAudience(
   engine: Pick<BrainEngine, 'getConfig'>,
   fileCfg?: GBrainConfig | null,
@@ -74,6 +99,20 @@ export async function readDeclaredBrainAudience(
     }
   } catch { // silent-read-ok: mount resolution failed — the mirror is not this brain's voice
   }
+  const dbNorm = dbRaw == null ? '' : dbRaw.trim().toLowerCase();
+  const fileNorm = fileRaw == null ? '' : fileRaw.trim().toLowerCase();
+  // An explicit later file-plane 'shared' (e.g. bootstrap SURFACE_MULTIUSER=shared after solo init)
+  // overrides an automatic init/setup 'personal' stamp so narrowing to shared never loses to an auto default.
+  if (dbNorm === 'personal' && fileNorm === 'shared' && !isAutoStampedAudience(fileCfg)) {
+    let origin: string | null = null;
+    try {
+      origin = await engine.getConfig(BRAIN_AUDIENCE_ORIGIN_KEY);
+    } catch { // silent-read-ok: if origin marker cannot be read, keep authoritative DB value
+    }
+    if (origin?.trim().toLowerCase() === 'auto') {
+      return { value: 'shared', source: 'file' };
+    }
+  }
   const source: 'db' | 'file' | null = dbRaw != null ? 'db' : fileRaw != null ? 'file' : null;
   const raw = dbRaw ?? fileRaw;
   const d = raw == null ? '' : raw.trim().toLowerCase();
@@ -83,9 +122,10 @@ export async function readDeclaredBrainAudience(
 
 /**
  * #11372: Explicitly stamp `brain.audience=personal` during fresh solo init
- * (set-if-unset on both DB and file planes) so keyless default-on archiving
- * survives >=3 MCP clients while never overwriting an existing declaration or
- * stamping a multi-user setup.
+ * (set-if-unset on both DB and file planes, tagged as automatic origin) so
+ * keyless default-on archiving survives >=3 MCP clients while never overwriting
+ * an explicit declaration, never stamping a multi-user setup, and still yielding
+ * to a subsequent explicit bootstrap `SURFACE_MULTIUSER=shared` answer.
  */
 export async function ensureSoloDeclaredAudience(
   engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>,
@@ -100,7 +140,8 @@ export async function ensureSoloDeclaredAudience(
   const serves = (await engine.getConfig('access.serves'))?.trim().toLowerCase();
   if (serves === 'several') return false;
   await engine.setConfig(BRAIN_AUDIENCE_KEY, 'personal');
-  config.brain = { ...(config.brain ?? {}), audience: 'personal' };
+  await engine.setConfig(BRAIN_AUDIENCE_ORIGIN_KEY, 'auto');
+  config.brain = { ...(config.brain as BrainConfigMirror | undefined), audience: 'personal', audience_auto: true } as GBrainConfig['brain'];
   return true;
 }
 

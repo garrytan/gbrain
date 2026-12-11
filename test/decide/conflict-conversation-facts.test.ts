@@ -9,8 +9,8 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { conflictNeighbours, insertProposal } from '../../src/core/ai/decide/proposals-store.ts';
 import { DEFAULT_S9_CONFLICT_BAND, eligibleCandidate } from '../../src/core/ai/decide/conflict.ts';
-import { applyProposalAction } from '../../src/core/facts/proposal-supersede.ts';
-import { publishConversationFacts } from '../../src/core/facts/conversation-publication.ts';
+import { applyProposalAction, rejectProposal } from '../../src/core/facts/proposal-supersede.ts';
+import { publishConversationFacts, replaceConversationFacts } from '../../src/core/facts/conversation-publication.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../../src/core/facts/audit-sources.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -53,12 +53,13 @@ for (const kind of testBackends()) {
       fact: string;
       vecCos: number;
       rowNum: number;
+      visibility?: 'private' | 'world';
       validFrom?: string;
     }): Promise<number> {
       const vec = unitVec(opts.vecCos);
       const vecStr = '[' + Array.from(vec).join(',') + ']';
       const [row] = await engine.executeRaw<{ id: number }>(
-        "INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num, valid_from, embedding, embedding_model, embedded_text_hash) VALUES ('default', $1, $2, 'fact', 'private', $3, $4, $5, $6::timestamptz, $7::vector, 'test:embed', md5($2)) RETURNING id",
+        "INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num, valid_from, embedding, embedding_model, embedded_text_hash) VALUES ('default', $1, $2, 'fact', $8, $3, $4, $5, $6::timestamptz, $7::vector, 'test:embed', md5($2)) RETURNING id",
         [
           opts.entity,
           opts.fact,
@@ -67,6 +68,7 @@ for (const kind of testBackends()) {
           opts.rowNum,
           opts.validFrom ?? '2026-04-01T00:00:00Z',
           vecStr,
+          opts.visibility ?? 'private',
         ],
       );
       return Number(row!.id);
@@ -262,6 +264,131 @@ for (const kind of testBackends()) {
       expect(restored?.expired_at).toBeNull();
       expect(restored?.valid_until).toBeNull();
       expect(restored?.superseded_by).toBeNull();
+    });
+
+    test('reject leaves conversation-derived facts untouched, world->private narrowing does not resurrect superseded claim, newer valid_from and expired superseder are admitted', async () => {
+      const convSlug = 'conversations/claude-code/2026-04-02/chat-edge';
+      const oldWorldId = await seedConvFact({
+        entity: 'people/alice-example',
+        convSlug,
+        fact: 'Alice works at Acme.',
+        vecCos: 0.91,
+        rowNum: 1,
+        visibility: 'world',
+        validFrom: '2026-04-02T00:00:00Z',
+      });
+      const newId = await seedConvFact({
+        entity: 'people/alice-example',
+        convSlug: 'conversations/claude-code/2026-04-08/chat-edge-2',
+        fact: 'Alice moved to Globex.',
+        vecCos: 1.0,
+        rowNum: 1,
+        visibility: 'world',
+        validFrom: '2026-04-08T00:00:00Z',
+      });
+
+      // Reject path leaves both facts active
+      const rejProp = await insertProposal(engine, {
+        source_id: 'default',
+        sweep_id: 'sweep-conv-rej',
+        pair_index: 0,
+        old_fact_id: oldWorldId,
+        new_fact_id: newId,
+        direction: 'new_supersedes_old',
+        p_supersede: 0.92,
+        threshold: 0.8,
+        proposal_floor: 0.5,
+        model_resolved: 'test:model',
+      });
+      expect((await rejectProposal(engine, rejProp!)).status).toBe('rejected');
+      const [stillActive] = await engine.executeRaw<{ expired_at: string | null; superseded_by: number | null }>('SELECT expired_at, superseded_by FROM facts WHERE id = $1', [oldWorldId]);
+      expect(stillActive?.expired_at).toBeNull();
+      expect(stillActive?.superseded_by).toBeNull();
+
+      // Accept supersede of the world fact
+      const accProp = await insertProposal(engine, {
+        source_id: 'default',
+        sweep_id: 'sweep-conv-acc-edge',
+        pair_index: 0,
+        old_fact_id: oldWorldId,
+        new_fact_id: newId,
+        direction: 'new_supersedes_old',
+        p_supersede: 0.95,
+        threshold: 0.8,
+        proposal_floor: 0.5,
+        model_resolved: 'test:model',
+      });
+      expect((await applyProposalAction(engine, accProp!, 'accept')).status).toBe('accepted');
+
+      // Re-extraction narrowing world -> private with same valid_from must NOT resurrect the superseded fact
+      await replaceConversationFacts(
+        engine,
+        'default',
+        convSlug,
+        [{
+          fact: 'Alice works at Acme.',
+          kind: 'fact',
+          entity_slug: 'people/alice-example',
+          visibility: 'private',
+          source: CONVERSATION_FACTS_SOURCE_PREFIX + ':v2',
+          confidence: 0.9,
+          notability: 'medium',
+          valid_from: new Date('2026-04-02T00:00:00Z'),
+        }],
+        { skipRelinkCarry: true },
+      );
+      const afterNarrow = await engine.executeRaw<{ id: number }>(
+        "SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL AND superseded_by IS NULL",
+        [convSlug],
+      );
+      expect(afterNarrow).toHaveLength(0);
+
+      // A -> B -> A with a NEWER valid_from IS admitted
+      await replaceConversationFacts(
+        engine,
+        'default',
+        convSlug,
+        [{
+          fact: 'Alice works at Acme.',
+          kind: 'fact',
+          entity_slug: 'people/alice-example',
+          visibility: 'world',
+          source: CONVERSATION_FACTS_SOURCE_PREFIX + ':v3',
+          confidence: 0.9,
+          notability: 'medium',
+          valid_from: new Date('2026-05-01T00:00:00Z'),
+        }],
+        { skipRelinkCarry: true },
+      );
+      const afterLaterOccurrence = await engine.executeRaw<{ id: number }>(
+        "SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL AND superseded_by IS NULL",
+        [convSlug],
+      );
+      expect(afterLaterOccurrence).toHaveLength(1);
+
+      // If the superseding fact itself expires, the original occurrence is no longer permanently suppressed
+      await engine.executeRaw("UPDATE facts SET expired_at = now() WHERE id = $1", [newId]);
+      await replaceConversationFacts(
+        engine,
+        'default',
+        convSlug,
+        [{
+          fact: 'Alice works at Acme.',
+          kind: 'fact',
+          entity_slug: 'people/alice-example',
+          visibility: 'world',
+          source: CONVERSATION_FACTS_SOURCE_PREFIX + ':v4',
+          confidence: 0.9,
+          notability: 'medium',
+          valid_from: new Date('2026-04-02T00:00:00Z'),
+        }],
+        { skipRelinkCarry: true },
+      );
+      const afterSupersederExpired = await engine.executeRaw<{ id: number }>(
+        "SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL AND superseded_by IS NULL",
+        [convSlug],
+      );
+      expect(afterSupersederExpired).toHaveLength(1);
     });
   });
 }

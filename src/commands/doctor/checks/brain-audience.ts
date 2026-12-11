@@ -37,9 +37,11 @@ export async function checkBrainAudience(engine: BrainEngine): Promise<Check> {
       ? `brain.audience='${declared.invalid}' is unrecognized`
       : 'brain.audience is not declared';
     const suggested = inferred.audience === 'shared' ? 'shared' : 'personal';
-    const archiveNote = inferred.audience === 'shared'
-      ? ' (currently classified as shared by the client-count heuristic, so default-on conversation archiving is off)'
-      : ' (currently classified as personal by the heuristic; >=3 unbound MCP clients or >=2 members will flip it to shared)';
+    const archiveNote = inferred.unproven
+      ? ' (client-usage evidence is unavailable, so the audience could not be inferred)'
+      : inferred.audience === 'shared'
+        ? ' (currently classified as shared by the client-count heuristic, so default-on conversation archiving is off)'
+        : ' (currently classified as personal by the heuristic; >=3 unbound MCP clients or >=2 members will flip it to shared)';
     return {
       name,
       status: 'warn',
@@ -47,15 +49,20 @@ export async function checkBrainAudience(engine: BrainEngine): Promise<Check> {
       details: {
         declared: null,
         ...(declared.invalid ? { invalid_value: declared.invalid } : {}),
-        inferred_audience: inferred.audience,
+        inferred_audience: inferred.unproven ? 'unknown' : inferred.audience,
+        ...(inferred.unproven ? { unproven: true } : {}),
         reasons: inferred.reasons,
       },
-      fix: agentFix(
-        ['gbrain', 'config', 'set', 'brain.audience', suggested],
-        'Declares whether this brain is personal or shared so conversation archiving and writeback follow an explicit choice instead of the client-count heuristic. Ask the user before running.',
-        name,
-        { ask_user: true },
-      ),
+      ...(inferred.unproven
+        ? {}
+        : {
+            fix: agentFix(
+              ['gbrain', 'config', 'set', 'brain.audience', suggested],
+              'Declares whether this brain is personal or shared so conversation archiving and writeback follow an explicit choice instead of the client-count heuristic. Ask the user before running.',
+              name,
+              { ask_user: true },
+            ),
+          }),
     };
   } catch (error) {
     return checkError(name, 'check brain.audience declaration', error);

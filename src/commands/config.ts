@@ -808,9 +808,10 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         const { loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
         const cfg = loadConfigFileOnly();
         if (cfg) {
+          const { clearFileAudience } = await import('../core/facts/writeback-audience.ts');
           for (const k of dualPlaneMatches) {
             if (k === BRAIN_AUDIENCE_KEY) {
-              if (cfg.brain && 'audience' in cfg.brain) { delete cfg.brain.audience; fileSwept.push(k); }
+              if (clearFileAudience(cfg)) fileSwept.push(k);
             } else {
               const leaf = k.slice('memory.'.length) as (typeof MEMORY_DUAL_PLANE_LEAVES)[number];
               if (cfg.memory && leaf in cfg.memory) { delete cfg.memory[leaf]; fileSwept.push(k); }
@@ -852,11 +853,8 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       // same rule as the dual-plane set lane (codex re-review).
       if (await hostBrainSelected()) {
         if (key === BRAIN_AUDIENCE_KEY) {
-          if (cfg?.brain && 'audience' in cfg.brain) {
-            delete cfg.brain.audience;
-            saveConfig(cfg);
-            fileHad = true;
-          }
+          const { clearFileAudience } = await import('../core/facts/writeback-audience.ts');
+          if (clearFileAudience(cfg)) { saveConfig(cfg!); fileHad = true; }
         } else {
           const leaf = key.slice('memory.'.length) as (typeof MEMORY_DUAL_PLANE_LEAVES)[number];
           if (cfg?.memory && leaf in cfg.memory) {
@@ -869,6 +867,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       let dbDeleted = 0;
       try {
         dbDeleted = await engine.unsetConfig(key);
+        if (key === BRAIN_AUDIENCE_KEY) await engine.unsetConfig('_internal.brain.audience_origin');
       } catch (e) {
         // Same posture as the dual-plane set lane (adversarial review, this
         // wave): the DB row is the authoritative runtime value — a failed
@@ -1081,15 +1080,13 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         console.error(`[config] ${key} must be personal | shared (got '${value}'). Nothing was written.`);
         process.exit(1);
       }
+      const { writeExplicitFileAudience, BRAIN_AUDIENCE_ORIGIN_KEY } = await import('../core/facts/writeback-audience.ts');
       const hostPlane = await hostBrainSelected();
-      if (hostPlane) {
-        cfg.brain = { ...(cfg.brain ?? {}), audience };
-        saveConfig(cfg);
-      } else {
-        console.log(`[config] mounted brain selected — the machine-local mirror belongs to the host brain and is untouched (DB row only).`);
-      }
+      if (hostPlane) { writeExplicitFileAudience(cfg, audience); saveConfig(cfg); }
+      else console.log(`[config] mounted brain selected — the machine-local mirror belongs to the host brain and is untouched (DB row only).`);
       try {
         await engine.setConfig(key, audience);
+        await engine.unsetConfig(BRAIN_AUDIENCE_ORIGIN_KEY);
       } catch (e) {
         // Non-zero exit (adversarial review, this wave): the DB plane is
         // authoritative for engine-backed readers — reporting success here

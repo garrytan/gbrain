@@ -620,17 +620,23 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
   const rowVis = rows.map(row => row.visibility ?? 'private');
   const rowEntities = rows.map(row => row.entity_slug ? ensureWellFormed(row.entity_slug) : null);
   const rowSources = rows.map(row => row.source ?? null);
-  // #7438 / #10895: in one pass, skip facts tombstoned by fact_purges or already superseded in DB on this page.
+  const rowValidFrom = rows.map(row => row.valid_from ? new Date(row.valid_from).toISOString() : null);
+  // #7438 / #10895: in one pass, skip facts tombstoned by fact_purges or already superseded on this page
+  // by a still-active superseding fact (matching occurrence valid_from and covering world->private narrowing).
   const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_superseded: boolean }>(`SELECT n.ord,
       EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
         AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
-      EXISTS (SELECT 1 FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$6
-        AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
-        AND f.visibility=n.visibility AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
-        AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)) AS is_superseded
-    FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, ord)
+      EXISTS (SELECT 1 FROM facts f JOIN facts s ON s.id = f.superseded_by
+        WHERE f.source_id=$1 AND f.source_markdown_slug=$6
+          AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
+          AND s.expired_at IS NULL AND (s.valid_until IS NULL OR s.valid_until > now())
+          AND (f.visibility=n.visibility OR (n.visibility='private' AND f.visibility='world'))
+          AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
+          AND f.valid_from IS NOT DISTINCT FROM n.valid_from
+          AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)) AS is_superseded
+    FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $7::timestamptz[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, valid_from, ord)
     WHERE NOT ${outcomeMarkerSql('n')}`,
-  [sourceId, rowFacts, rowVis, rowEntities, rowSources, slug]);
+  [sourceId, rowFacts, rowVis, rowEntities, rowSources, slug, rowValidFrom]);
   const purged = new Set<number>();
   const superseded = new Set<number>();
   for (const match of blocked) {

@@ -117,24 +117,33 @@ export function isMultiUserSetup(flags: { serves?: string; teamRun?: unknown; ho
   return flags.serves === 'several' || Boolean(flags.teamRun) || Boolean(flags.householdRun);
 }
 
-/** #11372: solo setup against an existing undeclared local brain stamps brain.audience=personal (set-if-unset). */
+/**
+ * #11372: solo setup against an existing undeclared local brain stamps brain.audience=personal
+ * only when the brain is actually undeclared AND its client-usage heuristic currently reads
+ * personal (never overwriting an explicit declaration, never overriding a shared-heuristic
+ * brain, and never writing when the database or usage check is unreadable).
+ */
 export function ensureSoloSetupAudience(
   launcher: string,
   opts: { dryRun: boolean; multiUser: boolean; servesStatus: ServesStatus | null; liveServe: boolean },
-): void {
-  if (opts.dryRun || opts.multiUser || opts.liveServe || opts.servesStatus?.serves === 'several') return;
+): boolean {
+  if (opts.dryRun || opts.multiUser || opts.liveServe || opts.servesStatus?.serves === 'several') return false;
   let fileCfg = null;
   try {
     fileCfg = loadConfigFileOnly();
   } catch { // silent-read-ok: missing or unreadable config file skips solo audience stamp
   }
-  if (!fileCfg || isThinClient(fileCfg)) return;
+  if (!fileCfg || isThinClient(fileCfg)) return false;
   const fileAud = fileCfg.brain?.audience?.trim().toLowerCase();
-  if (fileAud === 'personal' || fileAud === 'shared') return;
-  const cur = child(launcher, ['config', 'get', 'brain.audience']);
-  const dbAud = cur.ok ? cur.stdout.trim().toLowerCase() : '';
-  if (dbAud === 'personal' || dbAud === 'shared') return;
-  if (cur.ok) child(launcher, ['config', 'set', 'brain.audience', 'personal']);
+  if (fileAud === 'personal' || fileAud === 'shared') return false;
+  const diag = child(launcher, ['doctor', '--only', 'brain_audience', '--json']);
+  const report = parsed<{ checks?: Array<{ name?: string; status?: string; details?: { declared?: string | null; invalid_value?: string; inferred_audience?: string; unproven?: boolean } }> }>(diag.stdout);
+  const check = report?.checks?.find((c) => c.name === 'brain_audience');
+  if (!check || check.status === 'error') return false;
+  if (check.details?.declared != null || check.details?.invalid_value) return false;
+  if (check.details?.inferred_audience !== 'personal' || check.details?.unproven) return false;
+  const set = child(launcher, ['config', 'set', 'brain.audience', 'personal']);
+  return set.ok;
 }
 
 /** The roster for --serves several, validated before setup writes anything; an empty one refuses with the fix. */

@@ -39,6 +39,7 @@ import { resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { realpathOrResolve } from '../core/path-confine.ts';
 import { loadQuestionBank } from '../core/bootstrap/assets.ts';
+import { isAutoStampedAudience, writeExplicitFileAudience } from '../core/facts/writeback-audience.ts';
 import {
   initState,
   setAnswer,
@@ -610,8 +611,8 @@ export function applyDeclaredAudienceFromInterview(ws: string): void {
     const audience = answer === 'shared' ? 'shared' : answer === 'single-principal' ? 'personal' : null;
     if (!audience) return;
     const cfg = (loadConfigFileOnly() ?? { engine: 'pglite' }) as GBrainConfig;
-    if (cfg.brain?.audience) return; // explicit declaration wins — never overwrite
-    cfg.brain = { ...(cfg.brain ?? {}), audience };
+    if (cfg.brain?.audience && !(audience === 'shared' && isAutoStampedAudience(cfg))) return;
+    writeExplicitFileAudience(cfg, audience);
     saveConfig(cfg);
     console.log(
       audience === 'shared'

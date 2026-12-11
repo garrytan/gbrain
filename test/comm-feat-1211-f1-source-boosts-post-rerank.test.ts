@@ -187,6 +187,29 @@ for (const kind of testBackends()) {
       expect(out.length).toBeGreaterThanOrEqual(2);
       expect(out[0]!.slug).toBe('writeups/harbor-recap');
       expect(out[0]!.rank_score).toBeUndefined();
+
+      let rerankCallsUpper = 0;
+      const outUpper = await withEnv({ GBRAIN_HOME: isolatedHome }, () => hybridSearch(engine, 'harbor telemetry calibration procedure', {
+        limit: 10,
+        detail: ' HIGH ' as never,
+        useCache: false,
+        queryEmbedFn: () => basisEmbedding(13, DIM),
+        reranker: {
+          enabled: true,
+          topNIn: 20,
+          topNOut: null,
+          rerankerFn: async (input) => {
+            rerankCallsUpper++;
+            return input.documents.map((doc, i) => ({
+              index: i,
+              relevanceScore: doc.includes('procedure recap') ? 0.8 : 0.6,
+            })).sort((a, b) => b.relevanceScore - a.relevanceScore);
+          },
+        },
+      }));
+      expect(rerankCallsUpper).toBe(1);
+      expect(outUpper[0]!.slug).toBe('writeups/harbor-recap');
+      expect(outUpper[0]!.rank_score).toBeUndefined();
     });
   });
 }

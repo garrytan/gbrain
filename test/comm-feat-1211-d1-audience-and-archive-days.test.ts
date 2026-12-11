@@ -10,18 +10,19 @@
  *    and exposes archived_entries alongside it.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { BRAIN_AUDIENCE_KEY, classifyBrainAudience } from '../src/core/facts/writeback-audience.ts';
+import { BRAIN_AUDIENCE_KEY, BRAIN_AUDIENCE_ORIGIN_KEY, classifyBrainAudience, readDeclaredBrainAudience } from '../src/core/facts/writeback-audience.ts';
+import { checkBrainAudience } from '../src/commands/doctor/checks/brain-audience.ts';
 import { resolveArchiveEnabled } from '../src/core/transcripts/archive-default.ts';
 import { archiveStatus } from '../src/core/transcripts/archive.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { applyDeclaredAudienceFromInterview } from '../src/commands/bootstrap.ts';
 import { initState, setAnswer } from '../src/core/bootstrap/interview.ts';
 import { HYGIENE_CHECK_NAMES } from '../src/core/doctor-priority.ts';
-import { isMultiUserSetup } from '../src/commands/setup-serves.ts';
+import { ensureSoloSetupAudience, isMultiUserSetup } from '../src/commands/setup-serves.ts';
 import { makeDoctorHome, runGbrain, type DoctorHome } from './helpers/doctor-json-golden.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -122,6 +123,51 @@ describe('D1 (#11372): solo gbrain init declares brain.audience=personal', () =>
     expect(isMultiUserSetup({ teamRun: { active: true } })).toBe(true);
     expect(isMultiUserSetup({ householdRun: { active: true } })).toBe(true);
   });
+
+  test('ensureSoloSetupAudience stamps personal on an undeclared personal-shaped existing brain and skips when heuristic is shared', async () => {
+    const launcherDir = tmpDir('d1-launcher-');
+    const launcher = join(launcherDir, 'gbrain-launcher.sh');
+    writeFileSync(launcher, `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, '..', 'src', 'cli.ts')}" "$@"\n`);
+    chmodSync(launcher, 0o755);
+
+    const h = makeDoctorHome('d1-setup-existing-');
+    homes.push(h);
+    expect((await runGbrain(h, ['init', '--pglite', '--no-embedding'])).exitCode).toBe(0);
+    expect((await runGbrain(h, ['config', 'unset', 'brain.audience'])).exitCode).toBe(0);
+
+    const stamped = await withEnv({ GBRAIN_HOME: h.home }, () =>
+      ensureSoloSetupAudience(launcher, { dryRun: false, multiUser: false, servesStatus: null, liveServe: false }),
+    );
+    expect(stamped).toBe(true);
+    const after = await runGbrain(h, ['config', 'get', 'brain.audience']);
+    expect(after.exitCode).toBe(0);
+    expect(after.stdout.trim()).toBe('personal');
+  }, 120_000);
+
+  test('auto-stamped personal from init yields to explicit bootstrap SURFACE_MULTIUSER=shared across both planes', async () => {
+    const parent = tmpDir('d1-auto-yield-');
+    const ws = join(parent, 'ws');
+    mkdirSync(join(ws, 'state'), { recursive: true });
+    const gbrainDir = join(parent, '.gbrain');
+    mkdirSync(gbrainDir, { recursive: true });
+    const cfgPath = join(gbrainDir, 'config.json');
+    writeFileSync(cfgPath, JSON.stringify({ engine: 'pglite', brain: { audience: 'personal', audience_auto: true } }));
+
+    await withEnv({ GBRAIN_HOME: parent }, async () => {
+      initState(ws);
+      setAnswer(ws, 'SURFACE_MULTIUSER', 'shared');
+      applyDeclaredAudienceFromInterview(ws);
+      const updatedCfg = JSON.parse(readFileSync(cfgPath, 'utf8')) as { brain?: { audience?: string; audience_auto?: boolean } };
+      expect(updatedCfg.brain?.audience).toBe('shared');
+      expect(updatedCfg.brain?.audience_auto).toBeUndefined();
+
+      const fakeEngine = {
+        getConfig: async (k: string) => (k === BRAIN_AUDIENCE_KEY ? 'personal' : k === BRAIN_AUDIENCE_ORIGIN_KEY ? 'auto' : null),
+      };
+      const decl = await readDeclaredBrainAudience(fakeEngine, updatedCfg as never);
+      expect(decl).toEqual({ value: 'shared', source: 'file' });
+    });
+  });
 });
 
 describe('D1 (#11372): brain_audience doctor hygiene warning', () => {
@@ -151,6 +197,19 @@ describe('D1 (#11372): brain_audience doctor hygiene warning', () => {
     expect(c2).toBeDefined();
     expect(c2!.status).toBe('ok');
   }, 180_000);
+
+  test('brain_audience reports unavailable evidence honestly when client usage cannot be read', async () => {
+    const fakeEngine = {
+      getConfig: async () => null,
+      executeRaw: async () => { throw new Error('usage table unavailable'); },
+    } as never;
+    const chk = await checkBrainAudience(fakeEngine);
+    expect(chk.status).toBe('warn');
+    expect(chk.message).toContain('client-usage evidence is unavailable');
+    expect((chk.details as { inferred_audience?: string; unproven?: boolean }).inferred_audience).toBe('unknown');
+    expect((chk.details as { unproven?: boolean }).unproven).toBe(true);
+    expect(chk.fix).toBeUndefined();
+  });
 });
 
 describe('D1 (#11372): archiveStatus.archived_days counts distinct local days', () => {

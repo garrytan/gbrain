@@ -240,6 +240,24 @@ for (const kind of testBackends()) {
       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'A.', frontmatter: { email: OWNER_MAIL, canonical_page: 'cal-a:contacts/alice-example' } }, { sourceId: 'default' });
       await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'B.', frontmatter: { email: OWNER_MAIL, canonical_page: 'default:people/alice-example' } }, { sourceId: 'cal-a' });
       expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+
+      // Disconnected cycle A <-> B alongside independent C must NOT elect C
+      await engine.putPage('people/alice-independent', { type: 'person', title: 'Alice Example', compiled_truth: 'C.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+      expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+    });
+
+    test('#10936: overflow past candidate cap (>50 email matches) declines to elect an identifier_page', async () => {
+      await addMember(engine, 'owner-example', { email: OWNER_MAIL });
+      await setOwner(engine, 'owner-example');
+      await engine.putPage('people/alice-00', { type: 'person', title: 'Alice Example', compiled_truth: 'Canonical.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+      for (let i = 1; i <= 49; i++) {
+        const slug = `contacts/alice-${String(i).padStart(2, '0')}`;
+        await engine.putPage(slug, { type: 'person', title: 'Alice Example', compiled_truth: 'Stub.', frontmatter: { email: OWNER_MAIL, canonical_page: 'people/alice-00' } }, { sourceId: 'default' });
+      }
+      // Independent 51st match beyond the 50-row cap
+      await engine.putPage('zzz/alice-independent', { type: 'person', title: 'Alice Example', compiled_truth: 'Independent.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+      const id = await ownerIdentity(engine);
+      expect(id.entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
     });
   });
 }
