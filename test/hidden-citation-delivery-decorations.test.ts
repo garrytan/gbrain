@@ -10,9 +10,11 @@
  *     code chunker prepends to stored chunk text;
  *   - the delivery date header (`[observed 2026-12-01]`) block headers add;
  *   - the omission/cut markers (`[…]`) a delivery window puts between payloads.
- * The fix strips exactly those producer-known wrappers and validates the
- * underlying payload against the visible canon, preserving the decoration in the
- * delivered bytes, and keeps failing closed for genuine citation continuations.
+ * The fix strips exactly those producer-known wrappers, validates the
+ * underlying payload against the visible canon, and delivers only that verified
+ * payload: a wrapper's shape has free-text room (a header tail, a bracketed
+ * prefix) that could hold hidden text. It keeps failing closed for genuine
+ * citation continuations.
  * It also invalidates a changed row's stale delivery metadata the way
  * redactDelivered does.
  */
@@ -107,9 +109,19 @@ for (const kind of testBackends()) {
 
     const out = await withoutHiddenCitationHits(remote(engine) as never, { match: 'hybrid' }, [first, second, third, continuation, bullet]);
     expect({ texts: out.map(r => r.chunk_text), leak: JSON.stringify(out).includes(SECRET) }).toEqual({
-      texts: [DATE_DECORATED, OMISSION_DECORATED, CODE_DECORATED, '', 'public alpha\n'],
+      texts: ['public alpha', 'public alpha\n\npublic beta', 'const publicCode = true;', '', 'public alpha\n'],
       leak: false,
     });
+  }, 180_000);
+
+  test(`free text inside a decoration's shape is never delivered unverified (${kind})`, async () => {
+    const id = await pageId(MIXED);
+    // A line that only looks like a producer header can carry the hidden citation's text: the date header's tail
+    // after its bracket, or any bracketed prefix in the code-header shape. Only the verified payload is delivered.
+    const texts = [`[observed 2026-12-01] ${SECRET}\npublic alpha`, `[note] ${SECRET} ${DETAIL}\n\npublic alpha`];
+    const out = await withoutHiddenCitationHits(remote(engine) as never, { match: 'hybrid' }, texts.map(text => row(id, text)[0]!));
+    expect({ texts: out.map(r => r.chunk_text), leak: JSON.stringify(out).includes(SECRET) || JSON.stringify(out).includes(DETAIL) })
+      .toEqual({ texts: ['public alpha', 'public alpha'], leak: false });
   }, 180_000);
 
   test(`full-visibility decorated bytes are unchanged (${kind})`, async () => {
@@ -127,7 +139,7 @@ for (const kind of testBackends()) {
       line_end: 9,
       delivered: { unit: 'chunk', chunk_ids: [11], match_spans: [{ chunk_id: 11, start: 0, end: 20 }], tokens: 99, truncated: false, reason: 'not_conversation' },
     })[0]!;
-    const untouched = row(id, DATE_DECORATED, {
+    const untouched = row(id, 'public beta', {
       line_start: 1,
       line_end: 2,
       delivered: { unit: 'chunk', chunk_ids: [12], match_spans: [{ chunk_id: 12, start: 21, end: 33 }], tokens: 7, truncated: false, reason: 'not_conversation' },
@@ -145,7 +157,7 @@ for (const kind of testBackends()) {
     expect(kept.line_start).toBeUndefined();
     expect(kept.line_end).toBeUndefined();
     // The row whose bytes survived untouched keeps its metadata exactly.
-    expect(same.chunk_text).toBe(DATE_DECORATED);
+    expect(same.chunk_text).toBe('public beta');
     expect(same.delivered!.match_spans).toEqual([{ chunk_id: 12, start: 21, end: 33 }]);
     expect(same.delivered!.tokens).toBe(7);
     expect(same.line_start).toBe(1);

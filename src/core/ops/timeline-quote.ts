@@ -88,14 +88,15 @@ export async function visibleChunkTextFor(ctx: Pick<OperationContext, 'engine'>,
   if (inCanon(norm(filtered))) return filtered;
   // Delivery and chunking wrap a row's text in producer-known decorations the
   // canonical body never carries (a generated code-chunk header, the delivery
-  // date header, the omission/cut markers). The wrappers carry no hidden text
-  // of their own, so strip exactly those known shapes — never arbitrary
-  // bracketed text — and judge the underlying payload against the visible
-  // canon. Anything still unproven (a genuine citation continuation included)
-  // fails closed.
+  // date header, the omission/cut markers). Their shapes have free-text room
+  // (a header's tail, a bracketed prefix) that can hold hidden text, so strip
+  // exactly those known shapes, judge the underlying payload against the
+  // visible canon, and deliver only that verified payload — never the
+  // unverified wrapper bytes. Anything still unproven (a genuine citation
+  // continuation included) fails closed.
   for (const candidate of filtered === text ? [text] : [text, filtered]) {
     const payload = stripProducerDecorations(candidate);
-    if (payload !== candidate && inCanon(norm(payload))) return candidate;
+    if (payload !== candidate && inCanon(norm(payload))) return payload;
   }
   return '';
 }
