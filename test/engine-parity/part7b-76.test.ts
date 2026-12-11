@@ -120,6 +120,25 @@ parityTest('take horizons: set, replace, read, scan and clear one take, with a m
   return { claims, before, one, none, replaced: { ...replaced, take_id: '<take>', set_at: '<iso>' }, scanAll, scanOther, scanNone, refusals, afterRefusals, cleared, afterDelete };
 });
 
+parityTest('take horizons: a calendar-impossible horizon date is refused by the date cast and stores nothing', {
+  methods: ['upsertTakeHorizon', 'listTakeHorizons', 'putPage', 'addTakesBatch', 'listTakes'],
+}, async (raw, backend) => {
+  const e = strict(raw, backend);
+  const page = await e.putPage('notes/bad-date', note('bad date'));
+  await e.addTakesBatch([{ page_id: Number(page.id), row_num: 1, claim: 'a dated bet', kind: 'bet', holder: 'alice', since_date: '2024-01-01' }]);
+  const [take] = await e.listTakes({ page_id: Number(page.id) });
+  const badDate = await refusal(() => e.upsertTakeHorizon({ takeId: Number(take!.id), claimSha256: SHA, horizonDate: '2026-02-30', basis: 'owner' }), /date\/time field value out of range/);
+  const stored = (await e.listTakeHorizons(null)).map(r => r.horizon_date);
+  if (backend === 'postgres') {
+    // Master's Postgres path never reaches the server's date check: postgres.js serializes a `date` parameter through
+    // `new Date(text)`, which rolls 2026-02-30 over to 2026-03-02. That is master's behavior, kept byte for byte (the SQL
+    // text and binds are pinned by test/part7b-76-master-sql-pin.test.ts); PGLite and the Rust store refuse as the date cast does.
+    expect({ badDate, stored }).toEqual({ badDate: 'ok', stored: ['2026-03-02'] });
+    return { badDate: 'date/time field value out of range', stored: [] };
+  }
+  return { badDate, stored };
+});
+
 parityTest('forecast predictions: the active non-fact takes of live pages, filtered by source, holders, page prefix and date, in source, slug and row order', {
   methods: ['readForecastPredictions', 'putPage', 'addTakesBatch', 'softDeletePage'],
 }, async (raw, backend) => {
