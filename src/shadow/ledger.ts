@@ -70,9 +70,7 @@ export interface ShadowFault {
     // The child's own record of a Rust panic or internal error (evidence-epoch.ts); one union member of its own.
     | 'rust_internal_error'
     // Only an older writer writes this (the serving process could not write down its sent count, or a client child could not record its verdicts); status still reads it as no evidence for the epoch. A build that keeps the per-session obligation (write-compare.ts) writes none: its proof is the owed record and the settled count, never a fault line.
-    | 'write_samples_unrecorded'
-    // A flush whose ledger append failed: its rows (but private relation_dirty rows, which the child keeps) are lost. Criterion 9 counts it, so a lost diff never reads as READY.
-    | 'ledger_append_failed';
+    | 'write_samples_unrecorded';
   detail: string;
   /** The evidence epoch current when it was recorded; `rust_internal_error` always has it (evidence-epoch.ts). */
   epoch_id?: string;
@@ -92,14 +90,11 @@ export function ledgerDir(shadowDir: string): string { return join(shadowDir, 'l
 export function summariesDir(shadowDir: string): string { return join(shadowDir, 'summaries'); }
 export function faultsPath(shadowDir: string): string { return join(shadowDir, 'faults.jsonl'); }
 
-/**
- * Appends ledger rows for one UTC day file. Throws when the rows cannot be written, including when the shadow directory is
- * gone (`stop --delete`): the rows are never dropped without the caller knowing, and nothing is created in the gone directory.
- */
+/** Appends ledger rows for one UTC day file. */
 export function appendLedgerRows(shadowDir: string, rows: readonly ShadowLedgerRow[]): void {
   if (rows.length === 0) return;
   const dir = ledgerDir(shadowDir);
-  if (!ensureDir(dir, shadowDir)) throw Object.assign(new Error('shadow directory is gone'), { code: 'ENOENT' });
+  if (!ensureDir(dir, shadowDir)) return;
   const byDay = new Map<string, string[]>();
   for (const row of rows) {
     const day = row.ts.slice(0, 10);

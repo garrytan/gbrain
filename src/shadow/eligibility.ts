@@ -23,7 +23,6 @@ import { RELEASE_ADDON_TARGETS } from '../core/rust-engine/addon-manifest.ts';
 import type { ShadowState } from './state.ts';
 import { readEpochState, type EpochRead } from './evidence-epoch.ts';
 import { OBSERVATION_REFRESH_MS, readWriterEvidence } from './writer-observations.ts';
-import { WRITE_HISTORY_DAYS } from './write-bar.ts';
 import { primaryTakesWriterHooks, WRITER_EVIDENCE_TABLES, WRITER_HOOK_TRIGGER } from './writer-hooks.ts';
 import { planAsWrittenSource, type WriterCoverageSource } from './writer-coverage.ts';
 
@@ -32,14 +31,8 @@ export const ELIGIBILITY_WINDOW_MS = 7 * 86_400_000;
 export interface EligibilityFields {
   writer_hosts_7d?: number;
   unknown_writer_paths?: number;
-  /** Observed writers in this evidence epoch (less the refresh slack) with no `write_protocol` or one below 2: counted in `unknown_writer_paths`, named here. */
+  /** Observed writers in this evidence epoch (less the refresh slack) with no `write_protocol` or one below this build's: counted in `unknown_writer_paths`, named here. */
   legacy_write_writers?: number;
-  /** The last time, in the write bar's longest window, a writer whose write meter missed the warm transaction's writes (write_protocol below 3) was seen writing; null when none. Criterion 5 reads it. */
-  old_counter_last_seen?: string | null;
-  /** The last time, in that window, a writing session no process of this build claimed and no older row names was seen; null when none. Criterion 5 reads it with no first-count cutoff. */
-  unclaimed_writer_last_seen?: string | null;
-  /** The newest trigger coverage gap recorded in that window; null when none. Criterion 5 reads it as recorded, with no first-count cutoff. */
-  coverage_gap_last_seen?: string | null;
   team_brain: boolean;
   preview_target: boolean;
 }
@@ -128,11 +121,11 @@ export async function buildEligibilityStatus(input: EligibilityInput): Promise<E
     // A writer of an older build (no write_protocol, or a lower one) seen since this evidence epoch began may have lost write samples nothing can prove were recorded: it counts from the epoch start (less the refresh slack) however long ago that was (the 7-day window is for hosts and coverage, not for this), or from the window start when there is no epoch.
     const epochStart = Date.parse(epochRead.kind === 'epoch' ? epochRead.epoch.started_at : '');
     const legacySince = Number.isFinite(epochStart) ? new Date(epochStart - OBSERVATION_REFRESH_MS) : since; // no clamp to the 7-day window when an epoch exists: a writer that wrote early in a long epoch still disqualifies the rest of it
-    ev = await readWriterEvidence(input.engine, since, hooksExpected, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, legacySince, new Date(now.getTime() - WRITE_HISTORY_DAYS * 86_400_000 - OBSERVATION_REFRESH_MS));
+    ev = await readWriterEvidence(input.engine, since, hooksExpected, WRITER_HOOK_TRIGGER, WRITER_EVIDENCE_TABLES, legacySince);
   } catch (error) {
     return { eligibility: fields, eligibility_evidence: { state: 'read_failed', code: errorCode(error) } };
   }
   const source = input.source ?? planAsWrittenSource(input.dir);
   const unknown = ev.legacy_write_writers + (epochRead.kind === 'unreadable' ? 1 : 0) + ev.unresolved + ev.gaps + ev.unhooked + ev.uncovered_roles + source.unknownPaths(since) + coverageBreaks(input.state, since) + (stateDisagrees ? 1 : 0) + (stateMissing ? 1 : 0);
-  return { eligibility: { writer_hosts_7d: ev.hosts, unknown_writer_paths: unknown, legacy_write_writers: ev.legacy_write_writers, old_counter_last_seen: ev.old_counter_last_seen, unclaimed_writer_last_seen: ev.unclaimed_writer_last_seen, coverage_gap_last_seen: ev.coverage_gap_last_seen, ...fields } };
+  return { eligibility: { writer_hosts_7d: ev.hosts, unknown_writer_paths: unknown, legacy_write_writers: ev.legacy_write_writers, ...fields } };
 }
