@@ -397,6 +397,7 @@ test/engine-parity/hard-delete-holds.test.ts
 test/engine-parity/harness-consumer-stop.test.ts
 test/engine-parity/held-fact-folder-rule.test.ts
 test/engine-parity/held-fence-cells.test.ts
+test/engine-parity/hidden-citation-chunks.test.ts
 test/engine-parity/hidden-edit-boundaries.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
 test/engine-parity/hidden-refusals-2.test.ts

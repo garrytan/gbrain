@@ -135,6 +135,18 @@ for (const kind of testBackends()) {
       expect((await brain.body(LOG)).truth.includes('remote replay of the digest')).toBe(false);
       expect(await append(LOG, 'local append on the same tail', { expected_tail_sha256: tail })).toMatchObject({ isError: false });
     }, 600_000);
+    test('a segmented page that holds a hidden citation block hands a remote caller none of its chunks (C3-5)', async () => {
+      // Runs after the N3-6 b test: LOG holds a bullet citing CITED, a page the remote caller cannot read.
+      expect((await brain.body(LOG)).truth.includes(`| ${CITED} — zqsegmentedhiddentail`)).toBe(true);
+      const local = await brain.call('get_chunks', { slug: LOG, limit: 20 });
+      expect(local.isError).toBe(false);
+      expect((local.body as unknown[]).length).toBeGreaterThan(0);
+      // Over-drop by design: a segmented page with any hidden citation block drops all its chunks for a remote caller.
+      const remote = await brain.call('get_chunks', { slug: LOG, limit: 20 }, { remote: true });
+      expect({ isError: remote.isError, chunks: remote.body }).toEqual({ isError: false, chunks: [] });
+      // The trusted local caller's chunks are unchanged by the remote read.
+      expect((await brain.call('get_chunks', { slug: LOG, limit: 20 })).body).toEqual(local.body);
+    }, 600_000);
   });
 
   describe(`append_page gate, ceiling and params (${kind})`, () => {

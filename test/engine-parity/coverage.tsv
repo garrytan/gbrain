@@ -179,7 +179,7 @@ getPage	pages	yes	419	yes	yes	yes	serves
 readPageSnapshot	pages	yes	175	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	21	no	yes	yes	serves
-putPage	pages	yes	1776	yes	yes	yes	serves
+putPage	pages	yes	1779	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -416,11 +416,11 @@ listWithdrawalChunks	chunks	yes	1	no	yes	yes	serves
 deleteChunksForPages	chunks	yes	3	no	yes	yes	serves
 listContextualModeCandidates	chunks	yes	1	no	yes	yes	serves
 resolveFrozenHits	chunks	yes	6	no	yes	yes	serves
-upsertChunks	chunks	yes	82	yes	yes	yes	serves
+upsertChunks	chunks	yes	83	yes	yes	yes	serves
 sealChunks	chunks	yes	192	no	yes	yes	serves
 getChunks	chunks	yes	95	yes	yes	yes	serves
-getChunkPage	chunks	yes	16	no	yes	yes	serves
-getChunkWindows	chunks	yes	15	no	yes	yes	serves
+getChunkPage	chunks	yes	19	no	yes	yes	serves
+getChunkWindows	chunks	yes	16	no	yes	yes	serves
 countStaleChunks	chunks	yes	10	no	yes	yes	serves
 sumStaleChunkChars	chunks	yes	4	no	yes	yes	serves
 setPageEmbeddingSignature	chunks	yes	7	no	yes	yes	serves
