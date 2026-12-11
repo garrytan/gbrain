@@ -19,22 +19,24 @@
  *    from its stored segment texts through readSegmentTexts, which every arm serves.
  *  - Why existing coverage misses it: test/hidden-citation-keyword-recall.test.ts runs PGLite and Postgres only, and
  *    search-privacy.test.ts passes no hook and no `readable`.
- *  - Seam: none. Real engines and the real hook. These are plain tests over every open arm, not parity cases: a parity
- *    case counts any typed refusal on the Rust arm as a pass, and every regression here is a refusal or a wrong score.
- *    The Rust arm runs with GBRAIN_TEST_RUST_ARM=1 (CI's rust-addon-required lane runs every file here with it).
+ *  - Seam: none. Real engines and the real hook, as parity cases, so the Rust arm's run counts as "equal to PGLite" in
+ *    the harness's tally (CI's rust-addon-required lane runs every file here with GBRAIN_TEST_RUST_ARM=1 and needs that
+ *    count). Every regression here was a refusal or a wrong score, and the harness counts a typed refusal on the Rust
+ *    arm as a pass, so each scenario rethrows any error as a plain one (`served`): a refusal fails the case. The
+ *    concrete answers are asserted inside each scenario, on every arm.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import type { SearchOpts, SearchResult } from '../../src/core/types.ts';
 import { resolveExcludePrivatePages, __resetPrivateVisibilityCacheForTests } from '../../src/core/search/private-visibility.ts';
 import { visibleKeywordFor } from '../../src/core/search/visible-keyword.ts';
-import { parityArms, resetArm, type ParityArm, type ParityBackend } from './harness.ts';
+import { parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 import { publishCitedSegmentedPage as seedSegmented } from '../helpers/page-body-fixtures.ts';
 
-const { arms } = parityArms(testBackends());
+const { parityTest } = parityArms(testBackends());
 
 const PARENT_TEXT = 'quokka quokka xy\n\n- **2026-12-01** | notes/hidden — zebra';
 const CODE_TEXT = 'quokka zebra helper code';
@@ -97,106 +99,91 @@ async function remoteOpts(engine: BrainEngine, backend: ParityBackend): Promise<
 
 const rows = (list: SearchResult[]) => list.map(r => ({ slug: r.slug, text: r.chunk_text, score: r.score, relaxed: r.keyword_relaxed ?? false }));
 
-/** Runs `scenario` on every open arm from an empty brain; a throw names the arm. Returns each arm's answer. */
-async function onEveryArm<T>(scenario: (engine: BrainEngine, backend: ParityBackend) => Promise<T>): Promise<Array<{ backend: ParityBackend; value: T }>> {
-  const out: Array<{ backend: ParityBackend; value: T }> = [];
-  expect(arms().length).toBeGreaterThan(0);
-  for (const arm of arms() as readonly ParityArm[]) {
-    await resetArm(arm);
-    await seed(arm.engine);
+/**
+ * A scenario that may not stop on a refusal: every regression this file guards was a typed refusal on the Rust arm,
+ * which the harness would count as a pass. A refusal (or any error) is rethrown as a plain error, so the arm fails;
+ * the harness also fails a case whose engine raised a refusal the scenario caught.
+ */
+function served<T>(scenario: (engine: BrainEngine, backend: ParityBackend) => Promise<T>) {
+  return async (engine: BrainEngine, backend: ParityBackend): Promise<T> => {
     try {
-      out.push({ backend: arm.backend, value: await scenario(arm.engine, arm.backend) });
+      await seed(engine);
+      return await scenario(engine, backend);
     } catch (error) {
-      throw new Error(`[${arm.backend}] ${(error as Error).message}`);
+      throw new Error(`the remote keyword read did not serve: ${(error as Error).message}`);
     }
-  }
-  return out;
+  };
 }
 
 describe('engine parity: remote keyword reads with the visible-keyword hook', () => {
-  test('searchTitles and countKeywordPages serve a remote read with the hook and equal PGLite', async () => {
-    const answers = await onEveryArm(async (engine, backend) => {
+  parityTest('searchTitles and countKeywordPages serve a remote read with the hook and equal PGLite',
+    { methods: ['searchTitles', 'countKeywordPages'], timeout: 120_000 }, served(async (engine, backend) => {
       const opts = await remoteOpts(engine, backend);
-      return { titles: rows(await engine.searchTitles('Parent', opts)).map(r => r.slug), count: await engine.countKeywordPages('quokka', opts) };
-    });
-    const [first, ...rest] = answers;
-    expect(first!.backend).toBe('pglite');
-    expect(first!.value).toEqual({ titles: ['people/parent'], count: 3 });
-    for (const other of rest) expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
-  }, 120_000);
+      const value = { titles: rows(await engine.searchTitles('Parent', opts)).map(r => r.slug), count: await engine.countKeywordPages('quokka', opts) };
+      expect(value).toEqual({ titles: ['people/parent'], count: 3 });
+      return value;
+    }));
 
-  test('searchKeyword hands its rows to the hook: every arm equals PGLite', async () => {
-    const answers = await onEveryArm(async (engine, backend) => {
+  parityTest('searchKeyword hands its rows to the hook: every arm equals PGLite', { methods: ['searchKeyword'], timeout: 120_000 },
+    served(async (engine, backend) => {
       const opts = await remoteOpts(engine, backend);
-      return {
+      const value = {
         strict: rows(await engine.searchKeyword('quokka', opts)),
         anyWord: rows(await engine.searchKeyword('quokka zebra', { ...opts, orFallback: true })),
       };
-    });
-    const [first, ...rest] = answers;
-    // PGLite's own answer, so an equal answer on another arm is a checked one: the hidden line is gone from the parent.
-    expect(first!.backend).toBe('pglite');
-    const value = first!.value;
-    const parent = value.strict.find(r => r.slug === 'people/parent');
-    expect(parent?.text).toBeDefined();
-    expect(parent!.text).not.toContain('zebra');
-    expect(value.strict.map(r => r.slug).sort()).toEqual(['code/helper', 'notes/other', 'people/parent']);
-    for (const other of rest) expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
-  }, 120_000);
+      // Checked on every arm, so an equal answer is a checked one: the hidden line is gone from the parent.
+      const parent = value.strict.find(r => r.slug === 'people/parent');
+      expect(parent?.text).toBeDefined();
+      expect(parent!.text).not.toContain('zebra');
+      expect(value.strict.map(r => r.slug).sort()).toEqual(['code/helper', 'notes/other', 'people/parent']);
+      return value;
+    }));
 });
 
 describe('engine parity: remote keyword reads of segmented pages', () => {
-  test('searchKeyword keeps a segmented page the caller may read: every arm equals PGLite', async () => {
-    const answers = await onEveryArm(async (engine, backend) => {
+  parityTest('searchKeyword keeps a segmented page the caller may read: every arm equals PGLite', { methods: ['searchKeyword'], timeout: 120_000 },
+    served(async (engine, backend) => {
       await seedSegmentedPages(engine);
       const opts = await remoteOpts(engine, backend);
-      return {
+      const value = {
         strict: rows(await engine.searchKeyword('wombat', opts)),
         anyWord: rows(await engine.searchKeyword('wombat wombatsecret', { ...opts, orFallback: true })),
         hiddenOnly: rows(await engine.searchKeyword('wombatsecret', opts)),
       };
-    });
-    const [first, ...rest] = answers;
-    expect(first!.backend).toBe('pglite');
-    const value = first!.value;
-    // The page that cites only a readable page keeps its row, bytes unchanged. The page that cites the private page
-    // fails closed: no partial read of it is cut, so no keyword row of it is witnessed, and a word only its hidden line
-    // holds finds nothing at all.
-    expect(value.strict.map(r => [r.slug, r.text])).toEqual([['notes/seg-clean', '# Seg clean\nwombat segmented clean text\n']]);
-    expect(value.anyWord.map(r => r.slug)).toEqual(['notes/seg-clean']);
-    expect(value.hiddenOnly).toEqual([]);
-    for (const other of rest) expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
-  }, 120_000);
+      // The page that cites only a readable page keeps its row, bytes unchanged. The page that cites the private page
+      // fails closed: no partial read of it is cut, so no keyword row of it is witnessed, and a word only its hidden line
+      // holds finds nothing at all.
+      expect(value.strict.map(r => [r.slug, r.text])).toEqual([['notes/seg-clean', '# Seg clean\nwombat segmented clean text\n']]);
+      expect(value.anyWord.map(r => r.slug)).toEqual(['notes/seg-clean']);
+      expect(value.hiddenOnly).toEqual([]);
+      return value;
+    }));
 
-  test('segmented pages without usable citation marks (legacy writer, cite: null cut rows): every arm equals PGLite', async () => {
-    const answers = await onEveryArm(async (engine, backend) => {
+  parityTest('segmented pages without usable citation marks (legacy writer, cite: null cut rows): every arm equals PGLite',
+    { methods: ['searchKeyword'], timeout: 120_000 }, served(async (engine, backend) => {
       await seedSegmentedPages(engine);
       const opts = await remoteOpts(engine, backend);
-      return {
+      const value = {
         strict: rows(await engine.searchKeyword('numbat', opts)),
         anyWord: rows(await engine.searchKeyword('numbat numbatsecret', { ...opts, orFallback: true })),
         hiddenOnly: rows(await engine.searchKeyword('numbatsecret', opts)),
       };
-    });
-    const [first, ...rest] = answers;
-    expect(first!.backend).toBe('pglite');
-    const value = first!.value;
-    // The pages that cite nothing hidden keep their rows; the pages whose segment texts cite the private page fail
-    // closed, and a word only their hidden line holds finds nothing.
-    const readable = ['notes/seg-legacy-cites', 'notes/seg-null', 'notes/seg-unmarked'];
-    expect(value.strict.map(r => r.slug).sort()).toEqual(readable);
-    expect(value.strict.find(r => r.slug === 'notes/seg-unmarked')?.text).toBe('# Seg unmarked\nnumbat unmarked segment\n');
-    expect(value.anyWord.map(r => r.slug).sort()).toEqual(readable);
-    expect(value.hiddenOnly).toEqual([]);
-    expect(JSON.stringify(value)).not.toContain('numbatsecret');
-    // Never a refusal and never a silent omission: the Rust store judges these pages from the segment texts it serves.
-    for (const other of rest) expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
-  }, 120_000);
+      // The pages that cite nothing hidden keep their rows; the pages whose segment texts cite the private page fail
+      // closed, and a word only their hidden line holds finds nothing. Never a refusal and never a silent omission: the
+      // Rust store judges these pages from the segment texts it serves.
+      const readable = ['notes/seg-legacy-cites', 'notes/seg-null', 'notes/seg-unmarked'];
+      expect(value.strict.map(r => r.slug).sort()).toEqual(readable);
+      expect(value.strict.find(r => r.slug === 'notes/seg-unmarked')?.text).toBe('# Seg unmarked\nnumbat unmarked segment\n');
+      expect(value.anyWord.map(r => r.slug).sort()).toEqual(readable);
+      expect(value.hiddenOnly).toEqual([]);
+      expect(JSON.stringify(value)).not.toContain('numbatsecret');
+      return value;
+    }));
 });
 
 describe('engine parity: searchKeywordPages with readable', () => {
-  test('scores exactly the given chunk ids over the given texts, equal to PGLite', async () => {
-    const answers = await onEveryArm(async (engine, backend) => {
+  parityTest('scores exactly the given chunk ids over the given texts, equal to PGLite', { methods: ['searchKeywordPages', 'getChunks'], timeout: 120_000 },
+    served(async (engine, backend) => {
       const idOf = async (slug: string) => (await engine.getChunks(slug))[0]!.id as number;
       const parent = await idOf('people/parent'), code = await idOf('code/helper'), other = await idOf('notes/other');
       const slugOf = new Map([[parent, 'people/parent'], [code, 'code/helper'], [other, 'notes/other']]);
@@ -208,25 +195,22 @@ describe('engine parity: searchKeywordPages with readable', () => {
       };
       const stored = Object.fromEntries((await engine.searchKeywordPages('quokka', undefined, { limit: 10 })).map(r => [r.slug, r.score]));
       const policy = await remoteOpts(engine, backend);
-      const { visibleKeyword: _hook, ...plain } = policy;
-      return {
+      const { visibleKeyword: _hook, ...plainPolicy } = policy;
+      const value = {
         plain: await score('quokka', undefined),
         phrase: await score('quokka helper', { keywordPhrase: true }),
         boosted: await score('quokka', { source_boosts: { 'people/': 1.5, 'code/': 0.5 } }),
-        remote: await score('quokka', plain),
+        remote: await score('quokka', plainPolicy),
         stored,
       };
-    });
-    const [first, ...rest] = answers;
-    expect(first!.backend).toBe('pglite');
-    // Only the three chunks that exist answer, and each is scored over the given text, not the stored one.
-    expect(first!.value.plain.map(r => r.slug)).toEqual(['code/helper', 'notes/other', 'people/parent']);
-    const plain = Object.fromEntries(first!.value.plain.map(r => [r.slug, r.score]));
-    expect(plain['notes/other']).toBe(0);
-    expect(plain['people/parent']).toBeGreaterThan(0);
-    expect(plain['people/parent']).not.toBe(first!.value.stored['people/parent']);
-    expect(first!.value.remote).toEqual(first!.value.plain);
-    expect(first!.value.boosted).not.toEqual(first!.value.plain);
-    for (const other of rest) expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
-  }, 120_000);
+      // Only the three chunks that exist answer, and each is scored over the given text, not the stored one.
+      expect(value.plain.map(r => r.slug)).toEqual(['code/helper', 'notes/other', 'people/parent']);
+      const plain = Object.fromEntries(value.plain.map(r => [r.slug, r.score]));
+      expect(plain['notes/other']).toBe(0);
+      expect(plain['people/parent']).toBeGreaterThan(0);
+      expect(plain['people/parent']).not.toBe(value.stored['people/parent']);
+      expect(value.remote).toEqual(value.plain);
+      expect(value.boosted).not.toEqual(value.plain);
+      return value;
+    }));
 });
