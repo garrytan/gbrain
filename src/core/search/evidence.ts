@@ -170,13 +170,8 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     const ref = refs.get(id);
     if (!ref) continue;
     if (ref.body_storage === 'segmented') {
-      const body = await (await import('../page-body/read-range.ts')).openSegmentedBody(ctx.engine, { pageId: id });
-      const seg = await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine, body);
-      if (await segmentedDocHidden(ctx, ref.source_id, seg)) {
-        const parts: Buffer[] = [];
-        for await (const part of seg.stream()) parts.push(part);
-        states.set(id, { canon: [await withoutHiddenSourceBullets(ctx, ref.source_id, Buffer.concat(parts).toString('utf8'))], hasHidden: true });
-      } else states.set(id, { clean: true });
+      const state = await segmentedPageState(ctx, id, ref.source_id, segmentedDocHidden, withoutHiddenSourceBullets);
+      if (state) states.set(id, state);
       continue;
     }
     const snap = await ctx.engine.readPageSnapshot(ref.slug, { sourceId: ref.source_id });
@@ -220,6 +215,37 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     if (!query || await visibleKeywordWitness(ctx, id, sourceId, state.canon, query, p?.__keywordOpts as SearchOpts | undefined, candidateSuperset, visibleChunkTextFor)) out.push(shown);
   }
   return out;
+}
+
+/**
+ * A segmented page's state for this caller. The manifest's derived citation sources decide first (those of the body a
+ * window read confirmed, when one did in this scope), so a page that cites nothing hidden costs no segment read. The
+ * text is read only for a hidden or unjudgeable page. A failed read leaves the page unresolved: its rows fail closed.
+ */
+async function segmentedPageState(ctx: OperationContext, id: number, sourceId: string,
+  docHidden: typeof import('../ops/timeline-quote.ts').segmentedDocHidden,
+  withoutBullets: typeof import('../ops/timeline-quote.ts').withoutHiddenSourceBullets): Promise<{ canon: string[]; hasHidden: boolean } | { clean: true } | undefined> {
+  const { remoteHiddenSource } = await import('../timeline-source-blocks.ts');
+  const { confirmedSegmentCites } = await import('./segmented-evidence.ts');
+  const anyHidden = async (slugs: string[]) => {
+    for (const slug of slugs) if (await remoteHiddenSource(ctx.engine, sourceId, slug)) return true;
+    return false;
+  };
+  try {
+    const confirmed = confirmedSegmentCites(id);
+    if (confirmed && !(await anyHidden(confirmed))) return { clean: true };
+    const { openSegmentedBody, derivedCitationSources } = await import('../page-body/read-range.ts');
+    const body = await openSegmentedBody(ctx.engine, { pageId: id });
+    const derived = derivedCitationSources(body);
+    if (derived && !(await anyHidden(derived))) return { clean: true };
+    const seg = await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine, body);
+    if (!derived && !(await docHidden(ctx, sourceId, seg))) return { clean: true };
+    const parts: Buffer[] = [];
+    for await (const part of seg.stream()) parts.push(part);
+    return { canon: [await withoutBullets(ctx, sourceId, Buffer.concat(parts).toString('utf8'))], hasHidden: true };
+  } catch {
+    return undefined;
+  }
 }
 
 /** `fenceTranscriptText`'s complete wrapper, retaining its exact header and delimiter bytes. */

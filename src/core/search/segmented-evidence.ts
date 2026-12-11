@@ -27,10 +27,11 @@
  * chunk. The windows (and the segments unspanned hits are matched in) are read
  * at once; the revision is confirmed after every read has answered.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import type { ChunkWindowPage } from './chunk-windows.ts';
 import { DEFAULT_INLINE_BODY_BYTES, TIMELINE_SEPARATOR } from '../page-window/document.ts';
-import { confirmBodyPin, openSegmentedBody, projectedLayout, projectedUnits, readBodyRange, type SegmentedBody } from '../page-body/read-range.ts';
+import { confirmBodyPin, derivedCitationSources, openSegmentedBody, projectedLayout, projectedUnits, readBodyRange, type SegmentedBody } from '../page-body/read-range.ts';
 import { countLfInString } from '../line-anchors.ts';
 
 /** Bytes read past a window's ends so it can start and end on whole lines. */
@@ -58,6 +59,22 @@ function countLfBuf(buf: Buffer, start: number, end: number): number {
 }
 
 interface Located extends EvidenceSpan { row: number; text: string }
+
+const confirmedCites = new AsyncLocalStorage<Map<number, string[] | null>>();
+
+/**
+ * Runs `fn` with a scope in which every confirmed window read records the citation sources its pinned body's manifest
+ * names, so the hidden-citation filter after delivery judges the bytes it delivered without reopening the body (an
+ * unpinned read after the pin confirm could see a newer generation). Null: the manifest could not judge its lines.
+ */
+export function withConfirmedSegmentCites<T>(fn: () => Promise<T>): Promise<T> {
+  return confirmedCites.run(new Map(), fn);
+}
+
+/** The citation sources a confirmed window read of this page recorded in the current scope; undefined when none did. */
+export function confirmedSegmentCites(pageId: number): string[] | null | undefined {
+  return confirmedCites.getStore()?.get(pageId);
+}
 
 export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindowPage,
   hits: ReadonlyArray<{ chunk_id: number; chunk_index: number; text: string }>,
@@ -150,6 +167,11 @@ export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindo
     runs.push({ text, spans, lineStart: read.lineStart });
   }
   await confirmBodyPin(engine, body);
+  const memo = confirmedCites.getStore();
+  if (memo) {
+    const cite = derivedCitationSources(body), prior = memo.get(page.page_id);
+    memo.set(page.page_id, prior === undefined ? cite : prior && cite ? [...new Set([...prior, ...cite])] : null);
+  }
   return { bytes, overInline, runs, placed };
 }
 
