@@ -34,6 +34,8 @@
 //!   (`facts/loops/mutes.rs`). Store formats 6 and older kept them at `F 0x10` beside the take
 //!   purges; `facts/key_split.rs` moves them when such a brain opens. `0x0E` is retired (the
 //!   v0.60.766.0 addon's inline generation ledger, `seed/format_5.rs`); never reuse it.
+//! - `F 0x12 id -> u64`: the store-private monotonic write token for `FactRecord`, used only by
+//!   the fact embedding compare-and-swap.
 //!
 //! No two record kinds may share an `F` sub-tag: `tests/key_registry.rs` fails when they do.
 //! - meta `next_facts_id`: the id sequence. An insert that `ON CONFLICT DO NOTHING` skips still
@@ -57,7 +59,9 @@ pub mod cycle;
 pub mod cycle_fence;
 pub mod doctor;
 pub mod doctor_pages;
+pub mod embed_backfill;
 mod embedding;
+pub mod part7_repair33;
 /// Postgres `md5(text)`, for the timeline retraction check's version digests.
 pub(crate) use embedding::md5_hex;
 pub mod extractor_classify;
@@ -174,8 +178,13 @@ const BY_PAGE: u8 = 0x04;
 const FENCE: u8 = 0x05;
 const REFS: u8 = 0x06;
 const STINT: u8 = 0x07;
+/// Store-private monotonic CAS stamp for a fact row. This is deliberately separate from the
+/// JSON record: restoring equal row bytes after an intervening write must not revive a stale
+/// embedding batch token (the Postgres equivalent is `xmin`).
+const WRITE_TOKEN: u8 = 0x12;
 
 pub(crate) const COUNTER: &str = "next_facts_id";
+const WRITE_TOKEN_COUNTER: &str = "next_fact_write_token";
 const TABLE: &str = "facts";
 const FENCE_INDEX: &str = "idx_facts_fence_key";
 const STINT_INDEX: &str = "idx_facts_ontology_stint_dedup";
@@ -488,6 +497,30 @@ pub(crate) fn fact_key(id: u64) -> Vec<u8> {
     key
 }
 
+fn fact_write_token_key(id: u64) -> Vec<u8> {
+    let mut key = vec![keys::FACT, WRITE_TOKEN];
+    key.extend_from_slice(&id.to_be_bytes());
+    key
+}
+
+/// The opaque version a stale embedding batch must present. Rows written before this token was
+/// introduced receive a deterministic legacy value exactly once; any subsequent `write_fact`
+/// replaces it with the monotonic private stamp below.
+pub(crate) fn fact_write_token(read: &dyn KvRead, id: u64) -> Result<Option<String>> {
+    let Some(bytes) = read.get(&fact_key(id))? else {
+        return Ok(None);
+    };
+    if let Some(token) = read.get(&fact_write_token_key(id))? {
+        let token = keys::be8(&token)
+            .ok_or_else(|| StoreError::new(CONSTRAINT_VIOLATION, "bad fact write token"))?;
+        return Ok(Some(token.to_string()));
+    }
+    Ok(Some(format!(
+        "legacy:{}",
+        embedding::md5_hex(&String::from_utf8_lossy(&bytes))
+    )))
+}
+
 fn text_key(tag: u8, parts: &[&str]) -> Vec<u8> {
     let mut key = vec![keys::FACT, tag];
     for part in parts {
@@ -664,7 +697,15 @@ pub(crate) fn stint_holder(
 
 /// Fact row `id`, when it exists.
 pub(crate) fn read_fact(read: &dyn KvRead, id: u64) -> Result<Option<FactRecord>> {
+    #[cfg(test)]
+    FACT_ROWS_READ.with(|n| n.set(n.get() + 1));
     get_json(read, &fact_key(id))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The fact rows `read_fact` read on this thread: the probe a test uses to show a read stays on its index.
+    pub(crate) static FACT_ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The `facts` row trigger `gbrain_stamp_trust_tier` (`trust::stamp`): the row `new` with the tier
@@ -751,6 +792,8 @@ pub(crate) fn write_fact(
     for (key, unique) in &entries {
         tx.put(key, if unique.is_some() { &id } else { &[] })?;
     }
+    let token = tx.allocate(&keys::meta(WRITE_TOKEN_COUNTER), 1)?;
+    tx.put(&fact_write_token_key(new.id), &token.to_be_bytes())?;
     put_json(tx, &fact_key(new.id), new)
 }
 
@@ -807,6 +850,7 @@ fn delete_fact_unmarked(tx: &mut dyn KvWrite, trust: &WriteTrust, row: &FactReco
         tx.delete(&key)?;
     }
     tx.delete(&fact_key(row.id))?;
+    tx.delete(&fact_write_token_key(row.id))?;
     for referrer in ids_under(tx, &refs_prefix(row.id))? {
         if let Some(old) = read_fact(tx, referrer)? {
             let mut new = old.clone();
@@ -838,6 +882,7 @@ pub(crate) fn remove_fact(
             tx.delete(&key)?;
         }
         tx.delete(&fact_key(row.id))?;
+        tx.delete(&fact_write_token_key(row.id))?;
     }
     Ok(true)
 }
@@ -2664,7 +2709,11 @@ fn link_supersessions(
 }
 
 #[cfg(test)]
+mod contest_entity_scan_tests;
+#[cfg(test)]
 mod owner_only_once_tests;
+#[cfg(test)]
+mod replacement_target_snapshot_tests;
 #[cfg(test)]
 mod withdrawal_reader_locale_tests;
 

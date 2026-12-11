@@ -439,6 +439,7 @@ describe('#7619 split rules', () => {
       'src/core/sync-upstream.ts': 'git child argv',
       'src/core/tailscale.ts': 'tailscale child argv',
       'src/mcp/surface.ts': 'serve --access/--surface parsers read both forms (#7603); the entry splits the = form first',
+      'src/commands/serve-http-listen.ts': 'serve --port parser reads both forms (#10860); the entry splits the = form first',
       'src/mcp/remote-bridge-errors.ts': 'prints the global --timeout=Ns form in a bridge fix; reads no flag',
       'src/core/stdio-member-flag.ts': 'serve --stdio-member parser reads both forms; the entry splits the = form first, and setup and doctor read it back from a harness entry\'s args as written (GST-363)',
       'src/core/direct-pool-profile.ts': 'pool profile reads serve --access in both forms from the raw argv before the gate',

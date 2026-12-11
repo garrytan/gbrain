@@ -61,6 +61,7 @@ test/backlinks-type-exists-gbra449.test.ts
 test/backstop-same-page-shadow-managed-6333.test.ts
 test/backup-restore-brain-id.test.ts
 test/behavior-change-notice.test.ts
+test/belief-drift-derived-hidden.test.ts
 test/belief-ledger-append-owner.test.ts
 test/belief-ledger-coverage.test.ts
 test/belief-ledger-group.test.ts
@@ -186,6 +187,7 @@ test/engine-parity/chain-anchors-direct.test.ts
 test/engine-parity/chat-census-direct.test.ts
 test/engine-parity/checkpoint-records-direct.test.ts
 test/engine-parity/checkpoint-validation-direct.test.ts
+test/engine-parity/chronicle-backfill.test.ts
 test/engine-parity/chunk-page-segmented.test.ts
 test/engine-parity/chunk-safe-fence.test.ts
 test/engine-parity/chunk-vector-overflow.test.ts
@@ -236,6 +238,7 @@ test/engine-parity/fence-projection-reads-direct.test.ts
 test/engine-parity/fence-retire-direct.test.ts
 test/engine-parity/fence-trust-reads-direct.test.ts
 test/engine-parity/field-usage.test.ts
+test/engine-parity/first-day-fact-bindings.test.ts
 test/engine-parity/generation-reads-direct.test.ts
 test/engine-parity/git-durability-store-direct.test.ts
 test/engine-parity/git-hold-retry-direct.test.ts
@@ -314,6 +317,12 @@ test/engine-parity/part6-links-proof.test.ts
 test/engine-parity/part6-sources-proof.test.ts
 test/engine-parity/part6-takes-proof.test.ts
 test/engine-parity/part6-telemetry-proof.test.ts
+test/engine-parity/part7-exact21.test.ts
+test/engine-parity/part7-facts21.test.ts
+test/engine-parity/part7-repair33-checkpoint.test.ts
+test/engine-parity/part7-repair33-replay.test.ts
+test/engine-parity/part7-repair33.test.ts
+test/engine-parity/part7-seeded-embedding-withdrawal.test.ts
 test/engine-parity/people-promotion-receipts.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
 test/engine-parity/persistence-watermark-dates-direct.test.ts

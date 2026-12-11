@@ -92,6 +92,115 @@ import Testing
         #expect(second.meta.hasMore == false)
     }
 
+    @Test func activeSinceTimesByMessageDateAndReturnsEveryActiveThread() throws {
+        let fixture = Fixture()
+        fixture.exec("CREATE INDEX fixture_message_date ON message(date)")
+        for (rowid, id) in [(1, "lag"), (2, "secs"), (3, "bound"), (4, "old"), (5, "react")] as [(Int64, String)] {
+            fixture.chat(rowid, guid: id, identifier: id, handles: [])
+        }
+        fixture.message(1, chat: 1, text: "join date lags", date: minutes(10))
+        fixture.exec("UPDATE chat_message_join SET message_date = 0 WHERE message_id = 1")
+        fixture.message(2, chat: 2, text: "legacy seconds", date: minutes(7) / 1_000_000_000)
+        fixture.message(3, chat: 3, text: "exactly at the bound", date: minutes(4))
+        fixture.message(4, chat: 4, text: "old, join date leads", date: minutes(1))
+        fixture.exec("UPDATE chat_message_join SET message_date = \(minutes(20)) WHERE message_id = 4")
+        fixture.message(5, chat: 5, text: "old", date: minutes(1))
+        fixture.message(6, chat: 5, text: "Loved", date: minutes(9), association: 2000)
+        let bound = AppleTime.date(fromRaw: minutes(4))
+        let result = try reader(fixture).listThreads(limit: 30, includeLastMessage: true, activeSince: bound)
+        #expect(result.data.map(\.threadId) == ["bound", "lag", "secs"])
+        #expect(result.data.map(\.lastMessageAt) == ["2026-01-01T00:04:00.000Z", "2026-01-01T00:10:00.000Z", "2026-01-01T00:07:00.000Z"])
+        #expect(result.data.allSatisfy { $0.lastMessage == nil })
+        #expect(result.meta.activeSince == "2026-01-01T00:04:00.000Z")
+        #expect(result.meta.hasMore == false)
+        #expect(result.meta.nextCursor == nil)
+        let page1 = try reader(fixture).listThreads(limit: 2, includeLastMessage: false, activeSince: bound)
+        #expect(page1.data.map(\.threadId) == ["bound", "lag"])
+        #expect(page1.meta.hasMore == true)
+        #expect(page1.meta.nextCursor == "lag")
+        // A new message arriving on a later-page chat between pages must never cause keyset pagination to skip it.
+        fixture.message(7, chat: 2, text: "arrived mid-scan", date: minutes(30))
+        let page2 = try reader(fixture).listThreads(limit: 2, includeLastMessage: false, activeSince: bound, afterKey: page1.meta.nextCursor)
+        #expect(page2.data.map(\.threadId) == ["secs"])
+        #expect(page2.meta.hasMore == false)
+        #expect(page2.meta.nextCursor == nil)
+    }
+
+    @Test func activeSinceDoesNotRenormalizeLegacySecondsNearTheReferenceEpoch() throws {
+        let fixture = Fixture()
+        fixture.chat(1, guid: "legacy", identifier: "legacy", handles: [])
+        fixture.message(1, chat: 1, text: "legacy seconds", date: 35)
+        let bound = try #require(AppleTime.parseISO("2001-01-01T00:00:30Z"))
+        let result = try reader(fixture).listThreads(limit: 1, includeLastMessage: false, activeSince: bound)
+        #expect(result.data.map(\.lastMessageAt) == ["2001-01-01T00:00:35.000Z"])
+    }
+
+    @Test func activeSinceKeepsTheListIdentifierAndMinimumRowidAcrossCaseVariants() throws {
+        let fixture = Fixture()
+        fixture.chat(1, guid: "upper", identifier: "Pat@Example.invalid", handles: [])
+        fixture.chat(2, guid: "lower", identifier: "pat@example.invalid", handles: [])
+        fixture.message(1, chat: 1, text: "Loved", date: minutes(12), association: 2000)
+        fixture.message(2, chat: 2, text: "new date in seconds at low rowid", date: minutes(11) / 1_000_000_000)
+        fixture.message(3, chat: 1, text: "earlier active", date: minutes(9))
+        fixture.message(4, chat: 1, text: "old at highest rowid", date: minutes(1))
+        fixture.exec("UPDATE chat_message_join SET message_date = 0 WHERE message_id = 2")
+        let r = try reader(fixture)
+        let since = AppleTime.date(fromRaw: minutes(5))
+        let list = try r.listThreads(limit: 1, includeLastMessage: false, activeSince: since)
+        #expect(list.data.map(\.threadId) == ["Pat@Example.invalid"])
+        let chat = try #require(list.data.first)
+        #expect(chat.firstActiveRowid == 2)
+        let page = try #require(try r.getThread(.identifier(chat.threadId), sinceRowid: chat.firstActiveRowid.map { $0 - 1 }, since: since,
+                                            limit: 50, includeReactions: false))
+        #expect(page.data.messages.map(\.rowid) == [2, 3])
+    }
+
+    @Test func indexedTimeAndRowidCursorsSeekPastLongHistory() throws {
+        let fixture = Fixture()
+        fixture.chat(1, guid: "work", identifier: "work", handles: [])
+        fixture.exec("""
+            CREATE INDEX fixture_message_date ON message(date);
+            WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 5000)
+            INSERT INTO message(ROWID, guid, text, date) SELECT n, 'old-' || n, 'old', \(minutes(0)) FROM ids;
+            INSERT INTO chat_message_join(chat_id, message_id, message_date) SELECT 1, ROWID, date FROM message;
+            """)
+        fixture.message(5001, chat: 1, text: "late date", date: minutes(20))
+        fixture.message(5002, chat: 1, text: "old date at new rowid", date: minutes(0))
+        fixture.message(5003, chat: 1, text: "earlier date in seconds", date: minutes(11) / 1_000_000_000)
+        let r = try reader(fixture)
+        let since = AppleTime.date(fromRaw: minutes(10))
+        let list = try r.listThreads(limit: 1, includeLastMessage: false, activeSince: since)
+        let floor = try #require(list.data.first?.firstActiveRowid)
+        let maxSteps = try detailSteps(r) {
+            let first = try #require(try r.getThread(.identifier("work"), sinceRowid: floor - 1, since: since,
+                                                 limit: 1, includeReactions: false))
+            #expect(first.data.messages.map(\.rowid) == [5001])
+            #expect(first.meta.hasMore)
+            let second = try #require(try r.getThread(.identifier("work"), sinceRowid: first.meta.nextSinceRowid, since: since, limit: 1, includeReactions: false))
+            #expect(second.data.messages.map(\.rowid) == [5003])
+            #expect(!second.meta.hasMore)
+        }
+        #expect(maxSteps > 0 && maxSteps < 5_000)
+        #expect(floor == 5001)
+    }
+
+    private func detailSteps(_ reader: Reader, _ work: () throws -> Void) rethrows -> Int32 {
+        var maxSteps: Int32 = 0
+        try withUnsafeMutablePointer(to: &maxSteps) { counter in
+            sqlite3_trace_v2(reader.db.handle, UInt32(SQLITE_TRACE_PROFILE), { _, context, statement, _ in
+                guard let context, let statement, let sql = sqlite3_sql(OpaquePointer(statement)),
+                      String(cString: sql).hasPrefix("SELECT m.ROWID") else { return 0 }
+                let count = sqlite3_stmt_status(OpaquePointer(statement), SQLITE_STMTSTATUS_VM_STEP, 0)
+                let observed = context.assumingMemoryBound(to: Int32.self)
+                observed.pointee = max(observed.pointee, count)
+                return 0
+            }, counter)
+            defer { sqlite3_trace_v2(reader.db.handle, 0, nil, nil) }
+            try work()
+        }
+        return maxSteps
+    }
+
     @Test func messageInTwoMergedChatsTakesOneSlot() throws {
         let fixture = Fixture.standard()
         fixture.exec("INSERT INTO chat_message_join (chat_id, message_id) VALUES (2, 2)")

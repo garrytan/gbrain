@@ -1,6 +1,6 @@
 import type { RemirrorEffectState } from '../../engine-sql/segmented-mirror-effects.ts';
 import { withdrawalEffectsData, type WithdrawalEffectsSpec } from '../../engine-sql/persistence-journal.ts';
-import type { TopologyChangeInsert } from '../../engine-sql/persistence-claims.ts';
+import type { TopologyChangeInsert, SourceMembership } from '../../engine-sql/persistence-claims.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import { managedServed, heldRefusal } from './managed-hold.ts';
 import { refusing } from './constraint-errors.ts';
@@ -67,6 +67,10 @@ export const listLocalWriters: StoreMember<[opts: { before: string | null; limit
 /** Revokes a local writer without removing its registration. */
 export const revokeLocalWriterRow: StoreMember<[id: string], boolean> = (brain, id) =>
   storeCall({ member: 'revokeLocalWriterRow' }, () => brain.revokeLocalWriter(id));
+
+/** The request a principal admitted under `requestId` (a uuid), or null: the full row with SQL-compatible dates. */
+export const readWriteRequest: StoreMember<[principalKind: string, principalId: string, requestId: string], WriteRequest | null> =
+  async (brain, kind, id, requestId) => requestRow(await storeCall({ member: 'readWriteRequest' }, () => brain.readWriteRequest({ kind, id }, requestId)));
 
 /** The progress columns of one request, with SQL-compatible dates. */
 export const readWriteRequestProgress: StoreMember<[id: string, opts?: { signal?: AbortSignal }], WriteRequestProgress | null> = async (brain, id) => {
@@ -208,4 +212,11 @@ export const insertRemirrorEffects: StoreMember<[requestId: string, sourceId: st
 export const readRemirrorEffects: StoreMember<[requestId: string], RemirrorEffectState[]> = (brain, requestId) =>
   storeCall({ member: 'readRemirrorEffects' }, () => brain.readRemirrorEffects(requestId)) as Promise<RemirrorEffectState[]>;
 
+/** The admitted request row with its counter charge. A worktree or a refresh id that names no row refuses with the foreign-key violation PGLite gives. */
+export const insertWriteRequest: StoreMember<[row: WriteRequestInsert], WriteRequest> = async (brain, row) =>
+  requestRow<WriteRequest>(await storeCall({ member: 'insertWriteRequest' }, () => brain.insertWriteRequest(row)))!;
+
+/** A source's incarnation and archive flag, or null. FOR SHARE changes nothing in one store write. */
+export const readSourceMembership: StoreMember<[sourceId: string, opts?: { lock?: boolean | 'update' }], SourceMembership | null> = (brain, sourceId) =>
+  storeCall({ member: 'readSourceMembership' }, () => brain.readSourceMembership(sourceId));
 /** Consumer registry is intentionally absent from the native store; these public members refuse through the member table. */

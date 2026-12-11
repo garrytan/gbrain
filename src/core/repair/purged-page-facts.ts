@@ -202,14 +202,13 @@ interface BatchResult { expired: number[]; changed: number[] }
  * hash (still active, still filed on no page, its page still absent). Nothing outside the approved ids is read for
  * writing.
  */
-async function expireBatch(tx: BrainEngine, batch: Approved): Promise<BatchResult> {
+/** The batch apply (exported for the Exact-21 caller capture test). */
+export async function expireBatch(tx: BrainEngine, batch: Approved): Promise<BatchResult> {
   const ids = batch.facts.map(f => f.id);
-  await tx.executeRaw('SELECT id FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[]) FOR UPDATE', [batch.source_id, ids]);
+  await tx.lockApprovedFacts(batch.source_id, ids);
   const live = new Map((await classifyPurgedPageFacts(tx, [batch.source_id], { ids })).map(f => [f.id, f]));
   const same = batch.facts.filter(f => { const now = live.get(f.id); return !!now && now.class === f.class && now.fact_hash === f.fact_hash && now.slug === f.slug; });
-  const expired = same.length ? (await tx.executeRaw<{ id: number | string }>(
-    'UPDATE facts SET expired_at = now(), row_num = NULL WHERE source_id = $1 AND id = ANY($2::bigint[]) AND expired_at IS NULL RETURNING id',
-    [batch.source_id, same.map(f => f.id)])).map(r => Number(r.id)) : [];
+  const expired = same.length ? await tx.expireApprovedFacts(batch.source_id, same.map(f => f.id)) : [];
   const done = new Set(expired);
   return { expired: expired.sort((a, b) => a - b), changed: ids.filter(id => !done.has(id)) };
 }

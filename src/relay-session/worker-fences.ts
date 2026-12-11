@@ -693,8 +693,10 @@ export function applyFenceBAckInTx(
         ctx.commandId,
       );
     store
-      .prepareStatement("UPDATE relay_v2_sessions SET status = 'reconciling', updated_at = ? WHERE session_id = ?")
-      .run(ctx.nowIso, ctx.sessionId);
+      .prepareStatement(
+        "UPDATE relay_v2_sessions SET status = 'reconciling', native_session_id = COALESCE(native_session_id, ?), updated_at = ? WHERE session_id = ?",
+      )
+      .run(ctx.nativeSessionId, ctx.nowIso, ctx.sessionId);
     const idem = `reconcile:unknown:${ctx.commandId}`;
     store
       .prepareStatement(
@@ -709,7 +711,7 @@ export function applyFenceBAckInTx(
         idem,
         sha256Hex(idem),
         ctx.leaseEpoch,
-        JSON.stringify({ reason: 'command_outcome_unknown', command_id: ctx.commandId }),
+        JSON.stringify({ reason: 'command_outcome_unknown', command_id: ctx.commandId, command_idempotency_key: ctx.cmd.idempotency_key }),
         ctx.nowIso,
         ctx.nowIso,
         new Date(ctx.nowMs + 300_000).toISOString(),

@@ -7,9 +7,11 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { claudeConfigDir } from '../core/bootstrap/host-specs.ts';
-import { CHANNEL_PLUGINS } from '../core/grants/shared-exposure.ts';
+import { resolveGbrainBin } from '../core/gbrain-bin.ts';
+import { CHANNEL_PLUGINS, type ExposureServes } from '../core/grants/shared-exposure.ts';
+import { readServesStatus } from './setup-serves.ts';
 
 /** The chat-channel plugins Claude Code has enabled (settings.json `enabledPlugins`, `<name>@<marketplace>: true`). */
 export function claudeCodeChannelPlugins(configDir = claudeConfigDir()): string[] {
@@ -32,4 +34,15 @@ export function botHarnessForWorkspace(workspace: string | null | undefined, hom
   if (under(hermesHome)) return 'hermes';
   const first = relative(home, path).split(sep)[0] ?? '';
   return first === '.openclaw' || first.startsWith('.openclaw-') ? 'openclaw' : null;
+}
+
+/** Whom the brain behind this launcher serves, for the shared-token warning; null when it cannot be read (the warning stays on). */
+export function exposureServesVia(launcher: string | null | undefined = resolveGbrainBin()): ExposureServes {
+  if (!launcher || (!launcher.startsWith('/') && !isAbsolute(launcher))) return null;
+  try {
+    const read = readServesStatus(launcher, { timeoutMs: 5_000 });
+    return 'status' in read ? read.status.serves : null;
+  } catch { // silent-read-ok: unreadable serves probe keeps shared-token notice active
+    return null;
+  }
 }

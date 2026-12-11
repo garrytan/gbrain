@@ -21,7 +21,8 @@ import { dirname } from 'node:path';
 import { CONTRACT_VERSION, cliRenderContext, renderAction, shellQuote, type Action, type Actor, type CliErrorRender, type Effect, type RenderContext, type RenderedAction } from './agent-output.ts';
 import { directiveBlock } from './agent-markers.ts';
 import { writeJsonDocument } from './cli-force-exit.ts';
-import { recordAgentContractEvent } from './agent-contract-log.ts';
+import { agentContractLogPath, appendBoundedJsonl, recordAgentContractEvent, type AgentContractEvent } from './agent-contract-log.ts';
+import { VERSION } from '../version.ts';
 import { gbrainPath } from './config.ts';
 import { PREAPPROVE_PAID_MAX_USD_PER_RUN, PREAPPROVE_PERSISTENT_INSTALL, preapprovalCommand, readConsentPreapprovals, type ConsentPreapprovals } from './consent-preapproval.ts';
 import { isHumanStdout, isInteractive, readLine, type LineRead } from './interaction.ts';
@@ -185,6 +186,54 @@ function coverEffect(effect: Effect, req: ConsentRequest, c: Coverage): Via | nu
 
 const VIA_ORDER: readonly Via[] = ['yes', 'max_usd', 'apply_flag', 'non_interactive_flag', 'tokenmax', 'preapproval'];
 
+interface PendingConfirmedDestructive {
+  logPath: string;
+  event: AgentContractEvent & { version: string };
+}
+
+let pendingConfirmedDestructive: PendingConfirmedDestructive[] | null = null;
+
+/** Record a completed destructive command confirmation directly (for callers that bypass requireConsent after verifying --yes/--expect). */
+export function recordConfirmedDestructiveConsent(command: string, effects: readonly Effect[]): void {
+  recordAgentContractEvent({
+    command,
+    transport: 'cli',
+    code: 'confirmation_required',
+    effects: [...effects],
+    outcome: 'confirmed',
+  });
+}
+
+function scheduleConfirmedDestructiveOnExit(command: string, effects: readonly Effect[]): void {
+  const logPath = agentContractLogPath();
+  const entry: PendingConfirmedDestructive = {
+    logPath,
+    event: {
+      command,
+      transport: 'cli',
+      code: 'confirmation_required',
+      effects: [...effects],
+      outcome: 'confirmed',
+      version: VERSION,
+    },
+  };
+  if (pendingConfirmedDestructive === null) {
+    pendingConfirmedDestructive = [entry];
+    process.once('exit', (code) => {
+      const queued = pendingConfirmedDestructive;
+      pendingConfirmedDestructive = null;
+      if (code !== 0 || !queued) return;
+      for (const item of queued) {
+        appendBoundedJsonl(item.logPath, { ts: new Date().toISOString(), ...item.event });
+      }
+    });
+    return;
+  }
+  if (!pendingConfirmedDestructive.some((item) => item.logPath === logPath && item.event.command === command)) {
+    pendingConfirmedDestructive.push(entry);
+  }
+}
+
 async function spendPostureIsTokenmax(env: ConsentEnv): Promise<boolean> {
   if (!env.getConfig) return false;
   try {
@@ -228,6 +277,9 @@ export async function requireConsent(req: ConsentRequest, env: ConsentEnv = {}):
       .map(e => (e === 'paid' ? PREAPPROVE_PAID_MAX_USD_PER_RUN : PREAPPROVE_PERSISTENT_INSTALL));
     (env.note ?? stderrLine)(`[consent] ${req.command}: proceeding under the user's preapproval ${keys.join(', ')} (remove with: gbrain config unset <key>).`);
     recordAgentContractEvent({ command: req.command, transport: 'cli', code: 'confirmation_required', effects: [...req.effects], outcome: 'preapproved' });
+  }
+  if (req.effects.includes('destructive')) {
+    scheduleConfirmedDestructiveOnExit(req.command, req.effects);
   }
   const paidIdx = req.effects.indexOf('paid');
   const cap = paidIdx >= 0

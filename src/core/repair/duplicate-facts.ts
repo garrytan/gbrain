@@ -239,12 +239,7 @@ async function retireGroup(ctx: RepairContext, entry: RepairItem, group: Duplica
   const retired: number[] = [];
   const dbOnly = live.filter(r => r.fence_page === null);
   if (dbOnly.length) {
-    retired.push(...await databaseWrite(ctx, group, [...new Set([entry.slug, ...dbOnly.map(r => r.entity_slug ?? entry.slug)])], async tx => (await tx.executeRaw<{ id: number | string }>(
-      `UPDATE facts SET expired_at = now(), superseded_by = $3
-        WHERE source_id = $1 AND id = ANY($2::bigint[]) AND expired_at IS NULL AND superseded_by IS NULL
-          AND visibility = $4 AND gbrain_fact_fingerprint(fact) = $5
-          AND EXISTS (SELECT 1 FROM facts k WHERE k.source_id = $1 AND k.id = $3 AND k.expired_at IS NULL)
-        RETURNING id`, [group.source_id, dbOnly.map(r => r.id), group.kept.id, group.visibility, group.fingerprint])).map(r => Number(r.id))));
+    retired.push(...await databaseWrite(ctx, group, [...new Set([entry.slug, ...dbOnly.map(r => r.entity_slug ?? entry.slug)])], tx => tx.supersedeDuplicateFacts(group.source_id, dbOnly.map(r => r.id), group.kept.id, group.visibility, group.fingerprint)));
   }
   const fenced = live.filter(r => r.fence_page !== null);
   if (!fenced.length) return { retired, segmented: [], repeatedFence: [] };
@@ -273,7 +268,5 @@ async function strikeFencedCopies(ctx: RepairContext, entry: RepairItem, group: 
   await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: group.source_id,
     content: serializePageToMarkdown(page, snapshot.tags), expected_revision: snapshot.revision,
     request_id: await repairRequestId(ctx, 'duplicate-facts', entry, snapshot.revision) } });
-  return databaseWrite(ctx, group, [slug], async tx => (await tx.executeRaw<{ id: number | string }>(
-    `UPDATE facts SET superseded_by = $3 WHERE source_id = $1 AND id = ANY($2::bigint[]) AND expired_at IS NOT NULL AND superseded_by IS NULL
-      RETURNING id`, [group.source_id, struck.map(r => r.id), group.kept.id])).map(r => Number(r.id)));
+  return databaseWrite(ctx, group, [slug], tx => tx.linkStruckDuplicateFacts(group.source_id, struck.map(r => r.id), group.kept.id));
 }

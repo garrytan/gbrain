@@ -487,9 +487,7 @@ async function moveSourceWindows(tx: BrainEngine, sourceId: string, slug: string
   const sources = new Set(moves.map(m => m.from));
   const displaced = moves.map(m => sourceWindowKey(m.to)).filter(key => !sources.has(key));
   const cleared = displaced.length ? await clearConversationFacts(tx, sourceId, slug, { keys: displaced, keep: false, unanchored: false }) : 0;
-  await tx.executeRaw(`UPDATE facts f SET source_window = r.w FROM jsonb_to_recordset($3::text::jsonb) AS r(k text, w jsonb)
-    WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND ${WINDOW_KEY_SQL} = r.k`,
-  [sourceId, slug, JSON.stringify(moves.map(m => ({ k: m.from, w: m.to })))]);
+  await tx.moveConversationSourceWindows(sourceId, slug, moves);
   return cleared;
 }
 
@@ -497,8 +495,7 @@ async function moveSourceWindows(tx: BrainEngine, sourceId: string, slug: string
 async function stampSourceWindows(tx: BrainEngine, ids: readonly number[], windows: ReadonlyArray<SourceWindow | null>): Promise<void> {
   const pairs = ids.flatMap((id, i) => windows[i] ? [{ id, w: windows[i] }] : []);
   for (let i = 0; i < pairs.length; i += STAMP_BATCH_ROWS) {
-    await tx.executeRaw(`UPDATE facts f SET source_window = r.w FROM jsonb_to_recordset($1::text::jsonb) AS r(id bigint, w jsonb) WHERE f.id = r.id`,
-      [JSON.stringify(pairs.slice(i, i + STAMP_BATCH_ROWS))]);
+    await tx.stampConversationSourceWindows(pairs.slice(i, i + STAMP_BATCH_ROWS));
   }
 }
 
@@ -577,8 +574,8 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
       if (segments.replace.length) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.replace, keep: false, unanchored: false });
       if (segments.live) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.live, keep: true, unanchored: true });
     }
-    const outcomes = published.some(({ row }) => OUTCOME_SOURCES.has(row.source)) ? await tx.executeRaw<{ id: number }>(`DELETE FROM facts
-      WHERE source_id=$1 AND source_markdown_slug=$2 AND source = ANY($3::text[]) RETURNING id`, [sourceId, slug, [...AUDIT_ROW_SOURCES]]) : [];
+    const outcomes = published.some(({ row }) => OUTCOME_SOURCES.has(row.source))
+      ? await tx.deleteConversationOutcomeRows(sourceId, slug) : [];
     return { deleted: retiredWindows + outcomes.length, ...await insertConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true }) };
   });
   const stored = published.filter((_, i) => !purged.has(i));
@@ -586,9 +583,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   // of it on this page (both expired history and any active world copy retained by a window/mixed-noise publication),
   // matched by claim fingerprint, so an unrelated heartbeat window can never leave a private claim publicly visible.
   const narrowed = kept.flatMap(({ row }) => row.visibility === 'private' && !OUTCOME_SOURCES.has(row.source) ? [row.fact] : []);
-  if (narrowed.length) await tx.executeRaw(`UPDATE facts SET visibility='private' WHERE source_id=$1 AND source_markdown_slug=$2
-    AND source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND visibility <> 'private'
-    AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)`, [sourceId, slug, narrowed]);
+  if (narrowed.length) await tx.narrowConversationExpiredCopies(sourceId, slug, narrowed);
   if (segments) await stampSourceWindows(tx, ids, stored.map(({ index }) => segments.windows[index] ?? null));
   for (const [i, id] of ids.entries()) {
     await recordTaintEdges(tx, { table: 'facts', id, sourceId }, derivation.inputs);
@@ -706,18 +701,7 @@ export async function countConversationFactsOutside(db: BrainEngine, sourceId: s
  */
 export async function clearConversationFacts(db: BrainEngine, sourceId: string, slug: string,
   windows?: { keys: readonly string[]; keep: boolean; unanchored: boolean }): Promise<number> {
-  const page = `f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'` + (windows
-    ? ` AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE (${WINDOW_KEY_SQL} = ANY($5::text[])) <> $6::boolean END)` : '');
-  const params = windows ? [sourceId, slug, [...AUDIT_ROW_SOURCES], windows.unanchored, [...windows.keys], windows.keep] : [sourceId, slug, [...AUDIT_ROW_SOURCES]];
-  // GBRA-574 B2: a row kept expired gives up its slot, so the replacement can hold the same slot key.
-  const unslot = 'dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL';
-  await db.executeRaw(`UPDATE facts f SET ${unslot} WHERE ${page} AND NOT (f.source = ANY($3::text[])) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params);
-  const [audit] = windows ? [] : await db.executeRaw<{ count: string }>(`WITH del AS (DELETE FROM facts f WHERE ${page} AND f.source = ANY($3::text[]) RETURNING 1)
-    SELECT COUNT(*)::text AS count FROM del`, params);
-  const [expired] = await db.executeRaw<{ count: string }>(`WITH up AS (UPDATE facts f SET expired_at=now(), ${unslot}
-    WHERE ${page} AND f.expired_at IS NULL AND NOT (f.source = ANY($3::text[])) RETURNING 1)
-    SELECT COUNT(*)::text AS count FROM up`, params);
-  return Number(audit?.count ?? 0) + Number(expired?.count ?? 0);
+  return db.clearConversationPageFacts(sourceId, slug, windows);
 }
 
 
@@ -738,11 +722,11 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
   if (page.knowledge_revision !== entry.expected_revision || token !== entry.version_token) return { ...base, status: 'skipped', reason: 'revision_conflict' };
   const problem = entryProblem(entry);
   if (problem) {
-    const [top] = await tx.executeRaw<{ n: number | string | null }>('SELECT max(row_num) AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [row.source_id, entry.slug]);
+    const top = await tx.maxConversationRowNum(row.source_id, entry.slug);
     const blocked: ConversationFactRow = { fact: 'EXTRACTION_NOT_APPLICABLE', kind: 'fact', entity_slug: null, source: NON_EXTRACTABLE_AUDIT_SOURCE,
       source_session: `${NON_EXTRACTABLE_AUDIT_SOURCE}:${entry.slug}:${token}`, confidence: 1.0, notability: 'low',
       context: stampExtractorVersion(`scanned, not extractable: blocked: ${problem} (request ${row.request_id})`),
-      row_num: top?.n == null ? 0 : Number(top.n) + 1, source_markdown_slug: entry.slug };
+      row_num: top == null ? 0 : Number(top) + 1, source_markdown_slug: entry.slug };
     const { inserted } = await tx.insertFacts([blocked], { source_id: row.source_id }); // gbrain-allow-direct-insert: the durable blocked outcome of a conversation page whose frozen rows failed validation, inside its receipted batch publication
     if (inserted !== 1) throw opError('storage_error', 'A blocked conversation outcome was not written; the batch rolled back.',
       `Request ${row.request_id} could not record that ${entry.slug} in source ${row.source_id} is blocked, so none of its pages changed. Run the extraction again; report this if it repeats.`,

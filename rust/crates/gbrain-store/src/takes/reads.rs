@@ -681,7 +681,7 @@ impl Store {
             outcome
                 .as_ref()
                 .and_then(|o| o.get(key))
-                .and_then(crate::cli_reads::entities::arrow_text)
+                .and_then(crate::jsonb::arrow_text)
         };
         Ok(crate::persistence::all_requests(&*read)?
             .into_iter()

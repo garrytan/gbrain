@@ -64,3 +64,7 @@ export const recordDerivationEdges: Member<'recordDerivationEdges'> = async (bra
     throw mapStoreError(error, { member: 'recordDerivationEdges' });
   }
 };
+
+/** `listPageGitEffectsForStrip`: the source's slug Git effects that carry a commit line or trailers, in id order. */
+export const listPageGitEffectsForStrip: Member<'listPageGitEffectsForStrip'> = (brain, sourceId, slug) =>
+  storeCall({ member: 'listPageGitEffectsForStrip', sourceId }, () => brain.listPageGitEffectsForStrip({ sourceId, slug }));

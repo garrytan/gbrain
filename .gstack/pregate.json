@@ -45,6 +45,9 @@
     "test/**/*.serial.test.ts": [
       "test/scripts/serial-files.test.ts"
     ],
+    "test/part7-*-worker.ts": [
+      "test/part7-facts-caller-output-capture.test.ts"
+    ],
     "scripts/serial-files.tsv": [
       "test/scripts/serial-files.test.ts"
     ],

@@ -30,7 +30,7 @@ import { createUnfoldTool, foldingOptionsFromPluginConfig, getSharedFoldStore, r
 import type { ResolveEntitiesFn } from './core/context/reflex.ts';
 import { injectDynamicTailIntoModelRequest } from './core/context/model-request-tail.ts';
 import { classifySessionOwnerScope, readScopeContextFromRecords, sessionScopePolicyFromPluginConfig, type PluginSessionScopeConfigInput, type SessionScopePolicy } from './core/context/session-scope.ts';
-import { extractExplicitTurnId, resolvePromptCacheMode, TurnTailCoordinator, type EphemeralDeliveryMode, type PromptCacheMode } from './core/context/turn-tail.ts';
+import { extractExplicitTurnId, resolvePromptCacheModeWithSource, TurnTailCoordinator, type EphemeralDeliveryMode, type PromptCacheMode } from './core/context/turn-tail.ts';
 
 interface PluginEntry {
   id: string;
@@ -435,11 +435,21 @@ export function register(api: PluginApi) {
   };
 
   const sessionScopePolicy = sessionScopePolicyFromPluginConfig(api.pluginConfig);
-  const promptCacheMode = resolvePromptCacheMode({ pluginMode: api.pluginConfig?.promptCacheMode });
-  const hookCaps = promptCacheMode === 'tail_ephemeral'
+  const resolvedCacheMode = resolvePromptCacheModeWithSource({ pluginMode: api.pluginConfig?.promptCacheMode });
+  const promptCacheMode = resolvedCacheMode.mode;
+  const rawHookCaps = promptCacheMode === 'tail_ephemeral'
     ? readHookCapabilities(api)
     : { canModelRequest: false, canPromptBuild: false, initialMode: 'legacy' as EphemeralDeliveryMode };
-  const tailCoordinator = promptCacheMode === 'tail_ephemeral'
+  // Implicit/default tail_ephemeral only activates wire-only before_model_request (Layout A);
+  // hosts lacking allowModelRequest—or degrading at runtime—fall back directly to legacy so
+  // private context is never persisted into stored user transcripts via before_prompt_build
+  // without explicit tail_ephemeral opt-in.
+  const hookCaps = !resolvedCacheMode.explicit
+    ? rawHookCaps.canModelRequest
+      ? { canModelRequest: true, canPromptBuild: false, initialMode: 'model_request' as EphemeralDeliveryMode }
+      : { canModelRequest: false, canPromptBuild: false, initialMode: 'legacy' as EphemeralDeliveryMode }
+    : rawHookCaps;
+  const tailCoordinator = promptCacheMode === 'tail_ephemeral' && hookCaps.initialMode !== 'legacy'
     ? new TurnTailCoordinator({ initialMode: hookCaps.initialMode, hasPromptBuildHook: hookCaps.canPromptBuild })
     : undefined;
 

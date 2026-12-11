@@ -214,6 +214,16 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_RELAY_V2_CLAUDE_CLI_BIN',  // Agent Relay v2 native Claude CLI binary override (relay-session/drivers/claude-cli.ts)
   'GBRAIN_RELAY_V2_CODEX_APP_SERVER_BIN', // Agent Relay v2 native Codex app-server binary override (relay-session/drivers/codex-app-server.ts)
   'GBRAIN_RELAY_V2_CODEX_SCHEMA_HASH', // Agent Relay v2 pinned Codex app-server schema SHA-256 hash (relay-session/drivers/codex-app-server.ts)
+  'GBRAIN_RELAY_V2_OPENCODE_URL',      // Agent Relay v2 OpenCode V2 HTTP+SSE endpoint URL (relay-session/drivers/opencode-v2.ts)
+  'GBRAIN_RELAY_V2_OPENCODE_PASSWORD', // Agent Relay v2 OpenCode V2 Basic Auth password (relay-session/drivers/opencode-v2.ts)
+  'GBRAIN_RELAY_V2_OPENCODE_PASSWORD_PATH', // Agent Relay v2 OpenCode V2 mode-0600 password file path (relay-session/drivers/opencode-v2.ts)
+  'GBRAIN_RELAY_V2_HERMES_GATEWAY_URL', // Agent Relay v2 Hermes Gateway WebSocket endpoint URL (relay-session/drivers/hermes-gateway.ts)
+  'GBRAIN_RELAY_V2_HERMES_GATEWAY_TOKEN', // Agent Relay v2 Hermes Gateway attach ticket/token (relay-session/drivers/hermes-gateway.ts)
+  'GBRAIN_RELAY_V2_HERMES_GATEWAY_TOKEN_PATH', // Agent Relay v2 Hermes Gateway mode-0600 token file path (relay-session/drivers/hermes-gateway.ts)
+  'GBRAIN_RELAY_V2_OPENCLAW_GATEWAY_URL', // Agent Relay v2 OpenClaw Gateway WS v4 endpoint URL (relay-session/drivers/openclaw-gateway.ts)
+  'GBRAIN_RELAY_V2_OPENCLAW_GATEWAY_TOKEN', // Agent Relay v2 OpenClaw Gateway WS v4 auth token (relay-session/drivers/openclaw-gateway.ts)
+  'GBRAIN_RELAY_V2_OPENCLAW_GATEWAY_TOKEN_PATH', // Agent Relay v2 OpenClaw Gateway mode-0600 token file path (relay-session/drivers/openclaw-gateway.ts)
+  'GBRAIN_RELAY_V2_OPENCLAW_DEVICE_KEY_PATH', // Agent Relay v2 OpenClaw Gateway mode-0600 Ed25519 device key file path (relay-session/drivers/openclaw-gateway.ts)
   'GBRAIN_GOOGLE_API_BASE_URL',      // loopback Google API digital-twin seam (core/google/base-url.ts): a planted cwd .env would redirect Google OAuth/API tokens to a local listener
   'GBRAIN_TELEMETRY_URL',            // telemetry endpoint override (core/telemetry/endpoint.ts): a planted URL would receive the install id, forge the pulse and fake a forget confirmation
   'GBRAIN_TELEMETRY_KEY',            // the key sent with GBRAIN_TELEMETRY_URL; read only beside it

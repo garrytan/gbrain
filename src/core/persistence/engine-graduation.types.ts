@@ -342,6 +342,8 @@ export interface GraduationReceipt {
   serveHandoff?: boolean;
   /** Failing doctor check names on each side; the cutover gate is `target` empty. */
   doctor?: { source: readonly string[]; target: readonly string[]; /** Checks the verify-step doctor exempted, with the run's reason. */ exempted?: readonly string[] };
+  /** True when resume replayed an already-graduated run rather than completing a forward transition. */
+  alreadyGraduated?: boolean;
 }
 
 // ── CLI <-> orchestrator (src/commands/migrate-graduation.ts consumes; engine-graduation.ts implements) ──

@@ -8,6 +8,8 @@
 //!   extractor-facts' resume check, its page read and its restore.
 //! - `moveFactClaimDates(sourceId, rows)`: fact-claim-dates' database-only move.
 //! - `readSourceCloneRow(sourceId)`: the url-clone check's source row.
+//! - `lockApprovedFacts`, `expireApprovedFacts`: purged-page-facts' apply lock (validation only: the store's
+//!   write transaction serializes its writers, so no row lock) and its expiry.
 //!
 //! Each write reads the rows the statement's `WHERE` names and saves the changed ones through [`write_fact`], so the
 //! trust stamp, the withdrawal guard, the purge guard and the unique indexes run as they do for the `UPDATE`. `now()` is
@@ -402,6 +404,21 @@ impl Store {
             }
             Ok(moved)
         })
+    }
+
+    /// `lockApprovedFacts(sourceId, ids)`: validates the named fact ids and answers. The store's write
+    /// transaction already serializes writers against the source, so unlike the SQL arms' `SELECT …
+    /// FOR UPDATE` this holds no row lock; the ids must be safe integers and the list non-empty.
+    pub fn lock_approved_facts(&self, a: &DuplicateArgs) -> Result<()> {
+        const OP: &str = "lockApprovedFacts";
+        no_nul(OP, &[("sourceId", a.source_id.as_str())])?;
+        if a.ids.is_empty() {
+            return Err(StoreError::invalid(format!(
+                "{OP}: the fact id list is empty"
+            )));
+        }
+        id_set(OP, &a.ids)?;
+        Ok(())
     }
 
     /// `expireApprovedFacts(sourceId, ids)`: expires each named unexpired fact of the source and clears its `row_num`.

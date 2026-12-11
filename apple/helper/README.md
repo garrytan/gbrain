@@ -47,7 +47,7 @@ Any program already running as you can read the signing keychain's password, or 
 | --- | --- | --- |
 | `GET /health` | none | `ok` and `version`, nothing else |
 | `GET /v1/sources` | any token | each source: on or off, the permission it needs, its state, scope and routes; no messages |
-| `GET /v1/imessage/threads` | `read:imessage` | recent threads; `limit` (1 to 200, default 30), `include_last_message` (default true) |
+| `GET /v1/imessage/threads` | `read:imessage` | recent threads with `limit` (1 to 200, default 30) and `include_last_message` (default true). With `active_since` (ISO-8601), keyset-pages through threads with a non-reaction message at or after that time by stable key, without previews, using `limit` (default 200) and `after_key`. `meta.active_since` confirms the bound, `meta.has_more` and `meta.next_cursor` page forward, and each thread includes `first_active_rowid`, its lowest qualifying message rowid. |
 | `GET /v1/imessage/thread` | `read:imessage` | one thread's messages; one of `thread_id`, `chat_rowid` or `chat_guid`, plus `limit` (1 to 500, default 50), `since_rowid`, `since_iso`, `include_reactions` (default false) |
 | `POST /v1/imessage/send` | a send key (`GBrain-Sign`), never a token | sends one iMessage; tailnet listener only, see [Sending](#sending) |
 | `POST /v1/admin/send` | none; this Mac only | the `send-setup`, `send-key` and `send-limits` commands use it; widening asks for Touch ID |
