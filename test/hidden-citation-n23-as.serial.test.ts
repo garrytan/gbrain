@@ -27,8 +27,8 @@ function env(): Record<string, string> {
   return { ...out, HOME: home, GBRAIN_HOME: home, GBRAIN_SELF_UPGRADE_MODE: 'off', GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_SWEEP: '0' };
 }
 
-async function cli(args: string[], stdin?: string) {
-  const proc = Bun.spawn(['bun', 'run', CLI, ...args], { cwd: root, env: env(), stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
+async function cli(args: string[], stdin?: string, extra: Record<string, string> = {}) {
+  const proc = Bun.spawn(['bun', 'run', CLI, ...args], { cwd: root, env: { ...env(), ...extra }, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { stdout, stderr, exitCode };
 }
@@ -80,5 +80,21 @@ describe('local --as <member> keeps a hidden citation bullet out of the preview'
       as: { secret: false, open: false, added: true, date: false },
       plain: { secret: true, open: false, added: true, date: true },
     });
+  }, 180_000);
+
+  test('V3: get --as shows the page the way get_page shows the member (no hidden bullet); the operator reads it whole', async () => {
+    const as = await cli(['get', N23.POINTER_PAGE, '--as', N23.MEMBER]);
+    const enforced = await cli(['get', N23.POINTER_PAGE], undefined, { GBRAIN_ENFORCED_MEMBER: N23.MEMBER });
+    const plain = await cli(['get', N23.POINTER_PAGE]);
+    expect([as.exitCode, enforced.exitCode, plain.exitCode]).toEqual([0, 0, 0]);
+    const member = { secret: false, open: true, added: false, date: false };
+    expect({ as: view(as), enforced: view(enforced), plain: view(plain) }).toEqual({ as: member, enforced: member, plain: { secret: true, open: true, added: false, date: true } });
+  }, 180_000);
+
+  test('V3: get --as --json drops the hidden bullet from the body and the timeline too', async () => {
+    const as = await cli(['get', N23.POINTER_PAGE, '--as', N23.MEMBER, '--json']);
+    const plain = await cli(['get', N23.POINTER_PAGE, '--json']);
+    expect([as.exitCode, plain.exitCode]).toEqual([0, 0]);
+    expect({ as: view(as), plain: view(plain) }).toEqual({ as: { secret: false, open: true, added: false, date: false }, plain: { secret: true, open: true, added: false, date: true } });
   }, 180_000);
 });
