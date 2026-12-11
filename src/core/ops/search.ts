@@ -850,7 +850,7 @@ const search: Operation = {
       ...searchOpts, anyWordFill: true, onMeta: (m) => { capturedMeta = withheldHybridMeta(m, kwWithheld); }, explain: p.explain === true, explainTarget: explainPrep?.trace,
     }).finally(searchDone.resolve);
     const opStages = async (hits: SearchResult[], first: boolean) => {
-      const capped = capVectorOnlyPages(hits, pageCap);
+      const capped = capVectorOnlyPages(await withoutHiddenCitationHits(ctx, p, hits), pageCap); // carbon 8c: aliases, fan-out and the page cap read the rows a reader may see
       const primary = capped.rows;
       const declarations = new DeclarationMemo();
       const fanned = offset === 0
@@ -881,7 +881,7 @@ const search: Operation = {
 function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryText: string, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators }: { pageCap: Parameters<typeof capVectorOnlyPages>[1];
   timings: SearchTimings; querySourceScope: SourceScope; excludePrivate: boolean; types?: string[]; where?: ReturnType<typeof whereOpParam>; plan: EvidencePlan | null; queryEmbedding: Float32Array | null; resolving: ReturnType<typeof startEntityResolution>; operators: ParsedQueryOperators }) {
   return async (hits: SearchResult[], first: boolean) => {
-    const { rows: primaryRows, meta: pageCapMeta } = capVectorOnlyPages(hits, pageCap);
+    const { rows: primaryRows, meta: pageCapMeta } = capVectorOnlyPages(await withoutHiddenCitationHits(ctx, p, hits), pageCap); // carbon 8c
     const declarations = new DeclarationMemo();
     const fanned = await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primaryRows, queryText, { ...querySourceScope, excludePrivate },
       { excludePrivate, requireSafeChunks: ctx.remote !== false, ...(types ? { types } : {}), ...querySourceScope }, () => declarations.scan(primaryRows, queryText), resolving));
