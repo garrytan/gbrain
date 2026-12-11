@@ -28,6 +28,7 @@ import { setDeadlineTimer } from '../src/core/rust-engine/owner-ipc/timer.ts';
 import { prepareLocalIpcPath } from '../src/core/context/ipc-path.ts';
 import { withReadDeadline } from '../src/core/read-deadline.ts';
 import { requestSignal } from '../src/core/request-signal.ts';
+import { withStoredSlug } from '../src/core/utils.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { CODES } from '../src/core/error-registry.ts';
 import { rawSession } from './helpers/owner-ipc-raw.ts';
@@ -175,6 +176,7 @@ describe('frame rules on the owner', () => {
 async function rawOwner(dir: string, helloFrame: Frame, answer: (frame: Frame) => Frame, delayMs = 0) {
   const socketPath = prepareLocalIpcPath(join(dir, 'raw-owner.sock'), true);
   const sockets = new Set<net.Socket>();
+  const frames: Frame[] = [];
   const server = net.createServer(socket => {
     sockets.add(socket);
     socket.on('error', () => {});
@@ -187,13 +189,17 @@ async function rawOwner(dir: string, helloFrame: Frame, answer: (frame: Frame) =
         if (!line) continue;
         const frame = JSON.parse(line) as Frame;
         if (frame.t === 'hello') socket.write(JSON.stringify(helloFrame) + '\n');
-        else if (frame.t === 'call') setTimeout(() => { if (!socket.destroyed) socket.write(JSON.stringify(answer(frame)) + '\n'); }, delayMs);
+        else if (frame.t === 'call') {
+          frames.push(frame);
+          setTimeout(() => { if (!socket.destroyed) socket.write(JSON.stringify(answer(frame)) + '\n'); }, delayMs);
+        }
       }
     });
   });
   await new Promise<void>(resolve => server.listen(socketPath, () => resolve()));
   return {
     socketPath,
+    frames,
     close: () => new Promise<void>(resolve => { for (const s of sockets) s.destroy(); server.close(() => resolve()); }),
   };
 }
@@ -294,6 +300,30 @@ describe('frame rules on the client', () => {
       await Bun.sleep(100);
       expect(connection.closed).toBe(false);
       expect(await engine.getConfig('b')).toBe('fine');
+    } finally {
+      close();
+      await owner.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // EMBER-mu-1c N7: the owner socket checks no stored-slug claim, so a write the scope reaches is refused before it is sent
+  // (sent unscoped, it would land on another spelling), and no frame carries the scope.
+  test('a write under a stored-slug scope is refused before it is sent; other calls go without the scope', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-owner-frames-s-'));
+    const owner = await rawOwner(dir, ownerHello(), f => ({ t: 'result', id: f.id, ok: true, value: encodeValue({ slug: 'sent' }) }));
+    const connection = await connectOwner(owner.socketPath);
+    const engine = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
+    const close = installOwnerClient(engine, connection);
+    const input = { type: 'note', title: 'New', compiled_truth: 'New.', timeline: '' };
+    try {
+      const outcome = await withStoredSlug('Notes/Cap', async () => ({
+        put: await engine.putPage('Notes/Cap', input as never, { sourceId: 'default' } as never).then(() => 'sent', e => (e as OperationError).code),
+        other: await engine.putPage('Notes/Other', input as never, { sourceId: 'default' } as never).then(() => 'sent', e => (e as OperationError).code),
+        read: await engine.getConfig('a').then(() => 'sent', e => (e as OperationError).code),
+      }));
+      expect({ outcome, sent: owner.frames.map(f => [f.member, 'stored_slug' in f]) })
+        .toEqual({ outcome: { put: 'engine_capability_missing', other: 'sent', read: 'sent' }, sent: [['putPage', false], ['getConfig', false]] });
     } finally {
       close();
       await owner.close();
