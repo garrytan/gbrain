@@ -369,7 +369,7 @@ export function crossEntityDuplicateNotice(opts: {
   const kindLabel = opts.matches.every(m => m.match === 'exact') ? 'matching' : 'near-identical';
   const unsafeForget = opts.matches.some(m => m.withdrawalCoversSurvivor === true || (m.match === 'exact' && (!m.entitySlug || !opts.savedEntity)));
   const actionHint = unsafeForget
-    ? 'Keep both if they belong to separate subjects; do not run forget(id) on an entity-less or unbacked exact match because its withdrawal applies source-wide and would expire the other copy too.'
+    ? 'Keep both if they belong to separate subjects; do not run forget(id) on this exact match because its withdrawal subject also covers the other copy and would expire both.'
     : 'Keep both if they belong to separate subjects, or retire a duplicate with forget(id) (replaces applies only within the same entity).';
   const dedupeKey = [opts.sourceId, String(opts.savedId), String(first.id)].join('\0');
   return {

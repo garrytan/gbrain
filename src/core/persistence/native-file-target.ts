@@ -53,6 +53,12 @@ function walkNativeFileTarget(
         const errCode = (error as NodeJS.ErrnoException).code;
         if (errCode === 'ENAMETOOLONG') {
           if (!opts.allowAbsentOverlong || Buffer.byteLength(name) <= maxNameBytes) throw fileNameTooLong();
+          // Confirm the overlong entry does not exist in the already-verified parent directory
+          // (handles APFS multibyte names >255 UTF-8 bytes when full path also exceeds PATH_MAX).
+          let dirEntries: string[];
+          try { dirEntries = readdirSync(parent); } catch { throw fileNameTooLong(); }
+          const normName = name.normalize('NFC');
+          if (dirEntries.some(entry => entry === name || entry.normalize('NFC') === normName)) throw fileNameTooLong();
           absent = true;
           hitNameTooLong = true;
           break;
@@ -144,13 +150,22 @@ export async function resolvePreparedFileTarget(
   bindingRoot: string,
   sourceRoot: string,
   target: string,
-  deleteAbsentOverlong?: { checkHeadAbsent?: () => Promise<boolean>; onAbsentOverlong?: (relPath: string) => void },
+  deleteAbsentOverlong?: { checkHeadAbsent?: () => Promise<boolean>; onAbsentOverlong?: (relPath: string, verifyStillAbsent: () => Promise<boolean>) => void },
 ): Promise<string | null> {
   if (!deleteAbsentOverlong) return nativeFileTarget(bindingRoot, target);
   const resolved = resolveDeleteFileTarget(bindingRoot, sourceRoot, target);
   if (!resolved.absentOverlong) return resolved.path;
   if (deleteAbsentOverlong.checkHeadAbsent && !(await deleteAbsentOverlong.checkHeadAbsent())) throw fileNameTooLong();
-  deleteAbsentOverlong.onAbsentOverlong?.(resolved.relPath);
+  const verifyStillAbsent = async (): Promise<boolean> => {
+    try {
+      const recheck = resolveDeleteFileTarget(bindingRoot, sourceRoot, target);
+      if (!recheck.absentOverlong) return false;
+      if (deleteAbsentOverlong.checkHeadAbsent && !(await deleteAbsentOverlong.checkHeadAbsent())) return false;
+      return true;
+    // silent-read-ok: fail-closed publication recheck returns false so purge refuses on any error
+    } catch { return false; }
+  };
+  deleteAbsentOverlong.onAbsentOverlong?.(resolved.relPath, verifyStillAbsent);
   return null;
 }
 

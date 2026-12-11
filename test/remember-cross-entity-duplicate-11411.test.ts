@@ -314,7 +314,7 @@ for (const backend of testBackends()) describe(`[${backend}] #11411: remember cr
       const wildcardNotice = localWarn.notices.find(n => n.code === 'cross_entity_duplicate');
       expect(wildcardNotice).toBeDefined();
       expect(wildcardNotice!.why).toContain('do not run forget(id)');
-      expect(wildcardNotice!.why).toContain('source-wide');
+      expect(wildcardNotice!.why).toContain('withdrawal subject');
 
       // #7 (Astra): >5 newer out-of-prefix exact matches must NOT hide an older in-prefix match before LIMIT.
       const prefixLimitClaim = 'Deploys staging every Wednesday morning.';
@@ -355,6 +355,51 @@ for (const backend of testBackends()) describe(`[${backend}] #11411: remember cr
       expect(scopedLimitNotice).toBeDefined();
       expect(scopedLimitNotice!.why).toContain(`fact #${inPrefix.id}`);
       expect(scopedLimitNotice!.why).not.toContain('people/other-');
+
+      // #1 (Astra): write-only OAuth client (read grant excludes write source) must NOT receive a duplicate notice.
+      const writeOnlyRemote = withNotices(ctx, {
+        remote: true,
+        auth: {
+          token: 'fixture',
+          clientId: 'write-only-client',
+          scopes: ['read', 'write'],
+          allowedSources: ['other-read-source'],
+          sourceId: 'default',
+        },
+      });
+      const rWriteOnly = await callOp(writeOnlyRemote.ctx, 'remember', {
+        fact: prefixLimitClaim,
+        entity: 'projects/write-only-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'remote write-only session, 2026-12-10',
+      });
+      expect(rWriteOnly.status).toBe('inserted');
+      expect(writeOnlyRemote.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      // #6 (Astra): replaying an existing request_id must NOT re-emit live duplicate cleanup advice.
+      const replayReqId = randomUUID();
+      const firstSave = withNotices(ctx, { remote: false });
+      const rOrig = await callOp(firstSave.ctx, 'remember', {
+        request_id: replayReqId,
+        fact: prefixLimitClaim,
+        entity: 'projects/replay-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'local replay test, 2026-12-10',
+      });
+      expect(rOrig.status).toBe('inserted');
+      expect(firstSave.notices.filter(n => n.code === 'cross_entity_duplicate')).toHaveLength(1);
+      const replayCall = withNotices(ctx, { remote: false });
+      await callOp(replayCall.ctx, 'remember', {
+        request_id: replayReqId,
+        fact: prefixLimitClaim,
+        entity: 'projects/replay-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'local replay test, 2026-12-10',
+      });
+      expect(replayCall.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
     }, { databaseUrl });
   }, 120_000);
 });
@@ -387,6 +432,6 @@ describe('#11411: crossEntityDuplicateNotice formatting', () => {
       matches: [{ id: 11, entitySlug: null, match: 'exact', withdrawalCoversSurvivor: true }],
     });
     expect(unsafeNotice.why).toContain('do not run forget(id)');
-    expect(unsafeNotice.why).toContain('source-wide');
+    expect(unsafeNotice.why).toContain('withdrawal subject');
   });
 });

@@ -232,22 +232,22 @@ describe('#11404: isHeadPathAbsent fail-closed git check', () => {
   test('fails closed on whole-path PATH_MAX ENAMETOOLONG when every individual component is <= 255 bytes', () => {
     const root = mkdtempSync(join(tmpdir(), 'gbrain-11404-pathmax-'));
     try {
-      // Create nested real directories approaching Linux 4096-byte PATH_MAX while every component is 200 bytes (<= 255).
+      // Build nested 200-byte (<= 255) directories up to the current platform's PATH_MAX
+      // (1024 B on macOS, 4096 B on Linux) so setup never fails on Darwin while still tripping
+      // whole-path ENAMETOOLONG on a legal-length component.
       let cur = root;
       const seg = 'a'.repeat(200);
-      for (let i = 0; i < 19; i++) {
-        cur = join(cur, seg);
-        mkdirSync(cur);
+      for (let i = 0; i < 30; i++) {
+        const next = join(cur, seg);
+        try {
+          mkdirSync(next);
+          cur = next;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENAMETOOLONG') break;
+          throw err;
+        }
       }
-      // Push absolute path past 4096 bytes so lstatSync hits ENAMETOOLONG on a <=255-byte component.
-      const pathMaxTarget = join(cur, 'b'.repeat(200), 'c'.repeat(200), 'leaf.md');
-      let probeCur = cur;
-      while (Buffer.byteLength(join(probeCur, 'leaf.md')) <= 4096) {
-        probeCur = join(probeCur, 'd'.repeat(200));
-        try { mkdirSync(probeCur); } catch { break; }
-      }
-      const deepTarget = join(probeCur, 'e'.repeat(200), 'leaf.md');
-      void pathMaxTarget;
+      const deepTarget = join(cur, 'b'.repeat(200), 'c'.repeat(200), 'leaf.md');
       const err = expectOpError(() => resolveNativeFileTargetForDelete(root, deepTarget));
       expect(err.code).toBe('invalid_params');
       expect(err.detail).toBe('file_name_too_long');

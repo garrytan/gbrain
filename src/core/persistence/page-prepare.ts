@@ -482,7 +482,7 @@ async function segmentedFileMatches(engine: BrainEngine, slug: string, bytes: By
 export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'worktree_id' | 'slug'> & Partial<Pick<WriteRequest, 'sequence' | 'source_incarnation' | 'intent'>> & { id?: string | number; operation?: string }, snapshot: PageSnapshot | null,
   content: string | Uint8Array | StreamedFileContent | null, hostId?: string, options: { allowMissing?: boolean; deleting?: boolean; capture?: { path: string; hash: string }; activePack?: ParseOpts['activePack']; remote?: boolean;
     /** #6368: a tombstone purge whose file matches these sync.exclude globs (relative to the source root) owns no file. */
-    excludeTombstone?: { patterns: string[]; onExcluded: (path: string) => void; onAbsentOverlong?: () => void };
+    excludeTombstone?: { patterns: string[]; onExcluded: (path: string) => void; onAbsentOverlong?: (verify: () => Promise<boolean>) => void };
     /** #7130: a new page's put_page/capture whose file target .gitignore excludes publishes database-only instead. */
     newPageIgnoredDatabaseOnly?: boolean;
     /** #6517: a delete whose file another live page of the source records owns no file; the census target and claimants are reported. */
@@ -529,7 +529,7 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     ?? (capturedPath ? join(root, capturedPath) : snapshot ? slugPathFile(root, row.slug, await scannerSlugRootMode(engine, row.source_id, root)) : join(root, `${row.slug}.md`));
   if (isWindowsColonTarget(relative(root, candidate))) { if (!options.allowMissing && publishesDatabaseOnly(root, row.slug, snapshot)) return undefined; throw colonSlugWindowsRefusal(row.slug, row.source_id); }
   const path = await resolvePreparedFileTarget(binding.local_path, root, candidate, options.deleting === true && content === null && options.allowMissing === true
-    ? { checkHeadAbsent: binding.canonical_git === true ? () => isHeadPathAbsent(root, candidate) : undefined, onAbsentOverlong: rel => { options.excludeTombstone?.onAbsentOverlong?.(); if (options.excludeTombstone && snapshot && unimportedBySync(rel, options.excludeTombstone.patterns)) options.excludeTombstone.onExcluded(rel); } } : undefined);
+    ? { checkHeadAbsent: binding.canonical_git === true ? () => isHeadPathAbsent(root, candidate) : undefined, onAbsentOverlong: (rel, verify) => { options.excludeTombstone?.onAbsentOverlong?.(verify); if (options.excludeTombstone && snapshot && unimportedBySync(rel, options.excludeTombstone.patterns)) options.excludeTombstone.onExcluded(rel); } } : undefined);
   if (path === null) return undefined;
   if (!isWriteTargetContained(path, root)) throw opError('source_changed', 'The canonical file target is outside its registered source.',
     `The file of ${row.slug} resolves outside source ${row.source_id}'s registered root (a symlinked directory or a moved checkout), so nothing was written. Inspect the owner before resubmitting; how to repair the checkout is the user's decision.`,
@@ -756,12 +756,12 @@ export async function pageDatabaseOnlyPublication(engine: SqlEngine, row: WriteR
  * live page), so every delete runs the metafile check and publishes database-only; sync.exclude still applies to tombstone purges only.
  */
 async function prepareDeleteFileTarget(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, purge: boolean,
-  options: Parameters<typeof prepareFileTarget>[5]): Promise<{ file: PreparedMutation['file']; excludedPath: string | null; shared: SharedOrigin | null; absentOverlong: boolean }> {
-  let excludedPath: string | null = null, shared: SharedOrigin | null = null, absentOverlong = false;
+  options: Parameters<typeof prepareFileTarget>[5]): Promise<{ file: PreparedMutation['file']; excludedPath: string | null; shared: SharedOrigin | null; verifyAbsentOverlong: (() => Promise<boolean>) | null }> {
+  let excludedPath: string | null = null, shared: SharedOrigin | null = null, verifyAbsentOverlong: (() => Promise<boolean>) | null = null;
   const patterns = purge && snapshot.page.deleted_at != null ? await syncExcludePatterns(engine) : [];
-  const file = await prepareFileTarget(engine, row, snapshot, null, undefined, { ...options, excludeTombstone: { patterns, onExcluded: (path: string) => { excludedPath = path; }, onAbsentOverlong: () => { absentOverlong = true; } },
+  const file = await prepareFileTarget(engine, row, snapshot, null, undefined, { ...options, excludeTombstone: { patterns, onExcluded: (path: string) => { excludedPath = path; }, onAbsentOverlong: v => { verifyAbsentOverlong = v; } },
     sharedOrigin: { onShared: value => { shared = value; } } });
-  return { file, excludedPath, shared, absentOverlong };
+  return { file, excludedPath, shared, verifyAbsentOverlong };
 }
 
 /** #6517: the recorded-origin census of a delete's file (file-claims.ts) and the other live pages that record it. */
@@ -834,7 +834,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   // Tombstones still own their recorded artifact. Purge always attempts its
   // removal before the guarded hard-delete and receipt commit; failure rolls
   // back to the prior row, and replay survives the eventual absence of that row.
-  const { file, excludedPath, shared, absentOverlong } = await prepareDeleteFileTarget(engine, row, snapshot, purge, { allowMissing: purge || options.allowMissingFile, deleting: true, activePack: options.activePack, remote: row.authority.remote });
+  const { file, excludedPath, shared, verifyAbsentOverlong } = await prepareDeleteFileTarget(engine, row, snapshot, purge, { allowMissing: purge || options.allowMissingFile, deleting: true, activePack: options.activePack, remote: row.authority.remote });
   // #6517: an owner purge tombstones content hashes source-wide, so a page whose file another live page records is only
   // soft-deleted. #7311: the retention purge of such a tombstone tombstones nothing, so it removes the row database-only.
   const sharedRetention = shared !== null && purge && p.retention === true && snapshot.page.deleted_at != null;
@@ -851,7 +851,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   // from the file's absence waits for the sync that restores it; a person's tombstone is removed database-only and the file stays.
   // A person's delete that made this tombstone and never removed its file (`write_through.written: false`: another live page
   // shared it, the source was unbound, ...) still has the purge finish that removal. Publication re-checks, so a commit made after preparation is kept too.
-  const retentionFile = purge && p.retention === true && snapshot.page.deleted_at != null && (!!file || absentOverlong) && !shared && excludedPath === null;
+  const retentionFile = purge && p.retention === true && snapshot.page.deleted_at != null && (!!file || !!verifyAbsentOverlong) && !shared && excludedPath === null;
   const committedNow = async (exec: BrainEngine) => await originCommitted(exec, row.source_id, snapshot.page.source_path)
     && (await exec.executeRaw(`SELECT 1 FROM persistence_requests r JOIN pages p ON p.id=$3 WHERE r.source_id=$1 AND r.slug=$2 AND (r.page_id IS NULL OR r.page_id=$3)
       AND r.operation='delete_page' AND r.state='committed' AND r.outcome->'write_through'->>'written'='false' AND NOT ${syncDeleteOrigin('p')}
@@ -905,8 +905,9 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     ...(excludedPath !== null ? { databaseOnlyReason: 'sync_excluded' as const } : {}), ...(shared ? { databaseOnlyReason: 'shared_origin' as const } : {}),
     ...(committedFile ? { databaseOnlyReason: 'committed_file' as const } : {}),
     ...(shared ? { validate: async (tx: BrainEngine) => { prepared.databaseOnlyWarning = await validateSharedOrigin(tx, row, shared, sharedRetention); } } : {}),
-    ...(retentionFile && !committedFile ? { validate: async (tx: BrainEngine) => {
-      if (await committedNow(tx)) throw pageRefusal('revision_conflict', 'The page\'s file was committed while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row,
+    ...((retentionFile && !committedFile) || verifyAbsentOverlong ? { validate: async (tx: BrainEngine) => {
+      if (verifyAbsentOverlong && !(await verifyAbsentOverlong())) throw pageRefusal('revision_conflict', 'The overlong file reappeared before publication, so the purge left the page alone; retry after removing the file.', row, `Page ${row.slug}'s file reappeared in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
+      if (retentionFile && !committedFile && await committedNow(tx)) throw pageRefusal('revision_conflict', 'The page\'s file was committed while the retention purge was prepared, so the purge left the page and the file alone; the next run re-reads it.', row,
         `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
     } } : {}),
     apply: async tx => {

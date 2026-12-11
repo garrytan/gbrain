@@ -9,20 +9,26 @@
  * Design invariants:
  * - Fail-safe: any DB or vector error returns `[]` and never fails `remember`.
  * - Privacy- and eligibility-safe: applies `projectionEligibleSql` (hiding
- *   deleted-page, quarantined, needs_rederive, and below-min-trust facts) plus
- *   `privateFactFilterForReader` (including `privateEntityFilterForCaller` even
- *   on member-page saves), `remoteProvenanceFloorSql`, `onOwnedMemoryPageSql`,
- *   and SQL-level `slugPrefixes` filtering before LIMIT.
- * - Safe withdrawal guidance: flags exact matches where either copy has a
- *   source-wide withdrawal subject (`*`, entity-less or unbacked bare name) so
- *   the notice never recommends a `forget(id)` that would expire the survivor.
+ *   deleted-page, quarantined, needs_rederive, and below-min-trust facts),
+ *   `privateFactFilterForReader` / `privateEntityFilterForCaller`,
+ *   `remoteProvenanceFloorSql`, `onOwnedMemoryPageSql`, and SQL-level
+ *   `slugPrefixes` filtering before LIMIT.
+ * - Safe withdrawal guidance: flags exact matches where forgetting either copy
+ *   shares or wildcards the other copy's withdrawal subject (entity-less,
+ *   unbacked bare name, or same owned member page) so the notice never
+ *   recommends a `forget(id)` that would expire both copies.
  */
 import type { BrainEngine } from '../engine.ts';
 import { factWithdrawalSubjectSql, onOwnedMemoryPageSql, withdrawalCoversFactSql } from '../access/member-facts.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { normalizeSlugPrefix, slugUnderBoundPrefixes } from '../ops/context.ts';
-import { privateFactFilterForReader, remoteProvenanceFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import {
+  privateEntityFilterForCaller,
+  privateFactFilterForReader,
+  remoteProvenanceFloorSql,
+  resolveExcludePrivatePages,
+} from '../search/private-visibility.ts';
 import { parseEmbedding } from '../utils.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { claimsDivergeWithVeto, NEAR_DUPLICATE_THRESHOLD } from './capture-dedup.ts';
@@ -34,7 +40,7 @@ export interface CrossEntityDuplicateMatch {
   id: number;
   entitySlug: string | null;
   match: 'exact' | 'near_duplicate';
-  /** True when forgetting an exact match (or the saved row) writes subject='*' and would also expire the survivor. */
+  /** True when forgetting an exact match (or the saved row) covers both copies' withdrawal subject. */
   withdrawalCoversSurvivor?: boolean;
 }
 
@@ -55,8 +61,7 @@ interface CandidateRow {
   entity_slug: string | null;
   source_markdown_slug: string | null;
   fact: string;
-  source_wide_withdrawal?: boolean;
-  saved_source_wide?: boolean;
+  withdrawal_covers_survivor?: boolean;
   embedding?: unknown;
 }
 
@@ -94,11 +99,11 @@ function buildVisibilityClause(opts: {
   let paramIdx = opts.nextParam;
 
   if (opts.memberPageSlug) {
+    // Member-page saves read only the member's own page while still enforcing entity-page restrictions.
     parts.push(`AND f.source_markdown_slug = $${paramIdx++}`);
     params.push(opts.memberPageSlug);
     if (opts.remote) {
-      parts.push(`AND ${privateFactFilterForReader('f', true)}`);
-      if (opts.excludePrivate) parts.push(`AND ${remoteProvenanceFloorSql('f')}`);
+      parts.push(`AND ${privateEntityFilterForCaller('f', true)}`);
     }
   } else {
     parts.push(`AND NOT ${onOwnedMemoryPageSql('f')}`);
@@ -128,6 +133,14 @@ const NOT_WITHDRAWN_SQL = `NOT EXISTS (
     AND ${withdrawalCoversFactSql('w', 'f')}
 )`;
 
+const SAVED_ROW_ACTIVE_SQL = `EXISTS (
+  SELECT 1 FROM facts sf
+  WHERE sf.id = $2
+    AND sf.source_id = $1
+    AND sf.expired_at IS NULL
+    AND (sf.valid_until IS NULL OR sf.valid_until > now())
+)`;
+
 export async function findCrossEntityDuplicates(
   engine: BrainEngine,
   opts: CrossEntityDuplicateLookupOpts,
@@ -150,11 +163,15 @@ export async function findCrossEntityDuplicates(
 
     const exactRows = await engine.executeRaw<CandidateRow>(
       `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact,
-              (${factWithdrawalSubjectSql('f')} = '*') AS source_wide_withdrawal,
-              EXISTS (SELECT 1 FROM facts sf WHERE sf.id = $2 AND sf.source_id = $1 AND ${factWithdrawalSubjectSql('sf')} = '*') AS saved_source_wide
+              ((${factWithdrawalSubjectSql('f')} = '*') OR EXISTS (
+                SELECT 1 FROM facts sf
+                WHERE sf.id = $2 AND sf.source_id = $1
+                  AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('f')})
+              )) AS withdrawal_covers_survivor
        FROM facts f
        WHERE f.source_id = $1
          AND f.id != $2
+         AND ${SAVED_ROW_ACTIVE_SQL}
          AND f.entity_slug IS DISTINCT FROM $3
          AND f.expired_at IS NULL
          AND (f.valid_until IS NULL OR f.valid_until > now())
@@ -174,14 +191,16 @@ export async function findCrossEntityDuplicates(
       const id = Number(row.id);
       if (seen.has(id)) continue;
       seen.add(id);
-      const withdrawalCoversSurvivor = row.source_wide_withdrawal === true || row.saved_source_wide === true;
+      const withdrawalCoversSurvivor = row.withdrawal_covers_survivor === true;
       matches.push({ id, entitySlug: row.entity_slug, match: 'exact', ...(withdrawalCoversSurvivor ? { withdrawalCoversSurvivor: true } : {}) });
     }
     if (matches.length >= 3) return matches;
 
     // Semantic near-identical check (reuses the saved row's stored embedding; zero extra provider calls).
     const [savedRow] = await engine.executeRaw<{ embedding: unknown; embedding_model: string | null }>(
-      'SELECT embedding, embedding_model FROM facts WHERE id = $1 AND source_id = $2',
+      `SELECT embedding, embedding_model FROM facts
+       WHERE id = $1 AND source_id = $2
+         AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())`,
       [opts.savedId, opts.sourceId],
     );
     const savedEmbedding = parseEmbedding(savedRow?.embedding);
@@ -206,6 +225,7 @@ export async function findCrossEntityDuplicates(
        FROM facts f
        WHERE f.source_id = $1
          AND f.id != $2
+         AND ${SAVED_ROW_ACTIVE_SQL}
          AND f.entity_slug IS DISTINCT FROM $3
          AND f.expired_at IS NULL
          AND (f.valid_until IS NULL OR f.valid_until > now())
