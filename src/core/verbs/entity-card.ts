@@ -204,6 +204,8 @@ export interface EntityCardResult {
   text_mentions?: TextMentions;
   /** #7160: on a miss, the name matched several entity pages as a variant (listed in suggestions); pick one rather than create a page. */
   ambiguous?: true;
+  /** Internal marker: exact matches existed but every one was quarantined/withheld; callers must not fall back to keyword search. */
+  withheld?: true;
   /** #6723: the source of the resolved page (absent on a miss). */
   source_id?: string;
   /** A lookup read failed (`entity_lookup_failed`): a miss or a hit here is not proof the entity is absent or the best match. */
@@ -478,6 +480,7 @@ export async function selectAcrossSources(
   opts: { omitQuarantined?: boolean; scopes?: Map<string, Promise<EntityLookupScope>>; variants?: boolean; degraded?: DegradedStageEntry[] } = {},
 ): Promise<{ sourceId: string; scope: EntityLookupScope; selected: EntityCandidates }> {
   let first: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
+  let firstWithheld: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
   const variantHits: Array<{ sourceId: string; scope: EntityLookupScope; selected: Extract<EntityCandidates, { kind: 'hit' }> }> = [];
   let variantAmbiguous = false;
   for (const sourceId of sources) {
@@ -488,6 +491,7 @@ export async function selectAcrossSources(
     if (selected.kind === 'hit' && !selected.match) return { sourceId, scope, selected };
     if (selected.kind === 'hit') variantHits.push({ sourceId, scope, selected });
     if (selected.kind === 'miss' && selected.ambiguous) variantAmbiguous = true;
+    if (selected.kind === 'withheld') firstWithheld ??= { sourceId, scope, selected };
     first ??= { sourceId, scope, selected };
   }
   if (variantHits.length === 1 && !variantAmbiguous) return variantHits[0]!;
@@ -496,7 +500,7 @@ export async function selectAcrossSources(
     const rest = first.selected.kind === 'miss' ? first.selected.suggestions : [];
     return { ...first, selected: { kind: 'miss', ambiguous: true, suggestions: [...hitSuggestions, ...rest].slice(0, SUGGESTION_CAP) } };
   }
-  return first!;
+  return firstWithheld ?? first!;
 }
 
 export async function buildEntityCard(
@@ -515,7 +519,7 @@ export async function buildEntityCard(
   const { sourceId: hitSource, scope, selected } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants, degraded: lookupDegraded });
   // A failed lookup read rides every outcome below: the caller must not read a miss (or the best of what was read) as final.
   const degraded = lookupDegraded.length ? { degraded: lookupDegraded } : {};
-  if (selected.kind === 'withheld') return { found: false, suggestions: [], ...degraded };
+  if (selected.kind === 'withheld') return { found: false, suggestions: [], withheld: true, ...degraded };
   if (selected.kind === 'miss') {
     const ambiguous = selected.ambiguous ? { ambiguous: selected.ambiguous } : {};
     if (!opts.includeReferences) return { found: false, suggestions: selected.suggestions, ...ambiguous, ...degraded };
