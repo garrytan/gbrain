@@ -11,6 +11,7 @@ import { resolveReadEligibility, type ReadEligibility } from '../eligibility/pol
 import { admitsTrust } from '../trust/tier.ts';
 import { fenceTranscriptText, isQuotedPageType, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingPage } from '../search/operator-meetings.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 
 /**
  * #6259: how a get_page reader sees a page the content-quality gate hid as junk.
@@ -38,10 +39,10 @@ const quarantinedReads = createAuditWriter<{ ts: string; slug: string; source_id
 
 
 /** get_page's read of a quarantined page: its view for this caller (null when not quarantined), with the safety notice emitted. */
-export function readQuarantined(ctx: Pick<OperationContext, 'remote' | 'auth' | 'emitNotice'>, page: Pick<Page, 'slug' | 'frontmatter' | 'source_id'>, includeQuarantined: boolean): QuarantinedView | null {
+export function readQuarantined(ctx: Pick<OperationContext, 'remote' | 'applyRemoteReadPolicy' | 'auth' | 'emitNotice'>, page: Pick<Page, 'slug' | 'frontmatter' | 'source_id'>, includeQuarantined: boolean): QuarantinedView | null {
   const scopes = ctx.auth?.scopes ?? [];
   const authorized = hasScope(scopes, 'admin') || hasScope(scopes, MEMORY_CONFIRM_SCOPE);
-  const view = quarantinedView(page, { remote: ctx.remote !== false, admin: authorized, includeQuarantined });
+  const view = quarantinedView(page, { remote: appliesHiddenCitationPolicy(ctx), admin: authorized, includeQuarantined });
   if (view) ctx.emitNotice?.(pageQuarantinedNotice(page.slug, view, 'read'));
   if (view?.body_enveloped) quarantinedReads.log({ slug: page.slug, source_id: page.source_id, client_id: ctx.auth?.clientId ?? '', reason: view.reason });
   return view;
@@ -52,12 +53,12 @@ export function readQuarantined(ctx: Pick<OperationContext, 'remote' | 'auth' | 
  * live page nor that edition is quarantined. A remote reader gets no body for such an edition, as get_page keeps the
  * live body; the notice is emitted once per read.
  */
-export function historyQuarantine(ctx: Pick<OperationContext, 'remote' | 'auth' | 'emitNotice'>, live: Pick<Page, 'slug' | 'frontmatter' | 'source_id'>): (frontmatter: Record<string, unknown> | null | undefined) => QuarantinedView | null {
+export function historyQuarantine(ctx: Pick<OperationContext, 'remote' | 'applyRemoteReadPolicy' | 'auth' | 'emitNotice'>, live: Pick<Page, 'slug' | 'frontmatter' | 'source_id'>): (frontmatter: Record<string, unknown> | null | undefined) => QuarantinedView | null {
   let noticed = false;
   return frontmatter => {
     const page = isQuarantined(live.frontmatter as Record<string, unknown> | null) ? live : isQuarantined(frontmatter) ? { ...live, frontmatter: frontmatter! } : null;
     if (!page) return null;
-    if (noticed) return quarantinedView(page, { remote: ctx.remote !== false, admin: false, includeQuarantined: false });
+    if (noticed) return quarantinedView(page, { remote: appliesHiddenCitationPolicy(ctx), admin: false, includeQuarantined: false });
     noticed = true;
     return readQuarantined(ctx, page, false);
   };
@@ -67,8 +68,8 @@ export function historyQuarantine(ctx: Pick<OperationContext, 'remote' | 'auth' 
  * #8042: an untrusted reader gets a third-party page's body quoted (get_page, fetch); trusted local reads stay raw.
  * GST-687: so is a page whose trust tier is below the owner's (an agent-written note; `trust` from pageTrustForRead).
  */
-export function quotesBody(ctx: Pick<OperationContext, 'remote'>, page: Pick<Page, 'type'>, trust: Pick<TrustFields, 'trust_tier'> | undefined): boolean {
-  return ctx.remote !== false && (isQuotedPageType(page.type) || quotesTier(trust?.trust_tier));
+export function quotesBody(ctx: Pick<OperationContext, 'remote' | 'applyRemoteReadPolicy'>, page: Pick<Page, 'type'>, trust: Pick<TrustFields, 'trust_tier'> | undefined): boolean {
+  return appliesHiddenCitationPolicy(ctx) && (isQuotedPageType(page.type) || quotesTier(trust?.trust_tier));
 }
 
 /**
@@ -86,8 +87,8 @@ export function unverifiedOriginNotice(ctx: Pick<OperationContext, 'remote' | 'e
  * windows; fetch text) carry its tool-call blocks summarized, as search does. The round-trip shapes (include_content,
  * view 'markdown') and gbrain's own thin client keep the stored bytes inside the fence.
  */
-export function neutralizesBody(ctx: Pick<OperationContext, 'remote' | 'thinClient'>, page: Pick<Page, 'type'>): boolean {
-  return ctx.remote !== false && ctx.thinClient !== true && isQuotedPageType(page.type);
+export function neutralizesBody(ctx: Pick<OperationContext, 'remote' | 'applyRemoteReadPolicy' | 'thinClient'>, page: Pick<Page, 'type'>): boolean {
+  return appliesHiddenCitationPolicy(ctx) && ctx.thinClient !== true && isQuotedPageType(page.type);
 }
 
 /**
@@ -95,7 +96,7 @@ export function neutralizesBody(ctx: Pick<OperationContext, 'remote' | 'thinClie
  * operator's own notes (search/operator-meetings.ts: stored trust, source, frontmatter and body, read here) is neither
  * quoted nor summarized for its type. A page that fails any gate, or whose check fails, reads as before.
  */
-export async function resolvePageQuoteFlags(ctx: Pick<OperationContext, 'engine' | 'remote' | 'thinClient'>, page: Page, trust: TrustFields | undefined): Promise<{ quote: boolean; neutralize: boolean }> {
+export async function resolvePageQuoteFlags(ctx: Pick<OperationContext, 'engine' | 'remote' | 'applyRemoteReadPolicy' | 'thinClient'>, page: Page, trust: TrustFields | undefined): Promise<{ quote: boolean; neutralize: boolean }> {
   const quote = quotesBody(ctx, page, trust);
   if (!quote || page.type !== 'meeting' || !await isOperatorAuthoredMeetingPage(ctx.engine, page, trust)) return { quote, neutralize: neutralizesBody(ctx, page) };
   return { quote: false, neutralize: false };

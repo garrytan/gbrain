@@ -318,7 +318,7 @@ const entity: Operation = {
     const { buildEntityCard } = await import('./verbs/entity-card.ts');
     const result = await buildEntityCard(ctx.engine, walk.home, name, {
       remote: ctx.remote !== false, readerRemote: (await import('./search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx), includeReferences: true, surfaceCeiling: ctx.surfaceCeiling, sources: walk.sources, variants: p.variants !== false,
-      omitQuarantined: ctx.remote !== false, // #5575: like get_page, a remote reader never gets a quarantined page's card
+      omitQuarantined: (await import('./search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx), // #5575: like get_page, a remote reader never gets a quarantined page's card
       emitNotice: n => ctx.emitNotice?.(n),
     });
     // A failed lookup read rides _meta.retrieval.degraded: the call is marked `[gbrain degraded: entity_lookup_failed]`

@@ -10,6 +10,7 @@ import type { Operation, OperationContext } from './contract.ts';
 import { fenceTranscriptText, quotesStored, unquoteTranscriptText } from '../search/transcript-quote.ts';
 import { loadOperatorMeetingsByIds } from '../search/operator-meetings.ts';
 import { enforceClientSlugFence, readPolicyOpts } from './context.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 
@@ -87,7 +88,7 @@ const get_tags: Operation = {
       excludePrivate: policy.excludePrivate,
       liveOnly: true,
     });
-    if (ctx.remote === false || tags.length === 0) return tags;
+    if (!appliesHiddenCitationPolicy(ctx) || tags.length === 0) return tags;
     // #8384: a remote reader gets a quoted page's tags quoted, as get_page and fetch return them.
     const pages = await ctx.engine.listPageQuoteTiers({
       slug: p.slug as string, sourceIds: policy.sourceIds?.length ? policy.sourceIds : [policy.sourceId ?? 'default'] });

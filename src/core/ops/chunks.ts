@@ -90,7 +90,7 @@ const get_chunks: Operation = {
     }));
     // GST-687: an untrusted reader gets a chat page's chunks, or chunks below the owner's tier, quoted (tool calls summarized on a chat page).
     // GST-4961: a verified operator-authored meeting's chunks are not a chat page's.
-    const info = ctx.remote === false ? null : await pageQuoteInfoById(ctx.engine, stamped.map(c => c.page_id));
+    const info = !appliesHiddenCitationPolicy(ctx) ? null : await pageQuoteInfoById(ctx.engine, stamped.map(c => c.page_id));
     const chunks = info === null ? visible : visible.map(c => {
       const type = info.types.get(c.page_id);
       const own = isOperatorMeetingRow(info.operatorMeetings, { type, page_id: c.page_id, chunk_text: c.chunk_text, trust_tier: (c as { trust_tier?: unknown }).trust_tier });
