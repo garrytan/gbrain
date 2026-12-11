@@ -145,6 +145,10 @@ for (const kind of testBackends()) {
           expect(await threeWays(floor, 'get_backlinks', { slug: ALICE }, has(SECRET))).toEqual({ remote: false, as: false, local: true });
         });
 
+        test('traverse_graph: a --as preview walks no edge into a source another member owns', async () => {
+          expect(await threeWays(floor, 'traverse_graph', { slug: ALICE }, has(SECRET))).toEqual({ remote: false, as: false, local: true });
+        });
+
         test('entity_identity_list: a --as preview lists no identity member in a source another member owns', async () => {
           expect(await threeWays(floor, 'entity_identity_list', {}, has(SECRET))).toEqual({ remote: false, as: false, local: true });
         });
