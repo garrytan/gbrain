@@ -8,7 +8,7 @@ Never merge this branch. Living file: updated after each step.
 | `rust-engine/multiuser` | 39bb3153b0 | Do not push. |
 | `vorflux/multiuser-trunk7-backup` | 5cafa46b5b | Never move. |
 | `vorflux/mu-slug-exact` | see log below | ff only. |
-| `vorflux/mu-unitB` | b4e93bedaa | Unit B in progress (ff only). |
+| `vorflux/mu-unitB` | 98779d1ae2 | Unit B in progress (ff only). |
 
 ## Env
 Worktree /var/tmp/wt-mu17, CARGO_TARGET_DIR=/home/ubuntu/.cache/cargo-target/wt-mu17, CARGO_PROFILE_DEV_DEBUG=line-tables-only.
@@ -152,3 +152,15 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
 - Not regenerated: internal/docs/research/served-remote-proof-inventory.tsv (needs a traced served gate run).
 - Source ~ +114/-29 (TS +53/-29 tracked + 20 new; Rust 41 new incl. its unit test). Remaining over-drop: an OR-fallback keyword hit still needs the full websearch match on the visible text.
 - NEXT: N3-7 a-d, N3-9 test part, C3-4/6/8/9, closure naming, READY.
+
+## N3-7 (2026-12-11 ~05:10 UTC): DONE, pushed
+- e1075d07e0 red (test/large-pages/segmented-hidden-citation.test.ts, 121 test lines), 98779d1ae2 fix (+37/-20 source, 6 files). mu-unitB = 98779d1ae2.
+- (b) per-segment hidden-citation scans miss a bullet a forced cut splits (`- **20` | `25-06-18** | ...`): get_page lines/grep/fetch, tailDigest, hidden-citation-chunks pageView. Fix: read-range.ts `segmentedRegionTexts` joins each region's rows; all three scan whole regions. tailDigest now withholds if any hidden block is anywhere in the tail's region (over-withhold, O(region) = old remote cost).
+- (c) body:'none' refused before mode handled (pages.ts:209, readPartialBody): now skipped for 'none'; tailDigest withholds.
+- (a) editionView checked the LIVE generation with an undefined pin -> revision_changed swallowed to edition_pruned. Now opens the edition's own generation; permission_denied propagates (assertSegmentedBodyPermitted outside the catch).
+- Red 0p/4f pglite+pg; green 4p/0f pglite+pg; revert-red 0p/4f pglite+pg. Rust arms N/A (openAppendBrain is pglite/postgres only). assemble_evidence row held in red (guard).
+- Test amend before push: as_of clean `why` matches the trusted local verdict (history_unknown), not a guessed null; stricter, not looser.
+- Regressions 0 fail: append-concurrency 12, edit-segmented 17, segmented-get-page-parity 6, valid-time-gbra217 24, known-as-of-hidden-citation 1, segmented-get-cross-cut-withdrawal 4, get-page-slices 24 (pglite+pg); hidden-citation-chunks 3/0 x5.
+- PRE-EXISTING (not this work): segmented-evidence "a segment read that fails ... segment_read_failed" fails 4p/1f identically at f1c7ce9be9, b4bebcff9e, 4a2708bb68, 1782148e6b, e1075d07e0 (block undefined: remote hidden-citation filter drops fail-closed when readSegmentTexts throws).
+- Gates: same known modsize/fnsize/surface/pins failures only; typecheck/regen/dynimp/ratchet/sqldyn/brands/census 0.
+- Next: N3-9 test part.
