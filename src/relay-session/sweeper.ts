@@ -11,6 +11,7 @@ import type { RelayV2PubSub } from './operations.ts';
 import type { RelayV2ArtifactQuarantine } from './quarantine.ts';
 import type { RelayV2Store } from './store.ts';
 import { sha256Hex } from './store-rows.ts';
+import { enqueueWebhookDeliveriesForEventInTx } from './webhooks.ts';
 
 export const RELAY_V2_SWEEPER_DEFAULT_INTERVAL_MS = 5_000;
 export const RELAY_V2_TARGET_OFFLINE_AFTER_MS = 35_000;
@@ -119,6 +120,17 @@ function appendSystemReconcilingEventInTx(
   store
     .prepareStatement('UPDATE relay_v2_sessions SET last_seq = ?, updated_at = ? WHERE session_id = ?')
     .run(seq, nowIso, sessionId);
+  enqueueWebhookDeliveriesForEventInTx(store, {
+    sessionId,
+    eventSeq: seq,
+    eventId,
+    eventKind: 'session.state',
+    eventTs: nowIso,
+    leaseEpoch,
+    redacted: false,
+    payloadJson,
+    nowMs,
+  });
 }
 
 function sweepExpiredHandoffsInTx(
@@ -140,6 +152,10 @@ function sweepExpiredHandoffsInTx(
     )
     .all(nowIso) as Array<{ handoff_id: string; session_id: string; from_target_id: string; from_epoch: number }>;
   for (const h of expExporting) {
+    const expCmdRow = store
+      .prepareStatement("SELECT status FROM relay_v2_commands WHERE session_id = ? AND kind = 'handoff_export' AND status IN ('queued', 'leased') ORDER BY created_at DESC LIMIT 1")
+      .get(h.session_id) as { status: string } | null;
+    const wasLeased = expCmdRow?.status === 'leased';
     store
       .prepareStatement("UPDATE relay_v2_handoffs SET phase = 'rolled_back', error_code = 'export_deadline_exceeded', updated_at = ? WHERE handoff_id = ?")
       .run(nowIso, h.handoff_id);
@@ -147,10 +163,16 @@ function sweepExpiredHandoffsInTx(
       .prepareStatement("UPDATE relay_v2_commands SET status = 'expired', error_code = 'export_deadline_exceeded', updated_at = ? WHERE session_id = ? AND kind = 'handoff_export' AND status IN ('queued', 'leased')")
       .run(nowIso, h.session_id);
     const srcTarget = store.getTarget(h.from_target_id);
-    const nextStatus = srcTarget?.status === 'online' ? 'idle' : 'reconciling';
+    const nextStatus = !wasLeased && srcTarget?.status === 'online' ? 'idle' : 'reconciling';
     store
       .prepareStatement("UPDATE relay_v2_sessions SET status = ?, lease_expires_at = ?, updated_at = ? WHERE session_id = ? AND status = 'handing_off'")
       .run(nextStatus, graceLeaseIso, nowIso, h.session_id);
+    if (nextStatus === 'reconciling') {
+      const sess = store.getSession(h.session_id);
+      if (sess) {
+        enqueueReconcileIfMissingInTx(store, sess, 'export_deadline_exceeded_leased', `reconcile:export_timeout:${h.handoff_id}`, nowMs, nowIso);
+      }
+    }
     rolledBack.push(h.handoff_id);
     affectedSessions.add(h.session_id);
     affectedTargets.add(h.from_target_id);
@@ -159,7 +181,7 @@ function sweepExpiredHandoffsInTx(
   // 2. Staging deadline exceeded -> rollback to idle on Src with fresh 30s grace + quiesced_after_rollback + enqueue handoff_abort to Dst
   const expStaging = store
     .prepareStatement(
-      "SELECT handoff_id, session_id, from_target_id, to_target_id, to_epoch FROM relay_v2_handoffs WHERE phase = 'staging' AND stage_deadline_at IS NOT NULL AND stage_deadline_at <= ?",
+      "SELECT handoff_id, session_id, from_target_id, to_target_id, to_epoch, remote_ref_name FROM relay_v2_handoffs WHERE phase = 'staging' AND stage_deadline_at IS NOT NULL AND stage_deadline_at <= ?",
     )
     .all(nowIso) as Array<{
     handoff_id: string;
@@ -167,6 +189,7 @@ function sweepExpiredHandoffsInTx(
     from_target_id: string;
     to_target_id: string;
     to_epoch: number;
+    remote_ref_name: string | null;
   }>;
   for (const h of expStaging) {
     store
@@ -197,7 +220,7 @@ function sweepExpiredHandoffsInTx(
           abortIdem,
           sha256Hex(abortIdem),
           h.to_epoch,
-          JSON.stringify({ handoff_id: h.handoff_id, reason: 'stage_deadline_exceeded' }),
+          JSON.stringify({ handoff_id: h.handoff_id, remote_ref_name: h.remote_ref_name, to_epoch: h.to_epoch, reason: 'stage_deadline_exceeded' }),
           nowIso,
           nowIso,
           abortExpIso,
@@ -318,10 +341,10 @@ export function sweepRelayV2Once(
     // 1. Handoff phase deadlines (run BEFORE lease sweep; handing_off is exempt from 30s lease TTL).
     const hoRes = sweepExpiredHandoffsInTx(store, nowMs, nowIso, affectedSessions, affectedTargets);
 
-    // 2. Expired active session leases (starting | running | idle ONLY; handing_off exempt!).
+    // 2. Expired active session leases (starting | running | idle ONLY; handing_off and post-quiesce rolled-back idle sessions exempt!).
     const expiredSessions = store
       .prepareStatement(
-        "SELECT session_id, owner_principal_id, grant_id, lease_owner_target_id, lease_epoch, lease_expires_at FROM relay_v2_sessions WHERE status IN ('starting', 'running', 'idle') AND lease_expires_at <= ?",
+        "SELECT session_id, owner_principal_id, grant_id, lease_owner_target_id, lease_epoch, lease_expires_at FROM relay_v2_sessions WHERE status IN ('starting', 'running', 'idle') AND NOT (status = 'idle' AND COALESCE(json_extract(workspace_meta_json, '$.quiesced_after_rollback'), 0) = 1) AND lease_expires_at <= ?",
       )
       .all(nowIso) as Array<{
       session_id: string;
@@ -490,6 +513,17 @@ export function sweepRelayV2Once(
       store
         .prepareStatement('UPDATE relay_v2_sessions SET last_seq = ?, updated_at = ? WHERE session_id = ?')
         .run(nextSeq, nowIso, apr.session_id);
+      enqueueWebhookDeliveriesForEventInTx(store, {
+        sessionId: apr.session_id,
+        eventSeq: nextSeq,
+        eventId: evId,
+        eventKind: 'approval.resolved',
+        eventTs: nowIso,
+        leaseEpoch: apr.lease_epoch,
+        redacted: false,
+        payloadJson: payload,
+        nowMs,
+      });
     }
 
     // 5b. Rescue stranded reconciling sessions (skip incarnations that already answered native_unconfirmable).

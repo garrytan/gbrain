@@ -620,11 +620,6 @@ export async function authenticateRelayV2Request(
       return chargeFailedAuth();
     }
 
-    if (opts.requiredRole && candidate.role !== opts.requiredRole) {
-      return { ok: false, status: 403, body: { error: `${opts.requiredRole}_role_required`, code: `${opts.requiredRole}_role_required` } };
-    }
-    const edRoute = await enforceListenerRoutePolicy({ grant: candidate, listenerRouteClass: opts.listenerRouteClass, peerIp: opts.peerIp, peerPort: opts.peerPort, localInterfaceIps: opts.localInterfaceIps, resolveTailnetIdentity: opts.resolveTailnetIdentity });
-    if (!edRoute.ok) return { ok: false, status: 403, body: { error: edRoute.reason, code: edRoute.reason } };
     if (opts.skipLastUsedWrite) {
       const existingDbNonce = opts.store.getNonceRecord(candidate.grant_id, nonceHeader);
       if (existingDbNonce && Date.parse(existingDbNonce.expires_at) > postReadNowMs) return chargeFailedAuth();
@@ -633,6 +628,11 @@ export async function authenticateRelayV2Request(
     } else if (!opts.store.consumeNonce(candidate.grant_id, nonceHeader, requestTsSec, postReadNowSec).accepted) {
       return chargeFailedAuth();
     }
+    if (opts.requiredRole && candidate.role !== opts.requiredRole) {
+      return { ok: false, status: 403, body: { error: `${opts.requiredRole}_role_required`, code: `${opts.requiredRole}_role_required` } };
+    }
+    const edRoute = await enforceListenerRoutePolicy({ grant: candidate, listenerRouteClass: opts.listenerRouteClass, peerIp: opts.peerIp, peerPort: opts.peerPort, localInterfaceIps: opts.localInterfaceIps, resolveTailnetIdentity: opts.resolveTailnetIdentity });
+    if (!edRoute.ok) return { ok: false, status: 403, body: { error: edRoute.reason, code: edRoute.reason } };
     verifiedGrant = candidate;
   }
 
@@ -716,7 +716,9 @@ async function enforceListenerRoutePolicy(opts: {
     return { ok: false, reason: 'non_tailnet_peer_rejected' };
   }
   if (grant.require_route === 'tailnet' || grant.allowed_tailnet_node_id || grant.allowed_tailnet_tag) {
-    const localIps = opts.localInterfaceIps ?? collectLocalInterfaceIps();
+    const rawLocalIps = opts.localInterfaceIps ?? collectLocalInterfaceIps();
+    const localIps = new Set<string>();
+    for (const ip of rawLocalIps) localIps.add(normalizeIpAddress(ip));
     if (localIps.has(normalizedPeerIp)) {
       return { ok: false, reason: 'tailnet_self_ip_rejected' };
     }

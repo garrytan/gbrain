@@ -423,11 +423,19 @@ function setCommandInjectedGrantId(store: RelayV2Store, commandId: string, grant
 }
 
 function buildSanitizedForkTranscriptPrompt(store: RelayV2Store, sourceSessionId: string): string {
-  const page = store.readSessionEvents(sourceSessionId, { afterSeq: 0, limit: 100, from: 'min_retained' });
+  const tailRows = store
+    .prepareStatement(
+      `SELECT seq, kind, payload_json, redacted
+       FROM relay_v2_session_events
+       WHERE session_id = ? AND redacted = 0 AND payload_json IS NOT NULL
+       ORDER BY seq DESC
+       LIMIT 200`,
+    )
+    .all(sourceSessionId) as Array<{ seq: number; kind: string; payload_json: string | null; redacted: number }>;
   const sanOpts = store.getSanitizeOptsForSession(sourceSessionId);
-  const lines: string[] = [];
+  const newestFirstLines: string[] = [];
   let charBudget = 0;
-  for (const ev of page.events) {
+  for (const ev of tailRows) {
     if (ev.redacted || ev.payload_json === null) continue;
     let payload: Record<string, unknown> | null = null;
     try {
@@ -453,17 +461,18 @@ function buildSanitizedForkTranscriptPrompt(store: RelayV2Store, sourceSessionId
     if (!san.ok || typeof san.value !== 'string') continue;
     const trimmed = san.value.slice(0, 1024);
     if (charBudget + trimmed.length > 8192) break;
-    lines.push(trimmed);
+    newestFirstLines.push(trimmed);
     charBudget += trimmed.length;
   }
-  if (lines.length === 0) {
+  if (newestFirstLines.length === 0) {
     return 'Continue forked session from ' + sourceSessionId + ' (no prior transcript events)';
   }
+  newestFirstLines.reverse();
   return (
     'Continue forked session from ' +
     sourceSessionId +
     '. Sanitized transcript excerpt:\n' +
-    lines.join('\n')
+    newestFirstLines.join('\n')
   );
 }
 
@@ -1256,9 +1265,10 @@ async function handleSessionHandoff(opts: ExecuteRelayV2ToolOpts): Promise<Relay
   if (args.strategy !== undefined && args.strategy !== null && (typeof args.strategy !== 'string' || !VALID_HANDOFF_STRATEGIES.has(args.strategy))) {
     return errResult(400, 'invalid_params', 'session_handoff strategy must be auto, git_ref, patch_bundle, or transcript_only');
   }
+  const transcriptSummary = buildSanitizedForkTranscriptPrompt(store, sess.session_id);
   const forkPrompt =
     args.allow_unverified_fork === true && args.strategy === 'transcript_only'
-      ? buildSanitizedForkTranscriptPrompt(store, sess.session_id)
+      ? transcriptSummary
       : undefined;
   const started = startSessionHandoffInStore(store, {
     session_id: sess.session_id,
@@ -1270,9 +1280,11 @@ async function handleSessionHandoff(opts: ExecuteRelayV2ToolOpts): Promise<Relay
     include_uncommitted: args.include_uncommitted !== false,
     force_interrupt: args.force_interrupt === true,
     allow_unverified_fork: args.allow_unverified_fork === true,
+    allow_sensitive_config_files: args.allow_sensitive_config_files === true,
     expected_epoch: expectedEpoch,
     idempotency_key: idempotencyKey,
     fork_prompt: forkPrompt,
+    transcript_summary: transcriptSummary,
     now: new Date(nowMs),
   });
   if (
