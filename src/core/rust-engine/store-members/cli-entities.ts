@@ -1,5 +1,6 @@
 import type { RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery,SiblingCandidateRow } from '../../engine-sql/entity-reads.ts';
-import { refuseUnmodelledLineage, retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
+import { refuseMember } from './common.ts';
+import { refuseUnmodelledLineage, retirementHopPolicy, storeNativeCached, storePagePolicy } from './private-provenance.ts';
 /**
  * The privacy-label page reads of the import notice (BrainEngine readIgnoredPrivacyLabelPages, readLivePageFrontmatter), served by
  * gbrain-store `cli_reads::entities`.
@@ -28,7 +29,7 @@ export const readIgnoredPrivacyLabelPages: StoreMember<[sourceId: string, scope:
 
 export const readIdentitySiblingCandidates: StoreMember<[sourceId: string, q: SiblingCandidateQuery], SiblingCandidateRow[]> = async (brain, sourceId, q) => {
   const opts = takeOptions('readIdentitySiblingCandidates', q, ['types', 'subject', 'limit', 'excludeQuarantined', 'excludePrivate']);
-  const excludePrivate = storePagePolicy('readIdentitySiblingCandidates', opts.excludePrivate, { callerReaders: true });
+  const excludePrivate = await storePagePolicy(brain, 'readIdentitySiblingCandidates', opts.excludePrivate, { callerReaders: true });
   await refuseUnmodelledLineage(brain, 'readIdentitySiblingCandidates', excludePrivate ?? undefined);
   return storeCall({ member: 'readIdentitySiblingCandidates', sourceId }, () => brain.readIdentitySiblingCandidates(sourceId, {
     types: [...q.types], subject: q.subject, limit: Math.max(0, Math.floor(q.limit)), excludeQuarantined: opts.excludeQuarantined === true,
@@ -37,7 +38,7 @@ export const readIdentitySiblingCandidates: StoreMember<[sourceId: string, q: Si
 
 export const readSiblingGroupRows: StoreMember<[sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }], SiblingCandidateRow[]> = async (brain, sourceId, slugs, opts) => {
   const taken = takeOptions('readSiblingGroupRows', opts, ['excludePrivate']);
-  const excludePrivate = storePagePolicy('readSiblingGroupRows', taken.excludePrivate, { callerReaders: true });
+  const excludePrivate = await storePagePolicy(brain, 'readSiblingGroupRows', taken.excludePrivate, { callerReaders: true });
   await refuseUnmodelledLineage(brain, 'readSiblingGroupRows', excludePrivate ?? undefined, {slug: slugs[0]});
   return storeCall({ member: 'readSiblingGroupRows', sourceId }, () => brain.readSiblingGroupRows(sourceId, [...slugs], excludePrivate ?? null));
 };
@@ -46,8 +47,15 @@ export const findExactSlug: StoreMember<[sourceId: string, slugs: readonly strin
   storeCall({ member: 'findExactSlug', sourceId }, () => brain.findExactSlug(sourceId, [...slugs], opts?.retired ?? null));
 
 export const readRetirementHop: StoreMember<[sourceId: string, slug: string, privacy: RetirementPrivacy], RetirementHopRow | null> =
-  (brain, sourceId, slug, privacy) => {
-    const policy = retirementHopPolicy(privacy);
+  async (brain, sourceId, slug, privacy) => {
+    const policy = await retirementHopPolicy(brain, privacy);
+    await refuseUnmodelledLineage(brain, 'readRetirementHop', policy, { slug });
+    // The callerless member-access hop ignores the comparison stamp (a named limit): after the lineage guard, it
+    // fails closed by name on every unstamped non-native store, whatever the caller's restricted bit — a
+    // restricted:false record must not open a seeded copy's empty rulebook either.
+    if (privacy === 'member_access' && (!brain || (await storeNativeCached(brain)) !== true)) {
+      refuseMember('readRetirementHop', 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+    }
     return storeCall({ member: 'readRetirementHop', slug, sourceId }, () => brain.readRetirementHop(sourceId, slug, policy ?? null));
   };
 

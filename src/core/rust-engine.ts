@@ -15,6 +15,7 @@
  * transaction refuse (owner-ipc/routes.ts). A client never opens the store.
  */
 import { bindRelationshipRefreshRoot } from './rust-engine/relationship-refresh.ts';
+import { bindStoreNativeRoot } from './rust-engine/store-members/private-provenance.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine, TransactionOptions } from './engine.ts';
 import type { Capability, EngineCapabilities } from './engine-capabilities.ts';
@@ -697,6 +698,9 @@ export class RustEngine implements BrainEngine {
     const brain = new Brain(this._txPool);
     if (schemaInitialised(rootBrain)) markSchemaInitialised(brain);
     bindRelationshipRefreshRoot(brain, rootBrain);
+    // The transaction's brain shares the root's native-or-seeded flags (private-provenance.ts): a seed transition
+    // on the root store flips every open transaction's answer with it, never just the root's.
+    bindStoreNativeRoot(brain, rootBrain);
     const scope: RustTransactionScope = { root: this, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() };
     const release = (): void => {
       if (this._writer?.scope === scope) this._writer = null;

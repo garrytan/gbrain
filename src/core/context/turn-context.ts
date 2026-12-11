@@ -41,6 +41,11 @@ import { getBrainHotMemoryMeta, type HotMemoryLane } from '../facts/meta-hook.ts
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import type { ArmStatus, RawFactRef } from './delta-cursor.ts';
 import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
+import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { PINNED_QUESTION_MARKER, QUESTION_PAGE_TYPE } from '../questions/identity.ts';
+import { isQuarantined } from '../quarantine.ts';
+import { resolveHardExcludes } from '../search/source-boost.ts';
+import { sanitizeLiteralWebsearchQuery } from '../search/query-operators.ts';
 import type { FactRow } from '../engine.ts';
 import { isNewerMentionsEnabled, readNewerMentions, renderNewerMentionRow, NEWER_MENTIONS_HEADER, NEWER_MENTIONS_PACK_CHARS, type NewerMentions } from '../mentions/newer-mentions.ts';
 import { estimateTokens } from '../search/token-budget.ts';
@@ -266,6 +271,13 @@ export interface AssembleTurnContextOpts {
   mode?: ContextMode;
   /** pack/delta — standing entity names to bundle (resolved to cards). */
   entities?: string[];
+  /**
+   * pack mode (explicit context_pack verb): when a free-text entity name misses
+   * exact alias/title/slug lookup, fall back to zero-LLM scoped title/keyword
+   * search (and matching authorized source names) across the caller's readable
+   * sources so repo/topic/code brains return usable cards instead of empty packs.
+   */
+  fallbackToKeyword?: boolean;
   /** delta — ISO cursor; only pages/facts/threads newer than this are returned. */
   since?: string;
   /**
@@ -629,17 +641,33 @@ export function isAfter(value: string | null | undefined, since: string): boolea
  */
 async function raceDeadline(work: Promise<void>, ms?: number): Promise<string | undefined> {
   if (!ms || ms <= 0) {
-    await work.catch(() => {});
+    await work.catch((err) => { // silent-read-ok: pack assembly arms are fail-soft unless an engine capability refusal fires
+      rethrowCapabilityRefusal(err);
+    });
     return undefined;
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<'deadline'>((resolve) => {
     timer = setTimeout(() => resolve('deadline'), ms);
   });
-  const done = work.then(() => undefined).catch(() => undefined);
-  const result = await Promise.race([done, timeout]);
-  if (timer) clearTimeout(timer);
-  return result === 'deadline' ? 'deadline' : undefined;
+  let timedOut = false;
+  const done = work.then(
+    () => undefined,
+    (err) => { // silent-read-ok: pack assembly arms are fail-soft unless an engine capability refusal fires before the deadline
+      if (!timedOut && isEngineCapabilityRefusal(err)) throw err;
+      return undefined;
+    },
+  );
+  try {
+    const result = await Promise.race([done, timeout]);
+    if (result === 'deadline') {
+      timedOut = true;
+      return 'deadline';
+    }
+    return undefined;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -692,8 +720,8 @@ async function assemblePack(
   const maxEntities = clampPositive(opts.maxEntities, PACK_DEFAULT_MAX_ENTITIES);
   const sources = opts.sources?.length ? opts.sources : [opts.sourceId];
   const entities = [
-    ...(opts.entities ?? []).filter((e) => typeof e === 'string' && e.trim()).map((name) => ({ name, sources })),
-    ...(opts.entityRefs ?? []).map((ref) => ({ name: ref.name, sources: [ref.sourceId] })),
+    ...(opts.entities ?? []).filter((e) => typeof e === 'string' && e.trim()).map((name) => ({ name, sources, isRef: false })),
+    ...(opts.entityRefs ?? []).map((ref) => ({ name: ref.name, sources: [ref.sourceId], isRef: true })),
   ].slice(0, maxEntities);
 
   // Cards and their newer mentions are keyed by (source_id, slug): two pages sharing a slug in two sources are two entities.
@@ -706,28 +734,165 @@ async function assemblePack(
   let cooperativeCutoff = false;
   // #5575 (CEO-20): context_pack is a proactive surface.
   const policy: ReadEligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'context_pack').catch(() => ({ suppressFlagged: true }));
+  const admitCard = async (res: Awaited<ReturnType<typeof buildEntityCard>>): Promise<boolean> => {
+    if (!res.found || !res.card || acc.cards.some((c) => keyOf(c) === keyOf(res.card!))) return false;
+    // The card's OWN source decides activation: a same-slug page in another source never gates or admits it.
+    const ref = { source_id: res.card.entity.source_id, slug: res.card.entity.slug };
+    const verdict = (await pageActivationVerdicts(engine, [ref], policy)).get(pageKey(ref));
+    if (verdict?.suppressed) { acc.withheld++; return false; }
+    // Under trust.agent_activation=allow (the default) a flagged entity page stays, labeled unconfirmed.
+    if (verdict && !verdict.belowFloor) {
+      acc.cards.push(verdict.unconfirmed ? { ...res.card, unconfirmed: true as const } : res.card);
+      acc.entityFacts.push(...entityFactsOf(res.card, res.factRows ?? []).filter((f) => !acc.entityFacts.some((e) => e.id === f.id)));
+      return true;
+    }
+    return false;
+  };
   // Cooperative deadline (perf review): raceDeadline abandons but cannot stop
   // the build, and on PGLite's single connection orphaned card queries would
   // queue AHEAD of the caller's next work. Check between iterations so no new
   // query is issued after the deadline fires.
   const build = (async () => {
-    for (const { name, sources: nameSources } of entities) {
+    const missed: Array<{ name: string; sources: readonly string[] }> = [];
+    for (const { name, sources: nameSources, isRef } of entities) {
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
         const res = await buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources });
-        if (res.found && res.card && !acc.cards.some((c) => keyOf(c) === keyOf(res.card!))) {
-          // The card's OWN source decides activation: a same-slug page in another source never gates or admits it.
-          const ref = { source_id: res.card.entity.source_id, slug: res.card.entity.slug };
-          const verdict = (await pageActivationVerdicts(engine, [ref], policy)).get(pageKey(ref));
-          if (verdict?.suppressed) acc.withheld++;
-          // Under trust.agent_activation=allow (the default) a flagged entity page stays, labeled unconfirmed.
-          else if (verdict && !verdict.belowFloor) {
-            acc.cards.push(verdict.unconfirmed ? { ...res.card, unconfirmed: true as const } : res.card);
-            acc.entityFacts.push(...entityFactsOf(res.card, res.factRows ?? []).filter((f) => !acc.entityFacts.some((e) => e.id === f.id)));
+        if (res.found && res.card) {
+          await admitCard(res);
+        } else if (!isRef && !res.withheld && !res.degraded?.length && opts.fallbackToKeyword === true) {
+          missed.push({ name, sources: nameSources });
+        }
+      } catch (err) { // silent-read-ok: skip a single failing entity lookup unless an engine capability refusal fires
+        rethrowCapabilityRefusal(err);
+      }
+    }
+    // GST-6367: explicit context_pack calls naming repos/projects/topics on a code/PR/conversation brain
+    // miss exact alias/title/slug lookup. Fall back to zero-LLM scoped title+keyword search (and matching
+    // authorized source names) within the caller's readable sources so cards are non-empty while keeping
+    // private-page, quarantine, trust-floor, and source-scope invariants identical to exact cards.
+    if (missed.length > 0 && acc.cards.length < maxEntities) {
+      let excludePrivate: boolean | undefined;
+      let slugifyFn: ((s: string) => string) | undefined;
+      try {
+        const [{ resolveExcludePrivatePages }, { slugify }] = await Promise.all([
+          import('../search/private-visibility.ts'),
+          import('../entities/resolve.ts'),
+        ]);
+        excludePrivate = await resolveExcludePrivatePages(engine, remote ? undefined : false);
+        slugifyFn = slugify;
+      } catch (err) { // silent-read-ok: best-effort context_pack fallback setup skips fallback without dropping hot facts
+        rethrowCapabilityRefusal(err);
+      }
+      if (excludePrivate !== undefined && slugifyFn) {
+      const slugify = slugifyFn;
+      const FALLBACK_SEARCH_LIMIT = 6;
+      const matchesSourceName = (sourceId: string, name: string): boolean => {
+        const srcLc = sourceId.toLowerCase();
+        const nameLc = name.trim().toLowerCase();
+        if (!nameLc) return false;
+        if (srcLc === nameLc) return true;
+        const slug = slugify(nameLc);
+        if (slug.length < 2) return false;
+        return srcLc === slug || srcLc.startsWith(`${slug}-`) || srcLc.endsWith(`-${slug}`) || srcLc.includes(`-${slug}-`);
+      };
+      for (let i = 0; i < missed.length && acc.cards.length < maxEntities; i++) {
+        if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
+        const { name, sources: nameSources } = missed[i]!;
+        const remainingSlots = maxEntities - acc.cards.length;
+        const remainingMissed = missed.length - i;
+        const perEntityCap = missed.length === 1
+          ? Math.min(3, remainingSlots)
+          : Math.min(2, Math.max(1, Math.ceil(remainingSlots / remainingMissed)));
+        const searchLimit = Math.max(FALLBACK_SEARCH_LIMIT, perEntityCap * 3);
+        const searchScope = {
+          limit: searchLimit,
+          sourceIds: [...nameSources],
+          excludePrivate,
+          requireSafeChunks: opts.untrusted === true || remote,
+          ...(policy.floor ? { minTrust: policy.floor } : {}),
+          ...(policy.suppressFlagged ? { suppressFlagged: true } : {}),
+        };
+        const lexicalQuery = sanitizeLiteralWebsearchQuery(name);
+        const candidates: Array<{ source_id: string; slug: string; rank: number; score: number }> = [];
+        const candByKey = new Map<string, { source_id: string; slug: string; rank: number; score: number }>();
+        const existingCardKeys = new Set(acc.cards.map(keyOf));
+        const pushCand = (source_id: string, slug: string, rank: number, score: number) => {
+          const k = pageKey({ source_id, slug });
+          if (existingCardKeys.has(k)) return;
+          const prev = candByKey.get(k);
+          if (prev) {
+            if (rank < prev.rank || (rank === prev.rank && score > prev.score)) {
+              prev.rank = rank;
+              prev.score = score;
+            }
+            return;
+          }
+          const entry = { source_id, slug, rank, score };
+          candByKey.set(k, entry);
+          candidates.push(entry);
+        };
+        if (lexicalQuery) {
+          try {
+            const titleHits = await engine.searchTitles(lexicalQuery, searchScope);
+            for (const h of titleHits) {
+              if (h.keyword_relaxed) continue;
+              pushCand(h.source_id ?? nameSources[0]!, h.slug, 0, Number(h.score ?? 0));
+            }
+          } catch (err) { // silent-read-ok: best-effort context_pack title fallback skips a failing search arm
+            rethrowCapabilityRefusal(err);
+          }
+          if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
+          try {
+            const kwHits = await engine.searchKeyword(lexicalQuery, searchScope);
+            for (const h of kwHits) {
+              if (h.keyword_relaxed) continue;
+              pushCand(h.source_id ?? nameSources[0]!, h.slug, 1, Number(h.score ?? 0));
+            }
+          } catch (err) { // silent-read-ok: best-effort context_pack keyword fallback skips a failing search arm
+            rethrowCapabilityRefusal(err);
           }
         }
-      } catch {
-        /* fail-soft: skip this entity */
+        if (!candidates.some((c) => c.rank < 2)) {
+          const listLimit = Math.max(perEntityCap * 4, 16);
+          const excludeSlugPrefixes = resolveHardExcludes();
+          for (const src of nameSources) {
+            if (!matchesSourceName(src, name)) continue;
+            if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
+            try {
+              const pages = await engine.listPages({
+                sourceId: src,
+                limit: listLimit,
+                sort: 'updated_desc',
+                excludePrivate,
+                excludeSlugPrefixes,
+              });
+              for (const pg of pages) {
+                if (pg.type === QUESTION_PAGE_TYPE || pg.frontmatter?.[PINNED_QUESTION_MARKER] != null) continue;
+                if (opts.includeQuarantined !== true && isQuarantined(pg.frontmatter)) continue;
+                pushCand(src, pg.slug, 2, 0);
+              }
+            } catch (err) { // silent-read-ok: best-effort context_pack source listing skips one failing source
+              rethrowCapabilityRefusal(err);
+            }
+          }
+        }
+        candidates.sort((a, b) => a.rank - b.rank || b.score - a.score);
+        let added = 0;
+        for (const cand of candidates) {
+          if (added >= perEntityCap || acc.cards.length >= maxEntities) break;
+          if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
+          try {
+            const res = await buildEntityCard(engine, cand.source_id, cand.slug, {
+              remote, readerRemote: opts.untrusted === true, eligibility: policy,
+              omitQuarantined: opts.includeQuarantined !== true, sources: [cand.source_id],
+            });
+            if (await admitCard(res)) added++;
+          } catch (err) { // silent-read-ok: best-effort context_pack fallback skips one unreadable candidate card
+            rethrowCapabilityRefusal(err);
+          }
+        }
+      }
       }
     }
     if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }

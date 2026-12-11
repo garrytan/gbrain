@@ -198,6 +198,7 @@ test/eval-takes-quality-runner.serial.test.ts	R2	R2: mock.module(../src/core/ai/
 test/extract-all-stamp-intersection.serial.test.ts	global-state	global-state: spyOn process.exit; patches console
 test/extract-conversation-facts-diagnostics.serial.test.ts	global-state	global-state: process-wide test seams __setChatTransportForTests, __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway; spyOn console.log, process.exit, concurrency.resolveWorkersWithClamp, console.error (+2 more)
 test/extract-cross-source-links-db.serial.test.ts	R1	R1: mutates process.env (bracket or computed key)
+test/local-git-exclude.serial.test.ts	global-state	global-state: mutates process.cwd() via process.chdir and GBRAIN_HOME to verify gbrain sources attach against temp git repos and linked worktrees
 test/extract-endpoint-revision.serial.test.ts	global-state	global-state: spyOn console.error, process.exit
 test/sigkill-pglite-sync-recovery.serial.test.ts	global-state	global-state: spawns real SIGKILL'd child processes holding on-disk PGLite kernel locks and constructs per-case on-disk PGLiteEngine instances in temp homes
 test/extract-facts-embed-unavailable.serial.test.ts	R2	R2: mock.module(../src/core/ai/gateway.ts) replaces modules for every file in the process
