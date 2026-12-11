@@ -3,6 +3,8 @@ import { attendanceEvidenceRanges, extractPageLinks, hasAttendanceEvidence, make
 import { extractLinksFromFile } from '../src/commands/extract.ts';
 
 const person = 'people/alice-example';
+/** One live person page the attendance lookup (engine.listAttendanceMatches) found by an exact name. */
+const match = { slug: person, byEmail: false, exact: true, hasEmail: false };
 const meeting = 'meetings/planning';
 const resolver = { async resolve(value: string) { return value === person ? person : null; } };
 const types = new Map([[person, 'person'], [meeting, 'meeting']]);
@@ -30,10 +32,10 @@ test('commented attendance cannot borrow visible evidence and masking preserves 
 
 test('strict attendance names with a non-source colon remain eligible for exact title resolution', async () => {
   const calls: unknown[][] = [];
-  const engine = { async executeRaw(_sql: string, args: unknown[]) { calls.push(args); return [{ slug: person }]; } };
+  const engine = { async listAttendanceMatches(...args: unknown[]) { calls.push(args); return [match]; } };
   const live = makeResolver(engine as never, { mode: 'batch', sourceId: 'example' });
   expect(await live.resolveAttendance!('Example Person: host', 'people')).toBe(person);
-  expect(calls[0]?.[2]).toBe('Example Person: host');
+  expect((calls[0]?.[1] as { name: string }).name).toBe('Example Person: host');
   expect(await live.resolveAttendance!(`other:${person}`, 'people')).toBeNull();
   expect(calls).toHaveLength(1);
 });
@@ -142,9 +144,9 @@ test('strict attendance resolution caches repeated lookups separately within a b
   const calls: unknown[][] = [];
   const engine = {
     async getPage() { return { slug: person }; },
-    async executeRaw(_sql: string, args: unknown[]) {
+    async listAttendanceMatches(...args: unknown[]) {
       calls.push(args);
-      return args[2] === person ? [{ slug: person }] : [];
+      return (args[1] as { name: string }).name === person ? [match] : [];
     },
   };
   const live = makeResolver(engine as never, { mode: 'live', sourceId: 'example' });

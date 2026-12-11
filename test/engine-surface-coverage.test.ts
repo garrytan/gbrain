@@ -234,6 +234,11 @@ const INTERFACE_METHODS: readonly string[] = [
   'clearGenerationAttempts', 'readGenerationValve', 'bumpGenerationValve', 'scrubGenerationPageRows', 'scrubGenerationTextRows',
   'recordGenerationActivation', 'markGenerationActivated', 'readGenerationActivationState', 'settleGenerationMember',
   'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
+  // Cut 8.1 extraction members (parity in engine-parity/page-extraction-state.test.ts, extract-bookkeeping.test.ts,
+  // entity-reads.test.ts, cli-reads-import.test.ts, cli-reads-ops.test.ts, attendance-pages.test.ts, doctor-search.test.ts).
+  'readPageExtractionWatermark', 'commitPageExtraction', 'readPageExtractionReceipt', 'clearPageExtractionState', 'writePageExtractionReceipt',
+  'readExtractReceiptSlot', 'readExtractReceiptSeal', 'upsertExtractRollupDay', 'readExtractionLagCounts', 'readOntologyRival',
+  'filterPagesAtRevision', 'listAttendanceMatches', 'listExtractionPendingPages', 'readExtractKindRollup7d', 'countAtomExtractionBacklog',
   'readChatUsage',
   // Own-33 typed caller replacements, installed through the composed SQL-engine facade.
   // Their exact master SQL/binds are pinned by part7-facts-master-sql-pin and

@@ -176,11 +176,9 @@ src/commands/eval-suspected-contradictions.ts	execute_raw	1
 src/commands/eval-whoknows.ts	execute_raw	1
 src/commands/export.ts	execute_raw	2
 src/commands/extract-conversation-facts.ts	execute_raw	2
-src/commands/extract-explain.ts	execute_raw	1
 src/commands/extract-stale-options.ts	execute_raw	1
 src/commands/extract-status.ts	execute_raw	1
 src/commands/extract-timeline-db.ts	execute_raw	2
-src/commands/extract.ts	execute_raw	3
 src/commands/files.ts	execute_raw	4
 src/commands/files.ts	sql_template	6
 src/commands/frontmatter-install-hook.ts	execute_raw	3
@@ -404,7 +402,7 @@ src/core/cycle/extract-atoms-generation.ts	execute_raw	5	GST-4061: a managed pag
 src/core/cycle/extract-atoms-input.ts	execute_raw	6
 src/core/cycle/extract-atoms-page-state.ts	execute_raw	15	GST-4020: latest-scan read, atom inventory, reused-atom hash move, the locked origin re-read, the discovery read clock and renamed-origin read sit with the module's scan-state SQL until extract_atoms state moves behind engine methods; GST-4061 adds the withdrawn-quote atom read and the withdrawal-since-read check; #10922 adds withdrawn/purged fallback reads against fact_withdrawals/fact_purges, facts and prior page_versions when a withdrawn row was removed before empty rescan
 src/core/cycle/extract-atoms-stamp.ts	execute_raw	1
-src/core/cycle/extract-atoms.ts	execute_raw	6
+src/core/cycle/extract-atoms.ts	execute_raw	5
 src/core/cycle/extract-facts.ts	execute_raw	8
 src/core/cycle/extract-takes.ts	execute_raw	10
 src/core/cycle/grade-takes.ts	execute_raw	4
@@ -465,10 +463,8 @@ src/core/extract-ner.ts	execute_raw	1
 src/core/extract-ner.ts	sql_template	1
 src/core/extract-takes-from-pages.ts	execute_raw	1
 src/core/extract-timeline-from-meetings.ts	execute_raw	4
-src/core/extract/receipt-writer.ts	execute_raw	2
-src/core/extract/rollup-writer.ts	execute_raw	3
-src/core/extraction-lag.ts	execute_raw	2
-src/core/extraction-watermark.ts	execute_raw	5
+src/core/extract/rollup-writer.ts	execute_raw	1
+src/core/extraction-lag.ts	execute_raw	1
 src/core/facts/absorb-log.ts	execute_raw	1
 src/core/facts/bulk-days.ts	execute_raw	1
 src/core/facts/capture-dedup.ts	execute_raw	4
@@ -592,7 +588,6 @@ src/core/learning/read.ts	execute_raw	4	nightly learning PR 1: the learning_item
 src/core/learning/stats.ts	execute_raw	1	nightly learning PR 1: the learning_items ledger (v334) is a new table with no typed engine methods yet; learned --stats reads ledger rows by night
 src/core/ledger/store.ts	execute_raw	1	GST-3824 L2 follow-up: policy_reserve waits while an action ledger write is still publishing (unfinished persistence_requests under actions/), which no engine read answers
 src/core/line-grammar-config.ts	execute_raw	2
-src/core/link-extraction.ts	execute_raw	1
 src/core/link-reconciliation.ts	execute_raw	5
 src/core/link-relationship-notes.ts	execute_raw	1
 src/core/link-relationships.ts	execute_raw	10
@@ -677,7 +672,6 @@ src/core/ops/attribution.ts	execute_raw	8
 src/core/ops/backlinks-paged.ts	execute_raw	3
 src/core/ops/chronicle.ts	execute_raw	1
 src/core/ops/context.ts	execute_raw	1
-src/core/ops/extraction.ts	execute_raw	1
 src/core/ops/facts.ts	execute_raw	1
 src/core/ops/files.ts	execute_raw	13
 src/core/ops/get-page-projection.ts	execute_raw	1
@@ -1234,7 +1228,7 @@ src/core/trust/provenance-drift.ts	execute_raw	3
 src/core/trust/refs.ts	execute_raw	1
 src/core/trust/release-publish.ts	execute_raw	2
 src/core/trust/review.ts	execute_raw	18
-src/core/trust/supersede-handlers.ts	execute_raw	12	GST-2897 B (#9670, opened before this ratchet): the held-share accept reads the fact's visibility and widens it; no typed engine method exists yet
+src/core/trust/supersede-handlers.ts	execute_raw	11	GST-2897 B (#9670, opened before this ratchet): the held-share accept reads the fact's visibility and widens it; no typed engine method exists yet
 src/core/trust/taint.ts	execute_raw	5
 src/core/trust/timeline-projection.ts	execute_raw	2
 src/core/uncommitted-deletions.ts	execute_raw	1

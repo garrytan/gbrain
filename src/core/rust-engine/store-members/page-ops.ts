@@ -26,6 +26,7 @@ import type { StoreBrain } from '../store.ts';
 import { storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { HYBRID_BAG_KEYS, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
+import type { AttendanceMatch, AttendanceMatchQuery } from '../../engine-sql/attendance-pages.ts';
 
 /** PGLite's single-batch primitives throw a plain `Error` past `DELETE_BATCH_SIZE`; the caller chunks. */
 function checkBatch(member: string, n: number): void {
@@ -299,3 +300,7 @@ export const revertToVersion: StoreMember<[slug: string, versionId: number, opts
     throw error;
   }
 };
+
+/** The ranked live person pages of the source an attendee can mean (engine-sql/attendance-pages.ts; meeting_pages.rs). */
+export const listAttendanceMatches: StoreMember<[sourceId: string, query: AttendanceMatchQuery], AttendanceMatch[]> = (brain, sourceId, query) =>
+  storeCall({ member: 'listAttendanceMatches', sourceId }, () => brain.listAttendanceMatches(sourceId, query)) as Promise<AttendanceMatch[]>;

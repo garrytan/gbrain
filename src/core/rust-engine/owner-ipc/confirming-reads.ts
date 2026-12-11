@@ -11,6 +11,19 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  // Cut 8.1 extraction reads (engine-sql/page-extraction-state.ts, extract-bookkeeping.ts, entity-reads.ts, cli-reads-ops.ts,
+  // cli-reads-import.ts, attendance-pages.ts, facts-trust.ts, atom-backlog.ts, doctor-derived.ts): SELECTs and store reads only.
+  'readPageExtractionWatermark',
+  'readPageExtractionReceipt',
+  'readExtractReceiptSlot',
+  'readExtractReceiptSeal',
+  'readExtractionLagCounts',
+  'readOntologyRival',
+  'filterPagesAtRevision',
+  'listAttendanceMatches',
+  'listExtractionPendingPages',
+  'readExtractKindRollup7d',
+  'countAtomExtractionBacklog',
   // part7b-71a
   // part7b-71b
   // part7b-72
@@ -320,6 +333,12 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  // Cut 8.1 extraction writes. The rollup day upsert adds to one (kind, source, day) row; no read returns that one row,
+  // so the confirming read is the 7-day sum of the kind.
+  commitPageExtraction: 'readPageExtractionReceipt for that page',
+  clearPageExtractionState: 'readPageExtractionReceipt for that page',
+  writePageExtractionReceipt: 'readPageExtractionReceipt for that page',
+  upsertExtractRollupDay: 'readExtractKindRollup7d for that kind (the sum over 7 days; no read returns the one day row)',
   // part7b-71a
   // part7b-71b
   // part7b-72

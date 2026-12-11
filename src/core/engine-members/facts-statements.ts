@@ -192,6 +192,8 @@ export interface FactsStatementMembers {
   listBeliefEventsForPurgeProbe(sourceId: string, after: number): Promise<Array<{ id: number; subject_kind: string; subject_key: string; value: unknown }>>;
   /** The next 1000 live facts of the source after id `after` that have a context, in id order. Reads facts. */
   listFactContextsForPurgeProbe(sourceId: string, after: number): Promise<Array<{ id: number; context: string }>>;
+  /** The newest open stint of the dimension other than `excludeId`, with its stored trust tier (SQL in engine-sql/facts-trust.ts); `dimension` is already normalised; null for none. */
+  readOntologyRival(sourceId: string, entitySlug: string, dimension: string, excludeId: number): Promise<{ id: number; trust_tier: string } | null>;
   /** The distinct relative file paths (64 at most) of the pages and their versions, none absolute or climbing out. Reads pages and page_versions. */
   listPageSourcePathsForPurge(pageIds: number[]): Promise<Array<{ source_path: string }>>;
   /** The five same-model facts of the source nearest to the embedding, each with whether it contains the claim. Reads facts. */

@@ -1,4 +1,4 @@
-import type {StoredTimelineRow} from '../../engine.ts';
+import type {PageAtRevisionRef, StoredTimelineRow} from '../../engine.ts';
 import type {CanonicalTimelineRow} from '../../engine-sql/timeline.ts';
 /**
  * The source reads of the CLI import path (BrainEngine listSourceRecords, readSyncDispatchRow, readSourceIncarnation, hasCompanyBrainReceipt, readGuestSourceRow),
@@ -63,3 +63,7 @@ export const listStoredTimelineRows: StoreMember<[sourceId: string, slug: string
 export const insertCanonicalTimelineRows: StoreMember<[pageId: number, rows: CanonicalTimelineRow[]], void> = async (brain, pageId, rows) => {
   await storeCall({ member: 'insertCanonicalTimelineRows' }, () => brain.insertCanonicalTimelineRows(pageId, rows));
 };
+
+export const filterPagesAtRevision: StoreMember<[refs: readonly PageAtRevisionRef[]], Array<{ slug: string; source_id: string }>> =
+  async (brain, refs) =>
+    refs.length === 0 ? [] : storeCall({ member: 'filterPagesAtRevision' }, () => brain.filterPagesAtRevision([...refs]));

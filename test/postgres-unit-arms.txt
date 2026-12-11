@@ -176,6 +176,7 @@ test/engine-parity/access-setup-reads-direct.test.ts
 test/engine-parity/access-store-config-direct.test.ts
 test/engine-parity/admission-setting-direct.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
+test/engine-parity/attendance-pages.test.ts
 test/engine-parity/backlinks-hidden-target.test.ts
 test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
@@ -196,6 +197,8 @@ test/engine-parity/chunk-vector-overflow.test.ts
 test/engine-parity/chunks.test.ts
 test/engine-parity/claim-lifecycle-direct.test.ts
 test/engine-parity/cli-reads-export.test.ts
+test/engine-parity/cli-reads-import.test.ts
+test/engine-parity/cli-reads-ops.test.ts
 test/engine-parity/client-lifetime-direct.test.ts
 test/engine-parity/client-mutations-direct.test.ts
 test/engine-parity/client-name-lock-direct.test.ts
@@ -214,13 +217,16 @@ test/engine-parity/derivation-edges-write-direct.test.ts
 test/engine-parity/derivation-record-direct.test.ts
 test/engine-parity/derivation-sweep-direct.test.ts
 test/engine-parity/doctor-fence-census.test.ts
+test/engine-parity/doctor-search.test.ts
 test/engine-parity/dream-config-direct.test.ts
 test/engine-parity/dream-cycle-reads.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
 test/engine-parity/effect-settle-direct.test.ts
 test/engine-parity/embedding-noop-settle.test.ts
+test/engine-parity/entity-reads.test.ts
 test/engine-parity/exact-scan-direct.test.ts
+test/engine-parity/extract-bookkeeping.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/fact-activity-direct.test.ts
 test/engine-parity/fact-expiry-direct.test.ts
@@ -298,6 +304,7 @@ test/engine-parity/origin-purge-scan-direct.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/owner-scans-direct.test.ts
 test/engine-parity/pack-presence-direct.test.ts
+test/engine-parity/page-extraction-state.test.ts
 test/engine-parity/page-guards-direct.test.ts
 test/engine-parity/page-metadata-direct.test.ts
 test/engine-parity/page-purge-journal-direct.test.ts

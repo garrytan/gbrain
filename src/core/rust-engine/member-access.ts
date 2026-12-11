@@ -18,6 +18,11 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  // Cut 8.1 extraction reads: watermark and receipt, receipt slot and seal, lag counts, ontology rival, revision filter,
+  // attendance matches, pending pages, the kind rollup and the atom backlog count.
+  'readPageExtractionWatermark', 'readPageExtractionReceipt', 'readExtractReceiptSlot', 'readExtractReceiptSeal',
+  'readExtractionLagCounts', 'readOntologyRival', 'filterPagesAtRevision', 'listAttendanceMatches',
+  'listExtractionPendingPages', 'readExtractKindRollup7d', 'countAtomExtractionBacklog',
   // part7b-71a
   // part7b-71b
   // part7b-72
@@ -351,6 +356,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // Cut 8.1 extraction writes: the watermark commit, the receipt delete and upsert, the rollup day upsert.
+  'commitPageExtraction', 'clearPageExtractionState', 'writePageExtractionReceipt', 'upsertExtractRollupDay',
   // part7b-71a
   // part7b-71b
   // part7b-72

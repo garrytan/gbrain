@@ -26,6 +26,7 @@ const PART7A_CHRONICLE_ALLOWED = [
 // scrubGenerationPageRows, scrubGenerationTextRows: test/engine-parity/generation-ledger-members.test.ts (the purge scrubs of the generation ledger).
 // listAttendanceMatches: test/engine-parity/attendance-pages.test.ts (a meeting's attendees resolve to one live person page).
 const PART8_81_ALLOWED = [
+  'listAttendanceMatches',
   'listDreamAtomPages',
   'listSynthesisPageBodies',
   'scrubGenerationPageRows',

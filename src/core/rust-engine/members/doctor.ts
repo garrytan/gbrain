@@ -13,6 +13,8 @@ export const DOCTOR_MEMBERS = {
   listAccessGroupMemberships: 'access_control',
   listAccessMemberStatuses: 'access_control',
   readFeedbackStatus: 'health',
+  readExtractKindRollup7d: 'health',
+  countAtomExtractionBacklog: 'health',
   listAccessMemberRows: 'access_control',
   isAccessStateUnreadable: 'access_control',
   readSyncAdmissionSettingRow: 'config',

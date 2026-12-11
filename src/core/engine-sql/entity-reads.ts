@@ -4,6 +4,7 @@ import { quarantineFilterFragment } from '../quarantine.ts';
 
 import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import { extractionLagStatement } from './pages.ts';
 import { ignoredPrivacyLabelSql, NOTICE_READ_TIMEOUT_MS, privacyLabelKeySql, SCAN_CAP } from '../search/ignored-privacy-labels.ts';
 
 /**
@@ -49,7 +50,7 @@ export interface IgnoredLabelPageRow { type: string | null; frontmatter: Record<
  * `statement_timeout` on Postgres; PGLite ignores it). The engine passes itself so the bound holds as before.
  */
 export interface TimedRawRead {
-  executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }): Promise<R[]>;
+  executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean }): Promise<R[]>;
 }
 
 export interface SiblingCandidateRow { slug: string; title: string | null; type: string | null; identity: string | null }
@@ -125,4 +126,24 @@ export async function readRetirementHop(exec: LegacyUnscopedRead, sourceId: stri
 export async function readPageChunkerVersion(exec: TimedRawRead, pageId: number): Promise<{ chunker_version: number | null } | null> {
   const [row] = await exec.executeRaw<{ chunker_version: number | null }>('SELECT chunker_version FROM pages WHERE id = $1', [pageId]);
   return row ? { chunker_version: row.chunker_version === null ? null : Number(row.chunker_version) } : null;
+}
+
+export interface ExtractionLagQuery {
+  sourceId?: string;
+  versionTs: string;
+  attendance: boolean;
+  held?: boolean;
+  guests?: boolean;
+  wantedProducers?: readonly string[];
+  /** Statement bound; default 10 s. */
+  timeoutMs?: number;
+}
+
+export interface ExtractionLagCounts { total: number; stale: number; attendance_blocked: number; held: number }
+
+/** The link-extraction lag row (`extractionLagStatement`): live pages, stale, attendance-blocked and held counts. */
+export async function readExtractionLagCounts(exec: TimedRawRead, q: ExtractionLagQuery): Promise<ExtractionLagCounts | undefined> {
+  const { timeoutMs, ...shape } = q;
+  const { text, params } = extractionLagStatement(shape);
+  return (await exec.executeRaw<ExtractionLagCounts>(text, params, { timeoutMs: timeoutMs ?? 10_000, jitOff: true }))[0];
 }

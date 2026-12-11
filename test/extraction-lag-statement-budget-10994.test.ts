@@ -6,6 +6,7 @@ import { linksExtractionLagEntry } from '../src/commands/doctor/checks/sync-sear
 import { runDoctorRegistry } from '../src/commands/doctor/registry.ts';
 import { SCAN_REPORT_RESERVE_MS } from '../src/commands/doctor/budget.ts';
 import { StatementDeadlineError, deadlineBoundEngine, withStatementDeadline } from '../src/core/statement-deadline.ts';
+import { readExtractionLagCounts, type ExtractionLagQuery } from '../src/core/engine-sql/entity-reads.ts';
 
 interface RecordedCall {
   timeoutMs?: number;
@@ -30,6 +31,9 @@ function recordingEngine(
       if (/persistence_brain/.test(sql)) return [{ enabled: false }];
       return [];
     },
+    // The typed census read (as the engines run it): the census statement goes out through `this.executeRaw`, so a
+    // deadline-bound wrapper bounds it as it bounded the raw statement.
+    readExtractionLagCounts(this: Parameters<typeof readExtractionLagCounts>[0], q: ExtractionLagQuery) { return readExtractionLagCounts(this, q); },
   } as unknown as BrainEngine;
 }
 

@@ -156,6 +156,9 @@ import * as fenceRepairRecords from './fence-repair-records.ts';
 import * as doctorCheckpoints from './doctor-checkpoints.ts';
 import * as embeddingCatalog from './embedding-catalog.ts';
 import * as contentSetup from './content-setup.ts';
+import * as pageExtractionState from './page-extraction-state.ts';
+import * as doctorDerived from './doctor-derived.ts';
+import * as doctorSearch from './doctor-search.ts';
 
 /** Schema is created when the store opens (rust/README.md, `brain.open`), so initSchema only records that setup has run on this handle (readFreshContentDatabase). */
 const initSchema: StoreMember<[], void> = async (brain) => markSchemaInitialised(brain);
@@ -181,7 +184,7 @@ const BASE_STORE_MEMBERS = {
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
-  ...pageOps, ...extraction, ...aliases, ...aliasFanoutReads, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
+  ...pageOps, ...extraction, ...pageExtractionState, ...doctorDerived, ...doctorSearch, ...aliases, ...aliasFanoutReads, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
   ...evalCapture, ...codeEdges, ...salience, ...stats, ...c1Count, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
   ...chunkQueries, ...vectors, ...embeddings, ...embeddingCatalog, ...contentSetup, ...transactions, ...relations,
   // The field usage sample read of schema detect --fields (rust/docs/store/field-usage.md).
