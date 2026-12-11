@@ -3,6 +3,7 @@
 # Before adding a row, run: bash scripts/check-test-isolation.sh --as-parallel <file>  (docs/TESTING.md#when-to-quarantine-instead-of-fix)
 path	class	reason
 test/git-gap-path-history-8693.serial.test.ts	global-state	global-state: spyOn hardenedGitStream export to count the bytes a real Git history walk streams; restored in finally
+test/hidden-citation-alias-vector.serial.test.ts	global-state	global-state: configures the process-global AI gateway and sets its embedding transport seam; afterAll clears the seam and resets the gateway
 test/hidden-citation-retrieval-provenance.serial.test.ts	global-state	global-state: spyOn embedding, expansion, hybrid and evidence exports; restores them after provenance assertions
 test/hidden-citation-review-recall.serial.test.ts	global-state	global-state: spyOn hybrid search and recall provider exports; restore each export in finally
 test/hidden-citation-review-vector-count.serial.test.ts	global-state	global-state: spyOn evidence filter and hybrid search exports to isolate strict keyword count membership; restored in finally
