@@ -1,0 +1,143 @@
+/**
+ * #9740: extract_facts fence step materializes segmented pages via wholeBodySnapshot() in
+ * planPageFence, fenceDatabaseOnlyPage, unmanaged fenceFilePage, and auditUnadoptableFacts,
+ * while respecting the 24 MiB ceiling.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
+import { auditUnadoptableFacts, fenceUnfencedFacts, planUnfencedFacts } from '../src/core/facts/unfenced-facts.ts';
+import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { createSegmentedPage } from './helpers/segmented-page.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { durableGitRepo } from './helpers/git-publication.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+
+const CLAIM = 'Alice Example relocated to Porto';
+
+for (const backend of testBackends()) describe(`unfenced-facts segmented pages (${backend}, #9740)`, () => {
+  let engine: BrainEngine;
+  let close: () => Promise<void>;
+  let workDir: string;
+
+  beforeAll(async () => {
+    workDir = mkdtempSync(join(tmpdir(), 'gbrain-unfenced-seg-'));
+    if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    else { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); close = () => engine.disconnect(); }
+  }, 180_000);
+
+  afterAll(async () => {
+    await disposePersistenceConsumer(engine);
+    await close?.();
+    rmSync(workDir, { recursive: true, force: true });
+  }, 180_000);
+
+  beforeEach(async () => {
+    await engine.executeRaw('DELETE FROM facts');
+    await engine.executeRaw('DELETE FROM pages');
+    _resetWriteThroughCacheForTest();
+  });
+
+  test('database-only segmented page fences cleanly and respects 24 MiB ceiling (including auditUnadoptableFacts)', async () => {
+    const dbOnlyDir = join(workDir, `dbonly-${backend}-${Date.now()}`);
+    mkdirSync(join(dbOnlyDir, 'people'), { recursive: true });
+    writeFileSync(join(dbOnlyDir, 'people/alice-example.md'), '---\ntitle: Alice Example\ntype: person\n---\n# Alice Example\n\nSegmented bio.', 'utf-8');
+    writeFileSync(join(dbOnlyDir, 'people/giant-example.md'), '---\ntitle: Giant Example\ntype: person\n---\n# Giant Example\n\nOversized bio.', 'utf-8');
+    await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [dbOnlyDir]);
+    await engine.setConfig('sync.write_through', 'false');
+    _resetWriteThroughCacheForTest();
+    await createSegmentedPage(engine, {
+      slug: 'people/alice-example',
+      truth: '# Alice Example\n\nSegmented bio.',
+      meta: { type: 'person', title: 'Alice Example', source_path: 'people/alice-example.md' },
+    });
+    const big = await createSegmentedPage(engine, {
+      slug: 'people/giant-example',
+      truth: '# Giant Example\n\nOversized bio.',
+      meta: { type: 'person', title: 'Giant Example', source_path: 'people/giant-example.md' },
+    });
+    await engine.executeRaw('UPDATE pages SET body_bytes = $1 WHERE id = $2', [PAGE_MAX_BYTES + 1024, big.id]);
+
+    await engine.insertFact({ fact: CLAIM, kind: 'fact', entity_slug: 'people/alice-example', source: 'mcp:remember', visibility: 'world' }, { source_id: 'default' });
+    await engine.insertFact({ fact: 'Giant Example speaks Esperanto', kind: 'fact', entity_slug: 'people/giant-example', source: 'mcp:remember', visibility: 'world' }, { source_id: 'default' });
+
+    const plan = await planUnfencedFacts(engine, { sourceId: 'default' });
+    const audited = await auditUnadoptableFacts(engine, plan);
+    expect(audited.complete).toBe(true);
+
+    const outcome = await fenceUnfencedFacts(engine, plan);
+    expect(outcome.fenced).toBe(1);
+    expect(outcome.fenced_slugs).toEqual(['people/alice-example']);
+    expect(outcome.failed_pages.some(f => f.includes('people/giant-example') && f.includes('page_body_segmented'))).toBe(true);
+    expect(outcome.write_errors).toBe(0);
+
+    const [row] = await engine.executeRaw<{ row_num: number | null }>('SELECT row_num FROM facts WHERE entity_slug = $1', ['people/alice-example']);
+    expect(row?.row_num).toBe(1);
+
+    // Second run changes nothing for alice-example.
+    const plan2 = await planUnfencedFacts(engine, { sourceId: 'default' });
+    expect(plan2.groups.has('default\0people/alice-example')).toBe(false);
+  }, 60_000);
+
+  test('unmanaged file-backed segmented page fences DB + disk file when fresh and reports drift when file differs', async () => {
+    const repoDir = join(workDir, `unmanaged-${backend}-${Date.now()}`);
+    mkdirSync(join(repoDir, 'people'), { recursive: true });
+    const truth = '# Alice Example\n\nSegmented file bio.';
+    const fileContent = `---\ntitle: Alice Example\ntype: person\n---\n${truth}\n`;
+    const filePath = join(repoDir, 'people/alice-example.md');
+    writeFileSync(filePath, fileContent, 'utf-8');
+
+    await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [repoDir]);
+    await engine.setConfig('sync.write_through', 'true');
+    _resetWriteThroughCacheForTest();
+    await createSegmentedPage(engine, {
+      slug: 'people/alice-example',
+      truth,
+      meta: { type: 'person', title: 'Alice Example', source_path: 'people/alice-example.md' },
+    });
+    await engine.insertFact({ fact: CLAIM, kind: 'fact', entity_slug: 'people/alice-example', source: 'mcp:remember', visibility: 'world' }, { source_id: 'default' });
+
+    const plan = await planUnfencedFacts(engine, { sourceId: 'default' });
+    const outcome = await fenceUnfencedFacts(engine, plan);
+    expect(outcome.fenced).toBe(1);
+    expect(outcome.failed_pages).toEqual([]);
+    expect(readFileSync(filePath, 'utf-8')).toContain(CLAIM);
+
+    // Introduce file drift -> second unfenced fact reports drift instead of overwriting disk.
+    writeFileSync(filePath, readFileSync(filePath, 'utf-8') + '\nLocal unindexed edit.\n', 'utf-8');
+    await engine.insertFact({ fact: 'Alice Example cycles daily', kind: 'fact', entity_slug: 'people/alice-example', source: 'mcp:remember', visibility: 'world' }, { source_id: 'default' });
+    const plan2 = await planUnfencedFacts(engine, { sourceId: 'default' });
+    const outcome2 = await fenceUnfencedFacts(engine, plan2);
+    expect(outcome2.fenced).toBe(0);
+    expect(outcome2.failed_pages.length).toBe(1);
+    expect(outcome2.failed_pages[0]).toContain('people/alice-example');
+  }, 60_000);
+});
+
+describe('managed segmented page fencing (#9740)', () => {
+  test('managed brain fences unfenced fact on segmented entity page with 0 failed_pages', () => managedBrain(async ({ engine }) => {
+    const plan = await planUnfencedFacts(engine, { sourceId: 'default' });
+    const outcome = await fenceUnfencedFacts(engine, plan);
+    expect(outcome.fenced).toBe(1);
+    expect(outcome.failed_pages).toEqual([]);
+    const [row] = await engine.executeRaw<{ row_num: number | null }>('SELECT row_num FROM facts WHERE entity_slug = $1', ['people/alice-example']);
+    expect(row?.row_num).toBe(1);
+  }, {
+    setup: async ({ engine, root }) => {
+      writeFileSync(join(root, '.gitignore'), '\n');
+      durableGitRepo(root, ['.gitignore']);
+      await createSegmentedPage(engine, {
+        slug: 'people/alice-example',
+        truth: '# Alice Example\n\nManaged segmented bio.\n',
+        meta: { type: 'person', title: 'Alice Example' },
+      });
+      await engine.insertFact({ fact: CLAIM, kind: 'fact', entity_slug: 'people/alice-example', source: 'mcp:remember', visibility: 'world' }, { source_id: 'default' });
+    },
+  }), 120_000);
+});

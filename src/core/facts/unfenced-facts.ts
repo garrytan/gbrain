@@ -72,6 +72,9 @@ import { assertLifetimeIdHeadroom } from '../persistence/journal.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { maintenancePreflight, planFactFenceAdoption, submitFactFenceAdoption, submitPlannedFactFenceAdoption, type HeldDrop, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
+import { segmentedBodyMatchesFile } from '../page-body/segment-facts.ts';
+import { pageBodyOverCeilingError } from '../page-body/page-shape.ts';
+import { segmentedOverCeiling, wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { resolveFactWriteTarget } from '../persistence/fact-write-target.ts';
 import { submissionAuthority } from '../persistence/authority.ts';
 import { currentVerifiedLocalWriter, registerLocalWriter } from '../persistence/identity.ts';
@@ -526,6 +529,11 @@ export function isFenceHold(err: unknown): boolean {
   return err instanceof OperationError || err instanceof LockUnavailableError;
 }
 
+function formatFenceFailure(slug: string, err: unknown): string {
+  if (err instanceof OperationError && err.code === 'page_body_segmented') return `${slug} (${err.code}: ${err.message})`;
+  return `${slug} (${err instanceof Error ? err.message : String(err)})`;
+}
+
 /** Keep the typed records and name the page once in `failed_pages` with the stable token; the rows stay as they are. */
 function recordUnadoptable(outcome: UnfencedFactsOutcome, slug: string, records: UnadoptableFactRecord[]): void {
   if (records.length === 0) return;
@@ -543,7 +551,7 @@ export type ManagedPagePlan =
 
 /** The page's current snapshot and its Facts table with `group` planned in (planFence), read-only; null when the page is gone. */
 export async function planPageFence(engine: BrainEngine, sourceId: string, slug: string, group: UnfencedFactRow[]) {
-  const snapshot = await engine.readPageSnapshot(slug, { sourceId });
+  const snapshot = await wholeBodySnapshot(engine, await engine.readPageSnapshot(slug, { sourceId }), 'extract_facts');
   return snapshot ? { snapshot, fence: await planFence(engine, sourceId, slug, serializePageToMarkdown(snapshot.page, snapshot.tags), group) } : null;
 }
 
@@ -623,7 +631,7 @@ async function fenceManaged(engine: BrainEngine, plan: UnfencedFactsPlan): Promi
       outcome.pages_touched += 1;
       outcome.fenced_slugs.push(entitySlug);
     } catch (err) {
-      outcome.failed_pages.push(`${entitySlug} (${err instanceof Error ? err.message : String(err)})`);
+      outcome.failed_pages.push(formatFenceFailure(entitySlug, err));
       if (!isFenceHold(err)) outcome.write_errors += 1;
     }
   }
@@ -638,7 +646,7 @@ async function fenceManaged(engine: BrainEngine, plan: UnfencedFactsPlan): Promi
 async function fenceDatabaseOnlyPage(engine: BrainEngine, sourceId: string, entitySlug: string, reason: NonNullable<WriteAuthority['databaseOnlyReason']> | null,
   group: UnfencedFactRow[], outcome: UnfencedFactsOutcome): Promise<void> {
   try {
-    const snapshot = await engine.readPageSnapshot(entitySlug, { sourceId });
+    const snapshot = await wholeBodySnapshot(engine, await engine.readPageSnapshot(entitySlug, { sourceId }), 'extract_facts');
     if (!snapshot) { outcome.skipped_no_page += group.length; return; }
     const fence = await planFence(engine, sourceId, entitySlug, serializePageToMarkdown(snapshot.page, snapshot.tags), group);
     if ('warnings' in fence) { outcome.failed_pages.push(`${entitySlug} (${fence.warnings.join('; ')})`); return; }
@@ -655,7 +663,7 @@ async function fenceDatabaseOnlyPage(engine: BrainEngine, sourceId: string, enti
     outcome.pages_touched += 1;
     outcome.fenced_slugs.push(entitySlug);
   } catch (err) {
-    outcome.failed_pages.push(`${entitySlug} (${err instanceof Error ? err.message : String(err)})`);
+    outcome.failed_pages.push(formatFenceFailure(entitySlug, err));
     if (!isFenceHold(err)) outcome.write_errors += 1;
   }
 }
@@ -681,7 +689,38 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
     const stored = page && await readStoredBody(engine, sourceId, entitySlug);
     if (!page || !stored) { outcome.skipped_no_page += group.length; return; }
     if (bodyUnread(page)) {
-      outcome.failed_pages.push(`${entitySlug} (page_body_segmented: the page is stored in segments, so its file is not compared or rewritten here; its rows stay unfenced, active and searchable)`);
+      // #9740: enforce the 24 MiB whole-body ceiling explicitly, compare the segmented body with the disk file,
+      // then publish through the coordinator (preserving segmented storage) and mirror the updated fence back to disk.
+      if (segmentedOverCeiling(page)) throw pageBodyOverCeilingError(page, 'extract_facts');
+      if (await segmentedBodyMatchesFile(engine, page, filePath) !== 'fresh') {
+        outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before'));
+        return;
+      }
+      const snapshot = await wholeBodySnapshot(engine, await engine.readPageSnapshot(entitySlug, { sourceId }), 'extract_facts');
+      if (!snapshot) { outcome.skipped_no_page += group.length; return; }
+      const planned = await planFence(engine, sourceId, entitySlug, bytes, group);
+      if ('warnings' in planned) { outcome.failed_pages.push(`${entitySlug} (${planned.warnings.join('; ')})`); return; }
+      recordUnadoptable(outcome, entitySlug, planned.rejected);
+      if (planned.assignments.length === 0) return;
+      const durable = isDurabilityHardened(writeRoot);
+      const prewrite = durable ? gitPathState(writeRoot, filePath) : 'clean';
+      assertPersistenceAccepting(engine);
+      if (!currentVerifiedLocalWriter()) await registerLocalWriter(engine, 'cli');
+      const writer = await submissionAuthority({ engine, remote: false, sourceId } as OperationContext, 'submit_job', sourceId, snapshot.sourceIncarnation, 'maintenance');
+      await submitFactFenceAdoption(engine, { writer, binding: null }, entitySlug, { content: planned.body, expectedRevision: snapshot.revision,
+        assignments: planned.assignments.map(a => ({ id: Number(a.id), row_num: a.row_num })), file: false });
+      assertSourceFilesystemActive();
+      if (readFileSync(filePath, 'utf-8') === bytes) {
+        const tmpPath = `${filePath}.tmp`;
+        writeFileSync(tmpPath, planned.body, 'utf-8');
+        renameSync(tmpPath, filePath);
+        if (durable) await commitFactFenceFile(writeRoot, filePath, entitySlug, sourceId, prewrite);
+      } else {
+        outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'during'));
+      }
+      outcome.fenced += planned.assignments.length;
+      outcome.pages_touched += 1;
+      outcome.fenced_slugs.push(entitySlug);
       return;
     }
     if (!fileBodyMatchesStored(bytes, entitySlug, stored)) {
@@ -742,7 +781,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
   try {
     await (hasSourceFilesystemLock(writeRoot) ? write() : withSourceFilesystemLock(engine, writeRoot, write));
   } catch (err) {
-    outcome.failed_pages.push(`${entitySlug} (${err instanceof Error ? err.message : String(err)})`);
+    outcome.failed_pages.push(formatFenceFailure(entitySlug, err));
     if (!isFenceHold(err)) outcome.write_errors += 1;
   }
 }
@@ -762,7 +801,9 @@ export async function auditUnadoptableFacts(engine: BrainEngine, plan: UnfencedF
     const [sourceId, entitySlug] = key.split('\0');
     let body: string;
     if (plan.managed || plan.databaseOnly.has(key)) {
-      const snapshot = await engine.readPageSnapshot(entitySlug, { sourceId });
+      const raw = await engine.readPageSnapshot(entitySlug, { sourceId });
+      if (!raw || segmentedOverCeiling(raw.page)) continue;
+      const snapshot = await wholeBodySnapshot(engine, raw, 'extract_facts');
       if (!snapshot) continue;
       body = serializePageToMarkdown(snapshot.page, snapshot.tags);
     } else {

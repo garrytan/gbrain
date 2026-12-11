@@ -933,13 +933,108 @@ function hasKatakanaMatchBoundary(
  * returned mention offsets index into the ORIGINAL text not the stripped
  * text — useful for downstream debugging tools).
  */
+/**
+ * #9741: blank out non-prose link syntax before mention tokenizing while keeping
+ * exact 1-to-1 character offsets and preserving visible display text:
+ *   - Piped wikilink target `[[target|Display]]` -> blanks `[[target|`, keeps `Display`
+ *   - Unpiped wikilink target `[[target]]` -> blanks `[[target]]`
+ *   - Markdown link/image destination `](...)` -> handles balanced parentheses and `<...>`
+ *   - Bare URLs (`https://...`, `http://...`, `www....`) -> handles balanced parentheses
+ */
+function maskLinkSyntax(text: string): string {
+  const chars = Array.from(text);
+  const len = chars.length;
+  const blankRange = (start: number, end: number) => {
+    for (let k = start; k < end; k++) if (chars[k] !== '\n') chars[k] = ' ';
+  };
+  let i = 0;
+  while (i < len) {
+    // 1. Wikilinks: [[target]] or [[target|display]] on a single line.
+    if (chars[i] === '[' && i + 1 < len && chars[i + 1] === '[') {
+      let j = i + 2;
+      let pipe = -1;
+      let closed = -1;
+      while (j < len && chars[j] !== '\n') {
+        if (chars[j] === '|' && pipe === -1) pipe = j;
+        if (chars[j] === ']' && j + 1 < len && chars[j + 1] === ']') { closed = j + 2; break; }
+        j++;
+      }
+      if (closed !== -1) {
+        if (pipe !== -1) {
+          blankRange(i, pipe + 1);
+          i = pipe + 1;
+        } else {
+          blankRange(i, closed);
+          i = closed;
+        }
+        continue;
+      }
+    }
+    // 2. Markdown link/image destination: ](...) with balanced parens and optional <...> / quoted title.
+    if (chars[i] === ']' && i + 1 < len && chars[i + 1] === '(') {
+      let j = i + 2;
+      let depth = 1;
+      let inAngle = false;
+      let quote: string | null = null;
+      while (j < len && chars[j] !== '\n' && depth > 0) {
+        const ch = chars[j]!;
+        if (ch === '\\' && j + 1 < len && chars[j + 1] !== '\n') { j += 2; continue; }
+        if (quote) {
+          if (ch === quote) quote = null;
+        } else if (inAngle) {
+          if (ch === '>') inAngle = false;
+        } else if (ch === '<' && j === i + 2) {
+          inAngle = true;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '(') {
+          depth++;
+        } else if (ch === ')') {
+          depth--;
+        }
+        j++;
+      }
+      if (depth === 0) {
+        blankRange(i + 1, j);
+        i = j;
+        continue;
+      }
+    }
+    // 3. Bare URLs: https://..., http://..., www.... with balanced parentheses.
+    if ((i === 0 || !/[A-Za-z0-9_]/.test(chars[i - 1]!)) && (chars[i] === 'h' || chars[i] === 'H' || chars[i] === 'w' || chars[i] === 'W')) {
+      const slice = text.slice(i, i + 8).toLowerCase();
+      if (slice.startsWith('https://') || slice.startsWith('http://') || slice.startsWith('www.')) {
+        let j = i;
+        let parenDepth = 0;
+        while (j < len) {
+          const ch = chars[j]!;
+          if (/\s/.test(ch) || ch === '<' || ch === '>' || ch === ']' || ch === '"' || ch === "'") break;
+          if (ch === '(') { parenDepth++; j++; continue; }
+          if (ch === ')') {
+            if (parenDepth === 0) break;
+            parenDepth--;
+            j++;
+            continue;
+          }
+          j++;
+        }
+        blankRange(i, j);
+        i = j;
+        continue;
+      }
+    }
+    i++;
+  }
+  return chars.join('');
+}
+
 export function findMentionedEntities(
   text: string,
   gazetteer: Gazetteer,
   opts: FindMentionsOpts,
 ): Mention[] {
   if (!text || gazetteer.size === 0) return [];
-  const stripped = stripCodeBlocks(text, { onHtmlComment: () => {} });
+  const stripped = maskLinkSyntax(stripCodeBlocks(text, { onHtmlComment: () => {} }));
   const tokens = tokenizeForScan(stripped);
   if (tokens.length === 0) return [];
   const scripts = entryScriptCache();
