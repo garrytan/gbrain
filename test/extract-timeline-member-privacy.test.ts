@@ -429,20 +429,11 @@ for (const arm of arms) test(`${arm}: hidden citations stay out of every member 
     expect(Array.isArray(versionsList) ? versionsList.length : 0).toBeGreaterThan(0);
     const keyword = await rawCall(live.base, 'search', { query: RS_CONTROL, match: 'keyword' });
     expect(keyword.text).toContain(RS_PARENT.replace('people/', ''));
-    // mu10 NOTE 8 (D11): the served wire's typed refusals are named per row, and embedded Rust answers in process.
-    const served = process.env.GBRAIN_TEST_RUST_SERVED === '1';
-    const expectAnswer = (key: string, member: string) => {
-      const answer = answers[key];
-      if (arm === 'rust' && served) {
-        expect([answer?.ok === true, answer?.code === 'engine_capability_missing', answer?.text.includes(member) === true]).toContain(true);
-        if (answer?.ok !== true) expect(answer?.text).not.toContain(RS_SECRET);
-      } else expect(answer?.ok).toBe(true);
-    };
-    expectAnswer('get_page:lines', 'readInlinePageRegions');
-    expectAnswer('get_page:grep', 'readInlinePageRegions');
-    expectAnswer('get_versions:include_body', 'listVersionTrustTiers');
-    expectAnswer('get_page:as_of', 'listValidTimeIdentities');
-    expectAnswer('get_chunks:', 'getChunkPage');
+    // N3-9: every row answers ok with no typed code on each arm that reaches here. The served arm never does: D12 pins
+    // its member-key session stop in 'served arm: a member key answers the pinned multi-user session stop' below.
+    const rows = ['get_page:lines', 'get_page:grep', 'get_versions:include_body', 'get_page:as_of', 'get_chunks:'];
+    expect(Object.fromEntries(rows.map(key => [key, { ok: answers[key]?.ok, code: answers[key]?.code }])))
+      .toEqual(Object.fromEntries(rows.map(key => [key, { ok: true, code: '' }])));
   } finally { await live?.close(); await close(); }
 }, 180_000);
 
