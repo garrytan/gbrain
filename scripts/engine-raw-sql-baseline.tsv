@@ -686,7 +686,6 @@ src/core/ops/page-upload.ts	execute_raw	3
 src/core/ops/pages.ts	execute_raw	1
 src/core/ops/persistence.ts	execute_raw	4
 src/core/ops/put-page-revision-source.ts	execute_raw	1
-src/core/ops/qm-memory.ts	execute_raw	1
 src/core/ops/request-tools.ts	execute_raw	2
 src/core/ops/scoped-raw-read.ts	execute_raw	3	GST-4938: RLS-scoped read-only raw query helper (current_setting + set_config app.scopes when GBRAIN_RLS_SCOPE_BINDING is on, plus the query) shared by ops-layer privacy/soft-delete filters in admin.ts, chronicle.ts, and links.ts without altering BrainEngine or Rust store parity
 src/core/ops/search-type-filter.ts	execute_raw	1

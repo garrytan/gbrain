@@ -443,7 +443,7 @@ const memory_propose: Operation = {
     validatePageSlug(target);
     enforceClientSlugFence(ctx, target, 'memory_propose');
     const sourceId = pageMutationSource(ctx, {}, 'memory_propose');
-    const [source] = await ctx.engine.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation, archived FROM sources WHERE id=$1', [sourceId]);
+    const source = await ctx.engine.readSourceMembership(sourceId);
     if (!source || source.archived) throw opError('source_changed', 'The write source is not active.', `Source ${sourceId} is archived or not registered, so nothing was saved.`);
     const operation = kind === 'timeline' ? 'add_timeline_entry' as const : 'add_link' as const;
     const to = kind === 'link' ? String(p.to).trim().toLowerCase() : null;
