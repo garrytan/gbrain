@@ -296,6 +296,63 @@ describe('GST-6367 Bug 1a: Gemini-shape context_pack fallback on non-entity repo
     expect(body.cards.every((c: { type?: string }) => c.type !== 'question')).toBe(true);
   });
 
+  test('strict keyword hits and matching source names outrank relaxed OR title matches and honor hard excludes', async () => {
+    await seedRepoBrain();
+    // 4 unrelated pages matching only the first word "Alice" in their titles
+    for (let i = 1; i <= 4; i++) {
+      await engine.putPage(
+        `notes/alice-meeting-${i}`,
+        { type: 'note', title: `Alice weekly sync ${i}`, compiled_truth: 'Routine standup notes.', timeline: '' },
+        { sourceId: 'default' },
+      );
+    }
+    // Strict all-terms body hit for "Alice Plumbus"
+    await engine.putPage(
+      'architecture/plumbus-body-only',
+      { type: 'code', title: 'Subsystem Design', compiled_truth: 'Alice Plumbus owns the router cache.', timeline: '' },
+      { sourceId: 'default' },
+    );
+    await installFixtureChunks(engine, 'architecture/plumbus-body-only', [
+      { chunk_index: 0, chunk_text: 'Alice Plumbus owns the router cache.', chunk_source: 'compiled_truth', token_count: 8 },
+    ], { sourceId: 'default' });
+
+    const strictBody = parseBody(await dispatchToolCall(
+      engine as never,
+      'context_pack',
+      { entities: ['Alice Plumbus'] },
+      {
+        remote: true,
+        transport: 'stdio',
+        sourceId: 'default',
+        allowedOps: STARTER,
+        surface: 'starter',
+        localFederatedSourceIds: ['default'],
+      },
+    ));
+    expect(strictBody.cards.some((c: { slug: string }) => c.slug === 'architecture/plumbus-body-only')).toBe(true);
+
+    // Hard-excluded slugs (.raw/, attachments/, atoms/_*) must not crowd out real pages in source-name fallback
+    await engine.putPage('.raw/dump-1', { type: 'note', title: 'Raw Dump', compiled_truth: 'raw sidecar', timeline: '' }, { sourceId: 'gstack-code-zephyr-net-abcdef12' });
+    await engine.putPage('attachments/binary-meta', { type: 'note', title: 'Binary Meta', compiled_truth: 'attachment', timeline: '' }, { sourceId: 'gstack-code-zephyr-net-abcdef12' });
+    await engine.putPage('atoms/_culled/retired-1', { type: 'note', title: 'Retired Atom', compiled_truth: 'retired stub', timeline: '' }, { sourceId: 'gstack-code-zephyr-net-abcdef12' });
+
+    const srcBody = parseBody(await dispatchToolCall(
+      engine as never,
+      'context_pack',
+      { entities: ['zephyr-net'] },
+      {
+        remote: true,
+        transport: 'stdio',
+        sourceId: 'default',
+        allowedOps: STARTER,
+        surface: 'starter',
+        localFederatedSourceIds: ['default', 'gstack-code-zephyr-net-abcdef12'],
+      },
+    ));
+    expect(srcBody.cards.some((c: { slug: string }) => c.slug === 'code/transport/dialer-go')).toBe(true);
+    expect(srcBody.cards.some((c: { slug: string }) => c.slug.startsWith('.raw/') || c.slug.startsWith('attachments/') || c.slug.startsWith('atoms/_'))).toBe(false);
+  });
+
   test('truly nonexistent entities and unauthorized source names stay empty without leaking', async () => {
     await seedRepoBrain();
     const miss = parseBody(await dispatchToolCall(

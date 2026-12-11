@@ -7,7 +7,7 @@
  * preserving backward compatibility for repos whose `.gitignore` already ignores them.
  */
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -220,6 +220,54 @@ describe('GST-6367 Bug 2: local .gbrain ignores use git info/exclude, never trac
       expect(missing).toEqual({ excludeFile: null, excluded: [], skippedAlreadyIgnored: [] });
     } finally {
       rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test('ensureLocalGitExclude resolves symlinked dir canonically, rejects symlinked info/exclude escape, and treats ls-files pathspecs literally', () => {
+    const outerBase = makeGitRepo();
+    const realBase = makeGitRepo();
+    const outerRepo = join(outerBase, 'repo');
+    const realRepo = join(realBase, 'repo');
+    try {
+      const sub = join(realRepo, 'sub1');
+      mkdirSync(sub, { recursive: true });
+      const linkInOuter = join(outerRepo, 'sub_link');
+      symlinkSync(sub, linkInOuter);
+      writeFileSync(join(sub, '.gbrain-source'), 'sub-src\n');
+
+      const outerExcludeBefore = readFileSync(join(outerRepo, '.git', 'info', 'exclude'), 'utf8');
+      const res = ensureLocalGitExclude(linkInOuter, [join(linkInOuter, '.gbrain-source')]);
+      expect(res.excluded).toEqual(['/sub1/.gbrain-source']);
+      // Must NOT leak into outerRepo's .git/info/exclude; must update realRepo's exclude and clean realRepo status.
+      expect(readFileSync(join(outerRepo, '.git', 'info', 'exclude'), 'utf8')).toBe(outerExcludeBefore);
+      expect(git(realRepo, ['status', '--porcelain'])).toBe('');
+
+      // Reject a symlinked info/exclude pointing outside the repository's git dir.
+      const escapedTarget = join(outerBase, 'escaped-exclude.txt');
+      writeFileSync(escapedTarget, '# outside\n');
+      const realExclude = join(realRepo, '.git', 'info', 'exclude');
+      rmSync(realExclude, { force: true });
+      symlinkSync(escapedTarget, realExclude);
+      writeFileSync(join(realRepo, '.gbrain-source'), 'escape-test\n');
+      const blocked = ensureLocalGitExclude(realRepo, ['.gbrain-source']);
+      expect(blocked.excluded).toEqual([]);
+      expect(readFileSync(escapedTarget, 'utf8')).toBe('# outside\n');
+
+      // Literal pathspecs in ls-files: tracked app/i/.gbrain-source must NOT block excluding app/[id]/.gbrain-source.
+      const trackedSibling = join(outerRepo, 'app', 'i');
+      const bracketDir = join(outerRepo, 'app', '[id]');
+      mkdirSync(trackedSibling, { recursive: true });
+      mkdirSync(bracketDir, { recursive: true });
+      writeFileSync(join(trackedSibling, '.gbrain-source'), 'tracked-i\n');
+      git(outerRepo, ['add', 'app/i/.gbrain-source']);
+      git(outerRepo, ['commit', '-q', '-m', 'track sibling']);
+      writeFileSync(join(bracketDir, '.gbrain-source'), 'untracked-bracket\n');
+      const litRes = ensureLocalGitExclude(bracketDir, ['.gbrain-source']);
+      expect(litRes.excluded).toEqual(['/app/\\[id\\]/.gbrain-source']);
+      expect(git(outerRepo, ['status', '--porcelain', '--', 'app'])).toBe('');
+    } finally {
+      rmSync(outerBase, { recursive: true, force: true });
+      rmSync(realBase, { recursive: true, force: true });
     }
   });
 });

@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { execFileSync, spawnSync } from '../core/spawn.ts';
-import { GIT_READ_ENV, gitChildEnv } from '../core/git-env.ts';
+import { GIT_READ_ENV, gitChildEnv, literalPathspecs } from '../core/git-env.ts';
 
 export interface LocalExcludeResult {
   excludeFile: string | null;
@@ -26,6 +26,18 @@ function realpathBestEffort(p: string): string {
   }
 }
 
+function isStrictlyInside(parentDir: string, candidatePath: string): boolean {
+  const rel = relative(parentDir, candidatePath);
+  return Boolean(
+    rel
+    && rel !== '.'
+    && rel !== '..'
+    && !rel.startsWith('../')
+    && !rel.startsWith('..\\')
+    && !isAbsolute(rel),
+  );
+}
+
 /** Escape Git ignore pattern metacharacters so literal paths (e.g. Next.js `app/[id]/`) match verbatim. */
 function escapeGitIgnorePath(relPosix: string): string {
   let escaped = relPosix.replace(/[\\[*?\]]/g, (ch) => `\\${ch}`);
@@ -38,7 +50,7 @@ function isTrackedInGitIndex(root: string, relPosix: string): boolean {
   if (!clean) return false;
   const check = spawnSync(
     'git',
-    ['-C', root, 'ls-files', '-z', '--', clean],
+    ['-C', root, 'ls-files', '-z', '--', ...literalPathspecs([clean])],
     { encoding: 'utf8', timeout: 5_000, env: gitChildEnv(GIT_READ_ENV) },
   );
   return check.status === 0 && Boolean(check.stdout && check.stdout.length > 0);
@@ -64,33 +76,44 @@ function isIgnoredByGit(root: string, relPosix: string, isDir: boolean): boolean
  * the repository's local Git exclude file resolved via
  * `git rev-parse --git-path info/exclude`, never modifying tracked `.gitignore`.
  *
- * Handles regular repositories, subdirectories, and linked Git worktrees
- * (`git worktree add`), preserves backward compatibility when tracked `.gitignore`
- * already ignores an entry, and fails soft outside Git repositories or on
- * read-only `.git` directories.
+ * Handles regular repositories, subdirectories, symlinked directories, and linked
+ * Git worktrees (`git worktree add`), verifies canonical containment inside the
+ * repository's Git common directory before writing, preserves backward compatibility
+ * when tracked `.gitignore` already ignores an entry, and fails soft outside Git
+ * repositories or on read-only `.git` directories.
  */
 export function ensureLocalGitExclude(dir: string, targetPaths: readonly string[]): LocalExcludeResult {
   const empty: LocalExcludeResult = { excludeFile: null, excluded: [], skippedAlreadyIgnored: [] };
   if (targetPaths.length === 0) return empty;
 
-  let rootRaw: string;
+  let root: string;
   let excludeRaw: string;
+  let infoDirRaw: string;
   try {
     if (!existsSync(dir) || !statSync(dir).isDirectory()) return empty;
-    rootRaw = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {
+    const realDir = realpathBestEffort(dir);
+    const rootRaw = execFileSync('git', ['-C', realDir, 'rev-parse', '--show-toplevel'], {
       stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv(GIT_READ_ENV),
     }).toString('utf8').trim();
     if (!rootRaw) return empty;
-    excludeRaw = execFileSync('git', ['-C', dir, 'rev-parse', '--git-path', 'info/exclude'], {
+    root = realpathBestEffort(rootRaw);
+    excludeRaw = execFileSync('git', ['-C', root, 'rev-parse', '--git-path', 'info/exclude'], {
       stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv(GIT_READ_ENV),
     }).toString('utf8').trim();
-    if (!excludeRaw) return empty;
+    infoDirRaw = execFileSync('git', ['-C', root, 'rev-parse', '--git-path', 'info'], {
+      stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv(GIT_READ_ENV),
+    }).toString('utf8').trim();
+    if (!excludeRaw || !infoDirRaw) return empty;
   } catch {
     return empty;
   }
 
-  const root = realpathBestEffort(rootRaw);
-  const excludeFile = resolve(dir, excludeRaw);
+  const canonicalCommonDir = realpathBestEffort(dirname(resolve(root, infoDirRaw)));
+  const excludeFile = realpathBestEffort(resolve(root, excludeRaw));
+  if (!isStrictlyInside(canonicalCommonDir, excludeFile)) {
+    return empty;
+  }
+
   let body = '';
   try {
     if (existsSync(excludeFile)) body = readFileSync(excludeFile, 'utf8');
@@ -117,10 +140,8 @@ export function ensureLocalGitExclude(dir: string, targetPaths: readonly string[
   for (const rawTarget of targetPaths) {
     if (!rawTarget || /[\r\n\0]/.test(rawTarget)) continue;
     const resolvedTarget = realpathBestEffort(resolve(dir, rawTarget));
+    if (!isStrictlyInside(root, resolvedTarget)) continue;
     const relRaw = relative(root, resolvedTarget);
-    if (!relRaw || relRaw === '.' || relRaw === '..' || relRaw.startsWith('../') || relRaw.startsWith('..\\')) {
-      continue;
-    }
     const isDir = rawTarget.endsWith('/') || (() => {
       try { return statSync(resolvedTarget).isDirectory(); } catch { return false; }
     })();

@@ -44,6 +44,7 @@ import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThre
 import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { PINNED_QUESTION_MARKER, QUESTION_PAGE_TYPE } from '../questions/identity.ts';
 import { isQuarantined } from '../quarantine.ts';
+import { resolveHardExcludes } from '../search/source-boost.ts';
 import type { FactRow } from '../engine.ts';
 import { isNewerMentionsEnabled, readNewerMentions, renderNewerMentionRow, NEWER_MENTIONS_HEADER, NEWER_MENTIONS_PACK_CHARS, type NewerMentions } from '../mentions/newer-mentions.ts';
 import { estimateTokens } from '../search/token-budget.ts';
@@ -800,15 +801,26 @@ async function assemblePack(
         };
         const candidates: Array<{ source_id: string; slug: string; rank: number; score: number }> = [];
         const seen = new Set(acc.cards.map(keyOf));
+        const candByKey = new Map<string, { source_id: string; slug: string; rank: number; score: number }>();
+        const existingCardKeys = new Set(acc.cards.map(keyOf));
         const pushCand = (source_id: string, slug: string, rank: number, score: number) => {
           const k = pageKey({ source_id, slug });
-          if (seen.has(k)) return;
-          seen.add(k);
-          candidates.push({ source_id, slug, rank, score });
+          if (existingCardKeys.has(k)) return;
+          const prev = candByKey.get(k);
+          if (prev) {
+            if (rank < prev.rank || (rank === prev.rank && score > prev.score)) {
+              prev.rank = rank;
+              prev.score = score;
+            }
+            return;
+          }
+          const entry = { source_id, slug, rank, score };
+          candByKey.set(k, entry);
+          candidates.push(entry);
         };
         try {
           const titleHits = await engine.searchTitles(name, searchScope);
-          for (const h of titleHits) pushCand(h.source_id ?? nameSources[0]!, h.slug, 0, Number(h.score ?? 0));
+          for (const h of titleHits) pushCand(h.source_id ?? nameSources[0]!, h.slug, h.keyword_relaxed ? 3 : 0, Number(h.score ?? 0));
         } catch (err) { // silent-read-ok: best-effort context_pack title fallback skips a failing search arm
           rethrowCapabilityRefusal(err);
         }
@@ -819,13 +831,21 @@ async function assemblePack(
         } catch (err) { // silent-read-ok: best-effort context_pack keyword fallback skips a failing search arm
           rethrowCapabilityRefusal(err);
         }
-        if (candidates.length === 0) {
+        if (!candidates.some((c) => c.rank < 2)) {
           const listLimit = Math.max(perEntityCap * 4, 16);
+          const excludeSlugPrefixes = resolveHardExcludes();
           for (const src of nameSources) {
             if (!matchesSourceName(src, name)) continue;
             if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
             try {
-              const pages = await engine.listPages({ sourceId: src, limit: listLimit, sort: 'updated_desc', excludePrivate, omitBodies: true });
+              const pages = await engine.listPages({
+                sourceId: src,
+                limit: listLimit,
+                sort: 'updated_desc',
+                excludePrivate,
+                excludeSlugPrefixes,
+                omitBodies: true,
+              });
               for (const pg of pages) {
                 if (pg.type === QUESTION_PAGE_TYPE || pg.frontmatter?.[PINNED_QUESTION_MARKER] != null) continue;
                 if (opts.includeQuarantined !== true && isQuarantined(pg.frontmatter)) continue;
