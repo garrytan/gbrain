@@ -27,6 +27,8 @@ import { BrainRegistry } from '../src/core/brain-registry.ts';
 import { PARENT_WATCHDOG_INTERVAL_MS, readLiveParentPid, probeWatchdogAvailable } from '../src/mcp/stdio-lifecycle.ts';
 import { runServe } from '../src/commands/serve.ts';
 import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
+import { __resetDelegatedSyncForTests } from '../src/core/serve-sync-runner.ts';
+import { setKeywordTimeoutReruns } from '../src/core/postgres-engine/keyword-timeout-cache.ts';
 import { runMaintenanceSweep } from '../src/core/sweep.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
@@ -131,6 +133,8 @@ afterEach(async () => {
   console.info = __realConsoleInfo;
   console.debug = __realConsoleDebug;
   _resetStdoutRedirectForTests();
+  __resetDelegatedSyncForTests();
+  setKeywordTimeoutReruns(false);
   for (const lock of locks.splice(0)) await releaseLock(lock).catch(() => {});
   for (const child of children.splice(0)) {
     if (child.exitCode === null) {
@@ -644,6 +648,44 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
       })).rejects.toThrow('boot boom');
       expect(cleaned).toBe(true);
       expect(cleared).toBeGreaterThanOrEqual(1);
+    }
+
+    // 4. SIGTERM during startMcpServer boot lets beginShutdown finish disconnect cleanly instead of rethrowing into exit(1).
+    {
+      const stdin = new EventEmitter() as EventEmitter & { isTTY?: boolean };
+      const signals = makeSignals();
+      let disconnectResolved = false;
+      let exitCode: number | undefined;
+      let resolveExit!: () => void;
+      const exited = new Promise<void>((r) => { resolveExit = r; });
+      let rejectBoot!: (err: Error) => void;
+      await runServe({
+        kind: 'pglite',
+        disconnect: async () => {
+          rejectBoot(new Error('PGLite not connected: datastore is closing'));
+          await Bun.sleep(20);
+          disconnectResolved = true;
+        },
+      } as unknown as BrainEngine, [], {
+        stdin: stdin as never,
+        signals: signals as never,
+        exit: (c) => { exitCode = c; resolveExit(); },
+        log: () => {},
+        startMcpServer: async () => new Promise<void>((_res, rej) => {
+          rejectBoot = rej;
+          queueMicrotask(() => signals.emit('SIGTERM'));
+        }),
+        getParentPid: () => 1,
+        setInterval: () => 0,
+        clearInterval: () => {},
+        probeWatchdog: () => false,
+        sweepEnabled: false,
+        factsDrain: false,
+        mcpLogPrune: false,
+      });
+      await exited;
+      expect(disconnectResolved).toBe(true);
+      expect(exitCode).toBe(0);
     }
   });
 });

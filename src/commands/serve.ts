@@ -569,6 +569,7 @@ async function serveBrain(
       .then(m => m.startCliSocket(engine, opts.log ?? ((msg: string) => console.error(msg))))
       .then(sock => { if (sock) stdioLifecycle.setCliSocket(sock); });
   } catch (err) {
+    if (stdioLifecycle.lifecycle.isShuttingDown()) return;
     stdioLifecycle.disposeOnBootFailure();
     wakeDrain.stop();
     throw err;
@@ -958,6 +959,7 @@ function installStdioLifecycle(
     },
     disposeOnBootFailure: () => {
       shuttingDown = true;
+      void import('../core/postgres-engine/keyword-timeout-cache.ts').then(m => m.setKeywordTimeoutReruns(false));
       releaseSignalOwner?.();
       releaseSignalOwner = null;
       stopWatchdog();

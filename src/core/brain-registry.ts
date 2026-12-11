@@ -332,7 +332,7 @@ export class BrainRegistry {
    */
   async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
     const resolved = id && id.length > 0 ? id : HOST_BRAIN_ID;
-    if (resolved === HOST_BRAIN_ID) return this.getDefaultBrain();
+    if (resolved === HOST_BRAIN_ID) return this.getDefaultBrain(opts);
 
     const cached = this.handles.get(resolved);
     if (cached) return cached;
@@ -360,11 +360,11 @@ export class BrainRegistry {
    * Return the host brain handle (from ~/.gbrain/config.json). Lazy-
    * initialized so callers that only touch mounts don't require host config.
    */
-  async getDefaultBrain(): Promise<BrainHandle> {
+  async getDefaultBrain(opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
     if (this.hostHandle) return this.hostHandle;
     if (this.pendingHost) return this.pendingHost;
 
-    this.pendingHost = this.initHostBrain();
+    this.pendingHost = this.initHostBrain(opts);
     try {
       this.hostHandle = await this.pendingHost;
       return this.hostHandle;
@@ -393,7 +393,7 @@ export class BrainRegistry {
     await Promise.allSettled(handles.map(h => h.engine.disconnect()));
   }
 
-  private async initHostBrain(): Promise<BrainHandle> {
+  private async initHostBrain(opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
     const config = loadConfig();
     if (!config) {
       throw new GBrainError(
@@ -409,7 +409,9 @@ export class BrainRegistry {
       database_path: config.database_path,
     };
     const engine = await createEngine(engineConfig);
-    await engine.connect(engineConfig);
+    if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
+    try { await engine.connect(engineConfig); }
+    finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
     return { id: HOST_BRAIN_ID, engine, config, path: null };
   }
 
