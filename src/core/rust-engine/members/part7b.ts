@@ -9,6 +9,18 @@ export const PART7B_MEMBERS = {
   // part7b-7375
   // part7b-74
   // part7b-74-a1
+  listAgentSessionTakeCandidates: 'implemented',
+  listCapturedFactsForClassification: 'implemented',
+  listExpiredFactIds: 'implemented',
+  listFenceRewriteRows: 'implemented',
+  listInactiveTakeIds: 'implemented',
+  listOtherAttributedFactIds: 'implemented',
+  listSessionFactTwins: 'implemented',
+  listSessionFactsForClassification: 'implemented',
+  listSettledSessionFacts: 'implemented',
+  readEntityRehomeState: 'implemented',
+  listPagelessEntityFacts: 'implemented',
+  readRepairBrainId: 'implemented',
   // part7b-74-a2
   // part7b-74-b
   // part7b-74-c1

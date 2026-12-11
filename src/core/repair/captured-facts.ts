@@ -36,6 +36,7 @@
 import { existsSync, readdirSync, readFileSync, type Dirent } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { sortSourcesById } from '../source-rows.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { parseFactsFence, type ParsedFact } from '../facts-fence.ts';
@@ -170,17 +171,7 @@ const targetSlug = (row: Pick<FactRow, 'row_num' | 'source_markdown_slug' | 'ent
 
 /** Read-only: every suspect capture-lane fact of these sources, classified, in (source, page, id) order. */
 export async function classifyCapturedFacts(db: BrainEngine, sourceIds: string[], opts: ClassifyOptions = {}): Promise<CapturedFactsClassification> {
-  const rows = await db.executeRaw<FactRow>(`
-    SELECT f.id, f.source_id, f.source, f.source_session, f.fact, f.visibility, f.entity_slug, f.row_num, f.source_markdown_slug,
-           gbrain_fact_fingerprint(f.fact) AS fingerprint,
-           EXISTS (SELECT 1 FROM facts a WHERE a.source_id=f.source_id AND a.id<>f.id AND a.expired_at IS NULL
-             AND a.visibility=f.visibility AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug
-             AND gbrain_fact_fingerprint(a.fact)=gbrain_fact_fingerprint(f.fact)
-             AND COALESCE(a.source,'') <> ALL($2::text[])) AS legit_twin
-      FROM facts f
-     WHERE f.source_id=ANY($1::text[]) AND f.source=ANY($2::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL
-       AND ($3::bigint[] IS NULL OR f.id=ANY($3::bigint[]))
-     ORDER BY f.source_id, f.id`, [sourceIds, [...CAPTURE_LANES], opts.ids ?? null]);
+  const rows: FactRow[] = await db.listCapturedFactsForClassification(sourceIds, [...CAPTURE_LANES], opts.ids ?? null);
   if (!rows.length) return { candidates: [], unclassifiable: 0, not_suspect: 0, unreadable_corpus_files: [] };
   const projectsRoot = opts.projectsRoot ?? claudeProjectsDir();
   const selfSessions = claudeCliSelfSessions(projectsRoot);
@@ -247,7 +238,7 @@ function previewCommand(scope: RepairScope, all: string[], includeAmbiguous: boo
 }
 
 async function activeSources(engine: BrainEngine): Promise<string[]> {
-  return (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(row => row.id);
+  return sortSourcesById(await engine.listAllSources()).map(row => row.id);
 }
 
 function pageItem(page: CapturedFactsPage, hash: string, index: number, last: boolean): PageItem {
@@ -263,8 +254,8 @@ export const capturedFactsRepair: RepairHandler = {
     const command = previewCommand(scope, await activeSources(engine), includeAmbiguous);
     if (!opts?.apply) {
       const { candidates, unclassifiable, not_suspect, unreadable_corpus_files } = await classifyCapturedFacts(engine, scope.source_ids);
-      const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1').catch(() => []);
-      const hash = previewHash(['captured-facts-v1', brain?.brain_id ?? 'host', scope.source_ids, includeAmbiguous,
+      const brainId = await engine.readRepairBrainId().catch(() => null);
+      const hash = previewHash(['captured-facts-v1', brainId ?? 'host', scope.source_ids, includeAmbiguous,
         candidates.map(c => [c.id, c.class, c.reason, c.fact_hash])]);
       const pages = new Map<string, CapturedFactsPage>();
       for (const fact of candidates) {
@@ -292,8 +283,8 @@ export const capturedFactsRepair: RepairHandler = {
     }
     const approved = await loadApprovedSet<CapturedFactsPage>(engine, { command: 'captured-facts', hash: opts.expect, previewCommand: command,
       emptyHash: async () => {
-        const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1').catch(() => []);
-        return previewHash(['captured-facts-v1', brain?.brain_id ?? 'host', scope.source_ids, includeAmbiguous, []]);
+        const brainId = await engine.readRepairBrainId().catch(() => null);
+        return previewHash(['captured-facts-v1', brainId ?? 'host', scope.source_ids, includeAmbiguous, []]);
       } });
     const scopeKey = JSON.stringify(scope.source_ids);
     if (approved.items.some(page => page.include_ambiguous !== includeAmbiguous || JSON.stringify(page.scope) !== scopeKey)) {
@@ -370,8 +361,7 @@ async function strikeFencedRows(ctx: Parameters<RepairHandler['apply']>[0], item
   const engine = ctx.engine;
   const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
   if (!snapshot) return [];
-  const rows = await engine.executeRaw<{ id: number | string; fact: string; row_num: number }>(
-    'SELECT id, fact, row_num FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) AND expired_at IS NULL', [page.source_id, facts.map(f => f.id)]);
+  const rows = await engine.listFenceRewriteRows(page.source_id, facts.map(f => f.id));
   const today = new Date().toISOString().slice(0, 10);
   const strike = (fact: ParsedFact): ParsedFact => ({ ...fact, active: false, forgotten: false, validUntil: fact.validUntil && fact.validUntil < today ? fact.validUntil : today,
     context: [EXPIRY_CONTEXT, fact.context?.trim()].filter(Boolean).join(' | ') });
@@ -389,6 +379,5 @@ async function strikeFencedRows(ctx: Parameters<RepairHandler['apply']>[0], item
   await submitPageMutation(ctx, { operation: 'put_page', params: { slug: page.slug, source_id: page.source_id,
     content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags), expected_revision: snapshot.revision,
     request_id: await repairRequestId(ctx, 'captured-facts', item, snapshot.revision) } });
-  return (await engine.executeRaw<{ id: number | string }>('SELECT id FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) AND expired_at IS NOT NULL',
-    [page.source_id, struck])).map(row => Number(row.id));
+  return (await engine.listExpiredFactIds(page.source_id, struck)).map(row => Number(row.id));
 }
