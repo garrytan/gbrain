@@ -1256,9 +1256,10 @@ async function handleSessionHandoff(opts: ExecuteRelayV2ToolOpts): Promise<Relay
   if (args.strategy !== undefined && args.strategy !== null && (typeof args.strategy !== 'string' || !VALID_HANDOFF_STRATEGIES.has(args.strategy))) {
     return errResult(400, 'invalid_params', 'session_handoff strategy must be auto, git_ref, patch_bundle, or transcript_only');
   }
+  const transcriptSummary = buildSanitizedForkTranscriptPrompt(store, sess.session_id);
   const forkPrompt =
     args.allow_unverified_fork === true && args.strategy === 'transcript_only'
-      ? buildSanitizedForkTranscriptPrompt(store, sess.session_id)
+      ? transcriptSummary
       : undefined;
   const started = startSessionHandoffInStore(store, {
     session_id: sess.session_id,
@@ -1274,6 +1275,7 @@ async function handleSessionHandoff(opts: ExecuteRelayV2ToolOpts): Promise<Relay
     expected_epoch: expectedEpoch,
     idempotency_key: idempotencyKey,
     fork_prompt: forkPrompt,
+    transcript_summary: transcriptSummary,
     now: new Date(nowMs),
   });
   if (

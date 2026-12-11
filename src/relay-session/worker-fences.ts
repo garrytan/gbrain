@@ -1288,7 +1288,7 @@ function applyFenceDReconcileAckInTx(
   } else if (shouldRenewLease) {
     store.prepareStatement('UPDATE relay_v2_sessions SET status = ?, lease_expires_at = ?, native_session_id = COALESCE(?, native_session_id), updated_at = ? WHERE session_id = ?').run(nextStatus, renewedLeaseIso, recNativeId, ctx.nowIso, ctx.sessionId);
   } else {
-    store.prepareStatement('UPDATE relay_v2_sessions SET status = ?, native_session_id = COALESCE(?, native_session_id), updated_at = ? WHERE session_id = ?').run(nextStatus, recNativeId, ctx.nowIso, ctx.sessionId);
+    store.prepareStatement('UPDATE relay_v2_sessions SET status = ?, native_session_id = COALESCE(?, native_session_id), updated_at = ? WHERE session_id = ?').run(nextStatus, blockedByUncertainReceipt ? null : recNativeId, ctx.nowIso, ctx.sessionId);
   }
 
   if (canCloseUncertainHandoff && recNativeId && uncHo) {
@@ -1317,7 +1317,7 @@ function applyFenceDReconcileAckInTx(
     wakeTargets.push(uncHo.to_target_id);
   }
 
-  const annotatedResult = { ...(ctx.cleanResult ?? rec), outcome: recOutcome, worker_incarnation_id: ctx.workerIncarnationId };
+  const annotatedResult = { ...(ctx.cleanResult ?? rec), outcome: blockedByUncertainReceipt ? 'native_unconfirmable' : recOutcome, ...(blockedByUncertainReceipt ? { blocked_by_uncertain_receipt: true } : {}), worker_incarnation_id: ctx.workerIncarnationId };
   store.prepareStatement("UPDATE relay_v2_commands SET status = 'applied', native_receipt_json = ?, result_json = ?, updated_at = ? WHERE command_id = ?").run(ctx.cleanReceipt ? JSON.stringify(ctx.cleanReceipt) : JSON.stringify(rec), JSON.stringify(annotatedResult), ctx.nowIso, ctx.commandId);
   return { ok: true, sessionStatus: nextStatus, wakeTargets };
 }

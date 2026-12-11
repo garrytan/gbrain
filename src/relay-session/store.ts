@@ -19,7 +19,7 @@ import {
 } from './errors.ts';
 import { resolveDefaultRelayV2DbPath } from './paths.ts';
 import { relayV2Sanitize, type RelayV2SanitizeOpts } from './sanitize.ts';
-import { collectWebhookSecretNeedles, enqueueWebhookDeliveriesForEventInTx } from './webhooks.ts';
+import { collectWebhookSecretNeedles, enqueueWebhookDeliveriesForEventInTx, scrubWebhookDeliveriesForSeqInTx } from './webhooks.ts';
 import { openHardenedRelayV2Db } from './store-open.ts';
 import {
   emptyRollingSnapshot,
@@ -1082,8 +1082,9 @@ export class RelayV2Store {
     const dedupeExpiresAt = new Date(nowMs + dedupeTtlMs).toISOString();
     const maxRetainedEvents = opts.maxRetainedEvents ?? RELAY_V2_DEFAULT_MAX_RETAINED_EVENTS;
     const maxRetainedBytes = opts.maxRetainedBytes ?? RELAY_V2_DEFAULT_MAX_RETAINED_BYTES;
-    const sanitizeOpts: RelayV2SanitizeOpts =
-      opts.sanitizeOpts ?? this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    const baseSan = opts.sanitizeOpts ?? this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    const whNeedles = collectWebhookSecretNeedles(this);
+    const sanitizeOpts: RelayV2SanitizeOpts = whNeedles.length > 0 ? { ...baseSan, extraNeedles: [...(baseSan.extraNeedles ?? []), ...whNeedles] } : baseSan;
 
     const result = this.inImmediateTx(() => {
       const sess = this.prepareCached(
@@ -1137,9 +1138,7 @@ export class RelayV2Store {
           Boolean(findDedupe.get(sessionId, eventId) || findRetainedEvent.get(sessionId, eventId)),
       });
 
-      for (const seq of seqsToRedactInDb) {
-        redactPriorEvent.run(sessionId, seq);
-      }
+      for (const seq of seqsToRedactInDb) { redactPriorEvent.run(sessionId, seq); scrubWebhookDeliveriesForSeqInTx(this, sessionId, seq, nowIso); }
 
       let lastSeq = sess.last_seq;
       let latestPlanJson: string | null = null;

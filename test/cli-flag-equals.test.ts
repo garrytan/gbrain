@@ -462,6 +462,7 @@ describe('#7619 split rules', () => {
       'src/core/bootstrap/repo.ts': 'git child argv',
       'src/relay-session/handoff.ts': 'git child argv',
       'src/relay-session/handoff-git.ts': 'git child argv',
+      'src/relay-session/handoff-stage.ts': 'git child argv',
       'src/commands/upgrade.ts': 'bun child argv (--backend=copyfile)',
       'src/cli/edit-file-args.ts': 'op command preprocessor for edit_page (--edits-file=/--section-file= parsed before parseOpArgs)',
     };

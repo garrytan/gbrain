@@ -31,7 +31,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
-import { spawnSync } from '../core/spawn.ts';
+import { spawn, spawnSync } from '../core/spawn.ts';
 import {
   assertWorktreeRootOutsideRelayDir,
   ensurePrivateDir,
@@ -62,6 +62,9 @@ export const HARDENED_GIT_CONFIG_FLAGS: readonly string[] = [
   '-c', 'filter.lfs.smudge=',
   '-c', 'filter.lfs.clean=',
   '-c', 'diff.external=',
+  '-c', 'diff.mnemonicPrefix=false',
+  '-c', 'diff.noprefix=false',
+  '-c', 'diff.suppressBlankEmpty=false',
   '-c', 'core.pager=cat',
   '-c', 'core.editor=true',
   '-c', 'core.autocrlf=false',
@@ -89,6 +92,7 @@ export interface HandoffPatchBundleManifest {
   head_commit: string;
   branch: string | null;
   commit_log: string[];
+  commit_bundle_base64?: string;
   committed_diff: string;
   staged_diff: string;
   unstaged_diff: string;
@@ -371,6 +375,90 @@ export function runHardenedGit(
   return { ok: status === 0 && !res.error, status, stdout, stderr };
 }
 
+export function runHardenedGitAsync(
+  cwd: string,
+  gitArgs: readonly string[],
+  opts: {
+    input?: string | Buffer;
+    gitIndexFile?: string;
+    allowLoopbackHttp?: boolean;
+    timeoutMs?: number;
+    maxBuffer?: number;
+    baseEnv?: Record<string, string | undefined>;
+  } = {},
+): Promise<HardenedGitResult> {
+  const flags = opts.allowLoopbackHttp
+    ? [...HARDENED_GIT_CONFIG_FLAGS, '-c', 'protocol.http.allow=always']
+    : [...HARDENED_GIT_CONFIG_FLAGS];
+  const timeoutMs = opts.timeoutMs ?? 25_000;
+  const maxBuffer = opts.maxBuffer ?? 16 * 1024 * 1024;
+  return new Promise<HardenedGitResult>((resolvePromise) => {
+    let settled = false;
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let abortedReason: string | null = null;
+    const child = spawn('git', [...flags, ...gitArgs], {
+      cwd,
+      env: buildHardenedGitEnv({ baseEnv: opts.baseEnv, gitIndexFile: opts.gitIndexFile }),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const finish = (ok: boolean, status: number, extraErr?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const stdout = Buffer.concat(outChunks);
+      const stderrText = Buffer.concat(errChunks).toString('utf8');
+      resolvePromise({
+        ok,
+        status,
+        stdout,
+        stderr: extraErr ? (stderrText ? stderrText + '\n' + extraErr : extraErr) : stderrText,
+      });
+    };
+    const timer = setTimeout(() => {
+      abortedReason = 'git command timed out';
+      try { child.kill('SIGKILL'); } catch { /* silent-read-ok */ }
+      finish(false, -1, abortedReason);
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      outBytes += buf.byteLength;
+      if (outBytes > maxBuffer) {
+        abortedReason = 'git stdout exceeded maxBuffer';
+        try { child.kill('SIGKILL'); } catch { /* silent-read-ok */ }
+        finish(false, -1, abortedReason);
+        return;
+      }
+      outChunks.push(buf);
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      errBytes += buf.byteLength;
+      if (errBytes <= maxBuffer) errChunks.push(buf);
+    });
+    child.on('error', (err) => {
+      finish(false, -1, err instanceof Error ? err.message : String(err));
+    });
+    child.on('close', (code) => {
+      const status = typeof code === 'number' ? code : -1;
+      finish(status === 0 && !abortedReason, status, abortedReason ?? undefined);
+    });
+    if (child.stdin) {
+      child.stdin.on('error', () => { /* ignore EPIPE if git exits early */ });
+      if (opts.input !== undefined) {
+        child.stdin.end(opts.input);
+      } else {
+        child.stdin.end();
+      }
+    }
+  });
+}
+
 export function resolveGitCommonObjectsDir(
   repoRoot: string,
   baseEnv?: Record<string, string | undefined>,
@@ -427,6 +515,147 @@ export function runIsolatedNetworkGit(
     });
   } finally {
     try { rmSync(tmpBare, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
+  }
+}
+
+export async function runIsolatedNetworkGitAsync(
+  srcRepoRoot: string | null,
+  gitArgs: readonly string[],
+  opts: {
+    allowLoopbackHttp?: boolean;
+    timeoutMs?: number;
+    maxBuffer?: number;
+    baseEnv?: Record<string, string | undefined>;
+  } = {},
+): Promise<HardenedGitResult> {
+  const tmpBare = mkdtempSync(join(tmpdir(), 'gbrain-ho-net-'));
+  try {
+    const initRes = await runHardenedGitAsync(tmpBare, ['init', '--bare', '--quiet'], { baseEnv: opts.baseEnv });
+    if (!initRes.ok) return initRes;
+    if (srcRepoRoot) {
+      const srcObjects = resolveGitCommonObjectsDir(srcRepoRoot, opts.baseEnv);
+      if (srcObjects) {
+        const altDir = join(tmpBare, 'objects', 'info');
+        mkdirSync(altDir, { recursive: true, mode: 0o700 });
+        writeFileSync(join(altDir, 'alternates'), srcObjects + '\n', { mode: 0o600 });
+      }
+    }
+    return await runHardenedGitAsync(tmpBare, gitArgs, {
+      baseEnv: opts.baseEnv,
+      allowLoopbackHttp: opts.allowLoopbackHttp,
+      timeoutMs: opts.timeoutMs ?? 25_000,
+      maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024,
+    });
+  } finally {
+    try { rmSync(tmpBare, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
+  }
+}
+
+// ── Raw Git Tree Parser, Commit Bundle & Tracking Ref Helpers ───────────────
+
+export function parseRawGitTreeEntries(buf: Buffer): Array<{ mode: string; name: string; oid: string }> | null {
+  const entries: Array<{ mode: string; name: string; oid: string }> = [];
+  let pos = 0;
+  while (pos < buf.length) {
+    const sp = buf.indexOf(0x20, pos);
+    if (sp === -1) return null;
+    const nul = buf.indexOf(0x00, sp + 1);
+    if (nul === -1 || nul + 21 > buf.length) return null;
+    const mode = buf.subarray(pos, sp).toString('ascii');
+    const name = buf.subarray(sp + 1, nul).toString('utf8');
+    const oid = buf.subarray(nul + 1, nul + 21).toString('hex');
+    if (!mode || !name || !GIT_OID_RE.test(oid)) return null;
+    entries.push({ mode, name, oid });
+    pos = nul + 21;
+  }
+  return entries;
+}
+
+export function createBoundedCommitBundleBase64(
+  repoReal: string,
+  remoteBase: string,
+  headCommit: string,
+  baseEnv?: Record<string, string | undefined>,
+): { ok: true; bundleBase64: string } | { ok: false; stderr: string } {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'gbrain-ho-bnd-'));
+  if (process.platform !== 'win32') chmodSync(tmpDir, 0o700);
+  try {
+    const bundlePath = join(tmpDir, 'commits.bundle');
+    const res = runHardenedGit(
+      repoReal,
+      ['bundle', 'create', bundlePath, remoteBase + '..HEAD'],
+      { baseEnv, timeoutMs: 25_000 },
+    );
+    if (!res.ok) {
+      return { ok: false, stderr: res.stderr.trim() || 'git bundle create failed' };
+    }
+    const buf = readFileSync(bundlePath);
+    if (buf.byteLength > RELAY_V2_HANDOFF_MAX_MANIFEST_BYTES) {
+      return { ok: false, stderr: 'bundle_too_large' };
+    }
+    // Verify HEAD matches expected commit OID before encoding.
+    const actualHead = runHardenedGit(repoReal, ['rev-parse', '--verify', 'HEAD'], { baseEnv }).stdout.toString('utf8').trim();
+    if (actualHead !== headCommit) {
+      return { ok: false, stderr: 'head_commit_changed_during_bundle' };
+    }
+    return { ok: true, bundleBase64: buf.toString('base64') };
+  } finally {
+    try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
+  }
+}
+
+export function restoreCommitBundleIntoWorktree(
+  worktreeDir: string,
+  bundleBase64: string,
+  baseCommit: string,
+  headCommit: string,
+  baseEnv?: Record<string, string | undefined>,
+): { ok: true } | HandoffFailure {
+  if (Buffer.byteLength(bundleBase64, 'utf8') > RELAY_V2_HANDOFF_MAX_MANIFEST_BYTES) {
+    return { ok: false, error_code: 'handoff_manifest_too_large', message: 'patch_bundle commit bundle exceeds size cap' };
+  }
+  const bundleBuf = Buffer.from(bundleBase64, 'base64');
+  if (bundleBuf.byteLength === 0 || bundleBuf.byteLength > RELAY_V2_HANDOFF_MAX_MANIFEST_BYTES) {
+    return { ok: false, error_code: 'handoff_bundle_invalid', message: 'Invalid patch_bundle commit bundle payload' };
+  }
+  const tmpDir = mkdtempSync(join(tmpdir(), 'gbrain-ho-unbnd-'));
+  if (process.platform !== 'win32') chmodSync(tmpDir, 0o700);
+  try {
+    const bundlePath = join(tmpDir, 'commits.bundle');
+    writeFileSync(bundlePath, bundleBuf, { mode: 0o600 });
+    const unb = runHardenedGit(worktreeDir, ['bundle', 'unbundle', bundlePath], { baseEnv, timeoutMs: 25_000 });
+    if (!unb.ok) {
+      return { ok: false, error_code: 'handoff_bundle_unbundle_failed', message: unb.stderr.trim() || 'git bundle unbundle failed' };
+    }
+    const verifyHead = runHardenedGit(worktreeDir, ['rev-parse', '--verify', headCommit + '^{commit}'], { baseEnv });
+    if (!verifyHead.ok || verifyHead.stdout.toString('utf8').trim() !== headCommit) {
+      return { ok: false, error_code: 'handoff_git_oid_mismatch', message: 'Unbundled patch_bundle missing expected head_commit' };
+    }
+    const isAnc = runHardenedGit(worktreeDir, ['merge-base', '--is-ancestor', baseCommit, headCommit], { baseEnv });
+    if (!isAnc.ok) {
+      return { ok: false, error_code: 'handoff_git_oid_mismatch', message: 'Unbundled head_commit does not descend from base_commit' };
+    }
+    return { ok: true };
+  } finally {
+    try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
+  }
+}
+
+export function recordStagedWorktreeTrackingRefs(
+  worktreeDir: string,
+  baseCommit: string,
+  remoteNames: readonly string[],
+  baseEnv?: Record<string, string | undefined>,
+): void {
+  if (!GIT_OID_RE.test(baseCommit)) return;
+  const hasBase = runHardenedGit(worktreeDir, ['cat-file', '-e', baseCommit + '^{commit}'], { baseEnv }).ok;
+  if (!hasBase) return;
+  const seen = new Set<string>();
+  const targets = remoteNames.length > 0 ? remoteNames : ['origin'];
+  for (const name of targets) {
+    if (!validateRemoteName(name) || seen.has(name)) continue;
+    seen.add(name);
+    runHardenedGit(worktreeDir, ['update-ref', 'refs/remotes/' + name + '/HEAD', baseCommit], { baseEnv });
   }
 }
 
@@ -684,6 +913,217 @@ export function collectVerifiedRemoteOids(
   return { ok: true, oids: [...oids] };
 }
 
+export async function collectVerifiedRemoteOidsAsync(
+  repoRoot: string,
+  pushRemote: string,
+  pinnedRemoteUrl: string,
+  allowLoopbackHttp: boolean,
+  baseEnv?: Record<string, string | undefined>,
+): Promise<{ ok: true; oids: string[] } | { ok: false; stderr: string }> {
+  void pushRemote;
+  const lsRes = await runIsolatedNetworkGitAsync(
+    null,
+    ['ls-remote', '--heads', '--tags', pinnedRemoteUrl],
+    { baseEnv, allowLoopbackHttp, timeoutMs: 15_000 },
+  );
+  if (!lsRes.ok) {
+    return { ok: false, stderr: lsRes.stderr.trim() || 'ls-remote failed' };
+  }
+  const candidates = new Set<string>();
+  for (const line of lsRes.stdout.toString('utf8').split('\n')) {
+    const m = line.match(/^([0-9a-f]{40})\t/);
+    if (m) candidates.add(m[1]!);
+  }
+  if (candidates.size === 0) {
+    return { ok: true, oids: [] };
+  }
+  const batchInput = [...candidates].map((oid) => oid + '^{commit}').join('\n') + '\n';
+  const batchRes = await runHardenedGitAsync(
+    repoRoot,
+    ['cat-file', '--batch-check=%(objecttype) %(objectname)'],
+    { baseEnv, input: batchInput, maxBuffer: 16 * 1024 * 1024 },
+  );
+  if (!batchRes.ok) {
+    return { ok: true, oids: [] };
+  }
+  const oids = new Set<string>();
+  for (const line of batchRes.stdout.toString('utf8').split('\n')) {
+    if (!line.startsWith('commit ')) continue;
+    const oid = line.slice(7).trim();
+    if (GIT_OID_RE.test(oid)) oids.add(oid);
+  }
+  return { ok: true, oids: [...oids] };
+}
+
+
+// ── Patch Header Parsing & Pre-Checkout Git Tree Audit ──────────────────────
+
+function unescapeGitQuotedPath(raw: string): string {
+  const s = raw.trim();
+  if (!(s.startsWith('"') && s.endsWith('"') && s.length >= 2)) return s;
+  const inner = s.slice(1, -1);
+  const bytes: number[] = [];
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (ch === '\\' && i + 1 < inner.length) {
+      const next = inner[i + 1]!;
+      if (next >= '0' && next <= '7' && i + 3 < inner.length && /^[0-7]{3}$/.test(inner.slice(i + 1, i + 4))) {
+        bytes.push(Number.parseInt(inner.slice(i + 1, i + 4), 8));
+        i += 3;
+        continue;
+      }
+      const escMap: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '\\': 92, '"': 34 };
+      if (Object.hasOwn(escMap, next)) {
+        bytes.push(escMap[next]!);
+        i += 1;
+        continue;
+      }
+    }
+    const encoded = Buffer.from(ch, 'utf8');
+    for (const b of encoded) bytes.push(b);
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function stripDiffSidePrefix(rawPath: string): string {
+  const beforeTab = rawPath.replace(/\t.*$/, '').trim();
+  const unq = unescapeGitQuotedPath(beforeTab);
+  if (unq === '/dev/null') return '';
+  if (unq.startsWith('a/') || unq.startsWith('b/')) return unq.slice(2);
+  return unq;
+}
+
+export function parseDiffGitHeaderPaths(rest: string): string[] {
+  if (rest.includes('"')) {
+    const tokens: string[] = [];
+    let i = 0;
+    while (i < rest.length && tokens.length < 2) {
+      while (i < rest.length && rest[i] === ' ') i++;
+      if (i >= rest.length) break;
+      if (rest[i] === '"') {
+        let j = i + 1;
+        while (j < rest.length) {
+          if (rest[j] === '\\') { j += 2; continue; }
+          if (rest[j] === '"') { j++; break; }
+          j++;
+        }
+        tokens.push(rest.slice(i, j));
+        i = j;
+      } else {
+        const nextB = rest.indexOf(' b/', i);
+        const nextQ = rest.indexOf(' "', i);
+        const stop = nextB !== -1 && (nextQ === -1 || nextB < nextQ) ? nextB : nextQ;
+        const end = stop === -1 ? rest.length : stop;
+        tokens.push(rest.slice(i, end));
+        i = end;
+      }
+    }
+    return tokens.map(stripDiffSidePrefix).filter(Boolean);
+  }
+  if (rest.startsWith('a/')) {
+    // Check exact midpoint first so filenames containing literal " b/" split accurately when unchanged.
+    const len = rest.length;
+    if ((len - 1) % 2 === 0) {
+      const half = (len - 1) / 2;
+      if (rest[half] === ' ' && rest.slice(half + 1, half + 3) === 'b/') {
+        const left = rest.slice(2, half);
+        const right = rest.slice(half + 3);
+        if (left.length > 0 && left === right) return [left, right];
+      }
+    }
+    const sepB = rest.lastIndexOf(' b/');
+    if (sepB > 2) {
+      return [rest.slice(2, sepB), rest.slice(sepB + 3)].filter(Boolean);
+    }
+  }
+  return [];
+}
+
+export function extractPatchPaths(diffText: string): { ok: true; paths: string[] } | HandoffFailure {
+  const paths = new Set<string>();
+  const lines = diffText.split('\n');
+  let oldRem = 0;
+  let newRem = 0;
+  for (const line of lines) {
+    if (oldRem > 0 || newRem > 0) {
+      if (line.startsWith(' ')) {
+        if (oldRem > 0) oldRem--;
+        if (newRem > 0) newRem--;
+        continue;
+      }
+      if (line.startsWith('-')) {
+        if (oldRem > 0) oldRem--;
+        continue;
+      }
+      if (line.startsWith('+')) {
+        if (newRem > 0) newRem--;
+        continue;
+      }
+      if (line.startsWith('\\ No newline at end of file')) continue;
+      oldRem = 0;
+      newRem = 0;
+    }
+    const mHunk = line.match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/);
+    if (mHunk) {
+      oldRem = mHunk[1] !== undefined ? Number.parseInt(mHunk[1], 10) : 1;
+      newRem = mHunk[2] !== undefined ? Number.parseInt(mHunk[2], 10) : 1;
+      continue;
+    }
+    if (/^(?:new|old) file mode 120000\b/.test(line) || /^new mode 120000\b/.test(line)) {
+      return { ok: false, error_code: 'handoff_symlink_not_supported', message: 'Patch contains symlink mode 120000' };
+    }
+    if (/^(?:new|old) file mode 160000\b/.test(line) || /^new mode 160000\b/.test(line)) {
+      return { ok: false, error_code: 'handoff_submodule_not_supported', message: 'Patch contains submodule mode 160000' };
+    }
+    if (line.startsWith('GIT binary patch') || line.startsWith('Binary files ')) {
+      return { ok: false, error_code: 'handoff_binary_not_supported', message: 'Binary patch rejected during staging' };
+    }
+    if (line.startsWith('diff --git ')) {
+      const hdrPaths = parseDiffGitHeaderPaths(line.slice('diff --git '.length).trim());
+      if (hdrPaths.length === 0) {
+        return { ok: false, error_code: 'handoff_unsafe_path', message: 'Malformed diff --git header in patch' };
+      }
+      for (const p of hdrPaths) paths.add(p);
+      continue;
+    }
+    const mHdr = line.match(/^(?:\+\+\+ |--- |rename from |rename to |copy from |copy to )(.+)$/);
+    if (mHdr) {
+      const p = stripDiffSidePrefix(mHdr[1]!);
+      if (p) paths.add(p);
+    }
+  }
+  return { ok: true, paths: [...paths] };
+}
+
+export function auditGitTreeBeforeCheckout(
+  gitDirCwd: string,
+  treeOrCommitOid: string,
+  allowSensitive: boolean,
+  baseEnv?: Record<string, string | undefined>,
+): { ok: true } | HandoffFailure {
+  const lsRes = runHardenedGit(gitDirCwd, ['ls-tree', '-r', '-z', treeOrCommitOid], { baseEnv });
+  if (!lsRes.ok) {
+    return { ok: false, error_code: 'handoff_tree_audit_failed', message: lsRes.stderr.trim() || 'git ls-tree failed' };
+  }
+  for (const entry of parseLsTreeZ(lsRes.stdout)) {
+    if (!isSafeRelativeRepoPath(entry.path)) {
+      return { ok: false, error_code: 'handoff_unsafe_path', message: 'Unsafe path in git tree' };
+    }
+    if (entry.mode === '120000') {
+      return { ok: false, error_code: 'handoff_symlink_not_supported', message: 'Symlink entry blocked in git tree: ' + entry.path };
+    }
+    if (entry.mode === '160000') {
+      return { ok: false, error_code: 'handoff_submodule_not_supported', message: 'Submodule entry blocked in git tree: ' + entry.path };
+    }
+    if (isSecretGlobPath(entry.path)) {
+      return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Secret file blocked in git tree' };
+    }
+    if (!allowSensitive && isSensitiveConfigPath(entry.path)) {
+      return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file blocked in destination tree: ' + entry.path };
+    }
+  }
+  return { ok: true };
+}
 
 // ── Safe Owner-Keyed Abort & Exact-OID Remote Ref Deletion ──────────────────
 
@@ -713,6 +1153,39 @@ export function deleteHandoffRemoteRef(params: {
     ':' + params.remoteRefName,
   ];
   const res = runIsolatedNetworkGit(repoReal, args, {
+    baseEnv: params.baseEnv,
+    allowLoopbackHttp: urlCheck.allowLoopbackHttp,
+    timeoutMs: 15_000,
+  });
+  return { ok: res.ok, deleted: res.ok, stderr: res.stderr.trim() };
+}
+
+export async function deleteHandoffRemoteRefAsync(params: {
+  repoRoot: string;
+  pinnedRemoteUrl: string;
+  remoteRefName: string;
+  expectedOid?: string | null;
+  baseEnv?: Record<string, string | undefined>;
+}): Promise<{ ok: boolean; deleted: boolean; stderr: string }> {
+  if (!isValidHandoffRemoteRefName(params.remoteRefName)) {
+    return { ok: false, deleted: false, stderr: 'Refusing non-canonical handoff ref delete' };
+  }
+  if (!params.expectedOid || !GIT_OID_RE.test(params.expectedOid)) {
+    return { ok: false, deleted: false, stderr: 'Refusing remote ref delete without exact expectedOid' };
+  }
+  const urlCheck = validatePinnedGitRemoteUrl(params.pinnedRemoteUrl);
+  if (!urlCheck.ok) {
+    return { ok: false, deleted: false, stderr: urlCheck.reason };
+  }
+  const repoReal = realpathSync(resolve(params.repoRoot));
+  const args = [
+    'push',
+    '--receive-pack=git-receive-pack',
+    '--force-with-lease=' + params.remoteRefName + ':' + params.expectedOid,
+    params.pinnedRemoteUrl,
+    ':' + params.remoteRefName,
+  ];
+  const res = await runIsolatedNetworkGitAsync(repoReal, args, {
     baseEnv: params.baseEnv,
     allowLoopbackHttp: urlCheck.allowLoopbackHttp,
     timeoutMs: 15_000,

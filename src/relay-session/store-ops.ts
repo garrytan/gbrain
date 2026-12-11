@@ -810,6 +810,7 @@ export interface StartHandoffInput {
   expected_epoch: number;
   idempotency_key: string;
   fork_prompt?: string;
+  transcript_summary?: string;
   now?: Date;
 }
 
@@ -1038,7 +1039,7 @@ export function startSessionHandoffInStore(
     const exportIdem = 'handoff_export:' + handoffId;
     store
       .prepareStatement("INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'handoff_export', ?, ?, ?, ?, 'queued', ?, ?, ?)")
-      .run('cmd_' + randomUUID().replace(/-/g, ''), sess.session_id, input.grant.principal_id, input.grant.grant_id, sess.lease_owner_target_id, exportIdem, sha256Hex(exportIdem), sess.lease_epoch, JSON.stringify({ handoff_id: handoffId, strategy, include_uncommitted: input.include_uncommitted !== false, force_interrupt: input.force_interrupt === true, allow_sensitive_config_files: input.allow_sensitive_config_files === true, handoff_prior_status: priorStatus }), nowIso, nowIso, exportDeadline);
+      .run('cmd_' + randomUUID().replace(/-/g, ''), sess.session_id, input.grant.principal_id, input.grant.grant_id, sess.lease_owner_target_id, exportIdem, sha256Hex(exportIdem), sess.lease_epoch, JSON.stringify({ handoff_id: handoffId, strategy, include_uncommitted: input.include_uncommitted !== false, force_interrupt: input.force_interrupt === true, allow_sensitive_config_files: input.allow_sensitive_config_files === true, handoff_prior_status: priorStatus, ...(input.transcript_summary ? { transcript_summary: input.transcript_summary } : {}) }), nowIso, nowIso, exportDeadline);
     const hoRow = store.prepareStatement('SELECT * FROM relay_v2_handoffs WHERE handoff_id = ?').get(handoffId) as Record<string, unknown>;
     return { kind: 'planned', handoff: mapHandoffRow(hoRow), session: store.getSession(sess.session_id)!, idempotent_replay: false };
   });

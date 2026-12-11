@@ -9,19 +9,14 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
-  lstatSync,
-  mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
-  unlinkSync,
-  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
-import { ensurePrivateDir, lstatOrNull } from './paths.ts';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstatOrNull } from './paths.ts';
 import type { RelayV2SanitizeOpts } from './sanitize.ts';
 import type { RelayV2HandoffStrategy, RelayV2HandoffTransport } from './types.ts';
 import {
@@ -32,9 +27,12 @@ import {
   RELAY_V2_HANDOFF_MAX_MANIFEST_BYTES,
   SAFE_BRANCH_RE,
   UNICODE_FORMAT_RE,
+  auditGitTreeBeforeCheckout,
   buildHandoffRemoteRefName,
   collectVerifiedRemoteOids,
+  collectVerifiedRemoteOidsAsync,
   computeWorktreeDigest,
+  createBoundedCommitBundleBase64,
   isBinaryBuffer,
   isSafeRelativeRepoPath,
   isSecretGlobPath,
@@ -42,28 +40,25 @@ import {
   parseGitStatusPorcelainZ,
   parseLsFilesStageZ,
   parseLsTreeZ,
-  readWorktreeOwnerMarker,
-  isValidHandoffRemoteRefName,
-  resolveGitCommonObjectsDir,
-  resolveHandoffWorktreeDir,
+  parseRawGitTreeEntries,
   resolveRemoteBase,
   runHardenedGit,
   runIsolatedNetworkGit,
+  runIsolatedNetworkGitAsync,
   scanHandoffTextNoRewrite,
   sha256Text,
   validatePinnedGitRemoteUrl,
   validateRemoteName,
-  writeWorktreeOwnerMarker,
   type HandoffExportPreflightOk,
   type HandoffFailure,
   type HandoffGitRefManifest,
-  type HandoffManifest,
   type HandoffPatchBundleManifest,
   type HandoffPreflightResult,
   type HandoffTranscriptOnlyManifest,
 } from './handoff-git.ts';
 
 export * from './handoff-git.ts';
+export * from './handoff-stage.ts';
 
 export interface PreflightHandoffExportOpts {
   repoRoot: string;
@@ -114,7 +109,7 @@ function scanDirtyWorkspaceForPreflight(params: {
       return { ok: false, error_code: 'handoff_symlink_not_supported', message: 'Dirty symlink not supported in handoff: ' + se.path };
     }
     if (isSecretGlobPath(se.path)) {
-      return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret file blocked in staged index: ' + se.path };
+      return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret file blocked in staged index' };
     }
     if (!allowSensitive && isSensitiveConfigPath(se.path)) {
       return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file blocked without explicit approval: ' + se.path };
@@ -130,7 +125,7 @@ function scanDirtyWorkspaceForPreflight(params: {
       return { ok: false, error_code: 'handoff_binary_not_supported', message: 'Dirty staged binary file not supported: ' + se.path };
     }
     if (!scanHandoffTextNoRewrite(blobRes.stdout.toString('utf8'), sanOpts)) {
-      return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret detected in staged file: ' + se.path };
+      return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret detected in staged file' };
     }
   }
 
@@ -142,7 +137,7 @@ function scanDirtyWorkspaceForPreflight(params: {
         return { ok: false, error_code: 'handoff_unsafe_path', message: 'Unsafe working-tree path: ' + cp };
       }
       if (isSecretGlobPath(cp)) {
-        return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret file blocked in working tree: ' + cp };
+        return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret file blocked in working tree' };
       }
       if (!allowSensitive && isSensitiveConfigPath(cp)) {
         return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file blocked without explicit approval: ' + cp };
@@ -173,34 +168,112 @@ function scanDirtyWorkspaceForPreflight(params: {
     }
     const content = buf.toString('utf8');
     if (!scanHandoffTextNoRewrite(content, sanOpts)) {
-      return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret detected in working-tree file: ' + e.path };
+      return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret detected in working-tree file' };
     }
     if (e.isUntracked) untrackedFiles.push({ path: e.path, content });
   }
   return { ok: true, untrackedFiles };
 }
 
-function scanDisclosedGitObjects(params: {
+function checkTreeEntryNamePolicy(
+  entryName: string,
+  fullPath: string,
+  allowSensitive: boolean,
+  sanOpts: RelayV2SanitizeOpts,
+): HandoffFailure | null {
+  if (isSecretGlobPath(entryName) || isSecretGlobPath(fullPath)) {
+    return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Secret file path found in newly disclosed commits' };
+  }
+  if (!allowSensitive && (isSensitiveConfigPath(entryName) || isSensitiveConfigPath(fullPath))) {
+    return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file found in newly disclosed commits' };
+  }
+  if (!scanHandoffTextNoRewrite(entryName, sanOpts) || !scanHandoffTextNoRewrite(fullPath, sanOpts)) {
+    return { ok: false, error_code: 'relay_secret_blocked', message: 'Credential detected in newly disclosed git tree entry name' };
+  }
+  return null;
+}
+
+function scanDisclosedTreeEntries(params: {
   repoReal: string;
-  commitish: string;
-  pushRemote: string;
-  pinnedRemoteUrl: string;
-  allowLoopbackHttp: boolean;
+  treeOids: Array<{ oid: string; size: number; prefix: string }>;
   allowSensitive: boolean;
   sanOpts: RelayV2SanitizeOpts;
   baseEnv?: Record<string, string | undefined>;
 }): HandoffFailure | { ok: true } {
-  const { repoReal, commitish, pushRemote, pinnedRemoteUrl, allowLoopbackHttp, allowSensitive, sanOpts, baseEnv } = params;
-  const remoteRes = collectVerifiedRemoteOids(repoReal, pushRemote, pinnedRemoteUrl, allowLoopbackHttp, baseEnv);
-  if (!remoteRes.ok) {
-    return {
-      ok: false,
-      error_code: 'handoff_ls_remote_failed',
-      message: 'Failed verifying destination remote OIDs before export: ' + remoteRes.stderr,
-    };
+  const { repoReal, treeOids, allowSensitive, sanOpts, baseEnv } = params;
+  if (treeOids.length === 0) return { ok: true };
+  const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
+  let idx = 0;
+  while (idx < treeOids.length) {
+    const chunk: Array<{ oid: string; prefix: string }> = [];
+    let chunkBytes = 0;
+    while (idx < treeOids.length) {
+      const item = treeOids[idx]!;
+      if (chunk.length > 0 && chunkBytes + item.size > MAX_CHUNK_BYTES) break;
+      chunk.push({ oid: item.oid, prefix: item.prefix });
+      chunkBytes += item.size + 64;
+      idx++;
+    }
+    const batchRead = runHardenedGit(
+      repoReal,
+      ['cat-file', '--batch'],
+      { baseEnv, input: chunk.map((c) => c.oid).join('\n') + '\n', maxBuffer: Math.max(16 * 1024 * 1024, chunkBytes + 1024 * 1024) },
+    );
+    if (!batchRead.ok) {
+      return { ok: false, error_code: 'handoff_tree_audit_failed', message: 'git cat-file --batch failed on newly disclosed trees' };
+    }
+    const raw = batchRead.stdout;
+    let pos = 0;
+    for (const item of chunk) {
+      const nl = raw.indexOf(0x0a, pos);
+      if (nl === -1) return { ok: false, error_code: 'handoff_tree_audit_failed', message: 'Truncated cat-file --batch tree header for ' + item.oid };
+      const parts = raw.slice(pos, nl).toString('utf8').trim().split(' ');
+      if (parts[1] !== 'tree') return { ok: false, error_code: 'handoff_tree_audit_failed', message: 'Unexpected batch tree object type for ' + item.oid };
+      const byteLen = Number.parseInt(parts[2] ?? '-1', 10);
+      pos = nl + 1;
+      if (!Number.isFinite(byteLen) || byteLen < 0 || pos + byteLen > raw.length) {
+        return { ok: false, error_code: 'handoff_tree_audit_failed', message: 'Truncated cat-file --batch tree payload for ' + item.oid };
+      }
+      const treeBuf = raw.subarray(pos, pos + byteLen);
+      pos += byteLen + 1;
+      const entries = parseRawGitTreeEntries(treeBuf);
+      if (!entries) {
+        return { ok: false, error_code: 'handoff_tree_audit_failed', message: 'Malformed git tree object ' + item.oid };
+      }
+      for (const entry of entries) {
+        const fullPath = item.prefix ? item.prefix + '/' + entry.name : entry.name;
+        const hit = checkTreeEntryNamePolicy(entry.name, fullPath, allowSensitive, sanOpts);
+        if (hit) return hit;
+        // Guard against newly-added .kube/.docker directory pointing to an already-pushed tree containing config/config.json.
+        const normName = entry.name.replace(UNICODE_FORMAT_RE, '').toLowerCase();
+        if (entry.mode === '40000' && (normName === '.kube' || normName === '.docker')) {
+          const subRes = runHardenedGit(repoReal, ['ls-tree', '-z', entry.oid], { baseEnv });
+          if (!subRes.ok) {
+            return { ok: false, error_code: 'handoff_tree_audit_failed', message: 'Failed inspecting subtree for sensitive directory' };
+          }
+          for (const sub of parseLsTreeZ(subRes.stdout)) {
+            const subPath = fullPath + '/' + sub.path;
+            const subHit = checkTreeEntryNamePolicy(sub.path, subPath, allowSensitive, sanOpts);
+            if (subHit) return subHit;
+          }
+        }
+      }
+    }
   }
+  return { ok: true };
+}
+
+function scanDisclosedGitObjectsWithOids(params: {
+  repoReal: string;
+  commitish: string;
+  remoteOids: readonly string[];
+  allowSensitive: boolean;
+  sanOpts: RelayV2SanitizeOpts;
+  baseEnv?: Record<string, string | undefined>;
+}): HandoffFailure | { ok: true } {
+  const { repoReal, commitish, remoteOids, allowSensitive, sanOpts, baseEnv } = params;
   // Never fall back to local tracking refs (--remotes=...): if the remote is empty, scan ALL reachable objects.
-  const revStdin = [commitish, ...(remoteRes.oids.length > 0 ? ['--not', ...remoteRes.oids] : [])].join('\n') + '\n';
+  const revStdin = [commitish, ...(remoteOids.length > 0 ? ['--not', ...remoteOids] : [])].join('\n') + '\n';
 
   const revRes = runHardenedGit(repoReal, ['rev-list', '--objects', '--stdin'], { baseEnv, input: revStdin });
   if (!revRes.ok) {
@@ -212,24 +285,19 @@ function scanDisclosedGitObjects(params: {
   }
   const uniqueOids: string[] = [];
   const seenOids = new Set<string>();
+  const pathByOid = new Map<string, string>();
   for (const line of lines) {
     const sp = line.indexOf(' ');
     const oid = sp === -1 ? line.trim() : line.slice(0, sp).trim();
     const objPath = sp === -1 ? '' : line.slice(sp + 1);
     if (objPath) {
-      if (isSecretGlobPath(objPath)) {
-        return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Secret file path found in newly disclosed commits' };
-      }
-      if (!allowSensitive && isSensitiveConfigPath(objPath)) {
-        return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file found in newly disclosed commits' };
-      }
-      if (!scanHandoffTextNoRewrite(objPath, sanOpts)) {
-        return { ok: false, error_code: 'relay_secret_blocked', message: 'Credential detected in newly disclosed git tree entry name' };
-      }
+      const hit = checkTreeEntryNamePolicy(objPath, objPath, allowSensitive, sanOpts);
+      if (hit) return hit;
     }
     if (GIT_OID_RE.test(oid) && !seenOids.has(oid)) {
       seenOids.add(oid);
       uniqueOids.push(oid);
+      if (objPath) pathByOid.set(oid, objPath);
     }
   }
 
@@ -244,7 +312,7 @@ function scanDisclosedGitObjects(params: {
 
   if (uniqueOids.length === 0) return { ok: true };
 
-  // Filter unique blob OIDs via a single cat-file --batch-check, then read them in bounded cat-file --batch chunks.
+  // Partition unique OIDs into trees (for deduplication-proof path scanning) and blobs via one cat-file --batch-check.
   const batchCheck = runHardenedGit(
     repoReal,
     ['cat-file', '--batch-check=%(objecttype) %(objectsize) %(objectname)'],
@@ -254,17 +322,31 @@ function scanDisclosedGitObjects(params: {
     return { ok: false, error_code: 'handoff_blob_scan_failed', message: 'git cat-file --batch-check failed' };
   }
   const blobOids: Array<{ oid: string; size: number }> = [];
+  const treeOids: Array<{ oid: string; size: number; prefix: string }> = [];
   for (const line of batchCheck.stdout.toString('utf8').split('\n')) {
     if (!line.trim()) continue;
     const [objType, sizeStr, oid] = line.trim().split(' ');
-    if (objType !== 'blob' || !oid || !GIT_OID_RE.test(oid)) continue;
+    if (!oid || !GIT_OID_RE.test(oid)) continue;
     const size = Number.parseInt(sizeStr ?? '0', 10);
+    if (objType === 'tree') {
+      if (!Number.isFinite(size) || size > RELAY_V2_HANDOFF_MAX_BLOB_SCAN_BYTES) {
+        return { ok: false, error_code: 'handoff_tree_audit_failed', message: 'Oversized tree object in newly disclosed commits: ' + oid };
+      }
+      treeOids.push({ oid, size, prefix: pathByOid.get(oid) ?? '' });
+      continue;
+    }
+    if (objType !== 'blob') continue;
     if (!Number.isFinite(size) || size > RELAY_V2_HANDOFF_MAX_BLOB_SCAN_BYTES) {
       return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Unscannable oversized blob in newly disclosed commits: ' + oid };
     }
     blobOids.push({ oid, size });
   }
-  // Batch reads in <= 8 MiB groups to avoid huge maxBuffer allocations while eliminating per-blob subprocess storms.
+
+  // Enumerate EVERY entry of EVERY newly-disclosed tree so secret/credential filenames pointing to already-pushed blobs cannot bypass rev-list deduplication!
+  const treeScan = scanDisclosedTreeEntries({ repoReal, treeOids, allowSensitive, sanOpts, baseEnv });
+  if (!treeScan.ok) return treeScan;
+
+  // Batch blob reads in <= 8 MiB groups to avoid huge maxBuffer allocations while eliminating per-blob subprocess storms.
   const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
   let idx = 0;
   while (idx < blobOids.length) {
@@ -299,7 +381,7 @@ function scanDisclosedGitObjects(params: {
         return { ok: false, error_code: 'handoff_blob_scan_failed', message: 'Truncated cat-file --batch payload for ' + expectedOid };
       }
       const blobBuf = raw.subarray(pos, pos + byteLen);
-      pos += byteLen + 1; // trailing LF after each object
+      pos += byteLen + 1;
       if (isBinaryBuffer(blobBuf)) {
         return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Unscannable binary blob in newly disclosed commits: ' + expectedOid };
       }
@@ -311,7 +393,109 @@ function scanDisclosedGitObjects(params: {
   return { ok: true };
 }
 
-export function preflightHandoffExport(opts: PreflightHandoffExportOpts): HandoffPreflightResult {
+function scanDisclosedGitObjects(params: {
+  repoReal: string;
+  commitish: string;
+  pushRemote: string;
+  pinnedRemoteUrl: string;
+  allowLoopbackHttp: boolean;
+  allowSensitive: boolean;
+  sanOpts: RelayV2SanitizeOpts;
+  baseEnv?: Record<string, string | undefined>;
+  preVerifiedRemoteOids?: { ok: true; oids: string[] } | { ok: false; stderr: string };
+}): HandoffFailure | { ok: true } {
+  const remoteRes =
+    params.preVerifiedRemoteOids ??
+    collectVerifiedRemoteOids(params.repoReal, params.pushRemote, params.pinnedRemoteUrl, params.allowLoopbackHttp, params.baseEnv);
+  if (!remoteRes.ok) {
+    return {
+      ok: false,
+      error_code: 'handoff_ls_remote_failed',
+      message: 'Failed verifying destination remote OIDs before export: ' + remoteRes.stderr,
+    };
+  }
+  return scanDisclosedGitObjectsWithOids({
+    repoReal: params.repoReal,
+    commitish: params.commitish,
+    remoteOids: remoteRes.oids,
+    allowSensitive: params.allowSensitive,
+    sanOpts: params.sanOpts,
+    baseEnv: params.baseEnv,
+  });
+}
+
+async function scanDisclosedGitObjectsAsync(params: {
+  repoReal: string;
+  commitish: string;
+  pushRemote: string;
+  pinnedRemoteUrl: string;
+  allowLoopbackHttp: boolean;
+  allowSensitive: boolean;
+  sanOpts: RelayV2SanitizeOpts;
+  baseEnv?: Record<string, string | undefined>;
+}): Promise<HandoffFailure | { ok: true }> {
+  const remoteRes = await collectVerifiedRemoteOidsAsync(
+    params.repoReal,
+    params.pushRemote,
+    params.pinnedRemoteUrl,
+    params.allowLoopbackHttp,
+    params.baseEnv,
+  );
+  if (!remoteRes.ok) {
+    return {
+      ok: false,
+      error_code: 'handoff_ls_remote_failed',
+      message: 'Failed verifying destination remote OIDs before export: ' + remoteRes.stderr,
+    };
+  }
+  return scanDisclosedGitObjectsWithOids({
+    repoReal: params.repoReal,
+    commitish: params.commitish,
+    remoteOids: remoteRes.oids,
+    allowSensitive: params.allowSensitive,
+    sanOpts: params.sanOpts,
+    baseEnv: params.baseEnv,
+  });
+}
+
+function selectPinnedPushRemote(
+  pinnedPushRemotes?: Readonly<Record<string, string>>,
+): { ok: true; pushRemote: string | null; pinnedRemoteUrl: string | null; allowLoopbackHttp: boolean } | HandoffFailure {
+  const pinnedEntries = Object.entries(pinnedPushRemotes ?? {}).filter(([name]) => validateRemoteName(name));
+  if (pinnedEntries.length === 0) {
+    return { ok: true, pushRemote: null, pinnedRemoteUrl: null, allowLoopbackHttp: false };
+  }
+  const preferred = pinnedEntries.find(([n]) => n === 'origin') ?? pinnedEntries[0]!;
+  const urlCheck = validatePinnedGitRemoteUrl(preferred[1]);
+  if (!urlCheck.ok) {
+    return { ok: false, error_code: 'handoff_push_remote_invalid', message: 'Pinned push remote URL failed validation: ' + urlCheck.reason };
+  }
+  return { ok: true, pushRemote: preferred[0], pinnedRemoteUrl: preferred[1].trim(), allowLoopbackHttp: urlCheck.allowLoopbackHttp };
+}
+
+type PreflightInternalResult =
+  | HandoffPreflightResult
+  | {
+      ok: 'needs_async_git_ref';
+      repoReal: string;
+      remoteBase: string;
+      headCommit: string;
+      branch: string | null;
+      pushRemote: string;
+      pinnedRemoteUrl: string;
+      allowLoopbackHttp: boolean;
+      allowSensitive: boolean;
+      sanOpts: RelayV2SanitizeOpts;
+      worktreeDigest: string;
+    };
+
+function preflightHandoffExportCore(
+  opts: PreflightHandoffExportOpts,
+  mode: {
+    deferGitRefScan?: boolean;
+    preVerifiedRemoteOids?: { ok: true; oids: string[] } | { ok: false; stderr: string };
+  } = {},
+): PreflightInternalResult {
   if (opts.strategy === 'transcript_only') {
     return {
       ok: true,
@@ -338,21 +522,9 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
   const rawBranch = branchRes.ok ? branchRes.stdout.toString('utf8').trim() : '';
   const branch = rawBranch && SAFE_BRANCH_RE.test(rawBranch) ? rawBranch : null;
 
-  // Select allowlisted push remote from pinned worker-v2.config.json map.
-  const pinnedEntries = Object.entries(opts.pinnedPushRemotes ?? {}).filter(([name]) => validateRemoteName(name));
-  let pushRemote: string | null = null;
-  let pinnedRemoteUrl: string | null = null;
-  let allowLoopbackHttp = false;
-  if (pinnedEntries.length > 0) {
-    const preferred = pinnedEntries.find(([n]) => n === 'origin') ?? pinnedEntries[0]!;
-    const urlCheck = validatePinnedGitRemoteUrl(preferred[1]);
-    if (!urlCheck.ok) {
-      return { ok: false, error_code: 'handoff_push_remote_invalid', message: 'Pinned push remote URL failed validation: ' + urlCheck.reason };
-    }
-    pushRemote = preferred[0];
-    pinnedRemoteUrl = preferred[1].trim();
-    allowLoopbackHttp = urlCheck.allowLoopbackHttp;
-  }
+  const pinnedSel = selectPinnedPushRemote(opts.pinnedPushRemotes);
+  if (!pinnedSel.ok) return pinnedSel;
+  const { pushRemote, pinnedRemoteUrl, allowLoopbackHttp } = pinnedSel;
   if (opts.strategy === 'git_ref' && (!pushRemote || !pinnedRemoteUrl)) {
     return { ok: false, error_code: 'handoff_push_remote_not_allowlisted', message: 'git_ref handoff requires an operator-allowlisted pinned push remote' };
   }
@@ -418,6 +590,7 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
       allowSensitive,
       sanOpts,
       baseEnv: opts.baseEnv,
+      preVerifiedRemoteOids: mode.preVerifiedRemoteOids,
     });
   };
 
@@ -427,7 +600,25 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
     return { ok: false, error_code: 'handoff_digest_failed', message: 'Failed to compute source worktree digest' };
   }
 
-  if (opts.strategy === 'git_ref') {
+  const returnGitRefFallback = (): PreflightInternalResult => {
+    if (!pushRemote || !pinnedRemoteUrl) {
+      return { ok: false, error_code: 'handoff_manifest_too_large', message: 'Handoff patch_bundle manifest exceeds 2 MiB cap' };
+    }
+    if (mode.deferGitRefScan) {
+      return {
+        ok: 'needs_async_git_ref',
+        repoReal,
+        remoteBase,
+        headCommit,
+        branch,
+        pushRemote,
+        pinnedRemoteUrl,
+        allowLoopbackHttp,
+        allowSensitive,
+        sanOpts,
+        worktreeDigest,
+      };
+    }
     const gate = runGitRefDisclosureScan();
     if (!gate.ok) return gate;
     return {
@@ -441,6 +632,10 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
       remote_ref_name: buildHandoffRemoteRefName(opts.sessionId, opts.toEpoch),
       worktree_digest: worktreeDigest,
     };
+  };
+
+  if (opts.strategy === 'git_ref') {
+    return returnGitRefFallback();
   }
 
   // patch_bundle (or auto trying patch_bundle first): check committed secret paths & binary diffs.
@@ -450,7 +645,7 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
   }
   for (const p of committedNames.stdout.toString('utf8').split('\n').filter(Boolean)) {
     if (isSecretGlobPath(p)) {
-      return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Secret file path in unpushed commits: ' + p };
+      return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Secret file path in unpushed commits' };
     }
   }
   const committedNumstat = runHardenedGit(repoReal, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', remoteBase, 'HEAD'], { baseEnv: opts.baseEnv });
@@ -497,6 +692,29 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
       return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret detected in handoff patch_bundle ' + label + ' before quiesce' };
     }
   }
+  let commitBundleBase64: string | undefined;
+  if (remoteBase !== headCommit) {
+    // Scan 100% of intermediate commits/trees/blobs in remoteBase..HEAD locally before bundling so deleted secrets/binaries cannot ride in the bundle!
+    const localDisclosure = scanDisclosedGitObjectsWithOids({
+      repoReal,
+      commitish: 'HEAD',
+      remoteOids: [remoteBase],
+      allowSensitive,
+      sanOpts,
+      baseEnv: opts.baseEnv,
+    });
+    if (!localDisclosure.ok) return localDisclosure;
+    const bundleRes = createBoundedCommitBundleBase64(repoReal, remoteBase, headCommit, opts.baseEnv);
+    if (!bundleRes.ok) {
+      if (bundleRes.stderr === 'bundle_too_large') {
+        if (opts.strategy === 'auto' && pushRemote && pinnedRemoteUrl) return returnGitRefFallback();
+        return { ok: false, error_code: 'handoff_manifest_too_large', message: 'Handoff patch_bundle commit bundle exceeds 2 MiB cap' };
+      }
+      return { ok: false, error_code: 'handoff_bundle_create_failed', message: bundleRes.stderr };
+    }
+    commitBundleBase64 = bundleRes.bundleBase64;
+  }
+
   const manifest: HandoffPatchBundleManifest = {
     version: 1,
     transport: 'patch_bundle',
@@ -508,6 +726,7 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
     head_commit: headCommit,
     branch,
     commit_log: commitLog,
+    ...(commitBundleBase64 ? { commit_bundle_base64: commitBundleBase64 } : {}),
     committed_diff: committedDiffText,
     staged_diff: stagedDiff,
     unstaged_diff: unstagedDiff,
@@ -520,19 +739,7 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
   }
   if (Buffer.byteLength(manifestJson, 'utf8') > RELAY_V2_HANDOFF_MAX_MANIFEST_BYTES) {
     if (opts.strategy === 'auto' && pushRemote && pinnedRemoteUrl) {
-      const gate = runGitRefDisclosureScan();
-      if (!gate.ok) return gate;
-      return {
-        ok: true,
-        resolved_transport: 'git_ref',
-        remote_base: remoteBase,
-        head_commit: headCommit,
-        branch,
-        push_remote: pushRemote,
-        pinned_remote_url: pinnedRemoteUrl,
-        remote_ref_name: buildHandoffRemoteRefName(opts.sessionId, opts.toEpoch),
-        worktree_digest: worktreeDigest,
-      };
+      return returnGitRefFallback();
     }
     return { ok: false, error_code: 'handoff_manifest_too_large', message: 'Handoff patch_bundle manifest exceeds 2 MiB cap' };
   }
@@ -553,6 +760,41 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
   };
 }
 
+export function preflightHandoffExport(opts: PreflightHandoffExportOpts): HandoffPreflightResult {
+  const res = preflightHandoffExportCore(opts);
+  if (res.ok === 'needs_async_git_ref') {
+    return { ok: false, error_code: 'handoff_internal_error', message: 'Unexpected deferred git_ref scan in sync preflight' };
+  }
+  return res;
+}
+
+export async function preflightHandoffExportAsync(opts: PreflightHandoffExportOpts): Promise<HandoffPreflightResult> {
+  const res = preflightHandoffExportCore(opts, { deferGitRefScan: true });
+  if (res.ok !== 'needs_async_git_ref') return res;
+  const gate = await scanDisclosedGitObjectsAsync({
+    repoReal: res.repoReal,
+    commitish: 'HEAD',
+    pushRemote: res.pushRemote,
+    pinnedRemoteUrl: res.pinnedRemoteUrl,
+    allowLoopbackHttp: res.allowLoopbackHttp,
+    allowSensitive: res.allowSensitive,
+    sanOpts: res.sanOpts,
+    baseEnv: opts.baseEnv,
+  });
+  if (!gate.ok) return gate;
+  return {
+    ok: true,
+    resolved_transport: 'git_ref',
+    remote_base: res.remoteBase,
+    head_commit: res.headCommit,
+    branch: res.branch,
+    push_remote: res.pushRemote,
+    pinned_remote_url: res.pinnedRemoteUrl,
+    remote_ref_name: buildHandoffRemoteRefName(opts.sessionId, opts.toEpoch),
+    worktree_digest: res.worktreeDigest,
+  };
+}
+
 // ── Post-Quiesce Finalization & Non-Mutating GIT_INDEX_FILE Push ────────────
 
 export interface FinalizeHandoffExportResultOk {
@@ -564,7 +806,7 @@ export interface FinalizeHandoffExportResultOk {
   handoff_commit_oid: string | null;
 }
 
-export function finalizeHandoffExportAfterQuiesce(params: {
+export interface FinalizeHandoffExportParams {
   repoRoot: string;
   sessionId: string;
   handoffId: string;
@@ -575,7 +817,28 @@ export function finalizeHandoffExportAfterQuiesce(params: {
   allowSensitiveConfigFiles?: boolean;
   sanitizeOpts?: RelayV2SanitizeOpts;
   baseEnv?: Record<string, string | undefined>;
-}): FinalizeHandoffExportResultOk | HandoffFailure {
+}
+
+type PreparedGitRefFinalize =
+  | { kind: 'done'; result: FinalizeHandoffExportResultOk | HandoffFailure }
+  | {
+      kind: 'push_git_ref';
+      repoReal: string;
+      postDigest: string;
+      pushRemote: string;
+      pinnedRemoteUrl: string;
+      allowLoopbackHttp: boolean;
+      remoteBase: string;
+      headCommit: string;
+      remoteRefName: string;
+      indexTreeOid: string;
+      worktreeTreeOid: string;
+      handoffCommitOid: string;
+      allowSensitive: boolean;
+      sanOpts: RelayV2SanitizeOpts;
+    };
+
+function prepareFinalizeHandoffLocal(params: FinalizeHandoffExportParams): PreparedGitRefFinalize {
   const { preflight } = params;
   if (preflight.resolved_transport === 'transcript_only') {
     const m: HandoffTranscriptOnlyManifest = {
@@ -588,12 +851,15 @@ export function finalizeHandoffExportAfterQuiesce(params: {
     };
     const json = JSON.stringify(m);
     return {
-      ok: true,
-      resolved_transport: 'transcript_only',
-      manifest_json: json,
-      manifest_sha256: sha256Text(json),
-      remote_ref_name: null,
-      handoff_commit_oid: null,
+      kind: 'done',
+      result: {
+        ok: true,
+        resolved_transport: 'transcript_only',
+        manifest_json: json,
+        manifest_sha256: sha256Text(json),
+        remote_ref_name: null,
+        handoff_commit_oid: null,
+      },
     };
   }
 
@@ -601,38 +867,44 @@ export function finalizeHandoffExportAfterQuiesce(params: {
   const postDigest = computeWorktreeDigest(repoReal, params.baseEnv, { includeUncommitted: params.includeUncommitted !== false });
   if (!postDigest || postDigest !== preflight.worktree_digest) {
     return {
-      ok: false,
-      error_code: 'handoff_post_quiesce_drift',
-      message: 'Source worktree changed between pre-quiesce scan and post-quiesce verification',
+      kind: 'done',
+      result: {
+        ok: false,
+        error_code: 'handoff_post_quiesce_drift',
+        message: 'Source worktree changed between pre-quiesce scan and post-quiesce verification',
+      },
     };
   }
 
   if (preflight.resolved_transport === 'patch_bundle') {
     if (!preflight.patch_manifest_json || !preflight.patch_manifest_sha256) {
-      return { ok: false, error_code: 'handoff_manifest_missing', message: 'Missing preflight patch_bundle manifest' };
+      return { kind: 'done', result: { ok: false, error_code: 'handoff_manifest_missing', message: 'Missing preflight patch_bundle manifest' } };
     }
     return {
-      ok: true,
-      resolved_transport: 'patch_bundle',
-      manifest_json: preflight.patch_manifest_json,
-      manifest_sha256: preflight.patch_manifest_sha256,
-      remote_ref_name: null,
-      handoff_commit_oid: null,
+      kind: 'done',
+      result: {
+        ok: true,
+        resolved_transport: 'patch_bundle',
+        manifest_json: preflight.patch_manifest_json,
+        manifest_sha256: preflight.patch_manifest_sha256,
+        remote_ref_name: null,
+        handoff_commit_oid: null,
+      },
     };
   }
 
   // git_ref: Construct non-mutating git stash-style commit via temporary GIT_INDEX_FILE.
   if (!preflight.push_remote || !preflight.pinned_remote_url || !preflight.head_commit || !preflight.remote_base || !preflight.remote_ref_name) {
-    return { ok: false, error_code: 'handoff_git_ref_incomplete', message: 'Incomplete git_ref preflight metadata' };
+    return { kind: 'done', result: { ok: false, error_code: 'handoff_git_ref_incomplete', message: 'Incomplete git_ref preflight metadata' } };
   }
   const urlCheck = validatePinnedGitRemoteUrl(preflight.pinned_remote_url);
   if (!urlCheck.ok) {
-    return { ok: false, error_code: 'handoff_push_remote_invalid', message: urlCheck.reason };
+    return { kind: 'done', result: { ok: false, error_code: 'handoff_push_remote_invalid', message: urlCheck.reason } };
   }
 
   const gitDirRes = runHardenedGit(repoReal, ['rev-parse', '--absolute-git-dir'], { baseEnv: params.baseEnv });
   if (!gitDirRes.ok) {
-    return { ok: false, error_code: 'handoff_git_dir_failed', message: 'Failed to resolve .git directory' };
+    return { kind: 'done', result: { ok: false, error_code: 'handoff_git_dir_failed', message: 'Failed to resolve .git directory' } };
   }
   const gitDir = gitDirRes.stdout.toString('utf8').trim();
   const realIndexPath = join(gitDir, 'index');
@@ -653,17 +925,17 @@ export function finalizeHandoffExportAfterQuiesce(params: {
     const includeUncommitted = params.includeUncommitted !== false;
     if (includeUncommitted) {
       const wtIndexRes = runHardenedGit(repoReal, ['write-tree'], { baseEnv: params.baseEnv, gitIndexFile: stagedIdxPath });
-      if (!wtIndexRes.ok) return { ok: false, error_code: 'handoff_write_tree_failed', message: wtIndexRes.stderr.trim() || 'write-tree failed' };
+      if (!wtIndexRes.ok) return { kind: 'done', result: { ok: false, error_code: 'handoff_write_tree_failed', message: wtIndexRes.stderr.trim() || 'write-tree failed' } };
       indexTreeOid = wtIndexRes.stdout.toString('utf8').trim();
 
       const addRes = runHardenedGit(repoReal, ['add', '-A'], { baseEnv: params.baseEnv, gitIndexFile: worktreeIdxPath });
-      if (!addRes.ok) return { ok: false, error_code: 'handoff_temp_index_add_failed', message: addRes.stderr.trim() || 'temp index add failed' };
+      if (!addRes.ok) return { kind: 'done', result: { ok: false, error_code: 'handoff_temp_index_add_failed', message: addRes.stderr.trim() || 'temp index add failed' } };
       const wtWorkRes = runHardenedGit(repoReal, ['write-tree'], { baseEnv: params.baseEnv, gitIndexFile: worktreeIdxPath });
-      if (!wtWorkRes.ok) return { ok: false, error_code: 'handoff_write_tree_failed', message: wtWorkRes.stderr.trim() || 'worktree write-tree failed' };
+      if (!wtWorkRes.ok) return { kind: 'done', result: { ok: false, error_code: 'handoff_write_tree_failed', message: wtWorkRes.stderr.trim() || 'worktree write-tree failed' } };
       worktreeTreeOid = wtWorkRes.stdout.toString('utf8').trim();
     } else {
       const headTree = runHardenedGit(repoReal, ['rev-parse', preflight.head_commit + '^{tree}'], { baseEnv: params.baseEnv });
-      if (!headTree.ok) return { ok: false, error_code: 'handoff_write_tree_failed', message: 'Failed resolving HEAD tree' };
+      if (!headTree.ok) return { kind: 'done', result: { ok: false, error_code: 'handoff_write_tree_failed', message: 'Failed resolving HEAD tree' } };
       indexTreeOid = headTree.stdout.toString('utf8').trim();
       worktreeTreeOid = indexTreeOid;
     }
@@ -673,7 +945,7 @@ export function finalizeHandoffExportAfterQuiesce(params: {
       ['commit-tree', indexTreeOid, '-p', preflight.head_commit, '-m', 'gbrain-handoff-index ' + params.handoffId],
       { baseEnv: params.baseEnv },
     );
-    if (!idxCommitRes.ok) return { ok: false, error_code: 'handoff_commit_tree_failed', message: idxCommitRes.stderr.trim() || 'index commit-tree failed' };
+    if (!idxCommitRes.ok) return { kind: 'done', result: { ok: false, error_code: 'handoff_commit_tree_failed', message: idxCommitRes.stderr.trim() || 'index commit-tree failed' } };
     const idxCommitOid = idxCommitRes.stdout.toString('utf8').trim();
 
     const hoCommitRes = runHardenedGit(
@@ -687,47 +959,41 @@ export function finalizeHandoffExportAfterQuiesce(params: {
       ],
       { baseEnv: params.baseEnv },
     );
-    if (!hoCommitRes.ok) return { ok: false, error_code: 'handoff_commit_tree_failed', message: hoCommitRes.stderr.trim() || 'handoff commit-tree failed' };
+    if (!hoCommitRes.ok) return { kind: 'done', result: { ok: false, error_code: 'handoff_commit_tree_failed', message: hoCommitRes.stderr.trim() || 'handoff commit-tree failed' } };
     handoffCommitOid = hoCommitRes.stdout.toString('utf8').trim();
   } finally {
     try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
   }
 
-  // Audit & scan the EXACT immutable snapshot commit and trees BEFORE pushing any bytes to the remote!
   const allowSensitive = params.allowSensitiveConfigFiles === true;
   const sanOpts: RelayV2SanitizeOpts = { ...(params.sanitizeOpts ?? {}), allowedWorkspaceRoots: [repoReal], detectOnly: true };
   for (const treeOid of [indexTreeOid, worktreeTreeOid]) {
     const tAudit = auditGitTreeBeforeCheckout(repoReal, treeOid, allowSensitive, params.baseEnv);
-    if (!tAudit.ok) return tAudit;
+    if (!tAudit.ok) return { kind: 'done', result: tAudit };
   }
-  const finalDisclosure = scanDisclosedGitObjects({
+
+  return {
+    kind: 'push_git_ref',
     repoReal,
-    commitish: handoffCommitOid,
+    postDigest,
     pushRemote: preflight.push_remote,
     pinnedRemoteUrl: preflight.pinned_remote_url,
     allowLoopbackHttp: urlCheck.allowLoopbackHttp,
+    remoteBase: preflight.remote_base,
+    headCommit: preflight.head_commit,
+    remoteRefName: preflight.remote_ref_name,
+    indexTreeOid,
+    worktreeTreeOid,
+    handoffCommitOid,
     allowSensitive,
     sanOpts,
-    baseEnv: params.baseEnv,
-  });
-  if (!finalDisclosure.ok) return finalDisclosure;
+  };
+}
 
-  // Push from an isolated empty bare repo (alternates -> src objects) with ZERO source .git/config so repo-local url.*.insteadOf/pushInsteadOf cannot redirect the push!
-  const pushRes = runIsolatedNetworkGit(
-    repoReal,
-    [
-      'push',
-      '--receive-pack=git-receive-pack',
-      '--no-follow-tags',
-      preflight.pinned_remote_url,
-      handoffCommitOid + ':' + preflight.remote_ref_name,
-    ],
-    { baseEnv: params.baseEnv, allowLoopbackHttp: urlCheck.allowLoopbackHttp, timeoutMs: 25_000 },
-  );
-  if (!pushRes.ok) {
-    return { ok: false, error_code: 'handoff_git_push_failed', message: pushRes.stderr.trim() || 'git push failed' };
-  }
-
+function buildFinalizedGitRefResult(
+  params: FinalizeHandoffExportParams,
+  prep: Extract<PreparedGitRefFinalize, { kind: 'push_git_ref' }>,
+): FinalizeHandoffExportResultOk {
   const manifest: HandoffGitRefManifest = {
     version: 1,
     transport: 'git_ref',
@@ -735,15 +1001,15 @@ export function finalizeHandoffExportAfterQuiesce(params: {
     handoff_id: params.handoffId,
     from_epoch: params.fromEpoch,
     to_epoch: params.toEpoch,
-    base_commit: preflight.remote_base,
-    head_commit: preflight.head_commit,
-    branch: preflight.branch,
-    push_remote: preflight.push_remote,
-    remote_ref_name: preflight.remote_ref_name,
-    handoff_commit_oid: handoffCommitOid,
-    index_tree_oid: indexTreeOid,
-    worktree_tree_oid: worktreeTreeOid,
-    worktree_digest: postDigest,
+    base_commit: prep.remoteBase,
+    head_commit: prep.headCommit,
+    branch: params.preflight.branch,
+    push_remote: prep.pushRemote,
+    remote_ref_name: prep.remoteRefName,
+    handoff_commit_oid: prep.handoffCommitOid,
+    index_tree_oid: prep.indexTreeOid,
+    worktree_tree_oid: prep.worktreeTreeOid,
+    worktree_digest: prep.postDigest,
   };
   const manifestJson = JSON.stringify(manifest);
   return {
@@ -751,569 +1017,61 @@ export function finalizeHandoffExportAfterQuiesce(params: {
     resolved_transport: 'git_ref',
     manifest_json: manifestJson,
     manifest_sha256: sha256Text(manifestJson),
-    remote_ref_name: preflight.remote_ref_name,
-    handoff_commit_oid: handoffCommitOid,
+    remote_ref_name: prep.remoteRefName,
+    handoff_commit_oid: prep.handoffCommitOid,
   };
 }
 
-// ── Hardened Destination Staging & Pre-/Post-Materialization Audits ─────────
-
-function unescapeGitQuotedPath(raw: string): string {
-  const s = raw.trim();
-  if (!(s.startsWith('"') && s.endsWith('"') && s.length >= 2)) return s;
-  const inner = s.slice(1, -1);
-  const bytes: number[] = [];
-  for (let i = 0; i < inner.length; i++) {
-    const ch = inner[i]!;
-    if (ch === '\\' && i + 1 < inner.length) {
-      const next = inner[i + 1]!;
-      if (next >= '0' && next <= '7' && i + 3 < inner.length && /^[0-7]{3}$/.test(inner.slice(i + 1, i + 4))) {
-        bytes.push(Number.parseInt(inner.slice(i + 1, i + 4), 8));
-        i += 3;
-        continue;
-      }
-      const escMap: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '\\': 92, '"': 34 };
-      if (Object.hasOwn(escMap, next)) {
-        bytes.push(escMap[next]!);
-        i += 1;
-        continue;
-      }
-    }
-    const encoded = Buffer.from(ch, 'utf8');
-    for (const b of encoded) bytes.push(b);
+export function finalizeHandoffExportAfterQuiesce(
+  params: FinalizeHandoffExportParams,
+): FinalizeHandoffExportResultOk | HandoffFailure {
+  const prep = prepareFinalizeHandoffLocal(params);
+  if (prep.kind === 'done') return prep.result;
+  const finalDisclosure = scanDisclosedGitObjects({
+    repoReal: prep.repoReal,
+    commitish: prep.handoffCommitOid,
+    pushRemote: prep.pushRemote,
+    pinnedRemoteUrl: prep.pinnedRemoteUrl,
+    allowLoopbackHttp: prep.allowLoopbackHttp,
+    allowSensitive: prep.allowSensitive,
+    sanOpts: prep.sanOpts,
+    baseEnv: params.baseEnv,
+  });
+  if (!finalDisclosure.ok) return finalDisclosure;
+  const pushRes = runIsolatedNetworkGit(
+    prep.repoReal,
+    ['push', '--receive-pack=git-receive-pack', '--no-follow-tags', prep.pinnedRemoteUrl, prep.handoffCommitOid + ':' + prep.remoteRefName],
+    { baseEnv: params.baseEnv, allowLoopbackHttp: prep.allowLoopbackHttp, timeoutMs: 25_000 },
+  );
+  if (!pushRes.ok) {
+    return { ok: false, error_code: 'handoff_git_push_failed', message: pushRes.stderr.trim() || 'git push failed' };
   }
-  return Buffer.from(bytes).toString('utf8');
+  return buildFinalizedGitRefResult(params, prep);
 }
 
-function stripDiffSidePrefix(rawPath: string): string {
-  // Strip optional trailing tab-delimited timestamp BEFORE unquoting so quoted paths containing escaped \t keep their full path!
-  const beforeTab = rawPath.replace(/\t.*$/, '').trim();
-  const unq = unescapeGitQuotedPath(beforeTab);
-  if (unq === '/dev/null') return '';
-  if (unq.startsWith('a/') || unq.startsWith('b/')) return unq.slice(2);
-  return unq;
+export async function finalizeHandoffExportAfterQuiesceAsync(
+  params: FinalizeHandoffExportParams,
+): Promise<FinalizeHandoffExportResultOk | HandoffFailure> {
+  const prep = prepareFinalizeHandoffLocal(params);
+  if (prep.kind === 'done') return prep.result;
+  const finalDisclosure = await scanDisclosedGitObjectsAsync({
+    repoReal: prep.repoReal,
+    commitish: prep.handoffCommitOid,
+    pushRemote: prep.pushRemote,
+    pinnedRemoteUrl: prep.pinnedRemoteUrl,
+    allowLoopbackHttp: prep.allowLoopbackHttp,
+    allowSensitive: prep.allowSensitive,
+    sanOpts: prep.sanOpts,
+    baseEnv: params.baseEnv,
+  });
+  if (!finalDisclosure.ok) return finalDisclosure;
+  const pushRes = await runIsolatedNetworkGitAsync(
+    prep.repoReal,
+    ['push', '--receive-pack=git-receive-pack', '--no-follow-tags', prep.pinnedRemoteUrl, prep.handoffCommitOid + ':' + prep.remoteRefName],
+    { baseEnv: params.baseEnv, allowLoopbackHttp: prep.allowLoopbackHttp, timeoutMs: 25_000 },
+  );
+  if (!pushRes.ok) {
+    return { ok: false, error_code: 'handoff_git_push_failed', message: pushRes.stderr.trim() || 'git push failed' };
+  }
+  return buildFinalizedGitRefResult(params, prep);
 }
-
-function parseDiffGitHeaderPaths(rest: string): string[] {
-  if (rest.includes('"')) {
-    const tokens: string[] = [];
-    let i = 0;
-    while (i < rest.length && tokens.length < 2) {
-      while (i < rest.length && rest[i] === ' ') i++;
-      if (i >= rest.length) break;
-      if (rest[i] === '"') {
-        let j = i + 1;
-        while (j < rest.length) {
-          if (rest[j] === '\\') { j += 2; continue; }
-          if (rest[j] === '"') { j++; break; }
-          j++;
-        }
-        tokens.push(rest.slice(i, j));
-        i = j;
-      } else {
-        const nextB = rest.indexOf(' b/', i);
-        const nextQ = rest.indexOf(' "', i);
-        const stop = nextB !== -1 && (nextQ === -1 || nextB < nextQ) ? nextB : nextQ;
-        const end = stop === -1 ? rest.length : stop;
-        tokens.push(rest.slice(i, end));
-        i = end;
-      }
-    }
-    return tokens.map(stripDiffSidePrefix).filter(Boolean);
-  }
-  // Unquoted git diff header: split safely on ' b/' even when filenames contain spaces!
-  if (rest.startsWith('a/')) {
-    const sepB = rest.lastIndexOf(' b/');
-    if (sepB > 2) {
-      return [rest.slice(2, sepB), rest.slice(sepB + 3)].filter(Boolean);
-    }
-  }
-  return [];
-}
-
-function extractPatchPaths(diffText: string): { ok: true; paths: string[] } | HandoffFailure {
-  const paths = new Set<string>();
-  const lines = diffText.split('\n');
-  let oldRem = 0;
-  let newRem = 0;
-  for (const line of lines) {
-    if (oldRem > 0 || newRem > 0) {
-      // Inside a unified diff hunk: NEVER parse content lines (e.g. deleted '-- comment' or added '++ x') as file headers!
-      if (line.startsWith(' ')) {
-        if (oldRem > 0) oldRem--;
-        if (newRem > 0) newRem--;
-        continue;
-      }
-      if (line.startsWith('-')) {
-        if (oldRem > 0) oldRem--;
-        continue;
-      }
-      if (line.startsWith('+')) {
-        if (newRem > 0) newRem--;
-        continue;
-      }
-      if (line.startsWith('\\ No newline at end of file')) continue;
-      // Fallback: if a malformed patch exits the hunk early with diff --git, fall through to header parsing.
-      oldRem = 0;
-      newRem = 0;
-    }
-    const mHunk = line.match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/);
-    if (mHunk) {
-      oldRem = mHunk[1] !== undefined ? Number.parseInt(mHunk[1], 10) : 1;
-      newRem = mHunk[2] !== undefined ? Number.parseInt(mHunk[2], 10) : 1;
-      continue;
-    }
-    if (/^(?:new|old) file mode 120000\b/.test(line) || /^new mode 120000\b/.test(line)) {
-      return { ok: false, error_code: 'handoff_symlink_not_supported', message: 'Patch contains symlink mode 120000' };
-    }
-    if (/^(?:new|old) file mode 160000\b/.test(line) || /^new mode 160000\b/.test(line)) {
-      return { ok: false, error_code: 'handoff_submodule_not_supported', message: 'Patch contains submodule mode 160000' };
-    }
-    if (line.startsWith('GIT binary patch') || line.startsWith('Binary files ')) {
-      return { ok: false, error_code: 'handoff_binary_not_supported', message: 'Binary patch rejected during staging' };
-    }
-    if (line.startsWith('diff --git ')) {
-      for (const p of parseDiffGitHeaderPaths(line.slice('diff --git '.length).trim())) {
-        paths.add(p);
-      }
-      continue;
-    }
-    const mHdr = line.match(/^(?:\+\+\+ |--- |rename from |rename to |copy from |copy to )(.+)$/);
-    if (mHdr) {
-      const p = stripDiffSidePrefix(mHdr[1]!);
-      if (p) paths.add(p);
-    }
-  }
-  return { ok: true, paths: [...paths] };
-}
-
-function auditGitTreeBeforeCheckout(
-  gitDirCwd: string,
-  treeOrCommitOid: string,
-  allowSensitive: boolean,
-  baseEnv?: Record<string, string | undefined>,
-): { ok: true } | HandoffFailure {
-  const lsRes = runHardenedGit(gitDirCwd, ['ls-tree', '-r', '-z', treeOrCommitOid], { baseEnv });
-  if (!lsRes.ok) {
-    return { ok: false, error_code: 'handoff_tree_audit_failed', message: lsRes.stderr.trim() || 'git ls-tree failed' };
-  }
-  for (const entry of parseLsTreeZ(lsRes.stdout)) {
-    if (!isSafeRelativeRepoPath(entry.path)) {
-      return { ok: false, error_code: 'handoff_unsafe_path', message: 'Unsafe path in git tree: ' + entry.path };
-    }
-    if (entry.mode === '120000') {
-      return { ok: false, error_code: 'handoff_symlink_not_supported', message: 'Symlink entry blocked in git tree: ' + entry.path };
-    }
-    if (entry.mode === '160000') {
-      return { ok: false, error_code: 'handoff_submodule_not_supported', message: 'Submodule entry blocked in git tree: ' + entry.path };
-    }
-    if (isSecretGlobPath(entry.path)) {
-      return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Secret file blocked in git tree: ' + entry.path };
-    }
-    if (!allowSensitive && isSensitiveConfigPath(entry.path)) {
-      return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file blocked in destination tree: ' + entry.path };
-    }
-  }
-  return { ok: true };
-}
-
-/** Walk ENTIRE materialized destination directory (BOTH same_uid_advisory AND os_isolated!). */
-export function auditStagedWorktreeFullTree(
-  worktreeDir: string,
-  opts: { allowSensitiveConfigFiles?: boolean } = {},
-): { ok: true; fileCount: number } | HandoffFailure {
-  const allowSensitive = opts.allowSensitiveConfigFiles === true;
-  const rootAbs = resolve(worktreeDir);
-  const rootSt = lstatOrNull(rootAbs);
-  if (!rootSt || !rootSt.isDirectory() || rootSt.isSymbolicLink()) {
-    return { ok: false, error_code: 'handoff_worktree_missing', message: 'Staged worktree directory missing or invalid' };
-  }
-
-  // Verify isolated .git/hooks contains zero hook scripts.
-  const hooksDir = join(rootAbs, '.git', 'hooks');
-  const hooksSt = lstatOrNull(hooksDir);
-  if (hooksSt && hooksSt.isDirectory()) {
-    for (const hName of readdirSync(hooksDir)) {
-      if (!hName.endsWith('.sample')) {
-        return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Non-sample hook found in staged .git/hooks: ' + hName };
-      }
-    }
-  }
-
-  let fileCount = 0;
-  const stack: Array<{ abs: string; rel: string }> = [{ abs: rootAbs, rel: '' }];
-  while (stack.length > 0) {
-    const cur = stack.pop()!;
-    for (const name of readdirSync(cur.abs)) {
-      if (cur.rel === '' && name === '.git') continue;
-      const childRel = cur.rel ? posix.join(cur.rel, name) : name;
-      const childAbs = join(cur.abs, name);
-      const st = lstatSync(childAbs);
-      if (st.isSymbolicLink()) {
-        return { ok: false, error_code: 'handoff_symlink_not_supported', message: 'Symlink blocked in staged worktree: ' + childRel };
-      }
-      const normName = name.replace(UNICODE_FORMAT_RE, '').toLowerCase();
-      if (normName === '.git') {
-        return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Nested .git entry blocked in staged worktree: ' + childRel };
-      }
-      if (isSecretGlobPath(childRel)) {
-        return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret file blocked in destination tree: ' + childRel };
-      }
-      if (!allowSensitive && isSensitiveConfigPath(childRel)) {
-        return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file blocked in destination tree: ' + childRel };
-      }
-      if (st.isDirectory()) {
-        stack.push({ abs: childAbs, rel: childRel });
-      } else if (st.isFile()) {
-        fileCount++;
-      } else {
-        return { ok: false, error_code: 'handoff_unsupported_file_type', message: 'Non-regular file blocked in staged worktree: ' + childRel };
-      }
-    }
-  }
-  return { ok: true, fileCount };
-}
-
-function writeSafeUntrackedFile(worktreeDir: string, relPath: string, content: string): { ok: true } | HandoffFailure {
-  if (!isSafeRelativeRepoPath(relPath)) {
-    return { ok: false, error_code: 'handoff_unsafe_path', message: 'Unsafe untracked file path: ' + relPath };
-  }
-  const rootAbs = resolve(worktreeDir);
-  const parts = relPath.split('/');
-  let cur = rootAbs;
-  for (let i = 0; i < parts.length - 1; i++) {
-    cur = join(cur, parts[i]!);
-    const st = lstatOrNull(cur);
-    if (st) {
-      if (st.isSymbolicLink() || !st.isDirectory()) {
-        return { ok: false, error_code: 'handoff_symlink_not_supported', message: 'Symlink or non-directory parent for untracked file: ' + relPath };
-      }
-    } else {
-      mkdirSync(cur, { mode: 0o700 });
-    }
-  }
-  const dest = join(cur, parts[parts.length - 1]!);
-  const existing = lstatOrNull(dest);
-  if (existing && existing.isSymbolicLink()) {
-    return { ok: false, error_code: 'handoff_symlink_not_supported', message: 'Refusing to write through symlink: ' + relPath };
-  }
-  writeFileSync(dest, content, 'utf8');
-  return { ok: true };
-}
-
-export interface StageHandoffWorkspaceOpts {
-  sessionId: string;
-  handoffId: string;
-  toEpoch: number;
-  manifestJson: string;
-  expectedManifestSha256?: string | null;
-  /** Dst operator-registered local repo root (may be omitted for transcript_only). */
-  dstRepoRoot?: string | null;
-  /** Dst operator-pinned remote URLs (never read from source manifest!). */
-  dstPinnedPushRemotes?: Readonly<Record<string, string>>;
-  /** Strictly from Core handoff_stage payload, NEVER from manifest. */
-  allowSensitiveConfigFiles?: boolean;
-  /** True when the caller verified no live child for this session is running on this worker, permitting re-handoff back to a target that activated an earlier epoch. */
-  allowSupersedePriorEpoch?: boolean;
-  env?: Record<string, string | undefined>;
-}
-
-export type StageHandoffWorkspaceResult =
-  | {
-      ok: true;
-      worktreeDir: string;
-      manifest: HandoffManifest;
-      fileCount: number;
-    }
-  | HandoffFailure;
-
-/**
- * PREPARE-ONLY destination staging (Fence C): validates manifest digest, checks
- * policy BEFORE checkout/apply, materializes isolated standalone .git repo into
- * <GBRAIN_HOME>/relay-worktrees/<session_id>/, and runs full-tree audit.
- * Never starts any harness.
- */
-export function stageHandoffWorkspace(opts: StageHandoffWorkspaceOpts): StageHandoffWorkspaceResult {
-  const actualSha = sha256Text(opts.manifestJson);
-  if (opts.expectedManifestSha256 && actualSha !== opts.expectedManifestSha256.toLowerCase()) {
-    return { ok: false, error_code: 'handoff_manifest_sha256_mismatch', message: 'Fetched handoff manifest SHA-256 mismatch' };
-  }
-
-  let manifest: HandoffManifest;
-  try {
-    manifest = JSON.parse(opts.manifestJson) as HandoffManifest;
-  } catch {
-    return { ok: false, error_code: 'handoff_manifest_invalid_json', message: 'Malformed handoff manifest JSON' };
-  }
-  if (
-    !manifest ||
-    manifest.version !== 1 ||
-    manifest.session_id !== opts.sessionId ||
-    manifest.handoff_id !== opts.handoffId ||
-    manifest.to_epoch !== opts.toEpoch
-  ) {
-    return { ok: false, error_code: 'handoff_manifest_binding_mismatch', message: 'Handoff manifest session/handoff/epoch binding mismatch' };
-  }
-
-  const { worktreeRoot, worktreeDir, ownerMarkerPath } = resolveHandoffWorktreeDir(opts.sessionId, opts.env);
-  const existingMarker = readWorktreeOwnerMarker(opts.sessionId, opts.env);
-  if (existingMarker && existingMarker.state === 'activated' && existingMarker.handoff_id !== opts.handoffId) {
-    const canSupersede = opts.allowSupersedePriorEpoch === true && existingMarker.to_epoch < opts.toEpoch;
-    if (!canSupersede) {
-      return { ok: false, error_code: 'handoff_worktree_active_conflict', message: 'Destination worktree is owned by an active activated handoff' };
-    }
-  }
-
-  ensurePrivateDir(worktreeRoot, 'relay worktrees root');
-  const allowSensitive = opts.allowSensitiveConfigFiles === true;
-
-  if (manifest.transport === 'transcript_only') {
-    const targetDir = opts.dstRepoRoot ? realpathSync(resolve(opts.dstRepoRoot)) : worktreeDir;
-    if (!opts.dstRepoRoot) {
-      mkdirSync(worktreeDir, { recursive: true, mode: 0o700 });
-    }
-    writeWorktreeOwnerMarker({
-      handoff_id: opts.handoffId,
-      session_id: opts.sessionId,
-      to_epoch: opts.toEpoch,
-      state: 'staging',
-      worktree_dir: targetDir,
-      remote_ref_name: null,
-      handoff_commit_oid: null,
-      push_remote: null,
-      native_session_id: null,
-      activation_receipt_id: null,
-      updated_at: new Date().toISOString(),
-    }, opts.env);
-    return { ok: true, worktreeDir: targetDir, manifest, fileCount: 0 };
-  }
-
-  if (!opts.dstRepoRoot) {
-    return { ok: false, error_code: 'unknown_workspace_handle', message: 'Destination target lacks registered workspace repo for handoff' };
-  }
-  const dstRepoReal = realpathSync(resolve(opts.dstRepoRoot));
-  const dstObjectsDir = resolveGitCommonObjectsDir(dstRepoReal, opts.env);
-  if (!dstObjectsDir) {
-    return { ok: false, error_code: 'handoff_dst_not_a_git_repo', message: 'Destination repo root is not a git repository' };
-  }
-
-  // Pre-materialization validation for patch_bundle BEFORE touching disk.
-  if (manifest.transport === 'patch_bundle') {
-    if (!GIT_OID_RE.test(manifest.base_commit) || !GIT_OID_RE.test(manifest.head_commit)) {
-      return { ok: false, error_code: 'handoff_manifest_invalid_oid', message: 'Invalid commit OID in patch_bundle manifest' };
-    }
-    for (const diffText of [manifest.committed_diff, manifest.staged_diff, manifest.unstaged_diff]) {
-      if (!diffText) continue;
-      const extracted = extractPatchPaths(diffText);
-      if (!extracted.ok) return extracted;
-      for (const p of extracted.paths) {
-        if (!isSafeRelativeRepoPath(p)) return { ok: false, error_code: 'handoff_unsafe_path', message: 'Unsafe patch target path: ' + p };
-        if (isSecretGlobPath(p)) return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret file blocked in patch: ' + p };
-        if (!allowSensitive && isSensitiveConfigPath(p)) {
-          return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file blocked in patch: ' + p };
-        }
-      }
-    }
-    for (const uf of manifest.untracked_files) {
-      if (!isSafeRelativeRepoPath(uf.path)) return { ok: false, error_code: 'handoff_unsafe_path', message: 'Unsafe untracked path: ' + uf.path };
-      if (!allowSensitive && isSensitiveConfigPath(uf.path)) {
-        return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file blocked in untracked files: ' + uf.path };
-      }
-    }
-  }
-
-  // Clean any prior unactivated staging dir and initialize an isolated standalone .git repo.
-  const cleanupOnFail = () => {
-    try { rmSync(worktreeDir, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
-    const curM = readWorktreeOwnerMarker(opts.sessionId, opts.env);
-    if (curM && curM.handoff_id === opts.handoffId) {
-      try { unlinkSync(ownerMarkerPath); } catch { /* silent-read-ok */ }
-    }
-  };
-
-  try { rmSync(worktreeDir, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
-  mkdirSync(worktreeDir, { recursive: true, mode: 0o700 });
-  writeWorktreeOwnerMarker({
-    handoff_id: opts.handoffId,
-    session_id: opts.sessionId,
-    to_epoch: opts.toEpoch,
-    state: 'staging',
-    worktree_dir: worktreeDir,
-    remote_ref_name: manifest.transport === 'git_ref' ? manifest.remote_ref_name : null,
-    handoff_commit_oid: manifest.transport === 'git_ref' ? manifest.handoff_commit_oid : null,
-    push_remote: manifest.transport === 'git_ref' ? manifest.push_remote : null,
-    native_session_id: null,
-    activation_receipt_id: null,
-    updated_at: new Date().toISOString(),
-  }, opts.env);
-
-  const initRes = runHardenedGit(worktreeDir, ['init', '--quiet'], { baseEnv: opts.env });
-  if (!initRes.ok) {
-    cleanupOnFail();
-    return { ok: false, error_code: 'handoff_stage_init_failed', message: initRes.stderr.trim() || 'git init failed' };
-  }
-  // Strip default sample hooks & link read-only object alternates to Dst registered repo objects.
-  try { rmSync(join(worktreeDir, '.git', 'hooks'), { recursive: true, force: true }); } catch { /* silent-read-ok */ }
-  mkdirSync(join(worktreeDir, '.git', 'objects', 'info'), { recursive: true, mode: 0o700 });
-  writeFileSync(join(worktreeDir, '.git', 'objects', 'info', 'alternates'), dstObjectsDir + '\n', 'utf8');
-
-  if (manifest.transport === 'patch_bundle') {
-    // Verify base_commit exists on Dst (attempt fetch from Dst pinned remote if missing).
-    let hasBase = runHardenedGit(worktreeDir, ['cat-file', '-e', manifest.base_commit + '^{commit}'], { baseEnv: opts.env }).ok;
-    if (!hasBase && opts.dstPinnedPushRemotes) {
-      const firstRemote = Object.values(opts.dstPinnedPushRemotes)[0];
-      if (firstRemote) {
-        const urlCheck = validatePinnedGitRemoteUrl(firstRemote);
-        if (urlCheck.ok) {
-          runHardenedGit(worktreeDir, ['fetch', '--upload-pack=git-upload-pack', '--no-tags', firstRemote, manifest.base_commit], { baseEnv: opts.env, allowLoopbackHttp: urlCheck.allowLoopbackHttp });
-          hasBase = runHardenedGit(worktreeDir, ['cat-file', '-e', manifest.base_commit + '^{commit}'], { baseEnv: opts.env }).ok;
-        }
-      }
-    }
-    if (!hasBase) {
-      cleanupOnFail();
-      return { ok: false, error_code: 'relay_target_missing_base_commit', message: 'Destination target is missing base commit ' + manifest.base_commit };
-    }
-
-    // Pre-checkout tree audit on base_commit (catches symlinks/submodules/sensitive configs BEFORE checkout!).
-    const baseAudit = auditGitTreeBeforeCheckout(worktreeDir, manifest.base_commit, allowSensitive, opts.env);
-    if (!baseAudit.ok) {
-      cleanupOnFail();
-      return baseAudit;
-    }
-
-    const updHead = runHardenedGit(worktreeDir, ['update-ref', '--no-deref', 'HEAD', manifest.base_commit], { baseEnv: opts.env });
-    const rtBase = runHardenedGit(worktreeDir, ['read-tree', manifest.base_commit], { baseEnv: opts.env });
-    const coBase = runHardenedGit(worktreeDir, ['checkout-index', '-a', '-f'], { baseEnv: opts.env });
-    if (!updHead.ok || !rtBase.ok || !coBase.ok) {
-      cleanupOnFail();
-      return { ok: false, error_code: 'handoff_stage_checkout_failed', message: coBase.stderr.trim() || 'Base checkout failed' };
-    }
-
-    if (manifest.committed_diff.trim().length > 0) {
-      const appC = runHardenedGit(worktreeDir, ['apply', '--index', '--whitespace=nowarn'], { baseEnv: opts.env, input: manifest.committed_diff });
-      if (!appC.ok) {
-        cleanupOnFail();
-        return { ok: false, error_code: 'handoff_patch_apply_failed', message: 'committed_diff apply failed: ' + appC.stderr.trim() };
-      }
-    }
-    if (manifest.staged_diff.trim().length > 0) {
-      const appS = runHardenedGit(worktreeDir, ['apply', '--index', '--whitespace=nowarn'], { baseEnv: opts.env, input: manifest.staged_diff });
-      if (!appS.ok) {
-        cleanupOnFail();
-        return { ok: false, error_code: 'handoff_patch_apply_failed', message: 'staged_diff apply failed: ' + appS.stderr.trim() };
-      }
-    }
-    if (manifest.unstaged_diff.trim().length > 0) {
-      const appU = runHardenedGit(worktreeDir, ['apply', '--whitespace=nowarn'], { baseEnv: opts.env, input: manifest.unstaged_diff });
-      if (!appU.ok) {
-        cleanupOnFail();
-        return { ok: false, error_code: 'handoff_patch_apply_failed', message: 'unstaged_diff apply failed: ' + appU.stderr.trim() };
-      }
-    }
-    for (const uf of manifest.untracked_files) {
-      const wr = writeSafeUntrackedFile(worktreeDir, uf.path, uf.content);
-      if (!wr.ok) {
-        cleanupOnFail();
-        return wr;
-      }
-    }
-  } else {
-    // git_ref staging: strictly bind remote_ref_name to canonical refs/gbrain-handoff/<session_id>/<to_epoch> and fetch from Dst's OWN pinned remote URL.
-    const expectedRefName = buildHandoffRemoteRefName(opts.sessionId, opts.toEpoch);
-    if (
-      manifest.remote_ref_name !== expectedRefName ||
-      !isValidHandoffRemoteRefName(manifest.remote_ref_name) ||
-      !validateRemoteName(manifest.push_remote) ||
-      !GIT_OID_RE.test(manifest.handoff_commit_oid) ||
-      !GIT_OID_RE.test(manifest.head_commit) ||
-      !GIT_OID_RE.test(manifest.index_tree_oid) ||
-      !GIT_OID_RE.test(manifest.worktree_tree_oid)
-    ) {
-      cleanupOnFail();
-      return { ok: false, error_code: 'handoff_manifest_invalid_oid', message: 'Invalid git_ref manifest OIDs, remote name, or remote_ref_name binding' };
-    }
-    const dstPinnedUrl = opts.dstPinnedPushRemotes?.[manifest.push_remote] ?? Object.values(opts.dstPinnedPushRemotes ?? {})[0];
-    if (!dstPinnedUrl) {
-      cleanupOnFail();
-      return { ok: false, error_code: 'handoff_dst_remote_not_configured', message: 'Destination target has no pinned remote configured for ' + manifest.push_remote };
-    }
-    const urlCheck = validatePinnedGitRemoteUrl(dstPinnedUrl);
-    if (!urlCheck.ok) {
-      cleanupOnFail();
-      return { ok: false, error_code: 'handoff_dst_remote_invalid', message: urlCheck.reason };
-    }
-    const localStageRef = 'refs/gbrain-handoff-stage/' + opts.handoffId;
-    const fetchRes = runHardenedGit(
-      worktreeDir,
-      ['fetch', '--upload-pack=git-upload-pack', '--no-tags', dstPinnedUrl, '+' + manifest.remote_ref_name + ':' + localStageRef],
-      { baseEnv: opts.env, allowLoopbackHttp: urlCheck.allowLoopbackHttp, timeoutMs: 25_000 },
-    );
-    if (!fetchRes.ok) {
-      cleanupOnFail();
-      return { ok: false, error_code: 'handoff_git_fetch_failed', message: fetchRes.stderr.trim() || 'git fetch handoff ref failed' };
-    }
-    const fetchedOid = runHardenedGit(worktreeDir, ['rev-parse', '--verify', localStageRef], { baseEnv: opts.env }).stdout.toString('utf8').trim();
-    const p1Oid = runHardenedGit(worktreeDir, ['rev-parse', '--verify', localStageRef + '^1'], { baseEnv: opts.env }).stdout.toString('utf8').trim();
-    const idxTreeActual = runHardenedGit(worktreeDir, ['rev-parse', '--verify', localStageRef + '^2^{tree}'], { baseEnv: opts.env }).stdout.toString('utf8').trim();
-    const wtTreeActual = runHardenedGit(worktreeDir, ['rev-parse', '--verify', localStageRef + '^{tree}'], { baseEnv: opts.env }).stdout.toString('utf8').trim();
-    if (
-      fetchedOid !== manifest.handoff_commit_oid ||
-      p1Oid !== manifest.head_commit ||
-      idxTreeActual !== manifest.index_tree_oid ||
-      wtTreeActual !== manifest.worktree_tree_oid
-    ) {
-      cleanupOnFail();
-      return { ok: false, error_code: 'handoff_git_oid_mismatch', message: 'Fetched git_ref commit/tree OIDs do not match signed manifest' };
-    }
-
-    // Pre-materialization audit on ALL 3 trees BEFORE writing a single file to disk!
-    for (const treeOid of [manifest.head_commit, manifest.index_tree_oid, manifest.worktree_tree_oid]) {
-      const audit = auditGitTreeBeforeCheckout(worktreeDir, treeOid, allowSensitive, opts.env);
-      if (!audit.ok) {
-        cleanupOnFail();
-        return audit;
-      }
-    }
-
-    // Materialize worktree_tree into EMPTY worktreeDir via temp index (zero deleted-file resurrection!).
-    const tmpIdxDir = mkdtempSync(join(tmpdir(), 'gbrain-ho-co-'));
-    if (process.platform !== 'win32') chmodSync(tmpIdxDir, 0o700);
-    try {
-      const tmpIdx = join(tmpIdxDir, 'index');
-      const rtWt = runHardenedGit(worktreeDir, ['read-tree', manifest.worktree_tree_oid], { baseEnv: opts.env, gitIndexFile: tmpIdx });
-      const coWt = runHardenedGit(worktreeDir, ['checkout-index', '-a', '-f'], { baseEnv: opts.env, gitIndexFile: tmpIdx });
-      if (!rtWt.ok || !coWt.ok) {
-        cleanupOnFail();
-        return { ok: false, error_code: 'handoff_stage_checkout_failed', message: coWt.stderr.trim() || 'worktree checkout-index failed' };
-      }
-    } finally {
-      try { rmSync(tmpIdxDir, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
-    }
-
-    // Point HEAD to real head_commit (on original branch when valid) and load real staged index_tree.
-    if (manifest.branch && SAFE_BRANCH_RE.test(manifest.branch)) {
-      runHardenedGit(worktreeDir, ['update-ref', 'refs/heads/' + manifest.branch, manifest.head_commit], { baseEnv: opts.env });
-      runHardenedGit(worktreeDir, ['symbolic-ref', 'HEAD', 'refs/heads/' + manifest.branch], { baseEnv: opts.env });
-    } else {
-      runHardenedGit(worktreeDir, ['update-ref', '--no-deref', 'HEAD', manifest.head_commit], { baseEnv: opts.env });
-    }
-    const rtIdx = runHardenedGit(worktreeDir, ['read-tree', manifest.index_tree_oid], { baseEnv: opts.env });
-    if (!rtIdx.ok) {
-      cleanupOnFail();
-      return { ok: false, error_code: 'handoff_stage_index_failed', message: rtIdx.stderr.trim() || 'read-tree index failed' };
-    }
-    // Clean up local stage ref inside isolated worktree.
-    runHardenedGit(worktreeDir, ['update-ref', '-d', localStageRef], { baseEnv: opts.env });
-  }
-
-  // Mandatory full-tree post-materialization audit on EVERY destination target.
-  const fullAudit = auditStagedWorktreeFullTree(worktreeDir, { allowSensitiveConfigFiles: allowSensitive });
-  if (!fullAudit.ok) {
-    cleanupOnFail();
-    return fullAudit;
-  }
-
-  return { ok: true, worktreeDir, manifest, fileCount: fullAudit.fileCount };
-}
-

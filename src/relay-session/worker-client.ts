@@ -534,6 +534,7 @@ interface ManagedSession {
   pendingEvents: RelayV2DriverEmittedEvent[];
   flushPromise: Promise<void> | null;
   flushRetryTimer?: ReturnType<typeof setTimeout> | null;
+  pendingHandoffContext?: string | null;
 }
 
 export interface RelayV2WorkerDaemonOptions {
@@ -1105,7 +1106,9 @@ export class RelayV2WorkerDaemon {
           : 'auto';
     const expectedTurnId = typeof cmd.payload.expected_turn_id === 'string' ? cmd.payload.expected_turn_id : undefined;
 
-    const steerRes = await managed.session.steer(message, mode, { expectedTurnId });
+    const effectiveMessage = managed.pendingHandoffContext ? '[Handoff Context]\n' + managed.pendingHandoffContext + '\n\n[Instruction]\n' + message : message;
+    const steerRes = await managed.session.steer(effectiveMessage, mode, { expectedTurnId });
+    if (managed.pendingHandoffContext && steerRes.delivery_state === 'applied' && steerRes.confirmed) managed.pendingHandoffContext = null;
     const ackOutcome =
       steerRes.delivery_state === 'applied' && steerRes.confirmed
         ? 'applied'
@@ -1264,11 +1267,8 @@ export class RelayV2WorkerDaemon {
       command_id: cmd.command_id, attempt_token: cmd.attempt_token,
       outcome: 'applied', reconcile_result: report, native_receipt: report,
     });
-    if (
-      ackRes.ok &&
-      managed &&
-      (report.outcome === 'native_running' || report.outcome === 'native_idle_applied' || report.outcome === 'native_idle_not_applied')
-    ) {
+    const ackSessStatus = (ackRes.data as { session_status?: string } | null)?.session_status;
+    if (ackRes.ok && managed && ackSessStatus !== 'reconciling' && (report.outcome === 'native_running' || report.outcome === 'native_idle_applied' || report.outcome === 'native_idle_not_applied')) {
       this.selfFence.trackSession(cmd.session_id, this.now());
     }
   }

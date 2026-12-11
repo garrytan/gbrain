@@ -18,12 +18,12 @@ import type {
 } from './drivers/stream-helpers.ts';
 import {
   abortHandoffWorkspace,
-  deleteHandoffRemoteRef,
-  finalizeHandoffExportAfterQuiesce,
+  deleteHandoffRemoteRefAsync,
+  finalizeHandoffExportAfterQuiesceAsync,
   markWorktreeActivated,
-  preflightHandoffExport,
+  preflightHandoffExportAsync,
   readWorktreeOwnerMarker,
-  stageHandoffWorkspace,
+  stageHandoffWorkspaceAsync,
 } from './handoff.ts';
 import { sha256Hex } from './store-rows.ts';
 import type { RelayV2HandoffStrategy, RelayV2IsolationLevel } from './types.ts';
@@ -45,6 +45,7 @@ export interface WorkerManagedSessionLike {
   pendingEvents: RelayV2DriverEmittedEvent[];
   flushPromise: Promise<void> | null;
   flushRetryTimer?: ReturnType<typeof setTimeout> | null;
+  pendingHandoffContext?: string | null;
 }
 
 export interface StagedHandoffEntry {
@@ -197,7 +198,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
   const toEpoch = cmd.expected_epoch + 1;
 
   // Step 1: PRE-QUIESCE PREFLIGHT (never interrupts or stops running child on refusal!)
-  const preflight = preflightHandoffExport({
+  const preflight = await preflightHandoffExportAsync({
     repoRoot: repoRoot ?? process.cwd(),
     sessionId: cmd.session_id,
     handoffId,
@@ -266,7 +267,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
     }
 
     // Step 3: POST-QUIESCE DRIFT CHECK, EXPORT, AND (for git_ref) PUSH
-    const finalized = finalizeHandoffExportAfterQuiesce({
+    const finalized = await finalizeHandoffExportAfterQuiesceAsync({
       repoRoot: repoRoot ?? process.cwd(),
       sessionId: cmd.session_id,
       handoffId,
@@ -287,9 +288,9 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
       return;
     }
 
-    const cleanupPushedRef = (): void => {
+    const cleanupPushedRef = async (): Promise<void> => {
       if (finalized.remote_ref_name && finalized.handoff_commit_oid && repoRoot && preflight.pinned_remote_url) {
-        deleteHandoffRemoteRef({
+        await deleteHandoffRemoteRefAsync({
           repoRoot,
           pinnedRemoteUrl: preflight.pinned_remote_url,
           remoteRefName: finalized.remote_ref_name,
@@ -311,7 +312,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
       content: finalized.manifest_json,
     });
     if (!upManifest.ok) {
-      cleanupPushedRef();
+      await cleanupPushedRef();
       await ctx.ackCmd(cmd, {
         outcome: 'rejected',
         source_quiesced: true,
@@ -322,6 +323,10 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
     }
 
     const transcriptRef = `ho_transcript_${handoffId}`;
+    const rawTranscriptSummary =
+      typeof cmd.payload.transcript_summary === 'string' && cmd.payload.transcript_summary.trim().length > 0
+        ? cmd.payload.transcript_summary
+        : null;
     const transcriptDoc = JSON.stringify({
       schema: 'gbrain.relay.v2.transcript_snapshot.v1',
       session_id: cmd.session_id,
@@ -331,6 +336,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
       workspace_handle: cmd.session.workspace_handle,
       title: cmd.session.title,
       resolved_transport: finalized.resolved_transport,
+      ...(rawTranscriptSummary ? { transcript_summary: rawTranscriptSummary } : {}),
     });
     const upTranscript = await ctx.rpc.uploadArtifact({
       target_id: ctx.targetId,
@@ -342,7 +348,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
       content: transcriptDoc,
     });
     if (!upTranscript.ok) {
-      cleanupPushedRef();
+      await cleanupPushedRef();
       await ctx.ackCmd(cmd, {
         outcome: 'rejected',
         source_quiesced: true,
@@ -369,7 +375,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
       },
     });
     if (!ackRes.ok) {
-      cleanupPushedRef();
+      await cleanupPushedRef();
     }
   } finally {
     ctx.activeHandoffExports.delete(cmd.session_id);
@@ -399,7 +405,18 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
     let transcriptSummary: string | null = null;
     if (transcriptRef) {
       const txDl = await downloadFullArtifactViaFenceC(ctx, cmd, transcriptRef);
-      if (txDl.ok) transcriptSummary = txDl.content;
+      if (txDl.ok) {
+        try {
+          const parsedTx = JSON.parse(txDl.content) as { transcript_summary?: unknown };
+          if (typeof parsedTx?.transcript_summary === 'string' && parsedTx.transcript_summary.trim().length > 0) {
+            transcriptSummary = parsedTx.transcript_summary;
+          } else {
+            transcriptSummary = txDl.content;
+          }
+        } catch {
+          transcriptSummary = txDl.content;
+        }
+      }
     }
 
     const ws = ctx.resolveWorkspaceEntry(cmd.session.workspace_handle);
@@ -432,7 +449,7 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
       return;
     }
 
-    const staged = stageHandoffWorkspace({
+    const staged = await stageHandoffWorkspaceAsync({
       sessionId: cmd.session_id,
       handoffId,
       toEpoch: cmd.expected_epoch,
@@ -563,12 +580,19 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
           pid: existingManaged.session.pid,
         },
       });
-      if (retryAck.ok && staged?.remoteRefName && staged.handoffCommitOid && staged.baseRepoDir && staged.pinnedRemoteUrl) {
-        deleteHandoffRemoteRef({
-          repoRoot: staged.baseRepoDir,
-          pinnedRemoteUrl: staged.pinnedRemoteUrl,
-          remoteRefName: staged.remoteRefName,
-          expectedOid: staged.handoffCommitOid,
+      const matchedOwner = diskOwner && diskOwner.handoff_id === handoffId ? diskOwner : null;
+      const cleanupRefName = staged?.remoteRefName ?? matchedOwner?.remote_ref_name ?? null;
+      const cleanupOid = staged?.handoffCommitOid ?? matchedOwner?.handoff_commit_oid ?? null;
+      const cleanupRepoRoot = staged?.baseRepoDir ?? ws?.root ?? null;
+      const cleanupPinnedUrl =
+        staged?.pinnedRemoteUrl ??
+        firstPinnedRemoteUrl(ws?.entry?.pinned_push_remotes, staged?.pushRemote ?? matchedOwner?.push_remote);
+      if (retryAck.ok && cleanupRefName && cleanupOid && cleanupRepoRoot && cleanupPinnedUrl) {
+        await deleteHandoffRemoteRefAsync({
+          repoRoot: cleanupRepoRoot,
+          pinnedRemoteUrl: cleanupPinnedUrl,
+          remoteRefName: cleanupRefName,
+          expectedOid: cleanupOid,
           baseEnv: ctx.env,
         });
       }
@@ -578,7 +602,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
     let cwd: string | null = null;
     if (staged && staged.handoffId === handoffId && staged.toEpoch === cmd.expected_epoch) {
       if (staged.worktreeDir) {
-        if (!diskOwner || diskOwner.handoff_id !== handoffId || diskOwner.to_epoch !== cmd.expected_epoch) {
+        if (!diskOwner || diskOwner.state !== 'staging' || diskOwner.handoff_id !== handoffId || diskOwner.to_epoch !== cmd.expected_epoch) {
           await ctx.ackCmd(cmd, { outcome: 'rejected', error_code: 'staged_worktree_owner_mismatch' });
           return;
         }
@@ -674,6 +698,10 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
       }
 
       const nativeSid = session.nativeSessionId ?? 'native_' + cmd.session_id;
+      const handoffContext =
+        staged?.transcriptSummary && staged.transcriptSummary.trim().length > 0
+          ? staged.transcriptSummary
+          : null;
       const managed: WorkerManagedSessionLike = {
         sessionId: cmd.session_id,
         leaseEpoch: cmd.expected_epoch,
@@ -683,6 +711,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
         session,
         pendingEvents: earlyEvents,
         flushPromise: null,
+        ...(handoffContext ? { pendingHandoffContext: handoffContext } : {}),
       };
       managedRef.current = managed;
       ctx.sessions.set(cmd.session_id, managed);
@@ -702,6 +731,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
           activationReceiptId: expectedReceipt,
           env: ctx.env,
         });
+        ctx.stagedHandoffs.delete(cmd.session_id);
       }
 
       let ackRes: WorkerRpcCallResult | null = null;
@@ -734,7 +764,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
       ctx.activeFenceCHandoffs.delete(cmd.session_id);
 
       if (staged?.remoteRefName && staged.baseRepoDir && staged.pinnedRemoteUrl) {
-        deleteHandoffRemoteRef({
+        await deleteHandoffRemoteRefAsync({
           repoRoot: staged.baseRepoDir,
           pinnedRemoteUrl: staged.pinnedRemoteUrl,
           remoteRefName: staged.remoteRefName,
@@ -798,7 +828,7 @@ export async function execWorkerHandoffAbort(ctx: HandoffWorkerContext, cmd: Pul
     firstPinnedRemoteUrl(ws?.entry?.pinned_push_remotes, matchedStaged?.pushRemote ?? matchedOwner?.push_remote);
   let remoteRefDeleted = false;
   if (refToDelete && expectedOid && repoRoot && pinnedRemoteUrl) {
-    const del = deleteHandoffRemoteRef({
+    const del = await deleteHandoffRemoteRefAsync({
       repoRoot,
       pinnedRemoteUrl,
       remoteRefName: refToDelete,

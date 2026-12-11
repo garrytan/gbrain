@@ -422,6 +422,47 @@ export interface EnqueueWebhookEventInput {
   nowMs?: number;
 }
 
+/**
+ * Retroactively scrub pending & DLQ webhook delivery payloads inside the same
+ * SQLite transaction when cross-delta secret scanning redacts a prior event seq.
+ * Updating next_attempt_at also invalidates any in-flight dispatcher claim lease
+ * before socket.write() so stale unredacted bytes cannot leave the host.
+ */
+export function scrubWebhookDeliveriesForSeqInTx(
+  store: RelayV2Store,
+  sessionId: string,
+  eventSeq: number,
+  nowIso: string,
+): number {
+  const rows = store
+    .prepareStatement(
+      "SELECT delivery_id, payload_json FROM relay_v2_webhook_deliveries WHERE session_id = ? AND event_seq = ? AND status IN ('pending', 'dlq')",
+    )
+    .all(sessionId, eventSeq) as Array<{ delivery_id: string; payload_json: string }>;
+  let scrubbed = 0;
+  for (const r of rows) {
+    let evType = 'notice';
+    try {
+      const parsed = JSON.parse(r.payload_json) as { type?: unknown };
+      if (typeof parsed?.type === 'string' && parsed.type.length > 0 && parsed.type.length <= 64) {
+        evType = parsed.type;
+      }
+    } catch { /* silent-read-ok */ }
+    const redactedPayload = JSON.stringify({
+      type: evType,
+      timestamp: nowIso,
+      data: { session_id: sessionId, seq: eventSeq, redacted: true },
+    });
+    const upd = store
+      .prepareStatement(
+        "UPDATE relay_v2_webhook_deliveries SET payload_json = ?, next_attempt_at = CASE WHEN status = 'pending' THEN ? ELSE next_attempt_at END WHERE delivery_id = ? AND status IN ('pending', 'dlq')",
+      )
+      .run(redactedPayload, nowIso, r.delivery_id);
+    scrubbed += upd.changes;
+  }
+  return scrubbed;
+}
+
 export function collectWebhookSecretNeedles(store: RelayV2Store): string[] {
   const needles: string[] = [];
   try {
