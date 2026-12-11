@@ -16,9 +16,10 @@
  *    through a String.prototype.split counter restored in `finally`).
  *  - 512-source cap: one remote edit checks at most 512 distinct citation
  *    sources and refuses beyond the cap (proxy-counted engine reads).
- *  - 512-link bound: the bound counts every link a citation line names, inline
- *    and segmented, so one line of 513 links is refused like 513 lines (the
- *    stored owner speaking for itself stays exempt).
+ *  - 512-target bound: the bound counts every distinct link target a citation
+ *    line names, inline and segmented, so one line of 513 targets is refused
+ *    like 513 lines, with no database read (the stored owner speaking for
+ *    itself stays exempt).
  *  - Append tail window: the inline append tail does not resolve citations
  *    outside the final 4096 bytes.
  */
@@ -357,8 +358,10 @@ for (const kind of testBackends()) {
         } catch (error) { refusal = (error as { code?: string }).code ?? String(error); }
         console.log('CITATION_LINK_CAP_SAMPLE', JSON.stringify({ name, path, aliases, raw, refusal: refusal ?? 'none' }));
         // Refused cases spend at most 512 alias lookups before the refusal; a passing case resolves each link once.
-        got.push({ name, path, refusal: refusal ?? 'none', lookupsWithinBound: aliases <= (refused ? 512 : links) });
-        want.push({ name, path, refusal: refused ? 'edit_citation_limit' : 'none', lookupsWithinBound: true });
+        // Carbon r16 NOTE 2: a refused single line is charged before any lookup, so it reads nothing at all.
+        const singleLine = name === 'one line of 513' || name === 'one line of 2048';
+        got.push({ name, path, refusal: refusal ?? 'none', lookupsWithinBound: aliases <= (refused ? 512 : links), ...(singleLine ? { aliases, raw } : {}) });
+        want.push({ name, path, refusal: refused ? 'edit_citation_limit' : 'none', lookupsWithinBound: true, ...(singleLine ? { aliases: 0, raw: 0 } : {}) });
         reads.push({ name, path, raw, refused });
       }
       // A refused scan reads the database no more than the full 512-link scan on its path: no link past the bound is looked up.

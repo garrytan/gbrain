@@ -549,6 +549,7 @@ test/hidden-citation-carbon12.test.ts
 test/hidden-citation-links-and-floors.test.ts
 test/hidden-citation-review-m1.test.ts
 test/hidden-citation-segmented-and-caps.test.ts
+test/hidden-citation-target-budget.test.ts
 test/hold-action-chain-6712.test.ts
 test/hold-page-id-bind-in-insert.test.ts
 test/hold-page-id-lifecycle.test.ts
