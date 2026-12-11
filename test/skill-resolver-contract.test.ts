@@ -124,4 +124,38 @@ describe('turn output and build receipt', () => {
     const { block: _drop, ...noBlock } = out;
     expect(validate(OUTPUT, noBlock)).toEqual(['$: missing block']);
   });
+
+  test('composed turns exceeding 8 total suggestions validate, 9 primary matches are rejected, and gemini/muse harnesses validate', async () => {
+    const home = tmp();
+    const root = join(tmp(), 'composed');
+    mkdirSync(join(root, 'helper-dep'), { recursive: true });
+    writeFileSync(join(root, 'helper-dep', 'SKILL.md'), '---\nname: helper-dep\ndescription: Helper dependency\n---\nSteps.\n');
+    for (let i = 1; i <= 8; i++) {
+      const id = `task-${i}`;
+      mkdirSync(join(root, id), { recursive: true });
+      const composes = i === 1 ? 'composes:\n  - skill: helper-dep\n    mode: required\n' : '';
+      writeFileSync(join(root, id, 'SKILL.md'), `---\nname: ${id}\ndescription: Deploy ${id}\n${composes}---\nRun ${id}.\n`);
+    }
+    const rec = await buildSkillIndex({ catalog: 'comp', dirs: [root], harness: 'gemini' }, { home });
+    expect(rec.catalog.composes).toBe(1);
+    expect(validate(RECEIPT, JSON.parse(JSON.stringify(rec)))).toEqual([]);
+    // Use qm (not in COMPOSE_PATH_HARNESSES) so block_tokens never depends on TMPDIR path length.
+    const out = (await resolveSkills({ message: 'deploy task', harness: 'qm', top_k: 8 }, { home, catalogs: ['comp'] })).output;
+    expect(out.suggestions.length).toBe(9);
+    expect(out.suggestions.some(s => s.match_strength === 'composed' && s.id === 'helper-dep')).toBe(true);
+    expect(validate(OUTPUT, JSON.parse(JSON.stringify(out)))).toEqual([]);
+    // A turn with 9 non-composed primary matches must still fail schema validation.
+    const ninePrimaries = JSON.parse(JSON.stringify(out));
+    ninePrimaries.suggestions = ninePrimaries.suggestions.map((s: Record<string, unknown>) => ({ ...s, match_strength: 'name' }));
+    expect(validate(OUTPUT, ninePrimaries)).toEqual(['$.suggestions: more than 8 items matching contains']);
+    // Total suggestions stay bounded at 8 * (1 + COMPOSE_MAX_CHILDREN_MAX) = 104.
+    const composedItem = out.suggestions.find(s => s.match_strength === 'composed')!;
+    const tooMany = JSON.parse(JSON.stringify(out));
+    tooMany.suggestions = [out.suggestions[0], ...Array.from({ length: 104 }, () => composedItem)];
+    expect(validate(OUTPUT, tooMany)).toEqual(['$.suggestions: more than 104 items']);
+    // Validate muse (path-carrying harness) independently of the 9-item budget test.
+    const museOut = (await resolveSkills({ message: 'deploy task', harness: 'muse', top_k: 2 }, { home, catalogs: ['comp'] })).output;
+    expect(museOut.suggestions.length).toBeGreaterThanOrEqual(2);
+    expect(validate(OUTPUT, JSON.parse(JSON.stringify(museOut)))).toEqual([]);
+  });
 });
