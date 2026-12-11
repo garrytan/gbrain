@@ -1,5 +1,5 @@
 /** Regression coverage for PR11319 findings 1, 4 and 5 in the evidence filter. */
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -119,6 +119,33 @@ for (const kind of testBackends()) {
     const unchanged = await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: 'visible citation control' }, allReadable);
     expect(unchanged).toEqual(allReadable);
     expect(unchanged[0]).toBe(allReadable[0]);
+  }, 180_000);
+
+  test(`a hidden segmented page fails closed without streaming its whole body into memory (${kind})`, async () => {
+    const segmentedModule = await import('../src/core/page-window/segmented.ts');
+    const original = segmentedModule.segmentedReadDocument;
+    let streamReads = 0;
+    const spy = spyOn(segmentedModule, 'segmentedReadDocument').mockImplementation(async (e, body) => {
+      const doc = await original(e, body);
+      const stream = doc.stream.bind(doc);
+      (doc as { stream: typeof doc.stream }).stream = (() => { streamReads++; return stream(); }) as typeof doc.stream;
+      return doc;
+    });
+    try {
+      const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [SEGMENTED]);
+      const rows = [
+        { slug: SEGMENTED, page_id: page!.id, title: 'Segmented parent', chunk_text: SECRET, score: 1 } as SearchResult,
+        { slug: SEGMENTED, page_id: page!.id, title: 'Segmented parent', chunk_text: 'visible segmented control', score: 1 } as SearchResult,
+      ];
+      const denied = await withoutHiddenCitationHits(remote(engine) as never, { match: 'hybrid' }, rows);
+      // This fixture's manifest cannot judge citations, so one streamed scan (segment by segment) finds the hidden
+      // source. No second read gathers the whole body into memory: every row of the page fails closed (no text),
+      // the way every other partial read of such a page is refused.
+      expect({ texts: denied.map(r => r.chunk_text), leak: JSON.stringify(denied).includes(SECRET), streamReads })
+        .toEqual({ texts: ['', ''], leak: false, streamReads: 1 });
+    } finally {
+      spy.mockRestore();
+    }
   }, 180_000);
 
   test(`keyword recheck preserves visible websearch OR phrases and exclusions, plus CJK OR (${kind})`, async () => {

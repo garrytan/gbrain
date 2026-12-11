@@ -163,14 +163,14 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
   if (!ids.length) return rows;
   const refs = new Map((await ctx.engine.executeRaw<{ id: unknown; slug: string; source_id: string; body_storage: string | null }>(
     'SELECT id, slug, source_id, body_storage FROM pages WHERE id = ANY($1)', [ids])).map(r => [Number(r.id), r] as const));
-  const { visibleCanon, visibleChunkTextFor, segmentedDocHidden, withoutHiddenSourceBullets } = await import('../ops/timeline-quote.ts');
+  const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('../ops/timeline-quote.ts');
   type PageState = { canon: string[]; hasHidden: boolean } | { clean: true };
   const states = new Map<number, PageState>();
   for (const id of ids) {
     const ref = refs.get(id);
     if (!ref) continue;
     if (ref.body_storage === 'segmented') {
-      const state = await segmentedPageState(ctx, id, ref.source_id, segmentedDocHidden, withoutHiddenSourceBullets);
+      const state = await segmentedPageState(ctx, id, ref.source_id, segmentedDocHidden);
       if (state) states.set(id, state);
       continue;
     }
@@ -220,30 +220,29 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
 
 /**
  * A segmented page's state for this caller. The manifest's derived citation sources decide first (those of the body a
- * window read confirmed, when one did in this scope), so a page that cites nothing hidden costs no segment read. The
- * text is read only for a hidden or unjudgeable page. A failed read leaves the page unresolved: its rows fail closed.
+ * window read confirmed, when one did in this scope), so a page that cites nothing hidden costs no segment read. A page
+ * the manifest cannot judge is scanned as a bounded stream, never held whole. A page with a hidden citation is not cut:
+ * its rows fail closed with no text, as every other partial read of such a page is refused. A failed read leaves the
+ * page unresolved: its rows fail closed too.
  */
 async function segmentedPageState(ctx: OperationContext, id: number, sourceId: string,
-  docHidden: typeof import('../ops/timeline-quote.ts').segmentedDocHidden,
-  withoutBullets: typeof import('../ops/timeline-quote.ts').withoutHiddenSourceBullets): Promise<{ canon: string[]; hasHidden: boolean } | { clean: true } | undefined> {
+  docHidden: typeof import('../ops/timeline-quote.ts').segmentedDocHidden): Promise<{ canon: string[]; hasHidden: boolean } | { clean: true } | undefined> {
   const { remoteHiddenSource } = await import('../timeline-source-blocks.ts');
   const { confirmedSegmentCites } = await import('./segmented-evidence.ts');
   const anyHidden = async (slugs: string[]) => {
     for (const slug of slugs) if (await remoteHiddenSource(ctx.engine, sourceId, slug)) return true;
     return false;
   };
+  const hidden = { canon: [], hasHidden: true };
   try {
     const confirmed = confirmedSegmentCites(id);
     if (confirmed && !(await anyHidden(confirmed))) return { clean: true };
     const { openSegmentedBody, derivedCitationSources } = await import('../page-body/read-range.ts');
     const body = await openSegmentedBody(ctx.engine, { pageId: id });
     const derived = derivedCitationSources(body);
-    if (derived && !(await anyHidden(derived))) return { clean: true };
+    if (derived) return (await anyHidden(derived)) ? hidden : { clean: true };
     const seg = await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine, body);
-    if (!derived && !(await docHidden(ctx, sourceId, seg))) return { clean: true };
-    const parts: Buffer[] = [];
-    for await (const part of seg.stream()) parts.push(part);
-    return { canon: [await withoutBullets(ctx, sourceId, Buffer.concat(parts).toString('utf8'))], hasHidden: true };
+    return (await docHidden(ctx, sourceId, seg)) ? hidden : { clean: true };
   } catch {
     return undefined;
   }
