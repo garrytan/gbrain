@@ -1337,7 +1337,7 @@ const assemble_evidence: Operation = {
       detail: p.detail as 'low' | 'medium' | 'high' | undefined,
       caller: { remote: ctx.remote !== false, requireSafeChunks: appliesHiddenCitationPolicy(ctx), ...scope, excludePrivate },
     });
-    return { ...out, results: ctx.remote !== false ? await withoutHiddenCitationHits(ctx, p, out.results) : await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, out.results), scope.minTrust) };
+    return { ...out, results: ctx.remote !== false ? await withoutHiddenCitationHits(ctx, p, out.results) : await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, out.results), scope.minTrust, undefined, worldOnlyFacts(ctx.remote)) };
   },
 };
 
