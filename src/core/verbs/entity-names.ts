@@ -50,7 +50,7 @@ export function pageLead(body: string | null, max = ENTITY_LEAD_CHARS): string {
 }
 
 export async function lookupEntityNames(engine: BrainEngine, sourceId: string, names: string[],
-  opts: { remote: boolean; sources?: readonly string[]; pinnedSource?: boolean; surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full'; emitNotice?: (n: Notice) => void; variants?: boolean }): Promise<{ results: EntityNameRow[]; found: number; missing: number; degraded?: DegradedStageEntry[] }> {
+  opts: { remote: boolean; hideHiddenCitations?: boolean; sources?: readonly string[]; pinnedSource?: boolean; surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full'; emitNotice?: (n: Notice) => void; variants?: boolean }): Promise<{ results: EntityNameRow[]; found: number; missing: number; degraded?: DegradedStageEntry[] }> {
   const unique = [...new Set(names.map(n => n.trim()).filter(Boolean))];
   // #6723: each name resolves in the first source (home first) with a hit; a source's lookup scope is read once per batch.
   const sources = opts.sources?.length ? opts.sources : [sourceId];
@@ -93,7 +93,7 @@ async function attachReferences(engine: BrainEngine, sourceId: string, results: 
 }
 
 async function lookupOne(engine: BrainEngine, sourceId: string, name: string, scope: EntityLookupScope,
-  selected: Awaited<ReturnType<typeof selectAcrossSources>>['selected'], opts: { remote: boolean }): Promise<EntityNameRow> {
+  selected: Awaited<ReturnType<typeof selectAcrossSources>>['selected'], opts: { remote: boolean; hideHiddenCitations?: boolean }): Promise<EntityNameRow> {
   if (selected.kind !== 'hit') {
     const suggestions = (selected.kind === 'miss' ? selected.suggestions : []).slice(0, 3).map(s => ({ slug: s.slug, title: s.title }));
     return { name, found: false, ...(suggestions.length ? { suggestions } : {}), ...(selected.kind === 'miss' && selected.ambiguous ? { ambiguous: true as const } : {}) };
@@ -111,8 +111,8 @@ async function lookupOne(engine: BrainEngine, sourceId: string, name: string, sc
       .catch((err: unknown) => { rethrowCapabilityRefusal(err); return []; });
     for (const s of await overlaidBoundedRows(engine, sib)) bodies.set(s.slug, s.compiled_truth);
   }
-  // A remote reader's lead is never a citation bullet whose cited page it cannot read (the card's summary does the same).
-  if (opts.remote) for (const [slug, body] of bodies) if (body) bodies.set(slug, await withoutHiddenSourceBullets({ engine }, sourceId, body));
+  // A remote or --as reader's lead is never a citation bullet whose cited page it cannot read (the card's summary does the same).
+  if (opts.remote || opts.hideHiddenCitations) for (const [slug, body] of bodies) if (body) bodies.set(slug, await withoutHiddenSourceBullets({ engine }, sourceId, body));
   return {
     name, found: true, source_id: sourceId, slug: row.slug, title: row.title ?? row.slug, type: row.type ?? null, aka, lead: pageLead(bodies.get(row.slug) ?? null),
     ...(selected.match ? { match: selected.match } : {}),

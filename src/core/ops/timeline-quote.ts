@@ -11,7 +11,7 @@ import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transc
  * or none for a trusted local read. A read that passes it hands its rows to quoteTimelineRows with `sourcesFiltered`.
  */
 export async function sourceMentionPolicy(ctx: Pick<OperationContext, 'engine' | 'remote' | 'applyRemoteReadPolicy'>): Promise<{ hideSourceMentions?: 'read' | 'access' }> {
-  return ctx.remote !== false || ctx.applyRemoteReadPolicy ? { hideSourceMentions: await remoteReadPolicyPart(ctx.engine) } : {};
+  return appliesHiddenCitationPolicy(ctx) ? { hideSourceMentions: await remoteReadPolicyPart(ctx.engine) } : {};
 }
 
 /**
@@ -25,7 +25,7 @@ export async function quoteTimelineRows<T extends { page_id: number; summary: st
 ): Promise<Array<T | (T & { quoted: 'transcript' })>> {
   // A readable entity does not make the source of its extracted mention readable. A getTimeline read filters this
   // before its backend limit (sourceMentionPolicy); this check also protects callers without that option.
-  if ((ctx.remote !== false || ctx.applyRemoteReadPolicy) && rows.length && !opts.sourcesFiltered) {
+  if (appliesHiddenCitationPolicy(ctx) && rows.length && !opts.sourcesFiltered) {
     const pages = await ctx.engine.listPageRefsByIds([...new Set(rows.map(e => e.page_id))]);
     const sourceByPage = new Map(pages.map(page => [Number(page.id), page.source_id]));
     const hidden = new Map<string, boolean>();
