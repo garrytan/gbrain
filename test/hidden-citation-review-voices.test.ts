@@ -7,6 +7,8 @@
  * - Search's alias fan-out is judged on readable text: a name declared only in a hidden citation is not searched, and
  *   the fan-out's own alias search does not find a page that names the alias only in a hidden citation. The vector
  *   path of the same rule is in hidden-citation-alias-vector.serial.test.ts.
+ * - A room mark is judged on the citations in the delivered body: when the reader sees a quotation the room's members
+ *   cannot read, the page is not marked readable for the room.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -54,6 +56,7 @@ for (const kind of testBackends()) {
   let engine: BrainEngine;
   let close: () => Promise<void>;
   let unlisted: Auth;
+  let owner: Auth;
 
   beforeAll(async () => {
     if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
@@ -63,6 +66,9 @@ for (const kind of testBackends()) {
     __resetPrivateVisibilityCacheForTests();
     const t = await mintLegacyToken(engine, { name: 'voices-unlisted', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
     await bindCredential(engine, { kind: 'token', id: t.id }, { member: UNLISTED });
+    const o = await mintLegacyToken(engine, { name: 'voices-owner', scopes: ['read'], sourceGrant: ['default'], takesHolders: ['world'] });
+    await bindCredential(engine, { kind: 'token', id: o.id }, { member: OWNER });
+    owner = { token: o.token, principal: { kind: 'legacy_token', id: o.id }, member: { id: OWNER, groups: [] }, scopes: ['read'], sourceId: 'default', allowedSources: ['default'] };
     unlisted = { token: t.token, principal: { kind: 'legacy_token', id: t.id }, member: { id: UNLISTED, groups: [] }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
     await engine.putPage(HIDDEN, { type: 'note', title: 'Voices hidden source', compiled_truth: 'Private.', timeline: '', frontmatter: { readable_by: [OWNER] } }, { sourceId: 'default' });
     await importFromContent(engine, 'accounts/voices-widget-vole', serializeMarkdown({}, ALIAS_BODY, '', { type: 'account', title: 'Account sheet: Widget Vole', tags: [] }), { noEmbed: true, forceRechunk: true });
@@ -108,5 +114,20 @@ for (const kind of testBackends()) {
     const queryText = viaQuery.content.map(part => part.text ?? '').join('\n');
     expect(queryText).toContain('tickets/voices-stoat');
     expect(queryText).not.toContain('notes/voices-stoat-hidden');
+  }, 120_000);
+
+  test(`a room is not marked able to read a quotation its members cannot read (${kind})`, async () => {
+    const read = async (slug: string) => {
+      const out = await dispatchToolCall(engine, 'get_page', { slug },
+        { remote: true, transport: 'http', auth: owner, sourceId: 'default', takesHoldersAllowList: ['world'], room: { header: UNLISTED } } as never);
+      expect(out.isError ?? false).toBe(false);
+      return JSON.parse(out.content[0]!.text) as { compiled_truth: string; room_access: { readable: unknown; reason?: string } };
+    };
+    const quoted = await read('notes/voices-stoat-hidden');
+    // The owner reads the cited page, so the quotation is delivered.
+    expect(quoted.compiled_truth).toContain('Copper Stoat renewal flagged.');
+    expect(quoted.room_access.readable).toBe(false);
+    // Control: a page with no hidden citation is readable for the same room.
+    expect((await read('tickets/voices-stoat')).room_access.readable).toBe(true);
   }, 120_000);
 }

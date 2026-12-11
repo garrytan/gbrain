@@ -20,7 +20,7 @@ import { PageSnapshotAmbiguousError, type PageSnapshot } from '../page-state/typ
 import { serializePageToMarkdown } from '../markdown.ts';
 import { pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, readQuarantined, resolvePageQuoteFlags, unverifiedOriginNotice } from './get-page-projection.ts';
 import { assertLargePageAdmission } from '../persistence/large-page-guard.ts';
-import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readHistoricalWithLineAnchor, readPartialBody, resolveSlugLineAnchor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
+import { assertFullReadFits, bodyBytes, bodyCitesHiddenFor, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readHistoricalWithLineAnchor, readPartialBody, resolveSlugLineAnchor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
 import { keepRoomBody } from '../access/page-items.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { MIN_TRUST_PARAM } from '../eligibility/policy.ts';
@@ -245,7 +245,7 @@ const get_page: Operation = {
           ...(resolved_slug ? { resolved_slug } : {}), ...(content_flag ? { content_flag } : {}), ...(validTime ? { valid_time: validTime } : {}) } }, req);
       const strips = partialBodyStrips(ctx, { page, visibleBody, pin, revision: snapshot!.revision }, req);
       const out = lineGrammar ? { ...partial, line_grammar: lineGrammar } : partial;
-      return strips ? keepRoomBody(out, strips) : out;
+      return keepRoomBody(out, strips, segmented ? undefined : bodyCitesHiddenFor(ctx, page, visibleBody));
     }
     if (segmented) throw await segmentedFullReadError(ctx, page, req, { ...pin, revision: snapshot!.revision });
     const projected = projectGetPage(visibleBody, {
@@ -255,7 +255,7 @@ const get_page: Operation = {
     });
     if (ctx.remote !== false) await assertFullReadFits(ctx, visibleBody, projected, req);
     const withValidTime = validTime ? { ...projected, valid_time: validTime } : projected;
-    return keepRoomBody(lineGrammar ? { ...withValidTime, line_grammar: lineGrammar } : withValidTime, bodyStripsFor(ctx, page, visibleBody));
+    return keepRoomBody(lineGrammar ? { ...withValidTime, line_grammar: lineGrammar } : withValidTime, bodyStripsFor(ctx, page, visibleBody), bodyCitesHiddenFor(ctx, page, visibleBody));
   },
   scope: 'read', mutating: false,
   cliHints: { name: 'get', positional: ['slug'] },
