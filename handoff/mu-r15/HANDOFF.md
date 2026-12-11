@@ -28,7 +28,7 @@ failure (the missing rust-tally row) until 016900639a.
 | N4 explain_target (c8b) + N5 CRAG (c8c) | 00d62e0b6b | 5751e05dae | explain-crag 2/2 | 4/0 | 2/2 |
 | R1 meta (c8) | 5c330ec4fa | 7eca1eb823 | search-meta 2/1 | 3/0 | 2/1 |
 | N2/N3 fetch, get --as (carbon F3, c10) | 032e966ec4 | afc38ecfac | CLI 0/7; parity 0/5 | 7/0; 5/0 | 0/7; 0/5 |
-| N3 hideHeld (carbon F3) | 552116955f | e04be4825a, 33d18b696e | parity 5/1 | 6/0 | 5/1 |
+| N3 hideHeld (carbon F3) | 552116955f | e04be4825a, 33d18b696e | parity 5/1 | 6/0 | 5/1 (pglite, gate set back to the base value) |
 | N6 bulletStarts (c11) | 9ca59cf0a6 | c91742c2d8 | 4/4 | 8/0 | 4/4 |
 | NOTE 7 referrers cut | cd47779f70 | 70ded81c78 | 1/2 | 3/0 | 1/2 |
 | NOTE 8 entityPages count | f50597d1ad | f302b17902 | 1/2 | 3/0 (Rust: stopped 3) | 1/2 |
