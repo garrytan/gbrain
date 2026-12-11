@@ -54,6 +54,8 @@ import { isTerminalWriteState, type WriteRequestState } from '../persistence/typ
 import { CLI_WRITE_WAIT_MS } from '../persistence/write-wait.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
+import { resolveNoiseScrubberConfig } from '../facts/noise-scrubber-config.ts';
+import type { AgentNoiseScrubberMode } from './agent-noise-scrubber.ts';
 import { ARCHIVE_ENABLED_KEY, resolveArchiveEnabled } from './archive-default.ts';
 import { listGroups, listMembers } from '../access/members.ts';
 import { ownerView } from '../access/owner.ts';
@@ -162,7 +164,7 @@ export interface ArchiveLedgerEntry {
 /** accepted: the write coordinator accepted the day's write and publishes it later; the ledger records its requests
  * without a content hash, so a later run waits while they are queued, records the day once they commit, and writes it
  * again when one was cancelled or failed. */
-export type ArchiveDayStatus = 'written' | 'accepted' | 'unchanged' | 'held' | 'planned' | 'skipped_legacy' | 'kept' | 'error';
+export type ArchiveDayStatus = 'written' | 'accepted' | 'unchanged' | 'held' | 'planned' | 'skipped_legacy' | 'skipped_noise' | 'kept' | 'error';
 
 export interface ArchiveDayOutcome {
   harness: string;
@@ -223,6 +225,7 @@ export interface ArchiveRunResult {
   held: number;
   planned: number;
   skipped_legacy: number;
+  skipped_noise: number;
   index_pages: string[];
   deferred_days: string[];
   info: string[];
@@ -248,6 +251,10 @@ export interface ArchiveRunOpts {
   quietMinutes?: number;
   /** Opt-in live-session archive embedding for mode='run' (releases archive_open_day holds and embeds touched pages). */
   embed?: boolean;
+  /** Override facts.agent_noise_scrubber mode for this archive run (default: resolved from DB/env config). */
+  scrubberMode?: AgentNoiseScrubberMode;
+  /** Reproject already-closed unchanged days (previewable with dryRun: true). Default false. */
+  reproject?: boolean;
   /** Injectable batch embedding function for deterministic tests. */
   embedFn?: (texts: string[], opts: { abortSignal?: AbortSignal }) => Promise<Float32Array[]>;
   /** The CLI's trusted-local context: managed brains write through the coordinator with it. */
@@ -568,7 +575,7 @@ const ownerFix: Action = {
 function emptyResult(mode: 'run' | 'backfill', base: Partial<ArchiveRunResult>): ArchiveRunResult {
   return {
     mode, enabled: false, dry_run: false, source_id: DEFAULT_ARCHIVE_SOURCE, timezone: 'UTC', write_mode: 'database', privacy: 'personal',
-    from: '', to: '', days: [], written: 0, accepted: 0, unchanged: 0, held: 0, planned: 0, skipped_legacy: 0, index_pages: [], deferred_days: [], info: [], errors: [],
+    from: '', to: '', days: [], written: 0, accepted: 0, unchanged: 0, held: 0, planned: 0, skipped_legacy: 0, skipped_noise: 0, index_pages: [], deferred_days: [], info: [], errors: [],
     ...base,
   };
 }
@@ -750,6 +757,62 @@ function maybeKeepPlainArchiveDay(
   return { rendered, contentHash };
 }
 
+async function shouldSkipClosedUnchangedDay(
+  engine: BrainEngine,
+  sourceId: string,
+  before: ArchiveLedgerEntry | undefined,
+  complete: boolean,
+  sourceSig: string,
+  redactionVersion: string,
+  reproject: boolean | undefined,
+  embedLive: boolean,
+  outcome: ArchiveDayOutcome,
+  embedSlugs: Set<string>,
+): Promise<boolean> {
+  if (
+    reproject ||
+    !complete ||
+    before?.complete !== true ||
+    !before.hash ||
+    before.held ||
+    before.source !== sourceSig ||
+    before.redaction !== redactionVersion ||
+    (before.slug && !(await pageExists(engine, sourceId, before.slug)))
+  ) {
+    return false;
+  }
+  outcome.status = 'unchanged';
+  if (before.slug) outcome.slug = before.slug;
+  if (before.parts !== undefined) outcome.parts = before.parts;
+  if (before.messages !== undefined) outcome.messages = before.messages;
+  if (embedLive && before.slug) {
+    for (let p = 1; p <= (before.parts ?? 1); p++) {
+      embedSlugs.add(p === 1 ? before.slug : before.slug + '-p' + p);
+    }
+  }
+  return true;
+}
+
+function recordAllNoiseOutcome(
+  before: ArchiveLedgerEntry | undefined,
+  rendered: ReturnType<typeof renderArchiveDay>,
+  outcome: ArchiveDayOutcome,
+): void {
+  if (before?.hash) {
+    outcome.status = 'kept';
+    if (before.slug) outcome.slug = before.slug;
+    if (before.parts !== undefined) outcome.parts = before.parts;
+    if (before.messages !== undefined) outcome.messages = before.messages;
+    outcome.message = 'every message on this day scrubbed to harness boilerplate; the existing archived page is kept';
+    return;
+  }
+  outcome.status = 'skipped_noise';
+  outcome.slug = rendered.baseSlug;
+  outcome.parts = 0;
+  outcome.messages = 0;
+  outcome.redactions = Object.values(rendered.redactions ?? {}).reduce((a, b) => a + b, 0);
+}
+
 async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { enabled: boolean; sourceId: string; privacy: Privacy; signal?: AbortSignal }): Promise<ArchiveRunResult> {
   const dryRun = opts.dryRun === true;
   const now = opts.now ?? new Date();
@@ -836,7 +899,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       }
       const done = ledger.get(entry.harness + '.' + hash + '.' + day);
       const sig = entry.dayIds?.[day] ? daySignature(entry.dayIds[day]!) : undefined;
-      if (opts.mode === 'backfill' && done?.hash && !done.held && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) { result.unchanged++; continue; }
+      if (!opts.reproject && opts.mode === 'backfill' && done?.hash && !done.held && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) { result.unchanged++; continue; }
       live.push(day);
       allDays.add(day);
     }
@@ -849,6 +912,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const ordered = [...allDays].filter(d => !heldDays.has(d)).sort().reverse();
 
   const redact = opts.redact ?? ((s: ParsedSession) => redactSession(s, { patterns }));
+  const scrubberMode: AgentNoiseScrubberMode = opts.scrubberMode ?? (await resolveNoiseScrubberConfig(engine)).mode;
   const pageCeiling = dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
   const ownerStamp = dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, sourceId);
   const quietMs = await resolveArchiveQuietMs(engine, opts.quietMinutes);
@@ -922,27 +986,36 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (!slice) { Object.assign(outcome, { status: 'error', code: 'archive_day_missing', message: 'the redacted session has no messages on this day' }); continue; }
       const complete = outcome.day < today;
       const ids = [...new Set(slice.indexes.map(i => archiveMessageId(raw[i]!)))];
+      const before = prior(outcome.day);
+      const sourceSig = daySignature(ids);
+      if (await shouldSkipClosedUnchangedDay(engine, sourceId, before, complete, sourceSig, redactionVersion, opts.reproject, embedLive, outcome, embedSlugs)) {
+        continue;
+      }
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
       const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
       const dayInput = {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
+        scrubberMode,
       };
       let rendered = renderArchiveDay(dayInput);
+      if (rendered.allNoise || rendered.parts.length === 0) {
+        recordAllNoiseOutcome(before, rendered, outcome);
+        continue;
+      }
       let contentHash = sha256(rendered.parts.map(p => p.content).join('\u0000'));
       Object.assign(outcome, {
         slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages,
         redactions: Object.values((rendered.parts[0]!.frontmatter.transcript_archive as { redactions: Record<string, number> }).redactions).reduce((a, b) => a + b, 0),
         ...(readableBy ? { readable_by: readableBy } : {}),
       });
-      const before = prior(outcome.day);
       // GST-3216: a day archived before speaker_owner existed gets the marker only on a write it needs anyway; adding
       // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
       // stored Google and iMessage connector pages, not archived transcript days).
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
       const allowMutableRewrite = conv.harness === 'gemini-cli' && (conv.session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse === true;
-      const lost = !allowMutableRewrite && (before?.ids ? before.ids.some(id => !ids.includes(id)) : (before?.messages ?? 0) > rendered.messages);
+      const lost = !allowMutableRewrite && (before?.ids ? before.ids.some(id => !ids.includes(id)) : (before?.messages ?? 0) > slice.messages.length);
       if (before?.hash && lost) {
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
@@ -1057,6 +1130,7 @@ function recordArchiveOutcomes(result: ArchiveRunResult, pending: ArchiveDayOutc
     else if (d.status === 'unchanged') result.unchanged++;
     else if (d.status === 'held') result.held++;
     else if (d.status === 'planned') result.planned++;
+    else if (d.status === 'skipped_noise') result.skipped_noise++;
   }
 }
 

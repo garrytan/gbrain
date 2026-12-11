@@ -28,6 +28,7 @@
  * `search.rank_priors false` turns them off.
  */
 import type { SearchResult } from '../types.ts';
+import { keywordTier } from './cjk-keyword-sql.ts';
 import { isSlugShapedQuery } from './exact-lookup.ts';
 import {
   type StubPageFact,
@@ -331,3 +332,259 @@ export function applyPostCollapseStubPriors(
   slots.forEach((slot, n) => { out[slot] = seq[n].row; });
   return out;
 }
+
+export const TOP_BUCKET_DIVERSITY_K = 5;
+export const TOP_BUCKET_DIVERSITY_MAX_PER_BUCKET = 2;
+export const TOP_BUCKET_DIVERSITY_RATIO_FLOOR = 0.70;
+export const TOP_BUCKET_DIVERSITY_ABS_DELTA = 0.15;
+export const TOP_BUCKET_DIVERSITY_MIN_FLOOR = 0.01;
+export const TOP_BUCKET_DIVERSITY_STRICT_RRF_RATIO = 0.30;
+export const TOP_BUCKET_DIVERSITY_STRICT_COSINE_MIN = 0.55;
+
+const NUMBERED_SERIES_LEAF_RE = /^([a-z][a-z0-9_]*)[-_][0-9]+$/i;
+const ARCHIVE_DAY_INDEX_SLUG_RE = /^conversations\/days\/(\d{4}-\d{2}-\d{2})$/i;
+
+export interface TopBucketDiversityOpts {
+  /** Top window size to diversify (default 5). */
+  k?: number;
+  /** Max hits from the same capped bucket inside Top-k (default 2). */
+  maxPerBucket?: number;
+  /** Relative score floor vs the displaced bucket's waiting rank-3 hit (default 0.70). */
+  ratioFloor?: number;
+  /** Absolute score delta tolerance on [0, 1] scores (default 0.15). */
+  absDelta?: number;
+  /** Minimum positive normalized score for the displaced rank-3 score on [0, 1] domains (default 0.01). */
+  minFloor?: number;
+}
+
+/**
+ * Entity-safe bucket key for Top-k diversity (GST-6366, harn-w3-mem: B1).
+ * Caps ONLY repetitive homogeneous series:
+ *   1. Same-day conversation groups (`conversations/<harness>/<YYYY-MM-DD>/*` and `conversations/days/<YYYY-MM-DD>`),
+ *      matching ARCHIVE_HITS_PER_DAY per-day granularity so multi-day conversations stay in separate buckets.
+ *   2. Numbered-series stems (`<stem>-<digits>` / `<stem>_<digits>`, e.g. `pr-101`, `issue-55`, `history/pr-12`).
+ * Standard entity folders (`people/*`, `companies/*`, `meetings/*`, `projects/*`) return null and are NEVER capped.
+ */
+export function diversityBucketKey(row: Pick<SearchResult, 'source_id' | 'slug'>): string | null {
+  const sourceId = row.source_id ?? 'default';
+  const slug = row.slug;
+  const convDay = ARCHIVE_SLUG.exec(slug)?.[1] ?? ARCHIVE_DAY_INDEX_SLUG_RE.exec(slug)?.[1];
+  if (convDay) return `${sourceId}:conv-day:${convDay}`;
+
+  const lastSlash = slug.lastIndexOf('/');
+  const dir = lastSlash >= 0 ? slug.slice(0, lastSlash) : '';
+  const leaf = lastSlash >= 0 ? slug.slice(lastSlash + 1) : slug;
+  const m = NUMBERED_SERIES_LEAF_RE.exec(leaf);
+  if (!m) return null;
+  const stem = m[1]!.toLowerCase();
+  const prefix = dir ? dir.toLowerCase() + '/' : '';
+  return `${sourceId}:series:${prefix}${stem}`;
+}
+
+function isProtectedDiversityRow(r: SearchResult): boolean {
+  return (
+    r.exact_lookup !== undefined ||
+    r.alias_hit === true ||
+    r.qualified_alias_hit === true ||
+    r.relational_pinned === true
+  );
+}
+
+function sigmoid(x: number): number {
+  if (x >= 0) {
+    const z = Math.exp(-x);
+    return 1 / (1 + z);
+  }
+  const z = Math.exp(x);
+  return z / (1 + z);
+}
+
+/**
+ * Calibrated post-collapse / post-autocut Top-k bucket diversity cap (GST-6366, B1).
+ * Prevents homogeneous numbered-series (e.g. flat `pr-<N>`) or same-day conversation
+ * bursts from consuming more than `maxPerBucket` of the Top-`k` slots when score-qualified
+ * alternate-bucket hits exist.
+ *
+ * Guarantees:
+ * - Returns the exact input array reference on no-op (single-bucket corpora, entity folders,
+ *   or when no alternate candidate clears the calibrated score floor).
+ * - Overflow rows move behind Top-k (never deleted) with monotonic non-increasing scores
+ *   preserved across pagination (`offset=0..5` + `offset=5..10` === `offset=0..10`).
+ * - Never displaces `exact_lookup`, `alias_hit`, `qualified_alias_hit`, `relational_pinned`,
+ *   or crosses CJK `keywordTier(r)` boundaries.
+ * - Score-domain safe across [0, 1] rerankers, raw-logit rerankers (<0 or >1 via sigmoid),
+ *   rubric rerankers (excluded -> `r.score` ratio), and unreranked RRF / FTS scores.
+ */
+export function applyTopBucketDiversity(
+  rows: SearchResult[],
+  opts?: TopBucketDiversityOpts,
+): SearchResult[] {
+  const k = Math.max(1, Math.floor(opts?.k ?? TOP_BUCKET_DIVERSITY_K));
+  const maxPerBucket = Math.max(1, Math.floor(opts?.maxPerBucket ?? TOP_BUCKET_DIVERSITY_MAX_PER_BUCKET));
+  const ratioFloor = opts?.ratioFloor ?? TOP_BUCKET_DIVERSITY_RATIO_FLOOR;
+  const absDelta = opts?.absDelta ?? TOP_BUCKET_DIVERSITY_ABS_DELTA;
+  const minFloor = opts?.minFloor ?? TOP_BUCKET_DIVERSITY_MIN_FLOOR;
+
+  if (rows.length <= maxPerBucket || k <= maxPerBucket) return rows;
+
+  const window = Math.min(k, rows.length);
+  const locked = new Set<number>();
+  const unlockedSlots: number[] = [];
+  const bucketCounts = new Map<string, number>();
+
+  for (let i = 0; i < window; i++) {
+    const r = rows[i]!;
+    if (isProtectedDiversityRow(r)) {
+      locked.add(i);
+      const b = diversityBucketKey(r);
+      if (b !== null) bucketCounts.set(b, (bucketCounts.get(b) ?? 0) + 1);
+    } else {
+      unlockedSlots.push(i);
+    }
+  }
+  if (unlockedSlots.length === 0) return rows;
+
+  const nonRubricRerankScore = (r: SearchResult): number | undefined => {
+    if (r.rerank_score_kind === 'rubric') return undefined;
+    const v = r.rank_score ?? r.rerank_score;
+    return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+  };
+  const hasNonRubricRerank = rows.some((r) => nonRubricRerankScore(r) !== undefined);
+  const isRawLogit =
+    hasNonRubricRerank &&
+    rows.some((r) => {
+      const v = nonRubricRerankScore(r);
+      return v !== undefined && (v < 0 || v > 1);
+    });
+
+  const passesFloor = (displaced: SearchResult, cand: SearchResult): boolean => {
+    const dTier = keywordTier(displaced);
+    const cTier = keywordTier(cand);
+    if (dTier !== undefined || cTier !== undefined) {
+      if ((cTier ?? -Infinity) < (dTier ?? -Infinity)) return false;
+    }
+
+    if (hasNonRubricRerank) {
+      const dRaw = nonRubricRerankScore(displaced);
+      const cRaw = nonRubricRerankScore(cand);
+      if (dRaw !== undefined && cRaw !== undefined) {
+        const dNorm = isRawLogit ? sigmoid(dRaw) : dRaw;
+        const cNorm = isRawLogit ? sigmoid(cRaw) : cRaw;
+        return dNorm > minFloor && cNorm >= Math.max(dNorm * ratioFloor, dNorm - absDelta);
+      }
+      if (dRaw !== undefined && cRaw === undefined) return false;
+    }
+
+    const dScore = displaced.score;
+    const cScore = cand.score;
+    if (!Number.isFinite(dScore) || !Number.isFinite(cScore) || dScore <= 0 || cScore <= 0) {
+      return false;
+    }
+    if (dScore <= 1) {
+      if (cScore >= Math.max(dScore * ratioFloor, dScore - absDelta)) return true;
+    } else if (cScore >= dScore * ratioFloor) {
+      return true;
+    }
+    if (!hasNonRubricRerank) {
+      const strictLexical = cand.keyword_hit === true && !cand.keyword_relaxed && !cand.keyword_fill;
+      const strongSemantic =
+        typeof cand.cosine === 'number' &&
+        Number.isFinite(cand.cosine) &&
+        cand.cosine >= TOP_BUCKET_DIVERSITY_STRICT_COSINE_MIN;
+      if ((strictLexical || strongSemantic) && cScore >= dScore * TOP_BUCKET_DIVERSITY_STRICT_RRF_RATIO) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const chosen: SearchResult[] = [];
+  const overflow: SearchResult[] = [];
+  const deferredLow: SearchResult[] = [];
+  const unvisitedTail: SearchResult[] = [];
+  let promoted = 0;
+
+  for (let i = 0; i < rows.length; i++) {
+    if (i < window && locked.has(i)) continue;
+    const r = rows[i]!;
+    if (chosen.length >= unlockedSlots.length) {
+      unvisitedTail.push(r);
+      continue;
+    }
+    const b = diversityBucketKey(r);
+    const count = b !== null ? (bucketCounts.get(b) ?? 0) : 0;
+    if (b !== null && count >= maxPerBucket) {
+      overflow.push(r);
+      continue;
+    }
+    if (overflow.length === 0) {
+      chosen.push(r);
+      if (b !== null) bucketCounts.set(b, count + 1);
+      continue;
+    }
+    if (passesFloor(overflow[0]!, r)) {
+      chosen.push(r);
+      if (b !== null) bucketCounts.set(b, count + 1);
+      promoted++;
+    } else {
+      deferredLow.push(r);
+    }
+  }
+
+  if (promoted === 0) return rows;
+
+  // Compute monotonic clamping bounds for overflow rows pushed behind promoted rows.
+  const promotedLast = chosen[chosen.length - 1]!;
+  const afterOverflow = [...deferredLow, ...unvisitedTail];
+  const nextTail = afterOverflow[0];
+
+  const hiScore = promotedLast.score;
+  const loScore = nextTail && Number.isFinite(nextTail.score) && nextTail.score <= hiScore ? nextTail.score : undefined;
+  const hiRank = nonRubricRerankScore(promotedLast);
+  const nextTailRank = nextTail ? nonRubricRerankScore(nextTail) : undefined;
+  const loRank = hiRank !== undefined && nextTailRank !== undefined && nextTailRank <= hiRank ? nextTailRank : undefined;
+
+  const clampedOverflow = overflow.map((o, idx): SearchResult => {
+    let copy: SearchResult | null = null;
+    if (Number.isFinite(hiScore) && Number.isFinite(o.score) && o.score > hiScore) {
+      const m = overflow.length;
+      const clamped = loScore !== undefined
+        ? hiScore - (hiScore - loScore) * ((idx + 1) / (m + 1))
+        : hiScore >= 0
+          ? hiScore * (1 - 1e-6 * (idx + 1))
+          : hiScore - 1e-6 * (idx + 1);
+      copy = { ...o, base_score: o.base_score ?? o.score, score: clamped };
+    }
+    const oRank = nonRubricRerankScore(o);
+    if (hiRank !== undefined && oRank !== undefined && oRank > hiRank) {
+      const m = overflow.length;
+      const clampedRank = loRank !== undefined
+        ? hiRank - (hiRank - loRank) * ((idx + 1) / (m + 1))
+        : hiRank >= 0
+          ? hiRank * (1 - 1e-6 * (idx + 1))
+          : hiRank - 1e-6 * (idx + 1);
+      copy = { ...(copy ?? o), rank_score: clampedRank };
+    }
+    return copy ?? o;
+  });
+
+  // Backfill any unfilled Top-k unlocked slots from clamped overflow, then afterOverflow.
+  let ovCursor = 0;
+  let tailCursor = 0;
+  while (chosen.length < unlockedSlots.length && ovCursor < clampedOverflow.length) {
+    chosen.push(clampedOverflow[ovCursor++]!);
+  }
+  while (chosen.length < unlockedSlots.length && tailCursor < afterOverflow.length) {
+    chosen.push(afterOverflow[tailCursor++]!);
+  }
+
+  const out: SearchResult[] = new Array(window);
+  for (const idx of locked) out[idx] = rows[idx]!;
+  for (let u = 0; u < unlockedSlots.length; u++) {
+    out[unlockedSlots[u]!] = chosen[u]!;
+  }
+  for (let i = ovCursor; i < clampedOverflow.length; i++) out.push(clampedOverflow[i]!);
+  for (let i = tailCursor; i < afterOverflow.length; i++) out.push(afterOverflow[i]!);
+  return out;
+}
+

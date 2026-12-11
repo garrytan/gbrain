@@ -27,8 +27,10 @@ import {
   type ParsedSession,
   type ParseSessionsOpts,
   type TranscriptAdapter,
+  type TranscriptCodingSignal,
   type TranscriptMessage,
 } from './types.ts';
+import { extractToolCallSignals } from './session-takeaway.ts';
 
 export const SPEC_TARGET: HostSpecTarget = {
   id: 'gemini-cli-transcript-2026-12',
@@ -638,15 +640,41 @@ export const geminiCliAdapter: TranscriptAdapter = {
       }
     }
 
+    const ancestry = resolveChatAncestry(path);
+    const isSubagent = meta.kind === 'subagent' || ancestry?.isSubagentPath === true;
+    const cwd = resolveGeminiProjectCwd(path) ?? meta.cwd ?? meta.directories?.[0];
+
     const turns: TranscriptMessage[] = [];
+    const codingSignals: TranscriptCodingSignal[] = [];
     for (const msg of messagesMap.values()) {
       if (msg.type !== 'user' && msg.type !== 'gemini') continue;
+      const ts = utcTimestamp(msg.timestamp) || meta.startTime || meta.lastUpdated || '';
+      const rec = msg as Record<string, unknown>;
+      const collectCall = (call: unknown) => {
+        if (!call || typeof call !== 'object' || Array.isArray(call)) return;
+        const c = call as Record<string, unknown>;
+        if (typeof c.name === 'string' && c.name) {
+          codingSignals.push(...extractToolCallSignals(c.name, c.args ?? c.input ?? null, ts, 'attempted', cwd));
+        }
+      };
+      if (Array.isArray(msg.content)) {
+        for (const part of msg.content) {
+          if (part && typeof part === 'object' && !Array.isArray(part) && 'functionCall' in part) {
+            collectCall((part as Record<string, unknown>).functionCall);
+          }
+        }
+      } else if (msg.content && typeof msg.content === 'object' && !Array.isArray(msg.content) && 'functionCall' in msg.content) {
+        collectCall((msg.content as Record<string, unknown>).functionCall);
+      }
+      if (Array.isArray(rec.toolCalls)) {
+        for (const tc of rec.toolCalls) collectCall(tc);
+      }
+
       const turnText = extractMessageText(msg);
       if (!turnText) {
         if (!isRecognizedNonTextTurn(msg)) malformedTurns++;
         continue;
       }
-      const ts = utcTimestamp(msg.timestamp) || meta.startTime || meta.lastUpdated || '';
       turns.push({
         role: msg.type === 'user' ? 'user' : 'assistant',
         timestamp: ts,
@@ -654,9 +682,6 @@ export const geminiCliAdapter: TranscriptAdapter = {
       });
     }
 
-    const ancestry = resolveChatAncestry(path);
-    const isSubagent = meta.kind === 'subagent' || ancestry?.isSubagentPath === true;
-    const cwd = resolveGeminiProjectCwd(path) ?? meta.cwd ?? meta.directories?.[0];
     const sessionId = sanitizeSessionId(meta.sessionId, path);
     const hasUser = turns.some((t) => t.role === 'user');
 
@@ -679,6 +704,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
           ...(!isSubagent && hasUser ? { ownerBasis: 'session_user' as const } : {}),
         },
         messages: turns,
+        ...(codingSignals.length ? { codingSignals } : {}),
       };
     }
 

@@ -1081,6 +1081,7 @@ test/search/rebuild-progress-queue-first-10367.test.ts
 test/search/rebuild-progress-steady-state.test.ts
 test/search/rerank-gate-hybrid.test.ts
 test/search/rerank-gate-telemetry.test.ts
+test/search/top-bucket-diversity.test.ts
 test/secret-store-backup.test.ts
 test/secret-store-purge.test.ts
 test/secret-store.test.ts
@@ -1221,6 +1222,7 @@ test/timeline-date-parity.test.ts
 test/timeline-placement-drift.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
+test/transcripts-archive-session-memory.test.ts
 test/trust-backfill-relower-and-inherit-cap.test.ts
 test/trust-channel-writes.test.ts
 test/trust-claim-chronicle-9284.test.ts

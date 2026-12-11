@@ -1,0 +1,712 @@
+/**
+ * GST-6366 (harn-w3-mem: A1 + C1): archive-lane boilerplate scrubbing and
+ * deterministic zero-LLM per-day Session Takeaway headers (archive facts OFF).
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { archivedPages, conversation, staticReader } from './helpers/transcript-archive.ts';
+import { AGENT_NOISE_SCRUBBER_RULES_VERSION, scrubArchiveTurn } from '../src/core/transcripts/agent-noise-scrubber.ts';
+import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { AGENT_NOISE_SCRUBBER_KEY } from '../src/core/facts/noise-scrubber-config.ts';
+import { parseClaudeSessionFile, parseTranscript } from '../src/core/transcripts/claude-code-jsonl.ts';
+import { claudeCodeAdapter } from '../src/core/transcripts/claude-code.ts';
+import { codexAdapter } from '../src/core/transcripts/codex.ts';
+import { geminiCliAdapter } from '../src/core/transcripts/gemini-cli.ts';
+import { redactSession } from '../src/core/transcripts/render.ts';
+import { formatSessionTakeaway, filterSignalsForDay } from '../src/core/transcripts/session-takeaway.ts';
+import { renderArchiveDay, sliceSessionByDay } from '../src/core/transcripts/archive-day.ts';
+import { createPatternDetector, parseConversation, pickHeadPattern } from '../src/core/conversation-parser/parse.ts';
+import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
+import { shouldReopenNoiseOutcome } from '../src/core/facts/conversation-noise-policy.ts';
+import { budgetMcpRecallResult, DEFAULT_RECALL_INLINE_BYTES } from '../src/mcp/recall-inline-budget.ts';
+import { deliverEvidence, resolveEvidencePlan } from '../src/core/search/evidence-delivery.ts';
+import { hybridSearch } from '../src/core/search/hybrid.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
+import type { FileDiagnostics, ParsedSession, TranscriptCodingSignal } from '../src/core/transcripts/types.ts';
+
+async function drain(gen: AsyncGenerator<ParsedSession, FileDiagnostics>) {
+  const sessions: ParsedSession[] = [];
+  let r = await gen.next();
+  while (!r.done) {
+    sessions.push(r.value);
+    r = await gen.next();
+  }
+  return { sessions, diag: r.value };
+}
+
+let tmpDirs: string[] = [];
+function makeTmp(prefix = 'gb-w3-mem-'): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  tmpDirs.push(d);
+  return d;
+}
+
+afterEach(() => {
+  for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
+  tmpDirs = [];
+});
+
+describe('A1 pure unit: scrubArchiveTurn & rules version invariant', () => {
+  test('AGENT_NOISE_SCRUBBER_RULES_VERSION stays at 1 (never triggers paid LLM re-extraction)', () => {
+    expect(AGENT_NOISE_SCRUBBER_RULES_VERSION).toBe(1);
+    expect(shouldReopenNoiseOutcome('agent_noise_only:nsv=1', 'on')).toBe(false);
+  });
+
+  test('strips Claude tool/thinking/image placeholders, Gemini OAuth banners, OpenClaw preamble, and exact XML harness wrappers', () => {
+    const claudeNoise = '[thinking]\n[tool: Bash]\n[tool result]\n[image]';
+    const r1 = scrubArchiveTurn(claudeNoise, { harness: 'claude-code' });
+    expect(r1.stripped).toBe(true);
+    expect(r1.hasSurvivingText).toBe(false);
+    expect(r1.text).toBe('');
+
+    const claudeMixed = '[thinking]\nFixed dim=... handling in src/core/dataset.py.\n[tool: Edit]\n[tool result]';
+    const r2 = scrubArchiveTurn(claudeMixed, { harness: 'claude-code' });
+    expect(r2.stripped).toBe(true);
+    expect(r2.hasSurvivingText).toBe(true);
+    expect(r2.text).toBe('Fixed dim=... handling in src/core/dataset.py.');
+
+    const geminiBanner = [
+      'Loaded cached credentials.',
+      'Logged in with Google (alice-example@acme-example.test).',
+      'Please visit the following URL to authorize the application:',
+      'https://accounts.google.com/o/oauth2/v2/auth?client_id=synthetic-123&scope=openid',
+      'Enter the authorization code:',
+      'Waiting for authentication...',
+      'Authentication succeeded.',
+      'YOLO mode is enabled. All tool calls will be automatically approved.',
+      'Data collection is disabled.',
+      'MCP STDERR (gbrain): server started',
+      '',
+      'Fix the timeout bug in receive_stream.go.',
+    ].join('\n');
+    const r3 = scrubArchiveTurn(geminiBanner, { harness: 'gemini-cli' });
+    expect(r3.stripped).toBe(true);
+    expect(r3.hasSurvivingText).toBe(true);
+    expect(r3.text).toBe('Fix the timeout bug in receive_stream.go.');
+
+    const xmlWrapped = [
+      '<system-reminder>Internal system hook reminder</system-reminder>',
+      '<environment_details>OS: Linux</environment_details>',
+      '<user_instructions>Global instructions</user_instructions>',
+      '<available_skills>Skill list</available_skills>',
+      '<drive>Drive mounts</drive>',
+      'Actual engineering note: keep Symbol keys when cloning patch.',
+    ].join('\n');
+    const r4 = scrubArchiveTurn(xmlWrapped, { harness: 'claude-code' });
+    expect(r4.stripped).toBe(true);
+    expect(r4.text).toBe('Actual engineering note: keep Symbol keys when cloning patch.');
+  });
+
+  test('preserves clean text byte-identically and preserves fenced code blocks quoting placeholders or XML tags', () => {
+    const clean = 'Use Reflect.ownKeys instead of for..in so Symbol keys are preserved.';
+    const rClean = scrubArchiveTurn(clean, { harness: 'claude-code' });
+    expect(rClean.stripped).toBe(false);
+    expect(rClean.text).toBe(clean);
+
+    const fenced = [
+      'Example harness output:',
+      '```markdown',
+      '[tool: Bash]',
+      '<system-reminder>quoted example</system-reminder>',
+      'Loaded cached credentials.',
+      '```',
+    ].join('\n');
+    const rFenced = scrubArchiveTurn(fenced, { harness: 'claude-code' });
+    expect(rFenced.text).toContain('[tool: Bash]');
+    expect(rFenced.text).toContain('<system-reminder>quoted example</system-reminder>');
+  });
+});
+
+describe('C1 pure unit: typed coding signals, redaction, neutralization & 1-turn parser acceptance', () => {
+  test('claude-code adapter emits allowlisted timestamped signals with joined tool outcomes while keeping turns raw', async () => {
+    const dir = makeTmp();
+    const p = join(dir, 'claude-sess.jsonl');
+    const lines = [
+      { type: 'user', sessionId: 'sess-c1', cwd: '/work/acme-repo', timestamp: '2026-10-14T10:00:00Z', entrypoint: 'cli', message: { role: 'user', content: 'Fix dataset dim=...' } },
+      {
+        type: 'assistant', sessionId: 'sess-c1', cwd: '/work/acme-repo', timestamp: '2026-10-14T10:01:00Z',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'Checking edit' },
+            { type: 'tool_use', id: 'tu-1', name: 'Edit', input: { file_path: '/work/acme-repo/src/dataset.py', old_string: 'a', new_string: 'b' } },
+            { type: 'tool_use', id: 'tu-2', name: 'Bash', input: { command: 'API_KEY=secret123 pytest --token=rawarg tests/test_dataset.py' } },
+            { type: 'tool_use', id: 'tu-3', name: 'Bash', input: { command: 'pytest tests/test_dataset.py' } },
+          ],
+        },
+      },
+      {
+        type: 'user', sessionId: 'sess-c1', timestamp: '2026-10-14T10:01:30Z',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 'tu-1', content: 'ok', is_error: false },
+            { type: 'tool_result', tool_use_id: 'tu-2', content: 'AssertionError: dim Ellipsis failed', is_error: true },
+            { type: 'tool_result', tool_use_id: 'tu-3', content: '28 passed', is_error: false },
+          ],
+        },
+      },
+      { type: 'assistant', sessionId: 'sess-c1', timestamp: '2026-10-14T10:02:00Z', message: { role: 'assistant', content: 'Fixed dim=... handling and all 28 tests pass.' } },
+    ];
+    writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+
+    const hook = parseTranscript(p);
+    expect(hook.turns.some((t) => t.text.includes('[tool: Edit]'))).toBe(true);
+
+    const parsed = parseClaudeSessionFile(p);
+    expect(parsed.turns.some((t) => t.text.includes('[tool: Edit]'))).toBe(true);
+    expect(parsed.codingSignals?.length).toBeGreaterThanOrEqual(3);
+
+    const { sessions } = await drain(claudeCodeAdapter.parse(p));
+    expect(sessions).toHaveLength(1);
+    const s = sessions[0]!;
+    expect(s.messages.some((m) => m.text.includes('[tool: Edit]'))).toBe(true);
+    const sigs = s.codingSignals ?? [];
+    expect(sigs.some((x) => x.kind === 'file_edit' && x.value === 'src/dataset.py')).toBe(true);
+    expect(sigs.some((x) => x.kind === 'test_cmd' && x.value.includes('pytest') && x.outcome === 'failed')).toBe(true);
+    expect(sigs.some((x) => x.kind === 'test_cmd' && x.value.includes('pytest') && x.outcome === 'passed')).toBe(true);
+    expect(sigs.some((x) => x.kind === 'error_sig' && x.value === 'AssertionError')).toBe(true);
+    expect(JSON.stringify(sigs)).not.toContain('secret123');
+    expect(JSON.stringify(sigs)).not.toContain('--token=rawarg');
+  });
+
+  test('codex and gemini-cli adapters emit allowlisted signals with honest outcome=attempted while keeping messages raw', async () => {
+    const dir = makeTmp();
+    const codexPath = join(dir, 'rollout-c1.jsonl');
+    writeFileSync(codexPath, [
+      JSON.stringify({ timestamp: '2026-10-14T11:00:00Z', type: 'session_meta', payload: { id: 'codex-c1', cwd: '/work/nitro', source: 'cli' } }),
+      JSON.stringify({ timestamp: '2026-10-14T11:00:05Z', type: 'event_msg', payload: { type: 'user_message', message: 'Fix vite asset import' } }),
+      JSON.stringify({ timestamp: '2026-10-14T11:01:00Z', type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch\n*** Update File: src/assets.ts\n@@\n-a\n+b\n*** End Patch' } }),
+      JSON.stringify({ timestamp: '2026-10-14T11:01:30Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd: 'bun test test/assets.test.ts --env-secret=nope' }) } }),
+      JSON.stringify({ timestamp: '2026-10-14T11:02:00Z', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Updated src/assets.ts.' }] } }),
+    ].join('\n') + '\n');
+
+    const codexOut = await drain(codexAdapter.parse(codexPath));
+    expect(codexOut.sessions).toHaveLength(1);
+    const cs = codexOut.sessions[0]!;
+    expect(cs.messages.map((m) => m.text)).toEqual(['Fix vite asset import', 'Updated src/assets.ts.']);
+    expect(cs.codingSignals?.some((x) => x.kind === 'file_edit' && x.value === 'src/assets.ts')).toBe(true);
+    expect(cs.codingSignals?.some((x) => x.kind === 'test_cmd' && x.value.includes('bun test') && x.outcome === 'attempted')).toBe(true);
+    expect(JSON.stringify(cs.codingSignals)).not.toContain('--env-secret=nope');
+
+    const geminiPath = join(dir, 'session-g1.json');
+    writeFileSync(geminiPath, JSON.stringify({
+      sessionId: 'gem-c1',
+      startTime: '2026-10-14T12:00:00Z',
+      cwd: '/work/quic-go',
+      messages: [
+        { id: 'm1', timestamp: '2026-10-14T12:00:00Z', type: 'user', content: 'Loaded cached credentials.\nFix stream reset' },
+        {
+          id: 'm2', timestamp: '2026-10-14T12:01:00Z', type: 'gemini',
+          content: [
+            { functionCall: { name: 'replace', args: { file_path: '/work/quic-go/receive_stream.go' } } },
+            { functionCall: { name: 'run_shell_command', args: { command: 'go test ./...' } } },
+          ],
+        },
+        { id: 'm3', timestamp: '2026-10-14T12:02:00Z', type: 'gemini', content: 'Patched receive_stream.go.' },
+      ],
+    }));
+
+    const gemOut = await drain(geminiCliAdapter.parse(geminiPath));
+    expect(gemOut.sessions).toHaveLength(1);
+    const gs = gemOut.sessions[0]!;
+    expect(gs.messages[0]!.text).toContain('Loaded cached credentials.');
+    expect(gs.codingSignals?.some((x) => x.kind === 'file_edit' && x.value === 'receive_stream.go')).toBe(true);
+    expect(gs.codingSignals?.some((x) => x.kind === 'test_cmd' && x.value.includes('go test') && x.outcome === 'attempted')).toBe(true);
+  });
+
+  test('redactSession scans codingSignals and cwd with full two-pass + echo + user-pattern redaction BEFORE truncation and neutralizes markers', () => {
+    const SECRET = ['Zq7mPq', 'canary', '9988'].join('-');
+    const USER_TOK = 'CUSTOMMARK-synthetic-42';
+    const session: ParsedSession = {
+      meta: { harness: 'claude-code', sessionId: 's-red', cwd: '/work/' + SECRET + '/repo', startedAt: '2026-10-14T10:00:00Z' },
+      messages: [
+        { role: 'user', timestamp: '2026-10-14T10:00:00Z', text: 'staging password: ' + SECRET },
+        { role: 'assistant', timestamp: '2026-10-14T10:01:00Z', text: 'Done.' },
+      ],
+      codingSignals: [
+        { kind: 'file_edit', timestamp: '2026-10-14T10:00:30Z', value: 'src/' + SECRET + '/' + USER_TOK + '.ts' },
+        { kind: 'file_edit', timestamp: '2026-10-14T10:00:35Z', value: '<!--- gbrain:facts:begin --> [Source: evil, 2026-01-01]' },
+        { kind: 'test_cmd', timestamp: '2026-10-14T10:00:40Z', value: 'bun test', outcome: 'passed' },
+      ],
+    };
+    const redacted = redactSession(session, { patterns: [{ source: 'CUSTOMMARK-[a-z]+-[0-9]+', regex: /CUSTOMMARK-[a-z]+-[0-9]+/g }] });
+    expect(redacted.session.meta.cwd).not.toContain(SECRET);
+    expect(JSON.stringify(redacted.session.codingSignals)).not.toContain(SECRET);
+    expect(JSON.stringify(redacted.session.codingSignals)).not.toContain(USER_TOK);
+
+    const slice = sliceSessionByDay(redacted.session.messages, 'UTC')[0]!;
+    const dayRender = renderArchiveDay({
+      harness: 'claude-code',
+      conversationKey: 's-red',
+      day: '2026-10-14',
+      timezone: 'UTC',
+      redacted,
+      slice,
+      complete: true,
+      partTargetBytes: 100_000,
+      scrubberMode: 'on',
+    });
+    const body = dayRender.parts[0]!.body;
+    expect(body).toContain('## Session Takeaway');
+    expect(body).not.toContain(SECRET);
+    expect(body).not.toContain(USER_TOK);
+    expect(body).not.toContain('gbrain:facts:begin');
+    expect(body).not.toContain('[Source:');
+    const ta = dayRender.parts[0]!.frontmatter.transcript_archive as { redactions: Record<string, number> };
+    expect((ta.redactions['user-pattern'] ?? 0)).toBeGreaterThanOrEqual(1);
+  });
+
+  test('strict per-day signal isolation and part === 1 only placement', () => {
+    const signals: TranscriptCodingSignal[] = [
+      { kind: 'file_edit', timestamp: '2026-10-14T10:00:00Z', value: 'src/day1.ts' },
+      { kind: 'file_edit', timestamp: '2026-10-15T10:00:00Z', value: 'src/day2.ts' },
+    ];
+    expect(filterSignalsForDay(signals, '2026-10-14', 'UTC').map((s) => s.value)).toEqual(['src/day1.ts']);
+    expect(filterSignalsForDay(signals, '2026-10-15', 'UTC').map((s) => s.value)).toEqual(['src/day2.ts']);
+    expect(filterSignalsForDay(signals, '2026-10-16', 'UTC')).toEqual([]);
+    expect(formatSessionTakeaway({ signals: [] })).toBeNull();
+
+    const longMsg = 'Line of context explaining fix.\n'.repeat(250);
+    const session: ParsedSession = {
+      meta: { harness: 'claude-code', sessionId: 's-parts', cwd: '/work/acme', startedAt: '2026-10-14T10:00:00Z' },
+      messages: [
+        { role: 'user', timestamp: '2026-10-14T10:00:00Z', text: longMsg },
+        { role: 'assistant', timestamp: '2026-10-14T10:01:00Z', text: longMsg },
+      ],
+      codingSignals: [{ kind: 'file_edit', timestamp: '2026-10-14T10:00:30Z', value: 'src/day1.ts' }],
+    };
+    const redacted = redactSession(session, { patterns: [] });
+    const slice = sliceSessionByDay(redacted.session.messages, 'UTC')[0]!;
+    const rendered = renderArchiveDay({
+      harness: 'claude-code',
+      conversationKey: 's-parts',
+      day: '2026-10-14',
+      timezone: 'UTC',
+      redacted,
+      slice,
+      complete: true,
+      partTargetBytes: 9_000,
+      scrubberMode: 'on',
+    });
+    expect(rendered.parts.length).toBeGreaterThanOrEqual(2);
+    expect(rendered.parts[0]!.body.startsWith('## Session Takeaway\n')).toBe(true);
+    expect(rendered.parts[1]!.body).not.toContain('## Session Takeaway');
+  });
+
+  test('1-turn >=21-line coding page with ## Session Takeaway passes imessage-slack parser while prose essays stay no_match', () => {
+    const longTurnLines = Array.from({ length: 28 }, (_, i) => 'detail line ' + (i + 1) + ' about dataset dim handling').join('\n');
+    const codingDayBody = [
+      '## Session Takeaway',
+      '- Repo: acme-repo',
+      '- Files: src/dataset.py',
+      '- Tests: pytest (passed)',
+      '',
+      '**User** (2026-10-14 10:00 AM): Please fix dim=... handling\n' + longTurnLines,
+    ].join('\n');
+
+    const parsed = parseConversation(codingDayBody);
+    expect(parsed.phase).toBe('regex_match');
+    expect(parsed.matched_pattern_id).toBe('imessage-slack');
+    expect(parsed.messages).toHaveLength(1);
+    expect(pickHeadPattern(codingDayBody)).toBe('imessage-slack');
+
+    const det = createPatternDetector();
+    det.push(codingDayBody);
+    expect(det.finish()).toBe('imessage-slack');
+
+    const essay = [
+      '# Architecture Notes',
+      ...Array.from({ length: 30 }, (_, i) => 'Paragraph line ' + (i + 1) + ' discussing design tradeoffs.'),
+      '**Alice Example** (2026-10-14 10:00 AM): stray quote',
+      ...Array.from({ length: 15 }, (_, i) => 'More essay text ' + (i + 1) + '.'),
+    ].join('\n');
+    expect(parseConversation(essay).phase).toBe('no_match');
+  });
+
+  test('delivery honesty: Chunk-0 takeaway fits whole under 23 KB MCP recall budget while Chunk-7 deep hits report accurately', () => {
+    const takeawayChunk = [
+      '## Session Takeaway',
+      '- Repo: acme-repo',
+      '- Files: src/dataset.py',
+      '- Tests: pytest tests/test_dataset.py (passed)',
+      '- Errors: AssertionError',
+      '',
+      '**User** (2026-10-14 10:00 AM): Fixed dim=... Ellipsis handling.',
+    ].join('\n');
+    const deepChunk = 'x'.repeat(2_000) + ' late chunk-7 debugging detail';
+    // Pad tail rows past 23 KB so budgetMcpRecallResult activates compaction on remote MCP recall.
+    const fillerRows = Array.from({ length: 18 }, (_, i) => ({
+      slug: 'pr-' + (200 + i),
+      title: 'PR ' + (200 + i),
+      chunk_index: 0,
+      chunk: 'historical filler '.repeat(120),
+      score: 0.5 - i * 0.01,
+    }));
+    const payload = {
+      query: 'dim Ellipsis dataset',
+      total: 0,
+      facts: [],
+      results: [
+        { slug: 'conversations/claude-code/2026-10-14/claude-code-aabbccdd', title: 'claude-code 2026-10-14', chunk_index: 0, chunk: takeawayChunk, score: 0.85 },
+        { slug: 'conversations/claude-code/2026-10-13/claude-code-11223344', title: 'claude-code 2026-10-13', chunk_index: 7, chunk: deepChunk, score: 0.80 },
+        ...fillerRows,
+      ],
+    };
+    const out = budgetMcpRecallResult(payload, { question: 'dim Ellipsis dataset' }, { remote: true, maxBytes: DEFAULT_RECALL_INLINE_BYTES }) as {
+      results: Array<{ chunk: string; chunk_index: number }>;
+    };
+    expect(out.results[0]!.chunk).toContain('## Session Takeaway');
+    expect(out.results[0]!.chunk).toContain('src/dataset.py');
+    expect(out.results[0]!.chunk).not.toContain('chars omitted');
+    // Oversized rank-1 deep chunk is compacted cleanly to ~TOP_RESULT_EXCERPT_CHARS (1,200) + drill-down marker
+    expect(out.results[1]!.chunk.length).toBeLessThan(deepChunk.length);
+    expect(out.results[1]!.chunk.length).toBeLessThanOrEqual(1_400);
+  });
+});
+
+for (const backend of testBackends()) {
+  describe('A1 + C1 end-to-end archive safety (' + backend + ')', () => {
+    let engine: BrainEngine;
+    let pglite: PGLiteEngine | undefined;
+    let template: Awaited<ReturnType<typeof persistencePostgresTemplate>> | undefined;
+    let close: (() => Promise<void>) | undefined;
+
+    beforeAll(async () => {
+      if (backend === 'postgres') template = await persistencePostgresTemplate(requirePostgresTestDatabase());
+      else { pglite = new PGLiteEngine(); await pglite.connect({}); await pglite.initSchema(); }
+    }, 120_000);
+
+    afterAll(async () => {
+      resetGateway();
+      await template?.dispose();
+      await pglite?.disconnect();
+    });
+
+    beforeEach(async () => {
+      if (pglite) { engine = pglite; await disposePersistenceConsumer(engine); await resetPgliteState(pglite); }
+      else { const c = await template!.clone(); engine = c.engine; close = c.close; }
+      configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
+      await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+      await setArchiveEnabled(engine, true);
+    }, 60_000);
+
+    afterEach(async () => {
+      if (close) { await disposePersistenceConsumer(engine); await close(); close = undefined; }
+    });
+
+    test('archive strips boilerplate on scrubber=on, preserves raw on off/shadow, leaves facts=0, and leaves transcripts ingest untouched', async () => {
+      const dir = makeTmp();
+      const jsonlPath = join(dir, 'raw-claude.jsonl');
+      writeFileSync(jsonlPath, [
+        JSON.stringify({ type: 'user', sessionId: 'ing-raw', cwd: '/work/acme', timestamp: '2026-10-14T10:00:00Z', message: { role: 'user', content: '<system-reminder>hook</system-reminder>\nFix widget-co retry loop' } }),
+        JSON.stringify({ type: 'assistant', sessionId: 'ing-raw', cwd: '/work/acme', timestamp: '2026-10-14T10:00:30Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'bun test' } }] } }),
+        JSON.stringify({ type: 'user', sessionId: 'ing-raw', timestamp: '2026-10-14T10:00:35Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok', is_error: false }] } }),
+        JSON.stringify({ type: 'assistant', sessionId: 'ing-raw', timestamp: '2026-10-14T10:01:00Z', message: { role: 'assistant', content: 'Fixed retry loop in src/retry.ts.' } }),
+      ].join('\n') + '\n');
+
+      const ing = await runTranscriptsIngest(engine, { paths: [jsonlPath], sourceId: 'default' });
+      expect(ing.pages.imported).toBe(1);
+      const ingPages = await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE source_id = 'default' AND deleted_at IS NULL");
+      expect(ingPages[0]!.compiled_truth).toContain('[tool: Bash]');
+
+      const { sessions } = await drain(claudeCodeAdapter.parse(jsonlPath));
+      const conv = { harness: 'claude-code' as const, conversationKey: 'ing-raw', session: sessions[0]! };
+      const resOn = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [conv])],
+        now: new Date('2026-10-14T23:00:00Z'),
+      });
+      expect(resOn.errors).toEqual([]);
+      expect(resOn.written).toBe(1);
+      const pages = (await archivedPages(engine)).filter((p) => p.slug.startsWith('conversations/claude-code/'));
+      expect(pages).toHaveLength(1);
+      expect(pages[0]!.body).toContain('## Session Takeaway');
+      expect(pages[0]!.body).toContain('bun test');
+      expect(pages[0]!.body).not.toContain('[tool: Bash]');
+      expect(pages[0]!.body).not.toContain('[tool result]');
+      expect(pages[0]!.body).not.toContain('<system-reminder>');
+      expect(pages[0]!.body).toContain('Fixed retry loop in src/retry.ts.');
+
+      const [{ n }] = await engine.executeRaw<{ n: string | number }>('SELECT COUNT(*) AS n FROM facts');
+      expect(Number(n)).toBe(0);
+
+      await resetPgliteStateOrDb(engine, pglite);
+      await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+      await setArchiveEnabled(engine, true);
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      const resOff = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [conv])],
+        now: new Date('2026-10-14T23:00:00Z'),
+      });
+      expect(resOff.written).toBe(1);
+      const pageOff = (await archivedPages(engine)).find((p) => p.slug.startsWith('conversations/claude-code/'))!;
+      expect(pageOff.body).toContain('[tool: Bash]');
+
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'shadow');
+      const resShadow = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [{ ...conv, conversationKey: 'ing-raw-shadow' }])],
+        now: new Date('2026-10-14T23:00:00Z'),
+      });
+      expect(resShadow.written).toBe(1);
+      const pagesAfterShadow = (await archivedPages(engine)).filter((p) => p.slug.startsWith('conversations/claude-code/'));
+      expect(pagesAfterShadow).toHaveLength(2);
+      expect(pagesAfterShadow.every((p) => p.body.includes('[tool: Bash]'))).toBe(true);
+    }, 60_000);
+
+    test('all-noise new day skips cleanly as skipped_noise; all-noise rewrite over existing written day preserves it', async () => {
+      const noiseOnly = conversation('claude-code', 'noise-day', [
+        ['assistant', '2026-10-14T10:00:00Z', '[tool: Bash]'],
+        ['user', '2026-10-14T10:00:05Z', '[tool result]'],
+      ]);
+      const rNew = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [noiseOnly])],
+        now: new Date('2026-10-14T23:00:00Z'),
+      });
+      expect(rNew.errors).toEqual([]);
+      expect(rNew.written).toBe(0);
+      expect(rNew.skipped_noise).toBe(1);
+      expect(rNew.days[0]?.status).toBe('skipped_noise');
+      expect((await archivedPages(engine)).filter((p) => p.slug.startsWith('conversations/claude-code/'))).toEqual([]);
+
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      const seedRes = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [noiseOnly])],
+        now: new Date('2026-10-14T23:00:00Z'),
+      });
+      expect(seedRes.written).toBe(1);
+      const beforePages = await archivedPages(engine);
+
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      const rewriteRes = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [noiseOnly])],
+        now: new Date('2026-10-14T23:00:00Z'),
+      });
+      expect(rewriteRes.errors).toEqual([]);
+      expect(rewriteRes.written).toBe(0);
+      expect(rewriteRes.days[0]?.status).toBe('kept');
+      expect(await archivedPages(engine)).toEqual(beforePages);
+    }, 60_000);
+
+    test('closed unchanged days skip on normal archive run unless reproject: true, and legacy count-only never-shrinks works safely', async () => {
+      const hist = conversation('claude-code', 'hist-closed', [
+        ['user', '2026-10-13T10:00:00Z', 'Debug auth retry'],
+        ['assistant', '2026-10-13T10:00:10Z', '[tool: Bash]'],
+        ['assistant', '2026-10-13T10:01:00Z', 'Fixed auth retry timeout.'],
+      ]);
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      const seeded = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [hist])],
+        now: new Date('2026-10-14T12:00:00Z'),
+      });
+      expect(seeded.written).toBe(1);
+      const beforeClosed = (await archivedPages(engine)).find((p) => p.slug.startsWith('conversations/claude-code/'))!;
+      expect(beforeClosed.body).toContain('[tool: Bash]');
+
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      const normalRun = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [hist])],
+        now: new Date('2026-10-14T12:05:00Z'),
+      });
+      expect(normalRun.written).toBe(0);
+      expect(normalRun.unchanged).toBe(1);
+      const stillBefore = (await archivedPages(engine)).find((p) => p.slug.startsWith('conversations/claude-code/'))!;
+      expect(stillBefore.revision).toBe(beforeClosed.revision);
+      expect(stillBefore.body).toContain('[tool: Bash]');
+
+      const dryReproj = await runTranscriptArchive(engine, {
+        mode: 'run',
+        reproject: true,
+        dryRun: true,
+        readers: [staticReader('claude-code', [hist])],
+        now: new Date('2026-10-14T12:06:00Z'),
+      });
+      expect(dryReproj.planned).toBe(1);
+      const reproj = await runTranscriptArchive(engine, {
+        mode: 'run',
+        reproject: true,
+        readers: [staticReader('claude-code', [hist])],
+        now: new Date('2026-10-14T12:07:00Z'),
+      });
+      expect(reproj.written).toBe(1);
+      const afterReproj = (await archivedPages(engine)).find((p) => p.slug.startsWith('conversations/claude-code/'))!;
+      expect(afterReproj.body).not.toContain('[tool: Bash]');
+      expect(afterReproj.body).toContain('Fixed auth retry timeout.');
+
+      const legConv = conversation('claude-code', 'legacy-count', [
+        ['user', '2026-10-14T08:00:00Z', 'turn 1'],
+        ['assistant', '2026-10-14T08:01:00Z', '[tool: Bash]'],
+        ['user', '2026-10-14T08:02:00Z', '[tool result]'],
+        ['assistant', '2026-10-14T08:03:00Z', 'turn 2'],
+      ]);
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      await runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [legConv])], now: new Date('2026-10-14T12:00:00Z') });
+      const ledger = await readArchiveLedger(engine, 'conversations');
+      const legRow = ledger.find((e) => e.day === '2026-10-14')!;
+      const { ids: _dropIds, source: _dropSrc, ...legacyEntry } = legRow;
+      await engine.setConfig('transcripts.archive.entry.conversations.' + legRow.harness + '.' + legRow.conversation_key_hash + '.' + legRow.day, JSON.stringify(legacyEntry));
+
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      const shrunk = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [conversation('claude-code', 'legacy-count', [
+          ['user', '2026-10-14T08:00:00Z', 'turn 1'],
+          ['assistant', '2026-10-14T08:03:00Z', 'turn 2'],
+        ])])],
+        now: new Date('2026-10-14T12:05:00Z'),
+      });
+      expect(shrunk.days.find((d) => d.day === '2026-10-14')?.status).toBe('kept');
+
+      const grown = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [conversation('claude-code', 'legacy-count', [
+          ['user', '2026-10-14T08:00:00Z', 'turn 1'],
+          ['assistant', '2026-10-14T08:01:00Z', '[tool: Bash]'],
+          ['user', '2026-10-14T08:02:00Z', '[tool result]'],
+          ['assistant', '2026-10-14T08:03:00Z', 'turn 2'],
+          ['user', '2026-10-14T08:04:00Z', 'turn 3'],
+        ])])],
+        now: new Date('2026-10-14T12:06:00Z'),
+      });
+      expect(grown.written).toBe(1);
+      const updated = (await archivedPages(engine)).find((p) => p.slug.includes('/2026-10-14/'))!;
+      expect(updated.body).toContain('turn 3');
+      expect(updated.body).not.toContain('[tool: Bash]');
+    }, 60_000);
+
+    test('secret canary in codingSignals is redacted across markdown, DB, and MCP get_page', async () => {
+      const SECRET = ['Zq7mPq', 'e2e', '7744'].join('-');
+      const conv = conversation('claude-code', 'secret-mcp', [
+        ['user', '2026-10-14T10:00:00Z', 'db password: ' + SECRET + ' for retry handler'],
+        ['assistant', '2026-10-14T10:01:00Z', 'Patched retry handler.'],
+      ]);
+      conv.session.meta.cwd = '/work/acme-' + SECRET;
+      conv.session.codingSignals = [
+        { kind: 'file_edit', timestamp: '2026-10-14T10:00:30Z', value: 'src/' + SECRET + '/retry.ts' },
+        { kind: 'test_cmd', timestamp: '2026-10-14T10:00:45Z', value: 'bun test', outcome: 'passed' },
+      ];
+      const res = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [conv])],
+        now: new Date('2026-10-14T23:00:00Z'),
+      });
+      expect(res.written).toBe(1);
+      const page = (await archivedPages(engine)).find((p) => p.slug.startsWith('conversations/claude-code/'))!;
+      expect(page.body).toContain('## Session Takeaway');
+      expect(page.body).not.toContain(SECRET);
+
+      const getRes = await dispatchToolCall(engine, 'get_page', { slug: page.slug }, { remote: false, sourceId: 'conversations' });
+      expect(getRes.isError).not.toBe(true);
+      expect(getRes.content[0]!.text).not.toContain(SECRET);
+    }, 60_000);
+
+    test('evidence-delivery preserves ## Session Takeaway across chunk, compact auto, and oversized auto modes', async () => {
+      // Compact coding day page (fits in auto page budget)
+      const compactConv = conversation('claude-code', 'compact-auto', [
+        ['user', '2026-10-14T10:00:00Z', 'Fix compact_delivery_token cache invalidation in src/cache.ts'],
+        ['assistant', '2026-10-14T10:01:00Z', 'Fixed compact_delivery_token in src/cache.ts and ran bun test.'],
+      ]);
+      compactConv.session.meta.cwd = '/work/acme-repo';
+      compactConv.session.codingSignals = [
+        { kind: 'file_edit', timestamp: '2026-10-14T10:00:30Z', value: 'src/cache.ts' },
+        { kind: 'test_cmd', timestamp: '2026-10-14T10:00:45Z', value: 'bun test test/cache.test.ts', outcome: 'passed' },
+      ];
+      // Oversized coding day page (exceeds tight auto budget -> falls back to ranked chunk)
+      const bigTurns: Array<['user' | 'assistant', string, string]> = [
+        ['user', '2026-10-15T10:00:00Z', 'Fix oversized_delivery_token regression in src/indexer.ts'],
+      ];
+      for (let i = 0; i < 48; i++) {
+        bigTurns.push([
+          i % 2 === 0 ? 'assistant' : 'user',
+          `2026-10-15T10:${String(1 + Math.floor(i / 2)).padStart(2, '0')}:${i % 2 === 0 ? '05' : '35'}Z`,
+          `Step ${i}: detailed discussion about oversized_delivery_token and indexing chunk layout with distinct token_${i}_alpha beta gamma delta. `.repeat(16),
+        ]);
+      }
+      const bigConv = conversation('claude-code', 'oversized-auto', bigTurns);
+      bigConv.session.meta.cwd = '/work/acme-repo';
+      bigConv.session.codingSignals = [
+        { kind: 'file_edit', timestamp: '2026-10-15T10:00:30Z', value: 'src/indexer.ts' },
+        { kind: 'test_cmd', timestamp: '2026-10-15T10:00:45Z', value: 'bun test test/indexer.test.ts', outcome: 'passed' },
+      ];
+      const res = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [compactConv, bigConv])],
+        now: new Date('2026-10-15T23:00:00Z'),
+      });
+      expect(res.written).toBe(2);
+
+      // 1. chunk mode: plan resolves to null (chunk returned directly with ## Session Takeaway in Chunk 0)
+      const chunkPlan = await resolveEvidencePlan(engine, {
+        op: 'search',
+        remote: false,
+        returnUnit: 'chunk',
+        returnWindow: undefined,
+        budget: undefined,
+        snippetChars: undefined,
+        snippetCap: 0,
+      });
+      expect(chunkPlan).toBeNull();
+      const compactHits = await hybridSearch(engine, 'compact_delivery_token', { limit: 5, expansion: false });
+      expect(compactHits.length).toBeGreaterThan(0);
+      expect(compactHits[0]!.chunk_text).toContain('## Session Takeaway');
+
+      // 2. compact auto mode: delivers whole page including ## Session Takeaway
+      const compactAutoPlan = await resolveEvidencePlan(engine, {
+        op: 'search',
+        remote: false,
+        returnUnit: 'auto',
+        returnWindow: undefined,
+        budget: 4000,
+        snippetChars: undefined,
+        snippetCap: 0,
+      });
+      expect(compactAutoPlan).not.toBeNull();
+      const compactDelivered = await deliverEvidence(engine, compactHits, compactAutoPlan!, {});
+      expect(compactDelivered.results[0]!.delivered.unit).toBe('page');
+      expect(compactDelivered.results[0]!.chunk_text).toContain('## Session Takeaway');
+
+      // 3. oversized auto mode with tight budget: truncates oversized page cleanly while keeping the matching anchor intact
+      const bigHits = await hybridSearch(engine, 'oversized_delivery_token', { limit: 5, expansion: false });
+      expect(bigHits.length).toBeGreaterThan(0);
+      const tightAutoPlan = await resolveEvidencePlan(engine, {
+        op: 'search',
+        remote: false,
+        returnUnit: 'auto',
+        returnWindow: undefined,
+        budget: 4000,
+        snippetChars: undefined,
+        snippetCap: 0,
+      });
+      expect(tightAutoPlan).not.toBeNull();
+      const bigDelivered = await deliverEvidence(engine, bigHits, tightAutoPlan!, {});
+      expect(bigDelivered.results.length).toBeGreaterThan(0);
+      expect(bigDelivered.results[0]!.delivered.truncated).toBe(true);
+      expect(bigDelivered.results[0]!.chunk_text).toContain('oversized_delivery_token');
+    }, 60_000);
+  });
+}
+
+async function resetPgliteStateOrDb(engine: BrainEngine, pglite: PGLiteEngine | undefined): Promise<void> {
+  if (pglite) {
+    await resetPgliteState(pglite);
+  } else {
+    await engine.executeRaw('TRUNCATE pages, content_chunks, facts, links, raw_data, config CASCADE');
+  }
+}

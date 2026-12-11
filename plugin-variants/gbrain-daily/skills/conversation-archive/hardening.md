@@ -29,6 +29,7 @@ searchable.
 |---|---|---|---|
 | Brain identity & sharing check | `gbrain status` | `whoami` | `whoami` |
 | Native transcript import | `gbrain transcripts ingest <path-or-glob> --format <fmt> [--provider <slug>] [--dry-run]` | CLI via `exec` | Unavailable (use Manual Lane) |
+| Daily conversation archive | `gbrain transcripts archive run [--dry-run] [--reproject] [--embed]` (scrubs harness boilerplate & prepends zero-LLM `## Session Takeaway` on part 1 when `facts.agent_noise_scrubber` is `on`; closed days stay untouched without `--reproject`) | CLI via `exec` | Unavailable (host-only) |
 | Native gap status | `gbrain transcripts status` | CLI via `exec` | Unavailable |
 | Native secret audit (importer-stamped pages only) | `gbrain transcripts audit-secrets [--source-id <S>] --json` | CLI via `exec` | Unavailable (use Manual verification) |
 | Exact dedup lookup | `gbrain list --slug-prefix conversations/<p>/ --where origin_id=<id>` | `list_pages { slug_prefix, where: { origin_id } }` | `list_pages { slug_prefix, where: { origin_id } }` (paginate with `updated_after` + `updated_after_slug`) |

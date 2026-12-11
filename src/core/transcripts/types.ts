@@ -65,10 +65,25 @@ export interface TranscriptSessionMeta {
   ownerBasis?: SpeakerOwnerBasis;
 }
 
+export type CodingSignalKind = 'file_edit' | 'test_cmd' | 'error_sig';
+export type CodingSignalOutcome = 'passed' | 'failed' | 'attempted';
+
+export interface TranscriptCodingSignal {
+  kind: CodingSignalKind;
+  /** ISO 8601 UTC source timestamp used to strictly isolate signals per local day. */
+  timestamp: string;
+  /** Allowlisted normalized path, test command head, or short error class (never raw shell args or file contents). */
+  value: string;
+  /** Honest outcome: Claude joins tool_use_id -> is_error; Codex/Gemini mark unobserved outcomes 'attempted'. */
+  outcome?: CodingSignalOutcome;
+}
+
 export interface ParsedSession {
   meta: TranscriptSessionMeta;
   /** Oldest → newest. Empty-message sessions are skipped by the caller. */
   messages: TranscriptMessage[];
+  /** Optional read-only sidecar coding signals extracted by harness adapters for archive-day Session Takeaway headers. */
+  codingSignals?: TranscriptCodingSignal[];
 }
 
 /**

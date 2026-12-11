@@ -23,6 +23,8 @@ import { renderPartContent, renderSessionParts, type ImportRedactionPattern, typ
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
+import { scrubArchiveTurn, type AgentNoiseScrubberMode } from './agent-noise-scrubber.ts';
+import { filterSignalsForDay, formatSessionTakeaway } from './session-takeaway.ts';
 
 export type ArchiveChatType = 'direct' | 'group' | 'room';
 
@@ -156,24 +158,68 @@ export interface ArchiveDayInput {
   omitCronJobStamp?: boolean;
   /** Optional user redaction patterns applied alongside built-in secret rules to cron_job metadata. */
   redactionPatterns?: readonly ImportRedactionPattern[];
+  /** Archive-lane boilerplate scrubber mode (GST-6366, A1): scrubs only when === 'on'. */
+  scrubberMode?: AgentNoiseScrubberMode;
 }
 
-export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
+export interface ArchiveDayRender {
+  baseSlug: string;
+  parts: RenderedPart[];
+  messages: number;
+  /** True when every message on this day scrubbed to pure harness boilerplate (zero surviving turns). */
+  allNoise?: boolean;
+  /** Pre-scrub per-rule redaction counts (including signal/cwd redactions for this day). */
+  redactions?: Record<string, number>;
+}
 
 export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
   const { harness, conversationKey, day, slice, redacted } = input;
-  const flags = redacted.imperativeFlags;
-  const sub: RedactedSession = {
-    session: { meta: { ...redacted.session.meta, startedAt: slice.messages.find(m => m.timestamp)?.timestamp }, messages: slice.messages },
-    redactionCount: 0,
-    imperativesFlagged: flags ? slice.indexes.filter(i => flags[i]).length : 0,
-    ...(flags ? { imperativeFlags: slice.indexes.map(i => flags[i] === true) } : {}),
-  };
-  const rendered = renderSessionParts(sub, { sourcePath: '', layout: 'single', partTargetBytes: input.partTargetBytes, ...(input.owner ? { owner: input.owner } : {}) });
+  const scrubberMode: AgentNoiseScrubberMode = input.scrubberMode ?? 'on';
   const safeCronJob = input.channel?.cronJob ? redactCronJob(input.channel.cronJob, input.redactionPatterns, redacted.echoValues) : undefined;
   const label = conversationLabel(harness, input.scopeKey ?? conversationKey, input.channel, input.redactionPatterns, redacted.echoValues);
   const baseSlug = archiveDayBaseSlug(harness, day, label, conversationKey);
-  const timestamps = slice.messages.map(m => m.timestamp).filter(Boolean);
+
+  // Filter already-redacted coding signals strictly to this local day, and fold signal/cwd redactions into redactionCounts
+  // BEFORE scrubbing/truncation so the day's redaction receipt stays complete.
+  const daySignals = filterSignalsForDay(redacted.session.codingSignals, day, input.timezone);
+  const extraRedactionParts: string[] = [];
+  if (!input.omitCronJobStamp && safeCronJob) extraRedactionParts.push(safeCronJob);
+  if (daySignals.length > 0) {
+    if (redacted.session.meta.cwd) extraRedactionParts.push(redacted.session.meta.cwd);
+    for (const sig of daySignals) extraRedactionParts.push(sig.value);
+  }
+  const dayRedactions = redactionCounts(slice.messages, extraRedactionParts.length ? extraRedactionParts.join('\n') : undefined);
+
+  const preserveGroupSender = input.channel?.verified === true && (input.channel.chatType === 'group' || input.channel.chatType === 'room');
+  const keptMessages: TranscriptMessage[] = [];
+  const keptIndexes: number[] = [];
+  if (scrubberMode === 'on') {
+    for (let i = 0; i < slice.messages.length; i++) {
+      const m = slice.messages[i]!;
+      const res = scrubArchiveTurn(m.text, { harness, preserveGroupSender });
+      if (!res.hasSurvivingText) continue;
+      keptMessages.push(res.stripped ? { ...m, text: res.text } : m);
+      keptIndexes.push(slice.indexes[i]!);
+    }
+  } else {
+    keptMessages.push(...slice.messages);
+    keptIndexes.push(...slice.indexes);
+  }
+
+  if (keptMessages.length === 0) {
+    return { baseSlug, parts: [], messages: 0, allNoise: true, redactions: dayRedactions };
+  }
+
+  const flags = redacted.imperativeFlags;
+  const sub: RedactedSession = {
+    session: { meta: { ...redacted.session.meta, startedAt: keptMessages.find(m => m.timestamp)?.timestamp }, messages: keptMessages },
+    redactionCount: 0,
+    imperativesFlagged: flags ? keptIndexes.filter(i => flags[i]).length : 0,
+    ...(flags ? { imperativeFlags: keptIndexes.map(i => flags[i] === true) } : {}),
+  };
+  const rendered = renderSessionParts(sub, { sourcePath: '', layout: 'single', partTargetBytes: input.partTargetBytes, ...(input.owner ? { owner: input.owner } : {}) });
+  const takeaway = formatSessionTakeaway({ signals: daySignals, cwd: redacted.session.meta.cwd });
+  const timestamps = keptMessages.map(m => m.timestamp).filter(Boolean);
   const single = rendered.parts.length === 1;
   const archive = {
     layout: 'day',
@@ -185,8 +231,8 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     ...(safeCronJob && !input.omitCronJobStamp ? { cron_job: safeCronJob } : {}),
     first_ts: timestamps[0] ?? null,
     last_ts: timestamps[timestamps.length - 1] ?? null,
-    messages: slice.messages.length,
-    redactions: redactionCounts(slice.messages, !input.omitCronJobStamp ? safeCronJob : undefined),
+    messages: keptMessages.length,
+    redactions: dayRedactions,
     complete: input.complete,
     ...(input.embeddingHold ? { embedding_hold: input.embeddingHold } : {}),
   };
@@ -194,6 +240,7 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     const slug = part.part === 1 ? baseSlug : baseSlug + '-p' + part.part;
     const frontmatterId = archiveDayId(harness, conversationKey, day, part.part);
     const imported = part.frontmatter.transcript_import as Record<string, unknown>;
+    const body = part.part === 1 && takeaway ? takeaway + '\n\n' + part.body : part.body;
     const frontmatter: Record<string, unknown> = {
       type: 'conversation',
       title: harness + ' ' + label + ' ' + day + (single ? '' : ' (part ' + part.part + ')'),
@@ -204,9 +251,9 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
       transcript_archive: archive,
       ...(part.frontmatter[SPEAKER_OWNER_KEY] ? { [SPEAKER_OWNER_KEY]: part.frontmatter[SPEAKER_OWNER_KEY] } : {}),
     };
-    return { ...part, slug, frontmatterId, frontmatter, content: renderPartContent(frontmatter, part.body) };
+    return { ...part, slug, frontmatterId, frontmatter, body, content: renderPartContent(frontmatter, body) };
   });
-  return { baseSlug, parts, messages: slice.messages.length };
+  return { baseSlug, parts, messages: keptMessages.length, redactions: dayRedactions };
 }
 
 export interface DayIndexEntry { slug: string; harness: string; messages: number }

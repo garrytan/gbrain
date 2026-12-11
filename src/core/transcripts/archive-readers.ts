@@ -14,7 +14,7 @@ import { detectAdapter, harnessRoots, type HarnessRoot } from './detect.ts';
 import { discoverTranscriptFiles } from './discover.ts';
 import { openclawGatewayReader } from './openclaw-gateway.ts';
 import { archiveMessageId, type ArchiveConversation, type ArchiveReader } from './archive.ts';
-import type { ParsedSession, TranscriptFormat, TranscriptMessage } from './types.ts';
+import type { ParsedSession, TranscriptCodingSignal, TranscriptFormat, TranscriptMessage } from './types.ts';
 
 const NO_SESSIONS = (harness: string) => 'no readable sessions for ' + harness + '; use gbrain connectors or an export with gbrain transcripts ingest';
 
@@ -90,6 +90,8 @@ export async function loadSession(harness: TranscriptFormat, sessionId: string, 
   const bases = new Set<string | undefined>();
   const seen = new Set<string>();
   const messages: TranscriptMessage[] = [];
+  const seenSignals = new Set<string>();
+  const codingSignals: TranscriptCodingSignal[] = [];
   let allMutableClean = paths.length > 0;
   for (const path of paths) {
     let matchedPath = false;
@@ -108,6 +110,12 @@ export async function loadSession(harness: TranscriptFormat, sessionId: string, 
         seen.add(id);
         messages.push(m);
       }
+      for (const sig of session.codingSignals ?? []) {
+        const sigKey = sig.kind + '\u0000' + sig.timestamp + '\u0000' + sig.value + '\u0000' + (sig.outcome ?? '');
+        if (seenSignals.has(sigKey)) continue;
+        seenSignals.add(sigKey);
+        codingSignals.push(sig);
+      }
     }
     if (!matchedPath) allMutableClean = false;
   }
@@ -118,7 +126,8 @@ export async function loadSession(harness: TranscriptFormat, sessionId: string, 
     meta = { ...meta, raw: { ...meta.raw, mutable_clean_parse: false } };
   }
   messages.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
-  return { harness, conversationKey: sessionId, session: { meta, messages }, via: 'file' };
+  codingSignals.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
+  return { harness, conversationKey: sessionId, session: { meta, messages, ...(codingSignals.length ? { codingSignals } : {}) }, via: 'file' };
 }
 
 export function fileArchiveReaders(roots?: HarnessRoot[]): ArchiveReader[] {

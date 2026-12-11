@@ -20,6 +20,7 @@ import { markKeywordHits, stampEvidence } from '../evidence.ts';
 import { applyEvidenceGate, gateFillRows } from '../decide-stage.ts';
 import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-timeout-cache.ts';
 import { aliasHopOptsWithHygiene, collapsePool, postCollapseStubPrior, prioritize, prioritizePostCollapse, recordFullQueryAliasHits } from './rank.ts';
+import { applyTopBucketDiversity } from '../rank-priors.ts';
 import { readGeneratedPages } from '../provenance-demotion.ts';
 import { warnOncePerProcess } from '../../utils.ts';
 import { hasCJK } from '../../cjk.ts';
@@ -276,6 +277,9 @@ export async function searchWithoutEmbeddings(
   }
   const noEmbedFill = await anyWordFill(req, lexical, postFusionOpts, noEmbedPool);
   if (noEmbedFill.length > 0) noEmbedPool = [...noEmbedPool, ...noEmbedFill];
+  if (resolvedMode.rank_priors) {
+    noEmbedPool = applyTopBucketDiversity(noEmbedPool);
+  }
   trace?.observe('return_pool', noEmbedPool);
   const noEmbedSliced = noEmbedPool.slice(offset, offset + limit);
   trace?.observe('limit_slice', noEmbedSliced);
@@ -417,6 +421,9 @@ export async function searchVectorFallback(
     const r = ensureRelationalEvidenceSlot(kwGated, relationalList, limit, offset, { cosineFloor: resolvedMode.evidence_cosine_floor }, resolvedMode.relational_chain_slots);
     kwPool = r.pool;
     kwRelSlot = r.decision;
+  }
+  if (resolvedMode.rank_priors) {
+    kwPool = applyTopBucketDiversity(kwPool);
   }
   trace?.observe('return_pool', kwPool);
   const kwSliced = kwPool.slice(offset, offset + limit);
