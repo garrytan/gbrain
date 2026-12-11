@@ -145,6 +145,11 @@ for (const kind of testBackends()) {
         test('entity_identity_list: a --as preview lists no identity member in a source another member owns', async () => {
           expect(await threeWays(floor, 'entity_identity_list', {}, has(SECRET))).toEqual({ remote: false, as: false, local: true });
         });
+
+        test('find_orphans: a --as preview counts no inbound link from a source another member owns', async () => {
+          const lists = (t: string) => t.includes(LONELY);
+          expect(await threeWays(floor, 'find_orphans', {}, lists)).toEqual({ remote: true, as: true, local: false });
+        });
       });
     }
   });
