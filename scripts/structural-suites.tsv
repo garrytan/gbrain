@@ -204,7 +204,7 @@ test/fence-format-reference.test.ts	write-refusals fence reason rows	3	readFileS
 test/fence-refusal.test.ts	every PR1 reason routes to the fence repair, never to frontmatter repair	3	readFileSync
 test/files.test.ts	collectFiles (production import)	9	readFileSync
 test/files.test.ts	files upload-raw git-storage branch (#2297)	6	readFileSync
-test/files.test.ts	files verify git lane (per-source root resolution)	1	readFileSync
+test/files.test.ts	files verify git lane (per-source root resolution)	3	readFileSync
 test/files.test.ts	storage precondition — the silent-no-op class (#4022)	3	readFileSync
 test/filing-rules-resolution.serial.test.ts	per-source filing-rules resolution	7	readFileSync
 test/fix-wave-structural.test.ts	#2084 — cli.ts owns process-exit teardown via finishCliTeardown	4	readFileSync,source-surface-helper
@@ -233,7 +233,7 @@ test/hook-command.serial.test.ts	user-prompt	18	source-surface-helper
 test/hook-push-spawn-env.test.ts	spawnDetachedPush env handoff	2	readFileSync
 test/hook-push-spawn-env.test.ts	tryExecAsync env handoff	1	readFileSync
 test/imessage-owned-folder.test.ts	owned folder (${kind})	29	readFileSync
-test/imessage-source.test.ts	repo-less brain (${kind})	10	readFileSync
+test/imessage-source.test.ts	repo-less brain (${kind})	11	readFileSync
 test/import-calls.test.ts	operations filter guard	1	exec-scan
 test/import-private-hold-callers-7897.test.ts	import entry points hold a non-canonical private request (#7897)	2	readFileSync
 test/init-first-value.test.ts	gbrain init on a new brain: setup migrations and the first-run memory check	8	readFileSync
