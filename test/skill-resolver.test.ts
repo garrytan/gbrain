@@ -1140,8 +1140,9 @@ describe('freshness and errors', () => {
     const rp = catalogFile(home, 'c', 'receipt.json');
     writeFileSync(rp, JSON.stringify({ ...JSON.parse(readFileSync(rp, 'utf8')), schema_version: 2 }));
     try { await resolveSkills({ message: 'deploy' }, { home }); throw new Error('expected a refusal'); } catch (e) {
+      expect((e as ResolverError).code).toBe('skill_index_incompatible');
       expect((e as ResolverError).fix.argv).toBeUndefined();
-      expect((e as ResolverError).fix.suggestion).toContain('adapter');
+      expect((e as ResolverError).fix.suggestion).toContain('gbrain skills index build --catalog c');
     }
     writeFileSync(rp, JSON.stringify({ ...JSON.parse(readFileSync(rp, 'utf8')), schema_version: 1 }));
     const ok = await resolveSkills({ message: 'deploy', session_id: 'h', expected_catalog_hash: rec.catalog.catalog_hash }, { home });
@@ -1433,7 +1434,7 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     // Symlinked references/ directory pointing outside the root must be blocked.
     const outsideRefDir = join(outside, 'ext-refs');
     mkdirSync(outsideRefDir, { recursive: true });
-    writeFileSync(join(outsideRefDir, 'escaped.md'), '# Escaped\nUnique marker escapeddirxyz must never index.\n');
+    writeFileSync(join(outsideRefDir, 'escaped.md'), '# Escaped\nUnique marker zxqvblorp must never index.\n');
     skillDir(root, 'hub-escape-dir', { name: 'hub-escape-dir', description: 'Hub with symlinked outside references dir' });
     symlinkSync(outsideRefDir, join(root, 'hub-escape-dir', 'references'));
 
@@ -1456,7 +1457,7 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
       const r = await resolveSkills({ message: msg, harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['c'] });
       expect(r.output.suggestions[0]?.id).toBe(want);
     }
-    for (const blocked of ['quxplode', 'escapeddirxyz', 'deepflorb']) {
+    for (const blocked of ['quxplode', 'zxqvblorp', 'deepflorb']) {
       const r = await resolveSkills({ message: blocked, top_gate: 0 }, { home, catalogs: ['c'] });
       expect(r.output.suggestions).toEqual([]);
     }
@@ -1708,7 +1709,7 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     badJson.copy(outBuf, 44);
     jbytes.copy(outBuf, 44 + badJson.length, 44 + jhLen);
     writeFileSync(badFile, outBuf);
-    expect(() => IndexReader.openMeta(badFile)).toThrow(/damaged metadata table/);
+    expect(() => IndexReader.openMeta(badFile)).toThrow(/damaged metadata section bounds/);
 
     // 6c. IndexReader.open rejects a valid-checksum header missing ranking sections with skill_index_incompatible (not TypeError)
     const truncSecHdr = JSON.parse(jbytes.subarray(44, 44 + jhLen).toString('utf8')) as { ranker: { version: number }; tokenizer: string; sections: Record<string, [number, number]> };
@@ -1892,7 +1893,7 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
     v1Hdr.copy(bytes, 44);
     createHash('sha256').update(v1Hdr).digest().copy(bytes, 12);
     writeFileSync(ip, bytes);
-    expect(() => IndexReader.open(ip)).toThrow(/ranker .* v1/);
+    expect(() => IndexReader.open(ip)).toThrow(/ranker\.version=1/);
     expect(await codeOf(resolveSkills({ message: 'deploy' }, { home, catalogs: ['v1cat'] }))).toBe('skill_index_incompatible');
   });
 
