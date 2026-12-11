@@ -185,6 +185,7 @@
       "out-of-scope:persistence-effect-scans (born in engine-sql/persistence-effect-scans.ts; pinned by test/engine-parity/effect-scans.test.ts)": 1,
       "out-of-scope:persistence-effect-worker (born in engine-sql/persistence-effect-worker.ts; pinned by test/engine-parity/persistence.test.ts)": 4,
       "out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)": 13,
+      "out-of-scope:persistence-facade (the abort-aware executor getter every Part 7b SQL facade installs; not a callable engine member)": 1,
       "out-of-scope:persistence-journal (born in engine-sql/persistence-journal.ts, persistence-claims.ts and persistence-housekeeping.ts; pinned by test/engine-parity/persistence.test.ts and test/persistence-journal-statements.test.ts)": 25,
       "out-of-scope:persistence_journal (member=recordHeldGenerationRow; SQL=src/core/engine-sql/derived-generations.ts; parity=test/engine-parity/part6-takes-proof.test.ts:83; approved=EMBER-part6-6a-prereqs)": 1,
       "out-of-scope:projection-rebuild (born in engine-sql/projection-rebuild.ts; pinned by test/engine-parity/forget-rebuild.test.ts, test/engine-parity/projection-rebuild-steps.test.ts and test/projection-rebuild-sql-pin.test.ts)": 14,
@@ -260,6 +261,7 @@
       "timeline": 8
     },
     "members": {
+      "_part7bSql": "out-of-scope:persistence-facade (the abort-aware executor getter every Part 7b SQL facade installs; not a callable engine member)",
       "_searchKeywordCJK": "out-of-scope:internal-helper (private; exercised through public callers)",
       "_upsertChunksOnce": "out-of-scope:internal-helper (private; exercised through public callers)",
       "abortPurgedStagings": "out-of-scope:fact-purge-sites (the fact purge plan, transaction and segment-storage statements of engine-sql/facts-purge.ts; pinned by test/fact-purge-sites-sql-pin.test.ts and test/engine-parity/fact-purge-sites.test.ts)",

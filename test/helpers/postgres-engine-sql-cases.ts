@@ -223,6 +223,7 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-7375
   // part7b-74
   // part7b-76
+  '_part7bSql': 'out-of-scope:persistence-facade (the abort-aware executor getter every Part 7b SQL facade installs; not a callable engine member)',
   'deleteTakeHorizon': 'out-of-scope:takes (member=deleteTakeHorizon; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
   'listHorizonScanRows': 'out-of-scope:takes (member=listHorizonScanRows; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
   'listTakeHorizons': 'out-of-scope:takes (member=listTakeHorizons; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
