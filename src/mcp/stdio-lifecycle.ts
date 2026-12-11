@@ -110,6 +110,8 @@ export interface StdioShutdownTriggerOpts {
   onDrainExpired?: () => void;
   /** Prefix of this server's own stderr lines. */
   logPrefix?: string;
+  /** Process-birth PPID (process.ppid) to detect a parent that died during boot before triggers installed. */
+  launchParentPid?: number;
 }
 
 /**
@@ -190,6 +192,8 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
   if (!deps.stdin.isTTY && !o.mcpStdio) {
     deps.stdin.once('end', () => drainThenShutdown('stdin-end'));
     deps.stdin.once('close', () => drainThenShutdown('stdin-close'));
+    const s = deps.stdin as { readableEnded?: boolean; destroyed?: boolean };
+    if (s.readableEnded || s.destroyed) drainThenShutdown('stdin-closed');
   }
 
   // Parent-process watchdog. Some hosts (launchd, cron, certain MCP
@@ -229,6 +233,10 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
   // compares 0 to 0 forever would be a phantom watchdog, and stdin
   // 'close' already covers a parent that died before we booted.
   const initialParentPid = deps.getParentPid();
+  if (o.launchParentPid !== undefined && o.launchParentPid > 1 && initialParentPid !== o.launchParentPid) {
+    o.beginShutdown('parent-died-during-boot');
+    return { drainThenShutdown, stopWatchdog };
+  }
   if (initialParentPid > 1) {
     if (!deps.probeWatchdog()) {
       deps.log(

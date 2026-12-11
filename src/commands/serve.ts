@@ -866,6 +866,7 @@ function installStdioLifecycle(
     pendingRpcs: opts.pendingRpcs ?? stdioRpcsInFlightCount,
     eofDrainMs: opts.eofDrainMs ?? resolveEofDrainMs(),
     mcpStdio: opts.mcpStdio ?? (process.env.MCP_STDIO === '1'),
+    ...(opts.getParentPid ? {} : { launchParentPid: process.ppid }),
   });
   stopWatchdog = triggers.stopWatchdog;
   opts.onShutdownReady?.(triggers.drainThenShutdown);

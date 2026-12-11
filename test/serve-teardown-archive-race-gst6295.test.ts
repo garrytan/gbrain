@@ -727,5 +727,112 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
         deregister();
       }
     }
+
+    // 6. Parent that died during boot (reparented before lifecycle install) or already-closed stdin triggers shutdown immediately.
+    {
+      const stdin = new EventEmitter() as EventEmitter & { isTTY?: boolean; readableEnded?: boolean };
+      const signals = makeSignals();
+      const logs: string[] = [];
+      let resolveExit!: () => void;
+      const exited = new Promise<void>((r) => { resolveExit = r; });
+      const { installStdioShutdownTriggers } = await import('../src/mcp/stdio-lifecycle.ts');
+      let reason = '';
+      installStdioShutdownTriggers(
+        {
+          stdin: stdin as never,
+          signals: signals as never,
+          exit: () => {},
+          log: (m) => logs.push(m),
+          getParentPid: () => 1,
+          setInterval: () => 0,
+          clearInterval: () => {},
+          probeWatchdog: () => true,
+        },
+        {
+          beginShutdown: (r) => { reason = r; resolveExit(); },
+          isShuttingDown: () => reason !== '',
+          pendingRpcs: () => 0,
+          eofDrainMs: 0,
+          mcpStdio: true,
+          launchParentPid: 42424,
+        },
+      );
+      await exited;
+      expect(reason).toBe('parent-died-during-boot');
+    }
   });
+
+  test('orphaned gbrain serve after abrupt parent SIGKILL (even with no ps binary / MCP_STDIO=1) exits cleanly and unblocks transcripts archive run', async () => {
+    const runOrphanCase = async (extraChildEnv: Record<string, string>) => {
+      const home = makeTempHome();
+      const dataDir = initPgliteBrain(home);
+      const pidFile = join(home, 'serve.pid');
+      const parentFile = join(home, 'orphan-parent.ts');
+      const childEnv = { PATH: '', HOME: home, GBRAIN_HOME: home, TZ: 'UTC', ...extraChildEnv };
+      writeFileSync(parentFile, [
+        'import { writeFileSync } from "node:fs";',
+        'const NL = String.fromCharCode(10);',
+        `const child = Bun.spawn([process.execPath, "--no-env-file", ${JSON.stringify(CLI)}, "serve", "--surface", "starter", "--advertise", "verbs"], { env: ${JSON.stringify(childEnv)}, cwd: ${JSON.stringify(home)}, stdin: "pipe", stdout: "pipe", stderr: "pipe" });`,
+        'child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "orphan-parent", version: "1" } } }) + NL);',
+        'const reader = child.stdout.getReader(); const dec = new TextDecoder(); let buf = "";',
+        'const readLine = async () => { while (!buf.includes(NL)) { const c = await reader.read(); if (c.done) return null; buf += dec.decode(c.value); } const i = buf.indexOf(NL); const line = buf.slice(0, i); buf = buf.slice(i + 1); return line; };',
+        'await readLine();',
+        'child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + NL);',
+        'child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "remember", arguments: { fact: "Orphan marker 9911 persisted", provenance: "gst6295-orphan" } } }) + NL);',
+        'await readLine();',
+        `writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+        'await new Promise(() => {});',
+      ].join('\n'));
+
+      const parent = Bun.spawn([process.execPath, '--no-env-file', parentFile], {
+        env: isolatedEnv(home),
+        cwd: home,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      children.push(parent);
+
+      const readyDeadline = Date.now() + 25_000;
+      while (!existsSync(pidFile) && Date.now() < readyDeadline) await Bun.sleep(50);
+      if (!existsSync(pidFile)) {
+        throw new Error('parent did not write serve.pid: ' + await new Response(parent.stderr).text());
+      }
+      const servePid = Number(readFileSync(pidFile, 'utf8').trim());
+      expect(existsSync(join(dataDir, '.gbrain-lock'))).toBe(true);
+
+      try {
+        // Simulate Harbor 1200s timeout abruptly SIGKILLing the parent coding CLI.
+        parent.kill('SIGKILL');
+        await parent.exited;
+
+        // Immediately invoke transcripts archive run (no delay, no manual kill).
+        const arch = Bun.spawn(
+          [process.execPath, '--no-env-file', CLI, 'transcripts', 'archive', 'run', '--quiet-minutes', '0', '--json'],
+          { env: isolatedEnv(home), cwd: home, stdout: 'pipe', stderr: 'pipe' },
+        );
+        children.push(arch);
+        const [archCode, archOut, archErr] = await Promise.all([
+          arch.exited,
+          new Response(arch.stdout).text(),
+          new Response(arch.stderr).text(),
+        ]);
+
+        expect({ archCode, archErr }).toEqual({ archCode: 0, archErr: expect.any(String) });
+        expect(archErr).not.toContain('pglite_busy');
+        expect(JSON.parse(archOut)).toMatchObject({ mode: 'run', enabled: true });
+        expect(existsSync(join(dataDir, '.gbrain-lock'))).toBe(false);
+        let serveAlive = false;
+        try { process.kill(servePid, 0); serveAlive = true; } catch { /* exited cleanly */ }
+        expect(serveAlive).toBe(false);
+        expect(recallTextViaCli(home, '9911')).toContain('9911');
+      } finally {
+        try { process.kill(servePid, 'SIGKILL'); } catch { /* already dead */ }
+      }
+    };
+
+    // Case A: normal stdio MCP child whose parent is SIGKILLed in a minimal container (no ps on PATH).
+    await runOrphanCase({});
+    // Case B: MCP_STDIO=1 (stdin EOF ignored, isolating Linux /proc/self/stat 1s parent-PID watchdog with no ps).
+    if (process.platform === 'linux') await runOrphanCase({ MCP_STDIO: '1' });
+  }, 90_000);
 });
