@@ -72,7 +72,7 @@ async function keylessRowStages(
   postFusionOpts: PostFusionOpts,
   held: SearchResult[],
   temporalList: SearchResult[] = [],
-): Promise<SearchResult[]> {
+): Promise<{ rows: SearchResult[]; block0ChunkIds?: Set<number> }> {
   const { engine, query, opts, resolvedMode, ctBoost, aliasHopOpts } = req;
   // v0.43 — fuse the relational arm with keyword so typed-edge answers
   // survive on the no-embedding-provider path (the relational win is most
@@ -141,6 +141,7 @@ async function keylessRowStages(
   const noEmbedExact = filterExcludedRows(own(await applyExactLookupTier(engine, noEmbedPreExact, query, exactLookupOpts)), req.operators);
   const noEmbedCollapsed = own(await collapsePool(req, held.length ? [...held, ...noEmbedExact] : noEmbedExact));
   let noEmbedHopped: SearchResult[];
+  let block0ChunkIds: Set<number> | undefined;
   if (pageBlock) {
     // GST-4141: keep block-stable pagination intact across shallow and deep offsets.
     // Non-stub identity rows lead in block -1; demoted identity stubs live in a dedicated
@@ -166,14 +167,17 @@ async function keylessRowStages(
         (a.source_id ?? 'default').localeCompare(b.source_id ?? 'default') || a.slug.localeCompare(b.slug));
       byBlock.set(0.5, demotedIdentity);
     }
-    noEmbedHopped = [...byBlock.keys()]
-      .sort((a, b) => a - b)
-      .flatMap(b => (b < 0 || b === 0.5 ? byBlock.get(b)! : prioritizePostCollapse(req, byBlock.get(b)!)));
+    const rankedBlocks = new Map<number, SearchResult[]>();
+    for (const b of [...byBlock.keys()].sort((a, b) => a - b)) {
+      rankedBlocks.set(b, b < 0 || b === 0.5 ? byBlock.get(b)! : prioritizePostCollapse(req, byBlock.get(b)!));
+    }
+    block0ChunkIds = new Set([...(rankedBlocks.get(-1) ?? []), ...(rankedBlocks.get(0) ?? [])].map(r => r.chunk_id));
+    noEmbedHopped = [...rankedBlocks.values()].flat();
   } else {
     noEmbedHopped = prioritizePostCollapse(req, noEmbedCollapsed);
   }
   stampEvidence(noEmbedHopped, { cosineFloor: resolvedMode.evidence_cosine_floor });
-  return noEmbedHopped;
+  return { rows: noEmbedHopped, block0ChunkIds };
 }
 
 /**
@@ -227,7 +231,7 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
   let judged: SearchResult[] | null;
   try {
     markKeywordHits(candidates);
-    const staged = await keylessRowStages(req, { ...lexical, keywordResults: candidates, titleResults: [] }, [], postFusionOpts, pool);
+    const { rows: staged } = await keylessRowStages(req, { ...lexical, keywordResults: candidates, titleResults: [] }, [], postFusionOpts, pool);
     let ceiling = Math.min(Infinity, ...pool.map(r => r.score).filter(Number.isFinite));
     const marked = staged.map(r => {
       const cap = ceiling > 0 ? ceiling * 0.99 : ceiling;
@@ -259,7 +263,7 @@ export async function searchWithoutEmbeddings(
   const { engine, query, opts, resolvedMode, resolvedCol, limit, offset, suggestions, detailResolved, degraded } = req;
   const { earlyModality, keywordResults } = lexical;
   const trace = opts?.explainTarget;
-  const noEmbedHopped = await keylessRowStages(req, lexical, relationalList, postFusionOpts, [], temporalList);
+  const { rows: noEmbedHopped, block0ChunkIds } = await keylessRowStages(req, lexical, relationalList, postFusionOpts, [], temporalList);
   // System One S3 evidence gate (no-op when the slot is off), at the fused path's position.
   const noEmbedGated = await applyEvidenceGate(req.decide, query, noEmbedHopped);
   // #3995 — guaranteed page-1 relational evidence: a fired arm's answer is
@@ -278,7 +282,23 @@ export async function searchWithoutEmbeddings(
   const noEmbedFill = await anyWordFill(req, lexical, postFusionOpts, noEmbedPool);
   if (noEmbedFill.length > 0) noEmbedPool = [...noEmbedPool, ...noEmbedFill];
   if (resolvedMode.rank_priors) {
-    noEmbedPool = applyTopBucketDiversity(noEmbedPool);
+    // GST-4141 + GST-6366: restrict Top-5 diversification to the offset-invariant first block
+    // (block <= 0 on tiered CJK queries; PRE_FUSION_POOL_FLOOR prefix otherwise) so deeper offsets
+    // fetching block 1+ never shift block 0 rows across page boundaries.
+    let prefixLimit: number;
+    if (block0ChunkIds) {
+      prefixLimit = 0;
+      while (prefixLimit < noEmbedPool.length && block0ChunkIds.has(noEmbedPool[prefixLimit]!.chunk_id)) prefixLimit++;
+    } else {
+      prefixLimit = Math.max(PRE_FUSION_POOL_FLOOR, resolvedMode.diverse_pool_depth);
+    }
+    if (prefixLimit >= noEmbedPool.length) {
+      noEmbedPool = applyTopBucketDiversity(noEmbedPool);
+    } else if (prefixLimit > 0) {
+      const head = noEmbedPool.slice(0, prefixLimit);
+      const diversified = applyTopBucketDiversity(head);
+      if (diversified !== head) noEmbedPool = [...diversified, ...noEmbedPool.slice(prefixLimit)];
+    }
   }
   trace?.observe('return_pool', noEmbedPool);
   const noEmbedSliced = noEmbedPool.slice(offset, offset + limit);

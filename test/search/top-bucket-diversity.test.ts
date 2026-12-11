@@ -354,5 +354,34 @@ for (const backend of testBackends()) {
       expect(top5.some((r) => r.slug.startsWith('conversations/'))).toBe(true);
       __setEmbedTransportForTests(null);
     }, 60_000);
+
+    test('cross-block CJK pagination (50 pr-* in block 0 + 1 alternative in block 1) never repeats or drops across offset=50', async () => {
+      // Keep titles free of the CJK query terms so the tiered CJK keyword arm runs without title fusion (GST-4141 block path).
+      // 50 pr-* pages repeat the two terms 4x (filling block 0); 1 non-PR page repeats them 1x (same tier, rank 51 in block 1).
+      const kw = '部署策略 索引缓存';
+      for (let i = 1; i <= 50; i++) {
+        const slug = `pr-${300 + i}`;
+        const body = `${kw} `.repeat(4) + `record ${i}`;
+        const res = await dispatchToolCall(engine, 'put_page', {
+          slug,
+          content: `---\ntitle: PR ${300 + i}\ntype: concept\n---\n# PR ${300 + i}\n\n${body}\n`,
+        }, { remote: false, sourceId: 'default' });
+        expect(res.isError).not.toBe(true);
+      }
+      const altRes = await dispatchToolCall(engine, 'put_page', {
+        slug: 'notes/cjk-cross-block-alt',
+        content: `---\ntitle: Alternative Note\ntype: concept\n---\n# Alternative Note\n\n${kw} summary.\n`,
+      }, { remote: false, sourceId: 'default' });
+      expect(altRes.isError).not.toBe(true);
+
+      const seen: string[] = [];
+      for (let offset = 0; offset < 51; offset++) {
+        const rows = await hybridSearch(engine, kw, { limit: 1, offset, expansion: false });
+        expect(rows).toHaveLength(1);
+        seen.push(rows[0]!.slug);
+      }
+      expect(new Set(seen).size).toBe(51);
+      expect(seen[50]).toBe('notes/cjk-cross-block-alt');
+    }, 60_000);
   });
 }
