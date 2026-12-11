@@ -91,25 +91,31 @@ for (const backend of testBackends()) describe(`extract lock_timeout integration
     await engine.putPage('notes/free', { type: 'note', title: 'Free', compiled_truth: 'See [[companies/target]].', timeline: '', frontmatter: {} });
 
     if (backend !== 'postgres') {
-      const res = await extractStaleFromDB(engine, { dryRun: false, jsonMode: false, quiet: true, catchUp: true });
+      const res = await extractStaleFromDB(engine, { dryRun: false, jsonMode: false, quiet: true, catchUp: true, mentions: false });
       expect(res.pagesProcessed).toBeGreaterThanOrEqual(2);
       expect(res.skippedLockBusy ?? 0).toBe(0);
       return;
     }
 
     // On Postgres: hold the page_keys write guard for notes/busy on a second transaction while extractStaleFromDB runs.
+    // Pass mentions: false so the follow-on mention pass (which locks pages FOR SHARE without #9535's derived-link timeout)
+    // does not block on the held guard after derived-link extraction cleanly defers notes/busy.
     let releaseLock!: () => void;
     let lockHeld!: () => void;
+    let released = false;
     const heldPromise = new Promise<void>(r => { lockHeld = r; });
     const releasePromise = new Promise<void>(r => { releaseLock = r; });
     const holder = engine.transaction(async tx => {
       await tx.lockPageKeys([{ sourceId: 'default', slug: 'notes/busy' }]);
       lockHeld();
       await releasePromise;
+      released = true;
     });
+    const safety = setTimeout(releaseLock, 15_000);
     await heldPromise;
     try {
-      const res = await extractStaleFromDB(engine, { dryRun: false, jsonMode: false, quiet: true, catchUp: true });
+      const res = await extractStaleFromDB(engine, { dryRun: false, jsonMode: false, quiet: true, catchUp: true, mentions: false });
+      expect(released).toBe(false);
       expect(res.skippedLockBusy).toBe(1);
       expect(res.pagesProcessed).toBeGreaterThanOrEqual(1);
       const rows = await engine.executeRaw<{ slug: string; extracted: boolean }>(
@@ -120,8 +126,20 @@ for (const backend of testBackends()) describe(`extract lock_timeout integration
         { slug: 'notes/free', extracted: true },
       ]);
     } finally {
+      clearTimeout(safety);
       releaseLock();
       await holder;
     }
+
+    const retry = await extractStaleFromDB(engine, { dryRun: false, jsonMode: false, quiet: true, catchUp: true, mentions: false });
+    expect(retry.skippedLockBusy ?? 0).toBe(0);
+    expect(retry.pagesProcessed).toBe(1);
+    const afterRetry = await engine.executeRaw<{ slug: string; extracted: boolean }>(
+      "SELECT slug, links_extracted_at IS NOT NULL AS extracted FROM pages WHERE slug IN ('notes/busy', 'notes/free') ORDER BY slug",
+    );
+    expect(afterRetry).toEqual([
+      { slug: 'notes/busy', extracted: true },
+      { slug: 'notes/free', extracted: true },
+    ]);
   }, 60_000);
 });
