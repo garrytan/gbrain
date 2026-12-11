@@ -50,7 +50,7 @@
       "out-of-scope:import-guards (born in engine-sql/persistence-state.ts, transaction-settings.ts, belief.ts, access-control.ts; pinned by test/engine-parity/import-path.test.ts)": 11,
       "out-of-scope:import-writes (born in engine-sql/chunks.ts, tags.ts, pages.ts; pinned by test/engine-parity/import-writes.test.ts)": 10,
       "out-of-scope:ingest-log": 2,
-      "out-of-scope:internal-helper (private; exercised through public callers)": 43,
+      "out-of-scope:internal-helper (private; exercised through public callers)": 44,
       "out-of-scope:keyword_search (member=backfillSearchVectors; SQL=src/core/search-vector-backfill.ts; parity=test/engine-parity/part6-keyword-proof.test.ts:21)": 1,
       "out-of-scope:keyword_search (member=ensureFactsKeywordIndex; SQL=src/core/facts/fts-index.ts; parity=test/engine-parity/part6-keyword-proof.test.ts:37)": 1,
       "out-of-scope:keyword_search (member=replaceSearchVectorTriggerFunction; SQL=src/core/engine-sql/search-vector.ts; parity=test/engine-parity/part6-keyword-proof.test.ts:9)": 1,
@@ -249,6 +249,7 @@
       "timeline": 8
     },
     "members": {
+      "_part7bSql": "out-of-scope:internal-helper (private; exercised through public callers)",
       "_searchKeywordCJK": "out-of-scope:internal-helper (private; exercised through public callers)",
       "_upsertChunksOnce": "out-of-scope:internal-helper (private; exercised through public callers)",
       "abortPurgedStagings": "out-of-scope:fact-purge-sites (the fact purge plan, transaction and segment-storage statements of engine-sql/facts-purge.ts; pinned by test/fact-purge-sites-sql-pin.test.ts and test/engine-parity/fact-purge-sites.test.ts)",

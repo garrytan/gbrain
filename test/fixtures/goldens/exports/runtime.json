@@ -6,6 +6,7 @@
         "_closeInternal",
         "_connectInternal",
         "_connectWithRootRegistration",
+        "_part7bSql",
         "_searchKeywordCJK",
         "_upsertChunksOnce",
         "abortPurgedStagings",
@@ -1243,6 +1244,7 @@
         "writerReleaseStore"
       ],
       "PostgresEngine": [
+        "_part7bSql",
         "_searchKeywordCJK",
         "_upsertChunksOnce",
         "abortPurgedStagings",
