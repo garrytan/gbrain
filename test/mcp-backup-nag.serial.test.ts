@@ -74,8 +74,12 @@ const engineStub = {
   resolveCaseSensitiveAliases: async () => [],
   findPagesByTitles: async () => [],
   bumpPageRetrievals: async () => {},
+  // The fixture row's page (id 1, slug 'a'), as every real search row is backed: the remote hidden-citation filter
+  // fails closed on a row whose page it cannot resolve. Its body cites nothing, so the row's text stays intact.
+  readPageSnapshot: async (slug: string) => slug === 'a' ? { page: { compiled_truth: 'x', timeline: '' } } : null,
   executeRaw: async (sql: string) => {
     rawCalls.push(String(sql));
+    if (/^SELECT id, slug, source_id, body_storage FROM pages WHERE id = ANY\(\$1\)$/.test(String(sql))) return [{ id: 1, slug: 'a', source_id: 'default', body_storage: null }];
     // countLivePages treats an EMPTY rowset as UNESTABLISHED (null → degraded
     // verdict, never persisted) — a healthy stub must answer the pages count
     // with a real number or the refresher pins below would never see a cache.
