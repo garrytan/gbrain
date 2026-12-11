@@ -8,7 +8,7 @@ Never merge this branch. Living file: updated after each step.
 | `rust-engine/multiuser` | 39bb3153b0 | Do not push. |
 | `vorflux/multiuser-trunk7-backup` | 5cafa46b5b | Never move. |
 | `vorflux/mu-slug-exact` | see log below | ff only. |
-| `vorflux/mu-unitB` | 9461f3a3c7 | Unit B paused. |
+| `vorflux/mu-unitB` | 1782148e6b | Unit B in progress (ff only). |
 
 ## Env
 Worktree /var/tmp/wt-mu17, CARGO_TARGET_DIR=/home/ubuntu/.cache/cargo-target/wt-mu17, CARGO_PROFILE_DEV_DEBUG=line-tables-only.
@@ -116,3 +116,25 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
   readPageDocument(hideHeld) + hidden block byte ranges (sourceBlocks offsets); span-first (spanHoldsChunk) else
   unique text match else drop; drop when a hidden range is only partly inside the chunk (header elsewhere);
   segmented page with any hidden block => drop its chunks. Wire into chunks.ts, get-page-body aroundChunk, evidence.ts.
+
+## C3-5 = A (2026-12-11 ~04:30 UTC)
+- b6f71b9129 red tests (test/engine-parity/hidden-citation-chunks.test.ts 3 cases; append-concurrency segmented C3-5 case;
+  tally rows, postgres-unit-arms row, coverage.tsv) + 8-line stub of src/core/search/hidden-citation-chunks.ts.
+- 1782148e6b fix: shared resolver withoutHiddenCitationChunks (span first via spanHoldsChunk, else unique text >=16 bytes,
+  else drop; segmented page with any hidden block drops all its chunks; ctx.remote===false returns first; one
+  getChunkWindows batch per call, cached per params object). Wired into get_chunks, aroundChunk, withoutHiddenCitationHits
+  (search, query, queryFillPage, recall, assemble_evidence). New hiddenBlockRanges in timeline-source-blocks.ts.
+  Source +142 (resolver 115), tests +179.
+- Red (stub): 1p/2f on pglite/pg/embedded/served/config; segmented 1p/1f pglite+pg. Green: 3/0 on 5 arms; segmented
+  2 pass; full append-concurrency 12/0 pglite+pg. Revert-red (3 wiring files at b6f71b9129): 1p/2f on 5 arms, 1p/1f seg.
+- Regression (pglite/pg/embedded): chunks 21, page-window-chunk-reads 2, private-page-reads 25, rechunk-chunk-ids 2,
+  held-fence-cells 5, trust-tier-reads 30, hidden-edit-boundaries 5, link-reads 16; known-as-of-hidden-citation 1,
+  extract-timeline-member-privacy 20/38 (pglite/pg), all 0 fail. rust-parity-tally 8/8.
+- Perf, 1K pages citing a hidden page, member keyword search, pglite: base median 160.3/149 ms, fix 157/160.2 ms (noise).
+- Known gap: served arms skip around_chunk_id and assemble_evidence for remote callers (readWindowChunk and
+  resolveFrozenHits are not remote reads there; pre-existing L3 gap).
+- Over-drop classes: mixed chunk (hidden tail + public text); every chunk of a segmented page with any hidden block;
+  unlocatable chunk on a page with hidden blocks; transformed evidence text on such a page.
+- Master-port follow-up: port the resolver to master (not started).
+- NEXT: N3-4 as a new engine member matchTextsToWebsearch(texts, query) (SQL: to_tsvector(lang, gbrain_fts_input(t)) @@
+  websearch_to_tsquery(lang, q); Rust: to_tsvector_in + websearch_to_tsquery + ts_matches; wire like wordLexemes).
