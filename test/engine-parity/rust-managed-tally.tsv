@@ -222,7 +222,13 @@ test/engine-parity/hard-delete-holds.test.ts	3	0
 test/engine-parity/harness-consumer-stop.test.ts	3	0
 test/engine-parity/held-fact-folder-rule.test.ts	1	0
 test/engine-parity/held-fence-cells.test.ts	5	0
+test/engine-parity/hidden-citation-as-preview-as-of.test.ts	1	0
+test/engine-parity/hidden-citation-as-preview-contradictions.test.ts	2	0
+test/engine-parity/hidden-citation-as-preview-entity-reads.test.ts	3	0
+test/engine-parity/hidden-citation-as-preview-exact-chunks.test.ts	4	0
+test/engine-parity/hidden-citation-as-preview-page-body.test.ts	2	0
 test/engine-parity/hidden-citation-as-preview-reads.test.ts	6	0
+test/engine-parity/hidden-citation-as-preview-segmented-full.test.ts	1	0
 test/engine-parity/hidden-citation-bullet-forms.test.ts	8	0
 test/engine-parity/hidden-citation-chronicle.test.ts	3	0
 test/engine-parity/hidden-citation-chunks.test.ts	6	0
@@ -235,8 +241,12 @@ test/engine-parity/hidden-citation-explain-crag.test.ts	4	0
 test/engine-parity/hidden-citation-failed-segment-fallback.test.ts	4	0
 test/engine-parity/hidden-citation-keyword-count.test.ts	3	0
 test/engine-parity/hidden-citation-keyword-match.test.ts	2	0
+test/engine-parity/hidden-citation-negative-operator.test.ts	3	0
 test/engine-parity/hidden-citation-referrer-cut.test.ts	3	0
 test/engine-parity/hidden-citation-resolver-page-read.test.ts	5	0
+test/engine-parity/hidden-citation-saved-fact-cards.test.ts	4	0
+test/engine-parity/hidden-citation-saved-fact-ranking.test.ts	2	0
+test/engine-parity/hidden-citation-saved-fact-reads.test.ts	7	1
 test/engine-parity/hidden-citation-saved-facts-withheld.test.ts	4	0
 test/engine-parity/hidden-citation-saved-facts.test.ts	11	0
 test/engine-parity/hidden-citation-search-meta.test.ts	3	0
@@ -389,8 +399,10 @@ test/engine-parity/person-duplicates.test.ts	5	0
 test/engine-parity/plain-member-reads.test.ts	1	0
 test/engine-parity/plain-member-writes.test.ts	1	0
 test/engine-parity/privacy-hold-reply.test.ts	1	0
+test/engine-parity/private-fact-as-preview.test.ts	2	0
 test/engine-parity/private-page-reads.test.ts	25	0
 test/engine-parity/private-reads-remote.test.ts	5	0
+test/engine-parity/profile-as-preview-private.test.ts	0	1
 test/engine-parity/projection-drain-reads.test.ts	5	0
 test/engine-parity/projection-rebuild-steps.test.ts	14	0
 test/engine-parity/projection-reseal.test.ts	2	0
@@ -640,6 +652,8 @@ test/engine-parity/unowned-refusal-sites.test.ts	4	0
 test/engine-parity/unrestricted-caller-reads.test.ts	2	0
 test/engine-parity/unrestricted-fact-list-reads.test.ts	2	0
 test/engine-parity/unrestricted-member-page-reads.test.ts	1	0
+test/engine-parity/unsealed-chunk-as-preview.test.ts	3	0
+test/engine-parity/untrusted-reader-as-preview.test.ts	3	0
 test/engine-parity/valid-time-member-reads.test.ts	3	0
 test/engine-parity/vector-candidate-window.test.ts	2	0
 test/engine-parity/vector-options.test.ts	4	0

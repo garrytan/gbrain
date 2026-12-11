@@ -91,7 +91,13 @@ test/engine-parity/generation-write-parity.test.ts	served
 test/engine-parity/git-durability-credential.test.ts	served
 test/engine-parity/guest-note-save.test.ts	served
 test/engine-parity/harness-consumer-stop.test.ts	served
+test/engine-parity/hidden-citation-as-preview-as-of.test.ts	served
+test/engine-parity/hidden-citation-as-preview-contradictions.test.ts	served
+test/engine-parity/hidden-citation-as-preview-entity-reads.test.ts	served
+test/engine-parity/hidden-citation-as-preview-exact-chunks.test.ts	served
+test/engine-parity/hidden-citation-as-preview-page-body.test.ts	served
 test/engine-parity/hidden-citation-as-preview-reads.test.ts	served
+test/engine-parity/hidden-citation-as-preview-segmented-full.test.ts	served
 test/engine-parity/hidden-citation-bullet-forms.test.ts	served
 test/engine-parity/hidden-citation-chronicle.test.ts	served
 test/engine-parity/hidden-citation-core-memory.test.ts	served
@@ -101,8 +107,12 @@ test/engine-parity/hidden-citation-entity-names.test.ts	served
 test/engine-parity/hidden-citation-experts-contradictions.test.ts	served
 test/engine-parity/hidden-citation-explain-crag.test.ts	served
 test/engine-parity/hidden-citation-failed-segment-fallback.test.ts	served
+test/engine-parity/hidden-citation-negative-operator.test.ts	served
 test/engine-parity/hidden-citation-referrer-cut.test.ts	served
 test/engine-parity/hidden-citation-resolver-page-read.test.ts	served
+test/engine-parity/hidden-citation-saved-fact-cards.test.ts	served
+test/engine-parity/hidden-citation-saved-fact-ranking.test.ts	served
+test/engine-parity/hidden-citation-saved-fact-reads.test.ts	served
 test/engine-parity/hidden-citation-saved-facts-withheld.test.ts	served
 test/engine-parity/hidden-citation-saved-facts.test.ts	served
 test/engine-parity/hidden-citation-search-meta.test.ts	served
@@ -161,6 +171,8 @@ test/engine-parity/persistence-binding-reads.test.ts	served
 test/engine-parity/persistence-declaration.test.ts	served
 test/engine-parity/persistence.test.ts	served
 test/engine-parity/plain-member-writes.test.ts	served
+test/engine-parity/private-fact-as-preview.test.ts	served
+test/engine-parity/profile-as-preview-private.test.ts	served
 test/engine-parity/projection-drain-reads.test.ts	served
 test/engine-parity/projection-rebuild-steps.test.ts	served
 test/engine-parity/projection-reseal.test.ts	served
@@ -307,6 +319,8 @@ test/engine-parity/trust-reads.test.ts	served
 test/engine-parity/twin-merge-rows.test.ts	served
 test/engine-parity/unbound-claim.test.ts	served
 test/engine-parity/unowned-refusal-sites.test.ts	served
+test/engine-parity/unsealed-chunk-as-preview.test.ts	served
+test/engine-parity/untrusted-reader-as-preview.test.ts	served
 test/engine-parity/vector-options.test.ts	served
 test/engine-parity/versions-raw.test.ts	served
 test/engine-parity/wedged-reservation.test.ts	served
