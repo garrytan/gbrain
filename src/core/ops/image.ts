@@ -14,7 +14,7 @@ import { opError, type Operation } from './contract.ts';
 import { paramUse } from './op-fix.ts';
 import { withoutHiddenCitationHits } from '../search/evidence.ts';
 import { stampPageTrust } from '../eligibility/stamp.ts';
-import { worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
 import { resolveRequestedScope } from './context.ts';
 
 // --- v0.36 Phase 2: search_by_image (image-as-query) ---
@@ -172,8 +172,8 @@ const search_by_image: Operation = {
 
     // A remote reader gets what `query { image }` gives it: no citation bullet of a page it cannot read, and a trust label
     // on every hit. Filtered after the settle so the paid call is still metered; a filter error blocks the response.
-    // The trusted local caller (ctx.remote === false) keeps the rows as stored.
-    if (ctx.remote === false) return results;
+    // The trusted local caller keeps the rows as stored; a local --as preview gets them as the member's key does.
+    if (!appliesHiddenCitationPolicy(ctx)) return results;
     return stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, results), undefined, undefined, worldOnlyFacts(ctx.remote));
   },
   cliHints: { name: 'search-by-image' },
