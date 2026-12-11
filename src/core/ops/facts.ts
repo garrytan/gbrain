@@ -232,7 +232,7 @@ function packingArm<T>(candidates: T[], kept: T[], cost: (item: T) => number) {
  */
 async function quoteRecall<F extends { id: number; fact: string; source?: string | null }>(ctx: OperationContext, facts: F[],
   redacted: ReadonlyArray<Partial<F>>, results: SearchResult[], delivery: DeliveryMeta | undefined) {
-  if (ctx.remote === false) return { facts, withheld: false, results };
+  if (!(await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx)) return { facts, withheld: false, results };
   const recount = delivery ? { count: (text: string) => countEvidenceTokens(text, delivery.tokenizer), delivery } : undefined;
   const quoted = await quoteFacts(ctx.engine, facts.map((f, i) => ({ ...f, ...redacted[i] })), true).catch(() => null);
   return { facts: quoted ?? [], withheld: quoted === null && facts.length > 0, results: await quoteSearchRows(ctx.engine, results, { header: delivery?.date_header === true, recount, untrusted: true }) };
@@ -1143,7 +1143,7 @@ const delta: Operation = {
       includePrivate,
       maxEntities: PACK_DEFAULT_MAX_ENTITIES,
       eligibility: await resolveReadEligibility(ctx, { minTrust: p.min_trust }),
-      untrusted: ctx.remote !== false,
+      untrusted: (await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx),
     });
 
     // Pages arrive OLDEST first by (updated_at, slug), facts OLDEST first by

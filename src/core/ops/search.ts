@@ -130,8 +130,8 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   // #7156: the returned score follows the returned order.
   // GST-4961: `operatorMeetings` are the meeting rows verified as the operator's own notes; steps 1 and 2 and the budget leave them unquoted.
   results = neutralizeTranscriptRows(scoresFollowRank(results), evidence?.delivery.date_header === true, operatorMeetings);
-  // GST-687: a remote reader also gets rows below the owner's tier quoted (rows carry their stamped trust_tier here).
-  const untrusted = ctx.remote !== false;
+  // GST-687: a remote reader (or a --as preview) also gets rows below the owner's tier quoted (rows carry their stamped trust_tier here).
+  const untrusted = appliesHiddenCitationPolicy(ctx);
   // The shape is reported where it can vary: remote callers, or an explicit `fields`.
   const shown = ctx.remote !== false || p.fields !== undefined ? { rows } : {};
   // Stage timings are read last, after the returned rows are assembled (meta only, never content).
@@ -466,7 +466,7 @@ async function buildRetrievalResponseMeta(
     visible = kept;
   }
   // #8042: a lookup failure withholds saved_facts (degraded stage below) rather than return third-party text unquoted.
-  const quotedFacts = await quoteFacts(ctx.engine, visible, ctx.remote !== false).catch(() => null);
+  const quotedFacts = await quoteFacts(ctx.engine, visible, appliesHiddenCitationPolicy(ctx)).catch(() => null);
   const labelled = (quotedFacts ?? []).map(f => {
     const by = correctors(f).map(id => shownAs.get(id)).find(id => id !== undefined && id !== f.id);
     return stripCollapseColumns(by === undefined ? f : { ...f, corrected_by: by });

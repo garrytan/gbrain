@@ -10,7 +10,7 @@
 import type { Operation, OperationContext } from './contract.ts';
 import type { ChronicleTimelineRow, OntologyValue } from '../types.ts';
 import { readPolicyOpts, requireWritablePage, sourceScopeOpts } from './context.ts';
-import { currentCallerAccess, privateFactFilterForReader, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, currentCallerAccess, privateFactFilterForReader, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { factVisibilitySql } from '../access/member-facts.ts';
 import { NOT_CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -22,16 +22,17 @@ import { quoteFacts, quotePageText, quotesStored, unquoteAnyTranscriptText, unqu
 import { hasUnambiguousTranscriptLine, loadOperatorMeetingsByIds } from '../search/operator-meetings.ts';
 
 // ── Remote diary redaction (fail-closed) ─────────────────────────────────
-// The exact mechanism the ontology siblings use (`ctx.remote !== false` →
-// life/diary provenance is redacted; only strictly-local `remote: false`
-// sees it). A timeline row is diary-sourced when its depth page OR its
+// The exact mechanism the ontology siblings use (an untrusted reader,
+// `appliesHiddenCitationPolicy` → life/diary provenance is redacted; only the
+// trusted local caller sees it, and a `--as` preview is redacted as the
+// member's key is). A timeline row is diary-sourced when its depth page OR its
 // event page lives under life/diary/, or its `source` provenance
 // references a life/diary page.
 const DIARY_PREFIX = 'life/diary/';
 function redactDiaryTimeline<
   T extends { page_slug?: string | null; event_slug?: string | null; source?: string | null },
 >(ctx: OperationContext, rows: T[]): T[] {
-  if (ctx.remote === false) return rows;
+  if (!appliesHiddenCitationPolicy(ctx)) return rows;
   return rows.filter((r) =>
     !(r.page_slug ?? '').startsWith(DIARY_PREFIX) &&
     !(r.event_slug ?? '').startsWith(DIARY_PREFIX) &&
@@ -44,7 +45,7 @@ function redactDiaryTimeline<
 async function remoteTimeline(ctx: OperationContext, rows: ChronicleTimelineRow[]) {
   const quoted = await quoteTimelineRows(ctx, r => r.page_slug, redactDiaryTimeline(ctx, rows));
   const events = quoted.flatMap(r => (r.kind ? [Number(r.event_page_id)] : []));
-  if (ctx.remote === false || events.length === 0) return quoted;
+  if (!appliesHiddenCitationPolicy(ctx) || events.length === 0) return quoted;
   const pages = new Map((await ctx.engine.listPageQuoteTiers({ ids: [...new Set(events)] })).map(p => [Number(p.id), p]));
   // GST-4961: an event page that is a verified operator-authored meeting is quoted by its tier alone.
   const own = await loadOperatorMeetingsByIds(ctx.engine, [...pages.values()].filter(p => p.type === 'meeting').map(p => Number(p.id)));
@@ -57,7 +58,7 @@ async function remoteTimeline(ctx: OperationContext, rows: ChronicleTimelineRow[
 }
 /** #8384: ontology values a remote reader gets, each quoted by its fact's stored tier as recall quotes the fact (quoteFacts). */
 async function remoteOntology<V extends Pick<OntologyValue, 'value' | 'source' | 'fact_id'>>(ctx: OperationContext, values: V[]): Promise<Array<V & { quoted?: 'transcript' }>> {
-  if (ctx.remote === false || values.length === 0) return values;
+  if (!appliesHiddenCitationPolicy(ctx) || values.length === 0) return values;
   const facts = await quoteFacts(ctx.engine, values.map(v => ({ id: v.fact_id, fact: v.value, source: v.source })), true);
   return values.map((v, i) => facts[i]!.quoted ? { ...v, value: facts[i]!.fact, quoted: 'transcript' as const } : v);
 }
@@ -167,7 +168,7 @@ const chronicle_last_seen: Operation = {
     // Fail-closed diary redaction: when the evidence is a life/diary event
     // (or a life/diary page is queried AS the entity), remote callers get
     // the never-seen shape rather than a diary-derived sighting.
-    if (ctx.remote !== false &&
+    if (appliesHiddenCitationPolicy(ctx) &&
         ((res.last_event_slug ?? '').startsWith(DIARY_PREFIX) || String(p.entity).startsWith(DIARY_PREFIX))) {
       return { ...res, last_date: null, last_event_slug: null, days_ago: null };
     }
@@ -209,14 +210,14 @@ const ontology_get: Operation = {
       minConfidence: typeof p.min_confidence === 'number' ? p.min_confidence : undefined,
       includeQuarantined: p.include_quarantined === true,
       visibility: worldOnlyFacts(ctx.remote) ? ['world' as const] : undefined,
-      excludeDiary: ctx.remote !== false,
+      excludeDiary: appliesHiddenCitationPolicy(ctx),
       ...await readPolicyOpts(ctx),
     };
     // Facts keep the spelling they were written under, so every spelling the caller may mean is read, then resolved per dimension.
     const rows = resolveOntologyRows(await Promise.all(legacySpellings(String(p.entity)).map(slug => ctx.engine.getOntology(slug, read))));
     // Remote redaction: the visibility recall reads (worldOnlyFacts), resolved before
     // DISTINCT ON; never surface diary-sourced ontology to untrusted callers.
-    return ctx.remote !== false ? remoteOntology(ctx, rows.filter((r) => !(r.source ?? '').startsWith('life/diary/'))) : rows;
+    return appliesHiddenCitationPolicy(ctx) ? remoteOntology(ctx, rows.filter((r) => !(r.source ?? '').startsWith('life/diary/'))) : rows;
   },
   cliHints: { name: 'ontology', positional: ['entity'] },
 };
@@ -371,10 +372,10 @@ const ontology_conflicts: Operation = {
     const conflicts = await ctx.engine.findOntologyConflicts({
       minConfidence: typeof p.min_confidence === 'number' ? p.min_confidence : undefined,
       visibility: worldOnlyFacts(ctx.remote) ? ['world'] : undefined,
-      excludeDiary: ctx.remote !== false,
+      excludeDiary: appliesHiddenCitationPolicy(ctx),
       ...await readPolicyOpts(ctx),
     });
-    if (ctx.remote === false) return conflicts;
+    if (!appliesHiddenCitationPolicy(ctx)) return conflicts;
     // Remote: redact diary-sourced values; drop conflicts that no longer have
     // ≥2 distinct values once diary provenance is removed (no leak via conflicts).
     const kept = conflicts
@@ -412,7 +413,7 @@ const volunteer_chronicle: Operation = {
       days: typeof p.days === 'number' ? p.days : undefined,
       entities,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
-      remote: ctx.remote !== false,
+      remote: appliesHiddenCitationPolicy(ctx),
       ...await readPolicyOpts(ctx),
       ...await sourceMentionPolicy(ctx),
     });
