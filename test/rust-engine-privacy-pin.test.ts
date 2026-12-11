@@ -167,10 +167,10 @@ describe('the no-caller page policy PGLite renders, against privacy.rs', () => {
     expect(RUST, 'the page policy does not apply the owner-only page rule').toContain('owner_only.page_hidden(read, page, policy.owner_only)');
   });
 
-  test('the flags the member sends follow the rendering (honorAliases, entityPrivacy, ownerOnly)', () => {
+  test('the flags the member sends follow the rendering (honorAliases, entityPrivacy, ownerOnly)', async () => {
     // Outside an engine scope the rendering is the closed owner-only form, with aliases on and the privacy part present.
-    expect(storePagePolicy('searchKeyword', true)).toEqual({ honorAliases: true, entityPrivacy: true, ownerOnly: 'closed' });
-    expect(storePagePolicy('searchKeyword', false)).toBeUndefined();
+    expect(await storePagePolicy(null, 'searchKeyword', true)).toEqual({ honorAliases: true, entityPrivacy: true, ownerOnly: 'closed' });
+    expect(await storePagePolicy(null, 'searchKeyword', false)).toBeUndefined();
   });
 
   test('the store reads the lineage form under both member names (the trunk\'s fn and master\'s lineage)', () => {

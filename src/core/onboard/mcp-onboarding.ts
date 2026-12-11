@@ -99,10 +99,10 @@ export type OnboardClass = 'stale_chunks' | 'link_coverage' | 'timeline_coverage
 
 /** The calls each class may attach to. Every name is a catalogue op; each class reaches the verbs and starter surfaces. */
 export const ONBOARD_CALL_AFFINITY: Readonly<Record<OnboardClass, readonly string[]>> = {
-  stale_chunks: ['search', 'query', 'recall', 'context_pack'],
+  stale_chunks: ['search', 'query', 'recall'],
   link_coverage: ['get_backlinks', 'traverse_graph', 'entity'],
   timeline_coverage: ['get_timeline', 'entity', 'get_page'],
-  no_takes: ['think', 'takes_list', 'recall', 'context_pack'],
+  no_takes: ['think', 'takes_list', 'recall'],
 };
 
 /** `features_auto_fix` rides link-graph calls only; the embedding gap is `onboard_stale_chunks`. */
@@ -144,7 +144,23 @@ interface OnboardState {
 const fresh = (): OnboardState => ({ snapshot: null, firstRun: null, calls: 0, started: false, refreshing: null, idle: () => true, now: Date.now });
 let st: OnboardState = fresh();
 
-const optedOut = () => process.env.GBRAIN_NO_ONBOARD_NUDGE === '1';
+const envTruthy = (v: string | undefined): boolean => {
+  if (!v) return false;
+  const norm = v.trim().toLowerCase();
+  return norm === '1' || norm === 'true' || norm === 'yes' || norm === 'on';
+};
+
+const readProcessEnv = (): NodeJS.ProcessEnv => process.env;
+
+/** True when `GBRAIN_NO_ONBOARD_NUDGE` is set to a truthy value (1/true/yes/on). */
+export function isOnboardNudgeMuted(env?: NodeJS.ProcessEnv): boolean {
+  return envTruthy((env ?? readProcessEnv()).GBRAIN_NO_ONBOARD_NUDGE);
+}
+
+const optedOut = () => {
+  const env = readProcessEnv();
+  return isOnboardNudgeMuted(env) || envTruthy(env.GBRAIN_NON_INTERACTIVE);
+};
 
 async function cachePath(): Promise<string> {
   const { resolveBrainId } = await import('../brain-resolver.ts');

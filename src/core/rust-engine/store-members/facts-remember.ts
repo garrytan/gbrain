@@ -15,8 +15,8 @@ import { ACCESS_ID_RE } from '../../access/principals.ts';
 import type { ReplacementTargetRow } from '../../engine-sql/facts-trust.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refuseUnmodelledLineage, storeFloorPolicy, storeMemberReadPolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
-import { storeFloorPolicy, storeMemberReadPolicy } from './private-provenance.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 type Row = Record<string, unknown>;
@@ -52,6 +52,7 @@ export const readFactActivity: Member<'readFactActivity'> = async (brain, id, so
 export const readReplacementTarget: Member<'readReplacementTarget'> = async (brain, q) => {
   bigintId('readReplacementTarget', q.targetId);
   const excludePrivate = q.excludePrivate ? storeFloorPolicy('readReplacementTarget') : undefined;
+  await refuseUnmodelledLineage(brain, 'readReplacementTarget', excludePrivate);
   const row: Row | null = await storeCall({ member: 'readReplacementTarget', sourceId: q.sourceId }, () =>
     brain.readReplacementTarget({ targetId: q.targetId, sourceId: q.sourceId, excludePrivate, ownPage: q.ownPage ?? null, lock: q.lock ?? false }));
   return row ? (fact(row) as unknown as ReplacementTargetRow) : null;
@@ -63,12 +64,16 @@ export const readMemberPageWithdrawal: Member<'readMemberPageWithdrawal'> = asyn
   const memberId = q.identity.find(p => p.startsWith('member:'))?.slice(7);
   const denyOtherPages = q.owner && (!memberId || !ACCESS_ID_RE.test(memberId));
   const policy = storeMemberReadPolicy('readMemberPageWithdrawal', denyOtherPages ? { ...q, owner: false } : q);
+  // The owner-only refusals and the seeded-copy / comparison-stamp rule both live in refuseUnmodelledLineage, the
+  // same rule every other policy-scoped member follows (this used to hand-roll only the seeded-copy check).
+  await refuseUnmodelledLineage(brain, 'readMemberPageWithdrawal', policy);
   return storeCall({ member: 'readMemberPageWithdrawal', sourceId: q.sourceId }, () =>
     brain.readMemberPageWithdrawal({ sourceId: q.sourceId, visibility: q.visibility, fact: q.fact, entitySlug: q.entitySlug ?? null, page: q.page, owner: q.owner, policy, denyOtherPages }));
 };
 
 export const readClaimWithdrawal: Member<'readClaimWithdrawal'> = async (brain, q) => {
   const excludePrivate = q.excludePrivate ? storeFloorPolicy('readClaimWithdrawal') : undefined;
+  await refuseUnmodelledLineage(brain, 'readClaimWithdrawal', excludePrivate);
   return storeCall({ member: 'readClaimWithdrawal', sourceId: q.sourceId }, () =>
     brain.readClaimWithdrawal({ sourceId: q.sourceId, visibility: q.visibility, fact: q.fact, entitySlug: q.entitySlug ?? null, ownPage: q.ownPage ?? null, excludePrivate }));
 };
