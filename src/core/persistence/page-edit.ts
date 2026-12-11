@@ -352,7 +352,8 @@ function editTextSegments(run: string, remote: boolean, hiddenSources?: Readonly
   const out: Segment[] = [];
   let visible = '';
   const flush = () => { if (visible.length > 0) { out.push(text(visible)); visible = ''; } };
-  const piece = (from: number, to: number) => lines.slice(from, to).join('\n') + (to < lines.length ? '\n' : '');
+  // An empty interval (two hidden spans that touch, or one at the run's start) is no text, not a separator.
+  const piece = (from: number, to: number) => from >= to ? '' : lines.slice(from, to).join('\n') + (to < lines.length ? '\n' : '');
   let cursor = 0;
   for (const [from, to] of spans) {
     visible += piece(cursor, from);

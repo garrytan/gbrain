@@ -34,6 +34,8 @@ const SECTION_SECRET = 'canary-editpath-section-secret';
 
 const citation = (date: string, secret: string) => `- **${date}** | ${HIDDEN} — ${secret}`;
 const PARENT_BODY = `# Public\n\npublic alpha\n\n${citation('2026-01-05', SECRET)}\n  canary indented continuation line\n\npublic beta`;
+// Two hidden citation blocks with no line between them, then public text an unrelated edit rewrites.
+const ADJACENT_BODY = `# Adjacent\n\n${citation('2026-01-07', SECRET)}\n${citation('2026-01-08', SECRET)}\n  canary adjacent continuation\n\npublic alpha`;
 const SECTION_BODY = `# Section parent\n\nintro before section\n\n## Details\n\nsection body one\n\n${citation('2026-02-06', SECTION_SECRET)}\n\nsection body two\n`;
 const CHAT_BODY = `---\ntitle: Editpath chat\n---\n\n{"type": "tool_use", "id": "t1", "name": "demo_tool", "input": {"path": "x"}}\n\n${citation('2026-03-07', SECRET)}\n`;
 
@@ -117,6 +119,7 @@ for (const kind of testBackends()) {
     for (const slug of ['people/editpath-oracle-parent', 'people/editpath-preserve-parent', 'people/editpath-remote-edit-parent', 'people/editpath-reader-parent']) {
       await engine.putPage(slug, { type: 'person', title: 'Editpath parent', compiled_truth: PARENT_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     }
+    await engine.putPage('people/editpath-adjacent-parent', { type: 'person', title: 'Editpath adjacent parent', compiled_truth: ADJACENT_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await engine.putPage('people/editpath-section-parent', { type: 'person', title: 'Editpath section parent', compiled_truth: SECTION_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await engine.putPage('notes/editpath-chat', { type: 'chat', title: 'Editpath chat', compiled_truth: CHAT_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
   }, 240_000);
@@ -159,6 +162,15 @@ for (const kind of testBackends()) {
     expect(edited.after).not.toContain(SECRET);
     expect(edited.content).toContain(citation('2026-01-05', SECRET));
     expect(edited.content).toContain('ALPHA');
+  }, 120_000);
+
+  test(`an edit elsewhere keeps adjacent hidden citation blocks byte for byte (${kind})`, async () => {
+    const snap = await snapshotOf(engine, 'people/editpath-adjacent-parent');
+    const edits = [{ old_text: 'public alpha', new_text: 'ALPHA' }];
+    const whole = applyPageEdits(snap.page, snap.tags, true, edits);
+    const hidden = applyPageEdits(snap.page, snap.tags, true, edits, undefined, undefined, undefined, new Set([HIDDEN]));
+    expect(hidden.content).toBe(whole.content);
+    expect(hidden.content).toContain(`${citation('2026-01-07', SECRET)}\n${citation('2026-01-08', SECRET)}\n`);
   }, 120_000);
 
   test(`old_text never matches into the hidden citation bytes (${kind})`, async () => {
