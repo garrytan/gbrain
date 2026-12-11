@@ -224,14 +224,21 @@ export async function openSegmentedBody(engine: BrainEngine, opts: { pageId: num
   };
 }
 
-/** Each region's stored text (or one region's), its rows joined in order: a line a forced cut splits parses whole. */
+/**
+ * Each region's stored text (or one region's), its rows joined in order: a line a forced cut splits parses whole. A
+ * row with bytes whose segment text the read did not return throws: its callers scan the text for hidden citation
+ * blocks, and a region with a hole would read as clear.
+ */
 export async function segmentedRegionTexts(engine: Pick<BrainEngine, 'readSegmentTexts'>, body: SegmentedBody, only?: BodyRegion): Promise<string[]> {
   const rows = body.rows.filter(r => !only || r.region === only);
   const texts = await engine.readSegmentTexts(body.sourceId, rows.map(r => r.sha256));
   const regions = new Map<BodyRegion, Uint8Array[]>();
   for (const r of rows) {
     const parts = regions.get(r.region) ?? [];
-    parts.push(texts.get(Buffer.from(r.sha256).toString('hex')) ?? new Uint8Array());
+    const hex = Buffer.from(r.sha256).toString('hex');
+    const text = texts.get(hex);
+    if (!text && r.byteLen > 0) throw new Error(`Segment text ${hex} of page ${body.pageId} is missing.`);
+    parts.push(text ?? new Uint8Array());
     regions.set(r.region, parts);
   }
   return [...regions.values()].map(parts => Buffer.concat(parts).toString('utf8'));
