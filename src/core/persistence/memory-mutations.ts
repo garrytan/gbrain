@@ -349,6 +349,7 @@ function callerCanReadWriteSource(ctx: OperationContext, sourceId: string): bool
     if (!hasScope(auth.scopes, 'read')) return false;
     if (auth.allowedOperations != null && !auth.allowedOperations.includes('recall')) return false;
   }
+  if (currentCallerAccess().actor && !auth?.attest?.ops.includes('recall')) return false;
   try {
     const scope = federatedSearchScope(ctx, sourceId);
     if (scope.sourceIds) return scope.sourceIds.includes(sourceId);

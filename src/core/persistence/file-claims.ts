@@ -68,8 +68,12 @@ export async function findLiveFileClaimants(engine: Pick<BrainEngine, 'readSourc
       let canonicalCandidate: string;
       try { canonicalCandidate = realpathSync(candidatePath); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          if (target.absent && absentCanonicalPath(candidatePath) === canonicalPath) claimants.push({ id: Number(candidate.id), slug: candidate.slug });
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || (target.absent && code === 'ENAMETOOLONG')) {
+          const abs = target.absent ? absentCanonicalPath(candidatePath) : null;
+          if (abs !== null && (abs === canonicalPath || ((process.platform === 'darwin' || process.platform === 'win32') && abs.normalize('NFC').toLowerCase() === canonicalPath.normalize('NFC').toLowerCase()))) {
+            claimants.push({ id: Number(candidate.id), slug: candidate.slug });
+          }
           continue;
         }
         throw opError('source_changed', 'A candidate canonical file origin could not be verified.',
@@ -80,4 +84,14 @@ export async function findLiveFileClaimants(engine: Pick<BrainEngine, 'readSourc
     if (candidates.length < 100) return claimants;
     afterId = Number(candidates[candidates.length - 1]!.id);
   }
+}
+
+/** #11404: check live recorded claimants for an absent overlong path before allowing destructive owner purge. */
+export async function findAbsentOverlongClaimants(
+  engine: Pick<BrainEngine, 'readSourceMaxPageId' | 'listFileClaimCandidates'>,
+  opts: Omit<FileClaimTarget, 'canonicalPath' | 'absent'>,
+): Promise<{ target: FileClaimTarget; claimants: FileClaimant[] } | null> {
+  const target: FileClaimTarget = { ...opts, canonicalPath: absentCanonicalPath(opts.path), absent: true };
+  const claimants = await findLiveFileClaimants(engine, target);
+  return claimants.length ? { target, claimants } : null;
 }

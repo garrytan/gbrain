@@ -30,6 +30,12 @@ import { buildAmbientWritebackSection } from '../src/core/facts/writeback-instru
 import { buildMcpInstructions } from '../src/mcp/instructions.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { linkMember } from '../src/core/access/actor.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../src/core/facts/audit-sources.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -447,7 +453,181 @@ for (const backend of testBackends()) describe(`[${backend}] #11411: remember cr
       });
       expect(rOpDiff.status).toBe('inserted');
       expect(opDiff.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      // #1 (Astra p3): attested write credential with read scope + attest.ops=['remember'] (NO 'recall') must NOT disclose a member's private fact.
+      const aliceMember = 'alice-example';
+      const aliceExt = 'U0ALICE11411';
+      await addMember(ctx.engine, aliceMember);
+      await linkMember(ctx.engine, aliceMember, 'qm', aliceExt);
+      const oauth = new GBrainOAuthProvider({ sql: sqlQueryForEngine(ctx.engine), transaction: fn => ctx.engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      const cNoRecall = await oauth.registerClientManual('qm-norecall-' + randomUUID().slice(0, 8), ['client_credentials'], 'read write', [], 'default');
+      await bindCredential(ctx.engine, { kind: 'client', id: cNoRecall.clientId }, { attestActor: 'qm', attestOps: ['remember'] });
+      const cWithRecall = await oauth.registerClientManual('qm-withrecall-' + randomUUID().slice(0, 8), ['client_credentials'], 'read write', [], 'default');
+      await bindCredential(ctx.engine, { kind: 'client', id: cWithRecall.clientId }, { attestActor: 'qm', attestOps: ['remember', 'recall'] });
+      const attestedClaim = 'Member prefers quiet morning focus blocks before 10am.';
+      const attestedAccess = {
+        identity: [`member:${aliceMember}`],
+        audience: [`member:${aliceMember}`],
+        audienceIdentities: [],
+        actor: { system: 'qm', external_id: aliceExt, member: aliceMember },
+        privateReadableSources: [],
+        hidePrivate: true,
+        restricted: true,
+      };
+      const seedAttested = withNotices(ctx, {
+        remote: true,
+        auth: {
+          token: 'fixture',
+          clientId: cWithRecall.clientId,
+          principal: { kind: 'oauth_client', id: cWithRecall.clientId },
+          scopes: ['read', 'write'],
+          attest: { system: 'qm', ops: ['remember', 'recall'], sources: null },
+          sourceId: 'default',
+        },
+      });
+      const rSeedAtt = await withCallerAccess(attestedAccess, () =>
+        callOp(seedAttested.ctx, 'remember', {
+          fact: attestedClaim,
+          entity: 'people/alice-private-a',
+          visibility: 'private',
+          kind: 'preference',
+          provenance: 'attested seed session, 2026-12-10',
+        }),
+      );
+      expect(rSeedAtt.status).toBe('inserted');
+
+      const noRecallAttested = withNotices(ctx, {
+        remote: true,
+        auth: {
+          token: 'fixture',
+          clientId: cNoRecall.clientId,
+          principal: { kind: 'oauth_client', id: cNoRecall.clientId },
+          scopes: ['read', 'write'],
+          attest: { system: 'qm', ops: ['remember'], sources: null },
+          sourceId: 'default',
+        },
+      });
+      const rAttNoRecall = await withCallerAccess(attestedAccess, () =>
+        callOp(noRecallAttested.ctx, 'remember', {
+          fact: attestedClaim,
+          entity: 'people/alice-private-b',
+          visibility: 'private',
+          kind: 'preference',
+          provenance: 'attested session without recall, 2026-12-10',
+        }),
+      );
+      expect(rAttNoRecall.status).toBe('inserted');
+      expect(noRecallAttested.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      // Attested credential WITH 'recall' in attest.ops DOES receive the notice on their own member page.
+      const withRecallAttested = withNotices(ctx, {
+        remote: true,
+        auth: {
+          token: 'fixture',
+          clientId: cWithRecall.clientId,
+          principal: { kind: 'oauth_client', id: cWithRecall.clientId },
+          scopes: ['read', 'write'],
+          attest: { system: 'qm', ops: ['remember', 'recall'], sources: null },
+          sourceId: 'default',
+        },
+      });
+      const rAttWithRecall = await withCallerAccess(attestedAccess, () =>
+        callOp(withRecallAttested.ctx, 'remember', {
+          fact: attestedClaim,
+          entity: 'people/alice-private-c',
+          visibility: 'private',
+          kind: 'preference',
+          provenance: 'attested session with recall, 2026-12-10',
+        }),
+      );
+      expect(rAttWithRecall.status).toBe('inserted');
+      expect(withRecallAttested.notices.filter(n => n.code === 'cross_entity_duplicate')).toHaveLength(1);
+
     }, { databaseUrl });
+  }, 120_000);
+
+  test('excludes superseded_by rows and read-time slot-ended rows, and scans past >5 operator-colliding rows', async () => {
+    const supersededClaim = 'Legacy billing cadence is quarterly.';
+    const oldEmployerFact = 'Works at Acme Example as staff engineer.';
+    await managedBrain(async ({ ctx }) => {
+      // Superseded row (superseded_by IS NOT NULL with expired_at/valid_until NULL) must NOT trigger duplicate notice.
+      const supCheck = withNotices(ctx, { remote: false });
+      const rSup = await callOp(supCheck.ctx, 'remember', {
+        fact: supersededClaim,
+        entity: 'orgs/other-sup-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'local session, 2026-12-10',
+      });
+      expect(rSup.status).toBe('inserted');
+      expect(supCheck.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      // Read-time slot-ended row (employer changed from Acme to Globex, valid_until stays NULL) must NOT trigger duplicate notice.
+      const slotEndCheck = withNotices(ctx, { remote: false });
+      const rSlotEnd = await callOp(slotEndCheck.ctx, 'remember', {
+        fact: oldEmployerFact,
+        entity: 'people/other-slot-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'local session, 2026-12-10',
+      });
+      expect(rSlotEnd.status).toBe('inserted');
+      expect(slotEndCheck.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      // Five newer same-fingerprint rows with opposite operator (>) must NOT shadow an older exact (<) match.
+      const rOldLt = await callOp(ctx, 'remember', {
+        fact: 'Trigger alarm when latency < 42.',
+        entity: 'projects/lat-target-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'local session, 2026-12-10',
+      });
+      expect(rOldLt.status).toBe('inserted');
+      for (let i = 1; i <= 5; i++) {
+        await callOp(ctx, 'remember', {
+          fact: 'Trigger alarm when latency > 42.',
+          entity: `projects/lat-gt-${i}-example`,
+          visibility: 'world',
+          kind: 'fact',
+          provenance: 'local session, 2026-12-10',
+        });
+      }
+      const shadowCheck = withNotices(ctx, { remote: false });
+      const rNewLt = await callOp(shadowCheck.ctx, 'remember', {
+        fact: 'Trigger alarm when latency < 42.',
+        entity: 'projects/lat-new-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'local session, 2026-12-10',
+      });
+      expect(rNewLt.status).toBe('inserted');
+      const shadowNotices = shadowCheck.notices.filter(n => n.code === 'cross_entity_duplicate');
+      expect(shadowNotices).toHaveLength(1);
+      expect(shadowNotices[0]!.why).toContain(`fact #${rOldLt.id}`);
+    }, {
+      databaseUrl,
+      setup: async ({ engine }) => {
+        const [supNew] = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, trust_tier)
+           VALUES ('default', 'orgs/sup-example', 'Updated billing cadence is annual.', 'fact', 'world', 'remember', 'owner') RETURNING id`,
+        );
+        await engine.executeRaw(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, trust_tier, superseded_by)
+           VALUES ('default', 'orgs/sup-example', $1, 'fact', 'world', 'remember', 'owner', $2)`,
+          [supersededClaim, supNew!.id],
+        );
+        await engine.executeRaw(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, trust_tier, dimension, value, value_hash, valid_from)
+           VALUES ('default', 'people/slot-example', $1, 'fact', 'world', $2, 'owner', 'employer', 'Acme Example', md5('acme example'), '2024-01-01T00:00:00Z')`,
+          [oldEmployerFact, `${CONVERSATION_FACTS_SOURCE_PREFIX}:meetings/chat-a`],
+        );
+        await engine.executeRaw(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, trust_tier, dimension, value, value_hash, valid_from)
+           VALUES ('default', 'people/slot-example', 'Joined Globex Example as staff engineer.', 'fact', 'world', $1, 'owner', 'employer', 'Globex Example', md5('globex example'), '2025-06-01T00:00:00Z')`,
+          [`${CONVERSATION_FACTS_SOURCE_PREFIX}:meetings/chat-b`],
+        );
+      },
+    });
   }, 120_000);
 });
 

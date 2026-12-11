@@ -124,18 +124,29 @@ export async function headBlob(root: string, path: string, signal?: AbortSignal)
   return quiet(gitRead(root, ['rev-parse', '--verify', '--quiet', `HEAD:./${relative(root, path).split(sep).join('/')}`], signal), signal);
 }
 
+const HEAD_ABSENT_TIMEOUT_MS = 3_000;
+
 /**
  * #11404: fail-closed check for whether `path` (inside `root`) is absent from `HEAD`.
- * Returns `true` only when `git ls-tree -r HEAD -- :(literal)<rel>` exits 0 with empty stdout;
- * returns `false` when HEAD tracks the path or when git cannot be queried reliably.
+ * Compares against `git ls-tree -r -z --name-only HEAD` using both exact and NFC case-folded
+ * matching so case-insensitive / NFD-normalizing filesystems (APFS) never treat a HEAD-tracked
+ * alias as absent. Bounded by a short timeout and fails closed on any git error.
  */
 export async function isHeadPathAbsent(root: string, path: string, signal?: AbortSignal): Promise<boolean> {
   const rawRel = relative(root, path);
   if (!rawRel || rawRel === '.' || relativeEscapesRoot(rawRel)) return false;
   const rel = rawRel.split(sep).join('/');
+  const normTarget = rel.normalize('NFC').toLowerCase();
+  const timer = AbortSignal.timeout(HEAD_ABSENT_TIMEOUT_MS);
+  const effective = signal ? AbortSignal.any([signal, timer]) : timer;
   try {
-    const out = await gitRead(root, ['ls-tree', '-r', 'HEAD', '--', `:${'(literal)'}${rel}`], signal);
-    return out.trim().length === 0;
+    const out = await gitRead(root, ['ls-tree', '-r', '-z', '--name-only', 'HEAD'], effective);
+    if (!out) return true;
+    for (const entry of out.split('\0')) {
+      if (!entry) continue;
+      if (entry === rel || entry.normalize('NFC').toLowerCase() === normTarget) return false;
+    }
+    return true;
   } catch (error) {
     if (signal?.aborted) throw error;
     return false;

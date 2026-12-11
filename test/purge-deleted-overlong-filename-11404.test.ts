@@ -19,7 +19,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { OperationError } from '../src/core/ops/contract.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import {
   nativeFileTarget,
   resolveDeleteFileTarget,
@@ -204,6 +206,73 @@ for (const backend of testBackends()) describe(`[${backend}] #11404: purge-delet
       rmSync(outside, { recursive: true, force: true });
     }
   }, 120_000);
+
+  test('refuses explicit owner purge when another live page shares the same absent overlong origin, while retention purge removes DB-only without content tombstones', async () => {
+    const victimSlug = 'notes/cjk-shared-victim-11404';
+    const survivorSlug = 'notes/cjk-shared-survivor-11404';
+    await managedBrain(async ({ engine, ctx }) => {
+      // Explicit owner --purge must refuse with source_changed / shared_origin so it writes no source-wide content tombstones.
+      const victimSnap = await engine.readPageSnapshot(victimSlug, { sourceId: 'default', includeDeleted: true });
+      let caught: unknown;
+      try {
+        await operationsByName.delete_page!.handler(ctx, {
+          request_id: randomUUID(),
+          slug: victimSlug,
+          expected_revision: victimSnap!.revision,
+          purge: true,
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(OperationError);
+      expect((caught as OperationError).code).toBe('source_changed');
+      expect((caught as OperationError).message).toContain('shared with another live page');
+
+      const stillThere = await engine.executeRaw(
+        `SELECT slug FROM pages WHERE source_id = 'default' AND slug IN ($1, $2) ORDER BY slug`,
+        [survivorSlug, victimSlug],
+      );
+      expect(stillThere).toHaveLength(2);
+
+      // Retention purge of that shared-origin tombstone removes the tombstone DB-only and leaves the survivor intact.
+      const res = await purgeDeletedPagesCoordinated(engine, 72, { allowBulkPurge: true });
+      expect(res.blocked).toEqual([]);
+      expect(res.count).toBe(1);
+      expect(res.slugs).toEqual([victimSlug]);
+
+      const afterRetention = await engine.executeRaw<{ slug: string }>(
+        `SELECT slug FROM pages WHERE source_id = 'default' AND slug IN ($1, $2)`,
+        [survivorSlug, victimSlug],
+      );
+      expect(afterRetention.map(r => r.slug)).toEqual([survivorSlug]);
+    }, {
+      databaseUrl,
+      setup: async ({ engine, root }) => {
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        await engine.putPage(survivorSlug, {
+          type: 'note',
+          title: 'CJK Shared Survivor',
+          compiled_truth: 'Shared content body that must not be tombstoned.',
+          timeline: '',
+          source_path: OVERLONG_REL,
+        }, { sourceId: 'default' });
+        await engine.putPage(victimSlug, {
+          type: 'note',
+          title: 'CJK Shared Victim',
+          compiled_truth: 'Shared content body that must not be tombstoned.',
+          timeline: '',
+        }, { sourceId: 'default' });
+        await engine.executeRaw(
+          `UPDATE pages SET source_path = $1 WHERE source_id = 'default' AND slug = $2`,
+          [OVERLONG_REL, survivorSlug],
+        );
+        await engine.executeRaw(
+          `UPDATE pages SET deleted_at = now() - interval '96 hours', source_path = $1 WHERE source_id = 'default' AND slug = $2`,
+          [OVERLONG_REL, victimSlug],
+        );
+      },
+    });
+  }, 120_000);
 });
 
 describe('#11404: isHeadPathAbsent fail-closed git check', () => {
@@ -219,7 +288,14 @@ describe('#11404: isHeadPathAbsent fail-closed git check', () => {
       execFileSync('git', ['add', '.'], { cwd: repo });
       execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo });
 
+      writeFileSync(join(repo, 'notes', 'cafe\u0301.md'), 'nfd\n');
+      execFileSync('git', ['add', '.'], { cwd: repo });
+      execFileSync('git', ['commit', '-q', '-m', 'nfd'], { cwd: repo });
+
       expect(await isHeadPathAbsent(repo, join(repo, 'notes', 'tracked[1].md'))).toBe(false);
+      // Case-insensitive and Unicode NFC/NFD aliases must fail closed as tracked (not absent) for APFS safety.
+      expect(await isHeadPathAbsent(repo, join(repo, 'Notes', 'TRACKED[1].md'))).toBe(false);
+      expect(await isHeadPathAbsent(repo, join(repo, 'notes', 'caf\u00e9.md'))).toBe(false);
       expect(await isHeadPathAbsent(repo, join(repo, OVERLONG_REL))).toBe(true);
       // Fail-closed when directory is not a valid git repository (transient/broken git error).
       expect(await isHeadPathAbsent(nonGit, join(nonGit, OVERLONG_REL))).toBe(false);
