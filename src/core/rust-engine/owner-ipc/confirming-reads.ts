@@ -295,6 +295,11 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listPendingPeoplePromotions',
   'selectClaimableEffect',
   'readMirrorGateRows',
+  // Part 8.6: the take grade cache, nudge log, proposal queue and take reads are SELECTs only, with the local scope.
+  'listLatestTakeGrades', 'readTakeGrade', 'readLiveTakePage', 'listWaveAppliedTakeIds', 'listTakeNudges',
+  'listPendingTakeProposals', 'readTakeProposal', 'readStrandedTakeProposalClaim', 'takeProposalCached',
+  'listRejectedTakeProposalClaims', 'listTakeProposalTombstones', 'listProposeTakesCandidatePages',
+  'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'listTakePreimages', 'readTakePreimages',
 ]);
 
 const page = 'getPage for that slug and source';
@@ -750,6 +755,21 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   releasePeoplePromotionLease: 'operator inspection required',
   settleNoopEmbeddingRows: 'operator inspection required',
   lockNoopEmbeddingWindow: 'operator inspection required',
+
+  // Part 8.6: the take grade cache, a calibration wave's undo, the nudge log and the proposal queue.
+  insertTakeGrade: 'readTakeGrade for that key',
+  deleteTakeGrade: 'readTakeGrade for that key',
+  revertWaveTakeResolutions: 'listTakes for the takes of that wave',
+  unapplyWaveTakeGrades: 'listWaveAppliedTakeIds for that wave',
+  insertTakeNudge: 'listTakeNudges for that source and the take or proposal the call named (look for that pattern and wave, fired since the call began)',
+  purgeTakeNudgesByWave: 'nothing: it deletes only that wave\'s rows, so running it again deletes nothing more',
+  claimTakeProposal: 'readTakeProposal for that proposal',
+  releaseTakeProposalClaim: 'readTakeProposal for that proposal',
+  setTakeProposalPromotedRow: 'readTakeProposal for that proposal',
+  rejectTakeProposal: 'readTakeProposal for that proposal',
+  insertTakeProposal: 'nothing: a proposal whose claim is already stored under its page key (source, page, content hash, prompt version, claim) is skipped, so running it again adds no row (the id the first call returned is not returned again)',
+  deleteTakeProposalTombstones: 'listTakeProposalTombstones for that source',
+  writeOpCheckpointDoc: 'readOpCheckpointDoc for that checkpoint',
 };
 
 /**

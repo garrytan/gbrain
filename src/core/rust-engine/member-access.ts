@@ -339,6 +339,12 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readPendingWriteReceipt', 'listFactsToRetireFromPage',
   'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget',
   'readFactForForget', 'readWriteRequest', 'countPageVersionRows', 'readSourceMembership',
+  // Part 8.6 served reads: the take grade cache, the nudge log, the proposal queue and the takes the generation adapter reads.
+  'listLatestTakeGrades', 'readTakeGrade', 'readLiveTakePage', 'listWaveAppliedTakeIds', 'listTakeNudges',
+  'listPendingTakeProposals', 'readTakeProposal', 'readStrandedTakeProposalClaim', 'takeProposalCached',
+  'listRejectedTakeProposalClaims', 'listTakeProposalTombstones', 'listProposeTakesCandidatePages',
+  'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'listTakePreimages', 'readTakePreimages',
+  'findTakeId', 'readLivePageIdBySlug',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
@@ -558,6 +564,10 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
   'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
   'detachFenceRowFacts', 'setTakeSupersededBy',
+  // Part 8.6 served writes: the take grade cache, a calibration wave's undo, the nudge log and the proposal queue.
+  'insertTakeGrade', 'deleteTakeGrade', 'revertWaveTakeResolutions', 'unapplyWaveTakeGrades', 'purgeTakeNudgesByWave',
+  'insertTakeNudge', 'claimTakeProposal', 'releaseTakeProposalClaim', 'setTakeProposalPromotedRow', 'rejectTakeProposal',
+  'insertTakeProposal', 'deleteTakeProposalTombstones', 'writeOpCheckpointDoc',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */
