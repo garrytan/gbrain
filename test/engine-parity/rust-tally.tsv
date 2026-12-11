@@ -222,12 +222,12 @@ test/engine-parity/hard-delete-holds.test.ts	3	0
 test/engine-parity/harness-consumer-stop.test.ts	3	0
 test/engine-parity/held-fact-folder-rule.test.ts	1	0
 test/engine-parity/held-fence-cells.test.ts	5	0
-test/engine-parity/hidden-citation-chunks.test.ts	4	0
+test/engine-parity/hidden-citation-chunks.test.ts	6	0
 test/engine-parity/hidden-citation-keyword-count.test.ts	3	0
 test/engine-parity/hidden-citation-keyword-match.test.ts	2	0
-test/engine-parity/hidden-citation-segment-fallback.test.ts	11	0
-test/engine-parity/hidden-citation-surfaces.test.ts	4	0
-test/engine-parity/hidden-edit-boundaries.test.ts	4	0
+test/engine-parity/hidden-citation-segment-fallback.test.ts	12	0
+test/engine-parity/hidden-citation-surfaces.test.ts	7	0
+test/engine-parity/hidden-edit-boundaries.test.ts	7	0
 test/engine-parity/hidden-exact-identity.test.ts	10	0
 test/engine-parity/hidden-refusals-2.test.ts	12	0
 test/engine-parity/hidden-refusals.test.ts	5	0
