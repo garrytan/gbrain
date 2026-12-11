@@ -16,6 +16,13 @@ const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 const FRONTMATTER_DATE_RE = /^[ \t]*date:[ \t]*["']?(\d{4}-\d{2}-\d{2})(?:$|[\s"'T])/m;
 
 const WEEKDAY_RE = /(?:\b(last|previous|prior|past|next|coming|upcoming|this|by|until|before|due)\s+)?\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)s?\b/g;
+const MONTH_NAME_SRC = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?';
+const EXPLICIT_DATE_AFTER_RE = new RegExp(
+  `^[ \\t]*(?:,[ \\t]*|\\([ \\t]*)?(?:${MONTH_NAME_SRC}[ \\t]+\\d{1,2}(?:st|nd|rd|th)?\\b|\\d{1,2}(?:st|nd|rd|th)?[ \\t]+(?:of[ \\t]+)?${MONTH_NAME_SRC}\\b|\\d{4}-\\d{2}-\\d{2}\\b|\\d{1,2}[/-]\\d{1,2}(?:[/-]\\d{2,4})?\\b)`,
+);
+const EXPLICIT_DATE_BEFORE_RE = new RegExp(
+  `(?:\\b${MONTH_NAME_SRC}[ \\t]+\\d{1,2}(?:st|nd|rd|th)?(?:,[ \\t]*\\d{4})?|\\b\\d{1,2}(?:st|nd|rd|th)?[ \\t]+(?:of[ \\t]+)?${MONTH_NAME_SRC}(?:[ \\t]+\\d{4})?|\\b\\d{4}-\\d{2}-\\d{2}|\\b\\d{1,2}[/-]\\d{1,2}(?:[/-]\\d{2,4})?)[ \\t]*(?:,[ \\t]*|\\([ \\t]*)?$`,
+);
 const PAST_MODS = new Set(['last', 'previous', 'prior', 'past']);
 const FUTURE_MODS = new Set(['next', 'coming', 'upcoming']);
 const DEADLINE_MODS = new Set(['by', 'until', 'before', 'due']);
@@ -102,6 +109,9 @@ export function resolvedRelativeDates(text: string, anchorMs: number): string[] 
 
   const dow = new Date(anchorMs).getUTCDay();
   for (const m of lower.matchAll(WEEKDAY_RE)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    if (EXPLICIT_DATE_AFTER_RE.test(lower.slice(end)) || EXPLICIT_DATE_BEFORE_RE.test(lower.slice(0, start))) continue;
     const mod = m[1] ?? '';
     const targetDow = WEEKDAYS.indexOf(m[2]);
     const ahead = ((targetDow - dow + 6) % 7) + 1;
@@ -115,8 +125,7 @@ export function resolvedRelativeDates(text: string, anchorMs: number): string[] 
     } else if (mod === 'this' && targetDow === dow) {
       offsets.add(0);
     } else {
-      const start = m.index ?? 0;
-      const { before, after } = clausePartsAround(lower, start, start + m[0].length);
+      const { before, after } = clausePartsAround(lower, start, end);
       if (PROSPECTIVE_RE.test(before)) offsets.add(ahead);
       else if (hasPastVerb(before)) offsets.add(behind);
       else if (PROSPECTIVE_RE.test(after)) offsets.add(ahead);

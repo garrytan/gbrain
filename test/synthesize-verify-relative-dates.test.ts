@@ -6,6 +6,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { groundSource, unsupportedNumericClaims, verifyBody } from '../src/core/cycle/synthesize-verify.ts';
+import { resolvedRelativeDates } from '../src/core/cycle/synthesize-verify-relative-dates.ts';
 
 // 2026-03-09 is a Monday.
 const futureSrc = groundSource('conversations/2026-03-09-sync.txt', 'Alex: the budget review is due Friday.');
@@ -153,5 +154,26 @@ describe('speaker attribution for resolved relative dates', () => {
 
     const sameDayThis = groundSource('conversations/2026-03-12-sync.txt', 'Alex: we shipped this Thursday.');
     expect(unsupportedNumericClaims('Shipped 2026-03-12.', [sameDayThis])).toEqual([]);
+  });
+
+  test('explicitly dated weekdays do not invent spurious relative dates', () => {
+    const anchor = Date.UTC(2026, 2, 9);
+    expect(resolvedRelativeDates('The review is on Friday, March 6.', anchor)).toEqual([]);
+    expect(resolvedRelativeDates('The review was on March 6 (Friday).', anchor)).toEqual([]);
+    expect(resolvedRelativeDates('Shipped Friday, 6th of March.', anchor)).toEqual([]);
+    expect(resolvedRelativeDates('Audit ran Friday, 2026-03-06.', anchor)).toEqual([]);
+    expect(resolvedRelativeDates('On 2026-03-06, Friday, we closed.', anchor)).toEqual([]);
+    expect(resolvedRelativeDates('Friday may be busy for the launch.', anchor)).toEqual(['2026-03-13']);
+
+    const src = groundSource(
+      'conversations/2026-03-09-sync.txt',
+      'User: The review is on Friday, March 6.',
+    );
+    expect(unsupportedNumericClaims('The review is on 2026-03-13.', [src])).toEqual(['2026-03-13']);
+    const fabricated = verifyBody('The review is on 2026-03-13.', [src]);
+    expect(fabricated.quarantined).toHaveLength(1);
+    expect(unsupportedNumericClaims('The review is on 2026-03-06.', [src])).toEqual([]);
+    const actual = verifyBody('The review is on 2026-03-06.', [src]);
+    expect(actual.quarantined).toEqual([]);
   });
 });
