@@ -59,6 +59,12 @@ export interface WriteAuthority {
   takesHolders?: string[] | null;
   /** Actual holders touched by a published take mutation; retained after intent compaction. */
   takeHoldersUsed?: string[];
+  /**
+   * The member id the caller snapshot named at admission (null when it named none), for a legacy-token or OAuth-client
+   * principal. Publication re-resolves the credential's live member and refuses a request admitted under a member the
+   * credential is no longer bound to (`assertStoredMemberLive`).
+   */
+  admissionMember?: string | null;
 }
 /** GST-2492: the slug a write is authorized as: a held remember's entity in place of the holding page, else the page itself. */
 export function authorizedSlug(authority: Pick<WriteAuthority, 'heldFor'>, slug: string): string {
