@@ -130,7 +130,7 @@ export async function publishFenceGeneration(tx: BrainEngine, request: FenceGene
     if (request.read.state === 'parsed') await clearFenceHold(tx, key);
     return { state: 'unchanged' };
   }
-  await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [generationKeyLock(key)]);
+  await tx.lockGenerationKey(generationKeyLock(key));
   const live = await readLiveGeneration(tx, key);
   const input = fenceInput(request.read);
   const setHash = itemSetHash(request.items);

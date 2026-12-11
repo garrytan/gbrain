@@ -240,6 +240,7 @@ test/engine-parity/fence-retire-direct.test.ts
 test/engine-parity/fence-trust-reads-direct.test.ts
 test/engine-parity/field-usage.test.ts
 test/engine-parity/first-day-fact-bindings.test.ts
+test/engine-parity/generation-ledger-members.test.ts
 test/engine-parity/generation-reads-direct.test.ts
 test/engine-parity/git-durability-store-direct.test.ts
 test/engine-parity/git-hold-retry-direct.test.ts

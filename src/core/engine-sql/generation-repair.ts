@@ -7,6 +7,11 @@ export interface HeldGenerationListRow {
   attempts: number; proposal_bytes: number | null; items: number | null;
 }
 
+/** A source id and its incarnation as text. */
+export interface SourceIncarnationListRow { id: string; incarnation: string }
+
+const SOURCE_INCARNATIONS_SQL = 'SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id COLLATE "C"';
+
 const NO_FILTER = sqlFragment``;
 
 const RUN_FILTER = (runId: string) => sqlFragment` AND g.run_id = ${runId}`;
@@ -60,4 +65,9 @@ async function run<R>(raw: EngineRawRead, fragment: SqlFragment): Promise<R[]> {
 
 export async function listHeldGenerationRows(raw: EngineRawRead, sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter): Promise<HeldGenerationListRow[]> {
   return run<HeldGenerationListRow>(raw, heldList(sourceIds, kind, filter));
+}
+
+/** The incarnation of each known source of `sourceIds`, in id order. */
+export async function listGenerationSourceIncarnations(raw: EngineRawRead, sourceIds: readonly string[]): Promise<SourceIncarnationListRow[]> {
+  return raw<SourceIncarnationListRow>(SOURCE_INCARNATIONS_SQL, [sourceIds]);
 }

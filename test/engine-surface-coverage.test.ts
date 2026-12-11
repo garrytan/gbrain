@@ -224,6 +224,12 @@ const INTERFACE_METHODS: readonly string[] = [
   'backfillSearchVectors', 'ensureFactsKeywordIndex', 'logChatUsage', 'countOffGridTakeWeights', 'listTakeRowsForPage',
   'listHeldFenceTakeRows', 'readTakeRowTrust', 'listCatalogForeignKeys', 'countZeroWeightWithTakes', 'readDoctorSources',
   'recordHeldGenerationRow', 'renameSource', 'advanceSourceCommit', 'writeLinkRelationshipState', 'writeManualLinkTransitions',
+  // The derived generation ledger members of generations/publish.ts, managed.ts and ledger-scrub.ts (part 8.1; parity in
+  // engine-parity/generation-ledger-members.test.ts).
+  'activateGenerationRows', 'heldGenerationRowsForInput', 'readHeldGenerationContext', 'liveGenerationForOperation', 'countGenerationAttempt',
+  'clearGenerationAttempts', 'readGenerationValve', 'bumpGenerationValve', 'scrubGenerationPageRows', 'scrubGenerationTextRows',
+  'recordGenerationActivation', 'markGenerationActivated', 'readGenerationActivationState', 'settleGenerationMember',
+  'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
   'readChatUsage',
   // Own-33 typed caller replacements, installed through the composed SQL-engine facade.
   // Their exact master SQL/binds are pinned by part7-facts-master-sql-pin and

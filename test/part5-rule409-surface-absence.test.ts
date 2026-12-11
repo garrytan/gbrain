@@ -21,6 +21,11 @@ const PART7A_CHRONICLE_ALLOWED = [
   'readPageTruthLead',
   'reserveChronicleJudgeSlot',
 ];
+// scrubGenerationPageRows, scrubGenerationTextRows: test/engine-parity/generation-ledger-members.test.ts (the purge scrubs of the generation ledger).
+const PART8_81_ALLOWED = [
+  'scrubGenerationPageRows',
+  'scrubGenerationTextRows',
+];
 const C1A_ALLOWED = [
   'admitJob',
   'advanceEffectRow',
@@ -73,5 +78,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_81_ALLOWED])].sort());
 });
