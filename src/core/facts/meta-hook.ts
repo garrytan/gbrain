@@ -575,7 +575,9 @@ export async function getBrainHotMemoryMeta(
   const pageTier = !excludePrivate ? 'world+private-pages' : callerRelaxesPrivacy() ? 'world+private-pages-readers' : 'world';
   // GBRA-575: a world-only read under a private-facts grant admits private facts in the granted sources, so it has its own tier.
   const granted = worldOnly ? [...privateFactSources()].sort().join(',') : '';
-  const tier = ctx.remote === false ? 'all' : !worldOnly ? `private-facts+${pageTier}` : granted ? `${pageTier}+xpf=${granted}` : pageTier;
+  // A local --as <member> preview reads world-only facts as that member, so it never shares the trusted 'all' tier.
+  const trustedLocal = ctx.remote === false && !appliesHiddenCitationPolicy(ctx);
+  const tier = trustedLocal ? 'all' : !worldOnly ? `private-facts+${pageTier}` : granted ? `${pageTier}+xpf=${granted}` : pageTier;
   // encodeCacheField (F5): source_id / session_id are caller-controlled and
   // may contain the '::' delimiter; percent-encode ':' so bumpHotMemoryCache's
   // split('::') can never mis-slice a component.
@@ -637,7 +639,7 @@ export async function getBrainHotMemoryMeta(
   // session-only, quoting, topK, ranking mode, widened-fallback opt-in, tail scoring,
   // and attested caller identity.
   const engineKey = engineCacheField(ctx.engine);
-  const identityKey = ctx.remote === false ? '' : callerIdentityKey();
+  const identityKey = trustedLocal ? '' : callerIdentityKey();
   const cacheKey = JSON.stringify([
     engineKey,
     sourceId,
