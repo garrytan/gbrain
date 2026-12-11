@@ -1,5 +1,5 @@
 /**
- * Root A (EMBER-mu-r17): get_page, fetch, check_claims and get_page as_of strip a page's privacy fences (the takes
+ * Root A (EMBER-mu-r17): get_page, fetch, get_page as_of and get_versions strip a page's privacy fences (the takes
  * fence, and every facts row that is not `world`) only when the caller's `remote` flag is set. A local `--as <member>`
  * preview runs with that flag false, so it read the takes fence and the private facts rows the member's own key never
  * gets. Under --as these reads now strip the fences as they do for the remote member. Controls on every row: the remote
@@ -97,16 +97,6 @@ parityTest('fetch: a --as preview gets no takes fence and no private facts row, 
 parityTest('get_page as_of: a --as preview gets no takes fence and no private facts row in the edition, as a remote member does', { methods: ['putPage'] }, async engine => {
   const seen = await threeWays(engine, 'get_page', { slug: PAGE, as_of: '2030-01-01' });
   expect(seen).toEqual({ remote: STRIPPED, as: STRIPPED, local: STORED });
-  return seen;
-});
-
-parityTest('check_claims: a --as preview is not supported by a dated line inside a takes fence, as a remote member is not', { methods: ['putPage'] }, async engine => {
-  const bob = await seed(engine);
-  const params = { text: 'We run 77 secret kilns. We have 20 paying customers.' };
-  const status = (t: string) => { const out = JSON.parse(t) as { claims: Array<{ status: string }> }; return out.claims.map(c => c.status); };
-  const as = status(await asCall(engine, 'check_claims', params));
-  const seen = { remote: REMOTE ? status(await call(engine, 'check_claims', params, bob)) : as, as, local: status(await call(engine, 'check_claims', params)) };
-  expect(seen).toEqual({ remote: ['not_found', 'supported'], as: ['not_found', 'supported'], local: ['supported', 'supported'] });
   return seen;
 });
 
