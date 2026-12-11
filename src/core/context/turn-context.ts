@@ -759,7 +759,7 @@ async function assemblePack(
         const res = await buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources });
         if (res.found && res.card) {
           await admitCard(res);
-        } else if (!isRef && !res.withheld && opts.fallbackToKeyword === true) {
+        } else if (!isRef && !res.withheld && !res.degraded?.length && opts.fallbackToKeyword === true) {
           missed.push({ name, sources: nameSources });
         }
       } catch (err) { // silent-read-ok: skip a single failing entity lookup unless an engine capability refusal fires
@@ -800,7 +800,6 @@ async function assemblePack(
           ...(policy.floor ? { minTrust: policy.floor } : {}),
         };
         const candidates: Array<{ source_id: string; slug: string; rank: number; score: number }> = [];
-        const seen = new Set(acc.cards.map(keyOf));
         const candByKey = new Map<string, { source_id: string; slug: string; rank: number; score: number }>();
         const existingCardKeys = new Set(acc.cards.map(keyOf));
         const pushCand = (source_id: string, slug: string, rank: number, score: number) => {
@@ -844,7 +843,6 @@ async function assemblePack(
                 sort: 'updated_desc',
                 excludePrivate,
                 excludeSlugPrefixes,
-                omitBodies: true,
               });
               for (const pg of pages) {
                 if (pg.type === QUESTION_PAGE_TYPE || pg.frontmatter?.[PINNED_QUESTION_MARKER] != null) continue;

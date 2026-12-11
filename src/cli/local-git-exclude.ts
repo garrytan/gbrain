@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { execFileSync, spawnSync } from '../core/spawn.ts';
 import { GIT_READ_ENV, gitChildEnv, literalPathspecs } from '../core/git-env.ts';
@@ -50,7 +50,7 @@ function isTrackedInGitIndex(root: string, relPosix: string): boolean {
   if (!clean) return false;
   const check = spawnSync(
     'git',
-    ['-C', root, 'ls-files', '-z', '--', ...literalPathspecs([clean])],
+    ['-C', root, '-c', 'core.fsmonitor=false', 'ls-files', '-z', '--', ...literalPathspecs([clean])],
     { encoding: 'utf8', timeout: 5_000, env: gitChildEnv(GIT_READ_ENV) },
   );
   return check.status === 0 && Boolean(check.stdout && check.stdout.length > 0);
@@ -62,7 +62,7 @@ function isIgnoredByGit(root: string, relPosix: string, isDir: boolean): boolean
   const probe = isDir ? `${clean}/` : clean;
   const check = spawnSync(
     'git',
-    ['-C', root, '-c', 'core.excludesFile=', 'check-ignore', '-v', '-z', '--stdin'],
+    ['-C', root, '-c', 'core.fsmonitor=false', '-c', 'core.excludesFile=', 'check-ignore', '-v', '-z', '--stdin'],
     { input: `${probe}\0`, encoding: 'utf8', timeout: 5_000, env: gitChildEnv(GIT_READ_ENV) },
   );
   if (check.status !== 0 || !check.stdout) return false;
@@ -71,16 +71,21 @@ function isIgnoredByGit(root: string, relPosix: string, isDir: boolean): boolean
   return pattern.length > 0 && !pattern.startsWith('!');
 }
 
+function stripTrailingNewlines(raw: string): string {
+  return raw.replace(/(?:\r?\n)+$/, '');
+}
+
 /**
  * Record local repo-relative paths (such as `.gbrain-source` or `.gbrain/`) in
  * the repository's local Git exclude file resolved via
  * `git rev-parse --git-path info/exclude`, never modifying tracked `.gitignore`.
  *
  * Handles regular repositories, subdirectories, symlinked directories, and linked
- * Git worktrees (`git worktree add`), verifies canonical containment inside the
- * repository's Git common directory before writing, preserves backward compatibility
- * when tracked `.gitignore` already ignores an entry, and fails soft outside Git
- * repositories or on read-only `.git` directories.
+ * Git worktrees (`git worktree add`), refuses symlinked `info`/`exclude` targets
+ * and opens `info/exclude` with `O_NOFOLLOW` inside the repository's Git common
+ * directory, preserves backward compatibility when tracked `.gitignore` already
+ * ignores an entry, and fails soft outside Git repositories or on read-only `.git`
+ * directories.
  */
 export function ensureLocalGitExclude(dir: string, targetPaths: readonly string[]): LocalExcludeResult {
   const empty: LocalExcludeResult = { excludeFile: null, excluded: [], skippedAlreadyIgnored: [] };
@@ -92,26 +97,42 @@ export function ensureLocalGitExclude(dir: string, targetPaths: readonly string[
   try {
     if (!existsSync(dir) || !statSync(dir).isDirectory()) return empty;
     const realDir = realpathBestEffort(dir);
-    const rootRaw = execFileSync('git', ['-C', realDir, 'rev-parse', '--show-toplevel'], {
+    const rootRaw = stripTrailingNewlines(execFileSync('git', ['-C', realDir, '-c', 'core.fsmonitor=false', 'rev-parse', '--show-toplevel'], {
       stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv(GIT_READ_ENV),
-    }).toString('utf8').trim();
+    }).toString('utf8'));
     if (!rootRaw) return empty;
     root = realpathBestEffort(rootRaw);
-    excludeRaw = execFileSync('git', ['-C', root, 'rev-parse', '--git-path', 'info/exclude'], {
+    excludeRaw = stripTrailingNewlines(execFileSync('git', ['-C', root, '-c', 'core.fsmonitor=false', 'rev-parse', '--git-path', 'info/exclude'], {
       stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv(GIT_READ_ENV),
-    }).toString('utf8').trim();
-    infoDirRaw = execFileSync('git', ['-C', root, 'rev-parse', '--git-path', 'info'], {
+    }).toString('utf8'));
+    infoDirRaw = stripTrailingNewlines(execFileSync('git', ['-C', root, '-c', 'core.fsmonitor=false', 'rev-parse', '--git-path', 'info'], {
       stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv(GIT_READ_ENV),
-    }).toString('utf8').trim();
+    }).toString('utf8'));
     if (!excludeRaw || !infoDirRaw) return empty;
   } catch {
     return empty;
   }
 
-  const canonicalCommonDir = realpathBestEffort(dirname(resolve(root, infoDirRaw)));
-  const excludeFile = realpathBestEffort(resolve(root, excludeRaw));
-  if (!isStrictlyInside(canonicalCommonDir, excludeFile)) {
-    return empty;
+  const lexicalInfoDir = resolve(root, infoDirRaw);
+  const lexicalExclude = resolve(root, excludeRaw);
+  const canonicalCommonDir = realpathBestEffort(dirname(lexicalInfoDir));
+  const canonicalInfoDir = realpathBestEffort(lexicalInfoDir);
+  if (!isStrictlyInside(canonicalCommonDir, canonicalInfoDir)) return empty;
+  if (dirname(lexicalExclude) !== lexicalInfoDir || basename(lexicalExclude) !== 'exclude') return empty;
+
+  try {
+    const infoLst = lstatSync(lexicalInfoDir);
+    if (infoLst.isSymbolicLink() || !infoLst.isDirectory()) return empty;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return empty;
+  }
+
+  const excludeFile = resolve(canonicalInfoDir, 'exclude');
+  try {
+    const excludeLst = lstatSync(excludeFile);
+    if (excludeLst.isSymbolicLink() || !excludeLst.isFile()) return empty;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return empty;
   }
 
   let body = '';
@@ -121,15 +142,16 @@ export function ensureLocalGitExclude(dir: string, targetPaths: readonly string[
     return empty;
   }
 
-  const existingTrimmed = body.split(/\r?\n/).map((line) => line.trim());
+  const existingLines = body.split(/\r?\n/).map((line) => line.replace(/^[\t ]+/, ''));
   const hasActiveExcludeLine = (entry: string): boolean => {
     const bare = entry.slice(1);
+    const allowBare = !bare.startsWith('#') && !bare.startsWith('!');
     let lastMatch = -1;
     let lastNegation = -1;
-    for (let i = 0; i < existingTrimmed.length; i++) {
-      const line = existingTrimmed[i]!;
-      if (line === entry || line === bare) lastMatch = i;
-      else if (line === `!${entry}` || line === `!${bare}`) lastNegation = i;
+    for (let i = 0; i < existingLines.length; i++) {
+      const line = existingLines[i]!;
+      if (line === entry || (allowBare && line === bare)) lastMatch = i;
+      else if (line === `!${entry}` || (allowBare && line === `!${bare}`)) lastNegation = i;
     }
     return lastMatch > lastNegation;
   };
@@ -162,12 +184,21 @@ export function ensureLocalGitExclude(dir: string, targetPaths: readonly string[
     return { excludeFile, excluded: [], skippedAlreadyIgnored };
   }
 
+  let fd: number | null = null;
   try {
-    mkdirSync(dirname(excludeFile), { recursive: true });
+    mkdirSync(canonicalInfoDir, { recursive: true });
+    const infoLstAfter = lstatSync(canonicalInfoDir);
+    if (infoLstAfter.isSymbolicLink() || !infoLstAfter.isDirectory()) return empty;
+    const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_APPEND | (fsConstants.O_NOFOLLOW ?? 0);
+    fd = openSync(excludeFile, flags, 0o644);
     const prefix = body.length > 0 && !body.endsWith('\n') ? '\n' : '';
-    appendFileSync(excludeFile, `${prefix}${toAppend.join('\n')}\n`, 'utf8');
+    writeSync(fd, `${prefix}${toAppend.join('\n')}\n`, undefined, 'utf8');
     return { excludeFile, excluded: toAppend, skippedAlreadyIgnored };
   } catch {
     return { excludeFile, excluded: [], skippedAlreadyIgnored };
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
   }
 }

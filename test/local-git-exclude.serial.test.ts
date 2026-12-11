@@ -242,7 +242,8 @@ describe('GST-6367 Bug 2: local .gbrain ignores use git info/exclude, never trac
       expect(readFileSync(join(outerRepo, '.git', 'info', 'exclude'), 'utf8')).toBe(outerExcludeBefore);
       expect(git(realRepo, ['status', '--porcelain'])).toBe('');
 
-      // Reject a symlinked info/exclude pointing outside the repository's git dir.
+      // Reject a symlinked info/exclude pointing outside the repository's git dir,
+      // a dangling symlink pointing to a non-existent outside path, and an intra-.git symlink to ../config.
       const escapedTarget = join(outerBase, 'escaped-exclude.txt');
       writeFileSync(escapedTarget, '# outside\n');
       const realExclude = join(realRepo, '.git', 'info', 'exclude');
@@ -252,6 +253,18 @@ describe('GST-6367 Bug 2: local .gbrain ignores use git info/exclude, never trac
       const blocked = ensureLocalGitExclude(realRepo, ['.gbrain-source']);
       expect(blocked.excluded).toEqual([]);
       expect(readFileSync(escapedTarget, 'utf8')).toBe('# outside\n');
+
+      const danglingTarget = join(outerBase, 'dangling-never-create.txt');
+      rmSync(realExclude, { force: true });
+      symlinkSync(danglingTarget, realExclude);
+      expect(ensureLocalGitExclude(realRepo, ['.gbrain-source']).excluded).toEqual([]);
+      expect(existsSync(danglingTarget)).toBe(false);
+
+      const configBefore = readFileSync(join(realRepo, '.git', 'config'), 'utf8');
+      rmSync(realExclude, { force: true });
+      symlinkSync('../config', realExclude);
+      expect(ensureLocalGitExclude(realRepo, ['.gbrain-source']).excluded).toEqual([]);
+      expect(readFileSync(join(realRepo, '.git', 'config'), 'utf8')).toBe(configBefore);
 
       // Literal pathspecs in ls-files: tracked app/i/.gbrain-source must NOT block excluding app/[id]/.gbrain-source.
       const trackedSibling = join(outerRepo, 'app', 'i');
