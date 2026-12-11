@@ -277,9 +277,7 @@ async function pagesByOrigin(engine: BrainEngine, sourceId: string): Promise<{ l
  * it. The preview and the apply report how many (`skipped_segmented`).
  */
 async function reportSkippedSegmented(engine: BrainEngine, sourceIds: string[], residuals: Record<string, number>, warnings: string[]): Promise<void> {
-  const [row] = await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM pages
-    WHERE source_id=ANY($1::text[]) AND deleted_at IS NULL AND source_path IS NOT NULL AND body_storage='segmented'`, [sourceIds]);
-  const n = Number(row?.n ?? 0);
+  const n = await engine.countSegmentedOriginPages(sourceIds);
   if (!n) return;
   residuals.skipped_segmented = n;
   warnings.push(`skipped (segmented): ${n} page(s) store their body in segments, so the database-side check for a stored body that begins with its own frontmatter block `

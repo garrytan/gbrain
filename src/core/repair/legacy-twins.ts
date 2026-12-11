@@ -219,8 +219,7 @@ export async function scanLegacyTwins(engine: BrainEngine, sourceId: string): Pr
     }
   }
   pairs.sort((a, b) => a.legacy.page_id - b.legacy.page_id);
-  const [counted] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND COALESCE(btrim(source_path), '')<>''`, [sourceId]);
-  return { owner: context.owner, root: context.root, pairs, decisions, file_backed: Number(counted?.n ?? 0), inspected, truncated };
+  return { owner: context.owner, root: context.root, pairs, decisions, file_backed: await engine.countLiveFileBackedPages(sourceId, { nonBlank: true }), inspected, truncated };
 }
 
 function hashParts(scope: RepairScope, owner: GhostOwner, pairs: LegacyTwinPair[], decisions: LegacyTwinDecision[]) {

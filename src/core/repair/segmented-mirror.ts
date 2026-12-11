@@ -103,8 +103,7 @@ export async function scanSegmentedMirrors(engine: BrainEngine, sourceIds: reado
   for (const sourceId of sourceIds) {
     const binding = await getWorktreeBinding(engine, sourceId, hostId);
     if (!binding) continue;
-    const slugs = (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND body_storage='segmented' AND deleted_at IS NULL ORDER BY slug", [sourceId]))
-      .map(row => row.slug);
+    const slugs = await engine.listSegmentedPageSlugs(sourceId);
     if (!slugs.length) continue;
     if (binding.owner_host_id !== hostId || !binding.local_path) {
       hold({ source_id: sourceId, slug: '*', reason: 'not_owner_host',

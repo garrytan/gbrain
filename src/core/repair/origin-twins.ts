@@ -92,7 +92,7 @@ export async function originOwnerContext(engine: BrainEngine, sourceId: string):
   try { gitRoot = syncGit(root, ['rev-parse', '--show-toplevel']).trim(); } catch { return { ok: false, reason: 'not_owner_host' }; }
   const slugMode = await scannerSlugRootMode(engine, sourceId, root);
   const scope = relative(realpathSync.native(gitRoot), realpathSync.native(root)).split('\\').join('/');
-  const [source] = await engine.executeRaw<{ last_commit: string | null }>('SELECT last_commit FROM sources WHERE id=$1', [sourceId]);
+  const [source] = await engine.listSourceLastCommits([sourceId]);
   return { ok: true, root, gitRoot, scope: { sourceId, root, scope, slugMode }, commit: source?.last_commit ?? null,
     owner: { host_id: hostId, worktree_id: binding.worktree_id, owner_epoch: String(binding.owner_epoch), source_incarnation: binding.source_incarnation } };
 }
@@ -136,14 +136,11 @@ export async function scanOriginTwins(engine: BrainEngine, sourceId: string): Pr
   const context = await originOwnerContext(engine, sourceId);
   if (!context.ok) throw ownerRefusal(sourceId, context.reason);
   const byOrigin = new Map<string, Array<{ id: number; source_path: string }>>();
-  const exact = await engine.executeRaw<{ source_path: string; ids: number[]; paths: string[] }>(`SELECT source_path, array_agg(id ORDER BY id) AS ids, array_agg(source_path ORDER BY id) AS paths
-    FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL GROUP BY source_path HAVING count(*) > 1 ORDER BY source_path LIMIT ${ORIGIN_TWINS_LIMIT + 1}`, [sourceId]);
+  const exact = await engine.listOriginTwinGroups(sourceId, ORIGIN_TWINS_LIMIT + 1);
   for (const row of exact) byOrigin.set(row.source_path, row.ids.map((id, i) => ({ id: Number(id), source_path: row.paths[i]! })));
   const legacyPrefix = legacySyncOrigin(context.scope, 'x') ? `${context.scope.scope}/` : null;
   if (legacyPrefix) {
-    const pairs = await engine.executeRaw<{ legacy_id: number; legacy_path: string; legacy_slug: string; origin: string }>(`SELECT l.id AS legacy_id, l.source_path AS legacy_path, l.slug AS legacy_slug, o.source_path AS origin
-      FROM pages l JOIN pages o ON o.source_id=l.source_id AND l.source_path = $2 || o.source_path
-      WHERE l.source_id=$1 AND l.deleted_at IS NULL AND o.deleted_at IS NULL AND l.id <> o.id LIMIT ${ORIGIN_TWINS_LIMIT + 1}`, [sourceId, legacyPrefix]);
+    const pairs = await engine.listLegacyOriginPairs(sourceId, legacyPrefix, ORIGIN_TWINS_LIMIT + 1);
     for (const pair of pairs) {
       let same = false;
       try { same = sameSyncOrigin(pair.legacy_path, pair.origin, context.scope, pair.legacy_slug); } catch { same = true; }
@@ -169,8 +166,7 @@ export async function scanOriginTwins(engine: BrainEngine, sourceId: string): Pr
     const verdict = await originGroupVerdict(engine, context, confined, claimants);
     groups.push({ source_id: sourceId, source_path: origin, canonical: verdict.canonical, reason: verdict.verdict === 'resolve' ? null : verdict.reason, claimants: listed });
   }
-  const [counted] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL', [sourceId]);
-  return { owner: context.owner, groups, file_backed: Number(counted?.n ?? 0), truncated, context };
+  return { owner: context.owner, groups, file_backed: await engine.countLiveFileBackedPages(sourceId), truncated, context };
 }
 
 /** The writes a group needs: every non-survivor gives the origin to `keep` (the canonical page for a verified group). */
@@ -216,7 +212,7 @@ export const originTwinsRepair: RepairHandler = {
     const context = await originOwnerContext(engine, sourceId);
     if (!context.ok) {
       // Off the owner host (or with no checkout bound) a source that holds no twin has nothing to resolve; the index needs no checkout.
-      const stored = await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL GROUP BY source_path HAVING count(*) > 1 LIMIT 1', [sourceId]);
+      const stored = await engine.listOriginTwinGroups(sourceId, 1);
       if (stored.length) throw ownerRefusal(sourceId, context.reason);
       const hash = previewHash({ kind: 'origin-twins-v1', brain_id: scope.brain_id, selection: { source_ids: scope.source_ids }, empty: true });
       if (!opts?.apply) return { items: [], preview_hash: hash, residuals: { groups: 0 }, warnings: [`Source ${sourceId} has no duplicate-origin group; --apply builds the pages_live_origin_key index once no source has one.`] };

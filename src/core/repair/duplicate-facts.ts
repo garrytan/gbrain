@@ -102,9 +102,11 @@ export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[
   }
   const fenced = groups.flatMap(g => g.retire.flatMap(r => r.fence_page ? [[g.source_id, r.fence_page]] : []));
   if (!fenced.length) return groups;
-  const segmented = new Set((await engine.executeRaw<{ source_id: string; slug: string }>(`SELECT p.source_id, p.slug FROM pages p
-    JOIN unnest($1::text[], $2::text[]) AS t(source_id, slug) ON p.source_id = t.source_id AND p.slug = t.slug
-    WHERE p.body_storage = 'segmented' AND p.deleted_at IS NULL`, [fenced.map(f => f[0]), fenced.map(f => f[1])])).map(r => JSON.stringify([r.source_id, r.slug])));
+  const segmented = new Set<string>();
+  for (const sourceId of new Set(fenced.map(f => f[0]!))) {
+    const slugs = new Set(await engine.listSegmentedPageSlugs(sourceId));
+    for (const [source, slug] of fenced) if (source === sourceId && slugs.has(slug!)) segmented.add(JSON.stringify([source, slug]));
+  }
   const repeatedFence = new Set<string>();
   const checked = new Set<string>();
   for (const [sourceId, slug] of fenced) {
