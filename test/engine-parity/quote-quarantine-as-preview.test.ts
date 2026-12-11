@@ -25,6 +25,8 @@ const { parityTest } = parityArms(testBackends());
 const MEMBER = 'bob-example';
 const CHAT = 'transcripts/quote-as-chat';
 const QUAR = 'notes/quote-as-quarantined';
+const FILED = 'notes/quote-as-filed';
+const FILE_URI = 'file:///srv/zqquoteasfilepath/notes.md';
 const LEDGER = 'zqquoteasledger';
 const TOOL_ARG = 'zqquoteastoolarg';
 const TAG = 'zqquoteastag';
@@ -45,6 +47,7 @@ async function seed(engine: BrainEngine): Promise<Caller> {
   await installChunks(engine, CHAT, [chunk(0, chat)]);
   await engine.putPage(QUAR, { type: 'note', title: 'Quote as quarantined', compiled_truth: `${QUAR_BODY} text`, timeline: '',
     frontmatter: { quarantine: { reason: 'junk_pattern', detail: 'cloudflare_ray_id', assessed_at: '2026-01-01T00:00:00Z' } } } as never);
+  await engine.putPage(FILED, { type: 'note', title: 'Quote as filed', compiled_truth: 'Filed from the brain host.', timeline: '', source_uri: FILE_URI } as never);
   await addMember(engine, MEMBER);
   const minted = await mintLegacyToken(engine, { name: 'quote-as-token', scopes: ['read'], sourceGrant: ['default'], takesHolders: ['world'] });
   await bindCredential(engine, { kind: 'token', id: minted.id }, { member: MEMBER });
@@ -118,5 +121,11 @@ parityTest('entity: a --as preview gets no card for a quarantined page, as a rem
   const seen = await threeWays(engine, 'entity', { name: QUAR }, t => ({ found: t.includes('"found":true'), body: t.includes(QUAR_BODY) }));
   const none = { found: false, body: false };
   expect(seen).toEqual({ remote: none, as: none, local: { found: true, body: true } });
+  return seen;
+});
+
+parityTest('get_page: a --as preview gets no file: source_uri, as a remote member does', { methods: ['putPage'] }, async engine => {
+  const seen = await threeWays(engine, 'get_page', { slug: FILED }, t => ({ path: t.includes('zqquoteasfilepath') }));
+  expect(seen).toEqual({ remote: { path: false }, as: { path: false }, local: { path: true } });
   return seen;
 });
