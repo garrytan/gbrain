@@ -215,6 +215,7 @@ const OOS = {
   part5_writer_release: 'out-of-scope:part5 ../engine-sql/writer-release (typed engine member family; facade extraction preserves the existing call boundary and this census entry)',
   part5_facade_members: 'out-of-scope:part5 ./postgres-engine/facade-members (typed engine member family; facade extraction preserves the existing call boundary and this census entry)',
   part8_83: 'out-of-scope:part8-83 (typed engine member family of the 8.3 managed sync, sources and topology cut; the SQL lives in the engine-sql modules the members name and is pinned by their parity cases in test/engine-parity/)',
+  part7b_scaffold: 'out-of-scope:part7b (the protected statement-executor getter the 7b facades install; it holds no SQL text)',
 } as const;
 
 export const DOMAIN_OF: Record<string, string> = {
@@ -225,6 +226,12 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-74
   // part8-83
   'advanceSourcePurgeEpoch': 'sources',
+  'part56c83Raw': OOS.part8_83,
+  'part56c83Sql': OOS.part8_83,
+  'part56c83Timed': OOS.part8_83,
+  'part883Raw': OOS.part8_83,
+  'part883Sql': OOS.part8_83,
+  '_part7bSql': OOS.part7b_scaffold,
   'claimFilePage': OOS.part8_83,
   'countDatedMeetingPages': OOS.part8_83,
   'countEntityPages': OOS.part8_83,
