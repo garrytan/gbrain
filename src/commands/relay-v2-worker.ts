@@ -7,6 +7,7 @@
  */
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
+import { runHardenedGit, validatePinnedGitRemoteUrl } from '../relay-session/handoff-git.ts';
 import { registerSignalOwner } from '../core/process-cleanup.ts';
 import { isRelayV2AcpHarnessId } from '../relay-session/drivers/acp-stdio.ts';
 import { formatClaudeHookStdoutOutput, runClaudeHookBridgeCli } from '../relay-session/drivers/claude-channel-bridge.ts';
@@ -177,7 +178,7 @@ async function runWorkerRepo(args: string[]): Promise<void> {
 
   if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
     await writeStdoutFinal(
-      'Usage: gbrain relay worker repo <add <handle> <path> [--description TEXT] | list | remove <handle>> [--config PATH] [--json]\n',
+      'Usage: gbrain relay worker repo <add <handle> [<path>|--path PATH] [--push-remote <name>=<url>] [--description TEXT] | list | remove <handle>> [--config PATH] [--json]\n',
     );
     return;
   }
@@ -193,14 +194,50 @@ async function runWorkerRepo(args: string[]): Promise<void> {
   }
 
   if (sub === 'add') {
-    const pos = readPositionals(rest, new Set(['--description', '--config']));
+    const pos = readPositionals(rest, new Set(['--description', '--config', '--path', '--push-remote']));
     const handle = pos[0];
-    const rootPath = pos[1];
+    const rootPath = readFlagValue(rest, '--path') ?? pos[1];
     if (!handle || !rootPath) {
       throw new Error('gbrain relay worker repo add requires <handle> <path>');
     }
+    const pinnedPushRemotes: Record<string, string> = {};
+    for (let i = 0; i < rest.length; i++) {
+      let spec: string | null = null;
+      if (rest[i] === '--push-remote' && rest[i + 1]) { spec = rest[i + 1]!; i++; }
+      if (spec !== null) {
+        const sepIdx = spec.indexOf('=');
+        if (sepIdx > 0 && sepIdx < spec.length - 1) {
+          const rName = spec.slice(0, sepIdx).trim();
+          const rUrl = spec.slice(sepIdx + 1).trim();
+          const urlCheck = validatePinnedGitRemoteUrl(rUrl);
+          if (!urlCheck.ok) {
+            throw new Error('Invalid --push-remote URL for ' + rName + ' (' + urlCheck.reason + '): embedded credentials, queries, and file:// remotes are forbidden');
+          }
+          pinnedPushRemotes[rName] = rUrl;
+        } else if (sepIdx === -1 && spec.trim().length > 0) {
+          const rName = spec.trim();
+          const urlRes = runHardenedGit(rootPath, ['remote', 'get-url', '--push', '--all', '--', rName]);
+          const pushUrls = urlRes.stdout.toString('utf8').split('\n').map((s) => s.trim()).filter(Boolean);
+          if (!urlRes.ok || pushUrls.length === 0) {
+            throw new Error(`Could not resolve git push remote '${rName}' in ${rootPath}; pass --push-remote ${rName}=<url> explicitly`);
+          }
+          if (pushUrls.length > 1) {
+            throw new Error(`Git remote '${rName}' has multiple push URLs (${pushUrls.length}); pass --push-remote ${rName}=<url> explicitly`);
+          }
+          const resolvedUrl = pushUrls[0]!;
+          const urlCheck = validatePinnedGitRemoteUrl(resolvedUrl);
+          if (!urlCheck.ok) {
+            throw new Error('Invalid resolved git remote URL for ' + rName + ' (' + urlCheck.reason + '): embedded credentials, queries, and file:// remotes are forbidden');
+          }
+          pinnedPushRemotes[rName] = resolvedUrl;
+        } else {
+          throw new Error(`Invalid --push-remote '${spec}': expected <remote> or <remote>=<url>`);
+        }
+      }
+    }
     const entry = addWorkerRepo(handle, rootPath, {
       description: readFlagValue(rest, '--description'),
+      ...(Object.keys(pinnedPushRemotes).length > 0 ? { pinnedPushRemotes } : {}),
       configPath,
     });
     await emitOutput(jsonMode, { ok: true, repo: entry }, `Added worker repo ${entry.handle} -> ${entry.root}`);

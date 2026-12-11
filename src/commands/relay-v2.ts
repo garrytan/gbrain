@@ -51,6 +51,7 @@ import {
 } from '../relay-session/paths.ts';
 import { openRelayV2Store } from '../relay-session/store.ts';
 import { RelayV2Sweeper } from '../relay-session/sweeper.ts';
+import { RelayV2WebhookDispatcher } from '../relay-session/webhooks.ts';
 import {
   ensureLocalUdsWorkerSecretAndGrant,
   startWorkerUdsServer,
@@ -659,6 +660,8 @@ export async function prepareRelayV2ForCombinedServe(opts: {
   const funnel = hasFlag(opts.args, '--funnel');
   const requireCanary = hasFlag(opts.args, '--require-canary');
   const allowedHosts = readFlagValues(opts.args, '--allowed-host');
+  const webhookAllowedCidrs = readFlagValues(opts.args, '--webhook-allow-cidr');
+  const tailscaleSocketPath = readFlagValue(opts.args, '--tailnet-whois-socket');
   const useMockDriver = hasFlag(opts.args, '--mock-driver');
   const withLocalWorker = hasFlag(opts.args, '--with-local-worker');
   const enableWorkerUds = withLocalWorker || hasFlag(opts.args, '--worker-uds');
@@ -671,6 +674,7 @@ export async function prepareRelayV2ForCombinedServe(opts: {
   let advisoryNotice: string | null = null;
   let operatorTokenPath: string | null = null;
   let sweeper: RelayV2Sweeper | null = null;
+  let webhookDispatcher: RelayV2WebhookDispatcher | null = null;
   let workerUds: WorkerUdsServerHandle | null = null;
   let localWorker: RelayV2WorkerDaemon | null = null;
 
@@ -717,9 +721,16 @@ export async function prepareRelayV2ForCombinedServe(opts: {
       behindServe,
       funnel,
       allowedHosts,
+      tailscaleSocketPath,
       pubsub,
       driverBridges,
     });
+
+    webhookDispatcher = new RelayV2WebhookDispatcher({
+      store,
+      ...(webhookAllowedCidrs.length > 0 ? { netGuardPolicy: { allowedPrivateCidrs: webhookAllowedCidrs } } : {}),
+    });
+    webhookDispatcher.start();
 
     sweeper = new RelayV2Sweeper({
       store,
@@ -781,6 +792,7 @@ export async function prepareRelayV2ForCombinedServe(opts: {
       advisoryNotice,
       close: async () => {
         if (localWorker) await localWorker.stop();
+        if (webhookDispatcher) await webhookDispatcher.stop();
         sweeper?.stop();
         udsWorkerServer?.shutdown();
         if (workerUds) await workerUds.stop();
@@ -791,6 +803,10 @@ export async function prepareRelayV2ForCombinedServe(opts: {
   } catch (err) {
     if (localWorker) {
       try { await localWorker.stop(); } catch { // silent-read-ok: cleanup before rethrow
+      }
+    }
+    if (webhookDispatcher) {
+      try { await webhookDispatcher.stop(); } catch { // silent-read-ok: cleanup before rethrow
       }
     }
     sweeper?.stop();
@@ -817,6 +833,8 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
   const funnel = hasFlag(args, '--funnel');
   const requireCanary = hasFlag(args, '--require-canary');
   const allowedHosts = readFlagValues(args, '--allowed-host');
+  const webhookAllowedCidrs = readFlagValues(args, '--webhook-allow-cidr');
+  const tailscaleSocketPath = readFlagValue(args, '--tailnet-whois-socket');
   const tlsCertPath = readFlagValue(args, '--tls-cert');
   const tlsKeyPath = readFlagValue(args, '--tls-key');
   const useMockDriver = hasFlag(args, '--mock-driver');
@@ -864,6 +882,8 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
       funnel,
       requireCanary,
       allowedHosts,
+      tailscaleSocketPath,
+      ...(webhookAllowedCidrs.length > 0 ? { webhookOptions: { netGuardPolicy: { allowedPrivateCidrs: webhookAllowedCidrs } } } : {}),
       pubsub,
       driverBridges,
       enableWorkerUds,
@@ -1117,6 +1137,7 @@ function buildSessionToolRequest(action: string, rest: string[]): { toolName: Re
           ...(readFlagValue(rest, '--strategy') ? { strategy: readFlagValue(rest, '--strategy') } : {}),
           ...(hasFlag(rest, '--force-interrupt') ? { force_interrupt: true } : {}),
           ...(hasFlag(rest, '--allow-unverified-fork') ? { allow_unverified_fork: true } : {}),
+          ...(hasFlag(rest, '--allow-sensitive-config-files') ? { allow_sensitive_config_files: true } : {}),
           idempotency_key: idem(),
         },
       };

@@ -12,6 +12,7 @@ import {
 } from './errors.ts';
 import { relayV2Sanitize } from './sanitize.ts';
 import type { RelayV2Store } from './store.ts';
+import { enqueueWebhookDeliveriesForEventInTx } from './webhooks.ts';
 import { sha256Hex } from './store-rows.ts';
 import type {
   RelayV2ApprovalActionKind,
@@ -594,6 +595,17 @@ export function createSessionApproval(
         'INSERT INTO relay_v2_event_dedupe (session_id, event_id, seq, payload_sha256, expires_at) VALUES (?, ?, ?, ?, ?)',
       )
       .run(sess.session_id, eventId, eventSeq, eventPayloadSha, new Date(now.getTime() + 86_400_000).toISOString());
+    enqueueWebhookDeliveriesForEventInTx(store, {
+      sessionId: sess.session_id,
+      eventSeq,
+      eventId,
+      eventKind: 'approval.requested',
+      eventTs: nowIso,
+      leaseEpoch: input.lease_epoch,
+      redacted: false,
+      payloadJson: eventPayload,
+      nowMs: now.getTime(),
+    });
     store
       .prepareStatement('UPDATE relay_v2_sessions SET last_seq = ?, updated_at = ? WHERE session_id = ?')
       .run(eventSeq, nowIso, sess.session_id);

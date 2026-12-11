@@ -1,0 +1,925 @@
+/**
+ * Standard Webhooks v1.0.0 signing, verification, replay defense, fail-closed
+ * outbound delivery (forced through net-guard-v2), circuit breaker, DLQ, and
+ * revoked-grant drop for GBrain Agent Relay v2.
+ *
+ * Strictly engine-free; uses RelayV2Store.prepareStatement() so every prepared
+ * statement finalizes synchronously before db.close(). Zero src/relay/ imports.
+ */
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { stripUrlSecrets } from '../core/url-redact.ts';
+import { authorizeRelayV2Grant } from './grants.ts';
+import {
+  NET_GUARD_V2_DEFAULT_TIMEOUT_MS,
+  NetGuardV2Error,
+  pinnedOutboundRequest,
+  resolveAndPinOutboundTarget,
+  validateOutboundUrl,
+  type NetGuardV2LookupFn,
+  type NetGuardV2Policy,
+} from './net-guard-v2.ts';
+import { relayV2Sanitize } from './sanitize.ts';
+import type { RelayV2Store } from './store.ts';
+import type {
+  RelayV2EventKind,
+  RelayV2WebhookDeliveryStatus,
+  RelayV2WebhookStatus,
+} from './types.ts';
+
+export const STANDARD_WEBHOOK_SECRET_PREFIX = 'whsec_' as const;
+export const STANDARD_WEBHOOK_DEFAULT_TOLERANCE_SEC = 300 as const;
+export const RELAY_V2_WEBHOOK_DEFAULT_TTL_DAYS = 30 as const;
+export const RELAY_V2_WEBHOOK_DEFAULT_MAX_ATTEMPTS = 5 as const;
+export const RELAY_V2_WEBHOOK_DEFAULT_CIRCUIT_THRESHOLD = 10 as const;
+export const RELAY_V2_WEBHOOK_DEFAULT_CLAIM_LEASE_MS = 30_000 as const;
+export const RELAY_V2_WEBHOOK_DEFAULT_BACKOFF_MS: readonly number[] = [5_000, 30_000, 120_000, 600_000];
+
+const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const WEBHOOK_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const EPOCH_SEC_RE = /^\d{9,12}$/;
+const VALID_EVENT_KINDS: ReadonlySet<string> = new Set([
+  '*',
+  'session.state',
+  'message.delta',
+  'message.complete',
+  'tool.start',
+  'tool.update',
+  'tool.result',
+  'plan.update',
+  'approval.requested',
+  'approval.resolved',
+  'checkpoint.created',
+  'handoff.started',
+  'handoff.completed',
+  'handoff.failed',
+  'notice',
+  'error',
+]);
+
+export interface RelayV2WebhookRecord {
+  webhook_id: string;
+  grant_id: string;
+  url: string;
+  event_kinds: string[];
+  session_filter: string | null;
+  status: RelayV2WebhookStatus;
+  consecutive_failures: number;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface RelayV2WebhookDeliveryRecord {
+  delivery_id: string;
+  webhook_id: string;
+  session_id: string;
+  event_seq: number;
+  payload_json: string;
+  status: RelayV2WebhookDeliveryStatus;
+  attempts: number;
+  next_attempt_at: string;
+  last_status_code: number | null;
+  last_error: string | null;
+  created_at: string;
+}
+
+// ── Standard Webhooks v1.0.0 Signing & Verification ──────────────────────────
+
+export function mintStandardWebhookSecret(): string {
+  return STANDARD_WEBHOOK_SECRET_PREFIX + randomBytes(32).toString('base64');
+}
+
+export function parseStandardWebhookSecret(secret: string): Buffer {
+  if (typeof secret !== 'string' || !secret.startsWith(STANDARD_WEBHOOK_SECRET_PREFIX)) {
+    throw new Error('Standard Webhooks secret must start with whsec_');
+  }
+  const b64 = secret.slice(STANDARD_WEBHOOK_SECRET_PREFIX.length);
+  if (!b64 || b64.length % 4 !== 0 || !STRICT_BASE64_RE.test(b64)) {
+    throw new Error('Standard Webhooks secret must contain valid base64 bytes');
+  }
+  const key = Buffer.from(b64, 'base64');
+  if (key.byteLength < 24 || key.byteLength > 64) {
+    throw new Error('Standard Webhooks decoded secret must be between 24 and 64 bytes');
+  }
+  return key;
+}
+
+export function signStandardWebhook(params: {
+  secret: string;
+  webhookId: string;
+  timestampSec: number;
+  rawBody: string | Buffer;
+}): { 'webhook-id': string; 'webhook-timestamp': string; 'webhook-signature': string } {
+  if (!WEBHOOK_ID_RE.test(params.webhookId)) {
+    throw new Error('Invalid webhook-id format (must match ^[A-Za-z0-9_-]{1,128}$)');
+  }
+  if (!Number.isInteger(params.timestampSec) || params.timestampSec <= 0) {
+    throw new Error('webhook-timestamp must be a positive integer Unix epoch second');
+  }
+  const key = parseStandardWebhookSecret(params.secret);
+  const tsStr = String(params.timestampSec);
+  const bodyBuf = Buffer.isBuffer(params.rawBody) ? params.rawBody : Buffer.from(params.rawBody, 'utf8');
+  const signed = Buffer.concat([Buffer.from(params.webhookId + '.' + tsStr + '.', 'utf8'), bodyBuf]);
+  const sigB64 = createHmac('sha256', key).update(signed).digest('base64');
+  return {
+    'webhook-id': params.webhookId,
+    'webhook-timestamp': tsStr,
+    'webhook-signature': 'v1,' + sigB64,
+  };
+}
+
+export type VerifyStandardWebhookResult =
+  | { ok: true; webhookId: string; timestampSec: number }
+  | { ok: false; reason: string };
+
+export function verifyStandardWebhook(params: {
+  secret: string;
+  webhookId: string | null | undefined;
+  webhookTimestamp: string | null | undefined;
+  webhookSignature: string | null | undefined;
+  rawBody: string | Buffer;
+  nowSec?: number;
+  toleranceSec?: number;
+  seenIds?: Set<string>;
+}): VerifyStandardWebhookResult {
+  let key: Buffer;
+  try {
+    key = parseStandardWebhookSecret(params.secret);
+  } catch {
+    return { ok: false, reason: 'invalid_secret' };
+  }
+  const wid = typeof params.webhookId === 'string' ? params.webhookId.trim() : '';
+  const wts = typeof params.webhookTimestamp === 'string' ? params.webhookTimestamp.trim() : '';
+  const wsig = typeof params.webhookSignature === 'string' ? params.webhookSignature.trim() : '';
+  if (!WEBHOOK_ID_RE.test(wid)) return { ok: false, reason: 'invalid_webhook_id' };
+  if (!EPOCH_SEC_RE.test(wts)) return { ok: false, reason: 'invalid_timestamp' };
+  if (!wsig || wsig.length > 2048) return { ok: false, reason: 'invalid_signature_header' };
+
+  const tsSec = Number.parseInt(wts, 10);
+  const nowSec = params.nowSec ?? Math.floor(Date.now() / 1000);
+  const toleranceSec = Math.max(0, params.toleranceSec ?? STANDARD_WEBHOOK_DEFAULT_TOLERANCE_SEC);
+  if (Math.abs(nowSec - tsSec) > toleranceSec) {
+    return { ok: false, reason: 'timestamp_out_of_window' };
+  }
+
+  const bodyBuf = Buffer.isBuffer(params.rawBody) ? params.rawBody : Buffer.from(params.rawBody, 'utf8');
+  const signed = Buffer.concat([Buffer.from(wid + '.' + wts + '.', 'utf8'), bodyBuf]);
+  const expectedMac = createHmac('sha256', key).update(signed).digest();
+
+  const tokens = wsig.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0 || tokens.length > 16) {
+    return { ok: false, reason: 'invalid_signature_count' };
+  }
+
+  let matched = false;
+  for (const tok of tokens) {
+    if (!tok.startsWith('v1,')) continue;
+    const b64 = tok.slice(3);
+    if (!b64 || b64.length % 4 !== 0 || !STRICT_BASE64_RE.test(b64)) continue;
+    const cand = Buffer.from(b64, 'base64');
+    if (cand.byteLength !== expectedMac.byteLength) continue;
+    if (timingSafeEqual(cand, expectedMac)) {
+      matched = true;
+      break;
+    }
+  }
+  if (!matched) return { ok: false, reason: 'signature_mismatch' };
+
+  // Check & record seenIds strictly AFTER cryptographic verification (prevents unauthenticated poisoning).
+  if (params.seenIds) {
+    if (params.seenIds.has(wid)) return { ok: false, reason: 'replay_detected' };
+    params.seenIds.add(wid);
+  }
+  return { ok: true, webhookId: wid, timestampSec: tsSec };
+}
+
+// ── Store Row Mapping & CRUD ────────────────────────────────────────────────
+
+function redactWebhookDisplayUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    return u.origin + (u.pathname && u.pathname !== '/' ? '/[redacted]' : '');
+  } catch {
+    return stripUrlSecrets(rawUrl);
+  }
+}
+
+function mapWebhookRow(row: Record<string, unknown>, redactUrl = false): RelayV2WebhookRecord {
+  let kinds: string[] = [];
+  try {
+    const parsed = JSON.parse(String(row.event_kinds_json ?? '[]'));
+    if (Array.isArray(parsed)) kinds = parsed.filter((x): x is string => typeof x === 'string');
+  } catch { /* silent-read-ok */ }
+  const rawUrl = String(row.url ?? '');
+  return {
+    webhook_id: String(row.webhook_id),
+    grant_id: String(row.grant_id),
+    url: redactUrl ? redactWebhookDisplayUrl(rawUrl) : rawUrl,
+    event_kinds: kinds,
+    session_filter: row.session_filter ? String(row.session_filter) : null,
+    status: String(row.status) as RelayV2WebhookStatus,
+    consecutive_failures: Number(row.consecutive_failures ?? 0),
+    created_at: String(row.created_at),
+    expires_at: String(row.expires_at),
+  };
+}
+
+function mapDeliveryRow(row: Record<string, unknown>): RelayV2WebhookDeliveryRecord {
+  return {
+    delivery_id: String(row.delivery_id),
+    webhook_id: String(row.webhook_id),
+    session_id: String(row.session_id),
+    event_seq: Number(row.event_seq),
+    payload_json: String(row.payload_json),
+    status: String(row.status) as RelayV2WebhookDeliveryStatus,
+    attempts: Number(row.attempts ?? 0),
+    next_attempt_at: String(row.next_attempt_at),
+    last_status_code: row.last_status_code === null || row.last_status_code === undefined ? null : Number(row.last_status_code),
+    last_error: row.last_error ? stripUrlSecrets(String(row.last_error)) : null,
+    created_at: String(row.created_at),
+  };
+}
+
+export interface CreateRelayV2WebhookInput {
+  grant_id: string;
+  url: string;
+  event_kinds: readonly string[];
+  session_filter?: string | null;
+  ttl_days?: number;
+  secret?: string;
+  netGuardPolicy?: NetGuardV2Policy;
+  now?: Date;
+}
+
+export function createRelayV2Webhook(
+  store: RelayV2Store,
+  input: CreateRelayV2WebhookInput,
+): { webhook: RelayV2WebhookRecord; secret: string } {
+  const now = input.now ?? new Date();
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const ttlDays = Math.max(1, Math.min(input.ttl_days ?? RELAY_V2_WEBHOOK_DEFAULT_TTL_DAYS, 365));
+  const expiresAt = new Date(nowMs + ttlDays * 86_400_000).toISOString();
+
+  // Fail-closed outbound URL check BEFORE persistence.
+  validateOutboundUrl(input.url, input.netGuardPolicy);
+
+  const cleanedKinds = [...new Set(input.event_kinds.map((k) => k.trim()).filter(Boolean))];
+  if (cleanedKinds.length === 0) throw new Error('At least one event kind is required for a webhook');
+  for (const k of cleanedKinds) {
+    if (!VALID_EVENT_KINDS.has(k)) throw new Error('Invalid webhook event kind: ' + k);
+  }
+  const sessionFilter = input.session_filter && input.session_filter.trim().length > 0 ? input.session_filter.trim() : null;
+  const secret = input.secret ?? mintStandardWebhookSecret();
+  parseStandardWebhookSecret(secret);
+
+  return store.runInImmediateTx(() => {
+    const grant = store.getGrantById(input.grant_id);
+    if (!grant) throw new Error('grant_not_found:' + input.grant_id);
+    if (grant.revoked_at !== null || !(Date.parse(grant.expires_at) > nowMs)) {
+      throw new Error('grant_revoked_or_expired');
+    }
+    if (grant.role === 'worker') {
+      throw new Error('worker_grant_cannot_own_webhook');
+    }
+    const webhookId = 'wh_' + randomUUID().replace(/-/g, '');
+    store
+      .prepareStatement(
+        `INSERT INTO relay_v2_webhooks (webhook_id, grant_id, url, secret_plain, event_kinds_json, session_filter, status, consecutive_failures, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, 'active', 0, ?, ?)`,
+      )
+      .run(webhookId, grant.grant_id, input.url, secret, JSON.stringify(cleanedKinds), sessionFilter, nowIso, expiresAt);
+    const row = store.prepareStatement('SELECT * FROM relay_v2_webhooks WHERE webhook_id = ?').get(webhookId) as Record<string, unknown>;
+    return { webhook: mapWebhookRow(row, true), secret };
+  });
+}
+
+export function listRelayV2Webhooks(
+  store: RelayV2Store,
+  opts: { grantId?: string; includeDisabled?: boolean; redactUrls?: boolean } = {},
+): RelayV2WebhookRecord[] {
+  const clauses: string[] = [];
+  const params: Array<string | number> = [];
+  if (opts.grantId) { clauses.push('grant_id = ?'); params.push(opts.grantId); }
+  if (!opts.includeDisabled) { clauses.push("status != 'disabled'"); }
+  const where = clauses.length > 0 ? ' WHERE ' + clauses.join(' AND ') : '';
+  const rows = store
+    .prepareStatement('SELECT * FROM relay_v2_webhooks' + where + ' ORDER BY created_at DESC, webhook_id ASC')
+    .all(...params) as Record<string, unknown>[];
+  return rows.map((r) => mapWebhookRow(r, opts.redactUrls !== false));
+}
+
+export function setRelayV2WebhookStatus(
+  store: RelayV2Store,
+  webhookId: string,
+  nextStatus: RelayV2WebhookStatus,
+  opts: { now?: Date } = {},
+): { ok: boolean; reason?: string; webhook?: RelayV2WebhookRecord } {
+  const nowMs = (opts.now ?? new Date()).getTime();
+  return store.runInImmediateTx(() => {
+    const row = store.prepareStatement('SELECT * FROM relay_v2_webhooks WHERE webhook_id = ?').get(webhookId) as Record<string, unknown> | null;
+    if (!row) return { ok: false, reason: 'webhook_not_found' };
+    if (nextStatus === 'active') {
+      const grant = store.getGrantById(String(row.grant_id));
+      if (!grant || grant.revoked_at !== null || !(Date.parse(grant.expires_at) > nowMs) || grant.role === 'worker') {
+        return { ok: false, reason: 'grant_revoked_or_expired' };
+      }
+      if (!(Date.parse(String(row.expires_at)) > nowMs)) {
+        return { ok: false, reason: 'webhook_expired' };
+      }
+      store.prepareStatement("UPDATE relay_v2_webhooks SET status = 'active', consecutive_failures = 0 WHERE webhook_id = ?").run(webhookId);
+    } else {
+      store.prepareStatement('UPDATE relay_v2_webhooks SET status = ? WHERE webhook_id = ?').run(nextStatus, webhookId);
+    }
+    const updated = store.prepareStatement('SELECT * FROM relay_v2_webhooks WHERE webhook_id = ?').get(webhookId) as Record<string, unknown>;
+    return { ok: true, webhook: mapWebhookRow(updated, true) };
+  });
+}
+
+export function deleteRelayV2Webhook(store: RelayV2Store, webhookId: string): boolean {
+  return store.runInImmediateTx(() => {
+    const res = store.prepareStatement('DELETE FROM relay_v2_webhooks WHERE webhook_id = ?').run(webhookId);
+    return res.changes > 0;
+  });
+}
+
+export function listRelayV2WebhookDeliveries(
+  store: RelayV2Store,
+  opts: { webhookId?: string; status?: RelayV2WebhookDeliveryStatus; limit?: number } = {},
+): RelayV2WebhookDeliveryRecord[] {
+  const clauses: string[] = [];
+  const params: Array<string | number> = [];
+  if (opts.webhookId) { clauses.push('webhook_id = ?'); params.push(opts.webhookId); }
+  if (opts.status) { clauses.push('status = ?'); params.push(opts.status); }
+  const where = clauses.length > 0 ? ' WHERE ' + clauses.join(' AND ') : '';
+  const limit = Math.max(1, Math.min(opts.limit ?? 50, 200));
+  params.push(limit);
+  const rows = store
+    .prepareStatement('SELECT * FROM relay_v2_webhook_deliveries' + where + ' ORDER BY created_at DESC, rowid DESC LIMIT ?')
+    .all(...params) as Record<string, unknown>[];
+  return rows.map(mapDeliveryRow);
+}
+
+export function replayRelayV2WebhookDlq(
+  store: RelayV2Store,
+  opts: { webhookId?: string; deliveryId?: string; now?: Date } = {},
+): { replayed: number; refused: number } {
+  const now = opts.now ?? new Date();
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  return store.runInImmediateTx(() => {
+    const clauses = ["status = 'dlq'"];
+    const params: Array<string | number> = [];
+    if (opts.webhookId) { clauses.push('webhook_id = ?'); params.push(opts.webhookId); }
+    if (opts.deliveryId) { clauses.push('delivery_id = ?'); params.push(opts.deliveryId); }
+    const rows = store
+      .prepareStatement('SELECT delivery_id, webhook_id, session_id FROM relay_v2_webhook_deliveries WHERE ' + clauses.join(' AND '))
+      .all(...params) as Array<{ delivery_id: string; webhook_id: string; session_id: string }>;
+    let replayed = 0;
+    let refused = 0;
+    for (const r of rows) {
+      const whRow = store.prepareStatement('SELECT grant_id, status, expires_at FROM relay_v2_webhooks WHERE webhook_id = ?').get(r.webhook_id) as { grant_id: string; status: string; expires_at: string } | null;
+      const sess = store.getSession(r.session_id);
+      const grant = whRow ? store.getGrantById(whRow.grant_id) : null;
+      const grantValid = Boolean(
+        whRow &&
+          whRow.status !== 'disabled' &&
+          Date.parse(whRow.expires_at) > nowMs &&
+          grant &&
+          grant.revoked_at === null &&
+          Date.parse(grant.expires_at) > nowMs &&
+          grant.role !== 'worker' &&
+          sess &&
+          authorizeRelayV2Grant(grant, { surface: 'read', session_id: sess.session_id, owner_principal_id: sess.owner_principal_id, target_id: sess.lease_owner_target_id, harness_id: sess.harness_id }, nowMs).allowed,
+      );
+      if (!grantValid) {
+        refused++;
+        continue;
+      }
+      const upd = store
+        .prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL WHERE delivery_id = ? AND status = 'dlq'")
+        .run(nowIso, r.delivery_id);
+      if (upd.changes === 1) {
+        replayed++;
+        if (whRow!.status === 'paused_circuit_open') {
+          store.prepareStatement("UPDATE relay_v2_webhooks SET status = 'active', consecutive_failures = 0 WHERE webhook_id = ?").run(r.webhook_id);
+        }
+      }
+    }
+    return { replayed, refused };
+  });
+}
+
+// ── Transactional Enqueue Hook (Called Inside Event-Append Transactions) ────
+
+export interface EnqueueWebhookEventInput {
+  sessionId: string;
+  eventSeq: number;
+  eventId: string;
+  eventKind: RelayV2EventKind | string;
+  eventTs: string;
+  leaseEpoch: number;
+  redacted: boolean;
+  payloadJson: string | null;
+  nowMs?: number;
+}
+
+/**
+ * Retroactively scrub pending & DLQ webhook delivery payloads inside the same
+ * SQLite transaction when cross-delta secret scanning redacts a prior event seq.
+ * Updating next_attempt_at also invalidates any in-flight dispatcher claim lease
+ * before socket.write() so stale unredacted bytes cannot leave the host.
+ */
+export function scrubWebhookDeliveriesForSeqInTx(
+  store: RelayV2Store,
+  sessionId: string,
+  eventSeq: number,
+  nowIso: string,
+): number {
+  const rows = store
+    .prepareStatement(
+      "SELECT delivery_id, payload_json FROM relay_v2_webhook_deliveries WHERE session_id = ? AND event_seq = ? AND status IN ('pending', 'dlq')",
+    )
+    .all(sessionId, eventSeq) as Array<{ delivery_id: string; payload_json: string }>;
+  let scrubbed = 0;
+  for (const r of rows) {
+    let evType = 'notice';
+    try {
+      const parsed = JSON.parse(r.payload_json) as { type?: unknown };
+      if (typeof parsed?.type === 'string' && parsed.type.length > 0 && parsed.type.length <= 64) {
+        evType = parsed.type;
+      }
+    } catch { /* silent-read-ok */ }
+    const redactedPayload = JSON.stringify({
+      type: evType,
+      timestamp: nowIso,
+      data: { session_id: sessionId, seq: eventSeq, redacted: true },
+    });
+    const upd = store
+      .prepareStatement(
+        "UPDATE relay_v2_webhook_deliveries SET payload_json = ?, next_attempt_at = CASE WHEN status = 'pending' THEN ? ELSE next_attempt_at END WHERE delivery_id = ? AND status IN ('pending', 'dlq')",
+      )
+      .run(redactedPayload, nowIso, r.delivery_id);
+    scrubbed += upd.changes;
+  }
+  return scrubbed;
+}
+
+export function collectWebhookSecretNeedles(store: RelayV2Store): string[] {
+  const needles: string[] = [];
+  try {
+    const rows = store.prepareStatement('SELECT secret_plain FROM relay_v2_webhooks').all() as Array<{ secret_plain?: string }>;
+    for (const r of rows) {
+      if (typeof r.secret_plain === 'string' && r.secret_plain.length >= 8) {
+        needles.push(r.secret_plain);
+        if (r.secret_plain.startsWith('whsec_') && r.secret_plain.length > 14) needles.push(r.secret_plain.slice(6));
+      }
+    }
+  } catch { /* silent-read-ok: table unavailable during partial init */ }
+  return needles;
+}
+
+export function enqueueWebhookDeliveriesForEventInTx(
+  store: RelayV2Store,
+  input: EnqueueWebhookEventInput,
+): number {
+  const nowMs = input.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const activeHooks = store
+    .prepareStatement("SELECT webhook_id, grant_id, event_kinds_json, session_filter FROM relay_v2_webhooks WHERE status = 'active' AND expires_at > ?")
+    .all(nowIso) as Array<{ webhook_id: string; grant_id: string; event_kinds_json: string; session_filter: string | null }>;
+  if (activeHooks.length === 0) return 0;
+
+  const sess = store.getSession(input.sessionId);
+  if (!sess) return 0;
+
+  let parsedPayload: unknown = null;
+  if (!input.redacted && input.payloadJson !== null) {
+    try { parsedPayload = JSON.parse(input.payloadJson); } catch { parsedPayload = null; }
+  }
+  const rawEnvelope = {
+    type: input.eventKind,
+    timestamp: input.eventTs,
+    data: {
+      session_id: input.sessionId,
+      seq: input.eventSeq,
+      event_id: input.eventId,
+      lease_epoch: input.leaseEpoch,
+      target_id: sess.lease_owner_target_id,
+      harness_id: sess.harness_id,
+      redacted: input.redacted,
+      payload: parsedPayload,
+    },
+  };
+  const sanOpts = store.getSanitizeOptsForSession(input.sessionId);
+  const san = relayV2Sanitize(rawEnvelope, sanOpts);
+  const safeEnvelopeJson = san.ok
+    ? JSON.stringify(san.value)
+    : JSON.stringify({
+        type: input.eventKind,
+        timestamp: input.eventTs,
+        data: {
+          session_id: input.sessionId,
+          seq: input.eventSeq,
+          event_id: input.eventId,
+          lease_epoch: input.leaseEpoch,
+          redacted: true,
+          payload: null,
+        },
+      });
+
+  let enqueued = 0;
+  for (const wh of activeHooks) {
+    if (wh.session_filter && wh.session_filter !== input.sessionId) continue;
+    let kinds: string[] = [];
+    try { kinds = JSON.parse(wh.event_kinds_json) as string[]; } catch { continue; }
+    if (!kinds.includes('*') && !kinds.includes(input.eventKind)) continue;
+
+    const grant = store.getGrantById(wh.grant_id);
+    if (!grant || grant.revoked_at !== null || !(Date.parse(grant.expires_at) > nowMs) || grant.role === 'worker') {
+      continue;
+    }
+    const authz = authorizeRelayV2Grant(
+      grant,
+      {
+        surface: 'read',
+        session_id: sess.session_id,
+        owner_principal_id: sess.owner_principal_id,
+        target_id: sess.lease_owner_target_id,
+        harness_id: sess.harness_id,
+      },
+      nowMs,
+    );
+    if (!authz.allowed) continue;
+
+    const dup = store
+      .prepareStatement('SELECT 1 FROM relay_v2_webhook_deliveries WHERE webhook_id = ? AND session_id = ? AND event_seq = ? LIMIT 1')
+      .get(wh.webhook_id, input.sessionId, input.eventSeq);
+    if (dup) continue;
+
+    const deliveryId = 'msg_' + randomUUID().replace(/-/g, '');
+    store
+      .prepareStatement(
+        "INSERT INTO relay_v2_webhook_deliveries (delivery_id, webhook_id, session_id, event_seq, payload_json, status, attempts, next_attempt_at, last_status_code, last_error, created_at) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, NULL, ?)",
+      )
+      .run(deliveryId, wh.webhook_id, input.sessionId, input.eventSeq, safeEnvelopeJson, nowIso, nowIso);
+    enqueued++;
+  }
+  return enqueued;
+}
+
+// ── 3-Step Fail-Closed Delivery Engine ──────────────────────────────────────
+
+class PreSendDroppedError extends Error {
+  readonly dropReason: string;
+  constructor(dropReason: string) {
+    super('Pre-send webhook drop: ' + dropReason);
+    this.dropReason = dropReason;
+  }
+}
+
+export interface DeliverWebhooksOnceOptions {
+  now?: () => number;
+  batchSize?: number;
+  maxAttempts?: number;
+  circuitOpenThreshold?: number;
+  backoffMs?: readonly number[];
+  claimLeaseMs?: number;
+  timeoutMs?: number;
+  netGuardPolicy?: NetGuardV2Policy;
+  lookupAll?: NetGuardV2LookupFn;
+  ca?: string | Buffer | ReadonlyArray<string | Buffer>;
+}
+
+export interface DeliverWebhooksSummary {
+  claimed: number;
+  delivered: number;
+  retried: number;
+  dlq: number;
+  dropped_revoked: number;
+  ssrf_blocked: number;
+}
+
+interface ClaimedDelivery {
+  delivery_id: string;
+  webhook_id: string;
+  session_id: string;
+  event_seq: number;
+  payload_json: string;
+  attempts: number;
+  url: string;
+  secret_plain: string;
+  grant_id: string;
+}
+
+function computeBackoffDelayMs(attemptNum: number, schedule: readonly number[]): number {
+  if (schedule.length === 0) return 5_000;
+  const idx = Math.max(0, Math.min(attemptNum - 1, schedule.length - 1));
+  return schedule[idx]!;
+}
+
+export async function deliverDueWebhooksOnce(
+  store: RelayV2Store,
+  opts: DeliverWebhooksOnceOptions = {},
+): Promise<DeliverWebhooksSummary> {
+  const nowFn = opts.now ?? Date.now;
+  const batchSize = Math.max(1, Math.min(opts.batchSize ?? 16, 64));
+  const maxAttempts = Math.max(1, opts.maxAttempts ?? RELAY_V2_WEBHOOK_DEFAULT_MAX_ATTEMPTS);
+  const circuitThreshold = Math.max(1, opts.circuitOpenThreshold ?? RELAY_V2_WEBHOOK_DEFAULT_CIRCUIT_THRESHOLD);
+  const backoffSchedule = opts.backoffMs ?? RELAY_V2_WEBHOOK_DEFAULT_BACKOFF_MS;
+  const claimLeaseMs = Math.max(500, opts.claimLeaseMs ?? RELAY_V2_WEBHOOK_DEFAULT_CLAIM_LEASE_MS);
+  const timeoutMs = opts.timeoutMs ?? NET_GUARD_V2_DEFAULT_TIMEOUT_MS;
+
+  const summary: DeliverWebhooksSummary = {
+    claimed: 0,
+    delivered: 0,
+    retried: 0,
+    dlq: 0,
+    dropped_revoked: 0,
+    ssrf_blocked: 0,
+  };
+
+  // Step 1: Atomically claim due pending deliveries with a lease bump so overlapping ticks never double-send.
+  const claimNowMs = nowFn();
+  const claimNowIso = new Date(claimNowMs).toISOString();
+  const leaseUntilIso = new Date(claimNowMs + claimLeaseMs).toISOString();
+
+  const claimed: ClaimedDelivery[] = store.runInImmediateTx(() => {
+    const rows = store
+      .prepareStatement(
+        `SELECT d.delivery_id, d.webhook_id, d.session_id, d.event_seq, d.payload_json, d.attempts,
+                w.url, w.secret_plain, w.grant_id, w.status AS wh_status, w.expires_at AS wh_expires_at
+         FROM relay_v2_webhook_deliveries d
+         JOIN relay_v2_webhooks w ON w.webhook_id = d.webhook_id
+         WHERE d.status = 'pending' AND d.next_attempt_at <= ?
+         ORDER BY d.next_attempt_at ASC, d.rowid ASC
+         LIMIT ?`,
+      )
+      .all(claimNowIso, batchSize) as Array<ClaimedDelivery & { wh_status: string; wh_expires_at: string }>;
+
+    const out: ClaimedDelivery[] = [];
+    for (const r of rows) {
+      const grant = store.getGrantById(r.grant_id);
+      const sess = store.getSession(r.session_id);
+      const grantRevoked = !grant || grant.revoked_at !== null || !(Date.parse(grant.expires_at) > claimNowMs) || grant.role === 'worker';
+      if (grantRevoked) {
+        store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = 'grant_revoked' WHERE delivery_id = ? AND status = 'pending'").run(r.delivery_id);
+        store.prepareStatement("UPDATE relay_v2_webhooks SET status = 'disabled' WHERE webhook_id = ? AND status != 'disabled'").run(r.webhook_id);
+        summary.dropped_revoked++;
+        summary.dlq++;
+        continue;
+      }
+      if (r.wh_status !== 'active' || !(Date.parse(r.wh_expires_at) > claimNowMs)) {
+        const errReason = r.wh_status !== 'active' ? 'webhook_' + r.wh_status : 'webhook_expired';
+        store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = ? WHERE delivery_id = ? AND status = 'pending'").run(errReason, r.delivery_id);
+        summary.dropped_revoked++;
+        summary.dlq++;
+        continue;
+      }
+      if (!sess || !authorizeRelayV2Grant(grant, { surface: 'read', session_id: sess.session_id, owner_principal_id: sess.owner_principal_id, target_id: sess.lease_owner_target_id, harness_id: sess.harness_id }, claimNowMs).allowed) {
+        store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = 'grant_unauthorized' WHERE delivery_id = ? AND status = 'pending'").run(r.delivery_id);
+        summary.dropped_revoked++;
+        summary.dlq++;
+        continue;
+      }
+      const upd = store
+        .prepareStatement("UPDATE relay_v2_webhook_deliveries SET next_attempt_at = ? WHERE delivery_id = ? AND status = 'pending'")
+        .run(leaseUntilIso, r.delivery_id);
+      if (upd.changes === 1) out.push(r);
+    }
+    return out;
+  });
+
+  summary.claimed = claimed.length;
+
+  for (const item of claimed) {
+    const deadlineMs = Date.now() + timeoutMs;
+    // Step 2: Resolve & vet URL/DNS via net-guard-v2 OUTSIDE SQLite tx.
+    let resolved;
+    try {
+      resolved = await resolveAndPinOutboundTarget(item.url, {
+        policy: opts.netGuardPolicy,
+        lookupAll: opts.lookupAll,
+        deadlineMs,
+      });
+    } catch (err) {
+      const isSsrf = err instanceof NetGuardV2Error && (err.code.startsWith('ssrf_blocked:') || err.code === 'insecure_scheme_rejected' || err.code === 'disallowed_hostname' || err.code === 'disallowed_scheme' || err.code === 'ambiguous_numeric_host' || err.code === 'invalid_url');
+      const errCode = err instanceof NetGuardV2Error ? err.code : 'dns_error';
+      const finishNowMs = nowFn();
+      const updated = store.runInImmediateTx(() => {
+        const nextAttempts = item.attempts + 1;
+        const forceDlq = isSsrf || nextAttempts >= maxAttempts;
+        const nextStatus = forceDlq ? 'dlq' : 'pending';
+        const nextAt = new Date(finishNowMs + computeBackoffDelayMs(nextAttempts, backoffSchedule)).toISOString();
+        const upd = store
+          .prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = ?, attempts = ?, next_attempt_at = ?, last_status_code = NULL, last_error = ? WHERE delivery_id = ? AND status = 'pending' AND next_attempt_at = ?")
+          .run(nextStatus, nextAttempts, nextAt, stripUrlSecrets(errCode), item.delivery_id, leaseUntilIso);
+        if (upd.changes === 1) {
+          store
+            .prepareStatement("UPDATE relay_v2_webhooks SET consecutive_failures = consecutive_failures + 1, status = CASE WHEN consecutive_failures + 1 >= ? THEN 'paused_circuit_open' ELSE status END WHERE webhook_id = ? AND status = 'active'")
+            .run(circuitThreshold, item.webhook_id);
+        }
+        return upd.changes === 1;
+      });
+      if (!updated) continue;
+      if (isSsrf) { summary.ssrf_blocked++; summary.dlq++; }
+      else if (item.attempts + 1 >= maxAttempts) summary.dlq++;
+      else summary.retried++;
+      continue;
+    }
+
+    // Step 3: Synchronous pre-send SQLite revocation/RBAC + claim-lease gate right before socket connect AND immediately before socket.write().
+    const preSendGate = () => {
+      const gateNowMs = nowFn();
+      const dRow = store.prepareStatement('SELECT status, next_attempt_at FROM relay_v2_webhook_deliveries WHERE delivery_id = ?').get(item.delivery_id) as { status: string; next_attempt_at: string } | null;
+      if (!dRow || dRow.status !== 'pending') throw new PreSendDroppedError('delivery_not_pending');
+      if (dRow.next_attempt_at !== leaseUntilIso || Date.parse(dRow.next_attempt_at) <= gateNowMs) {
+        throw new PreSendDroppedError('delivery_claim_lease_lost');
+      }
+      const whRow = store.prepareStatement('SELECT grant_id, status, expires_at FROM relay_v2_webhooks WHERE webhook_id = ?').get(item.webhook_id) as { grant_id: string; status: string; expires_at: string } | null;
+      if (!whRow || whRow.status !== 'active' || !(Date.parse(whRow.expires_at) > gateNowMs)) {
+        store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = 'webhook_disabled' WHERE delivery_id = ? AND status = 'pending'").run(item.delivery_id);
+        throw new PreSendDroppedError('webhook_disabled');
+      }
+      const grant = store.getGrantById(whRow.grant_id);
+      const sess = store.getSession(item.session_id);
+      if (!grant || grant.revoked_at !== null || !(Date.parse(grant.expires_at) > gateNowMs) || grant.role === 'worker') {
+        store.runInImmediateTx(() => {
+          store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = 'grant_revoked' WHERE delivery_id = ? AND status = 'pending'").run(item.delivery_id);
+          store.prepareStatement("UPDATE relay_v2_webhooks SET status = 'disabled' WHERE webhook_id = ? AND status != 'disabled'").run(item.webhook_id);
+        });
+        throw new PreSendDroppedError('grant_revoked');
+      }
+      if (!sess || !authorizeRelayV2Grant(grant, { surface: 'read', session_id: sess.session_id, owner_principal_id: sess.owner_principal_id, target_id: sess.lease_owner_target_id, harness_id: sess.harness_id }, gateNowMs).allowed) {
+        store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = 'grant_unauthorized' WHERE delivery_id = ? AND status = 'pending'").run(item.delivery_id);
+        throw new PreSendDroppedError('grant_unauthorized');
+      }
+    };
+
+    // Re-sanitize final payload bytes before signing so no newly added secret needle can leak while preserving original event type.
+    const sanOpts = store.getSanitizeOptsForSession(item.session_id);
+    const finalSan = relayV2Sanitize(item.payload_json, sanOpts);
+    let preservedType = 'notice';
+    if (!finalSan.ok) {
+      try {
+        const parsedEnv = JSON.parse(item.payload_json) as { type?: unknown };
+        if (typeof parsedEnv?.type === 'string' && parsedEnv.type.length > 0 && parsedEnv.type.length <= 64) {
+          preservedType = parsedEnv.type;
+        }
+      } catch { /* silent-read-ok */ }
+    }
+    const finalBodyStr = finalSan.ok
+      ? String(finalSan.value)
+      : JSON.stringify({ type: preservedType, timestamp: new Date(nowFn()).toISOString(), data: { session_id: item.session_id, seq: item.event_seq, redacted: true } });
+    const finalBodyBuf = Buffer.from(finalBodyStr, 'utf8');
+    const sigHeaders = signStandardWebhook({
+      secret: item.secret_plain,
+      webhookId: item.delivery_id,
+      timestampSec: Math.floor(nowFn() / 1000),
+      rawBody: finalBodyBuf,
+    });
+
+    try {
+      const resp = await pinnedOutboundRequest({
+        url: item.url,
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'user-agent': 'gbrain-relay-v2-webhooks/1.0',
+          ...sigHeaders,
+        },
+        body: finalBodyBuf,
+        policy: opts.netGuardPolicy,
+        lookupAll: opts.lookupAll,
+        timeoutMs: Math.max(50, deadlineMs - Date.now()),
+        maxRedirects: 0,
+        preResolvedTarget: resolved,
+        ca: opts.ca,
+        beforeConnect: () => preSendGate(),
+        beforeWrite: () => {
+          try {
+            preSendGate();
+            return { ok: true };
+          } catch (gateErr) {
+            return { ok: false, reason: gateErr instanceof Error ? gateErr.message : 'pre_write_aborted' };
+          }
+        },
+      });
+
+      const doneNowMs = nowFn();
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        const committed = store.runInImmediateTx(() => {
+          const upd = store
+            .prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'delivered', attempts = attempts + 1, last_status_code = ?, last_error = NULL WHERE delivery_id = ? AND status = 'pending' AND next_attempt_at = ?")
+            .run(resp.statusCode, item.delivery_id, leaseUntilIso);
+          if (upd.changes === 1) {
+            store.prepareStatement('UPDATE relay_v2_webhooks SET consecutive_failures = 0 WHERE webhook_id = ?').run(item.webhook_id);
+          }
+          return upd.changes === 1;
+        });
+        if (committed) summary.delivered++;
+      } else {
+        const nextAttempts = item.attempts + 1;
+        const toDlq = nextAttempts >= maxAttempts;
+        const nextStatus = toDlq ? 'dlq' : 'pending';
+        const nextAt = new Date(doneNowMs + computeBackoffDelayMs(nextAttempts, backoffSchedule)).toISOString();
+        const updated = store.runInImmediateTx(() => {
+          const upd = store
+            .prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = ?, attempts = ?, next_attempt_at = ?, last_status_code = ?, last_error = ? WHERE delivery_id = ? AND status = 'pending' AND next_attempt_at = ?")
+            .run(nextStatus, nextAttempts, nextAt, resp.statusCode, 'http_' + resp.statusCode, item.delivery_id, leaseUntilIso);
+          if (upd.changes === 1) {
+            store
+              .prepareStatement("UPDATE relay_v2_webhooks SET consecutive_failures = consecutive_failures + 1, status = CASE WHEN consecutive_failures + 1 >= ? THEN 'paused_circuit_open' ELSE status END WHERE webhook_id = ? AND status = 'active'")
+              .run(circuitThreshold, item.webhook_id);
+          }
+          return upd.changes === 1;
+        });
+        if (updated) {
+          if (toDlq) summary.dlq++;
+          else summary.retried++;
+        }
+      }
+    } catch (err) {
+      if (err instanceof PreSendDroppedError || (err instanceof NetGuardV2Error && err.code === 'pre_write_aborted')) {
+        if (!(err instanceof PreSendDroppedError) && err.message === 'delivery_claim_lease_lost') {
+          continue;
+        }
+        if (err instanceof PreSendDroppedError && err.message === 'delivery_claim_lease_lost') {
+          continue;
+        }
+        summary.dropped_revoked++;
+        summary.dlq++;
+        continue;
+      }
+      const doneNowMs = nowFn();
+      const nextAttempts = item.attempts + 1;
+      const isRedirectOrSsrf = err instanceof NetGuardV2Error && (err.code.startsWith('ssrf_blocked:') || err.code.startsWith('redirect_') || err.code === 'pinned_ip_mismatch');
+      const toDlq = isRedirectOrSsrf || nextAttempts >= maxAttempts;
+      const nextStatus = toDlq ? 'dlq' : 'pending';
+      const nextAt = new Date(doneNowMs + computeBackoffDelayMs(nextAttempts, backoffSchedule)).toISOString();
+      const errMsg = err instanceof NetGuardV2Error ? err.code : err instanceof Error ? err.message : String(err);
+      const updated = store.runInImmediateTx(() => {
+        const upd = store
+          .prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = ?, attempts = ?, next_attempt_at = ?, last_status_code = NULL, last_error = ? WHERE delivery_id = ? AND status = 'pending' AND next_attempt_at = ?")
+          .run(nextStatus, nextAttempts, nextAt, stripUrlSecrets(errMsg).slice(0, 256), item.delivery_id, leaseUntilIso);
+        if (upd.changes === 1) {
+          store
+            .prepareStatement("UPDATE relay_v2_webhooks SET consecutive_failures = consecutive_failures + 1, status = CASE WHEN consecutive_failures + 1 >= ? THEN 'paused_circuit_open' ELSE status END WHERE webhook_id = ? AND status = 'active'")
+            .run(circuitThreshold, item.webhook_id);
+        }
+        return upd.changes === 1;
+      });
+      if (updated) {
+        if (isRedirectOrSsrf) summary.ssrf_blocked++;
+        if (toDlq) summary.dlq++;
+        else summary.retried++;
+      }
+    }
+  }
+
+  return summary;
+}
+
+export interface RelayV2WebhookDispatcherOptions extends DeliverWebhooksOnceOptions {
+  store: RelayV2Store;
+  intervalMs?: number;
+}
+
+export class RelayV2WebhookDispatcher {
+  private readonly opts: RelayV2WebhookDispatcherOptions;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private inFlight: Promise<DeliverWebhooksSummary> | null = null;
+  private stopped = false;
+
+  constructor(opts: RelayV2WebhookDispatcherOptions) {
+    this.opts = opts;
+  }
+
+  runOnce(): Promise<DeliverWebhooksSummary> {
+    if (this.inFlight) return this.inFlight;
+    const p = deliverDueWebhooksOnce(this.opts.store, this.opts).finally(() => {
+      if (this.inFlight === p) this.inFlight = null;
+    });
+    this.inFlight = p;
+    return p;
+  }
+
+  start(): void {
+    if (this.timer || this.stopped) return;
+    const interval = Math.max(100, this.opts.intervalMs ?? 2_000);
+    this.timer = setInterval(() => {
+      if (this.stopped) return;
+      void this.runOnce().catch(() => { /* silent-read-ok: store may close concurrently on shutdown */ });
+    }, interval);
+    this.timer.unref?.();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    if (this.inFlight) {
+      try { await this.inFlight; } catch { /* silent-read-ok */ }
+    }
+  }
+}

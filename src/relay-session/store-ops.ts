@@ -464,6 +464,10 @@ export function steerSessionInStore(
     if (sess.status === 'handing_off') throw new Error('handoff_in_progress');
     if (sess.status === 'reconciling') {
       if (!input.force_resume_from_reconcile) throw relaySessionReconcilingError(sess.session_id);
+      const openUncertain = store
+        .prepareStatement("SELECT handoff_id FROM relay_v2_handoffs WHERE session_id = ? AND phase = 'failed_uncertain' LIMIT 1")
+        .get(sess.session_id) as { handoff_id: string } | null;
+      if (openUncertain) throw relaySessionReconcilingError(sess.session_id);
       store
         .prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'resolved_by_force_resume', updated_at = ? WHERE session_id = ? AND status = 'outcome_unknown'")
         .run(nowIso, sess.session_id);
@@ -712,7 +716,18 @@ export function stopSessionInStore(
           const abortIdem = 'handoff_abort:' + activeHandoff.handoff_id + ':' + input.idempotency_key;
           store
             .prepareStatement("INSERT OR IGNORE INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'handoff_abort', ?, ?, ?, ?, 'queued', ?, ?, ?)")
-            .run('cmd_' + randomUUID().replace(/-/g, ''), targetSess.session_id, input.grant.principal_id, input.grant.grant_id, activeHandoff.to_target_id, abortIdem, sha256Hex(abortIdem), activeHandoff.to_epoch, JSON.stringify({ handoff_id: activeHandoff.handoff_id, reason: cleanReason ?? 'session_stopped' }), nowIso, nowIso, expiresAt);
+            .run('cmd_' + randomUUID().replace(/-/g, ''), targetSess.session_id, input.grant.principal_id, input.grant.grant_id, activeHandoff.to_target_id, abortIdem, sha256Hex(abortIdem), activeHandoff.to_epoch, JSON.stringify({ handoff_id: activeHandoff.handoff_id, remote_ref_name: activeHandoff.remote_ref_name, to_epoch: activeHandoff.to_epoch, reason: cleanReason ?? 'session_stopped' }), nowIso, nowIso, expiresAt);
+        }
+      } else if (targetSess.status === 'reconciling') {
+        const uncRow = store
+          .prepareStatement("SELECT * FROM relay_v2_handoffs WHERE session_id = ? AND phase = 'failed_uncertain' ORDER BY created_at DESC LIMIT 1")
+          .get(targetSess.session_id) as Record<string, unknown> | null;
+        if (uncRow) {
+          const uncHo = mapHandoffRow(uncRow);
+          const abortIdem = 'handoff_abort:stop_unc:' + uncHo.handoff_id + ':' + input.idempotency_key;
+          store
+            .prepareStatement("INSERT OR IGNORE INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'handoff_abort', ?, ?, ?, ?, 'queued', ?, ?, ?)")
+            .run('cmd_' + randomUUID().replace(/-/g, ''), targetSess.session_id, input.grant.principal_id, input.grant.grant_id, uncHo.to_target_id, abortIdem, sha256Hex(abortIdem), uncHo.to_epoch, JSON.stringify({ handoff_id: uncHo.handoff_id, remote_ref_name: uncHo.remote_ref_name, to_epoch: uncHo.to_epoch, reason: cleanReason ?? 'session_stopped' }), nowIso, nowIso, expiresAt);
         }
       }
       store
@@ -791,9 +806,11 @@ export interface StartHandoffInput {
   include_uncommitted?: boolean;
   force_interrupt?: boolean;
   allow_unverified_fork?: boolean;
+  allow_sensitive_config_files?: boolean;
   expected_epoch: number;
   idempotency_key: string;
   fork_prompt?: string;
+  transcript_summary?: string;
   now?: Date;
 }
 
@@ -823,6 +840,7 @@ export function startSessionHandoffInStore(
       include_uncommitted: input.include_uncommitted !== false,
       force_interrupt: input.force_interrupt === true,
       allow_unverified_fork: input.allow_unverified_fork === true,
+      ...(input.allow_sensitive_config_files === true ? { allow_sensitive_config_files: true } : {}),
       expected_epoch: input.expected_epoch,
     }),
   );
@@ -904,6 +922,9 @@ export function startSessionHandoffInStore(
     }
 
     const effectiveTaint = Array.from(new Set([...sess.taint_flags, ...input.grant.taint_flags]));
+    if (input.allow_sensitive_config_files === true && effectiveTaint.length > 0) {
+      throw new Error('taint_policy_violation');
+    }
     if ((sess.require_enforced_approvals || effectiveTaint.length > 0) && (!dst.can_enforce_approvals || dst.isolation_level !== 'os_isolated' || dst.trust_tier === 'owner_only')) {
       const osTargets = store
         .listTargets({ status: 'online' })
@@ -953,11 +974,23 @@ export function startSessionHandoffInStore(
         .run('cmd_' + randomUUID().replace(/-/g, ''), sess.session_id, input.grant.principal_id, input.grant.grant_id, sess.lease_owner_target_id, fenceIdem, sha256Hex(fenceIdem), sess.lease_epoch, JSON.stringify({ mode: 'stop_session', reason: 'forked_while_source_unverified' }), nowIso, nowIso, new Date(nowMs + 86_400_000).toISOString());
       const forkApprovalPolicy: RelayV2ApprovalPolicy =
         effectiveTaint.length > 0 && sess.approval_policy === 'harness_default' ? 'ask_high_risk' : sess.approval_policy;
+      const uncRow = store
+        .prepareStatement("SELECT * FROM relay_v2_handoffs WHERE session_id = ? AND phase = 'failed_uncertain' ORDER BY created_at DESC LIMIT 1")
+        .get(sess.session_id) as Record<string, unknown> | null;
+      if (uncRow) {
+        const uncHo = mapHandoffRow(uncRow);
+        const abortIdem = 'handoff_abort:fork_unc:' + uncHo.handoff_id + ':' + input.idempotency_key;
+        store
+          .prepareStatement("INSERT OR IGNORE INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'handoff_abort', ?, ?, ?, ?, 'queued', ?, ?, ?)")
+          .run('cmd_' + randomUUID().replace(/-/g, ''), sess.session_id, input.grant.principal_id, input.grant.grant_id, uncHo.to_target_id, abortIdem, sha256Hex(abortIdem), uncHo.to_epoch, JSON.stringify({ handoff_id: uncHo.handoff_id, remote_ref_name: uncHo.remote_ref_name, to_epoch: uncHo.to_epoch, reason: 'forked_while_source_unverified' }), nowIso, nowIso, new Date(nowMs + 86_400_000).toISOString());
+      }
+      const forkMeta = { ...sess.workspace_meta };
+      delete forkMeta.quiesced_after_rollback;
       const forkRequireEnforced = sess.require_enforced_approvals || effectiveTaint.length > 0;
       const newSessionId = 'sess_' + randomUUID().replace(/-/g, '');
       store
         .prepareStatement("INSERT INTO relay_v2_sessions (session_id, owner_principal_id, grant_id, parent_session_id, forked_from_session_id, source_quiescence, title, harness_id, driver_id, lease_owner_target_id, lease_epoch, lease_expires_at, lane, status, approval_policy, require_enforced_approvals, auto_deny_tainted_high_risk, workspace_handle, workspace_meta_json, latest_plan_json, rolling_snapshot_json, last_seq, min_retained_seq, taint_flags_json, idempotency_key, request_hash, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'unverified_timeout', ?, ?, ?, ?, 1, ?, ?, 'starting', ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?)")
-        .run(newSessionId, sess.owner_principal_id, input.grant.grant_id, sess.parent_session_id, sess.session_id, sess.title, dstHarness, dstDriver, dst.target_id, new Date(nowMs + 30_000).toISOString(), sess.lane, forkApprovalPolicy, forkRequireEnforced ? 1 : 0, sess.auto_deny_tainted_high_risk ? 1 : 0, sess.workspace_handle, JSON.stringify(sess.workspace_meta), sess.latest_plan !== null ? JSON.stringify(sess.latest_plan) : null, JSON.stringify(emptyRollingSnapshot()), JSON.stringify(effectiveTaint), forkIdemKey, requestHash, nowIso, nowIso, new Date(nowMs + 7 * 86_400_000).toISOString());
+        .run(newSessionId, sess.owner_principal_id, input.grant.grant_id, sess.parent_session_id, sess.session_id, sess.title, dstHarness, dstDriver, dst.target_id, new Date(nowMs + 30_000).toISOString(), sess.lane, forkApprovalPolicy, forkRequireEnforced ? 1 : 0, sess.auto_deny_tainted_high_risk ? 1 : 0, sess.workspace_handle, JSON.stringify(forkMeta), sess.latest_plan !== null ? JSON.stringify(sess.latest_plan) : null, JSON.stringify(emptyRollingSnapshot()), JSON.stringify(effectiveTaint), forkIdemKey, requestHash, nowIso, nowIso, new Date(nowMs + 7 * 86_400_000).toISOString());
       const forkedSession = store.getSession(newSessionId)!;
       const forkPrompt =
         typeof input.fork_prompt === 'string' && input.fork_prompt.trim().length > 0
@@ -995,16 +1028,18 @@ export function startSessionHandoffInStore(
 
     const handoffId = 'ho_' + randomUUID().replace(/-/g, '');
     const exportDeadline = new Date(now.getTime() + 30_000).toISOString();
+    const extendedLeaseIso = Date.parse(sess.lease_expires_at) > Date.parse(exportDeadline) ? sess.lease_expires_at : exportDeadline;
+    const priorStatus = sess.status;
     store
       .prepareStatement("INSERT INTO relay_v2_handoffs (handoff_id, session_id, idempotency_key, request_hash, from_target_id, to_target_id, from_epoch, to_epoch, to_harness_id, to_driver_id, strategy, phase, export_deadline_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'exporting', ?, ?, ?)")
       .run(handoffId, sess.session_id, input.idempotency_key, requestHash, sess.lease_owner_target_id, dst.target_id, sess.lease_epoch, sess.lease_epoch + 1, dstHarness, dstDriver, strategy, exportDeadline, nowIso, nowIso);
     store
-      .prepareStatement("UPDATE relay_v2_sessions SET status = 'handing_off', updated_at = ? WHERE session_id = ?")
-      .run(nowIso, sess.session_id);
+      .prepareStatement("UPDATE relay_v2_sessions SET status = 'handing_off', lease_expires_at = ?, updated_at = ? WHERE session_id = ?")
+      .run(extendedLeaseIso, nowIso, sess.session_id);
     const exportIdem = 'handoff_export:' + handoffId;
     store
       .prepareStatement("INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'handoff_export', ?, ?, ?, ?, 'queued', ?, ?, ?)")
-      .run('cmd_' + randomUUID().replace(/-/g, ''), sess.session_id, input.grant.principal_id, input.grant.grant_id, sess.lease_owner_target_id, exportIdem, sha256Hex(exportIdem), sess.lease_epoch, JSON.stringify({ handoff_id: handoffId, strategy, include_uncommitted: input.include_uncommitted !== false, force_interrupt: input.force_interrupt === true }), nowIso, nowIso, exportDeadline);
+      .run('cmd_' + randomUUID().replace(/-/g, ''), sess.session_id, input.grant.principal_id, input.grant.grant_id, sess.lease_owner_target_id, exportIdem, sha256Hex(exportIdem), sess.lease_epoch, JSON.stringify({ handoff_id: handoffId, strategy, include_uncommitted: input.include_uncommitted !== false, force_interrupt: input.force_interrupt === true, allow_sensitive_config_files: input.allow_sensitive_config_files === true, handoff_prior_status: priorStatus, ...(input.transcript_summary ? { transcript_summary: input.transcript_summary } : {}) }), nowIso, nowIso, exportDeadline);
     const hoRow = store.prepareStatement('SELECT * FROM relay_v2_handoffs WHERE handoff_id = ?').get(handoffId) as Record<string, unknown>;
     return { kind: 'planned', handoff: mapHandoffRow(hoRow), session: store.getSession(sess.session_id)!, idempotent_replay: false };
   });
@@ -1015,7 +1050,8 @@ export function storeVerifiedArtifactInStore(
   input: { session_id: string; artifact_ref: string; kind: RelayV2ArtifactKind; parts: readonly string[]; now?: Date },
 ): { artifact_ref: string; total_parts: number; whole_sha256: string; total_bytes: number } {
   if (input.parts.length === 0) throw new Error('Artifact must contain at least one part');
-  const sanitizeOpts = store.getSanitizeOptsForSession(input.session_id);
+  const baseSanitizeOpts = store.getSanitizeOptsForSession(input.session_id);
+  const sanitizeOpts = input.kind === 'handoff_manifest' ? { ...baseSanitizeOpts, detectOnly: true } : baseSanitizeOpts;
   const fullContent = input.parts.join('');
   const san = relayV2Sanitize(fullContent, sanitizeOpts);
   if (!san.ok) throw relaySecretBlockedError('artifact blocked before persistence: ' + san.reason);
@@ -1060,7 +1096,9 @@ export function readVerifiedArtifactPartFromStore(
       .get(sessionId, artifactRef, part) as Record<string, unknown> | null;
     if (!partRow) return null;
     const rawContent = String(partRow.content);
-    const san = relayV2Sanitize(rawContent, store.getSanitizeOptsForSession(sessionId));
+    const baseSanOpts = store.getSanitizeOptsForSession(sessionId);
+    const sanOpts = String(meta.kind) === 'handoff_manifest' ? { ...baseSanOpts, detectOnly: true } : baseSanOpts;
+    const san = relayV2Sanitize(rawContent, sanOpts);
     if (!san.ok) throw relaySecretBlockedError('artifact outbound rescan blocked: ' + san.reason);
     return {
       session_id: sessionId,
