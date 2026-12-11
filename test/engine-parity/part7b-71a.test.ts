@@ -227,7 +227,9 @@ parityTest('listMergedEntityAliases returns an alias whose page is gone and whos
 
 parityTest('listPurgeTombstoneMatches reports the claim positions that match a purge tombstone, never an outcome row', { methods: ['listPurgeTombstoneMatches'] }, async (e, b) => strict(b, ['listPurgeTombstoneMatches'], async () => {
   const claim = 'p71a purged claim';
-  await e.insertFactPurge({ sourceId: 'default', visibility: 'world', subject: 'people/p71a-subject', factHash: fingerprint(claim), requestId: null, actor: 'p71a', reason: null });
+  const tombstone = { sourceId: 'default', visibility: 'world', subject: 'people/p71a-subject', factHash: fingerprint(claim), requestId: null, actor: 'p71a', reason: null };
+  // The tombstone writer is another area's member: the native arm seeds it through its store handle, as the other direct cases do.
+  if (b === 'rust') await (e as RustEngine).openStore('insertFactPurge').brain.insertFactPurge(tombstone); else await e.insertFactPurge(tombstone);
   const claims = { facts: [claim, claim, claim, 'not purged', 'EXTRACTION_COMPLETE'], visibilities: ['world', 'private', 'world', 'world', 'world'],
     entitySlugs: ['people/p71a-subject', 'people/p71a-subject', 'people/p71a-other', 'people/p71a-subject', null] as Array<string | null>, sources: [CONV, CONV, CONV, CONV, TERMINAL] as Array<string | null> };
   const matches = (await e.listPurgeTombstoneMatches('default', claims)).map(r => Number(r.ord)).sort((x, y) => x - y);
