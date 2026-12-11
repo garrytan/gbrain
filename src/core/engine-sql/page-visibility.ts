@@ -27,11 +27,22 @@ export async function readPageHiddenFromCaller(exec: LegacyUnscopedRead, sourceI
   return rows.length > 0;
 }
 
-/** Whether any page row of `sourceId` (live or soft-deleted) fails `opts.policy`: false means readPageHiddenFromCaller is false for every slug there. */
+/**
+ * The most page rows readAnyPageHiddenFromCaller judges (`ANY_HIDDEN_MAX_PAGES` of the Rust store's page_visibility.rs):
+ * a source with more answers true without reading on, so the read is bounded and the caller runs its full check.
+ */
+export const ANY_HIDDEN_MAX_PAGES = 1000;
+
+/**
+ * True when `sourceId` holds more than ANY_HIDDEN_MAX_PAGES page rows (live or soft-deleted), else whether any of them
+ * fails `opts.policy`: false means readPageHiddenFromCaller is false for every slug there. The first EXISTS walks the
+ * (source_id, slug) index to row ANY_HIDDEN_MAX_PAGES + 1; only when it finds none does the policy EXISTS run, over at
+ * most that many rows (the policy is not indexable).
+ */
 export async function readAnyPageHiddenFromCaller(exec: LegacyUnscopedRead, sourceId: string, opts: { policy: PagePolicyPart }): Promise<boolean> {
   const { rows } = await exec.run(
-    sqlFragment`SELECT 1 FROM pages WHERE source_id=${sourceId} AND NOT ${trustedSql(opts.policy === 'access' ? callerAccessAllowedSql('pages') : privatePagesFilterForCaller('pages'))} LIMIT 1`);
-  return rows.length > 0;
+    sqlFragment`SELECT CASE WHEN EXISTS (SELECT 1 FROM pages WHERE source_id=${sourceId} OFFSET ${ANY_HIDDEN_MAX_PAGES} LIMIT 1) THEN true ELSE EXISTS (SELECT 1 FROM pages WHERE source_id=${sourceId} AND NOT ${trustedSql(opts.policy === 'access' ? callerAccessAllowedSql('pages') : privatePagesFilterForCaller('pages'))} LIMIT 1) END AS hidden`);
+  return (rows[0] as { hidden?: unknown } | undefined)?.hidden === true;
 }
 
 /**
@@ -131,6 +142,3 @@ export async function readWriterSlugFence(exec: LegacyUnscopedRead, principal: {
   const [row] = await exec.executeRaw<{ prefixes: unknown }>(sql, [principal.id]);
   return row?.prefixes ?? null;
 }
-
-/** COST-2 (red): the most page rows readAnyPageHiddenFromCaller is to judge; not applied yet. */
-export const ANY_HIDDEN_MAX_PAGES = 1000;

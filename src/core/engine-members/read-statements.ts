@@ -263,7 +263,7 @@ export interface ReadStatementMembers {
   readPageChunkerVersion(pageId: number): Promise<{ chunker_version: number | null } | null>;
   /** Up to 10 newest live pages of the source under a literal slug prefix, no question, synthesis or pinned-question page. */
   readPrefixAnchoredPages(sourceId: string, prefix: string): Promise<Array<{ id: number; slug: string }>>;
-  /** Whether any page row of the source (live or soft-deleted) fails the caller's `policy`; false means readPageHiddenFromCaller is false for every slug there. */
+  /** True when the source holds more than ANY_HIDDEN_MAX_PAGES page rows (live or soft-deleted), else whether any fails the caller's `policy`; false means readPageHiddenFromCaller is false for every slug there. */
   readAnyPageHiddenFromCaller(sourceId: string, opts: { policy: PagePolicyPart }): Promise<boolean>;
   /** The slugs whose every in-scope page row (live unless `includeDeleted`) the caller's page policy hides, in no set order. */
   readPrivateOnlySlugs(slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }): Promise<string[]>;

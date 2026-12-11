@@ -546,7 +546,8 @@ pub(crate) mod counting {
             let range = self.entries.range(start.to_vec()..end.to_vec());
             let mut each = |(k, v): (&Vec<u8>, &Vec<u8>)| {
                 self.delivered.set(self.delivered.get() + 1);
-                self.delivered_bytes.set(self.delivered_bytes.get() + v.len());
+                self.delivered_bytes
+                    .set(self.delivered_bytes.get() + v.len());
                 f(k, v)
             };
             if reverse {

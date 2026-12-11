@@ -38,7 +38,7 @@ impl Brain {
         })
     }
 
-    /// `readAnyPageHiddenFromCaller(sourceId, policy)`: whether any page row of the source fails `policy`.
+    /// `readAnyPageHiddenFromCaller(sourceId, policy)`: true past `ANY_HIDDEN_MAX_PAGES` page rows, else whether any fails `policy`.
     #[napi]
     pub fn read_any_page_hidden_from_caller<'env>(
         &self,

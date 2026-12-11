@@ -323,7 +323,8 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
   return engine.readPageHiddenFromCaller(sourceId, slug, { policy });
 }
 
-/** COST: whether any page row of `sourceId` is hidden from the current remote caller (remoteTargetHidden's policy, every slug at once). */
+/** COST: whether any page row of `sourceId` may be hidden from the current remote caller (remoteTargetHidden's policy, every slug at once);
+ * a source over ANY_HIDDEN_MAX_PAGES rows answers true unread (COST-2 bound). */
 export async function remoteSourceHidesAny(engine: BrainEngine, sourceId: string): Promise<boolean> {
   return engine.readAnyPageHiddenFromCaller(sourceId, { policy: await remoteReadPolicyPart(engine) });
 }

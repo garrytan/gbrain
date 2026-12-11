@@ -29,12 +29,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 use crate::access_members::any_labelled_only;
-use crate::facts::{PrivacyPolicy, page_hidden, privacy_allows, stamped_rules};
-use crate::link_slug_reads::source_pages;
+use crate::error::StoreError;
+use crate::facts::{
+    OwnerOnlySources, PrivacyPolicy, page_hidden, page_hidden_with, privacy_allows, stamped_rules,
+};
+use crate::keys;
+use crate::kv::{KvRead, for_each_prefix_paged};
 use crate::owner_only::{any_owner_only, source_owner_only};
 use crate::owner_only_marks::any_marked;
-use crate::pages::{read_page, scope_sources};
-use crate::kv::KvRead;
+use crate::pages::{PageRecord, read_page, scope_sources};
 use crate::{Result, Store};
 
 /// One (source, slug) a caller asks about.
@@ -202,19 +205,37 @@ impl Store {
     }
 }
 
-/// COST-2 (red): page records per scan and the most page rows to judge; not applied yet.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Page records [`any_page_hidden`] reads per scan; `page_hidden_with` reads the store between scans.
 const ANY_HIDDEN_SCAN_PAGE: usize = 256;
+
+/// The most page rows `readAnyPageHiddenFromCaller` judges (`ANY_HIDDEN_MAX_PAGES` of engine-sql/page-visibility.ts): a
+/// source with more answers true without reading on, so the read is bounded and the caller runs its full check.
 pub const ANY_HIDDEN_MAX_PAGES: usize = 1_000;
 
-/// `readAnyPageHiddenFromCaller` (red): every page record of the source, decoded whole, then judged.
-pub(crate) fn any_page_hidden(read: &dyn KvRead, source_id: &str, policy: &PrivacyPolicy) -> Result<bool> {
-    for page in source_pages(read, source_id)? {
-        if page_hidden(read, &page, policy)? {
+/// `readAnyPageHiddenFromCaller`: true when the source holds more than [`ANY_HIDDEN_MAX_PAGES`] page rows (live or
+/// soft-deleted), else whether any of them fails `policy`. Walks the page records in key order, stops at the first hidden
+/// one or at row `ANY_HIDDEN_MAX_PAGES + 1`, and reads the owner-only sources once: at most that many records are read
+/// and decoded, whatever the source's size. No index names hideable pages, so a bound below the source's size answers
+/// true rather than walk on.
+pub(crate) fn any_page_hidden(
+    read: &dyn KvRead,
+    source_id: &str,
+    policy: &PrivacyPolicy,
+) -> Result<bool> {
+    let owner_only = OwnerOnlySources::read(read)?;
+    let mut prefix = keys::text(keys::PAGE, &[source_id]);
+    prefix.push(0);
+    let (mut seen, mut hidden) = (0usize, false);
+    for_each_prefix_paged(read, &prefix, ANY_HIDDEN_SCAN_PAGE, &mut |_, value| {
+        let page: PageRecord = serde_json::from_slice(value).map_err(StoreError::from)?;
+        if page.source_id != source_id {
             return Ok(true);
         }
-    }
-    Ok(false)
+        seen += 1;
+        hidden = seen > ANY_HIDDEN_MAX_PAGES || page_hidden_with(read, &page, policy, &owner_only)?;
+        Ok(!hidden)
+    })?;
+    Ok(hidden)
 }
 
 #[cfg(test)]

@@ -48,8 +48,13 @@ fn brain(n: usize, private: &[usize]) -> Counting {
             true
         })
         .unwrap();
-    let template: Value =
-        serde_json::from_slice(&copy.entries.remove(&keys::page("default", "notes/template")).unwrap()).unwrap();
+    let template: Value = serde_json::from_slice(
+        &copy
+            .entries
+            .remove(&keys::page("default", "notes/template"))
+            .unwrap(),
+    )
+    .unwrap();
     for i in 0..n {
         let slug = format!("notes/p{i:06}");
         let mut record = template.clone();
@@ -58,7 +63,10 @@ fn brain(n: usize, private: &[usize]) -> Counting {
         if private.contains(&i) {
             record["frontmatter"] = json!({"visibility": "private"});
         }
-        copy.entries.insert(keys::page("default", &slug), serde_json::to_vec(&record).unwrap());
+        copy.entries.insert(
+            keys::page("default", &slug),
+            serde_json::to_vec(&record).unwrap(),
+        );
     }
     copy.delivered.set(0);
     copy.delivered_bytes.set(0);
@@ -70,12 +78,18 @@ fn brain(n: usize, private: &[usize]) -> Counting {
 fn page_bytes(kv: &Counting) -> (usize, usize, usize) {
     let mut prefix = keys::text(keys::PAGE, &["default"]);
     prefix.push(0);
-    let pages: Vec<&Vec<u8>> = kv.entries.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(_, v)| v).collect();
+    let pages: Vec<&Vec<u8>> = kv
+        .entries
+        .iter()
+        .filter(|(k, _)| k.starts_with(&prefix))
+        .map(|(_, v)| v)
+        .collect();
     let body: usize = pages
         .iter()
         .map(|v| {
             let r: PageRecord = serde_json::from_slice(v).unwrap();
-            r.compiled_truth.as_deref().map_or(0, str::len) + r.timeline.as_deref().map_or(0, str::len)
+            r.compiled_truth.as_deref().map_or(0, str::len)
+                + r.timeline.as_deref().map_or(0, str::len)
         })
         .sum();
     (pages.len(), pages.iter().map(|v| v.len()).sum(), body)
@@ -83,12 +97,16 @@ fn page_bytes(kv: &Counting) -> (usize, usize, usize) {
 
 /// The read before COST-2: every page record of the source decoded whole into a sorted Vec, then judged.
 fn any_hidden_whole_decode(read: &dyn KvRead, policy: &PrivacyPolicy) -> bool {
-    source_pages(read, "default").unwrap().iter().any(|p| page_hidden(read, p, policy).unwrap())
+    source_pages(read, "default")
+        .unwrap()
+        .iter()
+        .any(|p| page_hidden(read, p, policy).unwrap())
 }
 
 /// The page rows a capped walk may be handed: the cap, the row past it, and the rest of that paged scan, plus the few
 /// source and mark records the owner-only read scans.
-const WALK_MAX: usize = (ANY_HIDDEN_MAX_PAGES + 1).div_ceil(ANY_HIDDEN_SCAN_PAGE) * ANY_HIDDEN_SCAN_PAGE + 16;
+const WALK_MAX: usize =
+    (ANY_HIDDEN_MAX_PAGES + 1).div_ceil(ANY_HIDDEN_SCAN_PAGE) * ANY_HIDDEN_SCAN_PAGE + 16;
 
 #[test]
 fn with_no_hidden_page_the_read_is_bounded_whatever_the_source_size() {
@@ -124,16 +142,34 @@ fn at_the_cap_every_row_is_judged_and_one_more_row_answers_true() {
     let kv = brain(ANY_HIDDEN_MAX_PAGES, &[]);
     assert!(!any_page_hidden(&kv, "default", &policy).unwrap());
     assert!(kv.delivered.get() >= ANY_HIDDEN_MAX_PAGES && kv.delivered.get() <= WALK_MAX);
-    assert!(any_page_hidden(&brain(ANY_HIDDEN_MAX_PAGES, &[ANY_HIDDEN_MAX_PAGES - 1]), "default", &policy).unwrap());
+    assert!(
+        any_page_hidden(
+            &brain(ANY_HIDDEN_MAX_PAGES, &[ANY_HIDDEN_MAX_PAGES - 1]),
+            "default",
+            &policy
+        )
+        .unwrap()
+    );
     assert!(any_page_hidden(&brain(ANY_HIDDEN_MAX_PAGES + 1, &[]), "default", &policy).unwrap());
     // The member-access part alone passes a private page.
-    assert!(!any_page_hidden(&brain(ANY_HIDDEN_MAX_PAGES, &[3]), "default", &PrivacyPolicy::default()).unwrap());
+    assert!(
+        !any_page_hidden(
+            &brain(ANY_HIDDEN_MAX_PAGES, &[3]),
+            "default",
+            &PrivacyPolicy::default()
+        )
+        .unwrap()
+    );
 }
 
 #[test]
 fn the_walk_stops_at_the_first_hidden_page_in_key_order() {
     let kv = brain(500, &[0]);
     assert!(any_page_hidden(&kv, "default", &read_policy()).unwrap());
-    assert!(kv.delivered.get() <= ANY_HIDDEN_SCAN_PAGE + 16, "delivered {}", kv.delivered.get());
+    assert!(
+        kv.delivered.get() <= ANY_HIDDEN_SCAN_PAGE + 16,
+        "delivered {}",
+        kv.delivered.get()
+    );
     assert!(!any_page_hidden(&brain(500, &[]), "default", &read_policy()).unwrap());
 }
