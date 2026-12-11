@@ -1,7 +1,7 @@
 # The served Rust parity set (multi-user lane L3): every file here passes with GBRAIN_TEST_RUST_SERVED=1 (a served client of a
+# Keep rows sorted (LC_ALL=C) and unique.
 # brain server, multi_writer on) on both multi-user routes, env and config. scripts/run-rust-served-set.sh runs exactly
 # the `served` rows; the trunk gates every merge on it. A file leaves the set only as an `excluded` row with a named reason.
-# Keep rows sorted (LC_ALL=C) and unique.
 file	status	reason
 test/engine-parity/access-grants.test.ts	served
 test/engine-parity/access-members.test.ts	served
@@ -91,18 +91,18 @@ test/engine-parity/generation-write-parity.test.ts	served
 test/engine-parity/git-durability-credential.test.ts	served
 test/engine-parity/guest-note-save.test.ts	served
 test/engine-parity/harness-consumer-stop.test.ts	served
-test/engine-parity/hidden-citation-carbon-chunk-reads.test.ts	served
-test/engine-parity/hidden-citation-carbon-core-memory.test.ts	served
-test/engine-parity/hidden-citation-carbon-entity-names.test.ts	served
-test/engine-parity/hidden-citation-carbon-insights.test.ts	served
-test/engine-parity/hidden-citation-carbon-markers.test.ts	served
-test/engine-parity/hidden-citation-carbon-search-oracles.test.ts	served
-test/engine-parity/hidden-citation-carbon-slices.test.ts	served
-test/engine-parity/hidden-citation-carbon-srf.test.ts	served
-test/engine-parity/hidden-citation-carbon-think.test.ts	served
-test/engine-parity/hidden-citation-carbon-timeline.test.ts	served
-test/engine-parity/hidden-citation-n23-surfaces.test.ts	served
+test/engine-parity/hidden-citation-chronicle.test.ts	served
+test/engine-parity/hidden-citation-core-memory.test.ts	served
+test/engine-parity/hidden-citation-cut-headers.test.ts	served
+test/engine-parity/hidden-citation-entity-names.test.ts	served
+test/engine-parity/hidden-citation-experts-contradictions.test.ts	served
+test/engine-parity/hidden-citation-failed-segment-fallback.test.ts	served
+test/engine-parity/hidden-citation-resolver-page-read.test.ts	served
+test/engine-parity/hidden-citation-search-oracles.test.ts	served
 test/engine-parity/hidden-citation-segment-fallback.test.ts	served
+test/engine-parity/hidden-citation-summary-surfaces.test.ts	served
+test/engine-parity/hidden-citation-think.test.ts	served
+test/engine-parity/hidden-citation-timeline-markers.test.ts	served
 test/engine-parity/holding-page-purges.test.ts	served
 test/engine-parity/hot-memory-meta.test.ts	served
 test/engine-parity/import-folder-stamp.test.ts	served

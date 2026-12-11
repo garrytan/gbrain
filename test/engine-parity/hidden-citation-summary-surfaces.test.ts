@@ -21,7 +21,7 @@ import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
 import { parityArms } from './harness.ts';
 import { FIXTURE_OWNER } from './bound-key.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { N23, n23Seed } from '../helpers/hidden-citation-n23.ts';
+import { N23, n23Seed } from '../helpers/hidden-citation-summary-surfaces.ts';
 import { openAsPreview } from '../../src/cli/as-preview.ts';
 import * as volunteerEvents from '../../src/core/context/volunteer-events.ts';
 

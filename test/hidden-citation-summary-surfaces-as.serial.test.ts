@@ -15,7 +15,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
-import { N23, n23Seed } from './helpers/hidden-citation-n23.ts';
+import { N23, n23Seed } from './helpers/hidden-citation-summary-surfaces.ts';
 
 const CLI = join(resolve(import.meta.dir, '..'), 'src', 'cli.ts');
 let root: string, home: string, db: string;
