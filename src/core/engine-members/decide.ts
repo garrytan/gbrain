@@ -1,3 +1,4 @@
+import type { DecideStoreMembers } from './decide-store.ts';
 /**
  * The decide family statements of BrainEngine: calibration profiles, proposals and the decide store.
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.

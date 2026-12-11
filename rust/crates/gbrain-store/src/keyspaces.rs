@@ -46,6 +46,28 @@ const fn ks(tag: u8, family: &'static str, records: &'static str) -> Keyspace {
     }
 }
 
+/// Fact records and indexes, including the store-private embedding CAS token (`facts.rs`).
+pub const FACT_KINDS: &[KeyKind] = &[
+    k(0x01, "fact"),
+    k(0x02, "fact_by_source"),
+    k(0x03, "fact_by_entity"),
+    k(0x04, "fact_by_page"),
+    k(0x05, "fact_fence"),
+    k(0x06, "fact_successor_refs"),
+    k(0x07, "fact_ontology_stint"),
+    k(0x08, "open_loop"),
+    k(0x09, "open_loop_dedup"),
+    k(0x0A, "fact_relink_attempt"),
+    k(0x0B, "fact_relink_attempt_index"),
+    k(0x0C, "page_purge"),
+    k(0x0D, "page_facts_reconcile"),
+    // 0x0E is retired; never reuse it.
+    k(0x0F, "fact_purge"),
+    k(0x10, "take_purge"),
+    k(0x11, "loop_suppression"),
+    k(0x12, "fact_write_token"),
+];
+
 /// The `takes` family's kind bytes (`takes.rs`, `takes/*.rs`, `extract_bookkeeping.rs`).
 pub const TAKE_KINDS: &[KeyKind] = &[
     k(0x01, "take"),
@@ -79,6 +101,15 @@ pub const TELEMETRY_KINDS: &[KeyKind] = &[
     k(keys::TELEMETRY_BUDGET_LEDGER, "budget_ledger"),
     k(keys::TELEMETRY_BUDGET_RESERVATION, "budget_reservations"),
     k(keys::TELEMETRY_CHAT_USAGE, "chat_usage_log"),
+    k(keys::TELEMETRY_MIGRATION_IMPACT, "migration_impact_log"),
+    k(
+        keys::TELEMETRY_MIGRATION_IMPACT_SEQUENCE,
+        "migration_impact_log_sequence",
+    ),
+    k(
+        keys::TELEMETRY_MIGRATION_IMPACT_BY_JOB,
+        "migration_impact_log_by_job",
+    ),
 ];
 
 /// The `keyword` family's kind bytes (`keys::KW_*`).
@@ -130,7 +161,12 @@ pub const KEYSPACES: &[Keyspace] = &[
     ks(keys::CONFIG, "core", "config rows"),
     ks(keys::TIMELINE_DEDUP, "core", "timeline dedup keys"),
     ks(keys::TIMELINE, "core", "timeline entries"),
-    ks(keys::FACT, "facts", "facts"),
+    Keyspace {
+        tag: keys::FACT,
+        family: "facts",
+        records: "facts",
+        kinds: FACT_KINDS,
+    },
     ks(
         keys::TIMELINE_LATEST,
         "core",

@@ -233,7 +233,7 @@ async function syncSupersession(
     if (warning && (differs || inserted.has(f.row_num))) warnings.push(warning);
     if (!differs) continue;
     changed.push(f.row_num);
-    await tx.executeRaw('UPDATE facts SET superseded_by = $1 WHERE id = $2 AND source_id = $3', [superseded_by, row.id, sourceId]);
+    await tx.setFactSupersededBy(sourceId, row.id, superseded_by);
   }
   return { warnings, changed };
 }
@@ -567,29 +567,21 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   const derivation = await deriveTrust(tx, [{ table: 'pages', sourceId, slug }], { channel: 'derive:facts_fence', projection: true });
   return withWriteTrust(tx, derivation.trust, async () => {
   for (const fact of writes.expireInPlace) {
-    await tx.executeRaw('UPDATE facts SET expired_at = COALESCE(expired_at, now()) WHERE id = $1 AND source_id = $2', [fact.id, sourceId]);
+    await tx.expireFactInPlace(sourceId, fact.id);
   }
   for (const fact of writes.detach) {
-    await tx.executeRaw(
-      `UPDATE facts SET expired_at = COALESCE(expired_at, now()), row_num = NULL
-        WHERE id = $1 AND source_id = $2`,
-      [fact.id, sourceId],
-    );
+    await tx.expireAndDetachFact(sourceId, fact.id);
   }
   for (const f of plan.updates) {
-    await tx.executeRaw(
-      `UPDATE facts SET kind = $3, visibility = $4, notability = $5, context = $6,
-          valid_from = CASE WHEN $7::timestamptz IS NULL OR valid_from = $7::timestamptz OR date_trunc('second', valid_from) = $7::timestamptz THEN valid_from ELSE $7::timestamptz END,
-          valid_until = CASE WHEN $8::boolean THEN $9::timestamptz ELSE valid_until END,
-          expired_at = CASE WHEN $10::timestamptz IS NULL THEN NULL ELSE COALESCE(expired_at, $10::timestamptz) END,
-          source = $11, confidence = $12,
-          claim_metric = $13, claim_value = $14, claim_unit = $15, claim_period = $16
-        WHERE id = $1 AND source_id = $2`,
-      [plan.matched.get(f.row_num)!.id, sourceId, f.kind ?? 'fact', f.visibility ?? 'private', f.notability ?? 'medium',
-        reconciledContext(plan.matched.get(f.row_num)!, f), f.valid_from?.toISOString() ?? null, f.expired_at == null,
-        f.valid_until?.toISOString() ?? null, f.expired_at?.toISOString() ?? null, f.source, f.confidence ?? 1.0,
-        f.claim_metric ?? null, f.claim_value ?? null, f.claim_unit ?? null, f.claim_period ?? null],
-    );
+    const matched = plan.matched.get(f.row_num)!;
+    await tx.updateFenceFactCells(sourceId, matched.id, {
+      kind: f.kind ?? 'fact', visibility: f.visibility ?? 'private', notability: f.notability ?? 'medium',
+      context: reconciledContext(matched, f), validFrom: f.valid_from?.toISOString() ?? null,
+      setValidUntil: f.expired_at == null, validUntil: f.valid_until?.toISOString() ?? null,
+      expiredAt: f.expired_at?.toISOString() ?? null, source: f.source, confidence: f.confidence ?? 1.0,
+      claimMetric: f.claim_metric ?? null, claimValue: f.claim_value ?? null,
+      claimUnit: f.claim_unit ?? null, claimPeriod: f.claim_period ?? null,
+    });
   }
   await moveKeptRows(tx, sourceId, slug, plan.kept, writes.inserts.map(f => f.row_num));
   const { inserted, allowed } = await insertReconciledFacts(tx, sourceId, slug, writes.inserts, derivation, tally);
@@ -723,8 +715,7 @@ async function expireDeletedPageFacts(tx: BrainEngine, sourceId: string, slug: s
   const generation = await publishFenceGeneration(tx, { kind: FACT_FENCE_KIND, sourceId, slug, read: stored ? readFenceBlocks(stored, 'facts') : { state: 'absent' }, items: [], originGone: true,
     retire: (await factPreimages(tx, sourceId, ids)).map(factRetireItem), writer: 'deleted_page' });
   if (generation.state !== 'published') return [];
-  return (await tx.executeRaw<{ id: number }>('UPDATE facts SET expired_at = now() WHERE source_id = $1 AND id = ANY($2::bigint[]) AND expired_at IS NULL RETURNING id',
-    [sourceId, ids])).map(r => Number(r.id));
+  return (await tx.expireFactsByIds(sourceId, ids)).map(r => Number(r.id));
 }
 
 export interface ExtractFactsOpts {

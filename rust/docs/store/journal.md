@@ -54,10 +54,10 @@ Callers 167–169 remain unmigrated.
 | `revokeLocalWriterRow(id)` | served (`store-members/persistence.ts`): returns whether the registration exists and revokes it without removing it | `brain.revokeLocalWriter` |
 | `readJournalLimitRows()` | refuses (`members/persistence.ts:14`) | none by that name |
 | `readHeldPageRows`, `readHeldCoverageRows`, `readGitHoldRecords` | `readGitHoldRecords` is a BrainEngine member served by `store-members/sync-hold-store.ts`; the other two are not BrainEngine members | `readGitHoldRecords` reads native checkpoint and source rows; no store method for the other two |
-| `listFenceHoldRows`, `clearFenceHoldRows` | `listFenceHoldRows` is served by `store-members/fence-holds.ts`; no `clearFenceHoldRows` adapter is exported | `brain.listFenceHoldRows`, `brain.clearFenceHoldRows` (`gbrain-store/src/generations.rs`; [generations.md](generations.md)) |
-| `readFenceOriginGone`, `lockGenerationKey`, `readFenceHoldFiles` | `lockGenerationKey` is a no-op adapter in `store-members/fence-holds.ts`; no adapters for the other two | `lockGenerationKey` is also named in `gbrain-store/src/generations/activations.rs`; the other two have no store method |
+| `listFenceHoldRows`, `clearFenceHoldRows` | `listFenceHoldRows` is served by `store-members/fence-holds.ts` and `clearFenceHoldRows` by `store-members/part7-facts.ts`; only `clearFenceHoldRows` has a caller (`generations/fence.ts`) | `brain.listFenceHoldRows`, `brain.clearFenceHoldRows` (`gbrain-store/src/generations.rs`; [generations.md](generations.md)) |
+| `lockGenerationKey` | a no-op adapter in `store-members/fence-holds.ts`; no code in `src/` calls it yet | also named in `gbrain-store/src/generations/activations.rs` |
 | `readSourcePurgeEpoch(sourceId)` | refuses: classified `pages` with the comment "held: no Rust store member yet" (`members/persistence.ts:15`) | `brain.readSourcePurgeEpoch` (`gbrain-store/src/sources.rs:409`; [sources.md](sources.md)). On PGLite and Postgres the read is the statement in `src/core/engine-sql/sync-reason-reads.ts` |
-| `readReasonPurgeTombstones(sourceId, pair?)` | not a BrainEngine member on this tree | `brain.readReasonPurgeTombstones`, `writeReasonPurgeTombstones` (`gbrain-store/src/reason_tombstones.rs:90`; [sources.md](sources.md)) |
+| `readReasonPurgeTombstones(sourceId, pair?)` | a BrainEngine member served by `store-members/cli-sources.ts`; `writeReasonPurgeTombstones` is served by `store-members/track2-repair.ts` | `brain.readReasonPurgeTombstones`, `writeReasonPurgeTombstones` (`gbrain-store/src/reason_tombstones.rs:90`; [sources.md](sources.md)) |
 | `readOAuthClientWriteGrant(clientId, opts?)`, `readAccessTokenWriteGrant(tokenId, opts?)` | refuse (`members/persistence.ts:21-22`) | `brain.readOauthClientWriteGrant`, `brain.readAccessTokenWriteGrant` (`gbrain-store/src/jobs/credential_binding.rs:250,264`; [oauth-clients.md](oauth-clients.md), [access-tokens.md](access-tokens.md)) |
 | `shareLockWriteCredential(kind, id)` | refuses (`members/persistence.ts:23`) | none |
 
@@ -80,11 +80,6 @@ skips.
 
 | Member | Answer | Why |
 | --- | --- | --- |
-| `readSyncStatusSourceRow(sourceId)` | the source's incarnation, last commit and sync time, whether the drain lock row exists, the pass and withheld-delete rows, and the admission setting; `null` for an archived or missing source | While the stored admission reads as normal the two probes are `null`. Otherwise `admission_pinned` is whether the pass row is `open`, carries the live drain lease's token and started before the dated `set_at`, and `admission_destructive` is `false` (no managed delete or keep_db reconcile is admitted: a managed sync stops on `raw_sql` at `assertManagedSyncAllowed`, worktree-refresh.ts). `writeback_failed` and `refresh` are `null`: no managed Git effect and no refresh row is written. |
-| `readSyncStatusCommittedRow(sourceId)` | `{ n: 0, git_push_held: false, fence_held: false, last_committed_at: null }` | No managed-sync request commits (a managed sync stops on `raw_sql` before it admits one), and no fence generation is written. A Git effect of a worktree-bound page write is not read here yet: an open item of the capability flip. |
-| `readManagedSyncCursorHeader`, `readRetiredManagedSyncCursor` | the `managed-sync` checkpoint rows, read as the SQL reads them | The store keeps op checkpoint rows. |
-| `readManagedSyncFailureRows`, `readOrphanedManagedSyncFailureRows` | the unfinished cursors (or cursorless failures) of live source incarnations, with failure row and manifest path; `receipt` is `null` | No managed-sync request is admitted to give a receipt: a managed sync stops on `raw_sql` before it admits one. |
-| `readSyncHeadRequestRow`, `readSyncRecoveryProbeRow` | `null`; `{ n: 0, request_id: null, slug: null, blocked: null }` | No request-recovery writer has landed. A worktree-bound page write now writes a request row, which this read does not see yet: an open item of the capability flip. |
 | `readIdentityDowngradeRows(sourceIds)` | the open `sync-identity-downgrade` records, oldest first, each with the live slugs at its new path | Served with its page join by the store (persistence.md, "Identity-downgrade read"). |
 
 The persistence rows in [persistence.md](persistence.md) support these selected engine adapters; a native method with
@@ -96,8 +91,9 @@ a matching name does not by itself serve a BrainEngine call:
 | `readWorktreeAdmission`, `completeSyncedRefresh`, `hasDeferralRoom`, `readRefreshTiming`, `countHeldBehindImport` | Served by `store-members/persistence-admission.ts`; these individual adapters do not make the complete `managed_persistence` capability available |
 | `expireStaleWriteClaims`, `hasClaimableWrite`, `selectClaimableWrite` | Served by `store-members/persistence.ts` |
 | `readLedgerSource` | Served by `store-members/transactions.ts`, including the source/mode/settings batch probe; this does not certify enclosing import success |
-| `readWriteRequest`, `readWriteRequestById`, `readWriteRequestsByRequestIds`, `readCounterRows`, `readAdmissionRate`, `lockPersistenceCounters`, `insertWriteRequest`, `stampWriteClaim`, `lockWriteRequest`, `completeWriteRow` | No Rust store adapter; each refuses with `engine_capability_missing` (`persistence_journal`) |
-| `renewWriteClaim`, `releaseUnpublishedClaim`, `readSourceMembership`, `findTopologyChanges` | No Rust store adapter; each refuses with `engine_capability_missing` (`persistence_journal`) |
+| `readWriteRequest`, `insertWriteRequest`, `readSourceMembership` | Served by `store-members/persistence.ts`; no code in `src/` calls `insertWriteRequest` yet. `readSourceMembership` ignores `opts.lock`: FOR SHARE changes nothing in one store write |
+| `readWriteRequestById`, `readWriteRequestsByRequestIds`, `readCounterRows`, `readAdmissionRate`, `lockPersistenceCounters`, `stampWriteClaim`, `lockWriteRequest`, `completeWriteRow` | No Rust store adapter; each refuses with `engine_capability_missing` (`persistence_journal`) |
+| `renewWriteClaim`, `releaseUnpublishedClaim`, `findTopologyChanges` | No Rust store adapter; each refuses with `engine_capability_missing` (`persistence_journal`) |
 
 Serving `transaction` does not bypass these member refusals. `listHostConsumerRows` explicitly refuses rather than
 reporting an idle host; `probeLiveConsumerRows`, `renewConsumerRow` and `deleteConsumerRow` are not BrainEngine members

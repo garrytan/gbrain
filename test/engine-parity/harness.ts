@@ -341,6 +341,8 @@ export interface ParitySuite {
   parityTest<T>(name: string, opts: ParityCaseOpts, scenario: ParityScenario<T>): void;
   /** The open arms (valid inside tests). */
   arms(): readonly ParityArm[];
+  /** The backends this file registered arms for (fixed at registration; valid in a file's own afterAll). */
+  selected(): readonly ParityBackend[];
 }
 
 /**
@@ -446,7 +448,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
     }, opts.timeout ?? 60_000);
   }
 
-  return { parityTest, arms: () => arms };
+  return { parityTest, arms: () => arms, selected: () => selected };
 }
 
 /** `test/engine-parity/x.test.ts`, the parity file that called `parityArms` (read off the stack), as a divergence row names it. */

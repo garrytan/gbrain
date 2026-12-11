@@ -29,7 +29,7 @@ use crate::error::Result;
 use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::trust::fingerprint::WithdrawalMatcher;
-use crate::trust::withdrawals::withdrawal_time;
+use crate::trust::withdrawals::{fact_withdrawal_keys, withdrawal_time};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -149,6 +149,10 @@ pub struct ReplacementTargetArgs {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MemberWithdrawalArgs {
+    /// The SQL owner policy is FALSE when the owner has no valid member identity: a row off the page then counts only
+    /// when neither its source page nor its entity page has a pages row (a soft-deleted page still has one).
+    #[serde(default)]
+    pub deny_other_pages: bool,
     pub source_id: String,
     pub visibility: String,
     pub fact: String,
@@ -309,7 +313,18 @@ impl Store {
             if let Some(f) =
                 read_fact(&*read, id)?.filter(|f| args.source_ids.contains(&f.source_id))
             {
-                out.push(f.to_json(None, false));
+                let mut row = f.to_json(None, false);
+                if let Value::Object(map) = &mut row {
+                    // This member reads SELECT *, not the public rowToFact projection.
+                    map.insert("row_num".into(), json!(f.row_num));
+                    map.insert("source_markdown_slug".into(), json!(f.source_markdown_slug));
+                    map.insert("event_type".into(), json!(f.event_type));
+                    map.insert("dimension".into(), json!(f.dimension));
+                    map.insert("value".into(), json!(f.value));
+                    map.insert("value_hash".into(), json!(f.value_hash));
+                    map.insert("dim_status".into(), json!(f.dim_status));
+                }
+                out.push(row);
             }
         }
         Ok(out)
@@ -490,7 +505,7 @@ impl Store {
         let matcher = WithdrawalMatcher::load(&*read)?;
         let hashes = matcher.hashes(&f.fact);
         let mut withdrawn = false;
-        for key in self.list_fact_withdrawal_keys(&f.source_id, i64::MAX)? {
+        for key in fact_withdrawal_keys(&*read, &f.source_id)? {
             if key.visibility == f.visibility
                 && hashes.contains(&key.fact_hash)
                 && covers_fact(&*read, &f, &key.subject)?
@@ -545,6 +560,19 @@ impl Store {
         // The rows the withdrawal may have withdrawn: expired, this visibility, the claim's text.
         let readable = |f: &FactRecord| -> Result<bool> {
             if f.source_markdown_slug.as_deref() == Some(args.page.as_str()) {
+                return Ok(true);
+            }
+            if args.deny_other_pages {
+                // The SQL owner rule renders `FALSE` here, so `NOT EXISTS (SELECT 1 FROM pages .. AND NOT FALSE)` holds
+                // only when the row's source page and entity page have no pages row: such a row stays readable.
+                for slug in [f.source_markdown_slug.as_deref(), f.entity_slug.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if read_page(&*read, &f.source_id, slug)?.is_some() {
+                        return Ok(false);
+                    }
+                }
                 return Ok(true);
             }
             if !args.owner && f.visibility != "world" {

@@ -69,11 +69,7 @@ export async function checkSearchMode(engine: BrainEngine): Promise<Check> {
       message: `${context} To consolidate to the pure mode bundle: gbrain search modes --reset`,
     };
   } catch (e) {
-    return {
-      name: 'search_mode',
-      status: 'ok',
-      message: `Could not read search mode config (${(e as Error).message ?? 'unknown'}).`,
-    };
+    return checkError('search_mode', 'read the search mode config', e, { details: { health: 'unknown' } });
   }
 }
 

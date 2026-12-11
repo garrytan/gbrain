@@ -332,6 +332,9 @@ import * as cliReadsImpl from './engine-sql/cli-reads-import.ts';
 import * as worktreeClaimImpl from './engine-sql/worktree-claim.ts';
 import type { WorktreeClaimStore } from './engine-sql/worktree-claim.ts';
 import * as writerAdminImpl from './engine-sql/writer-admin.ts';
+import * as chronicleLedger from './engine-sql/chronicle-ledger.ts';
+import * as chronicleExecutorImpl from './engine-sql/chronicle-executor.ts';
+import * as chronicleReadsImpl from './engine-sql/chronicle-reads.ts';
 import type { WriterAdminStateOptions, WriterAdminStore } from './engine-sql/writer-admin.ts';
 import * as writerReleaseImpl from './engine-sql/writer-release.ts';
 import type { CounterColumn } from './engine-sql/writer-release.ts';
@@ -3706,22 +3709,7 @@ export class PostgresEngine implements BrainEngine {
   readOldestWaitingAge(queue: string, opts?: { signal?: AbortSignal }) { return this.engineRead(exec => jobsHealth.readOldestWaitingAge(exec, queue, opts)); }
   listStuckActiveJobsByName() { return this.engineRead(exec => jobsHealth.listStuckActiveJobsByName(exec)); }
   readOauthClient(clientId: string) { return this.ownRawRead(exec => oauthClients.readOauthClient(exec, clientId)); }
-  async readLivePageIdBySlug(slug: string, sourceId: string) { return takesReads.readLivePageIdBySlug(this, slug, sourceId); }
-  async findTakeId(pageId: number, rowNum: number) { return takesReads.findTakeId(this, pageId, rowNum); }
   async listCorePageRows(spec: trustTierReads.CorePageRowSpec) { return this.ownRawRead(exec => trustTierReads.listCorePageRows(exec, spec)); }
-  async listTrustScanRows(spec: trustTierReads.TrustScanRowSpec) { return trustTierReads.listTrustScanRows(this, spec); }
-  async countUnscannedTrustRows(spec: trustTierReads.UnscannedTrustSpec) { return trustTierReads.countUnscannedTrustRows(this, spec); }
-  async readTrustScanCursor() { return trustScan.readTrustScanCursor(this); }
-  async writeTrustScanCursor(completedKeys: readonly unknown[]) { return trustScan.writeTrustScanCursor(this, completedKeys); }
-  async listClaimPendingSourceIds() { return trustScan.listClaimPendingSourceIds(this); }
-  async readTrustScanCeilings() { return trustScan.readTrustScanCeilings(this); }
-  async readBeliefHistoryRows(spec: trustTierReads.BeliefHistoryRowQuery) { return trustTierReads.readBeliefHistoryRows(this, spec); }
-  async listVisibleBeliefLifetimes(lifetimes: readonly string[]) { return trustTierReads.listVisibleBeliefLifetimes(this, lifetimes); }
-  async listVersionTrustTiers(ids: readonly number[]) { return trustTierReads.listVersionTrustTiers(this, ids); }
-  async listVersionReasonWriters(ids: readonly number[]) { return trustTierReads.listVersionReasonWriters(this, ids); }
-  async listPageRefsByIds(ids: readonly number[]) { return trustTierReads.listPageRefsByIds(this, ids); }
-  async listPageTrustTiersByKey(refs: readonly trustTierReads.PageKeyRef[]) { return trustTierReads.listPageTrustTiersByKey(this, refs); }
-  async lockLivePagesByKey(refs: readonly trustTierReads.PageKeyRef[]) { return trustTierReads.lockLivePagesByKey(this, refs); }
   async listValidTimeIdentities(spec: trustTierReads.ValidTimeIdentitySpec) { return trustTierReads.listValidTimeIdentities(this, spec); }
   async pickValidTimeEdition(spec: trustTierReads.ValidTimePickSpec) { return trustTierReads.pickValidTimeEdition(this, spec); }
   async listAmendmentsNotApplied(spec: trustTierReads.AmendmentsNotAppliedSpec) { return trustTierReads.listAmendmentsNotApplied(this, spec); }
@@ -3907,9 +3895,16 @@ Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entr
 
 // Preserve the engine receiver through the established facade descriptor pattern.
 import { Part6aPostgresMembers } from './engine-sql/part6a-postgres-facade.ts';
-export interface PostgresEngine extends Pick<Part6aPostgresMembers, 'probePageTypes' | 'readLongPageSizes' | 'listMalformedReaderPages' | 'listUnknownReaders' | 'listRecentReaderNarrowings' | 'listGuestSourceRows' | 'listCheckoutRoots' | 'listPendingRoster' | 'countDefaultSourceFiles' | 'listAdoptedSkillPackSourceIds' | 'listTrustClaimTargets' | 'listPageAccessKeys' | 'moveTwinRelationships' | 'insertVolunteerEvents' | 'readVolunteerUsage' | 'deleteVolunteerEventsOlderThan' | 'listStaleSyncSourceIds' | 'readSoleSourceId' | 'lockAllSourceRows' | 'readSourceChunkerVersion' | 'setSourceChunkerVersion' | 'writeSourceUpstreamObservation' | 'hasOAuthBoundSourceColumn' | 'listDanglingOAuthClients' | 'listAttendedOriginSlugs' | 'linkRelationshipKeysForPages' | 'staleLinkRelationshipKeys' | 'removeManualLinkTransitions' | 'edgeValidityCounts' | 'listPageStatusByRef' | 'readPageReferenceDate' | 'replaceSearchVectorTriggerFunction' | 'backfillSearchVectors' | 'ensureFactsKeywordIndex' | 'logChatUsage' | 'countOffGridTakeWeights' | 'listTakeRowsForPage' | 'listHeldFenceTakeRows' | 'readTakeRowTrust' | 'listCatalogForeignKeys' | 'countZeroWeightWithTakes' | 'readDoctorSources' | 'recordHeldGenerationRow' | 'renameSource' | 'advanceSourceCommit' | 'writeLinkRelationshipState' | 'writeManualLinkTransitions'> {}
+export interface PostgresEngine extends Pick<Part6aPostgresMembers, 'probePageTypes' | 'readLongPageSizes' | 'listMalformedReaderPages' | 'listUnknownReaders' | 'listRecentReaderNarrowings' | 'listGuestSourceRows' | 'listCheckoutRoots' | 'listPendingRoster' | 'countDefaultSourceFiles' | 'listAdoptedSkillPackSourceIds' | 'listTrustClaimTargets' | 'listPageAccessKeys' | 'moveTwinRelationships' | 'insertVolunteerEvents' | 'readVolunteerUsage' | 'deleteVolunteerEventsOlderThan' | 'listStaleSyncSourceIds' | 'readSoleSourceId' | 'lockAllSourceRows' | 'readSourceChunkerVersion' | 'setSourceChunkerVersion' | 'writeSourceUpstreamObservation' | 'hasOAuthBoundSourceColumn' | 'listDanglingOAuthClients' | 'listAttendedOriginSlugs' | 'linkRelationshipKeysForPages' | 'staleLinkRelationshipKeys' | 'removeManualLinkTransitions' | 'edgeValidityCounts' | 'listPageStatusByRef' | 'readPageReferenceDate' | 'replaceSearchVectorTriggerFunction' | 'backfillSearchVectors' | 'ensureFactsKeywordIndex' | 'logChatUsage' | 'countOffGridTakeWeights' | 'listTakeRowsForPage' | 'listHeldFenceTakeRows' | 'readTakeRowTrust' | 'setTakeSupersededBy' | 'listCatalogForeignKeys' | 'countZeroWeightWithTakes' | 'readDoctorSources' | 'recordHeldGenerationRow' | 'renameSource' | 'advanceSourceCommit' | 'writeLinkRelationshipState' | 'writeManualLinkTransitions'> {}
 
 Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(Part6aPostgresMembers.prototype)).filter(([name]) => name !== 'constructor')));
 import { PostgresChatUsageFacadeMembers } from './postgres-engine/chat-usage-facade-members.ts';
 export interface PostgresEngine extends Pick<PostgresChatUsageFacadeMembers, keyof PostgresChatUsageFacadeMembers> {}
 Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PostgresChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));
+
+import { Part7FactsSqlMembers } from './engine-sql/part7-facts-facade.ts';
+import type { Part7FactsMembers } from './engine-members/part7-facts.ts';
+import { Track2RepairSqlFacade } from './engine-sql/track2-repair-facade.ts';
+import type { RepairTrack2Members } from './engine-members/track2-repair.ts';
+export interface PostgresEngine extends Part7FactsMembers, RepairTrack2Members {}
+for (const facade of [Track2RepairSqlFacade, Part7FactsSqlMembers]) Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(facade.prototype)).filter(([name]) => name !== 'constructor')));

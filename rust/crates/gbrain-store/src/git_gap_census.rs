@@ -6,9 +6,9 @@
 //! `COLLATE "C"` (or `ORDER BY` of a `COLLATE "C"` column) orders them.
 
 use crate::Store;
-use crate::cli_reads::entities::arrow_text;
 use crate::error::{Result, StoreError};
 use crate::facts::privacy_allows;
+use crate::jsonb::arrow_text;
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::{PageRecord, all_pages};
 use serde_json::{Value, json};

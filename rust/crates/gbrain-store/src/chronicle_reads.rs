@@ -12,10 +12,14 @@ use crate::Store;
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::kv::KvRead;
-use crate::pages::{PageRecord, all_pages};
+use crate::kv::for_each_prefix_paged_from;
+use crate::pages::PageRecord;
+use crate::pages::is_retired;
 use crate::timeline::parse_date;
+use crate::{get_json, keys};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 const OP_BATCH: &str = "readChronicleBackfillBatch";
 
@@ -58,15 +62,39 @@ impl Store {
             None => None,
         };
         let read = self.read()?;
-        let mut pages: Vec<PageRecord> = all_pages(&*read)?
-            .into_iter()
-            .filter(|p| p.deleted_at_us.is_none() && p.id as i64 > q.after_id)
-            .collect();
-        pages.sort_by_key(|p| p.id);
-        let mut out = Vec::new();
-        for page in pages {
-            if out.len() >= q.page_batch {
-                break;
+        backfill_batch(&*read, q, since_us)
+    }
+}
+
+/// [`Store::read_chronicle_backfill_batch`] on one read.
+fn backfill_batch(
+    read: &dyn KvRead,
+    q: &ChronicleBackfillBatchQuery,
+    since_us: Option<i64>,
+) -> Result<Value> {
+    let mut out = Vec::new();
+    if q.page_batch == 0 {
+        return Ok(Value::Array(out));
+    }
+    let mut archived: HashMap<String, bool> = HashMap::new();
+    // The page id index (`I id -> page key`) in id order from the cursor, as Postgres walks the primary key from
+    // `p.id > $n`, stopping once the batch is full: no page before the cursor or after a full batch is read.
+    let from = q.after_id.saturating_add(1).max(0) as u64;
+    let page_size = q.page_batch.clamp(1, 256);
+    for_each_prefix_paged_from(
+        read,
+        &[keys::PAGE_ID],
+        &keys::page_id(from),
+        page_size,
+        &mut |_, page_key| {
+            let Some(page) = get_json::<PageRecord>(read, page_key)? else {
+                return Ok(true);
+            };
+            if page.deleted_at_us.is_some() {
+                return Ok(true);
+            }
+            if is_retired(&page) {
+                return Ok(true);
             }
             let mut shaped = q.types.contains(&page.page_type);
             if !shaped {
@@ -78,7 +106,7 @@ impl Store {
                 }
             }
             if !shaped {
-                continue;
+                return Ok(true);
             }
             let in_scope = match (&q.source_ids, &q.source_id) {
                 (Some(ids), _) if !ids.is_empty() => ids.contains(&page.source_id),
@@ -86,11 +114,14 @@ impl Store {
                 _ => true,
             };
             if !in_scope || since_us.is_some_and(|s| page.updated_at_us < s) {
-                continue;
+                return Ok(true);
+            }
+            if !crate::pages::backfill_eligible(read, &page, &mut archived)? {
+                return Ok(true);
             }
             let done = match page.content_hash.as_deref() {
                 Some(hash) => crate::chronicle_ledger::backfill_done(
-                    &*read,
+                    read,
                     &page.source_id,
                     page.id as i64,
                     hash,
@@ -104,16 +135,17 @@ impl Store {
                 "source_id": page.source_id,
                 "slug": page.slug,
                 "type": page.page_type,
-                "compiled_truth": body_or_lead(&*read, &page)?,
+                "compiled_truth": body_or_lead(read, &page)?,
                 "frontmatter": Value::Object((*page.frontmatter).clone()),
                 "effective_date": page.effective_date_us.map(iso),
                 "effective_date_source": page.effective_date_source,
                 "content_hash": page.content_hash,
                 "done": done,
             }));
-        }
-        Ok(Value::Array(out))
-    }
+            Ok(out.len() < q.page_batch)
+        },
+    )?;
+    Ok(Value::Array(out))
 }
 
 #[cfg(test)]
@@ -185,6 +217,86 @@ mod tests {
         assert_eq!(first["done"], json!(false));
         store.soft_delete_page("cal/c", None).unwrap();
         assert_eq!(slugs(&batch(&store, json!({}))), ["meetings/a"]);
+    }
+
+    /// A read that counts the records a batch reads: every `get` and every entry a scan hands back.
+    struct CountingRead<'a> {
+        inner: &'a dyn KvRead,
+        reads: std::cell::Cell<usize>,
+    }
+
+    impl KvRead for CountingRead<'_> {
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            self.reads.set(self.reads.get() + 1);
+            self.inner.get(key)
+        }
+
+        fn scan(
+            &self,
+            start: &[u8],
+            end: &[u8],
+            reverse: bool,
+            f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+        ) -> Result<()> {
+            self.inner.scan(start, end, reverse, &mut |k, v| {
+                self.reads.set(self.reads.get() + 1);
+                f(k, v)
+            })
+        }
+    }
+
+    /// The records one batch reads, and its slugs.
+    fn counted(store: &Store, extra: Value) -> (Vec<String>, usize) {
+        let mut q = json!({
+            "types": ["meeting"], "slugPatterns": ["cal/%"], "extractorVersion": 2, "afterId": 0,
+            "pageBatch": 500, "maxAttempts": 5,
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            q[k] = v.clone();
+        }
+        let q: ChronicleBackfillBatchQuery = serde_json::from_value(q).unwrap();
+        let read = store.read().unwrap();
+        let counting = CountingRead {
+            inner: &*read,
+            reads: Default::default(),
+        };
+        let rows = match backfill_batch(&counting, &q, None).unwrap() {
+            Value::Array(rows) => rows,
+            other => panic!("not an array: {other}"),
+        };
+        (
+            slugs(&rows).into_iter().map(str::to_owned).collect(),
+            counting.reads.get(),
+        )
+    }
+
+    /// A batch reads from the cursor in id order and stops at its size: what it reads does not grow
+    /// with the pages before the cursor, or with the pages after a full batch (Postgres walks the
+    /// primary key from `p.id > $n` and stops at the LIMIT).
+    #[test]
+    fn a_batch_reads_from_its_cursor_and_stops_when_full() {
+        let store = crate::test_support::store();
+        let first = put(&store, "meetings/first", "meeting");
+        put(&store, "meetings/second", "meeting");
+        let mut last_note = 0;
+        for i in 0..300 {
+            last_note = put(&store, &format!("notes/n-{i:03}"), "note");
+        }
+        put(&store, "meetings/late", "meeting");
+        let (late, late_reads) = counted(&store, json!({ "afterId": last_note }));
+        assert_eq!(late, ["meetings/late"]);
+        assert!(
+            late_reads < 40,
+            "a batch after the cursor read {late_reads} records"
+        );
+        let (one, one_reads) = counted(&store, json!({ "pageBatch": 1 }));
+        assert_eq!(one, ["meetings/first"]);
+        assert!(
+            one_reads < 120,
+            "a full batch of one read {one_reads} records"
+        );
+        let (after_first, _) = counted(&store, json!({ "afterId": first, "pageBatch": 1 }));
+        assert_eq!(after_first, ["meetings/second"]);
     }
 
     #[test]

@@ -204,6 +204,7 @@ fn the_scan_sees_the_kinds_it_exists_to_tell_apart() {
     // The two kinds that once shared `F 0x10`.
     assert_eq!(only("FACT", 0x10), "facts/take_purges.rs::TAKE_PURGE");
     assert_eq!(only("FACT", 0x11), "facts/loops/mutes.rs::SUPPRESSION");
+    assert_eq!(only("FACT", 0x12), "facts.rs::WRITE_TOKEN");
     assert_eq!(only("FACT", 0x0F), "facts/purge_ledger.rs::PURGE");
     assert_eq!(only("FACT", 0x08), "facts/loops.rs::ROW");
     // The two kinds that once shared `x 0x04`.

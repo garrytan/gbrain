@@ -237,7 +237,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   trust: ['upsertPageWriteGateReceipt', 'listPurgedTakeRows', 'readSourcePurgeFlags', 'insertFactWithdrawal', 'getWriteGateHoldRow', 'listWriteGateHoldRows', 'upsertWriteGateHold', 'listWriteGateReceiptsFor', 'upsertWriteGateReceipt', 'isFactPurged'],
   minion_queue: ['readOauthClient', 'readScopeSourceConfigs'],
   belief_ledger: ['readBeliefFactsById', 'endBeliefLifetime', 'readOpenBeliefLifetimes', 'insertBeliefEvents', 'readBeliefStateRows', 'markBeliefCommits'],
-  persistence_journal: ['claimHousekeepingTurn', 'completeHousekeepingTurn', 'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpointPaths', 'readOpCheckpointRecord', 'readOpCheckpointRecords', 'writeOpCheckpointRecords', 'deleteProjectionJob', 'readCapacityForecastInputs', 'releaseUnpublishedClaim', 'findTopologyChanges', 'readOwnerHostBinding', 'readAdmissionRate', 'readWriteRequestsByRequestIds', 'readSourcePurgeEpoch', 'readJournalLimitRows', 'hasNotifierCoverage', 'readNotifierStatusRows', 'readSegmentedGateEvidence', 'lockEffectGuard', 'failEffectRow', 'completeEffectRow', 'renewEffectClaim', 'readRequestEffects', 'renewWriteClaim', 'readSourceMembership', 'insertPublicationEffects', 'compactTerminalIntent', 'lockWriteRequestsById', 'completeWriteRow', 'lockWriteRequest', 'stampWriteClaim', 'insertWriteRequest', 'lockPersistenceCounters', 'readCounterRows', 'shareLockWriteCredential', 'readAccessTokenWriteGrant', 'readOAuthClientWriteGrant', 'readWriteRequestById', 'readWriteRequest', 'requireSynchronousCommit', 'declarePersistence', 'recordHeldGenerationRow'],
+  persistence_journal: ['claimHousekeepingTurn', 'completeHousekeepingTurn', 'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpointPaths', 'readOpCheckpointRecord', 'readOpCheckpointRecords', 'writeOpCheckpointRecords', 'deleteProjectionJob', 'readCapacityForecastInputs', 'releaseUnpublishedClaim', 'findTopologyChanges', 'readOwnerHostBinding', 'readAdmissionRate', 'readWriteRequestsByRequestIds', 'readSourcePurgeEpoch', 'readJournalLimitRows', 'hasNotifierCoverage', 'readNotifierStatusRows', 'readSegmentedGateEvidence', 'lockEffectGuard', 'failEffectRow', 'completeEffectRow', 'renewEffectClaim', 'readRequestEffects', 'renewWriteClaim', 'readSourceMembership', 'insertPublicationEffects', 'compactTerminalIntent', 'lockWriteRequestsById', 'completeWriteRow', 'lockWriteRequest', 'stampWriteClaim', 'insertWriteRequest', 'lockPersistenceCounters', 'readCounterRows', 'shareLockWriteCredential', 'readAccessTokenWriteGrant', 'readOAuthClientWriteGrant', 'readWriteRequestById', 'readWriteRequest', 'requireSynchronousCommit', 'declarePersistence', 'recordHeldGenerationRow', 'readChronicleBackfillBatch'],
   facts_recall: ['listSlotRows'],
   facts_trust: ['markNeedsRederive', 'softDeleteDerivedPages', 'deactivateDerivedTakes', 'expireDerivedFacts', 'listDerivedRows', 'listFactProvenance'],
   purge_plan: ['listRequestsHoldingStagings', 'listPurgeProbeItems', 'countPurgeProbe'],
@@ -348,7 +348,9 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'attachSourcePath', 'expireMemoryProposals', 'getWorktreeBinding', 'hasExtractedEvents', 'hasLabelledOnlyMember',
     'hasNonOwnerAccessHolder', 'listAccessTokens', 'listActiveAccessMembers', 'listAwaitingMemoryProposals', 'listMemoryProposalRows',
     'listOwnerProposalRows', 'listSharedSkillPackRoots', 'listSynopsisSourceIds', 'purgeMemoryProposals', 'readAdmissionSource', 'readHealthMemoClock', 'readMemoryProposal', 'readOpCheckpointKeys',
-    'readPendingProposalSummary', 'readSourceState', 'sharedSkillPackTablePresent'],
+    'readPendingProposalSummary', 'readSourceState', 'sharedSkillPackTablePresent',
+    // the write-time chronicle decision (engine-sql/chronicle-ledger.ts) and the chronicle executor (engine-sql/chronicle-executor.ts)
+    'upsertChronicleRow', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations', 'reserveChronicleJudgeSlot', 'pruneChronicleReservations', 'chronicleStore', 'insertConfigIfAbsent', 'readPageTruthLead'],
   entity_reads: ['readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter'],
   owner_only: ['ownerOnlyMarkTriggers'],
   wanted_links: ['lockRegisteredSourceIds', 'replaceWantedLinkRows'],
@@ -357,6 +359,23 @@ export const FAMILIES: Record<string, readonly string[]> = {
   sync_routing_file_claims_direct: ['readSourceMaxPageId','listFileClaimCandidates','listMentionSourceIds','readPageStampTimes','readPageFileOrigin','readStoredPageHead','readPageDatabaseOnlyReason'],
   sync_routing_notifier_direct: ['recordNotifierSyncerHost','pruneSatisfiedWantedMarkers'],
   sync_routing_job_admission_direct: ['admitJob'],
+  part7_facts_exact21: ['clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
+    'expireFactsByIds', 'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
+    'installFactEmbeddings', 'linkConversationFact', 'lockPageById', 'maxConversationRowNum',
+    'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact', 'scanUnfencedFactRows',
+    'setFactSupersededBy', 'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence',
+    'clearFenceHoldRows', 'moveKeptFactRows', 'setRowTrustTier', 'settleFactsReconcile', 'lockReconcileRevision',
+    'selectFactsReconcileDrain', 'expireFactsOfGonePages', 'heldEntityPageDeleted', 'heldTargetPageLive',
+    'heldMoveDue', 'lockSourceShared', 'lockAgentWritebackSetting', 'linkSupersededFact', 'expireFactsByWithdrawal',
+    'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
+    'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
+    'detachFenceRowFacts', 'setTakeSupersededBy'],
+  part7_repair_exact21: ['replayPagePurges', 'restoreArchivedSource', 'writeReasonPurgeTombstones', 'expireCapturedFacts',
+    'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts', 'replaceOpCheckpointAtVersion', 'restoreOntologyFact',
+    'retireSessionTakes', 'deriveAccessReaders', 'rewriteTimelineRow'],
+  first_day_bindings: ['pruneHoldingPageVersions', 'readClaimWithdrawal', 'listLexicalContestCandidates',
+    'listRestatedPrivateCopies', 'readPendingWriteReceipt', 'listFactsToRetireFromPage', 'readMemberPageWithdrawal',
+    'readFactVisibility', 'readReplacementTarget', 'readFactForForget', 'countPageVersionRows'],
 };
 
 /**
@@ -372,6 +391,7 @@ export function interfaceMethods(): string[] {
     sf.forEachChild((node) => { if (ts.isInterfaceDeclaration(node)) declared.set(node.name.text, node); });
   };
   load(ENGINE_FILE);
+  load(join(import.meta.dir, '..', '..', 'src', 'core', 'engine-members', 'part6a-producers.ts'));
   for (const entry of readdirSync(MEMBERS_DIR).filter((f) => f.endsWith('.ts')).sort()) load(join(MEMBERS_DIR, entry));
   const walk = (node: ts.InterfaceDeclaration) => {
     for (const member of node.members) {
