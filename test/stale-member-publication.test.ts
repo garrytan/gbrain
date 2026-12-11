@@ -25,6 +25,7 @@ import { prepareManagedFactsSession, publishManagedFacts } from '../src/core/per
 import { admitWrite, admitWriteGroupInTransaction, claimNextWrite, getWriteRequestById } from '../src/core/persistence/journal.ts';
 import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
+import { cancelWriteRequest } from '../src/core/persistence/control.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
@@ -161,6 +162,27 @@ for (const kind of testBackends()) {
     const landed = await engine.readPageSnapshot(TARGET, { sourceId: 'default' });
     expect({ state: published.state, errorCode: failedRow.error_code, landed: landed !== null, callerSeesRefusal: await ownRequestAccessible(ctx, failedRow as never) })
       .toEqual({ state: 'failed', errorCode: 'permission_denied', landed: false, callerSeesRefusal: true });
+  }), 180_000);
+
+  // Cancelling is not publishing: a request still queued at the upgrade records no member, and its caller can still
+  // cancel it with the unchanged credential, which releases its reservation instead of leaving it queued.
+  test(`a request queued before admission recorded its member can still be cancelled by its caller (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-example';
+    const TARGET = 'notes/a-pre-upgrade-cancel';
+    await addMember(engine, ALICE);
+    const auth = await memberAuth(ALICE);
+    const incarnation = await sourceIncarnation();
+    const authority = await submissionAuthority(remoteCtx(auth), 'put_page', 'default', incarnation, TARGET);
+    const requestId = randomUUID();
+    const content = '---\ntype: note\ntitle: A pre-upgrade cancel\n---\n\nA body queued before the upgrade recorded its member.';
+    const admitted = await admitWrite(engine, { principal: authority.principal, authority, operation: 'put_page', sourceId: 'default',
+      sourceIncarnation: incarnation, slug: TARGET, pageId: null, requestId, callerIntent: { content }, intent: { content } });
+    await engine.executeRaw("UPDATE persistence_requests SET authority = authority - 'admissionMember' WHERE id = $1::uuid", [admitted.id]);
+    const queued = (await getWriteRequestById(engine, admitted.id))!;
+    expect({ state: queued.state, recordsMember: 'admissionMember' in queued.authority }).toEqual({ state: 'queued', recordsMember: false });
+    const cancelled = await cancelWriteRequest(engine, authority.principal, requestId);
+    const landed = await engine.readPageSnapshot(TARGET, { sourceId: 'default' });
+    expect({ state: cancelled?.state, landed: landed !== null }).toEqual({ state: 'cancelled', landed: false });
   }), 180_000);
 
   // A write that committed before admission recorded its member keeps its after-commit work: the facts backstop and

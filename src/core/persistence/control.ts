@@ -50,7 +50,8 @@ export async function cancelWriteRequest(engine: BrainEngine, principal: Princip
   if (!row) return null;
   return engine.transaction(async tx => {
     await declarePersistenceProtocol(tx);
-    await authorizeStoredRequest(tx, row, true);
+    // Cancelling never publishes, so a request queued before admission recorded its member stays cancellable.
+    await authorizeStoredRequest(tx, row, true, { receipt: true });
     await lockCounters(tx, ['brain', principalKey(principal), ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])]);
     const [current] = await tx.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE', [row.id]);
     if (!current) return null;
