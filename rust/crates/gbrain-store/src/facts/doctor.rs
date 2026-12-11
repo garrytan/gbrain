@@ -584,6 +584,7 @@ impl Store {
             Some(id) => read_source(&*read, id)?.into_iter().collect(),
             None => all_sources(&*read)?,
         };
+        let mut ledgers = crate::trust::withdrawals::LedgerCache::default();
         for source in sources.iter().filter(|s| !s.archived) {
             for row in source_rows(&*read, &source.id)? {
                 if row.expired_at_us.is_some()
@@ -599,7 +600,7 @@ impl Store {
                 {
                     continue;
                 }
-                if withdrawn_for_embedding(&*read, &row)? {
+                if super::embed_backfill::embedding_withdrawn(&*read, &row, &mut ledgers)? {
                     continue;
                 }
                 let stale = row.embedding.is_none()
@@ -611,16 +612,4 @@ impl Store {
         }
         Ok(())
     }
-}
-/// `eligibleFactEmbedding`'s withdrawal anti-join: a withdrawal of the row's claim (either fingerprint) in its source and
-/// visibility whose subject covers the row by forget's one rule, the one the insert guard reads
-/// ([`super::purge::earliest_covering`], `withdrawalCoversRowSql`).
-fn withdrawn_for_embedding(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    let ledger = crate::trust::withdrawals::withdrawals_of(
-        read,
-        &row.source_id,
-        &row.visibility,
-        &row.fact,
-    )?;
-    Ok(super::purge::earliest_covering(read, row, &ledger)?.is_some())
 }
