@@ -21,7 +21,8 @@ import { pageTrustForRead, readQuarantined } from './get-page-projection.ts';
 import { admitsTrust, type TrustTier } from '../trust/tier.ts';
 import { isCalendarDate } from '../link-validity.ts';
 import { VALID_TIME_CURRENT_ORD, type ValidTimeIdentityRow } from '../engine-sql/trust-tier-reads.ts';
-import { appliesHiddenCitationPolicy, ownerFenceView, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { ownerFenceView, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { readsFencesAsStored } from './reader-body.ts';
 import { fenceTranscriptText, isQuotedPageType, neutralizeToolCalls, quotesStored } from '../search/transcript-quote.ts';
 import { quotedPageMeta } from './get-page-projection.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
@@ -210,8 +211,8 @@ async function editionView(ctx: OperationContext, identity: Identity, e: Edition
   const neutralize = quote && ctx.thinClient !== true && isQuotedPageType(e.type);
   const omitRows = e.segmented ? undefined : await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId: identity.source_id, slug: identity.slug, compiled_truth: e.compiled_truth, timeline: e.timeline });
   const clean = async (s: string) => {
-    // A local --as preview keeps the operator fences (as get_page does) but drops the bullets the member cannot follow.
-    if (ctx.remote === false) return appliesHiddenCitationPolicy(ctx) ? await withoutHiddenSourceBullets(ctx, identity.source_id, s) : s;
+    // Root A: only the trusted local caller reads the fences as stored; a local --as preview reads the member's stripped text.
+    if (readsFencesAsStored(ctx)) return s;
     const safe = sanitizeRemoteBody(s, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: ownerFenceView(readHolders(ctx)) });
     // The historical edition answers through the same hidden-source filter as the live page: a citation of a page
     // this caller cannot read never reaches a remote reader through as_of either.

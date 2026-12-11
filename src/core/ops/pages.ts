@@ -28,14 +28,13 @@ import { getPageKnownAsOf, KNOWN_AS_OF_PARAM } from './known-as-of.ts';
 import { AS_OF_PARAM, getPageAsOf } from './valid-time-read.ts';
 import { currentValidTime } from '../valid-time.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
-import { quoteTimelineRows, sourceMentionPolicy, withoutHiddenCitationBullets, withoutHiddenSourceBullets } from './timeline-quote.ts';
+import { quoteTimelineRows, sourceMentionPolicy } from './timeline-quote.ts';
+import { readerVisibleBody } from './reader-body.ts';
 import { isAutoLinkEnabled } from '../link-extraction.ts';
-import { sanitizeRemoteBody } from '../remote-body.ts';
 import { getContentFlag } from '../quarantine.ts';
 import { fileHeldField, readHeldPages } from '../persistence/held-reads.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
-import { appliesHiddenCitationPolicy, callerIsOwner, currentCallerAccess, ownerFenceView, resolveExcludePrivatePages, isPrivatePage, findPrivateOnlySlugs, isPrivatePageForCaller } from '../search/private-visibility.ts';
-import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
+import { appliesHiddenCitationPolicy, callerIsOwner, resolveExcludePrivatePages, isPrivatePage, findPrivateOnlySlugs, isPrivatePageForCaller } from '../search/private-visibility.ts';
 import { unquoteAnyTranscriptText } from '../search/transcript-quote.ts';
 import { withIgnoredPrivacyLabelNotice } from '../search/ignored-privacy-labels.ts';
 import { withImplicitPlacement } from '../access/implicit-placement.ts';
@@ -56,7 +55,6 @@ import {
   federatedSearchScope,
   normalizeSlugPrefix,
   parseSourceIdParam,
-  readHolders,
   readPolicyOpts,
   validatePageSlug, pageNotFoundError,
 } from './context.ts';
@@ -86,23 +84,7 @@ async function dropPrivateSlugs(
   return candidates.filter(c => !hidden.has(c));
 }
 
-/**
- * #3625: strip the takes/private-facts fences from BOTH compiled_truth and
- * timeline before a page reaches an untrusted reader. Pre-#3625 this only
- * covered compiled_truth — a `## Facts` fence written below the
- * `<!-- timeline -->` sentinel lands in the `timeline` column (splitBody's
- * split boundary), which get_page/fetch_page returned verbatim, unstripped.
- * A private fact fence misplaced there was fully readable by any remote MCP
- * caller. Same stripping rule as compiled_truth: takes fence dropped
- * entirely, facts fence keeps only `world`-visibility rows, less those held from a world-only caller (GST-2891).
- * GST-3058 (R94): a caller bound to the brain owner speaking for itself keeps the facts fence as stored, and the takes
- * fence too when it reads every holder (ownerFenceView), the way the local CLI reads the page.
- */
-export async function stripPrivacyFencesForRemoteReader(ctx: OperationContext, page: Page): Promise<Page> {
-  const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId: page.source_id, slug: page.slug, compiled_truth: page.compiled_truth, timeline: page.timeline });
-  const opts = { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: ownerFenceView(readHolders(ctx)) }; // #5567: markers round-trip remote edits
-  const visible = (text: string) => withoutHiddenSourceBullets(ctx, page.source_id, sanitizeRemoteBody(text, opts)); return { ...page, compiled_truth: await visible(page.compiled_truth), timeline: await visible(page.timeline ?? '') };
-}
+export { stripPrivacyFencesForRemoteReader } from './reader-body.ts'; // peeled façade: callers keep this import
 
 const get_page: Operation = {
   name: 'get_page',
@@ -206,7 +188,7 @@ const get_page: Operation = {
     // retain protected body sections (GST-3058). Holder grants and
     // page-visibility opt-outs do not bypass this boundary.
     const isUntrustedReader = ctx.remote !== false;
-    if (isSegmentedPage(page) && req.mode !== 'none') await assertSegmentedReadsPermitted(ctx, page, undefined, snapshot!.revision); const visibleBody = page.body_storage === 'segmented' ? page : isUntrustedReader ? await stripPrivacyFencesForRemoteReader(ctx, page) : ctx.applyRemoteReadPolicy || currentCallerAccess().applyRemoteReadPolicy ? await withoutHiddenCitationBullets(ctx, page) : page; // D3; a --as preview drops the bullets the member cannot follow
+    if (isSegmentedPage(page) && req.mode !== 'none') await assertSegmentedReadsPermitted(ctx, page, undefined, snapshot!.revision); const visibleBody = page.body_storage === 'segmented' ? page : await readerVisibleBody(ctx, page); // root A: a --as preview reads the member's stripped body
     // v0.42 (#1699) agent-warning channel: surface the page's content_flag
     // marker as a top-level field (parallel to SearchResult.content_flag) so
     // an agent reading a page directly gets the same "this looks odd, examine
@@ -312,7 +294,7 @@ const fetch_page: Operation = {
     const tags = snapshot!.tags;
     // Same boundaries as get_page: untrusted readers other than the owner's own credential (GST-3058) never see takes or private facts fences, nor a quarantined body (#6259).
     const segmented = isSegmentedPage(page), hidesCitations = appliesHiddenCitationPolicy(ctx); // hides: a remote reader or an --as preview
-    const visibleBody = segmented ? page : ctx.remote === false ? (hidesCitations ? await withoutHiddenCitationBullets(ctx, page) : page) : await stripPrivacyFencesForRemoteReader(ctx, page);
+    const visibleBody = segmented ? page : await readerVisibleBody(ctx, page);
     const quarantined = readQuarantined(ctx, page, p.include_quarantined === true);
     unverifiedOriginNotice(ctx, page, readable.trust); const quoteFlags = await resolvePageQuoteFlags(ctx, page, readable.trust); // GST-4961
     if (!quarantined?.body_omitted && (segmented || (ctx.remote !== false && bodyBytes(visibleBody) > await inlineBodyBytes(ctx)))) {

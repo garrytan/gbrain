@@ -16,7 +16,7 @@ import type { Operation } from './contract.ts';
 import { assertExplicitSourceLive, federatedSearchScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
 import { invalidParam } from './op-fix.ts';
 import { pageTrustForRead } from './get-page-projection.ts';
-import { stripPrivacyFencesForRemoteReader } from './pages.ts';
+import { readerVisibleBody } from './reader-body.ts';
 
 export const CHECK_CLAIMS_MAX_CHARS = 20_000;
 const MAX_ALLOWED_PAGES = 200;
@@ -60,7 +60,7 @@ const check_claims: Operation = {
         : precedence !== 'approved' && precedence !== 'record' ? 'not_approved'
         : null;
       if (reason) { skipped.push({ slug: page.slug, source_id: page.source_id, reason }); continue; }
-      const visible = ctx.remote === false ? page : await stripPrivacyFencesForRemoteReader(ctx, page);
+      const visible = await readerVisibleBody(ctx, page); // root A: a --as preview reads the member's stripped body
       read++;
       lines.push(...allowedLines({ slug: page.slug, source_id: page.source_id, body: visible.compiled_truth ?? '' }));
     }
