@@ -29,13 +29,24 @@ const FAN = 'people/fan-dup-example';
 type Out = { isError?: boolean; content: Array<{ text: string }> };
 const text = (out: Out): string => out.content.map(c => c.text).join('\n');
 
+const opened = new Map<string, { engine: BrainEngine; close: () => Promise<void> }>();
+beforeAll(async () => {
+  for (const backend of testBackends()) {
+    for (const key of ['rank']) {
+      if (backend === 'postgres') { opened.set(`${backend}:${key}`, await isolatedPersistencePostgres(process.env.DATABASE_URL!)); continue; }
+      const e = new PGLiteEngine();
+      await e.connect({ engine: 'pglite' } as never);
+      await e.initSchema();
+      opened.set(`${backend}:${key}`, { engine: e, close: () => e.disconnect() });
+    }
+  }
+}, 120_000);
+afterAll(async () => { for (const o of opened.values()) await o.close(); });
+
 for (const kind of testBackends()) {
   test(`rank_entities (${kind}): a --as preview lists no quarantined duplicate stub, as a remote member lists none`, async () => {
     configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
-    let engine: BrainEngine;
-    let close: () => Promise<void>;
-    if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
-    else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
+    const { engine } = opened.get(`${kind}:rank`)!;
     try {
       __resetPrivateVisibilityCacheForTests();
       for (const m of [OWNER, MEMBER]) await addMember(engine, m);
@@ -57,6 +68,6 @@ for (const kind of testBackends()) {
       const as = lists(text(await preview.run(() => dispatchToolCall(engine, 'rank_entities', { ...params }, preview.context({ remote: false, sourceId: 'default' }, params) as never)) as Out));
       const local = lists(text(await dispatchToolCall(engine, 'rank_entities', { ...params }, { remote: false, sourceId: 'default' }) as Out));
       expect({ remote, as, local }).toEqual({ remote: false, as: false, local: true });
-    } finally { resetGateway(); await close(); }
+    } finally { resetGateway(); }
   }, 120_000);
 }

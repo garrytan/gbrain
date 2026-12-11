@@ -6,7 +6,7 @@
  * statuses; the trusted local caller is still supported by both lines. The Rust engine declines check_claims's page list
  * (listPages with a where option), so this runs on the PGLite and Postgres arms the shared TS runs on.
  */
-import { afterEach, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
@@ -67,18 +67,26 @@ async function asCall(engine: BrainEngine, op: string, params: Record<string, un
   return text(await preview.run(() => dispatchToolCall(engine, op, { ...params }, preview.context({ remote: false, sourceId: 'default' }) as never)) as Out);
 }
 
-async function withBackend(backend: string, run: (engine: BrainEngine) => Promise<void>): Promise<void> {
-  let engine: BrainEngine; let close: () => Promise<void>;
-  if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
-  else { const e = new PGLiteEngine(); await e.connect({ engine: 'pglite' } as never); await e.initSchema(); engine = e; close = () => e.disconnect(); }
-  try { await run(engine); } finally { await close(); }
-}
+const opened = new Map<string, { engine: BrainEngine; close: () => Promise<void> }>();
+beforeAll(async () => {
+  for (const backend of testBackends()) {
+    for (const key of ['fence']) {
+      if (backend === 'postgres') { opened.set(`${backend}:${key}`, await isolatedPersistencePostgres(process.env.DATABASE_URL!)); continue; }
+      const e = new PGLiteEngine();
+      await e.connect({ engine: 'pglite' } as never);
+      await e.initSchema();
+      opened.set(`${backend}:${key}`, { engine: e, close: () => e.disconnect() });
+    }
+  }
+}, 120_000);
+afterAll(async () => { for (const o of opened.values()) await o.close(); });
 
-for (const backend of testBackends()) test(`check_claims: a --as preview is not supported by a dated line inside a takes fence, as a remote member is not (${backend})`, () => withBackend(backend, async engine => {
+for (const backend of testBackends()) test(`check_claims: a --as preview is not supported by a dated line inside a takes fence, as a remote member is not (${backend})`, async () => {
+  const { engine } = opened.get(`${backend}:fence`)!;
   const bob = await seed(engine);
   const params = { text: 'We run 77 secret kilns. We have 20 paying customers.' };
   const status = (t: string) => { const out = JSON.parse(t) as { claims: Array<{ status: string }> }; return out.claims.map(c => c.status); };
   const as = status(await asCall(engine, 'check_claims', params));
   const seen = { remote: status(await call(engine, 'check_claims', params, bob)), as, local: status(await call(engine, 'check_claims', params)) };
   expect(seen).toEqual({ remote: ['not_found', 'supported'], as: ['not_found', 'supported'], local: ['supported', 'supported'] });
-}));
+});

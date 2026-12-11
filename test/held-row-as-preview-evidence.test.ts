@@ -8,7 +8,7 @@
  * the same way (its world-only filter already covers --as; the case pins it). The held row is set by a coordinated write,
  * so this covers the PGLite and Postgres arms the shared TS runs on.
  */
-import { afterEach, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
@@ -27,12 +27,19 @@ import { testBackends } from './helpers/test-backends.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
-async function withEngineForBackend(backend: string, run: (engine: BrainEngine) => Promise<void>): Promise<void> {
-  let engine: BrainEngine; let close: () => Promise<void>;
-  if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
-  else { const e = new PGLiteEngine(); await e.connect({ engine: 'pglite' } as never); await e.initSchema(); engine = e; close = () => e.disconnect(); }
-  try { await run(engine); } finally { await close(); }
-}
+const opened = new Map<string, { engine: BrainEngine; close: () => Promise<void> }>();
+beforeAll(async () => {
+  for (const backend of testBackends()) {
+    for (const key of ['evidence', 'around']) {
+      if (backend === 'postgres') { opened.set(`${backend}:${key}`, await isolatedPersistencePostgres(process.env.DATABASE_URL!)); continue; }
+      const e = new PGLiteEngine();
+      await e.connect({ engine: 'pglite' } as never);
+      await e.initSchema();
+      opened.set(`${backend}:${key}`, { engine: e, close: () => e.disconnect() });
+    }
+  }
+}, 120_000);
+afterAll(async () => { for (const o of opened.values()) await o.close(); });
 
 const OWNER = 'owner-example';
 const MEMBER = 'bob-example';
@@ -78,17 +85,19 @@ async function threeWays(engine: BrainEngine, seeded: Seeded, op: string, params
 const WANT = { remote: { world: true, held: false }, as: { world: true, held: false }, local: { world: true, held: true } };
 
 for (const backend of testBackends()) {
-  test(`assemble_evidence: a --as preview gets no held facts row, as a remote member does (${backend})`, () => withEngineForBackend(backend, async (engine: BrainEngine) => {
+  test(`assemble_evidence: a --as preview gets no held facts row, as a remote member does (${backend})`, async () => {
+    const { engine } = opened.get(`${backend}:evidence`)!;
     const seeded = await seedHeld(engine);
     const params = { hits: seeded.chunkIds.map(id => ({ source_id: 'default', slug: SLUG, chunk_id: id })) };
     expect(await threeWays(engine, seeded, 'assemble_evidence', params)).toEqual(WANT);
-  }));
+  });
 
-  test(`get_page around_chunk_id: a --as preview reads the chunk without the held facts row, as a remote member does (${backend})`, () => withEngineForBackend(backend, async (engine: BrainEngine) => {
+  test(`get_page around_chunk_id: a --as preview reads the chunk without the held facts row, as a remote member does (${backend})`, async () => {
+    const { engine } = opened.get(`${backend}:around`)!;
     const seeded = await seedHeld(engine);
     const rows = await engine.executeRaw<{ id: number; chunk_text: string }>(`SELECT id, chunk_text FROM content_chunks WHERE id = ANY($1::int[])`, [seeded.chunkIds]);
     const held = rows.find(r => r.chunk_text.includes(HELD));
     expect(held).toBeDefined();
     expect(await threeWays(engine, seeded, 'get_page', { slug: SLUG, body: 'window', around_chunk_id: Number(held!.id) })).toEqual(WANT);
-  }));
+  });
 }
