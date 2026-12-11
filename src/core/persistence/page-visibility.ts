@@ -21,6 +21,7 @@ import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts'
 import type { BrainEngine } from '../engine.ts';
 import { readConfigMap, type ConfigReader } from '../config-values.ts';
 import { localFederatedSourceIds, noGrantFloorReads } from '../source-resolver.ts';
+import { boundMemberId, memberFloorScope } from '../access/member-sources.ts';
 import { hasScope } from '../scope.ts';
 import { viewedEngine } from './switches.ts';
 import { ownerOnlyPresentSql, ownerOnlySourceSql, ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
@@ -217,7 +218,11 @@ async function localWriterReadSources(engine: BrainEngine, authority: WriteAutho
   if (!row || row.revoked_at || !row.grant_ceiling.scopes.includes('read')) return [];
   const ceiling = row.grant_ceiling.sourceIds;
   const federated = await localFederatedSourceIds(engine, authority.sourceId, 'seed_default') ?? [authority.sourceId];
-  return ceiling.includes('*') ? federated : federated.filter(id => ceiling.includes(id));
+  const read = ceiling.includes('*') ? federated : federated.filter(id => ceiling.includes(id));
+  // Carbon r13 MUST B: a writer bound to a member reads the floor minus other members' personal sources, as its
+  // get_page does (dispatch's memberFloorScope, credentialReadSources).
+  const scoped = await memberFloorScope(engine, { sourceId: authority.sourceId, localFederatedSourceIds: read }, async () => boundMemberId(await memberIdentityFor(engine, authority)));
+  return scoped.localFederatedSourceIds ?? read;
 }
 
 /** Carbon r12 MUST 3.3: an archived (or unknown) source reads nothing, as get_page refuses its pages. */
