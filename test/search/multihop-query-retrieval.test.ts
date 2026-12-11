@@ -63,7 +63,7 @@ describe('GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite)',
     await engine.executeRaw('DELETE FROM pages');
     await engine.executeRaw("DELETE FROM sources WHERE id <> 'default'");
     await engine.executeRaw("UPDATE sources SET archived = false WHERE id = 'default'");
-    await engine.executeRaw("DELETE FROM config WHERE key LIKE 'search.%'");
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE 'search.%' OR key LIKE 'decide.%'");
     configureGateway({
       embedding_model: 'openai:text-embedding-3-large',
       embedding_dimensions: DIM,
@@ -747,6 +747,300 @@ describe('GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite)',
       });
 
       expect(rerankDocs.some((d) => d.includes('alpha unmatched rare companion'))).toBe(false);
+    }, 60_000);
+  });
+
+  describe('Pass 1 review hardening — egress, trust, pagination, diverse_pool_depth, topNOut, rare-tail stamps', () => {
+    test('minTrust and suppressFlagged skip B2 conversation sibling expansion cleanly', async () => {
+      await seedPage('chat/constrained-conv', {
+        type: 'conversation',
+        title: 'Constrained Conv',
+        chunks: [
+          { text: 'Primary constrained chunk', embedding: basis(12) },
+          { text: 'Sibling constrained chunk', embedding: vec2(12, 0.96, 701) },
+        ],
+      });
+
+      let windowsCalled = 0;
+      const origGetChunkWindows = engine.getChunkWindows.bind(engine);
+      engine.getChunkWindows = async (reqs, opts) => {
+        windowsCalled++;
+        return origGetChunkWindows(reqs, opts);
+      };
+      try {
+        await hybridSearch(engine, 'constrained query', {
+          limit: 5,
+          minTrust: 'user_confirmed',
+          expansion: false,
+          queryEmbedFn: async () => basis(12),
+          reranker: {
+            enabled: true,
+            topNIn: 10,
+            topNOut: null,
+            rerankerFn: async (input: RerankInput): Promise<RerankResult[]> =>
+              input.documents.map((_, index) => ({ index, relevanceScore: 1 - index * 0.01 })),
+          },
+        });
+        await hybridSearch(engine, 'constrained query', {
+          limit: 5,
+          suppressFlagged: true,
+          expansion: false,
+          queryEmbedFn: async () => basis(12),
+          reranker: {
+            enabled: true,
+            topNIn: 10,
+            topNOut: null,
+            rerankerFn: async (input: RerankInput): Promise<RerankResult[]> =>
+              input.documents.map((_, index) => ({ index, relevanceScore: 1 - index * 0.01 })),
+          },
+        });
+      } finally {
+        engine.getChunkWindows = origGetChunkWindows;
+      }
+
+      expect(windowsCalled).toBe(0);
+    }, 60_000);
+
+    test('diverse_pool_depth > 0 preserves one row per session by skipping B2 sibling admission', async () => {
+      await seedPage('chat/dpd-session', {
+        type: 'conversation',
+        title: 'DPD Session',
+        chunks: [
+          { text: 'Primary DPD session turn', embedding: basis(13) },
+          { text: 'Sibling DPD session turn', embedding: vec2(13, 0.97, 702) },
+        ],
+      });
+      await engine.setConfig('search.diverse_pool_depth', '10');
+      let rerankDocs: string[] = [];
+      try {
+        await hybridSearch(engine, 'dpd session question', {
+          limit: 5,
+          expansion: false,
+          queryEmbedFn: async () => basis(13),
+          reranker: {
+            enabled: true,
+            topNIn: 10,
+            topNOut: null,
+            rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => {
+              rerankDocs = input.documents;
+              return input.documents.map((_, index) => ({ index, relevanceScore: 1 - index * 0.01 }));
+            },
+          },
+        });
+      } finally {
+        await engine.setConfig('search.diverse_pool_depth', '0');
+      }
+      expect(rerankDocs.some((d) => d.includes('Primary DPD session turn'))).toBe(true);
+      expect(rerankDocs.some((d) => d.includes('Sibling DPD session turn'))).toBe(false);
+    }, 60_000);
+
+    test('topNOut slices AFTER dedupConversationChunks so 2 winning chunks of one conversation never underfill', async () => {
+      await seedPage('chat/topnout-multi', {
+        type: 'conversation',
+        title: 'Multi Conv',
+        chunks: [
+          { text: 'TopNOut primary chunk', embedding: basis(14) },
+          { text: 'TopNOut sibling chunk', embedding: vec2(14, 0.97, 703) },
+        ],
+      });
+      await seedPage('chat/topnout-p2', {
+        type: 'conversation',
+        title: 'Second Conv',
+        chunks: [{ text: 'Second conversation chunk', embedding: vec2(14, 0.90, 704) }],
+      });
+      await seedPage('chat/topnout-p3', {
+        type: 'conversation',
+        title: 'Third Conv',
+        chunks: [{ text: 'Third conversation chunk', embedding: vec2(14, 0.85, 705) }],
+      });
+
+      const out = await hybridSearch(engine, 'topnout test', {
+        limit: 5,
+        expansion: false,
+        queryEmbedFn: async () => basis(14),
+        reranker: {
+          enabled: true,
+          topNIn: 10,
+          topNOut: 3,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> =>
+            input.documents
+              .map((doc, index) => ({
+                index,
+                relevanceScore: doc.includes('TopNOut sibling chunk')
+                  ? 0.99
+                  : doc.includes('TopNOut primary chunk')
+                    ? 0.96
+                    : doc.includes('Second conversation chunk')
+                      ? 0.85
+                      : doc.includes('Third conversation chunk')
+                        ? 0.75
+                        : 0.1,
+              }))
+              .sort((a, b) => b.relevanceScore - a.relevanceScore),
+        },
+      });
+
+      expect(out.map((r) => `${r.slug}#${r.chunk_index}`)).toEqual([
+        'chat/topnout-multi#1',
+        'chat/topnout-p2#0',
+        'chat/topnout-p3#0',
+      ]);
+    }, 60_000);
+
+    test('pagination across offset > 0 keeps B3 rare-lex admissions consistent without skipping displaced rows', async () => {
+      for (let i = 0; i < 6; i++) {
+        await seedPage(`chat/page-ord-${i}`, {
+          type: 'conversation',
+          title: `Ord ${i}`,
+          chunks: [{ text: `ordinary pagination filler ${i}`, embedding: vec2(15, 0.98 - i * 0.03, 720 + i) }],
+        });
+      }
+      await seedPage('chat/page-rare-hit', {
+        type: 'conversation',
+        title: 'Rare Page Hit',
+        chunks: [{ text: 'quixoticrareterm pagination needle', embedding: vec2(15, 0.05, 730) }],
+      });
+
+      const mkReranker = () => ({
+        enabled: true,
+        topNIn: 6,
+        topNOut: null as null,
+        rerankerFn: async (input: RerankInput): Promise<RerankResult[]> =>
+          input.documents
+            .map((doc, index) => ({
+              index,
+              relevanceScore: doc.includes('quixoticrareterm') ? 0.99 : 0.90 - index * 0.02,
+            }))
+            .sort((a, b) => b.relevanceScore - a.relevanceScore),
+      });
+
+      const page1 = await hybridSearch(engine, 'quixoticrareterm missingsecondword', {
+        limit: 2,
+        offset: 0,
+        expansion: false,
+        queryEmbedFn: async () => basis(15),
+        reranker: mkReranker(),
+      });
+      const page2 = await hybridSearch(engine, 'quixoticrareterm missingsecondword', {
+        limit: 2,
+        offset: 2,
+        expansion: false,
+        queryEmbedFn: async () => basis(15),
+        reranker: mkReranker(),
+      });
+      const combined = await hybridSearch(engine, 'quixoticrareterm missingsecondword', {
+        limit: 4,
+        offset: 0,
+        expansion: false,
+        queryEmbedFn: async () => basis(15),
+        reranker: mkReranker(),
+      });
+
+      expect(page1[0]?.slug).toBe('chat/page-rare-hit');
+      expect([...page1, ...page2].map((r) => r.slug)).toEqual(combined.map((r) => r.slug));
+    }, 60_000);
+
+    test('rare-tail admitted rows receive supersession and unverified extraction stamps', async () => {
+      for (let i = 0; i < 6; i++) {
+        await seedPage(`chat/stamp-bg-${i}`, {
+          type: 'conversation',
+          title: `BG ${i}`,
+          chunks: [{ text: `unrelated background chatter ${i}`, embedding: vec2(16, 0.98 - i * 0.02, 740 + i) }],
+        });
+      }
+      await seedPage('notes/canon-policy', {
+        type: 'note',
+        title: 'Canon Policy',
+        chunks: [{ text: 'Current official rulebook', embedding: vec2(16, 0.04, 750) }],
+      });
+      await seedPage('notes/stale-policy', {
+        type: 'note',
+        title: 'Stale Policy',
+        chunks: [{ text: 'zephyrsupersededtoken outdated policy text', embedding: vec2(16, 0.03, 751) }],
+      });
+      await engine.addLink('notes/canon-policy', 'notes/stale-policy', 'supersedes policy', 'supersedes');
+      await seedPage('entities/unverified-rare', {
+        type: 'note',
+        title: 'Unverified Rare',
+        frontmatter: { provenance: 'auto-extracted', status: 'unverified' },
+        chunks: [{ text: 'zephyrsupersededtoken auto-extracted rumor', embedding: vec2(16, 0.02, 752) }],
+      });
+
+      const out = await hybridSearch(engine, 'zephyrsupersededtoken absentsecondtoken', {
+        limit: 10,
+        expansion: false,
+        queryEmbedFn: async () => basis(16),
+        reranker: {
+          enabled: true,
+          topNIn: 6,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> =>
+            input.documents
+              .map((doc, index) => ({
+                index,
+                relevanceScore: doc.includes('zephyrsupersededtoken') ? 0.99 : 0.40 - index * 0.02,
+              }))
+              .sort((a, b) => b.relevanceScore - a.relevanceScore),
+        },
+      });
+
+      const staleRow = out.find((r) => r.slug === 'notes/stale-policy');
+      const unverifiedRow = out.find((r) => r.slug === 'entities/unverified-rare');
+      expect(staleRow?.superseded).toBe(true);
+      expect(staleRow?.superseded_by).toBe('notes/canon-policy');
+      expect(unverifiedRow?.unverified).toBe(true);
+    }, 60_000);
+
+    test('Jev egress deny check blocks denied tail source promoted into rerankInput before calling provider', async () => {
+      await engine.executeRaw(
+        `INSERT INTO sources (id, name, archived) VALUES ('denied-egress-src', 'Denied Egress', false) ON CONFLICT (id) DO NOTHING`,
+      );
+      await engine.setConfig('decide.egress.deny_sources', '["denied-egress-src"]');
+      await engine.setConfig('search.subquery_fusion', 'max_rrf');
+      for (let i = 0; i < 6; i++) {
+        await seedPage(`chat/egress-ok-${i}`, {
+          type: 'conversation',
+          title: `OK ${i}`,
+          chunks: [
+            { text: `allowed source chatter ${i}`, embedding: vec2(17, 0.98 - i * 0.02, 760 + i) },
+            ...(i === 0 ? [{ text: 'allowed source sibling turn', embedding: vec2(17, 0.95, 769) }] : []),
+          ],
+        });
+      }
+      await seedPage('chat/egress-denied-tail', {
+        type: 'conversation',
+        sourceId: 'denied-egress-src',
+        title: 'Denied Tail',
+        chunks: [{ text: 'subqueryneedle denied private chunk text', embedding: vec2(17, 0.05, 770) }],
+      });
+
+      let rerankDocs: string[] = [];
+      let capturedDegraded: HybridSearchMeta['degraded'];
+      try {
+        await hybridSearch(engine, 'subqueryneedle allowed', {
+          limit: 6,
+          expansion: true,
+          expandFn: async () => ['subqueryneedle'],
+          queryEmbedFn: async () => basis(17),
+          onMeta: (m) => { capturedDegraded = m.degraded; },
+          reranker: {
+            enabled: true,
+            model: 'typesafe:jev-1.13.0',
+            topNIn: 4,
+            topNOut: null,
+            rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => {
+              rerankDocs = input.documents;
+              return input.documents.map((_, index) => ({ index, relevanceScore: 1 - index * 0.01 }));
+            },
+          },
+        });
+      } finally {
+        await engine.setConfig('decide.egress.deny_sources', '[]');
+        await engine.setConfig('search.subquery_fusion', 'off');
+      }
+
+      expect(rerankDocs.some((d) => d.includes('denied private chunk text'))).toBe(false);
+      expect(capturedDegraded?.some((d) => d.stage === 'reranker_skipped' && d.reason === 'egress_denied')).toBe(true);
     }, 60_000);
   });
 });
