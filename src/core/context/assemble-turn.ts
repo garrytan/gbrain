@@ -484,7 +484,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
     params.tailCoordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
   }
 
-  // Legacy mode (default) or tail_ephemeral fallback when no hook channel is active.
+  // Explicit legacy opt-out or automatic tail_ephemeral fallback when no hook channel is active.
   const buildLegacy = async (attempt: number): Promise<AssembleTurnResult> => {
     const wdVer = currentWithdrawalVersion();
     const contextBlock = params.buildLiveContextBlock();
