@@ -542,7 +542,7 @@ export function partialBodyStrips(ctx: OperationContext, input: Pick<PartialRead
 async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, req: BodyRequest, mode: BodyMode): Promise<{ doc: WindowDocument; size: Record<string, unknown> }> {
   const { page, revision, tags } = input;
   const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...input.pin, revision }, hideHeld: worldOnlyFacts(ctx.remote) });
-  const audience = ctx.remote === false ? 'trusted' : 'remote';
+  const audience = appliesHiddenCitationPolicy(ctx) ? 'remote' : 'trusted';
   const stored = audience === 'trusted' ? { body_bytes: body.bodyBytes, body_lines: body.bodyLines } : {};
   let seg: SegmentedDocument;
   let size: Record<string, unknown>;
@@ -553,8 +553,8 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
   } else {
     seg = await segmentedReadDocument(ctx.engine, body);
     size = { total_bytes: seg.total, total_lines: await readViewLines(seg, revision), ...(seg.timelineByte >= 0 ? { timeline_byte_start: seg.timelineByte } : {}),
-      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false,
-        ctx.remote === false || !await remoteSourceHidesAnyOnce(ctx, ctx.engine, page.source_id) ? undefined : async text => await containsHiddenSourceBlock(ctx, page.source_id, text)) : {}) };
+      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, appliesHiddenCitationPolicy(ctx),
+        !appliesHiddenCitationPolicy(ctx) || !await remoteSourceHidesAnyOnce(ctx, ctx.engine, page.source_id) ? undefined : async text => await containsHiddenSourceBlock(ctx, page.source_id, text)) : {}) };
   }
   return { size, doc: {
     total: seg.total, segmented: true, segments: seg,
@@ -574,7 +574,7 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
  */
 async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument, win: WindowSlice, revision: string, exactOnly = false):
   Promise<{ revision: string; byte_start: number; byte_end: number } | undefined> {
-  const remote = ctx.remote !== false;
+  const remote = appliesHiddenCitationPolicy(ctx);
   if (doc.segments) {
     const seg = doc.segments;
     const { rows, truthBytes, bodyBytes } = seg.body;
@@ -765,8 +765,8 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
       total_bytes: whole.bytes.length, total_lines: totalLines(whole.bytes),
       ...(whole.timelineByte >= 0 ? { timeline_byte_start: whole.timelineByte } : {}),
       ...(markdown ? { sha256: sha256Hex(whole.bytes) } : {}),
-      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, ctx.remote !== false,
-        ctx.remote === false ? undefined : async text => await containsHiddenSourceBlock(ctx, page.source_id, text)) : {}),
+      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, appliesHiddenCitationPolicy(ctx),
+        !appliesHiddenCitationPolicy(ctx) ? undefined : async text => await containsHiddenSourceBlock(ctx, page.source_id, text)) : {}),
     };
     doc = inlineDocument(whole);
   }
