@@ -279,7 +279,7 @@ export function createRelayV2Webhook(
       )
       .run(webhookId, grant.grant_id, input.url, secret, JSON.stringify(cleanedKinds), sessionFilter, nowIso, expiresAt);
     const row = store.prepareStatement('SELECT * FROM relay_v2_webhooks WHERE webhook_id = ?').get(webhookId) as Record<string, unknown>;
-    return { webhook: mapWebhookRow(row, false), secret };
+    return { webhook: mapWebhookRow(row, true), secret };
   });
 }
 
@@ -672,11 +672,14 @@ export async function deliverDueWebhooksOnce(
       continue;
     }
 
-    // Step 3: Synchronous pre-send SQLite revocation/RBAC gate right before socket connect.
+    // Step 3: Synchronous pre-send SQLite revocation/RBAC + claim-lease gate right before socket connect AND immediately before socket.write().
     const preSendGate = () => {
       const gateNowMs = nowFn();
-      const dRow = store.prepareStatement('SELECT status FROM relay_v2_webhook_deliveries WHERE delivery_id = ?').get(item.delivery_id) as { status: string } | null;
+      const dRow = store.prepareStatement('SELECT status, next_attempt_at FROM relay_v2_webhook_deliveries WHERE delivery_id = ?').get(item.delivery_id) as { status: string; next_attempt_at: string } | null;
       if (!dRow || dRow.status !== 'pending') throw new PreSendDroppedError('delivery_not_pending');
+      if (dRow.next_attempt_at !== leaseUntilIso || Date.parse(dRow.next_attempt_at) <= gateNowMs) {
+        throw new PreSendDroppedError('delivery_claim_lease_lost');
+      }
       const whRow = store.prepareStatement('SELECT grant_id, status, expires_at FROM relay_v2_webhooks WHERE webhook_id = ?').get(item.webhook_id) as { grant_id: string; status: string; expires_at: string } | null;
       if (!whRow || whRow.status !== 'active' || !(Date.parse(whRow.expires_at) > gateNowMs)) {
         store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = 'webhook_disabled' WHERE delivery_id = ? AND status = 'pending'").run(item.delivery_id);
@@ -697,12 +700,21 @@ export async function deliverDueWebhooksOnce(
       }
     };
 
-    // Re-sanitize final payload bytes before signing so no newly added secret needle can leak.
+    // Re-sanitize final payload bytes before signing so no newly added secret needle can leak while preserving original event type.
     const sanOpts = store.getSanitizeOptsForSession(item.session_id);
     const finalSan = relayV2Sanitize(item.payload_json, sanOpts);
+    let preservedType = 'notice';
+    if (!finalSan.ok) {
+      try {
+        const parsedEnv = JSON.parse(item.payload_json) as { type?: unknown };
+        if (typeof parsedEnv?.type === 'string' && parsedEnv.type.length > 0 && parsedEnv.type.length <= 64) {
+          preservedType = parsedEnv.type;
+        }
+      } catch { /* silent-read-ok */ }
+    }
     const finalBodyStr = finalSan.ok
       ? String(finalSan.value)
-      : JSON.stringify({ type: 'notice', timestamp: new Date(nowFn()).toISOString(), data: { session_id: item.session_id, seq: item.event_seq, redacted: true } });
+      : JSON.stringify({ type: preservedType, timestamp: new Date(nowFn()).toISOString(), data: { session_id: item.session_id, seq: item.event_seq, redacted: true } });
     const finalBodyBuf = Buffer.from(finalBodyStr, 'utf8');
     const sigHeaders = signStandardWebhook({
       secret: item.secret_plain,
@@ -728,6 +740,14 @@ export async function deliverDueWebhooksOnce(
         preResolvedTarget: resolved,
         ca: opts.ca,
         beforeConnect: () => preSendGate(),
+        beforeWrite: () => {
+          try {
+            preSendGate();
+            return { ok: true };
+          } catch (gateErr) {
+            return { ok: false, reason: gateErr instanceof Error ? gateErr.message : 'pre_write_aborted' };
+          }
+        },
       });
 
       const doneNowMs = nowFn();
@@ -759,7 +779,13 @@ export async function deliverDueWebhooksOnce(
         else summary.retried++;
       }
     } catch (err) {
-      if (err instanceof PreSendDroppedError) {
+      if (err instanceof PreSendDroppedError || (err instanceof NetGuardV2Error && err.code === 'pre_write_aborted')) {
+        if (!(err instanceof PreSendDroppedError) && err.message === 'delivery_claim_lease_lost') {
+          continue;
+        }
+        if (err instanceof PreSendDroppedError && err.message === 'delivery_claim_lease_lost') {
+          continue;
+        }
         summary.dropped_revoked++;
         summary.dlq++;
         continue;

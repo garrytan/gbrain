@@ -148,7 +148,7 @@ async function printWebhookHelp(): Promise<void> {
       '  pause        <webhook_id> [--db-path <path>] [--json]',
       '  resume       <webhook_id> [--db-path <path>] [--json]',
       '  delete       <webhook_id> [--db-path <path>] [--json]',
-      '  deliveries   <webhook_id> [--status <pending|delivering|delivered|dlq|dropped>] [--limit <n>] [--db-path <path>] [--json]',
+      '  deliveries   <webhook_id> [--status <pending|delivered|dlq>] [--limit <n>] [--db-path <path>] [--json]',
       '  replay       [<delivery_id> | --webhook-id <id>] [--db-path <path>] [--json]',
     ].join('\n') + '\n',
   );
@@ -248,11 +248,15 @@ export async function runRelayV2Webhook(args: string[]): Promise<void> {
     if (action === 'deliveries') {
       const webhookId = readFlagValue(rest, '--webhook-id') ?? readFirstPositional(rest, valueFlags);
       if (!webhookId) throw new Error('gbrain relay webhook deliveries requires <webhook_id>');
-      const statusRaw = readFlagValue(rest, '--status') as RelayV2WebhookDeliveryStatus | undefined;
+      const statusRaw = readFlagValue(rest, '--status');
+      const allowedStatuses = new Set(['pending', 'delivered', 'dlq']);
+      if (statusRaw !== undefined && !allowedStatuses.has(statusRaw)) {
+        throw new Error(`Invalid --status '${statusRaw}': expected pending, delivered, or dlq`);
+      }
       const limitRaw = readFlagValue(rest, '--limit');
       const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 50;
       if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('--limit must be an integer between 1 and 200');
-      const deliveries = listRelayV2WebhookDeliveries(store, { webhookId, status: statusRaw, limit });
+      const deliveries = listRelayV2WebhookDeliveries(store, { webhookId, status: statusRaw as RelayV2WebhookDeliveryStatus | undefined, limit });
       const human =
         deliveries.length === 0
           ? `No webhook deliveries found for ${webhookId}.`

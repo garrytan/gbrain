@@ -17,6 +17,7 @@ import {
   type RelayV2CommandRecord,
   type RelayV2HandoffRecord,
 } from './store-ops.ts';
+import { buildHandoffRemoteRefName } from './handoff-git.ts';
 import { extractAdvertisedCapabilityId, sha256Hex } from './store-rows.ts';
 import type {
   RelayV2CommandKind,
@@ -562,7 +563,27 @@ function applyFenceBHandoffExportAckInTx(
       return { ok: false, status: 400, code: 'manifest_sha256_mismatch', message: 'bundle_artifact_ref hash or kind does not match manifest_sha256' };
     }
   }
-  const remoteRef = asNonEmptyString(ctx.body.remote_ref_name, 256);
+  const rawRemoteRef = asNonEmptyString(ctx.body.remote_ref_name, 256);
+  const expectedCanonicalRef = buildHandoffRemoteRefName(ctx.sessionId, handoff.to_epoch);
+  let remoteRef: string | null = null;
+  if (transport === 'git_ref') {
+    if (!rawRemoteRef || rawRemoteRef !== expectedCanonicalRef) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'invalid_remote_ref_name',
+        message: 'git_ref remote_ref_name must exactly equal ' + expectedCanonicalRef,
+      };
+    }
+    remoteRef = rawRemoteRef;
+  } else if (rawRemoteRef !== null) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'invalid_remote_ref_name',
+      message: 'remote_ref_name is only permitted for git_ref transport',
+    };
+  }
   const stageDeadline = new Date(ctx.nowMs + 60_000).toISOString();
 
   store
@@ -1250,11 +1271,28 @@ function applyFenceDReconcileAckInTx(
     store.prepareStatement('UPDATE relay_v2_sessions SET status = ?, native_session_id = COALESCE(?, native_session_id), updated_at = ? WHERE session_id = ?').run(nextStatus, recNativeId, ctx.nowIso, ctx.sessionId);
   }
 
-  const canCloseUncertainHandoff = Boolean(recNativeId) && (recOutcome === 'native_running' || recOutcome === 'native_idle_applied' || (recOutcome === 'native_idle_not_applied' && rec?.activation_confirmed === true));
-  if (canCloseUncertainHandoff && recNativeId) {
-    const uncHo = store.prepareStatement("SELECT handoff_id, to_target_id, to_epoch FROM relay_v2_handoffs WHERE session_id = ? AND to_target_id = ? AND to_epoch = ? AND phase = 'failed_uncertain' LIMIT 1").get(ctx.sessionId, ctx.targetId, session.lease_epoch) as { handoff_id: string; to_target_id: string; to_epoch: number } | null;
-    if (uncHo) {
-      store.prepareStatement("UPDATE relay_v2_handoffs SET phase = 'completed', activation_receipt_json = COALESCE(activation_receipt_json, ?), updated_at = ? WHERE handoff_id = ?").run(JSON.stringify({ reconciled_native_session_id: recNativeId, command_id: ctx.commandId }), ctx.nowIso, uncHo.handoff_id);
+  const uncHo = store.prepareStatement("SELECT handoff_id, to_target_id, to_epoch, remote_ref_name, source_quiesce_receipt_json FROM relay_v2_handoffs WHERE session_id = ? AND to_target_id = ? AND to_epoch = ? AND phase = 'failed_uncertain' LIMIT 1").get(ctx.sessionId, ctx.targetId, session.lease_epoch) as { handoff_id: string; to_target_id: string; to_epoch: number; remote_ref_name: string | null; source_quiesce_receipt_json: string | null } | null;
+  let expectedActReceipt: string | null = null;
+  if (uncHo) {
+    const actRow = store
+      .prepareStatement("SELECT json_extract(payload_json, '$.expected_activation_receipt_id') AS exp_id FROM relay_v2_commands WHERE session_id = ? AND target_id = ? AND kind = 'handoff_activate' AND expected_epoch = ? ORDER BY created_at DESC LIMIT 1")
+      .get(ctx.sessionId, ctx.targetId, uncHo.to_epoch) as { exp_id: string | null } | null;
+    if (typeof actRow?.exp_id === 'string' && actRow.exp_id.length > 0) expectedActReceipt = actRow.exp_id;
+  }
+  const suppliedActReceipt = typeof rec?.activation_receipt_id === 'string' && rec.activation_receipt_id.trim() ? rec.activation_receipt_id.trim() : null;
+  const receiptVerified = !expectedActReceipt || suppliedActReceipt === expectedActReceipt;
+  const canCloseUncertainHandoff =
+    Boolean(recNativeId) &&
+    receiptVerified &&
+    (recOutcome === 'native_running' || recOutcome === 'native_idle_applied' || (recOutcome === 'native_idle_not_applied' && rec?.activation_confirmed === true));
+  if (uncHo && recOutcome === 'native_idle_not_applied' && !canCloseUncertainHandoff) {
+    // Keep session reconciling rather than flipping idle while an uncertain handoff remains unverified.
+    nextStatus = 'reconciling';
+    store.prepareStatement("UPDATE relay_v2_sessions SET status = 'reconciling', updated_at = ? WHERE session_id = ?").run(ctx.nowIso, ctx.sessionId);
+  }
+  if (canCloseUncertainHandoff && recNativeId && uncHo) {
+    {
+      store.prepareStatement("UPDATE relay_v2_handoffs SET phase = 'completed', activation_receipt_json = COALESCE(activation_receipt_json, ?), updated_at = ? WHERE handoff_id = ?").run(JSON.stringify({ reconciled_native_session_id: recNativeId, activation_receipt_id: suppliedActReceipt, command_id: ctx.commandId }), ctx.nowIso, uncHo.handoff_id);
       const seqRow = store.prepareStatement('SELECT last_seq FROM relay_v2_sessions WHERE session_id = ?').get(ctx.sessionId) as { last_seq: number };
       const nextSeq = seqRow.last_seq + 1;
       const evId = `ho_done_${uncHo.handoff_id}`;
@@ -1265,13 +1303,17 @@ function applyFenceDReconcileAckInTx(
       store.prepareStatement('UPDATE relay_v2_sessions SET last_seq = ?, updated_at = ? WHERE session_id = ?').run(nextSeq, ctx.nowIso, ctx.sessionId);
       enqueueWebhookDeliveriesForEventInTx(store, { sessionId: ctx.sessionId, eventSeq: nextSeq, eventId: evId, eventKind: 'handoff.completed', eventTs: ctx.nowIso, leaseEpoch: uncHo.to_epoch, redacted: false, payloadJson: evPayload, nowMs: ctx.nowMs });
     }
-  } else if (recOutcome === 'native_not_found') {
-    const uncHo = store.prepareStatement("SELECT handoff_id, to_target_id, to_epoch, remote_ref_name FROM relay_v2_handoffs WHERE session_id = ? AND to_target_id = ? AND to_epoch = ? AND phase = 'failed_uncertain' LIMIT 1").get(ctx.sessionId, ctx.targetId, session.lease_epoch) as { handoff_id: string; to_target_id: string; to_epoch: number; remote_ref_name: string | null } | null;
-    if (uncHo) {
-      const abortIdem = `handoff_abort:reconcile_missing:${uncHo.handoff_id}`;
-      store.prepareStatement("INSERT OR IGNORE INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'handoff_abort', ?, ?, ?, ?, 'queued', ?, ?, ?)").run('cmd_' + randomUUID().replace(/-/g, ''), ctx.sessionId, session.owner_principal_id, session.grant_id, uncHo.to_target_id, abortIdem, sha256Hex(abortIdem), uncHo.to_epoch, JSON.stringify({ handoff_id: uncHo.handoff_id, remote_ref_name: uncHo.remote_ref_name, to_epoch: uncHo.to_epoch, reason: 'reconcile_native_not_found' }), ctx.nowIso, ctx.nowIso, new Date(ctx.nowMs + 300_000).toISOString());
-      wakeTargets.push(uncHo.to_target_id);
+  } else if (recOutcome === 'native_not_found' && uncHo) {
+    let handoffCommitOid: string | null = null;
+    if (uncHo.source_quiesce_receipt_json) {
+      try {
+        const parsedRec = JSON.parse(uncHo.source_quiesce_receipt_json) as { handoff_commit_oid?: unknown };
+        if (typeof parsedRec.handoff_commit_oid === 'string') handoffCommitOid = parsedRec.handoff_commit_oid;
+      } catch { /* silent-read-ok */ }
     }
+    const abortIdem = `handoff_abort:reconcile_missing:${uncHo.handoff_id}`;
+    store.prepareStatement("INSERT OR IGNORE INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'handoff_abort', ?, ?, ?, ?, 'queued', ?, ?, ?)").run('cmd_' + randomUUID().replace(/-/g, ''), ctx.sessionId, session.owner_principal_id, session.grant_id, uncHo.to_target_id, abortIdem, sha256Hex(abortIdem), uncHo.to_epoch, JSON.stringify({ handoff_id: uncHo.handoff_id, remote_ref_name: uncHo.remote_ref_name, handoff_commit_oid: handoffCommitOid, to_epoch: uncHo.to_epoch, reason: 'reconcile_native_not_found' }), ctx.nowIso, ctx.nowIso, new Date(ctx.nowMs + 300_000).toISOString());
+    wakeTargets.push(uncHo.to_target_id);
   }
 
   const annotatedResult = { ...(ctx.cleanResult ?? rec), outcome: recOutcome, worker_incarnation_id: ctx.workerIncarnationId };

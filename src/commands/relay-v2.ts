@@ -792,7 +792,7 @@ export async function prepareRelayV2ForCombinedServe(opts: {
       advisoryNotice,
       close: async () => {
         if (localWorker) await localWorker.stop();
-        webhookDispatcher?.stop();
+        if (webhookDispatcher) await webhookDispatcher.stop();
         sweeper?.stop();
         udsWorkerServer?.shutdown();
         if (workerUds) await workerUds.stop();
@@ -805,7 +805,10 @@ export async function prepareRelayV2ForCombinedServe(opts: {
       try { await localWorker.stop(); } catch { // silent-read-ok: cleanup before rethrow
       }
     }
-    webhookDispatcher?.stop();
+    if (webhookDispatcher) {
+      try { await webhookDispatcher.stop(); } catch { // silent-read-ok: cleanup before rethrow
+      }
+    }
     sweeper?.stop();
     if (workerUds) {
       try { await workerUds.stop(); } catch { // silent-read-ok: cleanup before rethrow

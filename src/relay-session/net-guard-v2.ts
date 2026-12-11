@@ -230,7 +230,34 @@ const ALWAYS_DENY_METADATA_CIDRS: readonly ParsedCidr[] = [
   mustCidr('169.254.0.0/16'),
   mustCidr('100.100.100.100/32'),
   mustCidr('fe80::/10'),
+  mustCidr('fd00:ec2::254/128'),
 ];
+
+function extractEmbeddedIpv4Candidates(v6Words: readonly number[]): number[] {
+  const out: number[] = [];
+  const low32 = (((v6Words[6]! << 16) | v6Words[7]!) >>> 0);
+  const isMapped = v6Words[0] === 0 && v6Words[1] === 0 && v6Words[2] === 0 && v6Words[3] === 0 && v6Words[4] === 0 && v6Words[5] === 0xffff;
+  const isSiit = v6Words[0] === 0 && v6Words[1] === 0 && v6Words[2] === 0 && v6Words[3] === 0 && v6Words[4] === 0xffff && v6Words[5] === 0;
+  const isV4Compat = v6Words[0] === 0 && v6Words[1] === 0 && v6Words[2] === 0 && v6Words[3] === 0 && v6Words[4] === 0 && v6Words[5] === 0 && low32 > 1;
+  const isNat64Wk = v6Words[0] === 0x0064 && v6Words[1] === 0xff9b && v6Words[2] === 0 && v6Words[3] === 0 && v6Words[4] === 0 && v6Words[5] === 0;
+  const isNat64Local = v6Words[0] === 0x0064 && v6Words[1] === 0xff9b && v6Words[2] === 0x0001;
+  const isIsatap = (v6Words[4] === 0x0000 || v6Words[4] === 0x0200) && v6Words[5] === 0x5efe;
+  const is6to4 = v6Words[0] === 0x2002;
+  const isTeredo = v6Words[0] === 0x2001 && v6Words[1] === 0x0000;
+  if (isMapped || isSiit || isV4Compat || isNat64Wk || isNat64Local || isIsatap) out.push(low32);
+  if (is6to4) out.push((((v6Words[1]! << 16) | v6Words[2]!) >>> 0));
+  if (isTeredo) out.push((low32 ^ 0xffffffff) >>> 0);
+  return out;
+}
+
+function canonicalizeLocalIpSet(raw: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  for (const item of raw) {
+    const c = canonicalizeStrictIp(item);
+    if (c) out.add(c.ip);
+  }
+  return out;
+}
 
 const BLOCKED_IPV4_RULES: ReadonlyArray<{ cidr: ParsedCidr4; reason: string }> = [
   { cidr: mustCidr('0.0.0.0/8') as ParsedCidr4, reason: 'ipv4_unspecified_network' },
@@ -293,7 +320,12 @@ function parseCidrList(list: readonly string[] | undefined): ParsedCidr[] {
 export function classifyOutboundIp(rawIp: string, policy: NetGuardV2Policy = {}): IpClassificationResult {
   const allowCidrs = parseCidrList(policy.allowedPrivateCidrs);
   const extraBlocked = parseCidrList(policy.extraBlockedCidrs);
-  const localIps = policy.blockLocalInterfaceIps === false ? null : (policy.localInterfaceIps ?? collectLocalInterfaceIps());
+  const localIps =
+    policy.blockLocalInterfaceIps === false
+      ? null
+      : policy.localInterfaceIps
+        ? canonicalizeLocalIpSet(policy.localInterfaceIps)
+        : collectLocalInterfaceIps();
 
   const trimmed = rawIp.trim();
   const v4 = parseStrictIpv4ToUint32(trimmed);
@@ -323,12 +355,10 @@ export function classifyOutboundIp(rawIp: string, policy: NetGuardV2Policy = {})
     const canonicalIp = wordsToCanonicalIpv6(v6Words);
     const v6Big = wordsToBigInt128(v6Words);
     const low32 = (((v6Words[6]! << 16) | v6Words[7]!) >>> 0);
-    const isMapped = v6Words[0] === 0 && v6Words[1] === 0 && v6Words[2] === 0 && v6Words[3] === 0 && v6Words[4] === 0 && v6Words[5] === 0xffff;
-    const isSiit = v6Words[0] === 0 && v6Words[1] === 0 && v6Words[2] === 0 && v6Words[3] === 0 && v6Words[4] === 0xffff && v6Words[5] === 0;
     const isIsatap = (v6Words[4] === 0x0000 || v6Words[4] === 0x0200) && v6Words[5] === 0x5efe;
-    if (isMapped || isSiit || isIsatap) {
+    for (const embV4 of extractEmbeddedIpv4Candidates(v6Words)) {
       for (const denied of ALWAYS_DENY_METADATA_CIDRS) {
-        if (ip4MatchesCidr(low32, denied)) {
+        if (ip4MatchesCidr(embV4, denied)) {
           return { allowed: false, canonicalIp, family: 6, reason: 'always_denied_embedded_metadata' };
         }
       }
@@ -429,8 +459,15 @@ export function validateOutboundUrl(rawUrl: string, policy: NetGuardV2Policy = {
     } else {
       rawHost = rawAuthority;
     }
-    if (isSuspiciousNumericHost(rawHost)) {
+    if (rawHost.endsWith('..')) {
+      throw new NetGuardV2Error('disallowed_hostname', 'Malformed trailing dots in hostname: ' + rawHost);
+    }
+    const hostNoDot = rawHost.endsWith('.') ? rawHost.slice(0, -1) : rawHost;
+    if (isSuspiciousNumericHost(hostNoDot)) {
       throw new NetGuardV2Error('ambiguous_numeric_host', 'Ambiguous or obfuscated numeric IPv4 host rejected: ' + rawHost);
+    }
+    if (rawHost.endsWith('.') && canonicalizeStrictIp(hostNoDot)) {
+      throw new NetGuardV2Error('disallowed_hostname', 'Trailing dot on IP literal rejected: ' + rawHost);
     }
   }
 
@@ -467,18 +504,18 @@ export function validateOutboundUrl(rawUrl: string, policy: NetGuardV2Policy = {
   }
 
   const cleanHost = rawHost.toLowerCase();
+  const normalizedHost = cleanHost.endsWith('.') ? cleanHost.slice(0, -1) : cleanHost;
   if (
-    !cleanHost ||
-    cleanHost.length > 253 ||
-    cleanHost === 'localhost' ||
-    cleanHost.endsWith('.localhost') ||
-    cleanHost.endsWith('.local') ||
-    cleanHost.endsWith('.internal') ||
+    !normalizedHost ||
+    normalizedHost.length > 253 ||
+    normalizedHost === 'localhost' ||
+    normalizedHost.endsWith('.localhost') ||
+    normalizedHost.endsWith('.local') ||
+    normalizedHost.endsWith('.internal') ||
     !HOSTNAME_RE.test(cleanHost)
   ) {
     throw new NetGuardV2Error('disallowed_hostname', 'Invalid or blocked outbound hostname: ' + cleanHost);
   }
-  const normalizedHost = cleanHost.endsWith('.') ? cleanHost.slice(0, -1) : cleanHost;
   const defaultPort = scheme === 'https' ? 443 : 80;
   return {
     rawUrl,
@@ -588,6 +625,8 @@ export interface PinnedOutboundRequestOptions {
   preResolvedTarget?: ResolvedPinnedTarget;
   ca?: string | Buffer | ReadonlyArray<string | Buffer>;
   beforeConnect?: (target: ResolvedPinnedTarget) => void;
+  /** Synchronous authorization check invoked AFTER TCP/TLS handshake and peer-IP verification, immediately BEFORE socket.write(). */
+  beforeWrite?: (target: ResolvedPinnedTarget) => { ok: true } | { ok: false; reason: string };
 }
 
 export interface PinnedOutboundResponse {
@@ -626,6 +665,25 @@ function decodeChunkedBody(buf: Buffer, maxBytes: number): Buffer {
   return Buffer.concat(out, total);
 }
 
+function isChunkedBodyComplete(buf: Buffer): boolean {
+  let pos = 0;
+  while (pos < buf.length) {
+    const crlf = buf.indexOf('\r\n', pos);
+    if (crlf === -1) return false;
+    const sizeLine = buf.slice(pos, crlf).toString('ascii').split(';')[0]!.trim();
+    if (!HEX_SIZE_RE.test(sizeLine)) return false;
+    const chunkLen = Number.parseInt(sizeLine, 16);
+    pos = crlf + 2;
+    if (chunkLen === 0) {
+      if (buf.slice(pos, pos + 2).equals(Buffer.from('\r\n'))) return true;
+      return buf.indexOf('\r\n\r\n', pos) !== -1;
+    }
+    if (pos + chunkLen + 2 > buf.length) return false;
+    pos += chunkLen + 2;
+  }
+  return false;
+}
+
 async function sendSinglePinnedHttp11(
   target: ResolvedPinnedTarget,
   opts: {
@@ -635,6 +693,7 @@ async function sendSinglePinnedHttp11(
     deadlineMs: number;
     maxResponseBytes: number;
     ca?: string | Buffer | ReadonlyArray<string | Buffer>;
+    beforeWrite?: (target: ResolvedPinnedTarget) => { ok: true } | { ok: false; reason: string };
   },
 ): Promise<{ statusCode: number; headers: Record<string, string>; body: string }> {
   const remaining = opts.deadlineMs - Date.now();
@@ -707,6 +766,19 @@ async function sendSinglePinnedHttp11(
         finish(new NetGuardV2Error('tls_unauthorized', 'TLS certificate validation failed: ' + String((socket as TLSSocket).authorizationError)));
         return;
       }
+      if (opts.beforeWrite) {
+        let gate: { ok: true } | { ok: false; reason: string };
+        try {
+          gate = opts.beforeWrite(target);
+        } catch (gateErr) {
+          finish(gateErr instanceof Error ? gateErr : new NetGuardV2Error('pre_write_aborted', String(gateErr)));
+          return;
+        }
+        if (!gate.ok) {
+          finish(new NetGuardV2Error('pre_write_aborted', gate.reason));
+          return;
+        }
+      }
       try {
         const headerLines: string[] = [
           opts.method + ' ' + target.url.pathWithQuery + ' HTTP/1.1',
@@ -778,6 +850,10 @@ async function sendSinglePinnedHttp11(
           }
           return;
         }
+        if (sepIdx > NET_GUARD_V2_MAX_HEADER_BYTES) {
+          finish(new NetGuardV2Error('response_headers_too_large', 'HTTP response headers exceeded 32 KiB cap'));
+          return;
+        }
         const headerText = joined.slice(0, sepIdx).toString('latin1');
         const lines = headerText.split('\r\n');
         const statusMatch = lines[0]?.match(STATUS_LINE_RE);
@@ -818,6 +894,9 @@ async function sendSinglePinnedHttp11(
         }
         if (!isChunked && expectedContentLength !== null && bodyBytes >= expectedContentLength) {
           finalizeResponse();
+        } else if (isChunked) {
+          const joinedBody = Buffer.concat(rawChunks, totalBytes).slice(headerEndByte);
+          if (isChunkedBodyComplete(joinedBody)) finalizeResponse();
         }
       }
     });
@@ -870,6 +949,7 @@ export async function pinnedOutboundRequest(opts: PinnedOutboundRequestOptions):
       deadlineMs,
       maxResponseBytes,
       ca: opts.ca,
+      beforeWrite: opts.beforeWrite,
     });
 
     const isRedirect = res.statusCode === 301 || res.statusCode === 302 || res.statusCode === 303 || res.statusCode === 307 || res.statusCode === 308;

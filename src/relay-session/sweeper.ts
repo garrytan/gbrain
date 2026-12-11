@@ -341,10 +341,10 @@ export function sweepRelayV2Once(
     // 1. Handoff phase deadlines (run BEFORE lease sweep; handing_off is exempt from 30s lease TTL).
     const hoRes = sweepExpiredHandoffsInTx(store, nowMs, nowIso, affectedSessions, affectedTargets);
 
-    // 2. Expired active session leases (starting | running | idle ONLY; handing_off exempt!).
+    // 2. Expired active session leases (starting | running | idle ONLY; handing_off and post-quiesce rolled-back idle sessions exempt!).
     const expiredSessions = store
       .prepareStatement(
-        "SELECT session_id, owner_principal_id, grant_id, lease_owner_target_id, lease_epoch, lease_expires_at FROM relay_v2_sessions WHERE status IN ('starting', 'running', 'idle') AND lease_expires_at <= ?",
+        "SELECT session_id, owner_principal_id, grant_id, lease_owner_target_id, lease_epoch, lease_expires_at FROM relay_v2_sessions WHERE status IN ('starting', 'running', 'idle') AND NOT (status = 'idle' AND COALESCE(json_extract(workspace_meta_json, '$.quiesced_after_rollback'), 0) = 1) AND lease_expires_at <= ?",
       )
       .all(nowIso) as Array<{
       session_id: string;

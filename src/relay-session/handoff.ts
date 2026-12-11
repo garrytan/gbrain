@@ -43,9 +43,12 @@ import {
   parseLsFilesStageZ,
   parseLsTreeZ,
   readWorktreeOwnerMarker,
+  isValidHandoffRemoteRefName,
+  resolveGitCommonObjectsDir,
   resolveHandoffWorktreeDir,
   resolveRemoteBase,
   runHardenedGit,
+  runIsolatedNetworkGit,
   scanHandoffTextNoRewrite,
   sha256Text,
   validatePinnedGitRemoteUrl,
@@ -94,6 +97,9 @@ function scanDirtyWorkspaceForPreflight(params: {
   const untrackedFiles: Array<{ path: string; content: string }> = [];
 
   for (const se of stagedEntries) {
+    if (se.stage !== '0') {
+      return { ok: false, error_code: 'handoff_unmerged_index', message: 'Unmerged index conflict entry blocks handoff: ' + se.path };
+    }
     if (!isSafeRelativeRepoPath(se.path)) {
       return { ok: false, error_code: 'handoff_unsafe_path', message: 'Unsafe staged path: ' + se.path };
     }
@@ -130,8 +136,17 @@ function scanDirtyWorkspaceForPreflight(params: {
 
   const sortedEntries = [...statusEntries].sort((a, b) => a.path.localeCompare(b.path));
   for (const e of sortedEntries) {
-    if (!isSafeRelativeRepoPath(e.path)) {
-      return { ok: false, error_code: 'handoff_unsafe_path', message: 'Unsafe working-tree path: ' + e.path };
+    const checkPaths = e.origPath ? [e.path, e.origPath] : [e.path];
+    for (const cp of checkPaths) {
+      if (!isSafeRelativeRepoPath(cp)) {
+        return { ok: false, error_code: 'handoff_unsafe_path', message: 'Unsafe working-tree path: ' + cp };
+      }
+      if (isSecretGlobPath(cp)) {
+        return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret file blocked in working tree: ' + cp };
+      }
+      if (!allowSensitive && isSensitiveConfigPath(cp)) {
+        return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file blocked without explicit approval: ' + cp };
+      }
     }
     const abs = resolve(join(repoReal, e.path));
     const relFromRoot = relative(repoReal, abs);
@@ -149,12 +164,6 @@ function scanDirtyWorkspaceForPreflight(params: {
     if (!st.isFile()) {
       return { ok: false, error_code: 'handoff_unsupported_file_type', message: 'Non-regular file in working tree: ' + e.path };
     }
-    if (isSecretGlobPath(e.path)) {
-      return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret file blocked in working tree: ' + e.path };
-    }
-    if (!allowSensitive && isSensitiveConfigPath(e.path)) {
-      return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file blocked without explicit approval: ' + e.path };
-    }
     if (st.size > RELAY_V2_HANDOFF_MAX_BLOB_SCAN_BYTES) {
       return { ok: false, error_code: 'handoff_manifest_too_large', message: 'Dirty file exceeds 2 MiB cap: ' + e.path };
     }
@@ -169,6 +178,134 @@ function scanDirtyWorkspaceForPreflight(params: {
     if (e.isUntracked) untrackedFiles.push({ path: e.path, content });
   }
   return { ok: true, untrackedFiles };
+}
+
+function scanDisclosedGitObjects(params: {
+  repoReal: string;
+  commitish: string;
+  pushRemote: string;
+  pinnedRemoteUrl: string;
+  allowLoopbackHttp: boolean;
+  allowSensitive: boolean;
+  sanOpts: RelayV2SanitizeOpts;
+  baseEnv?: Record<string, string | undefined>;
+}): HandoffFailure | { ok: true } {
+  const { repoReal, commitish, pushRemote, pinnedRemoteUrl, allowLoopbackHttp, allowSensitive, sanOpts, baseEnv } = params;
+  const remoteRes = collectVerifiedRemoteOids(repoReal, pushRemote, pinnedRemoteUrl, allowLoopbackHttp, baseEnv);
+  if (!remoteRes.ok) {
+    return {
+      ok: false,
+      error_code: 'handoff_ls_remote_failed',
+      message: 'Failed verifying destination remote OIDs before export: ' + remoteRes.stderr,
+    };
+  }
+  // Never fall back to local tracking refs (--remotes=...): if the remote is empty, scan ALL reachable objects.
+  const revStdin = [commitish, ...(remoteRes.oids.length > 0 ? ['--not', ...remoteRes.oids] : [])].join('\n') + '\n';
+
+  const revRes = runHardenedGit(repoReal, ['rev-list', '--objects', '--stdin'], { baseEnv, input: revStdin });
+  if (!revRes.ok) {
+    return { ok: false, error_code: 'handoff_rev_list_failed', message: revRes.stderr.trim() || 'git rev-list failed' };
+  }
+  const lines = revRes.stdout.toString('utf8').split('\n').filter(Boolean);
+  if (lines.length > RELAY_V2_HANDOFF_MAX_DISCLOSED_OBJECTS) {
+    return { ok: false, error_code: 'handoff_too_many_unpushed_objects', message: 'Too many newly disclosed git objects to scan safely' };
+  }
+  const uniqueOids: string[] = [];
+  const seenOids = new Set<string>();
+  for (const line of lines) {
+    const sp = line.indexOf(' ');
+    const oid = sp === -1 ? line.trim() : line.slice(0, sp).trim();
+    const objPath = sp === -1 ? '' : line.slice(sp + 1);
+    if (objPath) {
+      if (isSecretGlobPath(objPath)) {
+        return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Secret file path found in newly disclosed commits: ' + objPath };
+      }
+      if (!allowSensitive && isSensitiveConfigPath(objPath)) {
+        return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file found in newly disclosed commits: ' + objPath };
+      }
+    }
+    if (GIT_OID_RE.test(oid) && !seenOids.has(oid)) {
+      seenOids.add(oid);
+      uniqueOids.push(oid);
+    }
+  }
+
+  // Scan 100% of newly disclosed commit messages and author/committer headers.
+  const logRes = runHardenedGit(repoReal, ['log', '--format=raw', '--no-textconv', '--stdin'], { baseEnv, input: revStdin });
+  if (!logRes.ok) {
+    return { ok: false, error_code: 'handoff_commit_scan_failed', message: 'git log raw scan failed' };
+  }
+  if (!scanHandoffTextNoRewrite(logRes.stdout.toString('utf8'), sanOpts)) {
+    return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret detected in newly disclosed commit headers or messages' };
+  }
+
+  if (uniqueOids.length === 0) return { ok: true };
+
+  // Filter unique blob OIDs via a single cat-file --batch-check, then read them in bounded cat-file --batch chunks.
+  const batchCheck = runHardenedGit(
+    repoReal,
+    ['cat-file', '--batch-check=%(objecttype) %(objectsize) %(objectname)'],
+    { baseEnv, input: uniqueOids.join('\n') + '\n' },
+  );
+  if (!batchCheck.ok) {
+    return { ok: false, error_code: 'handoff_blob_scan_failed', message: 'git cat-file --batch-check failed' };
+  }
+  const blobOids: Array<{ oid: string; size: number }> = [];
+  for (const line of batchCheck.stdout.toString('utf8').split('\n')) {
+    if (!line.trim()) continue;
+    const [objType, sizeStr, oid] = line.trim().split(' ');
+    if (objType !== 'blob' || !oid || !GIT_OID_RE.test(oid)) continue;
+    const size = Number.parseInt(sizeStr ?? '0', 10);
+    if (!Number.isFinite(size) || size > RELAY_V2_HANDOFF_MAX_BLOB_SCAN_BYTES) {
+      return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Unscannable oversized blob in newly disclosed commits: ' + oid };
+    }
+    blobOids.push({ oid, size });
+  }
+  // Batch reads in <= 8 MiB groups to avoid huge maxBuffer allocations while eliminating per-blob subprocess storms.
+  const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
+  let idx = 0;
+  while (idx < blobOids.length) {
+    const chunk: string[] = [];
+    let chunkBytes = 0;
+    while (idx < blobOids.length) {
+      const item = blobOids[idx]!;
+      if (chunk.length > 0 && chunkBytes + item.size > MAX_CHUNK_BYTES) break;
+      chunk.push(item.oid);
+      chunkBytes += item.size + 64;
+      idx++;
+    }
+    const batchRead = runHardenedGit(
+      repoReal,
+      ['cat-file', '--batch'],
+      { baseEnv, input: chunk.join('\n') + '\n', maxBuffer: Math.max(16 * 1024 * 1024, chunkBytes + 1024 * 1024) },
+    );
+    if (!batchRead.ok) {
+      return { ok: false, error_code: 'handoff_blob_scan_failed', message: 'git cat-file --batch failed' };
+    }
+    const raw = batchRead.stdout;
+    let pos = 0;
+    for (const expectedOid of chunk) {
+      const nl = raw.indexOf(0x0a, pos);
+      if (nl === -1) return { ok: false, error_code: 'handoff_blob_scan_failed', message: 'Truncated cat-file --batch header for ' + expectedOid };
+      const hdr = raw.slice(pos, nl).toString('utf8').trim();
+      const parts = hdr.split(' ');
+      if (parts[1] !== 'blob') return { ok: false, error_code: 'handoff_blob_scan_failed', message: 'Unexpected batch object type for ' + expectedOid };
+      const byteLen = Number.parseInt(parts[2] ?? '-1', 10);
+      pos = nl + 1;
+      if (!Number.isFinite(byteLen) || byteLen < 0 || pos + byteLen > raw.length) {
+        return { ok: false, error_code: 'handoff_blob_scan_failed', message: 'Truncated cat-file --batch payload for ' + expectedOid };
+      }
+      const blobBuf = raw.subarray(pos, pos + byteLen);
+      pos += byteLen + 1; // trailing LF after each object
+      if (isBinaryBuffer(blobBuf)) {
+        return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Unscannable binary blob in newly disclosed commits: ' + expectedOid };
+      }
+      if (!scanHandoffTextNoRewrite(blobBuf.toString('utf8'), sanOpts)) {
+        return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret detected in newly disclosed commit blob: ' + expectedOid };
+      }
+    }
+  }
+  return { ok: true };
 }
 
 export function preflightHandoffExport(opts: PreflightHandoffExportOpts): HandoffPreflightResult {
@@ -247,6 +384,10 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
     }
   }
 
+  // Audit the committed HEAD tree BEFORE quiescing Src so symlinks, submodules, and sensitive configs fail before stopping Src!
+  const headTreeAudit = auditGitTreeBeforeCheckout(repoReal, 'HEAD', allowSensitive, opts.baseEnv);
+  if (!headTreeAudit.ok) return headTreeAudit;
+
   if (includeUncommitted) {
     const dirtyScan = scanDirtyWorkspaceForPreflight({
       repoReal,
@@ -261,81 +402,24 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
     untrackedFiles.push(...dirtyScan.untrackedFiles);
   }
 
-  // Helper to run the git_ref newly-disclosed commit & blob gate (BEFORE any git object creation or push!).
   const runGitRefDisclosureScan = (): HandoffFailure | { ok: true } => {
     if (!pushRemote || !pinnedRemoteUrl) {
       return { ok: false, error_code: 'handoff_push_remote_not_allowlisted', message: 'git_ref handoff requires an allowlisted push remote' };
     }
-    const verifiedRemoteOids = collectVerifiedRemoteOids(repoReal, pushRemote, pinnedRemoteUrl, allowLoopbackHttp, opts.baseEnv);
-    const notArgs = verifiedRemoteOids.length > 0 ? ['--not', ...verifiedRemoteOids] : ['--not', '--remotes=' + pushRemote];
-
-    const revRes = runHardenedGit(repoReal, ['rev-list', '--objects', 'HEAD', ...notArgs], { baseEnv: opts.baseEnv });
-    if (!revRes.ok) {
-      return { ok: false, error_code: 'handoff_rev_list_failed', message: revRes.stderr.trim() || 'git rev-list failed' };
-    }
-    const lines = revRes.stdout.toString('utf8').split('\n').filter(Boolean);
-    if (lines.length > RELAY_V2_HANDOFF_MAX_DISCLOSED_OBJECTS) {
-      return { ok: false, error_code: 'handoff_too_many_unpushed_objects', message: 'Too many newly disclosed git objects to scan safely' };
-    }
-    const uniqueOids: string[] = [];
-    const seenOids = new Set<string>();
-    for (const line of lines) {
-      const sp = line.indexOf(' ');
-      const oid = sp === -1 ? line.trim() : line.slice(0, sp).trim();
-      const objPath = sp === -1 ? '' : line.slice(sp + 1);
-      if (objPath && isSecretGlobPath(objPath)) {
-        return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Secret file path found in newly disclosed commits: ' + objPath };
-      }
-      if (GIT_OID_RE.test(oid) && !seenOids.has(oid)) {
-        seenOids.add(oid);
-        uniqueOids.push(oid);
-      }
-    }
-
-    // Scan 100% of newly disclosed commit messages and author/committer headers.
-    const logRes = runHardenedGit(repoReal, ['log', '--format=raw', '--no-textconv', 'HEAD', ...notArgs], { baseEnv: opts.baseEnv });
-    if (!logRes.ok) {
-      return { ok: false, error_code: 'handoff_commit_scan_failed', message: 'git log raw scan failed' };
-    }
-    if (!scanHandoffTextNoRewrite(logRes.stdout.toString('utf8'), sanOpts)) {
-      return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret detected in newly disclosed commit headers or messages' };
-    }
-
-    // Filter unique blob OIDs via cat-file --batch-check and scan 100% of newly disclosed blobs.
-    if (uniqueOids.length > 0) {
-      const batchCheck = runHardenedGit(
-        repoReal,
-        ['cat-file', '--batch-check=%(objecttype) %(objectsize) %(objectname)'],
-        { baseEnv: opts.baseEnv, input: uniqueOids.join('\n') + '\n' },
-      );
-      if (!batchCheck.ok) {
-        return { ok: false, error_code: 'handoff_blob_scan_failed', message: 'git cat-file --batch-check failed' };
-      }
-      for (const line of batchCheck.stdout.toString('utf8').split('\n')) {
-        if (!line.trim()) continue;
-        const [objType, sizeStr, oid] = line.trim().split(' ');
-        if (objType !== 'blob' || !oid || !GIT_OID_RE.test(oid)) continue;
-        const size = Number.parseInt(sizeStr ?? '0', 10);
-        if (!Number.isFinite(size) || size > RELAY_V2_HANDOFF_MAX_BLOB_SCAN_BYTES) {
-          return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Unscannable oversized blob in newly disclosed commits: ' + oid };
-        }
-        const blobRes = runHardenedGit(repoReal, ['cat-file', 'blob', oid], { baseEnv: opts.baseEnv });
-        if (!blobRes.ok) {
-          return { ok: false, error_code: 'handoff_blob_scan_failed', message: 'Failed reading newly disclosed blob: ' + oid };
-        }
-        if (isBinaryBuffer(blobRes.stdout)) {
-          return { ok: false, error_code: 'secret_file_in_unpushed_commits', message: 'Unscannable binary blob in newly disclosed commits: ' + oid };
-        }
-        if (!scanHandoffTextNoRewrite(blobRes.stdout.toString('utf8'), sanOpts)) {
-          return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret detected in newly disclosed commit blob: ' + oid };
-        }
-      }
-    }
-    return { ok: true };
+    return scanDisclosedGitObjects({
+      repoReal,
+      commitish: 'HEAD',
+      pushRemote,
+      pinnedRemoteUrl,
+      allowLoopbackHttp,
+      allowSensitive,
+      sanOpts,
+      baseEnv: opts.baseEnv,
+    });
   };
 
   // Capture worktree digest BEFORE quiesce so post-quiesce drift is caught deterministically.
-  const worktreeDigest = computeWorktreeDigest(repoReal, opts.baseEnv);
+  const worktreeDigest = computeWorktreeDigest(repoReal, opts.baseEnv, { includeUncommitted });
   if (!worktreeDigest) {
     return { ok: false, error_code: 'handoff_digest_failed', message: 'Failed to compute source worktree digest' };
   }
@@ -398,6 +482,18 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
     ? logSummaryRes.stdout.toString('utf8').split('\n').filter(Boolean)
     : [];
 
+  const committedDiffText = committedDiffRes.stdout.toString('utf8');
+  // Scan ALL plain-text diffs and commit messages BEFORE JSON escaping (JSON escaping " breaks labelled-secret regexes).
+  for (const [label, plainText] of [
+    ['committed_diff', committedDiffText],
+    ['staged_diff', stagedDiff],
+    ['unstaged_diff', unstagedDiff],
+    ['commit_log', commitLog.join('\n')],
+  ] as const) {
+    if (plainText && !scanHandoffTextNoRewrite(plainText, sanOpts)) {
+      return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret detected in handoff patch_bundle ' + label + ' before quiesce' };
+    }
+  }
   const manifest: HandoffPatchBundleManifest = {
     version: 1,
     transport: 'patch_bundle',
@@ -409,7 +505,7 @@ export function preflightHandoffExport(opts: PreflightHandoffExportOpts): Handof
     head_commit: headCommit,
     branch,
     commit_log: commitLog,
-    committed_diff: committedDiffRes.stdout.toString('utf8'),
+    committed_diff: committedDiffText,
     staged_diff: stagedDiff,
     unstaged_diff: unstagedDiff,
     untracked_files: includeUncommitted ? untrackedFiles : [],
@@ -473,6 +569,8 @@ export function finalizeHandoffExportAfterQuiesce(params: {
   toEpoch: number;
   preflight: HandoffExportPreflightOk;
   includeUncommitted?: boolean;
+  allowSensitiveConfigFiles?: boolean;
+  sanitizeOpts?: RelayV2SanitizeOpts;
   baseEnv?: Record<string, string | undefined>;
 }): FinalizeHandoffExportResultOk | HandoffFailure {
   const { preflight } = params;
@@ -497,7 +595,7 @@ export function finalizeHandoffExportAfterQuiesce(params: {
   }
 
   const repoReal = realpathSync(resolve(params.repoRoot));
-  const postDigest = computeWorktreeDigest(repoReal, params.baseEnv);
+  const postDigest = computeWorktreeDigest(repoReal, params.baseEnv, { includeUncommitted: params.includeUncommitted !== false });
   if (!postDigest || postDigest !== preflight.worktree_digest) {
     return {
       ok: false,
@@ -592,7 +690,27 @@ export function finalizeHandoffExportAfterQuiesce(params: {
     try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
   }
 
-  const pushRes = runHardenedGit(
+  // Audit & scan the EXACT immutable snapshot commit and trees BEFORE pushing any bytes to the remote!
+  const allowSensitive = params.allowSensitiveConfigFiles === true;
+  const sanOpts: RelayV2SanitizeOpts = { ...(params.sanitizeOpts ?? {}), allowedWorkspaceRoots: [repoReal], detectOnly: true };
+  for (const treeOid of [indexTreeOid, worktreeTreeOid]) {
+    const tAudit = auditGitTreeBeforeCheckout(repoReal, treeOid, allowSensitive, params.baseEnv);
+    if (!tAudit.ok) return tAudit;
+  }
+  const finalDisclosure = scanDisclosedGitObjects({
+    repoReal,
+    commitish: handoffCommitOid,
+    pushRemote: preflight.push_remote,
+    pinnedRemoteUrl: preflight.pinned_remote_url,
+    allowLoopbackHttp: urlCheck.allowLoopbackHttp,
+    allowSensitive,
+    sanOpts,
+    baseEnv: params.baseEnv,
+  });
+  if (!finalDisclosure.ok) return finalDisclosure;
+
+  // Push from an isolated empty bare repo (alternates -> src objects) with ZERO source .git/config so repo-local url.*.insteadOf/pushInsteadOf cannot redirect the push!
+  const pushRes = runIsolatedNetworkGit(
     repoReal,
     [
       'push',
@@ -637,6 +755,40 @@ export function finalizeHandoffExportAfterQuiesce(params: {
 
 // ── Hardened Destination Staging & Pre-/Post-Materialization Audits ─────────
 
+function unescapeGitQuotedPath(raw: string): string {
+  const s = raw.trim();
+  if (!(s.startsWith('"') && s.endsWith('"') && s.length >= 2)) return s;
+  const inner = s.slice(1, -1);
+  const bytes: number[] = [];
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (ch === '\\' && i + 1 < inner.length) {
+      const next = inner[i + 1]!;
+      if (next >= '0' && next <= '7' && i + 3 < inner.length && /^[0-7]{3}$/.test(inner.slice(i + 1, i + 4))) {
+        bytes.push(Number.parseInt(inner.slice(i + 1, i + 4), 8));
+        i += 3;
+        continue;
+      }
+      const escMap: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '\\': 92, '"': 34 };
+      if (Object.hasOwn(escMap, next)) {
+        bytes.push(escMap[next]!);
+        i += 1;
+        continue;
+      }
+    }
+    const encoded = Buffer.from(ch, 'utf8');
+    for (const b of encoded) bytes.push(b);
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function stripDiffSidePrefix(rawPath: string): string {
+  const unq = unescapeGitQuotedPath(rawPath).replace(/\t.*$/, '');
+  if (unq === '/dev/null') return '';
+  if (unq.startsWith('a/') || unq.startsWith('b/')) return unq.slice(2);
+  return unq;
+}
+
 function extractPatchPaths(diffText: string): { ok: true; paths: string[] } | HandoffFailure {
   const paths = new Set<string>();
   const lines = diffText.split('\n');
@@ -650,12 +802,39 @@ function extractPatchPaths(diffText: string): { ok: true; paths: string[] } | Ha
     if (line.startsWith('GIT binary patch') || line.startsWith('Binary files ')) {
       return { ok: false, error_code: 'handoff_binary_not_supported', message: 'Binary patch rejected during staging' };
     }
-    const mHdr = line.match(/^(?:\+\+\+ b\/|--- a\/|rename from |rename to |copy from |copy to )(.+)$/);
+    if (line.startsWith('diff --git ')) {
+      const rest = line.slice('diff --git '.length).trim();
+      const tokens: string[] = [];
+      let i = 0;
+      while (i < rest.length && tokens.length < 2) {
+        while (i < rest.length && rest[i] === ' ') i++;
+        if (i >= rest.length) break;
+        if (rest[i] === '"') {
+          let j = i + 1;
+          while (j < rest.length) {
+            if (rest[j] === '\\') { j += 2; continue; }
+            if (rest[j] === '"') { j++; break; }
+            j++;
+          }
+          tokens.push(rest.slice(i, j));
+          i = j;
+        } else {
+          let j = i;
+          while (j < rest.length && rest[j] !== ' ') j++;
+          tokens.push(rest.slice(i, j));
+          i = j;
+        }
+      }
+      for (const tok of tokens) {
+        const p = stripDiffSidePrefix(tok);
+        if (p) paths.add(p);
+      }
+      continue;
+    }
+    const mHdr = line.match(/^(?:\+\+\+ |--- |rename from |rename to |copy from |copy to )(.+)$/);
     if (mHdr) {
-      let p = mHdr[1]!.trim();
-      if (p === '/dev/null') continue;
-      if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
-      paths.add(p);
+      const p = stripDiffSidePrefix(mHdr[1]!);
+      if (p) paths.add(p);
     }
   }
   return { ok: true, paths: [...paths] };
@@ -727,6 +906,9 @@ export function auditStagedWorktreeFullTree(
       if (normName === '.git') {
         return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Nested .git entry blocked in staged worktree: ' + childRel };
       }
+      if (isSecretGlobPath(childRel)) {
+        return { ok: false, error_code: 'relay_secret_blocked', message: 'Secret file blocked in destination tree: ' + childRel };
+      }
       if (!allowSensitive && isSensitiveConfigPath(childRel)) {
         return { ok: false, error_code: 'handoff_sensitive_config_blocked', message: 'Sensitive config file blocked in destination tree: ' + childRel };
       }
@@ -781,6 +963,8 @@ export interface StageHandoffWorkspaceOpts {
   dstPinnedPushRemotes?: Readonly<Record<string, string>>;
   /** Strictly from Core handoff_stage payload, NEVER from manifest. */
   allowSensitiveConfigFiles?: boolean;
+  /** True when the caller verified no live child for this session is running on this worker, permitting re-handoff back to a target that activated an earlier epoch. */
+  allowSupersedePriorEpoch?: boolean;
   env?: Record<string, string | undefined>;
 }
 
@@ -811,14 +995,23 @@ export function stageHandoffWorkspace(opts: StageHandoffWorkspaceOpts): StageHan
   } catch {
     return { ok: false, error_code: 'handoff_manifest_invalid_json', message: 'Malformed handoff manifest JSON' };
   }
-  if (!manifest || manifest.version !== 1 || manifest.session_id !== opts.sessionId) {
-    return { ok: false, error_code: 'handoff_manifest_binding_mismatch', message: 'Handoff manifest session binding mismatch' };
+  if (
+    !manifest ||
+    manifest.version !== 1 ||
+    manifest.session_id !== opts.sessionId ||
+    manifest.handoff_id !== opts.handoffId ||
+    manifest.to_epoch !== opts.toEpoch
+  ) {
+    return { ok: false, error_code: 'handoff_manifest_binding_mismatch', message: 'Handoff manifest session/handoff/epoch binding mismatch' };
   }
 
   const { worktreeRoot, worktreeDir, ownerMarkerPath } = resolveHandoffWorktreeDir(opts.sessionId, opts.env);
   const existingMarker = readWorktreeOwnerMarker(opts.sessionId, opts.env);
   if (existingMarker && existingMarker.state === 'activated' && existingMarker.handoff_id !== opts.handoffId) {
-    return { ok: false, error_code: 'handoff_worktree_active_conflict', message: 'Destination worktree is owned by an active activated handoff' };
+    const canSupersede = opts.allowSupersedePriorEpoch === true && existingMarker.to_epoch < opts.toEpoch;
+    if (!canSupersede) {
+      return { ok: false, error_code: 'handoff_worktree_active_conflict', message: 'Destination worktree is owned by an active activated handoff' };
+    }
   }
 
   ensurePrivateDir(worktreeRoot, 'relay worktrees root');
@@ -849,11 +1042,10 @@ export function stageHandoffWorkspace(opts: StageHandoffWorkspaceOpts): StageHan
     return { ok: false, error_code: 'unknown_workspace_handle', message: 'Destination target lacks registered workspace repo for handoff' };
   }
   const dstRepoReal = realpathSync(resolve(opts.dstRepoRoot));
-  const dstGitDirRes = runHardenedGit(dstRepoReal, ['rev-parse', '--absolute-git-dir'], { baseEnv: opts.env });
-  if (!dstGitDirRes.ok) {
+  const dstObjectsDir = resolveGitCommonObjectsDir(dstRepoReal, opts.env);
+  if (!dstObjectsDir) {
     return { ok: false, error_code: 'handoff_dst_not_a_git_repo', message: 'Destination repo root is not a git repository' };
   }
-  const dstObjectsDir = join(dstGitDirRes.stdout.toString('utf8').trim(), 'objects');
 
   // Pre-materialization validation for patch_bundle BEFORE touching disk.
   if (manifest.transport === 'patch_bundle') {
@@ -976,10 +1168,19 @@ export function stageHandoffWorkspace(opts: StageHandoffWorkspaceOpts): StageHan
       }
     }
   } else {
-    // git_ref staging: fetch strictly from Dst's OWN pinned remote URL.
-    if (!validateRemoteName(manifest.push_remote) || !GIT_OID_RE.test(manifest.handoff_commit_oid) || !GIT_OID_RE.test(manifest.head_commit) || !GIT_OID_RE.test(manifest.index_tree_oid) || !GIT_OID_RE.test(manifest.worktree_tree_oid)) {
+    // git_ref staging: strictly bind remote_ref_name to canonical refs/gbrain-handoff/<session_id>/<to_epoch> and fetch from Dst's OWN pinned remote URL.
+    const expectedRefName = buildHandoffRemoteRefName(opts.sessionId, opts.toEpoch);
+    if (
+      manifest.remote_ref_name !== expectedRefName ||
+      !isValidHandoffRemoteRefName(manifest.remote_ref_name) ||
+      !validateRemoteName(manifest.push_remote) ||
+      !GIT_OID_RE.test(manifest.handoff_commit_oid) ||
+      !GIT_OID_RE.test(manifest.head_commit) ||
+      !GIT_OID_RE.test(manifest.index_tree_oid) ||
+      !GIT_OID_RE.test(manifest.worktree_tree_oid)
+    ) {
       cleanupOnFail();
-      return { ok: false, error_code: 'handoff_manifest_invalid_oid', message: 'Invalid git_ref manifest OIDs or remote name' };
+      return { ok: false, error_code: 'handoff_manifest_invalid_oid', message: 'Invalid git_ref manifest OIDs, remote name, or remote_ref_name binding' };
     }
     const dstPinnedUrl = opts.dstPinnedPushRemotes?.[manifest.push_remote] ?? Object.values(opts.dstPinnedPushRemotes ?? {})[0];
     if (!dstPinnedUrl) {

@@ -7,7 +7,7 @@
  */
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
-import { runHardenedGit } from '../relay-session/handoff-git.ts';
+import { runHardenedGit, validatePinnedGitRemoteUrl } from '../relay-session/handoff-git.ts';
 import { registerSignalOwner } from '../core/process-cleanup.ts';
 import { isRelayV2AcpHarnessId } from '../relay-session/drivers/acp-stdio.ts';
 import { formatClaudeHookStdoutOutput, runClaudeHookBridgeCli } from '../relay-session/drivers/claude-channel-bridge.ts';
@@ -207,13 +207,23 @@ async function runWorkerRepo(args: string[]): Promise<void> {
       if (spec !== null) {
         const sepIdx = spec.indexOf('=');
         if (sepIdx > 0 && sepIdx < spec.length - 1) {
-          pinnedPushRemotes[spec.slice(0, sepIdx).trim()] = spec.slice(sepIdx + 1).trim();
+          const rName = spec.slice(0, sepIdx).trim();
+          const rUrl = spec.slice(sepIdx + 1).trim();
+          const urlCheck = validatePinnedGitRemoteUrl(rUrl);
+          if (!urlCheck.ok) {
+            throw new Error('Invalid --push-remote URL for ' + rName + ' (' + urlCheck.reason + '): embedded credentials, queries, and file:// remotes are forbidden');
+          }
+          pinnedPushRemotes[rName] = rUrl;
         } else if (sepIdx === -1 && spec.trim().length > 0) {
           const rName = spec.trim();
           const urlRes = runHardenedGit(rootPath, ['remote', 'get-url', '--', rName]);
           const resolvedUrl = urlRes.stdout.toString('utf8').trim();
           if (!urlRes.ok || !resolvedUrl) {
             throw new Error(`Could not resolve git remote '${rName}' in ${rootPath}; pass --push-remote ${rName}=<url> explicitly`);
+          }
+          const urlCheck = validatePinnedGitRemoteUrl(resolvedUrl);
+          if (!urlCheck.ok) {
+            throw new Error('Invalid resolved git remote URL for ' + rName + ' (' + urlCheck.reason + '): embedded credentials, queries, and file:// remotes are forbidden');
           }
           pinnedPushRemotes[rName] = resolvedUrl;
         } else {

@@ -190,6 +190,12 @@ export function isLoopbackHttpGitUrl(rawUrl: string): boolean {
   }
 }
 
+const EXACT_HANDOFF_REF_RE = /^refs\/gbrain-handoff\/[A-Za-z0-9_-]{1,128}\/[1-9][0-9]{0,9}$/;
+
+export function isValidHandoffRemoteRefName(refName: string): boolean {
+  return EXACT_HANDOFF_REF_RE.test(refName);
+}
+
 export function validatePinnedGitRemoteUrl(rawUrl: string): { ok: true; allowLoopbackHttp: boolean } | { ok: false; reason: string } {
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.startsWith('-') || /[\x00-\x1f\x7f\s]/.test(trimmed)) {
@@ -199,14 +205,38 @@ export function validatePinnedGitRemoteUrl(rawUrl: string): { ok: true; allowLoo
   if (lower.startsWith('ext::') || lower.startsWith('fd::') || lower.startsWith('file:')) {
     return { ok: false, reason: 'disallowed_remote_protocol' };
   }
-  if (lower.startsWith('https://') || lower.startsWith('ssh://')) {
+  if (lower.startsWith('https://') || lower.startsWith('http://')) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return { ok: false, reason: 'invalid_remote_url' };
+    }
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+      return { ok: false, reason: 'remote_url_credentials_or_query_disallowed' };
+    }
+    if (parsed.protocol === 'https:') {
+      return { ok: true, allowLoopbackHttp: false };
+    }
+    if (isLoopbackHttpGitUrl(trimmed)) {
+      return { ok: true, allowLoopbackHttp: true };
+    }
+    return { ok: false, reason: 'disallowed_remote_protocol' };
+  }
+  if (lower.startsWith('ssh://')) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return { ok: false, reason: 'invalid_remote_url' };
+    }
+    if (parsed.password || parsed.search || parsed.hash) {
+      return { ok: false, reason: 'remote_url_credentials_or_query_disallowed' };
+    }
     return { ok: true, allowLoopbackHttp: false };
   }
   if (/^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:[A-Za-z0-9._/@-]+$/.test(trimmed)) {
     return { ok: true, allowLoopbackHttp: false };
-  }
-  if (isLoopbackHttpGitUrl(trimmed)) {
-    return { ok: true, allowLoopbackHttp: true };
   }
   return { ok: false, reason: 'disallowed_remote_protocol' };
 }
@@ -339,6 +369,65 @@ export function runHardenedGit(
   return { ok: status === 0 && !res.error, status, stdout, stderr };
 }
 
+export function resolveGitCommonObjectsDir(
+  repoRoot: string,
+  baseEnv?: Record<string, string | undefined>,
+): string | null {
+  const commonRes = runHardenedGit(repoRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { baseEnv });
+  if (commonRes.ok) {
+    const commonDir = commonRes.stdout.toString('utf8').trim();
+    if (commonDir) {
+      const objDir = join(commonDir, 'objects');
+      if (existsSync(objDir)) return realpathSync(objDir);
+    }
+  }
+  const gitDirRes = runHardenedGit(repoRoot, ['rev-parse', '--absolute-git-dir'], { baseEnv });
+  if (!gitDirRes.ok) return null;
+  const gitDir = gitDirRes.stdout.toString('utf8').trim();
+  if (!gitDir) return null;
+  const objDir = join(gitDir, 'objects');
+  return existsSync(objDir) ? realpathSync(objDir) : null;
+}
+
+/**
+ * Execute a network git operation (ls-remote, push, delete) inside an ephemeral
+ * empty bare repository with ZERO source .git/config loaded so repo-local
+ * url.*.insteadOf / pushInsteadOf / http.*.extraHeader rules can never redirect
+ * or tamper with the pinned remote URL.
+ */
+export function runIsolatedNetworkGit(
+  srcRepoRoot: string | null,
+  gitArgs: readonly string[],
+  opts: {
+    allowLoopbackHttp?: boolean;
+    timeoutMs?: number;
+    maxBuffer?: number;
+    baseEnv?: Record<string, string | undefined>;
+  } = {},
+): HardenedGitResult {
+  const tmpBare = mkdtempSync(join(tmpdir(), 'gbrain-ho-net-'));
+  try {
+    const initRes = runHardenedGit(tmpBare, ['init', '--bare', '--quiet'], { baseEnv: opts.baseEnv });
+    if (!initRes.ok) return initRes;
+    if (srcRepoRoot) {
+      const srcObjects = resolveGitCommonObjectsDir(srcRepoRoot, opts.baseEnv);
+      if (srcObjects) {
+        const altDir = join(tmpBare, 'objects', 'info');
+        mkdirSync(altDir, { recursive: true, mode: 0o700 });
+        writeFileSync(join(altDir, 'alternates'), srcObjects + '\n', { mode: 0o600 });
+      }
+    }
+    return runHardenedGit(tmpBare, gitArgs, {
+      baseEnv: opts.baseEnv,
+      allowLoopbackHttp: opts.allowLoopbackHttp,
+      timeoutMs: opts.timeoutMs ?? 25_000,
+      maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024,
+    });
+  } finally {
+    try { rmSync(tmpBare, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
+  }
+}
+
 // ── Worktree Root & Owner Marker Helpers ────────────────────────────────────
 
 export function resolveHandoffWorktreeDir(
@@ -416,6 +505,7 @@ export function markWorktreeActivated(
 export interface StatusEntry {
   xy: string;
   path: string;
+  origPath?: string;
   isUntracked: boolean;
 }
 
@@ -431,12 +521,15 @@ export function parseGitStatusPorcelainZ(raw: Buffer): StatusEntry[] {
     if (rec.length < 4) continue;
     const xy = rec.slice(0, 2);
     const path = rec.slice(3);
-    // Rename/copy entries have an extra NUL-terminated orig_path right after.
+    let origPath: string | undefined;
     if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
       const nextNul = text.indexOf('\0', i);
-      if (nextNul !== -1) i = nextNul + 1;
+      if (nextNul !== -1) {
+        origPath = text.slice(i, nextNul);
+        i = nextNul + 1;
+      }
     }
-    entries.push({ xy, path, isUntracked: xy === '??' });
+    entries.push({ xy, path, ...(origPath ? { origPath } : {}), isUntracked: xy === '??' });
   }
   return entries;
 }
@@ -478,13 +571,20 @@ export function parseLsTreeZ(raw: Buffer): Array<{ mode: string; type: string; o
 export function computeWorktreeDigest(
   repoRoot: string,
   baseEnv?: Record<string, string | undefined>,
+  opts: { includeUncommitted?: boolean; maxFileBytes?: number } = {},
 ): string | null {
+  const includeUncommitted = opts.includeUncommitted !== false;
+  const maxFileBytes = opts.maxFileBytes ?? RELAY_V2_HANDOFF_MAX_BLOB_SCAN_BYTES;
   const headRes = runHardenedGit(repoRoot, ['rev-parse', '--verify', 'HEAD'], { baseEnv });
   if (!headRes.ok) return null;
   const headOid = headRes.stdout.toString('utf8').trim();
   const stageRes = runHardenedGit(repoRoot, ['ls-files', '--stage', '-z'], { baseEnv });
   if (!stageRes.ok) return null;
-  const statusRes = runHardenedGit(repoRoot, ['status', '--porcelain=v1', '-z', '-uall'], { baseEnv });
+  const statusRes = runHardenedGit(
+    repoRoot,
+    includeUncommitted ? ['status', '--porcelain=v1', '-z', '-uall'] : ['status', '--porcelain=v1', '-z', '-uno'],
+    { baseEnv },
+  );
   if (!statusRes.ok) return null;
   const entries = parseGitStatusPorcelainZ(statusRes.stdout).sort((a, b) => a.path.localeCompare(b.path));
 
@@ -494,6 +594,7 @@ export function computeWorktreeDigest(
   h.update(stageRes.stdout);
   h.update('\nworktree:\n');
   for (const e of entries) {
+    if (!includeUncommitted && e.xy === '??') continue;
     h.update(e.xy + ':' + e.path + ':');
     const abs = resolve(join(repoRoot, e.path));
     const st = lstatOrNull(abs);
@@ -502,8 +603,12 @@ export function computeWorktreeDigest(
     } else if (st.isSymbolicLink()) {
       h.update('symlink\n');
     } else if (st.isFile()) {
-      const buf = readFileSync(abs);
-      h.update('file:' + st.mode + ':' + sha256Text(buf) + '\n');
+      if (st.size > maxFileBytes) {
+        h.update('oversized:' + st.mode + ':' + st.size + ':' + st.mtimeMs + '\n');
+      } else {
+        const buf = readFileSync(abs);
+        h.update('file:' + st.mode + ':' + sha256Text(buf) + '\n');
+      }
     } else {
       h.update('other:' + st.mode + '\n');
     }
@@ -541,25 +646,40 @@ export function collectVerifiedRemoteOids(
   pinnedRemoteUrl: string,
   allowLoopbackHttp: boolean,
   baseEnv?: Record<string, string | undefined>,
-): string[] {
-  const lsRes = runHardenedGit(
-    repoRoot,
+): { ok: true; oids: string[] } | { ok: false; stderr: string } {
+  void pushRemote;
+  const lsRes = runIsolatedNetworkGit(
+    null,
     ['ls-remote', '--heads', '--tags', pinnedRemoteUrl],
     { baseEnv, allowLoopbackHttp, timeoutMs: 15_000 },
   );
   if (!lsRes.ok) {
-    return [];
+    return { ok: false, stderr: lsRes.stderr.trim() || 'ls-remote failed' };
   }
-  const oids = new Set<string>();
+  const candidates = new Set<string>();
   for (const line of lsRes.stdout.toString('utf8').split('\n')) {
     const m = line.match(/^([0-9a-f]{40})\t/);
-    if (!m) continue;
-    const oid = m[1]!;
-    const exists = runHardenedGit(repoRoot, ['cat-file', '-e', oid + '^{commit}'], { baseEnv });
-    if (exists.ok) oids.add(oid);
+    if (m) candidates.add(m[1]!);
   }
-  void pushRemote;
-  return [...oids];
+  if (candidates.size === 0) {
+    return { ok: true, oids: [] };
+  }
+  const batchInput = [...candidates].map((oid) => oid + '^{commit}').join('\n') + '\n';
+  const batchRes = runHardenedGit(
+    repoRoot,
+    ['cat-file', '--batch-check=%(objecttype) %(objectname)'],
+    { baseEnv, input: batchInput, maxBuffer: 16 * 1024 * 1024 },
+  );
+  if (!batchRes.ok) {
+    return { ok: true, oids: [] };
+  }
+  const oids = new Set<string>();
+  for (const line of batchRes.stdout.toString('utf8').split('\n')) {
+    if (!line.startsWith('commit ')) continue;
+    const oid = line.slice(7).trim();
+    if (GIT_OID_RE.test(oid)) oids.add(oid);
+  }
+  return { ok: true, oids: [...oids] };
 }
 
 
@@ -572,20 +692,29 @@ export function deleteHandoffRemoteRef(params: {
   expectedOid?: string | null;
   baseEnv?: Record<string, string | undefined>;
 }): { ok: boolean; deleted: boolean; stderr: string } {
-  if (!params.remoteRefName.startsWith('refs/gbrain-handoff/') || params.remoteRefName.includes('*')) {
-    return { ok: false, deleted: false, stderr: 'Refusing non-exact handoff ref delete' };
+  if (!isValidHandoffRemoteRefName(params.remoteRefName)) {
+    return { ok: false, deleted: false, stderr: 'Refusing non-canonical handoff ref delete' };
+  }
+  if (!params.expectedOid || !GIT_OID_RE.test(params.expectedOid)) {
+    return { ok: false, deleted: false, stderr: 'Refusing remote ref delete without exact expectedOid' };
   }
   const urlCheck = validatePinnedGitRemoteUrl(params.pinnedRemoteUrl);
   if (!urlCheck.ok) {
     return { ok: false, deleted: false, stderr: urlCheck.reason };
   }
   const repoReal = realpathSync(resolve(params.repoRoot));
-  const args = ['push', '--receive-pack=git-receive-pack'];
-  if (params.expectedOid && GIT_OID_RE.test(params.expectedOid)) {
-    args.push('--force-with-lease=' + params.remoteRefName + ':' + params.expectedOid);
-  }
-  args.push(params.pinnedRemoteUrl, ':' + params.remoteRefName);
-  const res = runHardenedGit(repoReal, args, { baseEnv: params.baseEnv, allowLoopbackHttp: urlCheck.allowLoopbackHttp, timeoutMs: 15_000 });
+  const args = [
+    'push',
+    '--receive-pack=git-receive-pack',
+    '--force-with-lease=' + params.remoteRefName + ':' + params.expectedOid,
+    params.pinnedRemoteUrl,
+    ':' + params.remoteRefName,
+  ];
+  const res = runIsolatedNetworkGit(repoReal, args, {
+    baseEnv: params.baseEnv,
+    allowLoopbackHttp: urlCheck.allowLoopbackHttp,
+    timeoutMs: 15_000,
+  });
   return { ok: res.ok, deleted: res.ok, stderr: res.stderr.trim() };
 }
 

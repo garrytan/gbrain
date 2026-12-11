@@ -274,6 +274,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
       toEpoch,
       preflight,
       includeUncommitted,
+      allowSensitiveConfigFiles,
       baseEnv: ctx.env,
     });
     if (!finalized.ok) {
@@ -440,6 +441,7 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
       dstRepoRoot: ws?.root ?? null,
       dstPinnedPushRemotes: ws?.entry?.pinned_push_remotes,
       allowSensitiveConfigFiles,
+      allowSupersedePriorEpoch: !ctx.sessions.has(cmd.session_id),
       env: ctx.env,
     });
     if (!staged.ok) {
@@ -513,13 +515,42 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
   try {
     const existingAct = ctx.activatedHandoffs.get(cmd.session_id);
     const existingManaged = ctx.sessions.get(cmd.session_id);
+    const ws = ctx.resolveWorkspaceEntry(cmd.session.workspace_handle);
+    let staged = ctx.stagedHandoffs.get(cmd.session_id);
+    const diskOwner = readWorktreeOwnerMarker(cmd.session_id, ctx.env);
+    if (
+      (!staged || staged.handoffId !== handoffId || staged.toEpoch !== cmd.expected_epoch) &&
+      diskOwner &&
+      diskOwner.handoff_id === handoffId &&
+      diskOwner.to_epoch === cmd.expected_epoch
+    ) {
+      const recoveredPinnedUrl = diskOwner.push_remote
+        ? firstPinnedRemoteUrl(ws?.entry?.pinned_push_remotes, diskOwner.push_remote)
+        : null;
+      staged = {
+        handoffId,
+        sessionId: cmd.session_id,
+        toEpoch: cmd.expected_epoch,
+        transport: diskOwner.remote_ref_name ? 'git_ref' : 'patch_bundle',
+        worktreeDir: diskOwner.worktree_dir,
+        baseRepoDir: ws?.root ?? null,
+        remoteRefName: diskOwner.remote_ref_name,
+        pushRemote: diskOwner.push_remote,
+        pinnedRemoteUrl: recoveredPinnedUrl,
+        handoffCommitOid: diskOwner.handoff_commit_oid,
+        transcriptSummary: null,
+        manifestSha256: null,
+      };
+      ctx.stagedHandoffs.set(cmd.session_id, staged);
+    }
+
     if (
       existingAct &&
       existingAct.handoffId === handoffId &&
       existingAct.leaseEpoch === cmd.expected_epoch &&
       existingManaged?.session.isAlive
     ) {
-      await ctx.ackCmd(cmd, {
+      const retryAck = await ctx.ackCmd(cmd, {
         outcome: 'applied',
         native_session_id: existingAct.nativeSessionId,
         activation_receipt_id: existingAct.activationReceiptId,
@@ -531,16 +562,22 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
           pid: existingManaged.session.pid,
         },
       });
+      if (retryAck.ok && staged?.remoteRefName && staged.handoffCommitOid && staged.baseRepoDir && staged.pinnedRemoteUrl) {
+        deleteHandoffRemoteRef({
+          repoRoot: staged.baseRepoDir,
+          pinnedRemoteUrl: staged.pinnedRemoteUrl,
+          remoteRefName: staged.remoteRefName,
+          expectedOid: staged.handoffCommitOid,
+          baseEnv: ctx.env,
+        });
+      }
       return;
     }
 
-    const staged = ctx.stagedHandoffs.get(cmd.session_id);
-    const ws = ctx.resolveWorkspaceEntry(cmd.session.workspace_handle);
     let cwd: string | null = null;
     if (staged && staged.handoffId === handoffId && staged.toEpoch === cmd.expected_epoch) {
       if (staged.worktreeDir) {
-        const owner = readWorktreeOwnerMarker(cmd.session_id, ctx.env);
-        if (!owner || owner.handoff_id !== handoffId || owner.to_epoch !== cmd.expected_epoch) {
+        if (!diskOwner || diskOwner.handoff_id !== handoffId || diskOwner.to_epoch !== cmd.expected_epoch) {
           await ctx.ackCmd(cmd, { outcome: 'rejected', error_code: 'staged_worktree_owner_mismatch' });
           return;
         }
@@ -730,6 +767,11 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
 export async function execWorkerHandoffAbort(ctx: HandoffWorkerContext, cmd: PulledWorkerCommand): Promise<void> {
   const handoffId = typeof cmd.payload.handoff_id === 'string' ? cmd.payload.handoff_id : '';
   const remoteRefName = typeof cmd.payload.remote_ref_name === 'string' ? cmd.payload.remote_ref_name : null;
+  const payloadCommitOid = typeof cmd.payload.handoff_commit_oid === 'string' ? cmd.payload.handoff_commit_oid : null;
+
+  // Read persisted owner marker BEFORE abortHandoffWorkspace removes it so expectedOid survives restarts.
+  const ownerBeforeAbort = readWorktreeOwnerMarker(cmd.session_id, ctx.env);
+  const matchedOwner = ownerBeforeAbort && ownerBeforeAbort.handoff_id === handoffId ? ownerBeforeAbort : null;
 
   const abortRes = handoffId
     ? abortHandoffWorkspace({
@@ -740,19 +782,21 @@ export async function execWorkerHandoffAbort(ctx: HandoffWorkerContext, cmd: Pul
     : { removed: false, skippedReason: 'missing_handoff_id' };
 
   const staged = ctx.stagedHandoffs.get(cmd.session_id);
+  const matchedStaged = staged && staged.handoffId === handoffId ? staged : null;
   const ws = ctx.resolveWorkspaceEntry(cmd.session.workspace_handle);
-  const refToDelete = remoteRefName ?? (staged?.handoffId === handoffId ? staged.remoteRefName : null);
-  const repoRoot = staged?.baseRepoDir ?? ws?.root ?? null;
+  const refToDelete = remoteRefName ?? matchedStaged?.remoteRefName ?? matchedOwner?.remote_ref_name ?? null;
+  const expectedOid = matchedStaged?.handoffCommitOid ?? matchedOwner?.handoff_commit_oid ?? payloadCommitOid;
+  const repoRoot = matchedStaged?.baseRepoDir ?? ws?.root ?? null;
   const pinnedRemoteUrl =
-    (staged?.handoffId === handoffId ? staged.pinnedRemoteUrl : null) ??
-    firstPinnedRemoteUrl(ws?.entry?.pinned_push_remotes, staged?.pushRemote);
+    matchedStaged?.pinnedRemoteUrl ??
+    firstPinnedRemoteUrl(ws?.entry?.pinned_push_remotes, matchedStaged?.pushRemote ?? matchedOwner?.push_remote);
   let remoteRefDeleted = false;
-  if (refToDelete && repoRoot && pinnedRemoteUrl) {
+  if (refToDelete && expectedOid && repoRoot && pinnedRemoteUrl) {
     const del = deleteHandoffRemoteRef({
       repoRoot,
       pinnedRemoteUrl,
       remoteRefName: refToDelete,
-      expectedOid: staged?.handoffId === handoffId ? staged.handoffCommitOid : null,
+      expectedOid,
       baseEnv: ctx.env,
     });
     remoteRefDeleted = del.deleted;
