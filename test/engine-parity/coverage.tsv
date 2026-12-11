@@ -8,7 +8,8 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 970/1210
+# covered: 999/1239
+# part7b_71a_conversation: 29/29
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -265,6 +266,35 @@
 # part7_repair_exact21: 12/12
 # first_day_bindings: 11/11
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+countActiveConversationFacts	part7b_71a_conversation	yes	1	no	yes	yes	serves
+countConversationFactsOutsideWindows	part7b_71a_conversation	yes	1	no	yes	yes	serves
+countConversationPagesToExtract	part7b_71a_conversation	yes	1	no	yes	yes	serves
+countConversationWindowFacts	part7b_71a_conversation	yes	1	no	yes	yes	serves
+countEmbeddedFactsAmong	part7b_71a_conversation	yes	1	no	yes	yes	serves
+countPageConversationFacts	part7b_71a_conversation	yes	1	no	yes	yes	serves
+findOntologyTwin	part7b_71a_conversation	yes	1	no	yes	yes	serves
+findSameClaimFenceRow	part7b_71a_conversation	yes	1	no	yes	yes	serves
+findSpentConversationRequest	part7b_71a_conversation	yes	1	no	yes	yes	serves
+listClearedRelinkedFacts	part7b_71a_conversation	yes	1	no	yes	yes	serves
+listConversationBatchRequests	part7b_71a_conversation	yes	1	no	yes	yes	serves
+listConversationRelinkPages	part7b_71a_conversation	yes	1	no	yes	yes	serves
+listEntityHintPages	part7b_71a_conversation	yes	1	no	yes	yes	serves
+listHeldFactSlots	part7b_71a_conversation	yes	1	no	yes	yes	serves
+listMergedEntityAliases	part7b_71a_conversation	yes	1	no	yes	yes	serves
+listPurgeTombstoneMatches	part7b_71a_conversation	yes	1	no	yes	yes	serves
+listUnbackedConversationRows	part7b_71a_conversation	yes	1	no	yes	yes	serves
+listUnlinkedConversationRows	part7b_71a_conversation	yes	1	no	yes	yes	serves
+readConversationSlotValueHash	part7b_71a_conversation	yes	1	no	yes	yes	serves
+readPrincipalCounters	part7b_71a_conversation	yes	1	no	yes	yes	serves
+readRelinkSource	part7b_71a_conversation	yes	1	no	yes	yes	serves
+readStoredConversationEntry	part7b_71a_conversation	yes	1	no	yes	yes	serves
+readNewestConversationFactId	part7b_71a_conversation	yes	1	no	yes	yes	serves
+readReextractOutcomeRow	part7b_71a_conversation	yes	1	no	yes	yes	serves
+readFactContext	part7b_71a_conversation	yes	1	no	yes	yes	serves
+factRelinkAttemptsTableExists	part7b_71a_conversation	yes	1	no	yes	yes	serves
+upsertFactRelinkAttempt	part7b_71a_conversation	yes	2	no	yes	yes	serves
+listFactRelinkOutcomes	part7b_71a_conversation	yes	1	no	yes	yes	serves
+deleteFactRelinkMemos	part7b_71a_conversation	yes	1	no	yes	yes	serves
 resolveFrozenHits	c1a_page_delivery	yes	2	no	yes	yes	serves
 probeTargetRows	c1a_page_delivery	yes	2	no	yes	yes	serves
 readWindowChunk	c1a_page_delivery	yes	1	no	yes	yes	serves
