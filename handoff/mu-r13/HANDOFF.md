@@ -48,10 +48,25 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
    fails (plus the 2 N3 cases, since that addon predates N3). N5 now red on every arm.
    check:module-size: 5 FAILs, all trunk files untouched by the lane (page-prepare.ts, serve-http.ts, hybrid.ts,
    error-registry.ts, ops/facts.ts); identical at 39bb3153b0.
-5. N6 + N7 + CARBON-8: not started (fake.storedSlug only when claimed; non-txn stored_slug honor-or-refuse;
-   owner-ipc client emits stored_slug that owner-ipc server never reads).
+   036d992adb: remote-admit-dispatchers pins ruled for the new module (REACH, withRemoteCaller, prepareCall txn branch) -> 35/0.
+5. N6 + N7 + CARBON-8: DONE.
+   - N6/CARBON-8 275674bf42: session-calls.ts sets fake.storedSlug only when the claim held. Served claim test case
+     "a callback carries the stored-slug scope back ..." (owner putPage patched to call a PageInput probe, cbcall back to
+     the client reads currentStoredSlug) green 12/0; red (old spread) 10/2 ('no page'/'deleted' got the scope).
+     remote-admit pin adds the 'claimed' branch -> 35/0.
+   - N7 served 1971c614d7 (choice: refuse): served/session.ts refuses a non-txn frame with stored_slug
+     (engine_capability_missing); served/client.ts sends stored_slug only for kind 'call' + storedSlugApplies (new export).
+     Test "outside a transaction, a write under a stored-slug scope is refused and a read sends no scope" green 14/0;
+     red: server refusal removed 12/2 (put 'ran'); client filter removed 12/2 (getTags refused).
+   - N7 owner socket c3321a267e (choice: refuse): owner-ipc/client.ts refuses kind 'call' + storedSlugApplies before
+     sending, and drops the stored_slug field (server never read it; 'fn' re-derives scope in writeByStoredSpelling).
+     rust-owner-ipc-frames 22/0; red: refusal off 21/1 (put sent); old client 21/1 (put sent, stored_slug on frames).
+   - Regression: slug-normalize served/config 25/0; repair-slug-spelling, stored-slug-spellings, slug-spelling-repair-reads,
+     legacy-slug-spellings-doctor, page-delete-slug-stores served/config all green.
+   - rust-owner-ipc-audience-takeover.serial 7/1 ('a remote whole operation handed over ...', member_mismatch): fails at
+     275674bf42 too (before N7) and on trunk TS + lane addon; trunk addon build running to attribute it.
 6. Gates, tallies, READY: not started. 7. Unit B merge/resume: not started.
 
 ## Resume
 1. cd /var/tmp/wt-mu17 (detached at the mu-slug-exact head); rebuild addon with `bun run rust:build` if Rust changed.
-2. Continue step 4 from the design above; commit one finding per commit; `git push origin HEAD:vorflux/mu-slug-exact` (ff).
+2. Continue at step 6 (gates); commit one finding per commit; `git push origin HEAD:vorflux/mu-slug-exact` (ff).
