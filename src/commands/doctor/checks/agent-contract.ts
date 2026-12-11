@@ -60,7 +60,18 @@ export function agentContractCheck(events: readonly Event[], now = Date.now()): 
   const since = now - AGENT_CONTRACT_WINDOW_DAYS * 86_400_000;
   const recent = events.filter((e) => Date.parse(e.ts) >= since);
   const faults = recent.filter((e) => e.code === 'internal_error' || e.code === 'internal' || e.has_suggestion === false);
-  const refused = recent.filter((e) => e.code === 'confirmation_required' && (e.outcome === 'refused' || e.outcome === 'declined'));
+  const refused = recent.filter((e, i) => {
+    if (e.code !== 'confirmation_required' || (e.outcome !== 'refused' && e.outcome !== 'declined')) return false;
+    if (!e.effects?.includes('destructive') || !e.command) return true;
+    const refusedAt = Date.parse(e.ts);
+    return !recent.some((later, j) =>
+      j > i
+      && later.command === e.command
+      && later.code === 'confirmation_required'
+      && later.outcome === 'confirmed'
+      && Date.parse(later.ts) >= refusedAt,
+    );
+  });
   const paidRefused = refused.filter((e) => e.effects?.includes('paid'));
   const installRefused = refused.filter((e) => e.effects?.includes('persistent_install') && !e.effects.includes('paid'));
   const capped = recent.filter((e) => e.code === 'derived_cap_exhausted');
