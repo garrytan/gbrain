@@ -17,15 +17,17 @@ async function callerPolicy(brain: StoreBrain, member: string, part: PagePolicyP
   // record narrows the policy is judged by the store.
   const ownerOnly = text.includes(ownerOnlyPageSql('p','fn')) || text.includes(ownerOnlyPageSql('p','mode')) ? 'lineage'
     : text.includes(ownerOnlyPageSql('p','closed')) ? 'closed' : null;
+  // The callerless baseline still judges folder rules (the pending coverage and the reader conjuncts), and a seeded
+  // copy holds none of them: the seed copies no access_rules rows, and the copy's own policy state cannot speak for
+  // the primary it was cut from, so no fact on a copy can prove its rulebook empty. The guard therefore fails
+  // closed by name on every non-native store before any baseline serve — the named over-refusal: a copy of an
+  // unrestricted primary would answer its empty rulebook identically, but the copy cannot know that.
+  if (access.restricted !== false && (!brain || (await storeNativeCached(brain)) !== true)) {
+    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+  }
   if (text === baseline) {
     if (!ownerOnly) return refuseMember(member, 'an access-only caller without the canonical owner-only test');
     return { honorAliases:false, entityPrivacy:false, ownerOnly, ...readers };
-  }
-  // The same seeded-copy refusal the policy tiers make: an access-only caller is restricted and its store is a copy,
-  // so its guard fails closed by name instead of judging the copy's empty rulebook. A missing handle fails closed
-  // with the same refusal (it cannot be proven native).
-  if (access.restricted !== false && (!brain || (await storeNativeCached(brain)) !== true)) {
-    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
   }
   const canonical = withoutCallerAccess(() => withCallerAccess({...readers,hidePrivate:true,restricted:access.restricted,...(access.remotePolicy?{remotePolicy:access.remotePolicy}:{})}, () => callerAccessAllowedSql('p')));
   if (text !== canonical) return refuseMember(member, 'an access-only caller outside the canonical reader policy');

@@ -368,11 +368,11 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);
 
-  // A seeded copy of an unrestricted brain still serves every callerless guard: the 'read' policy and the
-  // callerless 'access' guards render the callerless baseline, which no seeded-copy gate may refuse (only a
-  // caller record is judged by the store). The world read is the exception: it judges folder rules, and a copy
-  // holds none, so it keeps its seeded-copy refusal.
-  test('a seeded copy serves the callerless access guards and still refuses the world read', async () => {
+  // A seeded copy of an unrestricted brain serves the callerless 'read' policy (privacy rides the page rows), but
+  // every guard that judges folder rules refuses by name: the world read, and the callerless 'access' guards,
+  // which fail closed because no fact on a copy can prove the primary's rulebook empty (the named over-refusal —
+  // an unrestricted primary's copy would answer identically, but the copy cannot know that).
+  test('a seeded copy serves the callerless read policy and refuses every rule-judging guard by name', async () => {
     const arm = arms().find((a) => a.backend === 'rust');
     if (!arm) return; // the Rust arm is off: this case reads the store directly
     const addon = await loadRustArmAddon();
@@ -397,9 +397,56 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
       await outcome('readPageWorldVisible', () => withEngineScope(seeded, () => seeded.readPageWorldVisible('default', 'notes/open'))),
     ];
     expect(outcomes[0]).toBe('readPageHiddenFromCaller read served:false');
-    expect(outcomes[1]).toBe('readPageHiddenFromCaller access served:false');
-    expect(outcomes[2]).toBe('readCallerPageAccess access served:[{"source_id":"default","slug":"notes/open","readable":true}]');
+    expect(outcomes[1]).toBe('readPageHiddenFromCaller access: engine_capability_missing:folder_rules_unseeded');
+    expect(outcomes[2]).toBe('readCallerPageAccess access: engine_capability_missing:folder_rules_unseeded');
     expect(outcomes[3]).toBe('readPageWorldVisible: engine_capability_missing:folder_rules_unseeded');
+    await seeded.disconnect();
+    rmSync(dir, { recursive: true, force: true });
+  }, 120_000);
+
+  // A seeded copy of a RESTRICTED primary holds no folder rules (the seed copies no access_rules rows), so a
+  // callerless access guard cannot judge by the copy's rulebook: the copy must refuse by name, the way a caller
+  // record does. The SQL arms judge the real rulebook and hide the page, so a served answer from the copy is a
+  // fail-open, never a parity match.
+  test('a seeded copy of a restricted primary refuses the callerless access guards, which the real rulebook answers', async () => {
+    const arm = arms().find((a) => a.backend === 'rust');
+    const pgArm = arms().find((a) => a.backend === 'pglite');
+    if (!arm || !pgArm) return; // the Rust arm is off: this case reads the store directly
+    const addon = await loadRustArmAddon();
+    const dir = mkdtempSync(join(tmpdir(), 'p6b-seeded-restricted-'));
+    const seeded = openRustEngine({ addon, databasePath: dir });
+    await seeded.connect({ engine: 'pglite', database_path: dir } as never);
+    await seeded.initSchema();
+    const seededStore = (seeded as unknown as { openStore(member: string): { brain: { configureSeedFingerprintContext(id: string, context: string): Promise<unknown>; importRelation(id: string, rel: string, rows: unknown[]): Promise<unknown>; storedSeedId(): Promise<string | null> } } }).openStore('importRelation').brain;
+    await seededStore.configureSeedFingerprintContext('seed-restricted', 'native-v1');
+    await seededStore.importRelation('seed-restricted', 'pages', []);
+    expect(await seededStore.storedSeedId()).toBe('seed-restricted');
+    // The copy holds the page the rule covers, and none of the primary's rules.
+    await seeded.putPage('notes/hidden', page('Hidden'));
+    // The primary: a member, a restamped folder rule covering notes/hidden.
+    for (const engine of [pgArm.engine]) {
+      await engine.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+      await engine.putPage('notes/hidden', page('Hidden'));
+      await engine.ensureAccessPolicyState('default');
+      await engine.applyAccessRuleChanges('default', { remove: [], insert: [{ rule_id: 'r-hidden', prefix: 'notes/hidden', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/hidden'], revision: 1, actor: 'owner' });
+      await engine.finishAccessRestamp('default');
+    }
+    // The SQL arms judge the real rulebook: the page is hidden, not readable, callerless.
+    const hiddenPrimary = await withEngineScope(pgArm.engine, () => pgArm.engine.readPageHiddenFromCaller('default', 'notes/hidden', { policy: 'access' }));
+    const accessPrimary = await withEngineScope(pgArm.engine, () => pgArm.engine.readCallerPageAccess([{ source_id: 'default', slug: 'notes/hidden' }], { policy: 'access' }));
+    expect(hiddenPrimary).toBe(true);
+    expect(accessPrimary.map(r => `${r.slug}:${r.readable === true}`)).toEqual(['notes/hidden:false']);
+    const outcome = async (what: string, run: () => Promise<unknown>): Promise<string> => {
+      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      try { const value = await run(); return `${what} served:${JSON.stringify(value)}`; } catch (e) { return `${what}: ${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
+    };
+    // Callerless, and a restricted empty-identity caller: the copy must refuse folder_rules_unseeded for both.
+    const outcomes = [
+      await outcome('readPageHiddenFromCaller callerless', () => withEngineScope(seeded, () => seeded.readPageHiddenFromCaller('default', 'notes/hidden', { policy: 'access' }))),
+      await outcome('readCallerPageAccess callerless', () => withEngineScope(seeded, () => seeded.readCallerPageAccess([{ source_id: 'default', slug: 'notes/hidden' }], { policy: 'access' }))),
+      await outcome('readPageHiddenFromCaller empty identity', () => withEngineScope(seeded, () => withCallerAccess({ identity: [], privateReadableSources: [], hidePrivate: true, restricted: true }, () => seeded.readPageHiddenFromCaller('default', 'notes/hidden', { policy: 'access' })))),
+    ];
+    for (const outcome of outcomes) expect(outcome).toContain('engine_capability_missing:folder_rules_unseeded');
     await seeded.disconnect();
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);
