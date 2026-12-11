@@ -80,3 +80,10 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
 ## Resume
 1. cd /var/tmp/wt-mu17 (detached at the mu-slug-exact head); rebuild addon with `bun run rust:build` if Rust changed.
 2. Continue at step 7 (Unit B merge/resume); commit one finding per commit; `git push origin HEAD:vorflux/mu-slug-exact` (ff).
+
+## HOLD (2026-12-11 01:52 UTC, Ember)
+- Ember checked 52cfac9222. Both Gemini reviewers now review f1c7ce9be9..52cfac9222.
+- Do NOT push rust-engine/multiuser or vorflux/multiuser-trunk7-backup. Do NOT start the Unit B merge until both PASS. Do not move the collate-persistence-b pin date. No new code while waiting.
+- Before the hold arrived, I made a LOCAL-ONLY trial merge: 69b6867eec = origin/vorflux/mu-unitB (9461f3a3c7) + plain merge of 52cfac9222. It merged clean; typecheck 0; check:regen-all fresh; hidden-edit-boundaries 5/0 on pglite, pg, embedded, served, config.
+- It is NOT pushed and has no branch. The worktree /var/tmp/wt-mu17 is parked at 52cfac9222, clean. After both PASS, redo the merge (or reuse 69b6867eec if still present), then apply n3-6-tests-wip.patch and resume step 7.
+- Remotes verified: multiuser 39bb3153b0, backup 5cafa46b5b, mu-slug-exact 52cfac9222, mu-unitB 9461f3a3c7.
