@@ -306,6 +306,7 @@ export async function nativeStoreOf(engine: BrainEngine): Promise<boolean> {
   if (typeof open !== 'function') return true; // a SQL engine: only the Rust store's policy reads the flag
   const store = open.call(engine, 'nativeStore');
   if (!store) return false; // a Rust engine that is not open: fail closed
+  // silent-read-ok: fail closed: a failed seed-id read treats the store as a seeded copy, so the caller refusals hold.
   try { return (await store.brain.storedSeedId()) === null; } catch { return false; }
 }
 
