@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 970/1210
+# covered: 972/1211
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -201,7 +201,7 @@
 # minion_queue: 0/2
 # belief_ledger: 0/6
 # persistence_journal: 11/45
-# facts_recall: 0/1
+# facts_recall: 2/2
 # facts_trust: 1/6
 # purge_plan: 0/3
 # facts_purge: 1/42
@@ -857,7 +857,8 @@ completeEffectRow	persistence_journal	no	0	no	-	-	-
 failEffectRow	persistence_journal	no	0	no	-	-	-
 lockEffectGuard	persistence_journal	no	0	no	-	-	-
 readSegmentedGateEvidence	persistence_journal	no	0	no	-	-	-
-listSlotRows	facts_recall	no	0	no	-	-	-
+listSlotRows	facts_recall	yes	8	no	yes	yes	serves
+readUnslottedTransitionRows	facts_recall	yes	7	no	yes	yes	serves
 listDerivedRows	facts_trust	no	0	no	-	-	-
 listFactProvenance	facts_trust	no	0	no	-	-	-
 expireDerivedFacts	facts_trust	no	0	no	-	-	-
@@ -1149,10 +1150,10 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	46	yes	yes	yes	serves
-insertFacts	facts	yes	40	no	yes	yes	serves
+insertFacts	facts	yes	48	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves
-listFactsByEntity	facts	yes	25	yes	yes	yes	serves
+listFactsByEntity	facts	yes	30	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	2	no	yes	yes	serves
 listFactsBySession	facts	yes	3	yes	yes	yes	serves
