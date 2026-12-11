@@ -1495,8 +1495,8 @@ tests never read or clobber the operator's `~/.gbrain`. `GBRAIN_HOME` is a
 parent directory and `.gbrain` is appended (`config.ts:configDir()`).
 Subprocess-spawning tests set both `HOME` and `GBRAIN_HOME` in the child env
 (`HOME` alone loses to the inherited preload value, and in-process `HOME`
-mutation loses to Bun's cached `os.homedir()`). The unit and slow wrappers
-strip an ambient `GBRAIN_HOME` at their boundary; the E2E wrapper sets its own.
+mutation loses to Bun's cached `os.homedir()`). Local unit/slow wrappers
+strip ambient `GBRAIN_HOME`; `test-shard.sh` (per-shard temp dir) and E2E set theirs.
 `GBRAIN_DEBUG_PRELOAD=1` prints the allocated home. Installer fixtures never
 delete `GBRAIN_HOME` to test a fallback against the operator's home: they spawn
 a disposable child with `HOME` set before Bun starts.
