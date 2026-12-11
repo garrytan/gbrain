@@ -27,6 +27,9 @@ const HIDDEN = 'notes/derived-private-source';
 const VISIBLE = 'notes/derived-public-source';
 const CITED = 'logs/derived-citation-page';
 const SECRET = 'canary-derived-hidden-detail';
+const WRAPPED = 'logs/derived-wrapped-citation';
+const WRAPPED_CUT = 'logs/derived-wrapped-cut-citation';
+const WRAPPED_SECRET = 'canary-derived-wrapped-detail';
 
 const getPage = operations.find(o => o.name === 'get_page')!;
 
@@ -46,6 +49,15 @@ function log(bytes: number, closer = ''): string {
   }
   return parts.join('') + closer;
 }
+
+/** A plain-lines body of 100-byte lines (no blank line or heading, so only the size limit cuts it); `edit` rewrites lines in place. */
+function plainLines(bytes: number, edit: (lines: string[]) => void = () => {}): string {
+  const lines = Array.from({ length: Math.ceil(bytes / 100) }, () => `${'plain words '.padEnd(99, '.')}\n`);
+  edit(lines);
+  return `---\ntitle: Wrapped cut page\ntype: note\n---\n${lines.join('')}`;
+}
+/** One 100-byte line; the filler goes before text that must end the line (an open citation) and after the rest. */
+const padded = (text: string, open = false) => (open ? `${'.'.repeat(Math.max(0, 98 - text.length))} ${text}\n` : `${text}${'.'.repeat(Math.max(0, 99 - text.length))}\n`);
 
 for (const kind of testBackends()) {
   let engine: BrainEngine;
@@ -76,6 +88,27 @@ for (const kind of testBackends()) {
     ] as const) {
       const file = join(dir, `${slug.replace(/\//g, '-')}.md`);
       writeFileSync(file, log(1_500_000, closer));
+      expect((await importFromFile(engine, file, `${slug}.md`, { noEmbed: true, bodyPolicy: policy })).status).toBe('imported');
+    }
+    // A citation wrapped over two lines deep in the body, inside one segment.
+    const deep = log(1_500_000).replace('## Day 30 ', `The ${WRAPPED_SECRET} note [Source: ${HIDDEN},\n2026-12-01] ends here.\n\n## Day 30 `);
+    // A citation wrapped over the size-forced cut of a body with no paragraph break.
+    const probe = join(dir, 'cut-probe.md');
+    writeFileSync(probe, plainLines(1_500_000));
+    expect((await importFromFile(engine, probe, 'logs/derived-cut-probe.md', { noEmbed: true, bodyPolicy: policy })).status).toBe('imported');
+    const [cut] = await engine.executeRaw<{ byte_start: unknown }>(
+      `SELECT m.byte_start FROM page_body_manifest m JOIN pages p ON p.id = m.page_id WHERE p.slug = 'logs/derived-cut-probe' AND m.staging_id IS NULL AND m.gen_to IS NULL ORDER BY m.seq OFFSET 1 LIMIT 1`);
+    const cutLine = Number(cut!.byte_start) / 100;
+    expect(Number.isInteger(cutLine) && cutLine > 1000).toBe(true);
+    for (const [slug, text] of [
+      [WRAPPED, deep],
+      [WRAPPED_CUT, plainLines(1_500_000, lines => {
+        lines[cutLine - 1] = padded(`The ${WRAPPED_SECRET} note [Source: ${HIDDEN},`, true);
+        lines[cutLine] = padded('2026-12-01] ends here.');
+      })],
+    ] as const) {
+      const file = join(dir, `${slug.replace(/\//g, '-')}.md`);
+      writeFileSync(file, text);
       expect((await importFromFile(engine, file, `${slug}.md`, { noEmbed: true, bodyPolicy: policy })).status).toBe('imported');
     }
   }, 600_000);
@@ -131,5 +164,34 @@ for (const kind of testBackends()) {
       expect(JSON.stringify(out).includes(SECRET)).toBe(false);
     }
     expect((await call(`${CITED}-visible`, { body: 'none' })).size).toHaveProperty('tail_sha256');
+  }, 300_000);
+
+  const manifestCites = async (slug: string): Promise<unknown[]> => (await engine.executeRaw<{ cite: unknown }>(
+    `SELECT m.entry_state->'cite' AS cite FROM page_body_manifest m JOIN pages p ON p.id = m.page_id
+     WHERE p.slug = $1 AND m.staging_id IS NULL AND m.gen_to IS NULL ORDER BY m.seq`, [slug]))
+    .map(r => (typeof r.cite === 'string' ? JSON.parse(r.cite) : r.cite));
+
+  test(`a citation wrapped over two lines deep in a long page is refused remotely, never judged clean (${kind})`, async () => {
+    const cites = await manifestCites(WRAPPED);
+    expect(cites.length).toBeGreaterThan(1);
+    expect(cites.some(c => c === null || (c as string[]).includes(HIDDEN))).toBe(true);
+    for (const params of [{ body: 'outline' }, { body: 'window', bytes: { offset: 0, length: 40_000 } }, { body: 'window', bytes: { offset: 600_000, length: 200_000 } }]) {
+      const out = await errorCode(WRAPPED, params);
+      expect({ params, out }).toEqual({ params, out: 'body_hidden_citation' });
+    }
+    const none = await call(WRAPPED, { body: 'none' });
+    expect(JSON.stringify(none).includes(WRAPPED_SECRET)).toBe(false);
+  }, 300_000);
+
+  test(`a citation wrapped over a segment cut leaves that segment unjudgeable and the page refused (${kind})`, async () => {
+    const cites = await manifestCites(WRAPPED_CUT);
+    expect(cites.length).toBeGreaterThan(1);
+    expect(cites[0]).toBeNull();
+    for (const params of [{ body: 'outline' }, { body: 'window', bytes: { offset: 0, length: 40_000 } }]) {
+      expect({ params, out: await errorCode(WRAPPED_CUT, params) }).toEqual({ params, out: 'body_hidden_citation' });
+    }
+    const none = await call(WRAPPED_CUT, { body: 'none' });
+    expect(JSON.stringify(none).includes(WRAPPED_SECRET)).toBe(false);
+    expect((none.size as Record<string, unknown>).tail_sha256).toBeUndefined();
   }, 300_000);
 }

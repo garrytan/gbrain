@@ -1,5 +1,5 @@
 import type { BrainEngine } from './engine.ts';
-import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, inlineCitationSourceEntries, isDatedTimelineLine, startsMarkdownBlock } from './timeline-citations.ts';
+import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, citationLineKind, inlineCitationSourceEntries, isDatedTimelineLine } from './timeline-citations.ts';
 import { findTimelineSourceDelimiter, TIMELINE_HEADING_RE } from './link-extraction.ts';
 import { protectedRegions } from './fence-scan.ts';
 import { StringDecoder } from 'node:string_decoder';
@@ -130,10 +130,9 @@ export async function filterSourceBlocks(engine: BrainEngine, sourceId: string, 
     const protectedLine = (truncatedAt >= 0 && offset >= truncatedAt) || regions.some(region => offset >= region.start && offset < region.end);
     offset += line.length + 1;
     if (protectedLine) { flush(); continue; }
-    const trimmed = line.trim();
-    if (trimmed.length === 0 || (trimmed.length >= 7 && trimmed.startsWith('<!--') && trimmed.endsWith('-->'))) { flush(); continue; }
-    if (startsMarkdownBlock(line)) { flush(); groups.push([index]); continue; }
-    group.push(index);
+    const kind = citationLineKind(line);
+    if (kind !== 'plain') flush();
+    if (kind !== 'break') group.push(index);
   }
   flush();
   for (const group of groups) {
@@ -189,10 +188,9 @@ export async function streamCitationSources(read: (bytes: number) => Promise<Uin
     const scanned = protectedRegionScan(regions, `${text}\n`);
     if (wasProtected || regions.track.open !== null || scanned.regions.some(region => region.start <= start && region.end > start)) { flushParagraph(); return; }
     for (const block of sourceBlocks(text)) if (block.source) sources.add(block.source);
-    const trimmed = text.trim();
-    if (trimmed.length === 0 || (trimmed.length >= 7 && trimmed.startsWith('<!--') && trimmed.endsWith('-->'))) { flushParagraph(); return; }
-    if (startsMarkdownBlock(text)) { flushParagraph(); paragraph.push(text); flushParagraph(); return; }
-    paragraph.push(text);
+    const kind = citationLineKind(text);
+    if (kind !== 'plain') flushParagraph();
+    if (kind !== 'break') paragraph.push(text);
   };
   for (let chunk: Uint8Array | null; (chunk = await read(1 << 20)) !== null;) {
     carry += utf8.write(Buffer.from(chunk));

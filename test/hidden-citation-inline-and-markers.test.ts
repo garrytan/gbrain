@@ -90,6 +90,28 @@ for (const kind of testBackends()) {
     expect(await visibleToOwner(body)).toBe(body);
   }, 180_000);
 
+  test(`drops a list item or heading whose citation wraps onto the next line (${kind})`, async () => {
+    for (const lead of ['- ', '1. ', '## ']) {
+      const body = `Public intro.\n\n${lead}secret wrapped note [Source: ${HIDDEN},\n  2026-12-01] closing words\n\nPublic tail.\n`;
+      const visible = await visibleTo(body);
+      expect({ lead, secret: visible.includes('secret wrapped'), hidden: visible.includes(HIDDEN), date: visible.includes('2026-12-01'), closing: visible.includes('closing words') })
+        .toEqual({ lead, secret: false, hidden: false, date: false, closing: false });
+      expect(visible).toContain('Public intro.');
+      expect(visible).toContain('Public tail.');
+      expect(await visibleToOwner(body)).toBe(body);
+    }
+  }, 180_000);
+
+  test(`drops a blockquote whose citation wraps across its quoted lines (${kind})`, async () => {
+    const body = `Public intro.\n\n> secret quoted note [Source: ${HIDDEN},\n> 2026-12-01] closing words\n\nPublic tail.\n`;
+    const visible = await visibleTo(body);
+    expect(visible).not.toContain('secret quoted');
+    expect(visible).not.toContain(HIDDEN);
+    expect(visible).not.toContain('closing words');
+    expect(visible).toContain('Public tail.');
+    expect(await visibleToOwner(body)).toBe(body);
+  }, 180_000);
+
   test(`keeps unindented prose after a blank under a hidden bullet (${kind})`, async () => {
     // A plain line after the held blank is its own paragraph, never the hidden bullet's
     // detail: dropping it would erase public text and vanish the page from exact search.

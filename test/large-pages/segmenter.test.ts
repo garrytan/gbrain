@@ -420,3 +420,51 @@ describe('regions of a page', () => {
     expect(segs.slice(0, -1).every(s => s.cutKind === 'message')).toBe(true);
   });
 });
+
+describe('derived citation candidates (cite)', () => {
+  const HIDDEN = 'alice-example-notes';
+  const cites = (body: string) => segmentString(body, truthEntry(), segmentOptions('trusted')).map(s => s.cite);
+  /** Never `[]` for text that names the slug: `[]` tells a reader it may skip the body scan. */
+  const judgesHidden = (cite: string[] | null) => cite === null || cite.includes(HIDDEN);
+
+  test('a citation wrapped over two lines inside a segment is found whole', () => {
+    expect(cites(`Intro.\n\nsome words [Source: ${HIDDEN},\n2026-01-01] and more\n`)).toEqual([[HIDDEN]]);
+  });
+
+  test('a wrapped citation under a list item, heading or quote is found whole', () => {
+    for (const [lead, cont] of [['- ', '  '], ['1. ', '   '], ['## ', ''], ['> ', '> '], ['> > ', '> > ']] as const) {
+      const [cite] = cites(`Intro.\n\n${lead}note [Source: ${HIDDEN},\n${cont}2026-01-01] and more\n\nTail.\n`);
+      expect({ lead, ok: judgesHidden(cite!), cite }).toEqual({ lead, ok: true, cite });
+    }
+  });
+
+  test('a page with no citation keeps cite [] even when its lines never break', () => {
+    expect(cites('plain words\n'.repeat(60_000))).toEqual([[]]);
+  });
+
+  test('a paragraph past the group cap that names a source is unjudgeable, one that does not is not', () => {
+    const long = 'plain words without a citation\n'.repeat(12_000); // ~370 KB, one paragraph
+    expect(cites(`${long}tail [Source: ${HIDDEN},\n2026-01-01]\n`)).toEqual([null]);
+    expect(cites(`head [Source: ${HIDDEN}, 2026-01-01]\n${long}`)).toEqual([null]);
+    expect(cites(long)).toEqual([[]]);
+  });
+
+  test('a cut inside a paragraph that names a source leaves the cut segment unjudgeable', () => {
+    // 100-byte lines; the forced cut falls after line K. A citation wrapped over the cut sits in lines K-1 and K.
+    const line = (text: string, open = false) => (open ? `${'.'.repeat(98 - text.length)} ${text}\n` : `${text}${'.'.repeat(99 - text.length)}\n`);
+    const plain = Array.from({ length: 12_000 }, () => line('plain words'));
+    const k = segmentString(plain.join(''), truthEntry(), segmentOptions('trusted'))[1]!.byteStart / 100;
+    expect(Number.isInteger(k) && k > 1000).toBe(true);
+    const lines = [...plain];
+    lines[k - 1] = line(`wrapped [Source: ${HIDDEN},`, true);
+    lines[k] = line('2026-01-01] rest');
+    const out = segmentString(lines.join(''), truthEntry(), segmentOptions('trusted'));
+    expect(out[0]!.byteStart + out[0]!.bytes.length).toBe(k * 100);
+    expect(out.map(s => s.cite).some(judgesHidden)).toBe(true);
+    expect(out[0]!.cite).toBeNull();
+    // Even a citation closed on one line: the paragraph runs on past the cut, so the cut segment cannot judge it.
+    lines[k - 1] = line(`closed [Source: ${HIDDEN}, 2026-01-01]`);
+    lines[k] = line('rest of the paragraph');
+    expect(segmentString(lines.join(''), truthEntry(), segmentOptions('trusted'))[0]!.cite).toBeNull();
+  });
+});

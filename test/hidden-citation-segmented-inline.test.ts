@@ -96,4 +96,13 @@ for (const kind of testBackends()) {
     });
     expect(sources).toContain(HIDDEN);
   }, 180_000);
+
+  test(`streamCitationSources names a citation wrapped under a list item, heading or quote (${kind})`, async () => {
+    for (const lead of ['- ', '1. ', '## ', '> ']) {
+      const text = `Intro.\n\n${lead}wrapped ${SECRET} [Source: ${HIDDEN},\n${lead === '> ' ? '> ' : '  '}2026-12-01] end\n`;
+      let sent = false;
+      const sources = await streamCitationSources(async () => { if (sent) return null; sent = true; return Buffer.from(text); });
+      expect({ lead, sources }).toEqual({ lead, sources: [HIDDEN] });
+    }
+  }, 180_000);
 }

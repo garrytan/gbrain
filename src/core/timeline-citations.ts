@@ -136,6 +136,20 @@ export function startsMarkdownBlock(line: string): boolean {
   return /^#{1,6}\s/.test(line) || /^\s*(?:[-*+]|\d+\.)\s+/.test(line);
 }
 
+/**
+ * How one line takes part in the paragraph grouping every citation reader shares
+ * (the read filter, the streamed scan, the segmenter's per-segment derivation):
+ * `break` (a blank or comment-only line) ends the open group and belongs to none;
+ * `block` (a heading or list item) ends the open group and STARTS the next one,
+ * which its wrapped continuation lines then join; `plain` joins the open group.
+ * The citation parser re-splits each group itself, so a group only has to be a
+ * superset of any paragraph it holds.
+ */
+export function citationLineKind(line: string): 'break' | 'block' | 'plain' {
+  if (line.trim().length === 0 || isCommentOnlyLine(line)) return 'break';
+  return startsMarkdownBlock(line) ? 'block' : 'plain';
+}
+
 function isQuoteLine(line: string): boolean {
   return /^\s*>/.test(line);
 }
@@ -394,7 +408,7 @@ export function inlineCitationSourceEntries(content: string): Array<{ date: stri
   const result: Array<{ date: string; source: string }> = [];
   if (!content.includes('[Source:')) return result;
   const seen = new Set<string>();
-  for (const paragraph of citationParagraphs(content)) {
+  for (const paragraph of citationParagraphs(content, {}, false, true)) {
     for (const match of paragraph.text.matchAll(CITATION_TIMELINE_RE)) {
       for (const segment of [...match[1].matchAll(CITATION_SEGMENT_RE)]) {
         const source = segment[1].trim().slice(0, 200);

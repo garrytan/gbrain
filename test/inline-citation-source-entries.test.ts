@@ -7,7 +7,7 @@
  * must never see even though no summary row is stored for them.
  */
 import { expect, test } from 'bun:test';
-import { inlineCitationSourceEntries } from '../src/core/timeline-citations.ts';
+import { inlineCitationSourceEntries, parseInlineCitationTimelineEntries } from '../src/core/timeline-citations.ts';
 
 test('reads each dated source of a multi-source citation', () => {
   expect(inlineCitationSourceEntries('Met the team. [Source: notes/a, 2026-10-06; notes/b, 2026-09-28]')).toEqual([
@@ -65,4 +65,20 @@ test('deduplicates one source named twice', () => {
 test('reads nothing when no citation is present', () => {
   expect(inlineCitationSourceEntries('Plain prose with a pipe | and no citation.')).toEqual([]);
   expect(inlineCitationSourceEntries('')).toEqual([]);
+});
+
+test('reads a citation wrapped inside a blockquote, like the timeline parser does', () => {
+  const wrapped = '> Quoted note [Source: notes/a,\n> 2026-10-06] and more.';
+  expect(parseInlineCitationTimelineEntries(wrapped).map(e => e.source)).toEqual(['notes/a']);
+  expect(inlineCitationSourceEntries(wrapped)).toEqual([{ date: '2026-10-06', source: 'notes/a' }]);
+  const nested = '> > Deep note [Source: notes/b,\n> > 2026-10-07]';
+  expect(inlineCitationSourceEntries(nested)).toEqual(parseInlineCitationTimelineEntries(nested).map(e => ({ date: e.date, source: e.source })));
+  expect(inlineCitationSourceEntries(nested)).toEqual([{ date: '2026-10-07', source: 'notes/b' }]);
+});
+
+test('reads a citation wrapped inside a callout', () => {
+  const callout = '> [!note] Heads up\n> Detail [Source: notes/a,\n> 2026-10-06]';
+  expect(inlineCitationSourceEntries(callout).map(e => e.source))
+    .toEqual(parseInlineCitationTimelineEntries(callout).map(e => e.source));
+  expect(inlineCitationSourceEntries(callout)).toEqual([{ date: '2026-10-06', source: 'notes/a' }]);
 });
