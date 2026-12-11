@@ -391,7 +391,7 @@ for (const kind of testBackends()) {
             expect([placed.isError, placed.code ?? null]).toEqual([false, null]);
             const next = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: 'Neighbor', new_text: 'Neighbor 2' }], request_id: randomUUID() });
             expect([next.isError, next.code ?? null]).toEqual([false, null]);
-            diffs.push((await receiptDiff(member, String(next.body.request_id))).replaceAll(guess, '  GUESS'));
+            diffs.push((await receiptDiff(member, String(next.body.request_id))).replaceAll(guess, '  GUESS').replaceAll(slug, 'SLUG'));
           }
           seen.push([shape, diffs[0] === diffs[1], diffs[0]!.includes('[hidden]')]);
         }

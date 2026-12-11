@@ -139,6 +139,7 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   const slug = String(row.slug ?? '');
   const content = (line: string) => (line.startsWith('+') || line.startsWith('-') || line.startsWith(' ') ? line.slice(1) : null);
   const { citationBlocks, citationHidden } = await import('../persistence/page-edit.ts');
+  const { continuesCitationBlock } = await import('../persistence/segmented-citation-lines.ts');
   const { ownerSpeaksForItselfForGrades, remoteTargetHiddenForRead, writerCannotRead } = await import('../persistence/page-visibility.ts');
   // The reader's own read rules decide: the stored writer's full cannot-read predicate (its read policy, the
   // stricter of its admission and live credential floor, the filter policy, the re-derivation hold) for the request's
@@ -282,31 +283,29 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   if (segmented && hiddenLines.size > 0) {
     return blankContent(diff);
   }
-  // Lines are matched by text, not by line number: a diff's @@ numbers count the writer's view at edit time, which
-  // omits every block hidden at admission, so any range mapped onto the stored body would drift past those blocks
-  // and mis-blank. A hunk that opens mid-block still blanks its continuation lines, because the lines themselves
-  // match; a '+' line is the caller's own text and is never blanked by matching (it would confirm a guess).
+  // Lines are judged by the block grammar, not by line number or by text: a diff's @@ numbers count the writer's
+  // view at edit time, which omits every block hidden at admission, so a range mapped onto the stored body would
+  // drift; and a line blanked because its text equals a hidden line would answer a guess the writer placed in its
+  // own prose (Ember r5 oracle a). A hidden bullet blanks its block. An indented line before any non-indented line
+  // of its hunk continues a block the hunk opened inside, so it blanks whenever the stored body (or a stale
+  // receipt's base) has a hidden line for this caller, whatever its text; the caller's own '+' line never opens it.
   const out: string[] = [];
   let inHiddenBlock = false;
+  let anchored = false;
   for (const line of diff.split('\n')) {
     const text = content(line);
     if (text === null) { // hunk headers pass through; other markers ('\ No newline at end of file') keep the hunk state
-      if (/^@@ /.test(line)) inHiddenBlock = false;
+      if (/^@@ /.test(line)) { inHiddenBlock = false; anchored = false; }
       out.push(line);
       continue;
     }
     const block = citationBlocks(text)[0];
+    const indented = continuesCitationBlock(text);
     if (block?.source) inHiddenBlock = await isHidden(block.source);
-    else if (inHiddenBlock && /^\s+\S/.test(text)) { /* continuation of the hidden block */ }
-    else inHiddenBlock = false;
-    const hit = hiddenLines.has(text);
-    const added = line.startsWith('+');
-    // A matched continuation line opens the block state, so the lines after it in the same block blank too (a
-    // removed line's old text no longer exists in the stored body, so only the state machine reaches it). An
-    // added line is the caller's own text: it never blanks by matching, and a match on it never opens the
-    // block state — either would answer a guessed hidden line byte for byte.
-    if (hit && !added && !block?.source && /^\s+\S/.test(text)) inHiddenBlock = true;
-    out.push(inHiddenBlock || (hit && !added) ? `${line.slice(0, 1)}[hidden]` : line);
+    else if (!indented) inHiddenBlock = false;
+    else if (!anchored && !line.startsWith('+') && (hiddenLines.size > 0 || (stale && hiddenScan.baseNamesHidden))) inHiddenBlock = true;
+    if (!indented) anchored = true;
+    out.push(inHiddenBlock ? `${line.slice(0, 1)}[hidden]` : line);
   }
   return out.join('\n');
 }
