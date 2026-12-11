@@ -8,7 +8,8 @@ import type { OperationContext, ParamDef } from './contract.ts';
 import { opError } from './contract.ts';
 import { opTransport, readFix } from './op-fix.ts';
 import { assertExplicitSourceLive, federatedSearchScope, pageNotFoundError, parseSourceIdParam, readHolders } from './context.ts';
-import { inlineBodyBytes } from './get-page-body.ts';
+import { bodyCitesHiddenFor, inlineBodyBytes } from './get-page-body.ts';
+import { keepRoomBody, type RoomCitesCheck } from '../access/page-items.ts';
 import { historyQuarantine, pageTrustForRead, type QuarantinedView } from './get-page-projection.ts';
 import { derivedHiddenCutoffSql } from '../belief/history.ts';
 import { parseKnownAsOf, readPageAtTime, remoteMayRead, type PageAtTime, type PageInterval } from '../belief/page-at-time.ts';
@@ -119,7 +120,7 @@ async function readable(ctx: OperationContext, read: PageAtTime, intervals: Page
   return out;
 }
 
-async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInterval, opts: { body: boolean; inlineMax: number }) {
+async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInterval, opts: { body: boolean; inlineMax: number; room?: { cites?: RoomCitesCheck } }) {
   const meta = { slug: i.slug, revision: i.revision, deleted: i.deleted, recorded_at: i.event.recorded_at, visible_at: i.event.visible_at, until: i.until,
     source_time: i.event.source_time, event: i.event.type, event_id: i.event.id, origin: i.event.origin, body: i.body,
     ...(i.body_reason ? { body_reason: i.body_reason } : {}), ...(i.version_id != null ? { version_id: i.version_id } : {}),
@@ -141,7 +142,10 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
   // #8042: a third-party page as recorded reaches an untrusted reader quoted, as get_page's current body does.
   const quote = await quotesInterval(ctx, sourceId, i);
   const fence = (s: string | null) => s && quote ? fenceTranscriptText(s, i.slug) : s;
-  return { ...meta, compiled_truth: fence(await clean(i.page.compiled_truth)), timeline: fence(await clean(i.page.timeline)), ...(quote ? { quoted: 'transcript' } : {}) };
+  const truth = await clean(i.page.compiled_truth), timeline = await clean(i.page.timeline);
+  // The room marker's citation check runs on the body this caller reads (get_page_body.ts bodyCitesHiddenFor).
+  if (opts.room) opts.room.cites = bodyCitesHiddenFor(ctx, { source_id: sourceId }, { compiled_truth: truth ?? '', timeline });
+  return { ...meta, compiled_truth: fence(truth), timeline: fence(timeline), ...(quote ? { quoted: 'transcript' } : {}) };
 }
 
 /**
@@ -176,8 +180,9 @@ export async function getPageKnownAsOf(ctx: OperationContext, p: Record<string, 
   const current = read.current && (await readable(ctx, read, [read.current], p.min_trust, owner))[0];
   if (!current || (current.deleted && p.include_deleted !== true)) throw pageNotFoundError(ctx, slug, { includeDeleted: p.include_deleted === true, sourceIdParam: sourceId });
   const ignored = GET_PAGE_UNSUPPORTED.filter(k => p[k] !== undefined && p[k] !== false);
-  return { ...await intervalView(ctx, sourceId, current, { body: p.body !== 'none', inlineMax: await inlineBodyBytes(ctx) }), ...ledgerView(read),
-    ...(ignored.length ? { set_aside: { ignored, note: `Read the whole page as recorded at known_as_of; ignored ${ignored.length > 1 ? `${ignored.slice(0, -1).join(', ')} and ${ignored[ignored.length - 1]}` : ignored[0]}, which read the current page. Drop known_as_of to read a window or view of the current page.` } } : {}) };
+  const room: { cites?: RoomCitesCheck } = {};
+  return keepRoomBody({ ...await intervalView(ctx, sourceId, current, { body: p.body !== 'none', inlineMax: await inlineBodyBytes(ctx), room }), ...ledgerView(read),
+    ...(ignored.length ? { set_aside: { ignored, note: `Read the whole page as recorded at known_as_of; ignored ${ignored.length > 1 ? `${ignored.slice(0, -1).join(', ')} and ${ignored[ignored.length - 1]}` : ignored[0]}, which read the current page. Drop known_as_of to read a window or view of the current page.` } } : {}) }, undefined, room.cites);
 }
 
 /** `get_versions {known_as_of}`: the page's validity intervals known at the instant, newest first; `diff` adds each one's change from the one before it. */
