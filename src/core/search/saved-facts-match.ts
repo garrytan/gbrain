@@ -11,10 +11,11 @@ import type { TrustTier } from '../trust/tier.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { hasCJK } from '../cjk.ts';
-import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
+import { appliesHiddenCitationPolicy, resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { type CollapseColumns } from './entity-facts.ts';
 import { RETRACTION } from './retraction-cues.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
+import { withoutHiddenCitationFacts } from './saved-fact-citations.ts';
 
 /** Words too common to count toward a saved-fact match; also the coverage relevance stopwords in ops/search.ts. */
 export const FACT_MATCH_STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their', 'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next']);
@@ -136,7 +137,10 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     const { applySlotEnds } = await import('./slot-ends.ts');
     const rawCurrent = await applySlotEnds(ctx.engine, { sourceIds: sources, worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, minTrust: scope.minTrust },
       rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true });
-    const current = operators?.hasExclusions ? rawCurrent.filter(r => !matchesNegativeFilter(r.fact, operators)) : rawCurrent;
+    const unexcluded = operators?.hasExclusions ? rawCurrent.filter(r => !matchesNegativeFilter(r.fact, operators)) : rawCurrent;
+    // A quoted bullet of a page the caller cannot read drops from a fact before it is matched, collapsed or capped; an
+    // error withholds every saved fact (the catch below), never the unfiltered ones.
+    const current = appliesHiddenCitationPolicy(ctx) ? await withoutHiddenCitationFacts(ctx.engine, unexcluded, sources[0]) : unexcluded;
     const found = current.map(({ at, matched, need, cue, trust_rank, pool_rank: _p, dimension: _d, ...fact }) => ({ fact: fact as SavedFactMatch & CollapseColumns,
       at: new Date(at as string).getTime(), words: new Set(matched.map(Number)), need: Number(need), cue, trust: Number(trust_rank), figures: figures(fact.fact) }));
     const admitted = found.filter(r => r.words.size >= r.need);

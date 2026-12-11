@@ -80,8 +80,10 @@ describe('local --as <member> keeps a saved fact\'s hidden citation bullet out o
     }, 180_000);
 
     test(`${tool} --as: the facts of a named entity keep the public line and lose the hidden bullet`, async () => {
-      const as = await cli([tool, 'Gerda Example', '--as', SF.MEMBER]);
-      const plain = await cli([tool, 'Gerda Example']);
+      // `query` prints a fact row on one line; its JSON carries the whole row.
+      const json = tool === 'query' ? ['--json'] : [];
+      const as = await cli([tool, 'Gerda Example', ...json, '--as', SF.MEMBER]);
+      const plain = await cli([tool, 'Gerda Example', ...json]);
       expect([as.exitCode, plain.exitCode]).toEqual([0, 0]);
       expect({ as: view(as), plain: view(plain) }).toEqual({
         as: { secret: false, date: false, open: true },

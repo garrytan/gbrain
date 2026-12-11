@@ -34,6 +34,7 @@ import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 import { withDecideContested, type ContestedLookup } from '../facts/contested-claims.ts';
 import type { Contested } from '../eligibility/labels.ts';
 import { filterExcludedRows, matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
+import { withoutHiddenCitationFacts } from './saved-fact-citations.ts';
 
 export { queryTerms } from './fact-relevance.ts';
 
@@ -189,6 +190,8 @@ export interface FactsArmScope {
   minTrust?: TrustTier; suppressFlagged?: boolean;
   /** sb2-09 PR 2: single-AST exclusions checked on raw authored c.fact before wrapping. */
   operators?: ParsedQueryOperators;
+  /** The caller may not read every page a citation bullet in a fact's text cites (appliesHiddenCitationPolicy): such a bullet drops from the fact before the fact is matched or shown. */
+  hideHiddenCitations?: boolean;
 }
 
 type FactCandidate = PoolCandidate;
@@ -201,7 +204,8 @@ const day = (v: Date | string | null) => (v ? new Date(v).toISOString().slice(0,
 
 /** The active facts that match `query`, newest valid_from first (at most MAX_FACT_ROWS). */
 export async function matchQueryFacts(engine: BrainEngine, query: string, scope: FactsArmScope, queryEmbedding?: Float32Array | null): Promise<FactCandidate[]> {
-  const { candidates } = await collectFactCandidates(engine, query, await poolScope(engine, scope), queryEmbedding, { depth: { keyword: 50, cosine: 10, entity: MAX_FACT_ROWS } });
+  const pooled = await collectFactCandidates(engine, query, await poolScope(engine, scope), queryEmbedding, { depth: { keyword: 50, cosine: 10, entity: MAX_FACT_ROWS } });
+  const candidates = scope.hideHiddenCitations ? await withoutHiddenCitationFacts(engine, pooled.candidates) : pooled.candidates;
   const ops = scope.operators;
   const terms = queryTerms(query);
   const matched = (c: FactCandidate) => { const haystack = `${c.fact} ${c.entity_slug ?? ''}`.toLowerCase(); return terms.filter(t => haystack.includes(t)).length; };
@@ -400,15 +404,20 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     // GBRA-574 F: a history question about one slot dimension of one named entity takes every value it has had, first in line (slot-history.ts).
     let historyUnavailable = false;
     const history = policy.dated ? await readSlotHistory(engine, query, scope, readScope).catch(unlessRefused(() => { historyUnavailable = true; return null; })) : null;
-    const pinned = new Set((history?.rows ?? []).map(c => Number(c.id)));
-    const { candidates, stems } = await collectFactCandidates(engine, query, scope, opts.queryEmbedding,
+    // A fact's quoted bullet of a page the caller cannot read drops before the fact is ranked, so no row shows it.
+    const visibleFacts = async <T extends FactCandidate>(rows: T[]): Promise<T[]> => opts.hideHiddenCitations ? withoutHiddenCitationFacts(engine, rows) : rows;
+    const historyRows = await visibleFacts(history?.rows ?? []);
+    const pinned = new Set(historyRows.map(c => Number(c.id)));
+    const pooled = await collectFactCandidates(engine, query, scope, opts.queryEmbedding,
       { depth: { keyword: 50, cosine: 50, entity: policy.maxRows }, cosineForAll: true, history: policy.dated && hasHistoryCue(query) });
+    const { stems } = pooled;
+    const candidates = await visibleFacts(pooled.candidates);
     const ranked = scoreFactCandidates(query, candidates, queryTerms(query), stems)
       .filter(s => admitted(s, 'reserve') && !pinned.has(Number(s.candidate.id))).map(s => s.candidate);
     const seen = new Set([...pinned, ...ranked.map(c => Number(c.id))]);
-    const fallback = (history?.fallbackRows ?? []).filter(c => !seen.has(Number(c.id)));
+    const fallback = (await visibleFacts(history?.fallbackRows ?? [])).filter(c => !seen.has(Number(c.id)));
     const ops = opts.operators;
-    const rawScored = [...(history?.rows ?? []), ...ranked, ...fallback];
+    const rawScored = [...historyRows, ...ranked, ...fallback];
     const scored = ops?.hasExclusions ? rawScored.filter(c => !matchesNegativeFilter(c.fact, ops)) : rawScored;
     if (!scored.length) return results;
     const callerRows = (await opts.rowCap?.().catch(() => 0)) ?? 0;
@@ -419,7 +428,8 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     const collapsed = await collapseFactReads(engine, scored.map(c => ({ ...c, id: Number(c.id), created_at: c.created_at ?? c.valid_from ?? new Date(0), visibility: c.visibility ?? '', attributed_to: c.attributed_to ?? null })));
     const members = collapsed.map(r => (r.collapsed_ids ?? [r.id]).map(id => byId.get(id)!));
     // GBRA-574 B5: later facts that retract or call off a pooled fact, read under the same policy.
-    const rawAnswers = policy.dated ? await laterRetractions(engine, scope, members.flat()).catch(unlessRefused(() => new Map<number, FactCandidate[]>())) : new Map<number, FactCandidate[]>();
+    const readAnswers = policy.dated ? await laterRetractions(engine, scope, members.flat()).catch(unlessRefused(() => new Map<number, FactCandidate[]>())) : new Map<number, FactCandidate[]>();
+    const rawAnswers = opts.hideHiddenCitations ? new Map(await Promise.all([...readAnswers.entries()].map(async ([k, v]) => [k, await visibleFacts(v)] as const))) : readAnswers;
     const answers = ops?.hasExclusions
       ? new Map([...rawAnswers.entries()].map(([k, v]) => [k, v.filter(r => !matchesNegativeFilter(r.fact, ops))]))
       : rawAnswers;

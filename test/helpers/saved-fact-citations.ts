@@ -19,8 +19,8 @@ export const SF = {
   HIDDEN_FACT: '- **2027-07-02** | meetings/sf-private — sf H000 discussed the quillfeather plan',
   /** A saved fact that quotes only a public bullet. */
   OPEN_FACT: '- **2027-07-01** | meetings/sf-open — sf V000 presented the marigoldvane demo',
-  /** An entity fact: a public line, then a hidden bullet. */
-  ENTITY_MIXED: 'Gerda Example tracks the marigoldvane budget.\n- **2027-07-02** | meetings/sf-private — sf H001 reviewed the quillfeather budget',
+  /** An entity fact: a hidden bullet on the first line, then a public line. */
+  ENTITY_MIXED: '- **2027-07-02** | meetings/sf-private — sf H001 reviewed the quillfeather budget\nGerda Example tracks the marigoldvane budget.',
 } as const;
 
 const fact = (text: string, extra: Partial<NewFact> = {}): NewFact =>

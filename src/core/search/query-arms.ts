@@ -19,7 +19,7 @@ import { type StageTimer, UNTIMED } from './stage-timings.ts';
 import { filterExcludedRows, type ParsedQueryOperators } from './query-operators.ts';
 
 export async function applyQueryArms(engine: BrainEngine, p: Record<string, unknown>, query: string, results: SearchResult[],
-  scope: PageReadScope & { filtered: boolean; evidencePlan: boolean; evidenceBudget?: number; remote: boolean; queryEmbedding: Float32Array | null; rowCap: () => Promise<number>; timer?: StageTimer; operators?: ParsedQueryOperators }): Promise<SearchResult[]> {
+  scope: PageReadScope & { filtered: boolean; evidencePlan: boolean; evidenceBudget?: number; remote: boolean; queryEmbedding: Float32Array | null; rowCap: () => Promise<number>; timer?: StageTimer; operators?: ParsedQueryOperators; hideHiddenCitations?: boolean }): Promise<SearchResult[]> {
   const timer = scope.timer ?? UNTIMED;
   const rawAnchored = await timer.stage('anchoring', () => anchorOpResults(engine, p, query, results, scope));
   const anchored = scope.operators?.hasExclusions ? filterExcludedRows(rawAnchored, scope.operators) : rawAnchored;
@@ -30,7 +30,7 @@ async function applyFactsStage(engine: BrainEngine, p: Record<string, unknown>, 
   scope: Parameters<typeof applyQueryArms>[4]): Promise<SearchResult[]> {
   if (p.offset || scope.filtered || p.since || p.until || p.lang || p.symbol_kind || p.near_symbol) return anchored;
   const tokenBudget = !scope.evidencePlan && typeof p.token_budget === 'number' ? p.token_budget : undefined;
-  const opts = { sourceId: scope.sourceId, sourceIds: scope.sourceIds, remote: scope.remote, minTrust: scope.minTrust, suppressFlagged: scope.suppressFlagged, queryEmbedding: scope.queryEmbedding, rowCap: scope.rowCap, readScope: scope, tokenBudget, operators: scope.operators };
+  const opts = { sourceId: scope.sourceId, sourceIds: scope.sourceIds, remote: scope.remote, minTrust: scope.minTrust, suppressFlagged: scope.suppressFlagged, queryEmbedding: scope.queryEmbedding, rowCap: scope.rowCap, readScope: scope, tokenBudget, operators: scope.operators, hideHiddenCitations: scope.hideHiddenCitations };
   const pages = await factSourcePagesEnabled(engine) ? await applyFactSourcePages(engine, query, anchored, opts) : anchored;
   const budget = scope.evidencePlan ? scope.evidenceBudget : tokenBudget;
   const callerBudget = typeof p.token_budget === 'number' && p.token_budget > 0;
