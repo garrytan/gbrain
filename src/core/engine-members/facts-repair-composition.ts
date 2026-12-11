@@ -8,6 +8,7 @@ import type { Part7b72Members } from './part7b-72.ts';
 import type { Part7b7375Members } from './part7b-7375.ts';
 import type { Part7b74Members } from './part7b-74.ts';
 import type { Part7b76Members } from './part7b-76.ts';
+import type { Part886Members } from './part8-86.ts';
 
 export interface FactsRepairMembers extends FactsStatementMembers, Part7FactsMembers, RepairTrack2Members,
-  Part7b71aMembers, Part7b71bMembers, Part7b72Members, Part7b7375Members, Part7b74Members, Part7b76Members {}
+  Part7b71aMembers, Part7b71bMembers, Part7b72Members, Part7b7375Members, Part7b74Members, Part7b76Members, Part886Members {}
