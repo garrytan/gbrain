@@ -20,6 +20,7 @@ import type { CodingSignalOutcome, TranscriptCodingSignal } from './types.ts';
 
 export const MAX_TAKEAWAY_CHARS = 600;
 export const TAKEAWAY_HEADING = '## Session Takeaway';
+const MAX_RAW_SIGNAL_CHARS = 4096;
 
 const FILE_EDIT_TOOLS: ReadonlySet<string> = new Set([
   'edit',
@@ -70,25 +71,29 @@ function localDayOf(iso: string, timeZone: string): string | null {
   return y && m && d ? y + '-' + m + '-' + d : null;
 }
 
-function normalizePathValue(rawPath: string, cwd?: string): string | null {
+/** Retain complete original path for redactSession(); omit inputs over ceiling instead of scanning a truncated prefix. */
+function cleanRawPathValue(rawPath: string): string | null {
   const cleaned = rawPath.replace(/\\/g, '/').trim();
-  if (!cleaned || /[\r\n\u0000]/.test(cleaned)) return null;
-  let rel = cleaned;
-  if (cwd) {
-    const normCwd = cwd.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!cleaned || /[\r\n\u0000]/.test(cleaned) || cleaned.length > MAX_RAW_SIGNAL_CHARS) return null;
+  return cleaned;
+}
+
+/** Relativize and clean an already-redacted path for display inside formatSessionTakeaway(). */
+function formatRedactedPathDisplay(redactedPath: string, redactedCwd?: string): string {
+  let rel = redactedPath.replace(/\\/g, '/').trim();
+  if (redactedCwd && !redactedCwd.includes('<REDACTED:') && !rel.startsWith('<REDACTED:')) {
+    const normCwd = redactedCwd.replace(/\\/g, '/').replace(/\/+$/, '');
     if (normCwd && rel.startsWith(normCwd + '/')) {
       rel = rel.slice(normCwd.length + 1);
     }
   }
-  rel = rel.replace(/^\.\//, '').trim();
-  if (!rel) return null;
-  return rel.length > 160 ? rel.slice(0, 160) : rel;
+  return rel.replace(/^\.\//, '').trim();
 }
 
 function safeTargetToken(token: string | undefined): string | null {
   if (!token) return null;
   const t = token.trim().replace(/^['"]|['"]$/g, '');
-  if (!t || t.startsWith('-') || t.includes('=') || t.includes('://') || t.length > 96) return null;
+  if (!t || t.startsWith('-') || t.includes('=') || t.includes('://') || t.length > 256) return null;
   if (!SAFE_TARGET_RE.test(t)) return null;
   // Require path/package shape so arbitrary prose tokens or secrets are not emitted.
   if (!t.includes('/') && !t.includes('.') && !t.includes(':')) return null;
@@ -184,19 +189,90 @@ function parseAllowlistedCommandSegment(segment: string): string | null {
   return target ? head + ' ' + target : head;
 }
 
-function extractAllowlistedTestCommands(command: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  // Split command chains cleanly; never emit raw shell arguments or heredoc bodies.
-  const firstLine = command.split(/[\r\n]/, 1)[0] ?? '';
-  for (const segment of firstLine.split(/&&|\|\||;|\|/)) {
-    const parsed = parseAllowlistedCommandSegment(segment);
-    if (parsed && !seen.has(parsed)) {
-      seen.add(parsed);
-      out.push(parsed);
+interface ShellSplit {
+  segments: string[];
+  operators: string[];
+}
+
+function splitShellCommand(command: string): ShellSplit {
+  const segments: string[] = [];
+  const operators: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
     }
+    if (ch === '\\' && quote !== "'") {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    const two = command.slice(i, i + 2);
+    if (two === '&&' || two === '||') {
+      segments.push(cur);
+      operators.push(two);
+      cur = '';
+      i++;
+      continue;
+    }
+    if (ch === ';' || ch === '|' || ch === '&' || ch === '\n' || ch === '\r') {
+      segments.push(cur);
+      operators.push(ch);
+      cur = '';
+      if (ch === '\r' && command[i + 1] === '\n') i++;
+      continue;
+    }
+    cur += ch;
   }
-  return out;
+  segments.push(cur);
+  return {
+    segments: segments.map((s) => s.trim()).filter((s) => s.length > 0),
+    operators,
+  };
+}
+
+function extractAllowlistedTestCommands(
+  command: string,
+  observedOutcome: CodingSignalOutcome,
+): Array<{ command: string; outcome: CodingSignalOutcome }> {
+  if (command.length > MAX_RAW_SIGNAL_CHARS) return [];
+  const { segments, operators } = splitShellCommand(command);
+  if (segments.length === 0) return [];
+  const isCompound = segments.length > 1 || operators.length > 0;
+  if (!isCompound) {
+    const parsed = parseAllowlistedCommandSegment(segments[0]!);
+    return parsed ? [{ command: parsed, outcome: observedOutcome }] : [];
+  }
+  // Safe common case: `cd <dir> && <single test cmd>` with exit 0 guarantees both ran and passed.
+  if (
+    segments.length === 2 &&
+    operators.length === 1 &&
+    operators[0] === '&&' &&
+    /^cd\s+\S+/.test(segments[0]!)
+  ) {
+    const parsed = parseAllowlistedCommandSegment(segments[1]!);
+    if (!parsed) return [];
+    return observedOutcome === 'passed' ? [{ command: parsed, outcome: 'passed' }] : [];
+  }
+  // For any other compound invocation (&&, ||, ;, |, newlines), only segment 0 unconditionally
+  // started and its individual exit status cannot be attributed reliably -> record attempted only.
+  const firstParsed = parseAllowlistedCommandSegment(segments[0]!);
+  return firstParsed ? [{ command: firstParsed, outcome: 'attempted' }] : [];
 }
 
 /** Extract allowlisted file_edit / test_cmd signals from one structured tool call. */
@@ -211,21 +287,22 @@ export function extractToolCallSignals(
   if (!name) return [];
   const out: TranscriptCodingSignal[] = [];
 
+  void cwd;
   if (FILE_EDIT_TOOLS.has(name)) {
     if (typeof input === 'string') {
       PATCH_FILE_RE.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = PATCH_FILE_RE.exec(input)) !== null) {
-        const norm = normalizePathValue(m[1]!, cwd);
-        if (norm) out.push({ kind: 'file_edit', timestamp, value: norm });
+        const raw = cleanRawPathValue(m[1]!);
+        if (raw) out.push({ kind: 'file_edit', timestamp, value: raw });
       }
     } else if (input && typeof input === 'object' && !Array.isArray(input)) {
       const obj = input as Record<string, unknown>;
       for (const key of ['file_path', 'path', 'notebook_path', 'target_file']) {
         const val = obj[key];
         if (typeof val === 'string') {
-          const norm = normalizePathValue(val, cwd);
-          if (norm) out.push({ kind: 'file_edit', timestamp, value: norm });
+          const raw = cleanRawPathValue(val);
+          if (raw) out.push({ kind: 'file_edit', timestamp, value: raw });
         }
       }
       if (typeof obj.patch === 'string' || typeof obj.input === 'string') {
@@ -233,8 +310,8 @@ export function extractToolCallSignals(
         PATCH_FILE_RE.lastIndex = 0;
         let m: RegExpExecArray | null;
         while ((m = PATCH_FILE_RE.exec(patchStr)) !== null) {
-          const norm = normalizePathValue(m[1]!, cwd);
-          if (norm) out.push({ kind: 'file_edit', timestamp, value: norm });
+          const raw = cleanRawPathValue(m[1]!);
+          if (raw) out.push({ kind: 'file_edit', timestamp, value: raw });
         }
       }
     }
@@ -250,8 +327,8 @@ export function extractToolCallSignals(
       else if (typeof obj.cmd === 'string') cmdStr = obj.cmd;
     }
     if (!cmdStr) return out;
-    for (const cmd of extractAllowlistedTestCommands(cmdStr)) {
-      out.push({ kind: 'test_cmd', timestamp, value: cmd, outcome });
+    for (const entry of extractAllowlistedTestCommands(cmdStr, outcome)) {
+      out.push({ kind: 'test_cmd', timestamp, value: entry.command, outcome: entry.outcome });
     }
   }
 
@@ -356,7 +433,8 @@ export function formatSessionTakeaway(opts: {
   const seenErrors = new Set<string>();
 
   for (const s of signals) {
-    const val = sanitizeBulletValue(s.value, 72);
+    const rawVal = s.kind === 'file_edit' ? formatRedactedPathDisplay(s.value, cwd) : s.value;
+    const val = sanitizeBulletValue(rawVal, 72);
     if (!val) continue;
     if (s.kind === 'file_edit') {
       if (!seenFiles.has(val)) {

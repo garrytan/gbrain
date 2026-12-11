@@ -13,14 +13,14 @@ import { requirePostgresTestDatabase, testBackends } from './helpers/test-backen
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { archivedPages, conversation, staticReader } from './helpers/transcript-archive.ts';
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION, scrubArchiveTurn } from '../src/core/transcripts/agent-noise-scrubber.ts';
-import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { ARCHIVE_BACKFILL_CAP_KEY, ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { AGENT_NOISE_SCRUBBER_KEY } from '../src/core/facts/noise-scrubber-config.ts';
 import { parseClaudeSessionFile, parseTranscript } from '../src/core/transcripts/claude-code-jsonl.ts';
 import { claudeCodeAdapter } from '../src/core/transcripts/claude-code.ts';
 import { codexAdapter } from '../src/core/transcripts/codex.ts';
 import { geminiCliAdapter } from '../src/core/transcripts/gemini-cli.ts';
 import { redactSession } from '../src/core/transcripts/render.ts';
-import { formatSessionTakeaway, filterSignalsForDay } from '../src/core/transcripts/session-takeaway.ts';
+import { extractToolCallSignals, formatSessionTakeaway, filterSignalsForDay } from '../src/core/transcripts/session-takeaway.ts';
 import { renderArchiveDay, sliceSessionByDay } from '../src/core/transcripts/archive-day.ts';
 import { createPatternDetector, parseConversation, pickHeadPattern } from '../src/core/conversation-parser/parse.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
@@ -172,7 +172,9 @@ describe('C1 pure unit: typed coding signals, redaction, neutralization & 1-turn
     const s = sessions[0]!;
     expect(s.messages.some((m) => m.text.includes('[tool: Edit]'))).toBe(true);
     const sigs = s.codingSignals ?? [];
-    expect(sigs.some((x) => x.kind === 'file_edit' && x.value === 'src/dataset.py')).toBe(true);
+    expect(sigs.some((x) => x.kind === 'file_edit' && x.value === '/work/acme-repo/src/dataset.py')).toBe(true);
+    const tkPreview = formatSessionTakeaway({ signals: sigs, cwd: s.meta.cwd });
+    expect(tkPreview).toContain('src/dataset.py');
     expect(sigs.some((x) => x.kind === 'test_cmd' && x.value.includes('pytest') && x.outcome === 'failed')).toBe(true);
     expect(sigs.some((x) => x.kind === 'test_cmd' && x.value.includes('pytest') && x.outcome === 'passed')).toBe(true);
     expect(sigs.some((x) => x.kind === 'error_sig' && x.value === 'AssertionError')).toBe(true);
@@ -221,8 +223,48 @@ describe('C1 pure unit: typed coding signals, redaction, neutralization & 1-turn
     expect(gemOut.sessions).toHaveLength(1);
     const gs = gemOut.sessions[0]!;
     expect(gs.messages[0]!.text).toContain('Loaded cached credentials.');
-    expect(gs.codingSignals?.some((x) => x.kind === 'file_edit' && x.value === 'receive_stream.go')).toBe(true);
+    expect(gs.codingSignals?.some((x) => x.kind === 'file_edit' && x.value === '/work/quic-go/receive_stream.go')).toBe(true);
     expect(gs.codingSignals?.some((x) => x.kind === 'test_cmd' && x.value.includes('go test') && x.outcome === 'attempted')).toBe(true);
+  });
+
+  test('extractToolCallSignals keeps raw paths unstripped for pre-truncation redaction and refuses compound shell pass/fail attribution', () => {
+    const dirPath = '/private/client-alpha/nested/' + 'a'.repeat(180) + '/secret-suffix-999.ts';
+    const rawEdits = extractToolCallSignals('Edit', { file_path: dirPath }, '2026-10-14T10:00:00Z', 'passed', '/private/client-alpha');
+    expect(rawEdits).toHaveLength(1);
+    expect(rawEdits[0]!.value).toBe(dirPath);
+
+    // User pattern matching the absolute directory prefix AND suffix past char 160 both match BEFORE relativization/truncation
+    const sess: ParsedSession = {
+      meta: { harness: 'claude-code', sessionId: 'raw-path-redact', cwd: '/private/client-alpha', startedAt: '2026-10-14T10:00:00Z' },
+      messages: [{ role: 'user', timestamp: '2026-10-14T10:00:00Z', text: 'Updated module.' }],
+      codingSignals: rawEdits,
+    };
+    const red = redactSession(sess, {
+      patterns: [
+        { source: '/private/client-alpha(?:/[^\\s]*)?', regex: /\/private\/client-alpha(?:\/[^\s]*)?/g },
+        { source: 'secret-suffix-999', regex: /secret-suffix-999/g },
+      ],
+    });
+    const tk = formatSessionTakeaway({ signals: red.session.codingSignals!, cwd: red.session.meta.cwd });
+    expect(tk).not.toBeNull();
+    expect(tk).not.toContain('client-alpha');
+    expect(tk).not.toContain('secret-suffix-999');
+
+    // Compound shell invocations: never fabricate passed/failed or short-circuited runs
+    const fallbackPass = extractToolCallSignals('Bash', { command: 'pytest tests/a.py || echo fallback' }, '2026-10-14T10:01:00Z', 'passed');
+    expect(fallbackPass).toEqual([{ kind: 'test_cmd', timestamp: '2026-10-14T10:01:00Z', value: 'pytest tests/a.py', outcome: 'attempted' }]);
+
+    const chainFail = extractToolCallSignals('Bash', { command: 'pytest tests/a.py && pytest tests/b.py' }, '2026-10-14T10:02:00Z', 'failed');
+    expect(chainFail).toEqual([{ kind: 'test_cmd', timestamp: '2026-10-14T10:02:00Z', value: 'pytest tests/a.py', outcome: 'attempted' }]);
+
+    const cdPass = extractToolCallSignals('Bash', { command: 'cd /work/repo && pytest tests/a.py' }, '2026-10-14T10:03:00Z', 'passed');
+    expect(cdPass).toEqual([{ kind: 'test_cmd', timestamp: '2026-10-14T10:03:00Z', value: 'pytest tests/a.py', outcome: 'passed' }]);
+
+    const cdFail = extractToolCallSignals('Bash', { command: 'cd /work/repo && pytest tests/a.py' }, '2026-10-14T10:04:00Z', 'failed');
+    expect(cdFail).toEqual([]);
+
+    const singleFail = extractToolCallSignals('Bash', { command: 'pytest tests/a.py' }, '2026-10-14T10:05:00Z', 'failed');
+    expect(singleFail).toEqual([{ kind: 'test_cmd', timestamp: '2026-10-14T10:05:00Z', value: 'pytest tests/a.py', outcome: 'failed' }]);
   });
 
   test('redactSession scans codingSignals and cwd with full two-pass + echo + user-pattern redaction BEFORE truncation and neutralizes markers', () => {
@@ -561,7 +603,7 @@ for (const backend of testBackends()) {
       const ledger = await readArchiveLedger(engine, 'conversations');
       const legRow = ledger.find((e) => e.day === '2026-10-14')!;
       const { ids: _dropIds, source: _dropSrc, ...legacyEntry } = legRow;
-      await engine.setConfig('transcripts.archive.entry.conversations.' + legRow.harness + '.' + legRow.conversation_key_hash + '.' + legRow.day, JSON.stringify(legacyEntry));
+      await engine.setConfig('transcripts.archive.ledger.conversations.' + legRow.harness + '.' + legRow.conversation_key_hash + '.' + legRow.day, JSON.stringify(legacyEntry));
 
       await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
       const shrunk = await runTranscriptArchive(engine, {
@@ -699,6 +741,111 @@ for (const backend of testBackends()) {
       expect(bigDelivered.results.length).toBeGreaterThan(0);
       expect(bigDelivered.results[0]!.delivered.truncated).toBe(true);
       expect(bigDelivered.results[0]!.chunk_text).toContain('oversized_delivery_token');
+    }, 60_000);
+
+    test('backfill advances past all-noise days and paginated --reproject batches, and rewrites closed day on cross-day secret echo', async () => {
+      // 1. All-noise day advancement (cap=1): run 1 skips noise day & records ledger, run 2 reaches older real day
+      await engine.setConfig(ARCHIVE_BACKFILL_CAP_KEY, '1');
+      const noiseNewer = conversation('claude-code', 'noise-newer', [
+        ['assistant', '2026-10-12T09:00:00Z', '[tool: Bash]'],
+        ['user', '2026-10-12T09:01:00Z', '[tool result]'],
+      ]);
+      const realOlder = conversation('claude-code', 'real-older', [
+        ['user', '2026-10-11T09:00:00Z', 'Real older coding question'],
+        ['assistant', '2026-10-11T09:01:00Z', 'Real older coding answer.'],
+      ]);
+      const bf1 = await runTranscriptArchive(engine, {
+        mode: 'backfill',
+        from: '2026-10-10',
+        to: '2026-10-13',
+        readers: [staticReader('claude-code', [noiseNewer, realOlder])],
+        now: new Date('2026-10-20T00:00:00Z'),
+      });
+      expect(bf1.skipped_noise).toBe(1);
+      expect(bf1.deferred_days).toEqual(['2026-10-11']);
+      const bf2 = await runTranscriptArchive(engine, {
+        mode: 'backfill',
+        from: '2026-10-10',
+        to: '2026-10-13',
+        readers: [staticReader('claude-code', [noiseNewer, realOlder])],
+        now: new Date('2026-10-20T00:05:00Z'),
+      });
+      expect(bf2.written).toBe(1);
+      expect(bf2.deferred_days).toEqual([]);
+
+      // 2. Paginated backfill --reproject (cap=1) across 2 pre-PR-1 closed days advances to completion
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      const histA = conversation('claude-code', 'reproj-a', [
+        ['user', '2026-10-08T09:00:00Z', 'Old day A'],
+        ['assistant', '2026-10-08T09:01:00Z', '[tool: Bash]'],
+        ['assistant', '2026-10-08T09:02:00Z', 'Fixed A.'],
+      ]);
+      const histB = conversation('claude-code', 'reproj-b', [
+        ['user', '2026-10-07T09:00:00Z', 'Old day B'],
+        ['assistant', '2026-10-07T09:01:00Z', '[tool: Bash]'],
+        ['assistant', '2026-10-07T09:02:00Z', 'Fixed B.'],
+      ]);
+      await engine.setConfig(ARCHIVE_BACKFILL_CAP_KEY, '5');
+      await runTranscriptArchive(engine, {
+        mode: 'backfill',
+        from: '2026-10-06',
+        to: '2026-10-09',
+        readers: [staticReader('claude-code', [histA, histB])],
+        now: new Date('2026-10-20T00:10:00Z'),
+      });
+      // Days written with scrubber=off naturally have projection=undefined (pre-PR-1 shape)
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      await engine.setConfig(ARCHIVE_BACKFILL_CAP_KEY, '1');
+      const rp1 = await runTranscriptArchive(engine, {
+        mode: 'backfill',
+        from: '2026-10-06',
+        to: '2026-10-09',
+        reproject: true,
+        readers: [staticReader('claude-code', [histA, histB])],
+        now: new Date('2026-10-20T00:15:00Z'),
+      });
+      expect(rp1.written).toBe(1);
+      expect(rp1.deferred_days).toEqual(['2026-10-07']);
+      const rp2 = await runTranscriptArchive(engine, {
+        mode: 'backfill',
+        from: '2026-10-06',
+        to: '2026-10-09',
+        reproject: true,
+        readers: [staticReader('claude-code', [histA, histB])],
+        now: new Date('2026-10-20T00:20:00Z'),
+      });
+      expect(rp2.written).toBe(1);
+      expect(rp2.deferred_days).toEqual([]);
+
+      // 3. Cross-day secret echo redaction rewrites an already-closed earlier day without --reproject
+      const ECHO_SECRET = ['K9xQp2', 'crossday', '8811'].join('-');
+      const day1Only = conversation('claude-code', 'cross-day-echo', [
+        ['user', '2026-10-19T10:00:00Z', 'We saw bare token ' + ECHO_SECRET + ' in logs yesterday.'],
+        ['assistant', '2026-10-19T10:01:00Z', 'Noted for investigation.'],
+      ]);
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [day1Only])],
+        now: new Date('2026-10-20T09:00:00Z'),
+      });
+      const day1Before = (await archivedPages(engine)).find((p) => p.slug.includes('/2026-10-19/'))!;
+      expect(day1Before.body).toContain(ECHO_SECRET);
+
+      // Day 2 now identifies ECHO_SECRET as a credential -> ordinary archive run must redact Day 1 immediately
+      const day1AndDay2 = conversation('claude-code', 'cross-day-echo', [
+        ['user', '2026-10-19T10:00:00Z', 'We saw bare token ' + ECHO_SECRET + ' in logs yesterday.'],
+        ['assistant', '2026-10-19T10:01:00Z', 'Noted for investigation.'],
+        ['user', '2026-10-20T10:00:00Z', 'Here is the credential: db password: ' + ECHO_SECRET],
+      ]);
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [day1AndDay2])],
+        now: new Date('2026-10-20T12:00:00Z'),
+      });
+      const day1After = (await archivedPages(engine)).find((p) => p.slug.includes('/2026-10-19/'))!;
+      expect(day1After.body).not.toContain(ECHO_SECRET);
     }, 60_000);
   });
 }

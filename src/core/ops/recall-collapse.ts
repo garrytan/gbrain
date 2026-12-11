@@ -100,14 +100,16 @@ export async function recallKeylessKeywordRows(
         skipRedirectReads: true,
       });
     }
+    markKeywordHits(rows);
     if (rankPriorsEnabled) {
       const prefix = rows.slice(0, diversityPrefix);
       const diversified = applyTopBucketDiversity(prefix);
       rows = diversified === prefix ? rows : [...diversified, ...rows.slice(diversityPrefix)];
     }
+  } else {
+    markKeywordHits(rows);
   }
   if (rows.length > limit) rows = rows.slice(0, limit);
-  markKeywordHits(rows);
   stampEvidenceSafe(rows);
   await stampContentFlags(ctx.engine, rows, { ...searchScope, excludePrivate });
   return rows;

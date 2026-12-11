@@ -67,7 +67,7 @@ import { transcriptFullId } from './types.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import {
-  addDays, assertTimeZone, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
+  ARCHIVE_PROJECTION_VERSION, aclSignature, addDays, assertTimeZone, localDay, maybeKeepPlainArchiveDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
   type ArchiveChannel, type DayIndexEntry,
 } from './archive-day.ts';
 
@@ -139,6 +139,8 @@ export interface ArchiveReader {
 
 export interface ArchiveHeld { code: string; message: string }
 
+export { ARCHIVE_PROJECTION_VERSION };
+
 export interface ArchiveLedgerEntry {
   source_id: string;
   harness: string;
@@ -155,6 +157,12 @@ export interface ArchiveLedgerEntry {
   source?: string;
   /** Version of the redaction rules (built-in detectors and the user's patterns) the day was written under; backfill re-checks a day written under other rules. */
   redaction?: string;
+  /** True when every turn on this day scrubbed to harness boilerplate (no page written). */
+  noise?: true;
+  /** Archive projection version written for this day (enables paginated --reproject backfill). */
+  projection?: number;
+  /** Hash of the effective readable_by ACL written for this day. */
+  acl?: string;
   held?: ArchiveHeld;
   /** A write the coordinator accepted and has not published: its request ids and the content hash it carries. */
   pending?: { requests: string[]; hash: string; complete: boolean };
@@ -734,70 +742,52 @@ export async function runTranscriptArchive(engine: BrainEngine, opts: ArchiveRun
   }
 }
 
-/** Keep pre-upgrade archive hash when only speaker_owner or cron_job frontmatter stamps changed (GST-3216 / GST-5464). */
-function maybeKeepPlainArchiveDay(
-  beforeHash: string | undefined,
-  dayInput: Parameters<typeof renderArchiveDay>[0],
-  rendered: ReturnType<typeof renderArchiveDay>,
-  contentHash: string,
-): { rendered: ReturnType<typeof renderArchiveDay>; contentHash: string } {
-  const hasOwner = rendered.parts.some(p => p.frontmatter[SPEAKER_OWNER_KEY]);
-  const hasCron = Boolean(dayInput.channel?.verified && dayInput.channel?.cronJob);
-  if (!beforeHash || beforeHash === contentHash || (!hasOwner && !hasCron)) return { rendered, contentHash };
-  const variants = [
-    ...(hasCron ? [{ omitCronJobStamp: true as const }] : []),
-    ...(hasOwner ? [{ owner: undefined }] : []),
-    ...(hasCron && hasOwner ? [{ owner: undefined, omitCronJobStamp: true as const }] : []),
-  ];
-  for (const v of variants) {
-    const plain = renderArchiveDay({ ...dayInput, ...v });
-    const plainHash = sha256(plain.parts.map(p => p.content).join('\u0000'));
-    if (plainHash === beforeHash) { Object.assign(dayInput, v); return { rendered: plain, contentHash: plainHash }; }
-  }
-  return { rendered, contentHash };
-}
 
-async function shouldSkipClosedUnchangedDay(
-  engine: BrainEngine,
-  sourceId: string,
-  before: ArchiveLedgerEntry | undefined,
-  complete: boolean,
-  sourceSig: string,
-  redactionVersion: string,
-  reproject: boolean | undefined,
-  embedLive: boolean,
-  outcome: ArchiveDayOutcome,
-  embedSlugs: Set<string>,
-): Promise<boolean> {
-  if (
-    reproject ||
-    !complete ||
-    before?.complete !== true ||
-    !before.hash ||
-    before.held ||
-    before.source !== sourceSig ||
-    before.redaction !== redactionVersion ||
-    (before.slug && !(await pageExists(engine, sourceId, before.slug)))
-  ) {
-    return false;
-  }
-  outcome.status = 'unchanged';
-  if (before.slug) outcome.slug = before.slug;
-  if (before.parts !== undefined) outcome.parts = before.parts;
-  if (before.messages !== undefined) outcome.messages = before.messages;
-  if (embedLive && before.slug) {
-    for (let p = 1; p <= (before.parts ?? 1); p++) {
-      embedSlugs.add(p === 1 ? before.slug : before.slug + '-p' + p);
-    }
+
+function canPrefilterBackfillDay(opts: {
+  reproject?: boolean;
+  done: ArchiveLedgerEntry | undefined;
+  day: string;
+  today: string;
+  sig: string | undefined;
+  redactionVersion: string;
+  hasOtherChangedDay: boolean;
+  privacy: Privacy;
+  sharedGroups: Set<string> | null;
+  harness: TranscriptFormat;
+  conversationKey: string;
+}): boolean {
+  const { reproject, done, day, today, sig, redactionVersion, hasOtherChangedDay, privacy, sharedGroups, harness, conversationKey } = opts;
+  if (!done || (!done.hash && !done.noise) || done.held || !done.complete || day >= today || !sig) return false;
+  if (done.source !== sig || done.redaction !== redactionVersion) return false;
+  if (hasOtherChangedDay) return false;
+  if (reproject && done.projection !== ARCHIVE_PROJECTION_VERSION) return false;
+  if (privacy.shared) {
+    const ownerOnlyAcl = aclSignature([privacy.owner!]);
+    if (done.acl !== ownerOnlyAcl) return false;
+    if (sharedGroups?.has(archiveGroupPrincipal(harness, conversationKey))) return false;
   }
   return true;
 }
 
-function recordAllNoiseOutcome(
-  before: ArchiveLedgerEntry | undefined,
-  rendered: ReturnType<typeof renderArchiveDay>,
-  outcome: ArchiveDayOutcome,
-): void {
+async function handleAllNoiseDay(opts: {
+  engine: BrainEngine;
+  sourceId: string;
+  harness: TranscriptFormat;
+  hash: string;
+  complete: boolean;
+  ids: string[];
+  sourceSig: string;
+  redactionVersion: string;
+  aclSig: string;
+  reproject?: boolean;
+  dryRun: boolean;
+  before: ArchiveLedgerEntry | undefined;
+  rendered: ReturnType<typeof renderArchiveDay>;
+  outcome: ArchiveDayOutcome;
+  ledger: Map<string, ArchiveLedgerEntry>;
+}): Promise<void> {
+  const { engine, sourceId, harness, hash, complete, ids, sourceSig, redactionVersion, aclSig, reproject, dryRun, before, rendered, outcome, ledger } = opts;
   if (before?.hash) {
     outcome.status = 'kept';
     if (before.slug) outcome.slug = before.slug;
@@ -806,11 +796,45 @@ function recordAllNoiseOutcome(
     outcome.message = 'every message on this day scrubbed to harness boilerplate; the existing archived page is kept';
     return;
   }
+  if (
+    before?.noise === true &&
+    before.complete &&
+    !before.held &&
+    before.source === sourceSig &&
+    before.redaction === redactionVersion &&
+    (!reproject || before.projection === ARCHIVE_PROJECTION_VERSION)
+  ) {
+    outcome.status = 'unchanged';
+    outcome.slug = before.slug ?? rendered.baseSlug;
+    outcome.parts = 0;
+    outcome.messages = 0;
+    return;
+  }
   outcome.status = 'skipped_noise';
   outcome.slug = rendered.baseSlug;
   outcome.parts = 0;
   outcome.messages = 0;
   outcome.redactions = Object.values(rendered.redactions ?? {}).reduce((a, b) => a + b, 0);
+  if (!dryRun) {
+    const entry: ArchiveLedgerEntry = {
+      source_id: sourceId,
+      harness,
+      conversation_key_hash: hash,
+      day: outcome.day,
+      complete,
+      slug: rendered.baseSlug,
+      parts: 0,
+      messages: 0,
+      ids,
+      source: sourceSig,
+      redaction: redactionVersion,
+      noise: true,
+      projection: ARCHIVE_PROJECTION_VERSION,
+      acl: aclSig,
+    };
+    await writeLedger(engine, entry);
+    ledger.set(harness + '.' + hash + '.' + outcome.day, entry);
+  }
 }
 
 async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { enabled: boolean; sourceId: string; privacy: Privacy; signal?: AbortSignal }): Promise<ArchiveRunResult> {
@@ -885,11 +909,17 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const legacy = await legacyCovered(engine, await configuredSource(engine, opts.sourceId));
   const covered = (harness: string, day: string) => legacy.has(harness + '.' + day) || legacy.has('*.' + day);
 
+  const sharedGroups = privacy.shared && opts.mode === 'backfill' ? new Set((await listGroups(engine)).map(g => g.id)) : null;
   interface Item { entry: ArchiveScanEntry; hash: string; days: string[] }
   const items: Item[] = [];
   const allDays = new Set<string>();
   for (const entry of scanned) {
     const hash = transcriptFullId(entry.conversationKey);
+    const hasOtherChangedDay = opts.mode === 'backfill' && entry.days.some(d => {
+      const s = entry.dayIds?.[d] ? daySignature(entry.dayIds[d]!) : undefined;
+      const prev = ledger.get(entry.harness + '.' + hash + '.' + d);
+      return !s || !prev || prev.source !== s;
+    });
     const live: string[] = [];
     for (const day of entry.days.filter(d => d >= from && d <= to)) {
       if (covered(entry.harness, day)) {
@@ -899,7 +929,10 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       }
       const done = ledger.get(entry.harness + '.' + hash + '.' + day);
       const sig = entry.dayIds?.[day] ? daySignature(entry.dayIds[day]!) : undefined;
-      if (!opts.reproject && opts.mode === 'backfill' && done?.hash && !done.held && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) { result.unchanged++; continue; }
+      if (opts.mode === 'backfill' && canPrefilterBackfillDay({
+        reproject: opts.reproject, done, day, today, sig, redactionVersion, hasOtherChangedDay,
+        privacy, sharedGroups, harness: entry.harness, conversationKey: entry.conversationKey,
+      })) { result.unchanged++; continue; }
       live.push(day);
       allDays.add(day);
     }
@@ -988,9 +1021,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const ids = [...new Set(slice.indexes.map(i => archiveMessageId(raw[i]!)))];
       const before = prior(outcome.day);
       const sourceSig = daySignature(ids);
-      if (await shouldSkipClosedUnchangedDay(engine, sourceId, before, complete, sourceSig, redactionVersion, opts.reproject, embedLive, outcome, embedSlugs)) {
-        continue;
-      }
+      const aclSig = aclSignature(readableBy);
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
       const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
@@ -999,21 +1030,23 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
         scrubberMode,
       };
+      const preserveClosedPreProjection = !opts.reproject && complete && before?.complete === true && Boolean(before.hash) && !before.held && before.projection !== ARCHIVE_PROJECTION_VERSION;
       let rendered = renderArchiveDay(dayInput);
+      let contentHash = rendered.parts.length > 0 ? sha256(rendered.parts.map(p => p.content).join('\u0000')) : '';
+      // GST-3216 / GST-6366: keep pre-upgrade hash when only speaker_owner, cron_job, or closed-day PR-1 projection changed.
+      ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash, preserveClosedPreProjection));
       if (rendered.allNoise || rendered.parts.length === 0) {
-        recordAllNoiseOutcome(before, rendered, outcome);
+        await handleAllNoiseDay({
+          engine, sourceId, harness: conv.harness, hash, complete, ids, sourceSig, redactionVersion, aclSig,
+          reproject: opts.reproject, dryRun, before, rendered, outcome, ledger,
+        });
         continue;
       }
-      let contentHash = sha256(rendered.parts.map(p => p.content).join('\u0000'));
       Object.assign(outcome, {
         slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages,
         redactions: Object.values((rendered.parts[0]!.frontmatter.transcript_archive as { redactions: Record<string, number> }).redactions).reduce((a, b) => a + b, 0),
         ...(readableBy ? { readable_by: readableBy } : {}),
       });
-      // GST-3216: a day archived before speaker_owner existed gets the marker only on a write it needs anyway; adding
-      // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
-      // stored Google and iMessage connector pages, not archived transcript days).
-      ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
       const allowMutableRewrite = conv.harness === 'gemini-cli' && (conv.session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse === true;
       const lost = !allowMutableRewrite && (before?.ids ? before.ids.some(id => !ids.includes(id)) : (before?.messages ?? 0) > slice.messages.length);
       if (before?.hash && lost) {
@@ -1051,7 +1084,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         parts: rendered.parts,
         harness: conv.harness,
         ...(redacted.session.meta.raw ? { raw: redacted.session.meta.raw } : {}),
-        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: daySignature(ids), redaction: redactionVersion },
+        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: sourceSig, redaction: redactionVersion, ...(scrubberMode === 'on' ? { projection: ARCHIVE_PROJECTION_VERSION } : {}), acl: aclSig },
         hold,
         staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
       });

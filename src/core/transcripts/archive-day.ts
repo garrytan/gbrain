@@ -156,6 +156,8 @@ export interface ArchiveDayInput {
   owner?: SpeakerOwnerStamp;
   /** Hash-stability flag: omit cron_job frontmatter stamp when checking pre-upgrade ledger hashes. */
   omitCronJobStamp?: boolean;
+  /** Hash-stability flag: omit ## Session Takeaway when checking pre-PR-1 closed-day ledger hashes. */
+  omitTakeaway?: boolean;
   /** Optional user redaction patterns applied alongside built-in secret rules to cron_job metadata. */
   redactionPatterns?: readonly ImportRedactionPattern[];
   /** Archive-lane boilerplate scrubber mode (GST-6366, A1): scrubs only when === 'on'. */
@@ -181,7 +183,7 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
 
   // Filter already-redacted coding signals strictly to this local day, and fold signal/cwd redactions into redactionCounts
   // BEFORE scrubbing/truncation so the day's redaction receipt stays complete.
-  const daySignals = filterSignalsForDay(redacted.session.codingSignals, day, input.timezone);
+  const daySignals = input.omitTakeaway ? [] : filterSignalsForDay(redacted.session.codingSignals, day, input.timezone);
   const extraRedactionParts: string[] = [];
   if (!input.omitCronJobStamp && safeCronJob) extraRedactionParts.push(safeCronJob);
   if (daySignals.length > 0) {
@@ -257,6 +259,52 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
 }
 
 export interface DayIndexEntry { slug: string; harness: string; messages: number }
+
+/** Current archive projection format (v2 = GST-6366 boilerplate scrubbing + Session Takeaway). */
+export const ARCHIVE_PROJECTION_VERSION = 2;
+
+export function aclSignature(readableBy: string[] | undefined): string {
+  return createHash('sha256').update(JSON.stringify(readableBy ?? null)).digest('hex');
+}
+
+/**
+ * Keep pre-upgrade archive hash when only speaker_owner, cron_job, or PR-1 projection
+ * (scrub + Session Takeaway on an already-closed day without --reproject) changed.
+ * Always evaluates against the FRESH redacted session and FRESH readable_by so new
+ * cross-day secret echo redactions or ACL changes still trigger a rewrite immediately.
+ */
+export function maybeKeepPlainArchiveDay(
+  beforeHash: string | undefined,
+  dayInput: ArchiveDayInput,
+  rendered: ArchiveDayRender,
+  contentHash: string,
+  preserveClosedPreProjection = false,
+): { rendered: ArchiveDayRender; contentHash: string } {
+  const hasOwner = rendered.parts.some(p => p.frontmatter[SPEAKER_OWNER_KEY]) || Boolean(dayInput.owner?.member);
+  const hasCron = Boolean(dayInput.channel?.verified && dayInput.channel?.cronJob);
+  if (!beforeHash || (beforeHash === contentHash && !rendered.allNoise) || (!hasOwner && !hasCron && !preserveClosedPreProjection)) {
+    return { rendered, contentHash };
+  }
+  const baseVariants: Array<Partial<ArchiveDayInput>> = [
+    {},
+    ...(hasCron ? [{ omitCronJobStamp: true as const }] : []),
+    ...(hasOwner ? [{ owner: undefined }] : []),
+    ...(hasCron && hasOwner ? [{ owner: undefined, omitCronJobStamp: true as const }] : []),
+  ];
+  const variants: Array<Partial<ArchiveDayInput>> = [
+    ...baseVariants.slice(1),
+    ...(preserveClosedPreProjection
+      ? baseVariants.map(v => ({ ...v, scrubberMode: 'off' as const, omitTakeaway: true as const }))
+      : []),
+  ];
+  for (const v of variants) {
+    const plain = renderArchiveDay({ ...dayInput, ...v });
+    if (plain.allNoise || plain.parts.length === 0) continue;
+    const plainHash = createHash('sha256').update(plain.parts.map(p => p.content).join('\u0000')).digest('hex');
+    if (plainHash === beforeHash) { Object.assign(dayInput, v); return { rendered: plain, contentHash: plainHash }; }
+  }
+  return { rendered, contentHash };
+}
 
 /** conversations/days/<day>: the day's conversation pages with message counts, so a dated question has one place to land. */
 export function renderDayIndex(day: string, timezone: string, entries: readonly DayIndexEntry[], readableBy?: string[]): RenderedPart {
