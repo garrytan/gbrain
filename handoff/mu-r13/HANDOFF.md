@@ -182,3 +182,10 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
 ## CORRECTION: segment_read_failed is a Unit B regression, not pre-existing
 - Clean re-runs (PGLite, separate worktree): 5/0 at f1c7ce9be9, b4bebcff9e, 4a2708bb68, trunk 52cfac9222, master b102b1934d. First failing commit 1782148e6b (C3-5 fix). The earlier "fails at f1c7ce9be9" bisect was wrong.
 - Cause: withoutHiddenCitationChunks drops every chunk of a segmented page when its segment read throws (fail closed), so assemble_evidence returns no block. DECISION sent.
+
+## SRF ruling A (05:42 UTC): STOPPED at the tiling precondition, DECISION sent
+Probe (PGLite, 1.45 MB page: 4 truth segments + 1 timeline segment, 471 chunk rows):
+- Truth chunks overlap (up to ~400 bytes; 280 overlaps) and skip 1-byte separators (167 gaps, max 1 byte). 56 chunk_texts are 1 byte shorter than their span.
+- No stored projection length: the last truth chunk ends past static_proj_bytes (278163 > 266923), so a segment's end cannot be checked.
+- A truth segment whose projection is empty (static_proj_bytes 0, 415 KB raw) has no chunks. 20 fenced_code chunks carry no span.
+- The timeline segment ends exactly at static_proj_bytes. chunk_index is contiguous 0..470 over all sources.
