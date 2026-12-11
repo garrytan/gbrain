@@ -6,23 +6,25 @@
  *    claim limits the check to its write source before any read; the read runs under the caller's member claim; and
  *    lockPageKeys holds only when every key of the claimed slug names a live page.
  * 2. Fails on: a check that takes the source from the first object argument (a hostile PageInput chooses it), one that
- *    probes a source outside the member claim (an existence oracle), one that probes for a read, or one that checks
+ *    probes a source outside the member claim (an existence oracle), one that reads without the caller's remote mark,
+ *    one that probes for a read, or one that checks
  *    only the first lock key, one that takes an empty source id as a source, or one that accepts a page read back from
  *    another source than the one it asked.
  * 3. Seam: the engine's readPageSnapshot, replaced by a recorder over a fixed set of live rows.
  */
 import { describe, expect, test } from 'bun:test';
 import { currentMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
+import { isRemoteCaller } from '../src/core/remote-caller.ts';
 import { storedSlugClaimHolds } from '../src/core/rust-engine/served/stored-slug-claim.ts';
 
 /** Live rows by source: 'Notes/Cap' lives in default only. */
 const LIVE: Record<string, string[]> = { default: ['Notes/Cap'], team: [] };
 
 function recorder() {
-  const reads: Array<{ slug: string; sourceId: string; claim: MemberClaim | null }> = [];
+  const reads: Array<{ slug: string; sourceId: string; claim: MemberClaim | null; remote: boolean }> = [];
   const engine = {
     async readPageSnapshot(slug: string, opts: { sourceId: string }) {
-      reads.push({ slug, sourceId: opts.sourceId, claim: currentMemberClaim() });
+      reads.push({ slug, sourceId: opts.sourceId, claim: currentMemberClaim(), remote: isRemoteCaller() });
       return LIVE[opts.sourceId]?.includes(slug) ? { page: { slug, deleted_at: null, source_id: opts.sourceId } } : null;
     },
   };
@@ -77,7 +79,7 @@ describe('the stored-slug claim check', () => {
     });
   });
 
-  test('a member claim limits the check to its write source before any read, and the read runs under the claim', async () => {
+  test('a member claim limits the check to its write source before any read, and the read runs under the claim and the caller\'s remote mark', async () => {
     const ctx = { access: null, claim: teamOnly, remote: true };
     expect({
       'ungranted source, page exists': await check('putPage', ['Notes/Cap', page, { sourceId: 'default' }], ctx),
@@ -90,7 +92,11 @@ describe('the stored-slug claim check', () => {
     });
     const { engine, reads } = recorder();
     await storedSlugClaimHolds(engine, 'putPage', 'Notes/Cap', ['Notes/Cap', page, { sourceId: 'team' }], ctx);
-    expect(reads.map(r => r.claim)).toEqual([teamOnly]);
+    expect(reads.map(r => ({ claim: r.claim, remote: r.remote }))).toEqual([{ claim: teamOnly, remote: true }]);
+    // A trusted local caller reads with no remote mark, so the mark comes from the caller, not from the check.
+    const local = recorder();
+    await storedSlugClaimHolds(local.engine, 'putPage', 'Notes/Cap', ['Notes/Cap', page, { sourceId: 'default' }], entitled);
+    expect(local.reads.map(r => r.remote)).toEqual([false]);
   });
 
   test('a source must be named (no empty id), and the page read must come back from that source', async () => {
