@@ -8,6 +8,7 @@ import { claimWorktree, getWorktreeBinding, readPersistenceBrain } from '../pers
 import { unboundBindCommand } from '../persistence/unbound-source.ts';
 import { activateSharedSkillPersistence } from '../persistence/skill-activation.ts';
 import { checkedContentRoot, existingAncestor, resolvedPath } from './setup-files.ts';
+import { sameRootIdentity, serializeFilesystemId, type RootFilesystemIdentity } from './receipt-root.ts';
 import { DEFAULT_SHARED_PACK_ID, packagedSharedSkillPolicy, packagedSharedSkills } from './setup-bundle.ts';
 import { publicationEnabled, setSharedSkillPolicy } from './policy.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -42,7 +43,7 @@ export interface SharedContentReceipt {
   stage: 'root' | 'owner' | 'pack' | 'complete';
   pending_actions: string[];
   owned_root: boolean;
-  root_identity?: { device: number; inode: number };
+  root_identity?: RootFilesystemIdentity;
   fresh_root_activation?: boolean;
 }
 
@@ -172,12 +173,13 @@ export async function setupSharedBrainContent(ctx: OperationContext, options: Sh
       `${root} already has files. Pass --content-root a new or empty directory, or register that directory as a source with gbrain sources add.`);
   }
   if (prior?.owned_root && existed) {
-    const stat = statSync(root);
-    if (prior.root_identity ? prior.root_identity.device !== stat.dev || prior.root_identity.inode !== stat.ino : readdirSync(root).length > 0) {
+    const stat = statSync(root, { bigint: true });
+    const currentIdentity: RootFilesystemIdentity = { device: serializeFilesystemId(stat.dev), inode: serializeFilesystemId(stat.ino) };
+    if (prior.root_identity ? !sameRootIdentity(prior.root_identity, currentIdentity) : readdirSync(root).length > 0) {
       throw opError('local_conflict', 'The owned root changed or gained unverified files after setup was interrupted.',
         `${root} was replaced or gained files after content setup was interrupted, so setup stopped. Ask the user whether those files belong there before resuming gbrain init.`);
     }
-    receipt.root_identity = { device: stat.dev, inode: stat.ino };
+    receipt.root_identity = currentIdentity;
   }
   if (options.dryRun) {
     receipt.status = 'planned';
@@ -197,8 +199,8 @@ export async function setupSharedBrainContent(ctx: OperationContext, options: Sh
     mkdirSync(root, { mode: 0o700 });
   }
   if (receipt.owned_root) {
-    const stat = statSync(root);
-    receipt.root_identity = { device: stat.dev, inode: stat.ino };
+    const stat = statSync(root, { bigint: true });
+    receipt.root_identity = { device: serializeFilesystemId(stat.dev), inode: serializeFilesystemId(stat.ino) };
     await saveContentReceipt(ctx, receipt);
   }
   if (options.git === 'init' && receipt.repository_kind !== 'git') {

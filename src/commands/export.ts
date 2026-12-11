@@ -3,7 +3,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { scannerSlugRootMode } from '../core/write-through.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
-import { loadStorageConfig, isDbOnly } from '../core/storage-config.ts';
+import { DERIVE_PHASE_DB_ONLY_DEFAULTS, loadStorageConfig, isDbOnly, isNeverFiledDerivedPage } from '../core/storage-config.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
 import { ALL_SOURCES, assertValidSourceId } from '../core/source-id.ts';
 import { resolveRestoreTarget, restoreFilePath } from '../core/restore-target.ts';
@@ -115,7 +115,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
       if (Date.now() - started > EXPORT_SNAPSHOT_MS + streamedBytes / EXPORT_STREAM_BYTES_PER_MS) throw new Error('Export snapshot time limit reached. Select a smaller scope with --source, --type or --slug-prefix.');
     };
     await engine.transaction(async tx => {
-      await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      await tx.beginSnapshotRead({ readOnly: true });
       await tx.executeRaw('SET LOCAL statement_timeout = 60000');
       let source = requested ? await resolveSourceId(tx, requested) : undefined;
       let repo = explicitRepo;
@@ -131,12 +131,41 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
         for (const batchSource of new Set(batch.map(key => key.source_id))) {
           checkDeadline();
           const withdrawals = await readExportWithdrawals(tx, batchSource);
-          for (const key of batch.filter(key => key.source_id === batchSource)) {
+          const sourceKeys = batch.filter(key => key.source_id === batchSource);
+          const neverFiledDerivedIds = new Set<string>();
+          if (restoreOnly && storage && repo) {
+            const derivedCandidates = sourceKeys.filter(
+              key => isDbOnly(key.slug, storage)
+                && !key.source_path
+                && DERIVE_PHASE_DB_ONLY_DEFAULTS.some(prefix => key.slug.startsWith(prefix)),
+            );
+            if (derivedCandidates.length > 0) {
+              if (tx.kind === 'rust') {
+                for (const key of derivedCandidates) {
+                  const recorded = await tx.getPage(key.slug, { sourceId: key.source_id });
+                  if (recorded && isNeverFiledDerivedPage(key.slug, recorded)) neverFiledDerivedIds.add(key.id);
+                }
+              } else {
+                const rows = await tx.executeRaw<{ id: string }>(
+                  `SELECT id::text FROM pages
+                    WHERE id = ANY($1::bigint[])
+                      AND deleted_at IS NULL
+                      AND COALESCE(source_path, '') = ''
+                      AND COALESCE(source_uri, '') = ''
+                      AND COALESCE(withheld_source_path, '') = ''`,
+                  [derivedCandidates.map(key => key.id)],
+                );
+                for (const row of rows) neverFiledDerivedIds.add(String(row.id));
+              }
+            }
+          }
+          for (const key of sourceKeys) {
             checkDeadline();
             assertValidSourceId(key.source_id);
             const target = exportPagePath(key.slug, Number(key.raw_count) > 0);
             if (restoreOnly && storage && repo) {
               if (!isDbOnly(key.slug, storage)) continue;
+              if (neverFiledDerivedIds.has(key.id)) continue;
               if (existsSync(nativeFileTarget(repo, restoreFilePath(repo, key.slug, key.source_path, Number(key.source_path_bytes), await scannerSlugRootMode(tx, batchSource, repo))))) continue;
             }
             if (Number(key.bytes) > (key.segmented ? segmentedLimit : EXPORT_PAYLOAD_LIMIT)) throw new Error('Export page payload limit exceeded. No destination output was published.');

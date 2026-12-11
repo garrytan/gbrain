@@ -12,7 +12,7 @@
  *   gbrain publish <page-path> --title "Custom Title"  # override title
  */
 
-import { readFileSync, writeFileSync, mkdirSync, realpathSync, statSync } from 'fs';
+import { readFileSync, writeFileSync, mkdirSync, realpathSync, statSync, type BigIntStats } from 'fs';
 import { randomBytes, randomInt, createCipheriv, createDecipheriv, pbkdf2Sync } from 'crypto';
 import { dirname, basename } from 'path';
 import { frontmatterBodyOffset, validatorFrontmatterFence } from '../core/markdown.ts';
@@ -624,12 +624,16 @@ ${contentScript}
  * (a symlink, a hard link, a case variant on a case-insensitive filesystem), else the same name in the page's real
  * parent folder. Checked before anything is written.
  */
-function refuseOutOverPage(inputPath: string, outPath: string): void {
-  const page = statSync(inputPath);
+export function refuseOutOverPage(
+  inputPath: string,
+  outPath: string,
+  stat: (path: string) => Pick<BigIntStats, 'dev' | 'ino'> = path => statSync(path, { bigint: true }),
+): void {
+  const page = stat(inputPath);
   const pageReal = realpathSync(inputPath);
   let same = false;
   try {
-    const out = statSync(outPath);
+    const out = stat(outPath);
     same = realpathSync(outPath) === pageReal || (out.dev === page.dev && out.ino === page.ino);
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;

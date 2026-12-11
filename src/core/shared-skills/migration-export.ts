@@ -18,6 +18,7 @@ import { assertExportProjectionRoundtrip } from './migration-projection.ts';
 import { registerLocalWriter } from '../persistence/identity.ts';
 import { checkedContentRoot, sameInventory, setupHash } from './setup-files.ts';
 import { installPackagedSharedSkills } from './setup.ts';
+import { sameRootIdentity, serializeFilesystemId, type RootFilesystemIdentity } from './receipt-root.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { slugifyPath } from '../sync.ts';
@@ -51,7 +52,7 @@ export interface DatabaseContentExportReceipt {
   pages: number;
   conflicts: Array<{ slug: string; reason: string }>;
   pending_actions: string[];
-  root_identity?: { device: number; inode: number };
+  root_identity?: RootFilesystemIdentity;
   schema_policy?: { schema: ApprovedSchemaIdentity; source_config_sha256: string };
   /** #8528: roots an earlier attempt of this checkpoint filled before it moved; gbrain no longer manages them. */
   earlier_roots?: string[];
@@ -310,12 +311,13 @@ export async function exportDatabaseContent(ctx: OperationContext, options: Data
       flushTopologyDirectory(dirname(root));
     }
     verifyFiles(root, hashes, receipt.stage === 'inventory');
-    const stat = statSync(root);
-    if (receipt.root_identity && (receipt.root_identity.device !== stat.dev || receipt.root_identity.inode !== stat.ino)) {
+    const stat = statSync(root, { bigint: true });
+    const currentIdentity: RootFilesystemIdentity = { device: serializeFilesystemId(stat.dev), inode: serializeFilesystemId(stat.ino) };
+    if (receipt.root_identity && !sameRootIdentity(receipt.root_identity, currentIdentity)) {
       throw opError('local_conflict', 'The exported root was replaced after validation.',
         `${root} is a different directory from the one the export validated, so nothing was bound. Restore the validated directory, or ask the user how to proceed.`);
     }
-    receipt.root_identity = { device: stat.dev, inode: stat.ino };
+    receipt.root_identity = currentIdentity;
     receipt.stage = 'exported'; receipt.status = 'action_required';
     await ctx.engine.setConfig(key, JSON.stringify(receipt));
     await assertPackagedSkillSource(ctx.engine, options.sourceId);

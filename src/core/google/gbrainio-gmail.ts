@@ -294,9 +294,12 @@ export class GbrainioGmailReader {
       if (state === 'draft') labelIds.push('DRAFT');
       const internalDateMs = Date.parse(str(row.received_at) || str(row.date)) || 0;
       const fromRaw = str(row.from);
-      let bodyText = trimQuotedReply(truncateUtf8(str(row.body), cap * 4));
+      const rawBody = str(row.body);
+      let bodyText = trimQuotedReply(truncateUtf8(rawBody, cap * 4));
+      const bodyTruncated = rawBody.length > cap * 4 || bodyText.length > cap;
       if (bodyText.length > cap) bodyText = truncateUtf8(bodyText, cap) + '\n[truncated]';
-      if (row.omitted === true && !bodyText) bodyText = '_message omitted by gbrain.io (conversation cut to fit)_';
+      const omitted = row.omitted === true;
+      if (omitted && !bodyText) bodyText = '_message omitted by gbrain.io (conversation cut to fit)_';
       const attachments = Array.isArray(row.attachments) ? (row.attachments as Array<Record<string, unknown>>) : null;
       const calendar = str(row.body_mime_type).toLowerCase().startsWith('text/calendar')
         || (attachments ?? []).some((a) => str(a.mime_type ?? a.mimeType).toLowerCase().startsWith('text/calendar'));
@@ -317,6 +320,8 @@ export class GbrainioGmailReader {
         replyTo: splitAddressList(str(row.reply_to)),
         calendarMethod: calendar ? '' : null,
         bodyText,
+        ...(bodyTruncated ? { bodyTruncated: true } : {}),
+        ...(omitted ? { omitted: true } : {}),
         attachmentInspection: inspectAttachments(attachments, account, id, index),
       };
     });

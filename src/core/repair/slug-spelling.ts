@@ -34,7 +34,7 @@
  * says `managed_remedy_unavailable` and an apply refuses with it; the message says a person is needed and names no repair command.
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, statSync, type BigIntStats } from 'node:fs';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
@@ -185,8 +185,12 @@ export function managedRemedyRefusal(sourceId: string): OperationError {
 }
 
 /** Whether `a` and `b` name the same file (a case-insensitive file system maps two spellings to one file). */
-function sameFile(a: string, b: string): boolean {
-  try { const x = statSync(a), y = statSync(b); return x.ino === y.ino && x.dev === y.dev; } catch { return false; }
+export function sameFile(
+  a: string,
+  b: string,
+  stat: (path: string) => Pick<BigIntStats, 'dev' | 'ino'> = path => statSync(path, { bigint: true }),
+): boolean {
+  try { const x = stat(a), y = stat(b); return x.ino === y.ino && x.dev === y.dev; } catch { return false; }
 }
 
 const isFile = (path: string): boolean => { try { return statSync(path).isFile(); } catch { return false; } };
