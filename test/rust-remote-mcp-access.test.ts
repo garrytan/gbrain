@@ -493,12 +493,28 @@ describe('remote MCP access on a Rust engine', () => {
     const pgAliceTimeline = await call(pg, 'get_timeline', { slug: ALICE_PAGE.slug }, { transport: 'http', auth: httpAuth('pglite', 'alice') });
     expect(text(pgAliceTimeline)).toContain(ALICE_PAGE.canary);
     const bobDenies: Array<[typeof ALICE_PAGE, string]> = [[ALICE_PAGE, 'readable_by'], [PRIVATE_PAGE, 'private'], [RULED, 'folder_ruled']];
+    let identical = 0;
+    const rustStops: Record<string, number> = {};
     for (const [page, kind] of bobDenies) {
       const rustOut = await call(rust, 'get_timeline', { slug: page.slug }, { transport: 'http', auth: httpAuth('rust', 'bob') });
       const pgOut = await call(pg, 'get_timeline', { slug: page.slug }, { transport: 'http', auth: httpAuth('pglite', 'bob') });
+      expect({ kind, canary: text(pgOut).includes(page.canary) }).toEqual({ kind, canary: false });
       expect({ kind, canary: text(rustOut).includes(page.canary) }).toEqual({ kind, canary: false });
-      expect(text(pgOut)).not.toContain(page.canary);
+      // Byte-identical when both engines answer; where the Rust engine stops, the exact named stop is pinned and
+      // counted, so a change in either direction (a new answer, a different gap) fails this test.
+      if (codeOf(rustOut) === '') {
+        expect(strip(body(rustOut))).toEqual(strip(body(pgOut)));
+        identical++;
+      } else {
+        expect(codeOf(rustOut)).toBe('engine_capability_missing');
+        expect(text(rustOut)).toContain('readRowTrustRows');
+        rustStops[kind] = (rustStops[kind] ?? 0) + 1;
+      }
     }
+    // The pinned tally for the three deny reads: all three compare byte-identical today (each engine's empty
+    // timeline answer). The readRowTrustRows gap would stop a read with entries to stamp; if it ever bites one
+    // of these, the stop moves into rustStops and this line goes red, naming the change.
+    expect({ identical, rustStops }).toEqual({ identical: 3, rustStops: {} });
     // The Rust store refuses the same remote read today: the snapshot itself serves (the record is judged), and the
     // get_page op then stops at its first raw-SQL statement (the product gap in the header comment).
     const rustRead = await call(rust, 'get_page', { slug: RULED.slug }, { transport: 'http', auth: httpAuth('rust', 'alice') });
