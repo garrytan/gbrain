@@ -4,6 +4,7 @@
  */
 import type { SqlExecutor } from './executor.ts';
 import { refuseAborted } from './abort-aware.ts';
+import { readDeadline, readDeadlineSignal } from '../read-deadline.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import * as a2 from './part7b-74-a2.ts';
 import * as repairApplies from './repair-applies.ts';
@@ -14,20 +15,25 @@ export class Part7b74A2SqlMembers {
   /** Postgres only: engineSql whose statement a read-only session default refused (25006) runs once more in BEGIN READ WRITE, as executeRaw's did (#7183). */
   declare private readonly autocommitSql?: SqlExecutor;
   protected get _part7b74a2Sql() { return refuseAborted(this.autocommitSql ?? this.engineSql); }
-  /** master's `db.executeRaw` for these reads, still guarded for abort refusal (a wrapper, so the generic `<R>` survives). */
-  private get a2Raw(): EngineRawRead {
-    const exec = this._part7b74a2Sql;
-    return (<R = Record<string, unknown>>(sql: string, params?: unknown[]) => exec.executeRaw<R>(sql, params)) as EngineRawRead;
+  /**
+   * master's `db.executeRaw` for these reads, still guarded for abort refusal. On Postgres, under a read deadline (a doctor check's
+   * statement deadline), the read runs through `preparationRead` as master's deadline-bound executeRaw did, so the server ends it at the deadline.
+   */
+  private a2Read<T>(read: (raw: EngineRawRead) => Promise<T>): Promise<T> {
+    const run = (exec: SqlExecutor) => read((<R = Record<string, unknown>>(sql: string, params?: unknown[]) => exec.executeRaw<R>(sql, params)) as EngineRawRead);
+    const engine = this as unknown as { preparationRead?: (fn: (exec: SqlExecutor) => Promise<T>) => Promise<T>; _pageTransaction?: unknown };
+    return engine.preparationRead && !engine._pageTransaction && (readDeadline() !== undefined || readDeadlineSignal())
+      ? engine.preparationRead(exec => run(refuseAborted(exec))) : run(this._part7b74a2Sql);
   }
-  listDuplicateFactRows(sourceIds: string[], excludedSources: string[]) { return a2.listDuplicateFactRows(this.a2Raw, sourceIds, excludedSources); }
-  listExtractorFactsForClassification(sourceIds: string[], slug: string | null) { return a2.listExtractorFactsForClassification(this.a2Raw, sourceIds, slug); }
-  listFactsOnValidDay(sourceId: string, day: string) { return a2.listFactsOnValidDay(this.a2Raw, sourceId, day); }
-  listUnwithdrawnFacts(sourceIds: string[], slug: string | null, fenceKind: string) { return a2.listUnwithdrawnFacts(this.a2Raw, sourceIds, slug, fenceKind); }
-  listOntologyFactCandidates(sourceIds: string[]) { return doctorDerived.listOntologyFactCandidates(this.a2Raw, sourceIds); }
-  readLivePageByPath(sourceId: string, path: string) { return a2.readLivePageByPath(this.a2Raw, sourceId, path); }
-  hasDatabaseOnlyClaim(sourceId: string, entitySlug: string, fact: string) { return repairApplies.hasDatabaseOnlyClaim(this.a2Raw, sourceId, entitySlug, fact); }
-  readSourceCloneRow(sourceId: string) { return repairApplies.readSourceCloneRow(this.a2Raw, sourceId); }
-  listLiveDuplicateRows(sourceId: string, factIds: readonly number[], visibility: string, fingerprint: string) { return repairApplies.listLiveDuplicateRows(this.a2Raw, sourceId, factIds, visibility, fingerprint); }
-  listCommittedRestorePages(sourceIds: readonly string[], slugs: readonly string[], hash: string, requestIds: readonly string[]) { return repairApplies.listCommittedRestorePages(this.a2Raw, sourceIds, slugs, hash, requestIds); }
-  readFactRestorePage(sourceId: string, slug: string) { return a2.readFactRestorePage(this.a2Raw, sourceId, slug); }
+  listDuplicateFactRows(sourceIds: string[], excludedSources: string[]) { return this.a2Read(raw => a2.listDuplicateFactRows(raw, sourceIds, excludedSources)); }
+  listExtractorFactsForClassification(sourceIds: string[], slug: string | null) { return this.a2Read(raw => a2.listExtractorFactsForClassification(raw, sourceIds, slug)); }
+  listFactsOnValidDay(sourceId: string, day: string) { return this.a2Read(raw => a2.listFactsOnValidDay(raw, sourceId, day)); }
+  listUnwithdrawnFacts(sourceIds: string[], slug: string | null, fenceKind: string) { return this.a2Read(raw => a2.listUnwithdrawnFacts(raw, sourceIds, slug, fenceKind)); }
+  listOntologyFactCandidates(sourceIds: string[]) { return this.a2Read(raw => doctorDerived.listOntologyFactCandidates(raw, sourceIds)); }
+  readLivePageByPath(sourceId: string, path: string) { return this.a2Read(raw => a2.readLivePageByPath(raw, sourceId, path)); }
+  hasDatabaseOnlyClaim(sourceId: string, entitySlug: string, fact: string) { return this.a2Read(raw => repairApplies.hasDatabaseOnlyClaim(raw, sourceId, entitySlug, fact)); }
+  readSourceCloneRow(sourceId: string) { return this.a2Read(raw => repairApplies.readSourceCloneRow(raw, sourceId)); }
+  listLiveDuplicateRows(sourceId: string, factIds: readonly number[], visibility: string, fingerprint: string) { return this.a2Read(raw => repairApplies.listLiveDuplicateRows(raw, sourceId, factIds, visibility, fingerprint)); }
+  listCommittedRestorePages(sourceIds: readonly string[], slugs: readonly string[], hash: string, requestIds: readonly string[]) { return this.a2Read(raw => repairApplies.listCommittedRestorePages(raw, sourceIds, slugs, hash, requestIds)); }
+  readFactRestorePage(sourceId: string, slug: string) { return this.a2Read(raw => a2.readFactRestorePage(raw, sourceId, slug)); }
 }

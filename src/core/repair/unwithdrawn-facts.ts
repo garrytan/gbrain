@@ -277,7 +277,7 @@ async function restoreManaged(engine: BrainEngine, page: UnwithdrawnFactsPage, h
  */
 async function restorePageFacts(tx: BrainEngine, page: UnwithdrawnFactsPage): Promise<RestoreResult> {
   const ids = page.facts.map(f => f.id);
-  await tx.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) FOR UPDATE', [page.source_id, ids]);
+  await tx.lockApprovedFacts(page.source_id, ids);
   const live = new Map((await classifyUnwithdrawnFacts(tx, [page.source_id], { slug: page.slug })).map(f => [f.id, f]));
   const result: RestoreResult = { restored: [], changed: [] };
   for (const approved of page.facts) {

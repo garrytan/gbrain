@@ -324,7 +324,7 @@ async function restoreManaged(engine: BrainEngine, config: Parameters<typeof wai
  */
 async function restorePageFacts(tx: BrainEngine, page: ExtractorFactsPage, managed: boolean): Promise<RestoreResult> {
   const ids = page.facts.map(f => f.id);
-  await tx.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) FOR UPDATE', [page.source_id, ids]);
+  await tx.lockApprovedFacts(page.source_id, ids);
   const live = new Map((await classifyExtractorFacts(tx, [page.source_id], { managed, slug: page.slug })).map(f => [f.id, f]));
   const live_page = await tx.readFactRestorePage(page.source_id, page.slug);
   // A page deleted and recreated at the same slug since the preview is another page.
