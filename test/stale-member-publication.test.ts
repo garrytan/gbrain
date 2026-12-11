@@ -26,6 +26,7 @@ import { admitWrite, admitWriteGroupInTransaction, claimNextWrite, getWriteReque
 import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
 import { cancelWriteRequest } from '../src/core/persistence/control.ts';
+import { operations } from '../src/core/operations.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
@@ -253,6 +254,35 @@ for (const kind of testBackends()) {
       journalAdmission: await outcome(() => admitWrite(engine, admission() as never)),
       journalGroupAdmission: await outcome(() => engine.transaction(tx => admitWriteGroupInTransaction(tx, [admission() as never]))),
     }).toEqual({ storedRequest: 'permission_denied', replay: 'permission_denied', journalAdmission: 'permission_denied', journalGroupAdmission: 'permission_denied' });
+  }), 180_000);
+
+  // A write queued by current code records its member, so the fail-closed check above never refuses it: a put_page
+  // queued behind another claim (wait_ms=0, write_pending) publishes when its caller replays it, and so does a
+  // concurrent replay of the same request_id. Both principal kinds: a member-bound token and an unbound OAuth client.
+  test(`a write queued now with wait_ms=0 records its member and publishes on replay, concurrent replay included (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-queued-example';
+    await addMember(engine, ALICE);
+    const tokenAuth = await memberAuth(ALICE);
+    await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, redirect_uris, grant_types, scope, token_endpoint_auth_method, client_id_issued_at, source_id, federated_read)
+      VALUES ('queued-client', 'x', 'queued-client', '{}', '{client_credentials}', 'read write', 'client_secret_post', 0, 'default', '{default}')`);
+    const clientAuth = { token: 'tok-queued', clientId: 'queued-client', principal: { kind: 'oauth_client', id: 'queued-client' }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
+    const putPage = operations.find(o => o.name === 'put_page')!;
+    const content = (title: string) => `---\ntype: note\ntitle: ${title}\n---\n\nA body queued behind another claim and published on replay.`;
+    const results: Record<string, unknown> = {};
+    for (const [name, auth, expected] of [['token', tokenAuth, ALICE], ['oauth', clientAuth, null]] as const) {
+      const ctx = remoteCtx(auth as never);
+      // Another claim holds the head of the queue, so a wait_ms=0 put_page is accepted and left queued.
+      const { row: blocker } = await admitPending('put_page', `notes/blocker-${name}`, { content: content('Blocker') }, tokenAuth);
+      const slug = `notes/queued-now-${name}`;
+      const requestId = randomUUID();
+      const pending = await putPage.handler(ctx, { slug, content: content(slug), request_id: requestId, wait_ms: 0 }).then(() => 'committed', (e: { code?: string }) => e.code);
+      const [stored] = await engine.executeRaw<{ authority: Record<string, unknown> }>("SELECT authority FROM persistence_requests WHERE slug = $1 AND state = 'queued'", [slug]);
+      await engine.executeRaw("UPDATE persistence_requests SET state='cancelled', completed_at=now() WHERE id=$1::uuid", [blocker.id]);
+      const replays = await Promise.all([1, 2].map(() => putPage.handler(ctx, { slug, content: content(slug), request_id: requestId }).then(() => 'committed', (e: { code?: string }) => e.code)));
+      const landed = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+      results[name] = { pending, recordedMember: stored?.authority.admissionMember, replays, landed: landed !== null };
+      expect(results[name]).toEqual({ pending: 'write_pending', recordedMember: expected, replays: ['committed', 'committed'], landed: true });
+    }
   }), 180_000);
 
   // The same rebind for an OAuth client credential (the second principal kind): publication refuses it exactly as a
