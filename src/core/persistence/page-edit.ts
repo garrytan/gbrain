@@ -361,6 +361,10 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
   // targets, angle brackets, ?query tails, .md and display-pipe and source-qualified wikilinks). No second grammar
   // here: only the extractor and its resolvers. A candidate that is not a live page falls to the missing-page rule
   // downstream, exactly as a dangling citation always has.
+  // Carbon r14 MUST 1: a label may hold one level of brackets (`[see [on/off] tag](x.md)`); its inner brackets read as
+  // spaces (same length, so link indexes still point into the source) and the extractor reads the link it is.
+  const flat = source.replace(/\[(?!\[)((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(/g, (_m, label: string) => `[${label.replace(/[[\]]/g, ' ')}](`);
+  const masked = [...flat.matchAll(/\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+/g)].map(m => [m.index, m.index + m[0].length] as const);
   if (pageSlug) {
     // MUST 4 (carbon r3): the extractor's own basename resolution, not a narrower probe. The real resolver keys
     // every live slug's raw, lowercased and slugified tail (link-extraction.ts buildBasenameIndex), so a name the
@@ -375,13 +379,12 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
       resolve: async name => (await matches(name))[0] ?? null,
       resolveBasenameMatches: matches,
     };
-    const { links } = await extractBodyLinks(pageSlug, source, 'note', resolver);
+    const { links } = await extractBodyLinks(pageSlug, flat, 'note', resolver);
     const live = async (slug: string) => (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`,
       [sourceId, slug])).length > 0;
     // Carbon r13 MUST A: the bare-path pass (5) does not mask a markdown link's label or a URL, so a path-shaped run
     // inside one (`[on/off](...)`, `https://example.com/foo/bar`) is not a target. Beside an authored link a bare path
     // is a target only when it names a live page here; a lone bare path keeps the missing-equals-unreadable rule.
-    const masked = [...source.matchAll(/\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+/g)].map(m => [m.index, m.index + m[0].length] as const);
     const kept = links.filter(link => link.pass !== 5 || !masked.some(([from, to]) => link.index >= from && link.index < to));
     const authored = kept.some(link => link.pass !== 5);
     // Carbon r12 MUST 2: every link in the source is a target (one per link span: the first live candidate of its
@@ -403,7 +406,11 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
     }
     if (targets.length) return targets;
   }
-  const bare = normalizeSlug(unwrapWikilink(source));
+  // Carbon r14 MUST 1: an external URL or a link to one names no page here, so it leaves the bare fallback; what is
+  // left (an internal link the extractor could not read included) keeps the rules below.
+  const external = masked.filter(([from, to]) => /https?:\/\//.test(flat.slice(from, to)));
+  const rest = external.length ? external.reduceRight((text, [from, to]) => text.slice(0, from) + text.slice(to), source).trim() : source;
+  const bare = normalizeSlug(unwrapWikilink(rest));
   // Carbon r10 (full-CI MUSTs 3 and 4): a bare word with no link syntax — a timeline row's provenance label
   // (`**DATE** | manual — summary`, add_timeline_entry's own rendering) — names a citation only when a live page
   // answers it; with none it is a label, not a citation, and never reaches the missing-page rule, which would
@@ -413,7 +420,7 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
   // Capy 01M9G10Y20CPJ7P8C9703J1GZS: an alias row is not a pages row, so the live-page test alone missed a
   // rename: a bare name slug_aliases points at resolves to its canonical page and stays a citation of it, hidden
   // or not — a bare word is a label only when neither a live page nor an alias resolves it.
-  if (bare && !/[/[]/.test(source)) {
+  if (bare && !/[/[]/.test(rest)) {
     const aliased = await engine.resolveSlugWithAlias(bare, sourceId);
     if (aliased !== bare) return [{ slug: aliased, sourceId }];
     // getPage is the engine's own live-page existence read: soft-deleted rows answer null, source-scoped.
