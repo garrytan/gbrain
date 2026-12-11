@@ -199,8 +199,8 @@ async function filterHiddenCitationHits(ctx: OperationContext, p: Record<string,
   for (const row of await withoutHiddenCitationChunks(ctx, rows, p)) {
     const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
     if (!text) { kept.push(row); continue; }
-    const visible = await filterSourceBlocks(ctx.engine, refs.get(Number(row.page_id)) ?? 'default', text,
-      at => remoteTargetHidden(ctx.engine, true, refs.get(Number(row.page_id)) ?? 'default', at));
+    const visible = await filterSourceBlocks(ctx.engine, refs.get(Number(row.page_id)) ?? row.source_id ?? 'default', text,
+      at => remoteTargetHidden(ctx.engine, true, refs.get(Number(row.page_id)) ?? row.source_id ?? 'default', at));
     if (visible === text) { kept.push(row); continue; }
     // A chunk that held only hidden citation text never surfaces; a vector/hybrid hit keeps its visible text.
     if (!visible.trim()) continue;
@@ -209,8 +209,8 @@ async function filterHiddenCitationHits(ctx: OperationContext, p: Record<string,
     if (query && row.keyword_hit === true) recheck.push({ at: kept.length, text: `${visible}\n${row.title ?? ''}` });
     kept.push({ ...row, chunk_text: visible });
   }
-  const matched = recheck.length === 0 ? [] : hasCJK(raw)
-    ? recheck.map(r => cjkMatchGroups(raw).some(g => g.every(t => r.text.toLowerCase().includes(t.toLowerCase()))))
+  const matched = recheck.length === 0 ? [] : hasCJK(query)
+    ? recheck.map(r => cjkMatchGroups(query).some(g => g.every(t => r.text.toLowerCase().includes(t.toLowerCase()))))
     : await ctx.engine.matchTextsToWebsearch(recheck.map(r => r.text), query);
   recheck.forEach((r, i) => { if (matched[i] !== true) kept[r.at] = null; });
   return kept.filter((r): r is SearchResult => r !== null);
