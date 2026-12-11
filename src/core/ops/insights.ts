@@ -252,9 +252,11 @@ const find_contradictions: Operation = {
     const sourceFiltered = scope.sourceIds !== undefined
       || (scope.sourceId !== undefined && ctx.localSourceImplicit !== true);
     const { floor } = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
-    const scoped = ctx.remote !== false || sourceFiltered || floor !== undefined;
-    const readScope = ctx.remote === false && !sourceFiltered ? {} : federatedSearchScope(ctx);
-    if (scoped && ctx.remote !== false && readScope.sourceId === undefined && readScope.sourceIds === undefined) {
+    // A local `--as <member>` preview reads as that member's key does: scoped, never the stored report as it is.
+    const untrusted = (await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx);
+    const scoped = untrusted || sourceFiltered || floor !== undefined;
+    const readScope = !untrusted && !sourceFiltered ? {} : federatedSearchScope(ctx);
+    if (scoped && untrusted && readScope.sourceId === undefined && readScope.sourceIds === undefined) {
       return { contradictions: [], note: 'This connection names no readable source, so no stored contradiction findings are returned.' };
     }
 

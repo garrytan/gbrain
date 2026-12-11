@@ -15,7 +15,7 @@
  *
  * A remote reader's side is also cut by the hidden-citation rule: a chunk that holds a citation bullet of a
  * page the reader cannot read, or a chunk cut from inside such a block, is not a visible side, and the finding drops
- * whole (its axis may describe the hidden text). Only a strictly trusted local caller (remote === false) skips it.
+ * whole (its axis may describe the hidden text). Only a trusted local caller (remote === false, not a --as preview) skips it.
  */
 import type { BrainEngine } from '../engine.ts';
 import { parseDateLoose } from '../effective-date.ts';
@@ -26,6 +26,7 @@ import { admitsTrust, compareTrust, storedTrustTier, type TrustTier } from '../t
 import type { PageReadPolicy } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { withoutHiddenCitationChunks } from '../search/hidden-citation-chunks.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { withoutHiddenSourceBullets } from '../ops/timeline-quote.ts';
 import { renderResolutionCommand } from './auto-supersession.ts';
 import type { ContradictionFinding, PairMember } from './types.ts';
@@ -54,9 +55,9 @@ type LabeledTake = LiveTake & Labels;
 const finiteIds = (values: Array<number | null | undefined>) =>
   [...new Set(values.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))];
 
-/** The chunks a remote reader may read as they are: not inside, and not holding, a citation block of a page it cannot read. */
+/** The chunks a remote reader (or a `--as` preview) may read as they are: not inside, and not holding, a citation block of a page it cannot read. */
 async function readableChunks<T extends LiveChunk>(ctx: OperationContext, rows: T[]): Promise<T[]> {
-  if (ctx.remote === false) return rows;
+  if (!appliesHiddenCitationPolicy(ctx)) return rows;
   const outside = await withoutHiddenCitationChunks(ctx, rows);
   const whole = await Promise.all(outside.map(async r => await withoutHiddenSourceBullets(ctx, r.source_id, r.chunk_text) === r.chunk_text));
   return outside.filter((_, i) => whole[i]);
