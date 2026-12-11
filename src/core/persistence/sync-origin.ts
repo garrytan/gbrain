@@ -96,6 +96,20 @@ export function sharedOriginExit(sourceId: string, slugs: readonly string[]): st
 /** `assertSyncPageOrigin`'s read (the POSIX spelling): the source's pages recording one of the candidate origins. */
 export const SYNC_ORIGIN_PAGES_SQL = 'SELECT id,slug,source_path,deleted_at FROM pages WHERE source_id=$1 AND source_path=ANY($2::text[])';
 
+/**
+ * Expression B-tree index covering Windows case-insensitive, backslash-normalized origin lookups in both
+ * `assertSyncPageOrigin` (which includes soft-deleted tombstones) and `assertOriginUnclaimed` (`origin-guard.ts`).
+ * Deliberately omits `deleted_at IS NULL` so tombstone lookups stay indexed too.
+ */
+export const PAGES_SOURCE_LOWER_PATH_INDEX_SQL = `CREATE INDEX IF NOT EXISTS pages_source_lower_path_idx
+  ON pages (source_id, lower(replace(source_path, chr(92), '/')))
+  WHERE source_path IS NOT NULL`;
+export const PAGES_SOURCE_LOWER_PATH_INDEX = {
+  name: 'pages_source_lower_path_idx',
+  table: 'pages',
+  sql: PAGES_SOURCE_LOWER_PATH_INDEX_SQL,
+} as const;
+
 export async function assertSyncPageOrigin(engine: BrainEngine, sourceId: string, sourcePath: string, pageId: number | null, requireOrigin = false,
   context?: SyncOriginScope): Promise<void> {
   const origin = syncOriginPath(sourcePath);
