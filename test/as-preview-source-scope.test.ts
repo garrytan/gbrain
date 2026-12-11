@@ -141,6 +141,10 @@ for (const kind of testBackends()) {
         test('get_backlinks: a --as preview shows no referrer from a source another member owns', async () => {
           expect(await threeWays(floor, 'get_backlinks', { slug: ALICE }, has(SECRET))).toEqual({ remote: false, as: false, local: true });
         });
+
+        test('entity_identity_list: a --as preview lists no identity member in a source another member owns', async () => {
+          expect(await threeWays(floor, 'entity_identity_list', {}, has(SECRET))).toEqual({ remote: false, as: false, local: true });
+        });
       });
     }
   });
