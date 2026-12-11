@@ -114,14 +114,16 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
  * unrestricted page, so this check refuses it here, exactly as admission refuses the same snapshot: an unbind is a
  * rebind to nobody. A request that claimed no member (a null claim) matches only a null binding, so it is refused
  * once its credential binds to a member. A token or OAuth request that recorded no member at all (one admitted before
- * this check existed) is refused too, unless `settled` says the caller only reads a request that already settled: a
- * receipt, or the after-commit work of a write that committed before the upgrade.
+ * this check existed) is refused only when `pending` says the caller is about to publish it: a request still queued at
+ * the upgrade, a replay of a stored request, or a journal admission. Everything else that re-authorizes under a
+ * stored authority (a receipt, and the after-commit work of a write that committed before the upgrade: the facts
+ * backstop, maintenance and repairs) keeps the checks it had before the member was recorded.
  */
-async function assertStoredMemberLive(engine: AuthorityEngine, a: WriteAuthority, settled: boolean): Promise<void> {
+async function assertStoredMemberLive(engine: AuthorityEngine, a: WriteAuthority, pending: boolean): Promise<void> {
   const kind = a.principal.kind;
   if (kind !== 'legacy_token' && kind !== 'oauth_client') return;
   if (a.admissionMember === undefined) {
-    if (settled) return;
+    if (!pending) return;
     deny('The stored request records no member for this credential; it was queued before this check existed. Send the write again.');
   }
   const binding = await engine.readWriteCredentialMember(kind, a.principal.id);
@@ -184,7 +186,7 @@ async function replayedAuthority(engine: AuthorityEngine, stored: WriteAuthority
   const { databaseOnlyReason: _reason, takeHoldersUsed: _used, ...kept } = stored;
   const a: WriteAuthority = structuredClone(kept);
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
-  await authorizeWrite(engine, a, operation, slug);
+  await authorizeWrite(engine, a, operation, slug, false, true);
   if (!skillWrite(operation)) await authorizePageVisibility(engine, a, slug);
   return a;
 }
@@ -200,7 +202,7 @@ export async function slugDisclosable(engine: AuthorityEngine, a: WriteAuthority
   return authorizePageVisibility(engine, a, slug).then(() => true, () => false);
 }
 /** Caller holds source guards first. FOR SHARE serializes publication against revocation. */
-export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority, operation: string, page: string, lock = false, settled = false): Promise<void> {
+export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority, operation: string, page: string, lock = false, pending = false): Promise<void> {
   const slug = authorizedSlug(a, page);
   if (a.version !== 1 || !a.principal || !a.sourceId || !a.sourceIncarnation) deny('Missing durable write authority.');
   assertSkillWriteScopes(a.scopes, operation, a.remote);
@@ -230,7 +232,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
       if (!matchesSlugAllowList(slug, liveDelegation(row, a.delegatedJobId))) deny('The delegated namespace was narrowed.');
     } else if (!operationAllowed(row.allowed_operations, granted) ||
       (row.bound_slug_prefixes != null && (!strings(row.bound_slug_prefixes) || !prefixAllowed(row.bound_slug_prefixes, slug)))) deny('The current operation or slug grant excludes this write.');
-    await assertStoredMemberLive(engine, a, settled);
+    await assertStoredMemberLive(engine, a, pending);
     return;
   }
   if (a.principal.kind === 'legacy_token') {
@@ -243,7 +245,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     const liveOperations = grant.allowedOperations;
     if (!operationAllowed(liveOperations, granted) || skillWrite(operation) && !liveOperations?.includes(operation)) deny('The current legacy operation grant excludes this write.');
     if (!hasScope(grant.scopes, 'write') || !ownSource(authSourcesFromGrant(grant).sourceId, grant.sources.kind === 'none')) deny('The current token no longer permits this source write.');
-    await assertStoredMemberLive(engine, a, settled);
+    await assertStoredMemberLive(engine, a, pending);
     return;
   }
   if (a.principal.kind === 'local_cli' || a.principal.kind === 'local_stdio') {
@@ -261,8 +263,8 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
 }
 /** `pageVisibility: false` is for a caller that checks the target's visibility itself after locking the page. */
 export async function authorizeStoredRequest(engine: AuthorityEngine, row: WriteRequest, lock = false, opts: { pageVisibility?: boolean; receipt?: boolean } = {}): Promise<void> {
-  // A receipt read, or a request that already settled, is judged without the recorded-member requirement (assertStoredMemberLive).
-  const settled = opts.receipt === true || isTerminal(row);
+  // Only a request still to publish must have recorded its member (assertStoredMemberLive); a receipt read or a settled request need not.
+  const pending = opts.receipt !== true && !isTerminal(row);
   // #5984: one membership read per source per transaction; a FOR SHARE read also answers a plain one.
   // The source lock and the writer check are sent together in lock order; a source refusal is reported first.
   await pipelined(engine, [
@@ -274,13 +276,13 @@ export async function authorizeStoredRequest(engine: AuthorityEngine, row: Write
           { fix: readFix(`Shows source ${row.source_id}'s current registration and requests, read-only.`, { argv: ['gbrain', 'sources', 'writer', 'status', '--source', row.source_id, '--json'] }) });
       }
     },
-    () => authorizeWrite(engine, row.authority, row.operation, row.slug, lock, settled),
+    () => authorizeWrite(engine, row.authority, row.operation, row.slug, lock, pending),
   ]);
   if (skillWrite(row.operation)) {
     const affected = (row.authority as WriteAuthority & { skillSlugsUsed?: unknown }).skillSlugsUsed;
     if (affected !== undefined) {
       if (!strings(affected) || affected.length === 0) deny('The skill receipt has invalid retained target authority.');
-      for (const slug of affected) await authorizeWrite(engine, row.authority, row.operation, slug, lock, settled);
+      for (const slug of affected) await authorizeWrite(engine, row.authority, row.operation, slug, lock, pending);
     }
   }
   if (!skillWrite(row.operation) && opts.pageVisibility !== false) await authorizePageVisibility(engine, row.authority, row.slug);
@@ -288,7 +290,7 @@ export async function authorizeStoredRequest(engine: AuthorityEngine, row: Write
     await authorizeStoredTakeHolders(engine, row);
   }
   if (row.outcome?.status === 'duplicate' && typeof row.outcome.slug === 'string' && row.outcome.slug !== row.slug) {
-    await authorizeWrite(engine, row.authority, row.operation, row.outcome.slug, lock, settled);
+    await authorizeWrite(engine, row.authority, row.operation, row.outcome.slug, lock, pending);
     await authorizePageVisibility(engine, row.authority, row.outcome.slug);
   }
 }

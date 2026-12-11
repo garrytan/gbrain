@@ -18,7 +18,8 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { submissionAuthority, ownRequestAccessible } from '../src/core/persistence/authority.ts';
+import { submissionAuthority, ownRequestAccessible, authorizeWrite } from '../src/core/persistence/authority.ts';
+import { authorizeFactsBackstop } from '../src/core/persistence/effect-facts.ts';
 import { admitWrite, claimNextWrite, getWriteRequestById } from '../src/core/persistence/journal.ts';
 import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
@@ -158,6 +159,28 @@ for (const kind of testBackends()) {
     const landed = await engine.readPageSnapshot(TARGET, { sourceId: 'default' });
     expect({ state: published.state, errorCode: failedRow.error_code, landed: landed !== null, callerSeesRefusal: await ownRequestAccessible(ctx, failedRow as never) })
       .toEqual({ state: 'failed', errorCode: 'permission_denied', landed: false, callerSeesRefusal: true });
+  }), 180_000);
+
+  // A write that committed before admission recorded its member keeps its after-commit work: the facts backstop and
+  // the maintenance that re-authorizes under the committed request's authority still pass while its credential is
+  // unchanged. A request still queued at the upgrade (the test above) and a replay of the stored request are refused.
+  test(`a write committed before admission recorded its member keeps its after-commit authorization (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-committed-example';
+    const TARGET = 'notes/a-pre-upgrade-committed';
+    await addMember(engine, ALICE);
+    const auth = await memberAuth(ALICE);
+    const content = '---\ntype: note\ntitle: A pre-upgrade committed write\n---\n\nA body that committed before the upgrade recorded its member.';
+    const { ctx, row, prepared } = await admitPending('put_page', TARGET, { content }, auth);
+    expect((await publishMutation(engine, row, prepared)).state).toBe('committed');
+    await engine.executeRaw("UPDATE persistence_requests SET authority = authority - 'admissionMember' WHERE id = $1::uuid", [row.id]);
+    const committed = (await getWriteRequestById(engine, row.id))!;
+    expect({ state: committed.state, recordsMember: 'admissionMember' in committed.authority }).toEqual({ state: 'committed', recordsMember: false });
+    const outcome = async (run: () => Promise<void>) => { try { await run(); return 'allowed'; } catch (error) { return (error as { code?: string }).code ?? String(error); } };
+    expect({
+      factsBackstop: await outcome(() => authorizeFactsBackstop(engine, committed)),
+      maintenance: await outcome(() => authorizeWrite(engine as never, committed.authority, 'submit_job', committed.slug)),
+      replay: await outcome(async () => { await submissionAuthority({ ...ctx, replayAuthority: committed.authority }, 'put_page', committed.source_id, committed.source_incarnation, TARGET); }),
+    }).toEqual({ factsBackstop: 'allowed', maintenance: 'allowed', replay: 'permission_denied' });
   }), 180_000);
 
   // The same rebind for an OAuth client credential (the second principal kind): publication refuses it exactly as a
