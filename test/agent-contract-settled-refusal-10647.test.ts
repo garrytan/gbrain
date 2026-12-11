@@ -230,14 +230,20 @@ describe('migrate graduation settles its destructive consent refusal (#10647)', 
         effects: ['egress', 'destructive'],
         outcome: 'refused',
       });
+      const replayCalls: string[] = [];
+      let replayStdout = '';
       const replayCode = await runMigrateGraduation(
         ['--resume', '--json'],
-        quietDeps({
-          graduationStatus: async () => ({ state: 'graduated' }),
-          resumeGraduation: async () => baseReceipt,
-        }),
+        {
+          ...quietDeps({
+            resumeGraduation: async () => { replayCalls.push('resume'); return { ...baseReceipt, alreadyGraduated: true }; },
+          }),
+          out: (text: string) => { replayStdout += text; },
+        },
       );
       expect(replayCode).toBe(0);
+      expect(replayCalls).toEqual(['resume']);
+      expect('alreadyGraduated' in JSON.parse(replayStdout).receipt).toBe(false);
       const afterReplay = readAgentContractEvents(Infinity);
       expect(afterReplay.some((e) => e.outcome === 'confirmed')).toBe(false);
       expect(agentContractCheck(afterReplay)).toMatchObject({ status: 'warn', details: { consent_refused: 1 } });
@@ -245,7 +251,6 @@ describe('migrate graduation settles its destructive consent refusal (#10647)', 
       const finishCode = await runMigrateGraduation(
         ['--resume', '--json'],
         quietDeps({
-          graduationStatus: async () => ({ state: 'copying' }),
           resumeGraduation: async () => baseReceipt,
         }),
       );

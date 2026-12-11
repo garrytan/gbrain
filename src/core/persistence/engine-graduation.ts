@@ -1158,7 +1158,7 @@ export async function resumeGraduation(opts: RunOptions = {}): Promise<Graduatio
     // Reconciliation finishes an interrupted rollback (rolled_back) or returns the target to authority (graduated).
     if (run.m.state === 'graduated') {
       await ensureGraduatedTombstone(run);
-      return await receiptOf(run);
+      return { ...(await receiptOf(run)), alreadyGraduated: true };
     }
     if (run.m.state === 'rolled_back') return await receiptOf(run);
     if (run.m.state === 'abandoned') {

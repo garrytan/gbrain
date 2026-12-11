@@ -277,6 +277,7 @@ function orchestratorOptions(a: GraduationArgs, url: string | undefined, extra: 
 }
 
 function successDoc(receipt: GraduationReceipt) {
+  const { alreadyGraduated: _alreadyGraduated, ...publicReceipt } = receipt;
   return {
     schema_version: 1 as const,
     status: 'graduated' as const,
@@ -285,7 +286,7 @@ function successDoc(receipt: GraduationReceipt) {
     target: receipt.targetDisplayUrl ?? null,
     retained_path: receipt.retainedPath ?? null,
     doctor: receipt.doctor ?? null,
-    receipt,
+    receipt: publicReceipt,
     credentials: CREDENTIALS_NOTE,
     next_steps: [{ argv: ['gbrain', 'mcp', 'expose'], command: 'gbrain mcp expose', why: 'Share this brain with agents on other machines (multi-machine use).' }],
     ...(receipt.serveHandoff ? { mcp_client_restart: MCP_RESTART_NOTE } : {}),
@@ -391,7 +392,6 @@ export async function runMigrateGraduation(args: readonly string[], deps: Gradua
         `Rolled back: ${result.state === 'abandoned' ? 'the Postgres copy was abandoned; the PGLite brain never stopped being authoritative' : `the PGLite brain at ${result.restoredPath} is authoritative again`}.${result.dropped.length ? ` Dropped operational rows: ${result.dropped.map(d => `${d.relation} (${d.rows})`).join(', ')}.` : ''}\n`);
       return 0;
     }
-    const priorState = a.mode === 'resume' ? (await api.graduationStatus()).state : null;
     const receipt = a.mode === 'resume' ? await api.resumeGraduation(opts) : await api.runGraduation(opts);
     done();
     if (receipt.state === 'rolled_back') {
@@ -399,13 +399,7 @@ export async function runMigrateGraduation(args: readonly string[], deps: Gradua
         `Rolled back (run ${receipt.runId}): the interrupted rollback finished and the PGLite brain is authoritative again.\n`);
       return 0;
     }
-    const resumedTransition = a.mode === 'resume'
-      && priorState !== null
-      && priorState !== 'graduated'
-      && priorState !== 'none'
-      && priorState !== 'rolled_back'
-      && priorState !== 'abandoned';
-    if (a.mode === 'run' || resumedTransition) {
+    if (!receipt.alreadyGraduated) {
       recordConfirmedDestructiveConsent('migrate', ['egress', 'destructive']);
     }
     emit(successDoc(receipt), successLines(receipt));
