@@ -635,8 +635,9 @@ export async function runVectorArms(
       }
     }
   }
+  // A remote caller's exclusion is matched against the text it can read, never against a hidden citation line.
   const filteredArms = req.operators?.hasExclusions
-    ? vectorArms.map(arm => ({ ...arm, list: filterExcludedRows(arm.list, req.operators) }))
+    ? await Promise.all(vectorArms.map(async arm => ({ ...arm, list: filterExcludedRows(opts?.visibleKeyword ? await opts.visibleKeyword.redact(arm.list) : arm.list, req.operators) })))
     : vectorArms;
   for (const arm of filteredArms) markVectorRetrieval(arm.list);
   return { vectorArms: filteredArms, queryEmbedding, imageQueryEmbedding, unifiedDone };

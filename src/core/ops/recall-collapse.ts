@@ -3,6 +3,7 @@
  * across an unsynced default source and an actively synced source collapse to
  * the fresher synced representative instead of returning duplicate rows.
  */
+import { visibleKeywordFor } from '../search/visible-keyword.ts';
 import type { DegradedStageEntry, SearchOpts, SearchResult } from '../types.ts';
 import { OperationError, type OperationContext } from './contract.ts';
 import type { TrustTier } from '../trust/tier.ts';
@@ -50,7 +51,7 @@ export async function recallKeylessKeywordRows(
     const kwOpts: SearchOpts = {
       limit: bound,
       excludePrivate,
-      requireSafeChunks: ctx.remote !== false,
+      requireSafeChunks: ctx.remote !== false, ...visibleKeywordFor(ctx),
       // GST-5929: natural-language question fallback (no explicit query operators) relaxes to OR-of-terms when strict AND finds 0 rows
       ...(operators ? {} : { orFallback: true }),
       ...searchScope,

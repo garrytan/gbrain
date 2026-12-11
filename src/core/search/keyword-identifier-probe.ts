@@ -27,7 +27,8 @@
  * failure is never a silent miss.
  */
 import { markLexicalRetrieval } from './retrieval-provenance.ts';
-import type { SearchResult } from '../types.ts';
+import type { SearchOpts, SearchResult } from '../types.ts';
+import type { VisibleKeyword } from './visible-keyword.ts';
 import { parseIdentifier } from './identifier-query.ts';
 import { buildOrFallbackWebsearchQuery, orFallbackTokens } from './sql-ranking.ts';
 import { slugHandles } from './keyword-handles.ts';
@@ -101,22 +102,31 @@ export async function keywordArmRows<R>(a: {
   runHandles?: (handles: string[]) => Promise<SearchResult[]>;
   /** A probe or handle read failed: its rows are missing (SearchOpts.onKeywordIncomplete). */
   onIncomplete?: (reason: 'timeout' | 'provider_error') => void;
+  /** A remote caller's view (SearchOpts.visibleKeyword) and the opts it judges the rows under: every decision below is taken on the rows it returns. */
+  visible?: VisibleKeyword;
+  visibleOpts?: SearchOpts;
 }): Promise<SearchResult[]> {
   const failed = <T>(err: unknown): T[] => { a.onIncomplete?.(isTimeoutError(err) ? 'timeout' : 'provider_error'); return []; };
   const rankOrQuery = buildOrFallbackWebsearchQuery(a.query);
   const orQuery = a.orFallback ? rankOrQuery : null;
+  const vopts = a.visibleOpts ?? {};
   const relaxedRows = async (query: string) => {
     let actual = query; const rows = await a.runRelaxed(query, match => { actual = match; });
-    return markLexicalRetrieval(rows.map(a.toResult), actual, 'body');
+    const found = rows.map(a.toResult);
+    return markLexicalRetrieval(a.visible ? await a.visible.rows(actual, found, vopts, query) : found, actual, 'body');
   };
   if (a.orFill) return orQuery && a.offset === 0 ? (await relaxedRows(orQuery)).map(r => ({ ...r, keyword_relaxed: true as const, keyword_fill: true as const })) : [];
   const enableProbes = a.recallProbes ?? Boolean(a.orFallback);
   const handles = enableProbes && a.offset === 0 && a.runHandles ? slugHandles(a.query) : null;
-  const named = handles ? await a.runHandles!(handles).catch(failed<SearchResult>) : [];
+  const handled = handles ? await a.runHandles!(handles).catch(failed<SearchResult>) : [];
+  const named = a.visible ? await a.visible.redact(handled) : handled;
   for (const row of named) markLexicalRetrieval([row], row.slug.split('/').at(-1)!, 'body');
   const probeQuery = enableProbes && rankOrQuery && a.offset === 0 ? identifierProbeQuery(a.query) : null;
-  const probe = probeQuery ? markLexicalRetrieval((await a.runProbe(probeQuery, rankOrQuery!).catch(failed<R>)).map(a.toResult), probeQuery, 'body') : [];
-  if (a.strict.length > 0 || !orQuery) return appendPages(named, appendPages(a.strict.map(a.toResult), probe, a.limit), a.limit);
+  const probed = probeQuery ? (await a.runProbe(probeQuery, rankOrQuery!).catch(failed<R>)).map(a.toResult) : [];
+  const probe = probeQuery ? markLexicalRetrieval(a.visible ? await a.visible.rows(probeQuery, probed, vopts, rankOrQuery!) : probed, probeQuery, 'body') : [];
+  // The retry waits on the strict rows the caller can read: a match found only in hidden text leaves it as it is for a word found nowhere.
+  const strict = a.visible ? await a.visible.strict(a.query, a.strict.map(a.toResult), vopts, { limit: a.limit, offset: a.offset }) : a.strict.map(a.toResult);
+  if (strict.length > 0 || !orQuery) return appendPages(named, appendPages(strict, probe, a.limit), a.limit);
   const relaxed = (await relaxedRows(orQuery)).map(r => ({ ...r, keyword_relaxed: true as const }));
   return appendPages(named, appendPages(probe, relaxed, a.limit), a.limit);
 }

@@ -27,6 +27,7 @@ import { emitQueryOperatorNotices, parseAndValidateQueryOperators, refuseCjkKeyw
 import { expandQuery } from '../search/expansion.ts';
 import { dedupResults } from '../search/dedup.ts';
 import { markKeywordHits, withoutHiddenCitationHits } from '../search/evidence.ts';
+import { visibleKeywordFor } from '../search/visible-keyword.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { DegradedStageEntry, HybridSearchMeta, SearchResult } from '../types.ts';
 import { visibleOpHits, carryDeliveredRetrieval } from './search-citation.ts';
@@ -780,7 +781,7 @@ const search: Operation = {
     // hybrid `search` contract (privacy/cost: no query text to an embedding
     // provider). Defaults to cheap-hybrid (D4/D15).
     const keywordOnly = (await setup(() => ctx.engine.getConfig('search.mcp_keyword_only'))) === 'true';
-    const readOpts = { excludePrivate, requireSafeChunks: ctx.remote !== false, ...scope, ...(where ? { where } : {}) };
+    const readOpts = { excludePrivate, requireSafeChunks: ctx.remote !== false, ...visibleKeywordFor(ctx), ...scope, ...(where ? { where } : {}) };
 
     if (keywordOnly || paging.match === 'keyword') {
       if (types) {
@@ -838,7 +839,7 @@ const search: Operation = {
       offset,
       expansion: false,
       excludePrivate,
-      requireSafeChunks: ctx.remote !== false,
+      requireSafeChunks: ctx.remote !== false, ...visibleKeywordFor(ctx),
       takesHoldersAllowList: readHolders(ctx),
       ...(types ? { types } : {}),
       ...(where ? { where } : {}),
@@ -1093,7 +1094,7 @@ const query: Operation = {
       limit: (p.limit as number) || pagePlanHits(plan).limit,
       offset: (p.offset as number) || 0,
       excludePrivate,
-      requireSafeChunks: ctx.remote !== false, decide: { remote: ctx.remote !== false, answerability: true },
+      requireSafeChunks: ctx.remote !== false, ...visibleKeywordFor(ctx), decide: { remote: ctx.remote !== false, answerability: true },
       takesHoldersAllowList: readHolders(ctx),
       expansion: expandParam,
       expandFn: expandParam === false ? undefined : expandQuery,

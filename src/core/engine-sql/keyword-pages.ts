@@ -10,7 +10,7 @@
  */
 import type { SearchOpts, SearchResult } from '../types.ts';
 import { rowToSearchResult } from '../utils.ts';
-import { buildKeywordCountStatement, buildKeywordHandlePagesStatement, buildKeywordPagesStatement, type KeywordPageWindow } from '../search/keyword-statement.ts';
+import { buildKeywordCountStatement, buildKeywordHandlePagesStatement, buildKeywordPagesStatement, buildKeywordReadableScoreStatement, type KeywordPageWindow } from '../search/keyword-statement.ts';
 import type { ScopedReadRunner } from './cjk-search.ts';
 
 /**
@@ -45,6 +45,10 @@ export async function countKeywordPages(
 export async function searchKeywordPages(
   scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, page: KeywordPageWindow, dialect: KeywordPagesDialect,
 ): Promise<SearchResult[]> {
+  if (page.readable) {
+    const statement = buildKeywordReadableScoreStatement(query, opts, page.readable);
+    return statement ? (await scoped(async exec => (await exec.unsafe<{ chunk_id: unknown; score: unknown }>(statement.sql, statement.params)).rows)).map(r => ({ chunk_id: Number(r.chunk_id), score: Number(r.score) }) as SearchResult) : [];
+  }
   return readPages(scoped, buildKeywordPagesStatement(query, opts, page), dialect);
 }
 

@@ -266,7 +266,7 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
   const run = (match: string, rank: string) => call(match, rankQuery ?? (opts?.orFallback || opts?.recallProbes ? rank : match));
   return keywordArmRows({
     query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult,
-    runProbe: run, onIncomplete: opts?.onKeywordIncomplete,
+    runProbe: run, onIncomplete: opts?.onKeywordIncomplete, visible: opts?.visibleKeyword, visibleOpts: opts,
     runHandles: async handles => {
       if (query.trim() === '' || handles.length === 0) return [];
       const { innerLimit: _inner, ...rest } = options;

@@ -1401,6 +1401,8 @@ export interface SearchOpts extends PageReadPolicy {
   recallProbes?: boolean;
   /** GST-2762: with orFallback, run only the OR retry, on the first page, and tag its rows `keyword_relaxed` and `keyword_fill`; the keyless any-word fill's own call, which already holds the strict rows. */
   orFill?: boolean;
+  /** A remote caller's view of keyword rows: every keyword decision is taken on the rows it returns (search/visible-keyword.ts). Unset for local callers. */
+  visibleKeyword?: import('./search/visible-keyword.ts').VisibleKeyword;
   /** #6495: hybrid's keyword arm opts in to the Postgres keyword timeout negative cache (postgres-engine/keyword-timeout-cache.ts); PGLite ignores it. */
   keywordTimeoutCache?: boolean;
   /** Keyword `score` query (websearch syntax) while `query` decides the matches (alias fan-out); ignored on the CJK path. */

@@ -12,7 +12,7 @@ import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/privat
 import { installFixtureChunks } from './helpers/page-projection.ts';
 
 const OWNER = 'owner-example', READER = 'reader-example', UNLISTED = 'unlisted-example';
-const HIDDEN = 'notes/keyword-private', PARENT = 'people/keyword-parent';
+const HIDDEN = 'notes/keyword-private', PARENT = 'people/keyword-parent', OTHER = 'people/other-public';
 const HIDDEN_WORD = 'canaryhiddenkeyword', PUBLIC_WORD = 'canarypublickeyword', ABSENT_WORD = 'canaryabsentkeyword';
 type Auth = { token: string; principal: { kind: 'legacy_token'; id: string }; member: { id: string; groups: string[] }; scopes: string[]; sourceId: string; allowedSources: string[] };
 async function search(engine: BrainEngine, auth: Auth, query: string, match: 'keyword' | 'recall' = 'keyword') {
@@ -36,8 +36,36 @@ for (const kind of testBackends()) {
     const body = `${PUBLIC_WORD} xy\n\n- **2026-12-01** | ${HIDDEN} — ${HIDDEN_WORD}`;
     await engine.putPage(PARENT, { type: 'person', title: 'Keyword parent', compiled_truth: body, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await installFixtureChunks(engine, PARENT, [{ chunk_index: 0, chunk_text: body, chunk_source: 'compiled_truth', token_count: 20 }]);
+    // A second readable page that shares the public word, so an exclusion and a relaxed retry have a neighbour to rank against.
+    await engine.putPage(OTHER, { type: 'person', title: 'Other', compiled_truth: `${PUBLIC_WORD} other thing`, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await installFixtureChunks(engine, OTHER, [{ chunk_index: 0, chunk_text: `${PUBLIC_WORD} other thing`, chunk_source: 'compiled_truth', token_count: 5 }]);
   }, 180_000);
   afterAll(async () => { await close(); });
+  // One call, one word: a word only hidden text holds must read as a word nothing holds, in every tool that decides on keyword rows
+  // (the strict statement, the any-word retry, the identifier probe, the keyless fill, an exclusion, recall's question form).
+  const tools: Array<[string, string, (q: string) => Record<string, unknown>]> = [
+    ['search', 'hybrid', q => ({ query: q, limit: 10 })],
+    ['search', 'keyword mode', q => ({ query: q, limit: 10, match: 'keyword' })],
+    ['query', 'query', q => ({ query: q, limit: 10 })],
+    ['recall', 'recall query', q => ({ query: q, limit: 10 })],
+    ['recall', 'recall question', q => ({ question: q, limit: 10 })],
+  ];
+  const shapes: Array<[string, (w: string) => string]> = [
+    ['the word alone', w => w], ['a readable word and the word', w => `${PUBLIC_WORD} ${w}`], ['a readable word, excluding the word', w => `${PUBLIC_WORD} -${w}`],
+    ['the word, a readable word and an identifier', w => `${w} ${PUBLIC_WORD} #412`], ['a short word and the word', w => `xy ${w}`],
+  ];
+  for (const [tool, label, args] of tools) for (const [shape, query] of shapes) {
+    test(`${label}: ${shape} gives a hidden-only word the response of an absent word (${kind})`, async () => {
+      const call = async (word: string) => {
+        const out = await dispatchToolCall(engine, tool, args(query(word)), { remote: true, transport: 'http', auth: unlisted, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+        expect(out.isError).not.toBe(true);
+        return out.content.map(x => x.text).join('\n').split(word).join('WORD');
+      };
+      const hidden = await call(HIDDEN_WORD);
+      expect(hidden).toBe(await call(ABSENT_WORD));
+      expect(hidden).not.toContain('__keywordCandidateSuperset');
+    }, 180_000);
+  }
   for (const mode of ['keyword', 'recall hidden', 'recall public', 'oracle', 'short oracle']) test(`${mode} ignores hidden citation terms (${kind})`, async () => {
     if (mode === 'oracle' || mode === 'short oracle') {
       const prefix = mode === 'oracle' ? PUBLIC_WORD : 'xy';

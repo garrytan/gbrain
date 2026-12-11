@@ -33,6 +33,7 @@ import { KEYWORD_COUNT_CAP, type KeywordPageAfter } from './keyword-statement.ts
 import { countUnavailableReason, countWords } from './keyword-count-text.ts';
 import { hasCJK } from '../cjk.ts';
 import { parseQueryOperators } from './query-operators.ts';
+import { rescoreReadable } from './keyword-rescore.ts';
 import { loadConfigWithEngine } from '../config.ts';
 import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
 import { resolveSearchDateBounds } from './date-bounds.ts';
@@ -299,7 +300,8 @@ export async function visibleKeywordRows(engine: BrainEngine, query: string, opt
     for (;;) {
       requestSignal()?.throwIfAborted();
       const batch = await engine.searchKeywordPages(searchQuery, opts, { limit: 256, ...(after ? { after } : {}) });
-      shown.push(...await visible(batch, candidateSuperset));
+      // A page's score is re-read over the text this caller can read; a recovered page is scored by the original statement.
+      shown.push(...await rescoreReadable(engine, query, opts, batch, await visible(batch, candidateSuperset), candidateSuperset));
       if (batch.length < 256) return shown;
       const last = batch.at(-1)!;
       after = { score: last.score, page_id: last.page_id };
@@ -310,7 +312,8 @@ export async function visibleKeywordRows(engine: BrainEngine, query: string, opt
   // an all-readable caller observes, so its raw row bytes, scores and cursor
   // stay identical to the engine result. A second positive-only pass merely
   // recovers redacted pages that an excluded hidden word suppressed.
-  const original = await readVisible(query);
+  const byScore = (rows: SearchResult[]) => rows.sort((a, b) => b.score - a.score || a.page_id - b.page_id);
+  const original = byScore(await readVisible(query));
   const parsed = parseQueryOperators(query);
   if (!parsed.hasExclusions) return original;
   // `cleanQuery` keeps AST phrase/OR structure, but it is presentation text;
@@ -322,7 +325,7 @@ export async function visibleKeywordRows(engine: BrainEngine, query: string, opt
   const recovered = await readVisible(positiveQuery, true);
   const additions = recovered.filter(row => !seen.has(row.page_id));
   if (!additions.length) return original;
-  return [...original, ...additions].sort((a, b) => b.score - a.score || a.page_id - b.page_id);
+  return byScore([...original, ...additions]);
 }
 
 /** Recompile AST positives without the original negative operator suffix. */

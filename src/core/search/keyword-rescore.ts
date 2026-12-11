@@ -1,0 +1,37 @@
+/**
+ * Scores that come from text the caller can read.
+ *
+ * A keyword statement scores a chunk by ts_rank over the whole chunk, citation lines the caller cannot read
+ * included. So a page that shows the caller only its readable text still carries a score earned partly by the
+ * hidden text: a word found only in a hidden line raises it (an any-word retry), and a page an exclusion dropped on
+ * hidden text is recovered with a score from a different statement. Compared across two calls, those scores tell a
+ * remote caller that a word exists in text it cannot read. A row whose text was redacted for the caller is therefore
+ * scored again by the same score expression the statement used (engine.searchKeywordPages with `readable`), over the vector of the text the caller can read.
+ */
+import type { BrainEngine } from '../engine.ts';
+import type { SearchOpts, SearchResult } from '../types.ts';
+import { hasCJK } from '../cjk.ts';
+
+const keyOf = (row: SearchResult) => `${row.page_id}:${row.chunk_id}`;
+
+/**
+ * `shown` with the score of every row re-read over its readable text: those whose text differs from `before`'s, or
+ * every row with `all`. `rankQuery` is the query the statement ranked by (the caller's own `opts.rankQuery` wins).
+ * Rows keep their order unless a score changed, then they are stably ordered by score.
+ */
+export async function rescoreReadable(engine: BrainEngine, rankQuery: string, opts: SearchOpts, before: SearchResult[], shown: SearchResult[], all = false): Promise<SearchResult[]> {
+  if (shown.length === 0 || hasCJK(rankQuery)) return shown;
+  const was = new Map(before.map(row => [keyOf(row), row.chunk_text] as const));
+  const todo = shown.filter(row => typeof row.chunk_id === 'number' && typeof row.chunk_text === 'string' && (all || was.get(keyOf(row)) !== row.chunk_text));
+  if (todo.length === 0) return shown;
+  const rows = await engine.searchKeywordPages(opts.rankQuery ?? rankQuery, opts, { limit: todo.length, readable: { chunkIds: todo.map(row => row.chunk_id), texts: todo.map(row => row.chunk_text) } });
+  const scores = new Map(rows.map(row => [Number(row.chunk_id), Number(row.score)] as const));
+  let changed = false;
+  const out = shown.map(row => {
+    const score = scores.get(row.chunk_id);
+    if (score === undefined || !Number.isFinite(score) || score === row.score) return row;
+    changed = true;
+    return { ...row, score };
+  });
+  return changed ? out.map((row, i) => [row, i] as const).sort(([a, i], [b, j]) => b.score - a.score || i - j).map(([row]) => row) : out;
+}
