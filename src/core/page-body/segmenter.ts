@@ -363,9 +363,10 @@ export class Segmenter {
     const outT: ScanOut = { regions: [], covers: [], coverTerm: false };
     const outU: ScanOut = { regions: [], covers: [], coverTerm: false };
     const wasOpen = st.untrusted.open !== null;
+    const wasFenced = st.trusted.walk.fence !== null;
     scanRegionLine(st.trusted, true, text, byteStart, term, outT);
     scanRegionLine(st.untrusted, false, text, byteStart, term, outU);
-    this.collectCitations(text, byteStart, wasOpen, st.untrusted.open !== null, outU);
+    this.collectCitations(text, byteStart, wasOpen, st.untrusted.open !== null, outU, wasFenced || st.trusted.walk.fence !== null);
     const whole = text + term;
     segmenterWork.chars += whole.length;
     const markers = whole.includes('gbrain:materialized') ? materializedMarkerSpans(whole) : [];
@@ -426,17 +427,21 @@ export class Segmenter {
    * and not inside a region this line closed. Dated bullets name their source
    * per line; inline `[Source: …]` citations are read per paragraph group, so a
    * citation wrapped over several lines (or a wrapped `>` quote) is found whole.
+   * Fenced code, its fence lines included, ends a group and never joins one (the page-wide fence walk the region scan
+   * carries, as CitationScan does): a group is parsed alone, so a code block holding a blank line would split, its
+   * closing fence read as an opener and the prose after it as code, missing that prose's citation.
    * Over-collecting only widens the fail-closed net; missing a slug would leak,
    * so any doubt (a long line's pieces, a group past GROUP_CAP that names a
    * source, a cut inside a group that names one) marks the segment unjudgeable.
    */
-  private collectCitations(text: string, byteStart: number, wasOpen: boolean, openNow: boolean, out: ScanOut): void {
+  private collectCitations(text: string, byteStart: number, wasOpen: boolean, openNow: boolean, out: ScanOut, fenced: boolean): void {
     if (wasOpen || openNow || out.regions.some(region => region.start <= byteStart && region.end > byteStart)) { this.flushGroup(); return; }
     const kind = citationLineKind(text);
     if (kind !== 'plain') this.flushGroup();
     if (kind === 'break') return;
     const bullet = bulletCitationSource(text);
     if (bullet && this.cur.cite) this.cur.cite.push(bullet);
+    if (fenced) { this.flushGroup(); return; }
     const named = text.includes('[Source:');
     if (this.groupOverflow) { if (named) this.cur.cite = null; return; }
     this.group.push(text);

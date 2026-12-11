@@ -577,6 +577,7 @@ test/hidden-citation-review-tail.test.ts
 test/hidden-citation-review-timeline.test.ts
 test/hidden-citation-review-vector-count.serial.test.ts
 test/hidden-citation-review-voices.test.ts
+test/hidden-citation-segmented-fence.test.ts
 test/hidden-citation-segmented-inline.test.ts
 test/hidden-citation-segmented-read.test.ts
 test/hidden-citation-soft-deleted.test.ts
