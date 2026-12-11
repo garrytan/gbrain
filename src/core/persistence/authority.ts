@@ -9,6 +9,7 @@ import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow, tokenGrantRowSelect, type TokenGrantRow } from '../grants/model.ts';
 import { readLocalWriter, currentVerifiedLocalWriter, takeRegisteredWriterRow, verifyLocalWriter, type LocalGrant } from './identity.ts';
 import { authorizedSlug, isTerminal, type Principal, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
+import { canonicalSkillOperation } from './protocol.ts';
 import { authorizePageVisibility, excludesPrivateWritesAtAdmission } from './page-visibility.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
@@ -41,7 +42,7 @@ function liveDelegation(row: Record<string, unknown>, jobId: unknown): readonly 
 /** GST-2091: the page writes the brain owner's own credential may make to a private page it reads. */
 const OWNER_PRIVATE_WRITES = new Set(['put_page', 'edit_page', 'append_page']);
 function skillWrite(operation: string): boolean {
-  return ['put_skill', 'delete_skill', 'adopt_skillpack'].includes(operation);
+  return ['put_skill', 'delete_skill', 'adopt_skillpack'].includes(canonicalSkillOperation(operation));
 }
 function assertSkillWriteScopes(scopes: readonly string[], operation: string, remote: boolean): void {
   if (remote && skillWrite(operation) && (!hasScope(scopes, 'write') || !hasScope(scopes, 'skill_editor'))) {
@@ -218,11 +219,12 @@ export async function slugDisclosable(engine: AuthorityEngine, a: WriteAuthority
 }
 /** Caller holds source guards first. FOR SHARE serializes publication against revocation. */
 export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority, operation: string, page: string, lock = false, pending = false): Promise<void> {
+  const op = canonicalSkillOperation(operation);
   const slug = authorizedSlug(a, page);
   if (a.version !== 1 || !a.principal || !a.sourceId || !a.sourceIncarnation) deny('Missing durable write authority.');
-  assertSkillWriteScopes(a.scopes, operation, a.remote);
+  assertSkillWriteScopes(a.scopes, op, a.remote);
   // GST-359: an attested write is granted by the public operation the person's system called (memory_write runs remember).
-  const granted = a.actingFor && !Array.isArray(a.actingFor) && a.attestedOp ? a.attestedOp : operation;
+  const granted = a.actingFor && !Array.isArray(a.actingFor) && a.attestedOp ? a.attestedOp : op;
   if (!hasScope(a.scopes, a.delegated ? 'agent' : 'write') || !operationAllowed(a.operations, granted) || !prefixAllowed(a.slugPrefixes, slug)) deny('The operation exceeds its original accepted grant.');
   if ((a.delegated || a.restrictedNamespace) && (!a.delegatedPrefixes?.length || !matchesSlugAllowList(slug, a.delegatedPrefixes))) deny('The target exceeds the accepted delegated namespace.');
   if (a.actingFor && !Array.isArray(a.actingFor)) {
@@ -230,7 +232,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     if (!actor) deny('The accepted attested actor is malformed.');
     // GST-1113: lock the credential row before reading its attest right, so a concurrent removal commits before or after this publication.
     if (lock && (a.principal.kind === 'oauth_client' || a.principal.kind === 'legacy_token')) await engine.shareLockWriteCredential(a.principal.kind, a.principal.id);
-    await storedActorIdentity(engine, a.principal, actor, a.attestedOp ?? operation, storedPerCallWriteSource(a, slug) ?? undefined);
+    await storedActorIdentity(engine, a.principal, actor, a.attestedOp ?? op, storedPerCallWriteSource(a, slug) ?? undefined);
   }
   // GST-1113: the one exception to the owner's single write source (the scope page), re-checked against the live attest_sources above.
   // A live grant of no sources writes nothing, so it refuses before that exception.
@@ -239,11 +241,11 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     const row = await engine.readOAuthClientWriteGrant(a.principal.id, { lock });
     if (!row || row.deleted_at != null || !ownSource(row.source_id, row.source_grant === 'none')) deny('The owning OAuth client is revoked or its source changed.');
     const scopes = typeof row.scope === 'string' ? row.scope.split(/\s+/) : [];
-    assertSkillWriteScopes(scopes, operation, a.remote);
-    if (skillWrite(operation) && (!strings(row.allowed_operations) || !row.allowed_operations.includes(operation))) deny('The current skill operation grant was removed.');
+    assertSkillWriteScopes(scopes, op, a.remote);
+    if (skillWrite(op) && (!strings(row.allowed_operations) || !row.allowed_operations.includes(op))) deny('The current skill operation grant was removed.');
     if (!hasScope(scopes, a.delegated ? 'agent' : 'write')) deny('The current OAuth grant no longer permits this write.');
     if (a.delegated) {
-      if (!strings(row.bound_tools) || !row.bound_tools.some(t => t.replace(/^(?:brain_|mcp__gbrain__)/, '') === operation)) deny('The delegated tool was removed from the current grant.');
+      if (!strings(row.bound_tools) || !row.bound_tools.some(t => t.replace(/^(?:brain_|mcp__gbrain__)/, '') === op)) deny('The delegated tool was removed from the current grant.');
       if (!matchesSlugAllowList(slug, liveDelegation(row, a.delegatedJobId))) deny('The delegated namespace was narrowed.');
     } else if (!operationAllowed(row.allowed_operations, granted) ||
       (row.bound_slug_prefixes != null && (!strings(row.bound_slug_prefixes) || !prefixAllowed(row.bound_slug_prefixes, slug)))) deny('The current operation or slug grant excludes this write.');
@@ -256,9 +258,9 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     if (!row || row.revoked_at != null) deny('The owning token is revoked.');
     const grant = grantFromTokenRow(row);
     if (grant.permissionsMalformed) deny('The current legacy grant is malformed.');
-    assertSkillWriteScopes(normalizeTokenScopes(row.scopes) ?? [], operation, a.remote);
+    assertSkillWriteScopes(normalizeTokenScopes(row.scopes) ?? [], op, a.remote);
     const liveOperations = grant.allowedOperations;
-    if (!operationAllowed(liveOperations, granted) || skillWrite(operation) && !liveOperations?.includes(operation)) deny('The current legacy operation grant excludes this write.');
+    if (!operationAllowed(liveOperations, granted) || skillWrite(op) && !liveOperations?.includes(op)) deny('The current legacy operation grant excludes this write.');
     if (!hasScope(grant.scopes, 'write') || !ownSource(authSourcesFromGrant(grant).sourceId, grant.sources.kind === 'none')) deny('The current token no longer permits this source write.');
     await assertStoredMemberLive(engine, a, pending);
     return;
@@ -269,9 +271,9 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     const lane = a.principal.kind === 'local_cli' ? 'cli' : 'stdio';
     if (!row || row.revoked_at != null || row.lane !== lane || a.remote !== (lane === 'stdio')) deny('The local writer is revoked or its trust lane changed.');
     const g = row.grant_ceiling;
-    assertSkillWriteScopes(g?.scopes ?? [], operation, a.remote);
+    assertSkillWriteScopes(g?.scopes ?? [], op, a.remote);
     if (!g || !strings(g.sourceIds) || !(g.sourceIds.includes('*') || g.sourceIds.includes(a.sourceId)) ||
-      !hasScope(g.scopes, 'write') || !operationAllowed(g.operations, operation) || !prefixAllowed(g.slugPrefixes, slug)) deny('The current local writer grant excludes this request.');
+      !hasScope(g.scopes, 'write') || !operationAllowed(g.operations, op) || !prefixAllowed(g.slugPrefixes, slug)) deny('The current local writer grant excludes this request.');
     return;
   }
   deny('Application authority is unavailable through submitted write requests.');

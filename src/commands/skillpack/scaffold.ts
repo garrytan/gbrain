@@ -217,7 +217,7 @@ async function runThirdPartyScaffold(opts: ThirdPartyScaffoldOptions): Promise<v
       resolved = resolveSource(opts.spec, { noCache: opts.noCache });
     }
   } catch (err) {
-    if (err instanceof RemoteSourceError) {
+    if (err instanceof RemoteSourceError || (err instanceof Error && err.name === 'RegistryClientError')) {
       console.error(`skillpack scaffold: ${err.message}`);
       process.exit(2);
     }

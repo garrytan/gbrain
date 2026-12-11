@@ -423,46 +423,26 @@ export async function discoverExtractablePages(
 ): Promise<AtomPageInput[]> {
   const hasFilter = Array.isArray(affectedSlugs) && affectedSlugs.length > 0;
   const connectorExclusion = await connectorAtomExclusionSql(engine);
-  const sql = `
-    SELECT p.id, p.knowledge_revision,
-           (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation,
-           p.slug,
-           p.content_hash
-    FROM pages p
-    WHERE p.source_id = $1
-      AND p.type = ANY($2::text[])
-      AND p.deleted_at IS NULL
-      AND p.content_hash IS NOT NULL
-      AND COALESCE(p.frontmatter->>'imported_from',   '') <> 'markdown-greenfield'
-      AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
-      ${RAW_SOURCE_HOLDER_EXCLUSION_SQL}
-      AND ${minCompiledTruthChars('$3')}
-      AND ((TRUE ${MANAGED_ATOM_DISCOVERY_SQL}
-      ${PAGE_SCAN_STATE_EXCLUSION_SQL}
-      ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamedPrivateReofferSql()})
-      ${connectorExclusion}
-      ${SOURCE_ATOM_OPT_OUT_SQL}
-      ${heldAtomInputExclusionSql('$5')}
-      ${hasFilter ? "AND p.slug = ANY($6::text[])" : ''}
-    ORDER BY p.updated_at DESC
-    LIMIT $4
-  `;
+  const cols = `p.id, p.knowledge_revision, (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation, p.slug, p.content_hash, EXTRACT(EPOCH FROM p.updated_at)::double precision AS updated_ms`;
+  const where = `p.source_id = $1 AND p.type = ANY($2::text[]) AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL
+      AND COALESCE(p.frontmatter->>'imported_from', '') <> 'markdown-greenfield' AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
+      ${RAW_SOURCE_HOLDER_EXCLUSION_SQL} AND ${minCompiledTruthChars('$3')}
+      AND ((TRUE ${MANAGED_ATOM_DISCOVERY_SQL} ${PAGE_SCAN_STATE_EXCLUSION_SQL} ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamedPrivateReofferSql()})
+      ${connectorExclusion} ${SOURCE_ATOM_OPT_OUT_SQL} ${heldAtomInputExclusionSql('$5')} ${hasFilter ? 'AND p.slug = ANY($6::text[])' : ''}`;
+  // #10486: two bounded LIMIT subqueries interleave newest and oldest pages without starving older backlog or scanning with ROW_NUMBER().
+  const sql = `SELECT * FROM ((SELECT ${cols}, 0 AS side FROM pages p WHERE ${where} ORDER BY p.updated_at DESC, p.id DESC LIMIT (($4::int + 1) / 2))
+    UNION ALL
+    (SELECT ${cols}, 1 AS side FROM pages p WHERE ${where} ORDER BY p.updated_at ASC, p.id ASC LIMIT ($4::int / 2))) u LIMIT $4`;
   try {
-    const params: unknown[] = [
-      sourceId,
-      await resolveExtractableTypes(),
-      MIN_PAGE_CHARS_FOR_EXTRACTION,
-      limit,
-      await currentHoldIds(engine, 'atom'),
-    ];
+    const params: unknown[] = [sourceId, await resolveExtractableTypes(), MIN_PAGE_CHARS_FOR_EXTRACTION, limit, await currentHoldIds(engine, 'atom')];
     if (hasFilter) params.push(affectedSlugs);
-    const rows = await engine.executeRaw<{
-      id: number;
-      knowledge_revision: string;
-      source_incarnation: string;
-      slug: string;
-      content_hash: string;
-    }>(sql, params);
+    const raw = await engine.executeRaw<{ id: number; knowledge_revision: string; source_incarnation: string; slug: string; content_hash: string; updated_ms: number; side: number }>(sql, params);
+    const newest = raw.filter(r => Number(r.side) === 0).sort((a, b) => Number(b.updated_ms) - Number(a.updated_ms) || Number(b.id) - Number(a.id));
+    const oldest = raw.filter(r => Number(r.side) === 1).sort((a, b) => Number(a.updated_ms) - Number(b.updated_ms) || Number(a.id) - Number(b.id));
+    const seen = new Set<number>(), rows: typeof raw = [];
+    for (let i = 0; i < Math.max(newest.length, oldest.length) && rows.length < limit; i++) {
+      for (const r of [newest[i], oldest[i]]) if (r && !seen.has(Number(r.id)) && rows.length < limit) { seen.add(Number(r.id)); rows.push(r); }
+    }
     return await canonicalPageInputs(engine, sourceId, rows, opts);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

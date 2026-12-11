@@ -33,7 +33,7 @@
 
 import { readFileSync, existsSync } from 'fs';
 import type { BrainEngine } from '../core/engine.ts';
-import { findExperts, type WhoknowsResult } from './whoknows.ts';
+import { findExperts, resolveLocalExpertOpts, type WhoknowsResult } from './whoknows.ts';
 import { loadConfig, isThinClient } from '../core/config.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
 
@@ -359,6 +359,7 @@ export async function runEvalWhoknows(
     console.error('gbrain eval whoknows: local engine required (not thin-client and no engine connected)');
     return 2;
   }
+  const localExpertOpts = !thinClient && engine ? await resolveLocalExpertOpts(engine) : undefined;
   const whoknows: WhoknowsFn = thinClient
     ? async (topic, limit) => {
         const raw = await callRemoteTool(
@@ -369,7 +370,7 @@ export async function runEvalWhoknows(
         );
         return unpackToolResult<WhoknowsResult[]>(raw);
       }
-    : async (topic, limit) => findExperts(engine!, { topic, limit });
+    : async (topic, limit) => findExperts(engine!, { topic, limit, ...localExpertOpts });
 
   const quality = await runQualityGate(whoknows, fixture, opts.limit);
   // Regression gate auto-skips on thin-client: eval_candidates lives in

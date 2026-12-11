@@ -70,9 +70,21 @@ export interface LoadedRegistry {
 
 export type RegistryClientErrorCode =
   | 'no_cache_no_network'
+  | 'registry_not_found'
+  | 'registry_http_error'
   | 'fetch_succeeded_but_schema_invalid'
   | 'cache_corrupt'
   | 'url_invalid';
+
+class RegistryHttpStatusError extends Error {
+  constructor(
+    public status: number,
+    public statusText: string,
+  ) {
+    super(`HTTP ${status}${statusText ? ` ${statusText}` : ''}`);
+    this.name = 'RegistryHttpStatusError';
+  }
+}
 
 export class RegistryClientError extends Error {
   constructor(
@@ -109,6 +121,20 @@ function endorsementsUrlFor(registryUrl: string): string {
   // Replace the trailing "registry.json" with "endorsements.json" so custom
   // registries that mirror the layout work transparently.
   return registryUrl.replace(/registry\.json$/, 'endorsements.json');
+}
+
+/** Strip credentials, query parameters, and fragments before emitting a registry URL in errors or JSON output. */
+export function redactRegistryUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return raw.replace(/\/\/[^/@\s]+@/, '//').replace(/[?#].*$/, '');
+  }
 }
 
 /** Resolve the active registry URL: opts → config → default. */
@@ -182,6 +208,7 @@ function fmtAge(ms: number): string {
  */
 export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<LoadedRegistry> {
   const url = resolveRegistryUrl(opts);
+  const safeUrl = redactRegistryUrl(url);
   const cacheDir = opts.cacheDir ?? defaultCacheDir();
   const cacheFile = cachePathFor(url, cacheDir);
   const cached = readCache(cacheFile);
@@ -195,7 +222,7 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
         endorsements: cached.endorsements,
         origin: 'cache_warm',
         cache_age_ms: ageMs,
-        registry_url: url,
+        registry_url: safeUrl,
       };
     }
   }
@@ -217,12 +244,12 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
           endorsements: refreshed.endorsements,
           origin: 'fresh_fetch',
           cache_age_ms: 0,
-          registry_url: url,
+          registry_url: safeUrl,
         };
       }
 
       if (!catalogRes.ok) {
-        throw new Error(`HTTP ${catalogRes.status} ${catalogRes.statusText}`);
+        throw new RegistryHttpStatusError(catalogRes.status, catalogRes.statusText);
       }
 
       const catalogJson = await catalogRes.json();
@@ -252,7 +279,7 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
       const payload: RegistryCacheFile = {
         fetched_at: new Date().toISOString(),
         etag,
-        url,
+        url: safeUrl,
         catalog,
         endorsements,
       };
@@ -263,7 +290,7 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
         endorsements,
         origin: 'fresh_fetch',
         cache_age_ms: 0,
-        registry_url: url,
+        registry_url: safeUrl,
       };
     } catch (err) {
       // Schema-invalid responses are a hard failure — don't degrade to cache.
@@ -286,8 +313,23 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
           endorsements: cached.endorsements,
           origin,
           cache_age_ms: ageMs,
-          registry_url: url,
+          registry_url: safeUrl,
         };
+      }
+      if (err instanceof RegistryHttpStatusError) {
+        if (err.status === 404) {
+          const hint = url === DEFAULT_REGISTRY_URL
+            ? 'The default public skillpack registry is not published yet. Point at a custom registry with `--url <url>` (or `gbrain skillpack registry --url <url>`), or scaffold directly from git or a local path: `gbrain skillpack scaffold <owner/repo|https-url|./local-dir>`.'
+            : 'Check the registry URL, pass `--url <url>`, or update it with `gbrain skillpack registry --url <url>`.';
+          throw new RegistryClientError(
+            `skillpack registry not found (HTTP 404) at ${safeUrl}. ${hint}`,
+            'registry_not_found',
+          );
+        }
+        throw new RegistryClientError(
+          `skillpack registry fetch failed (${err.message}) at ${safeUrl} and no on-disk cache exists.`,
+          'registry_http_error',
+        );
       }
       throw new RegistryClientError(
         `registry fetch failed (${(err as Error).message}) and no on-disk cache exists. First-run installs require network.`,
@@ -306,11 +348,11 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
       endorsements: cached.endorsements,
       origin,
       cache_age_ms: ageMs,
-      registry_url: url,
+      registry_url: safeUrl,
     };
   }
   throw new RegistryClientError(
-    `--no-cache or noNetwork was set but no cache exists for ${url}`,
+    `--no-cache or noNetwork was set but no cache exists for ${safeUrl}`,
     'no_cache_no_network',
   );
 }

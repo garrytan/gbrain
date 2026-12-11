@@ -182,6 +182,7 @@ Process any large, enumerable corpus (>20 items, multi-session, or multi-worker)
 | Ingest a public blog, Substack, or RSS/Atom feed | `blog-ingest` |
 | Route corpus items across utility / reasoning / deep LLM tiers with a pre-LLM privacy wall | `two-tier-extraction` |
 | Generic progressive test-before-scale batch job outside GBrain ingestion | `progressive-batch` |
+| Bulk media or meetings with an existing type skill (YouTube channel/playlist/videos, podcasts, PDFs, meetings) | Reuse `media-ingest` / `meeting-ingestion` for the page template; use `bulk-ingestion` only for manifest/trial/shard orchestration (or `gbrain sources add --kind published-works` for the user's own channel/podcast) |
 | Single item (one article, one PDF, one meeting) | Route directly to that single-item workflow |
 
 ### Hard guarantees
@@ -196,7 +197,7 @@ Process any large, enumerable corpus (>20 items, multi-session, or multi-worker)
 
 ### The 10-phase lifecycle
 
-1. **SCHEMA:** Define page template, `writes_to` destinations, dedup key (`source_id` / `canonical_url`), entity propagation targets, visibility (`private` for personal corpora), and whether the manifest lives in `$WORK` (personal corpora) or `projects/<pipeline-name>/` (public/non-sensitive corpora with validated `^[a-z0-9-]+$` name). Check the brain first (`search`) to avoid duplicating existing content.
+1. **SCHEMA:** Check for an existing type skill first (`media-ingest`, `meeting-ingestion`) and reuse its page template instead of inventing a new schema. Define page template, `writes_to` destinations, dedup key (`source_id` / `canonical_url`), entity propagation targets, visibility (`private` for personal corpora), and whether the manifest lives in `$WORK` (personal corpora) or `projects/<pipeline-name>/` (public/non-sensitive corpora with validated `^[a-z0-9-]+$` name). Check the brain first (`search`) to avoid duplicating existing content.
 2. **ACCESS:** Verify credentials from environment variables / `0600` files outside git, confirm manifest location with the user, and enumerate the authoritative source list into `manifest.json` (per [MANIFEST-PATTERN.md](MANIFEST-PATTERN.md); for >10,000 items, shard under `shards/`).
 3. **TRIAL (5–10 diverse items):** Get user approval on trial scope and cost first. Keep raw trial inputs in `$WORK/trials-raw/` (`0700`, outside git), write trial outputs to staging pages, and verify deterministic checks pass.
 4. **EVALUATE:** Review all 5–10 trial outputs with the user; log specific defects in `feedback.md`.

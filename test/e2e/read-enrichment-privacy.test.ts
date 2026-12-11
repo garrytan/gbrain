@@ -380,7 +380,7 @@ for (const kind of ['pglite', 'postgres'] as const) {
         const rawSalience = caller === 'remote' ? Math.log(2) : 2.5 + Math.log(3);
         const normalized = rawSalience / (1 + rawSalience);
         expect(baseline[0].factors.salience).toBeCloseTo(normalized, 12);
-        expect(baseline[0].factors.salience_factor).toBeCloseTo(0.5 + 0.5 * normalized, 12);
+        expect(baseline[0].factors.salience_factor).toBeCloseTo(1 + 0.15 * normalized, 12);
         const readScores = engine.getSalienceScores.bind(engine);
         try {
           engine.getSalienceScores = async () => {
@@ -389,9 +389,9 @@ for (const kind of ['pglite', 'postgres'] as const) {
           };
           const fallback = await findExperts(engine, opts);
           expect(fallback.map(r => r.slug)).toEqual([expertSlug]);
-          expect(fallback[0].factors.salience).toBe(0.5);
-          expect(fallback[0].factors.salience_factor).toBe(0.75);
-          expect(fallback[0].score).toBeCloseTo(fallback[0].factors.expertise * fallback[0].factors.recency_factor * 0.75, 12);
+          expect(fallback[0].factors.salience).toBe(0);
+          expect(fallback[0].factors.salience_factor).toBe(1);
+          expect(fallback[0].score).toBeCloseTo(fallback[0].factors.expertise * fallback[0].factors.recency_factor * 1, 12);
         } finally { engine.getSalienceScores = readScores; }
       });
 
