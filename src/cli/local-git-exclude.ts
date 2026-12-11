@@ -142,7 +142,7 @@ export function ensureLocalGitExclude(dir: string, targetPaths: readonly string[
     return empty;
   }
 
-  const existingLines = body.split(/\r?\n/).map((line) => line.replace(/^[\t ]+/, ''));
+  const existingLines = body.split(/\r?\n/);
   const hasActiveExcludeLine = (entry: string): boolean => {
     const bare = entry.slice(1);
     const allowBare = !bare.startsWith('#') && !bare.startsWith('!');
@@ -161,7 +161,8 @@ export function ensureLocalGitExclude(dir: string, targetPaths: readonly string[
 
   for (const rawTarget of targetPaths) {
     if (!rawTarget || /[\r\n\0]/.test(rawTarget)) continue;
-    const resolvedTarget = realpathBestEffort(resolve(dir, rawTarget));
+    const absTarget = resolve(dir, rawTarget);
+    const resolvedTarget = resolve(realpathBestEffort(dirname(absTarget)), basename(absTarget));
     if (!isStrictlyInside(root, resolvedTarget)) continue;
     const relRaw = relative(root, resolvedTarget);
     const isDir = rawTarget.endsWith('/') || (() => {

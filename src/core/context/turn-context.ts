@@ -45,6 +45,7 @@ import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-c
 import { PINNED_QUESTION_MARKER, QUESTION_PAGE_TYPE } from '../questions/identity.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
+import { sanitizeLiteralWebsearchQuery } from '../search/query-operators.ts';
 import type { FactRow } from '../engine.ts';
 import { isNewerMentionsEnabled, readNewerMentions, renderNewerMentionRow, NEWER_MENTIONS_HEADER, NEWER_MENTIONS_PACK_CHARS, type NewerMentions } from '../mentions/newer-mentions.ts';
 import { estimateTokens } from '../search/token-budget.ts';
@@ -771,9 +772,20 @@ async function assemblePack(
     // authorized source names) within the caller's readable sources so cards are non-empty while keeping
     // private-page, quarantine, trust-floor, and source-scope invariants identical to exact cards.
     if (missed.length > 0 && acc.cards.length < maxEntities) {
-      const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
-      const { slugify } = await import('../entities/resolve.ts');
-      const excludePrivate = await resolveExcludePrivatePages(engine, remote ? undefined : false);
+      let excludePrivate: boolean | undefined;
+      let slugifyFn: ((s: string) => string) | undefined;
+      try {
+        const [{ resolveExcludePrivatePages }, { slugify }] = await Promise.all([
+          import('../search/private-visibility.ts'),
+          import('../entities/resolve.ts'),
+        ]);
+        excludePrivate = await resolveExcludePrivatePages(engine, remote ? undefined : false);
+        slugifyFn = slugify;
+      } catch (err) { // silent-read-ok: best-effort context_pack fallback setup skips fallback without dropping hot facts
+        rethrowCapabilityRefusal(err);
+      }
+      if (excludePrivate !== undefined && slugifyFn) {
+      const slugify = slugifyFn;
       const FALLBACK_SEARCH_LIMIT = 6;
       const matchesSourceName = (sourceId: string, name: string): boolean => {
         const srcLc = sourceId.toLowerCase();
@@ -797,8 +809,11 @@ async function assemblePack(
           limit: searchLimit,
           sourceIds: [...nameSources],
           excludePrivate,
+          requireSafeChunks: opts.untrusted === true || remote,
           ...(policy.floor ? { minTrust: policy.floor } : {}),
+          ...(policy.suppressFlagged ? { suppressFlagged: true } : {}),
         };
+        const lexicalQuery = sanitizeLiteralWebsearchQuery(name);
         const candidates: Array<{ source_id: string; slug: string; rank: number; score: number }> = [];
         const candByKey = new Map<string, { source_id: string; slug: string; rank: number; score: number }>();
         const existingCardKeys = new Set(acc.cards.map(keyOf));
@@ -817,18 +832,20 @@ async function assemblePack(
           candByKey.set(k, entry);
           candidates.push(entry);
         };
-        try {
-          const titleHits = await engine.searchTitles(name, searchScope);
-          for (const h of titleHits) pushCand(h.source_id ?? nameSources[0]!, h.slug, h.keyword_relaxed ? 3 : 0, Number(h.score ?? 0));
-        } catch (err) { // silent-read-ok: best-effort context_pack title fallback skips a failing search arm
-          rethrowCapabilityRefusal(err);
-        }
-        if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-        try {
-          const kwHits = await engine.searchKeyword(name, searchScope);
-          for (const h of kwHits) pushCand(h.source_id ?? nameSources[0]!, h.slug, 1, Number(h.score ?? 0));
-        } catch (err) { // silent-read-ok: best-effort context_pack keyword fallback skips a failing search arm
-          rethrowCapabilityRefusal(err);
+        if (lexicalQuery) {
+          try {
+            const titleHits = await engine.searchTitles(lexicalQuery, searchScope);
+            for (const h of titleHits) pushCand(h.source_id ?? nameSources[0]!, h.slug, h.keyword_relaxed ? 3 : 0, Number(h.score ?? 0));
+          } catch (err) { // silent-read-ok: best-effort context_pack title fallback skips a failing search arm
+            rethrowCapabilityRefusal(err);
+          }
+          if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
+          try {
+            const kwHits = await engine.searchKeyword(lexicalQuery, searchScope);
+            for (const h of kwHits) pushCand(h.source_id ?? nameSources[0]!, h.slug, 1, Number(h.score ?? 0));
+          } catch (err) { // silent-read-ok: best-effort context_pack keyword fallback skips a failing search arm
+            rethrowCapabilityRefusal(err);
+          }
         }
         if (!candidates.some((c) => c.rank < 2)) {
           const listLimit = Math.max(perEntityCap * 4, 16);
@@ -869,6 +886,7 @@ async function assemblePack(
             rethrowCapabilityRefusal(err);
           }
         }
+      }
       }
     }
     if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
