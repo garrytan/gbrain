@@ -8,7 +8,7 @@ Never merge this branch. Living file: updated after each step.
 | `rust-engine/multiuser` | 39bb3153b0 | Do not push. |
 | `vorflux/multiuser-trunk7-backup` | 5cafa46b5b | Never move. |
 | `vorflux/mu-slug-exact` | see log below | ff only. |
-| `vorflux/mu-unitB` | e0ae736195 | Unit B in progress (ff only). |
+| `vorflux/mu-unitB` | ea86d8eef1 | Unit B done, READY sent (ff only). |
 
 ## Env
 Worktree /var/tmp/wt-mu17, CARGO_TARGET_DIR=/home/ubuntu/.cache/cargo-target/wt-mu17, CARGO_PROFILE_DEV_DEBUG=line-tables-only.
@@ -227,4 +227,33 @@ Probe (PGLite, 1.45 MB page: 4 truth segments + 1 timeline segment, 471 chunk ro
 ## C3-6a follow-up
 - Accepted as a named parity residual: master counts the same way (see above). KEYWORD_COUNT_CAP is 10,000.
 
-## Next: C3-4 (test-first), then closure naming and READY.
+## C3-4 done; next was access-labelled-only and COST-2 (see below).
+
+## C3-4 (2026-12-11 ~07:20 UTC): DONE. 40ff3c75d6 red, bf0efa47a1 fix
+- Red: new test/engine-parity/hidden-citation-surfaces.test.ts (4 cases: search_exact, entity + context_pack, volunteer_context, proactive brief) and +16 lines in test/reflex-private-visibility.test.ts. Tally row surfaces 4 added (rust-tally, rust-managed-tally, postgres-unit-arms).
+- Fix: src +76 -13 over 7 files (search-exact, entity-card, proactive-brief, retrieval-reflex, volunteer, insights, timeline-source-blocks) plus plugin regen 26/26.
+- retrieval-reflex takes the filter by DI (`withoutHiddenBullets`), supplied only by the volunteer_context op: a visibility import broke the slim OpenClaw plugin bundle (`Browser build cannot import Bun builtin: "bun"`).
+- Green: surfaces 4/0 x5 arms; reflex-private-visibility 20/0 pglite+pg. Revert-red: surfaces 0p/4f x5; reflex-private-visibility 18p/2f.
+- Residuals: compile-view.ts:293/394 (local CLI only); recall-needed.ts:160 (local turn_context lane); local world-only reflex lanes unfiltered (DI only on the op); search_exact over-drops chunks on pages with hidden blocks it cannot locate (text <16 bytes or not unique).
+
+## access-labelled-only regression (from 1782148e6b): DONE. 5e8f7005ff red, 28bec957b6 fix
+- Cause: the facts arm returns saved-fact rows with result_type 'fact' and page_id 0. withoutHiddenCitationChunks batch-read page 0, found none, and dropped every fact hit for remote readers.
+- Fix (+4 -1, hidden-citation-chunks.ts): fact rows skip the page read and pass.
+- Red test: 4th case in hidden-citation-chunks.test.ts (tally 3 -> 4). Red 3p/1f x5; green 4/0 x5; access-labelled-only 35/0 pglite+pg (was 31p/4f). Revert-red 3p/1f x5 and 31p/4f.
+
+## COST-2 (ruling EMBER-mu-r13-COST-2): DONE. 9c2b2a0fac red, e809692397 fix
+- Before (debug cargo, copies of one record, 2 KB body + timeline): 2k pages = 6.6 MB read, ~80 ms; 10k pages = 33 MB, ~406 ms. Linear. Release, 10k: whole decode 28 ms, end to end 68 ms. Extrapolated to 417k pages: ~1.4 GB and ~2-3 s per request.
+- Postgres before (10,001 pages): Seq Scan on pages, Rows Removed by Filter 10001, 14.6 ms (read) / 3.9 ms (access).
+- Design (no format change): ANY_HIDDEN_MAX_PAGES = 1000 (Rust pub const, TS export). More than 1000 page rows answers true (caller runs its full check; answers unchanged, fail closed). Up to 1000 rows judged exactly. Order independent, so engines stay in parity.
+- Rust: paged walk (256 keys) over the source page prefix; stops at the first hidden page or row 1001.
+- SQL: `CASE WHEN EXISTS (... source_id=$1 OFFSET 1000 LIMIT 1) THEN true ELSE EXISTS (... AND NOT policy LIMIT 1) END`.
+- After, cargo debug: 2k and 10k pages both read 1025 records / 3,385,549 bytes, ~30 ms (vs 80 / 406 ms whole decode).
+- After, Postgres EXPLAIN: 10,001 pages = Index Only Scan rows=1001, Heap Fetches 0, ELSE never executed, 0.09 ms. 1,000 pages (member read policy) = Index Only Scan rows=1000, then Index Scan idx_pages_source_id with Rows Removed by Filter 1000, 1.09 ms.
+- Parity timings at the cap: pglite ~7.8 ms, postgres ~4.3 ms, rust ~6.5 ms.
+- Source exactness: hiddenBlocks resolves via resolveSlugWithAlias(block.source, sourceId); remoteTargetHidden calls readPageHiddenFromCaller(sourceId, slug) only; remoteSourceHidesAnyOnce memoises per request and source, true on error (src/core/persistence/page-visibility.ts:320-334).
+- Residual: on sources with more than 1000 pages the COST shortcut never fires, so remote segmented evidence, get_chunks and get_page read the page whole as before COST.
+- DECISION offered: a write-time key family of hideable pages (storage-format change) would bring the shortcut back on large sources.
+- Verify: cargo cost_tests 3/0, page_visibility 15/0, access_flag 10/0; fmt diffs only in untouched files. 5 arms: page-visibility 10/0, segment-fallback 11/0, chunks 4/0, surfaces 4/0, served-remote-pages 4/0, -policy 5/0. pglite+pg: read-cost 4/0, segmented-evidence-read-cost 1/0, segmented-hidden-citation 5/0, segmented-evidence 5/0, access-labelled-only 35/0, sql-pin 23/0. Wide sweep 123 rows, 0 fail.
+- Revert-red (src restored from 9c2b2a0fac, addon rebuilt): cargo 0/3; page-visibility 9p/1f x5; sql-pin 19p/4f.
+- Gates: typecheck, regen, ratchet, census, rust-parity-tally 8/0 pass. Known pre-existing: modsize, fnsize, engine-surface-coverage 10p/1f, raw-sql-pins 730p/4f. coverage.tsv was stale by 3 counts; refreshed in ea86d8eef1 (coverage.test 6/0).
+- Pushed ff e0ae736195 -> ea86d8eef1.
