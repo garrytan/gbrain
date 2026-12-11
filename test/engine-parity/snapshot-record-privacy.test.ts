@@ -33,7 +33,7 @@ import { remoteCallerAccess } from '../../src/core/access/caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 
-const { parityTest, arms } = parityArms(testBackends());
+const { parityTest, arms, resetArm } = parityArms(testBackends());
 import { rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 
@@ -190,6 +190,34 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     // what this case pins, so the count stays out of the cross-arm comparison.
     return { titles: titles.map(t => t.slug), wanted: wanted?.total ?? null, facts: facts.length };
   });
+
+  // A failed seed-id read fails closed for that call only: the next call on the same handle re-reads it, so a
+  // transient failure never pins the store as a copy until reconnect.
+  test('a seed-id read that fails once is retried on the next call, never pinned on the handle', async () => {
+    const arm = arms().find((a) => a.backend === 'rust');
+    const pgArm = arms().find((a) => a.backend === 'pglite');
+    if (!arm || !pgArm) return;
+    await resetArm(arm);
+    const record = await memberRecord(pgArm.engine, 'bob-example');
+    await arm.engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+    await arm.engine.putPage('notes/plan', page('Plan'));
+    const brain = (arm.engine as unknown as { openStore(member: string): { brain: Record<string, unknown> } }).openStore('findPagesByTitles').brain;
+    const real = (brain.storedSeedId as (...a: unknown[]) => Promise<string | null>).bind(brain);
+    let failOnce = true;
+    brain.storedSeedId = async () => {
+      if (failOnce) { failOnce = false; throw new Error('transient seed-id failure'); }
+      return await real();
+    };
+    const refuse = async (run: () => Promise<unknown>): Promise<string> => {
+      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      try { await run(); return 'served'; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
+    };
+    const first = await refuse(() => withEngineScope(arm.engine, () => withCallerAccess(record, () => arm.engine.findPagesByTitles(['plan'], ['default'], ['note'], { excludePrivate: true }))));
+    expect(first).toBe('engine_capability_missing:folder_rules_unseeded');
+    const second = await refuse(() => withEngineScope(arm.engine, () => withCallerAccess(record, () => arm.engine.findPagesByTitles(['plan'], ['default'], ['note'], { excludePrivate: true }))));
+    expect(second).toBe('served');
+    expect(await real()).toBe(null);
+  }, 60_000);
 
   // A seeded copy decides for itself: the SQL primary's caller record (which says its own store is native) replayed
   // onto a seeded Rust copy must refuse the reader-only families, never serve the rows the primary hides. Today the

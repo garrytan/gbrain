@@ -205,21 +205,25 @@ export async function callerTiers(brain: StoreBrain, excludePrivate: unknown, ti
 
 /**
  * Whether the store that will execute the read is native (no seed wrote to it): the store decides, never the
- * caller record (a record replayed from a SQL primary onto a seeded copy would otherwise widen access). Cached per
- * store handle, one seed-id read per store per process; a failed read fails closed (the store reads as a copy,
- * whose caller policies refuse).
+ * caller record (a record replayed from a SQL primary onto a seeded copy would otherwise widen access). Cached on
+ * the store handle itself (a hidden property, so no module-level state collects handles), one seed-id read per
+ * handle per process. A failed read fails closed for that call only and is retried on the next: a transient
+ * failure never pins the store as a copy.
  */
-const nativeByBrain = new WeakMap<StoreBrain, Promise<boolean>>();
-export function storeNativeCached(brain: StoreBrain): Promise<boolean> {
-  let cached = nativeByBrain.get(brain);
-  if (!cached) {
-    cached = (async () => {
-      // silent-read-ok: fail closed: a failed seed-id read treats the store as a seeded copy, so the caller refusals hold.
-      try { return (await brain.storedSeedId()) === null; } catch { return false; }
-    })();
-    nativeByBrain.set(brain, cached);
+const NATIVE_FLAG = Symbol.for('gbrain.rust-engine.nativeStore');
+export async function storeNativeCached(brain: StoreBrain): Promise<boolean> {
+  const handle = brain as StoreBrain & { [NATIVE_FLAG]?: Promise<boolean> };
+  const cached = handle[NATIVE_FLAG];
+  if (cached instanceof Promise) return await cached;
+  // silent-read-ok: fail closed: a failed seed-id read treats the store as a seeded copy for this call, so the caller
+  // refusals hold; nothing is cached, and the next call reads the seed id again.
+  try {
+    const native = (await brain.storedSeedId()) === null;
+    handle[NATIVE_FLAG] = Promise.resolve(native);
+    return native;
+  } catch { // silent-read-ok: fail closed: a failed seed-id read treats the store as a seeded copy for this call, so the caller refusals hold; nothing is cached and the next call reads it again.
+    return false;
   }
-  return cached;
 }
 
 /**
@@ -259,9 +263,10 @@ export async function storePagePolicy(
   opts: PagePolicyOpts = {},
 ): Promise<StorePrivacyPolicy | undefined> {
   if (!excludePrivate) return undefined;
+  // A member that already resolved the flag through callerTiers passes it in; the ones that never do resolve it here.
   return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), {
     ...opts,
-    ...(brain ? { nativeStore: await storeNativeCached(brain) } : {}),
+    ...(opts.nativeStore === undefined && brain ? { nativeStore: await storeNativeCached(brain) } : {}),
   });
 }
 

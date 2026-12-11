@@ -350,6 +350,8 @@ export interface ParitySuite {
   parityTest<T>(name: string, opts: ParityCaseOpts, scenario: ParityScenario<T>): void;
   /** The open arms (valid inside tests). */
   arms(): readonly ParityArm[];
+  /** Reset one arm's brain (its engine and directory) for a direct store read. */
+  resetArm(arm: ParityArm): Promise<void>;
 }
 
 /**
@@ -456,7 +458,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
     }, opts.timeout ?? 60_000);
   }
 
-  return { parityTest, arms: () => arms };
+  return { parityTest, arms: () => arms, resetArm };
 }
 
 /**
