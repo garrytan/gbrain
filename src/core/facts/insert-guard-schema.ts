@@ -18,7 +18,8 @@
  *   GST-2346: a row on a member page (memory/members/<id>) is stamped only
  *   by that page's own withdrawals, as in gbrain_preserve_fact_withdrawal
  *   (withdrawal-schema.ts); GBRA-574: a row on an unbacked name key by a
- *   withdrawal of its claim under any subject.
+ *   withdrawal of its claim under any subject; any other row as withdrawalCoversRowSql says, the scope page's
+ *   own withdrawals included (scope_page_withdrawal_guards).
  *   By default the per-row BEFORE INSERT trigger facts_preserve_withdrawal_insert
  *   stamps the row before it is written, so `INSERT ... RETURNING` reads the
  *   stamp. An insert made under FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING (the
@@ -50,7 +51,7 @@
  */
 import { requireLedgerPoliciesSql } from '../derived-state-maintainers.ts';
 import { FACT_WITHDRAWAL_STAMP_SETTING } from '../persistence/attribution-schema.ts';
-import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
+import { unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
 
 export const FACT_INSERT_GUARD_TRIGGER = 'facts_guard_inserted';
 /** Transaction-local; 'on' defers the withdrawal stamp of the following inserts to facts_guard_inserted. */
@@ -71,8 +72,7 @@ const WITHDRAWN_INSERTS_SQL = `WITH n AS MATERIALIZED (
       m AS (
         SELECT n.id, min(w.withdrawn_at) AS withdrawn_at FROM n JOIN fact_withdrawals w
           ON w.source_id = n.source_id AND w.visibility = n.visibility
-          AND (CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
-            ELSE (n.unbacked AND NOT ${ownedMemorySubjectSql('w.subject')}) OR w.subject IN ('*', n.entity_slug) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
+          AND ${withdrawalCoversRowSql('w', 'n', 'n.unbacked')} AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
         GROUP BY n.id)`;
 
 /**

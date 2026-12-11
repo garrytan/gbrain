@@ -99,3 +99,44 @@ fn an_insert_a_withdrawal_reaches_is_saved_expired_at_the_earliest_one() {
 fn norm(iso: &str) -> String {
     iso.get(..19).unwrap_or(iso).to_string()
 }
+
+/// The guard reads a withdrawal's reach by forget's rule (`withdrawalCoversRowSql`): a row on the scope page
+/// (`memory/scope`) is reached by the scope page's own withdrawal, besides `*` and its entity; a row on a member page only
+/// by that page's own.
+#[test]
+fn a_scope_page_insert_its_own_page_forget_reaches_is_saved_expired() {
+    let b = brain("insert-guard-scope");
+    for (claim, subject) in [
+        ("Scope claim", "memory/scope"),
+        ("Scope claim about another", "people/bob-example"),
+        ("Member claim", "*"),
+        ("Member claim", "memory/scope"),
+        ("Member claim", "memory/members/alice-example"),
+    ] {
+        assert!(
+            b.insert_fact_withdrawal("default", "world", claim, subject, Some(T1))
+                .unwrap()
+        );
+    }
+    let rows = [
+        ("Scope claim", "people/s", "memory/scope"),
+        ("Scope claim about another", "people/t", "memory/scope"),
+        ("Member claim", "people/m", "memory/members/alice-example"),
+        ("Member claim", "people/n", "memory/members/bob-example"),
+    ];
+    let out = b
+        .insert_facts(&args::<InsertFactsArgs>(json!({
+            "rows": rows.iter().enumerate().map(|(i, (claim, entity, slug))| json!({
+                "fact": claim, "entity_slug": entity, "kind": "fact", "visibility": "world",
+                "source": "fence", "row_num": i + 1, "source_markdown_slug": slug,
+            })).collect::<Vec<_>>(),
+            "sourceId": "default",
+        })))
+        .unwrap();
+    assert_eq!(out["inserted"], 4);
+    let expired = |entity: &str| stamp(&b, entity).0.as_str().map(norm);
+    assert_eq!(expired("people/s"), Some(norm(T1)));
+    assert_eq!(expired("people/t"), None);
+    assert_eq!(expired("people/m"), Some(norm(T1)));
+    assert_eq!(expired("people/n"), None);
+}
