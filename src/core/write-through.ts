@@ -309,10 +309,11 @@ export async function scannerSlugRootMode(engine: BrainEngine, sourceId: string,
  * leaves out live relative rows, for doctor to find an absolute owner beside them.
  */
 export async function otherSourceOwning(engine: BrainEngine, sourceId: string, path: string, relativeOwns = true): Promise<string | null> {
-  const rows = await engine.executeRaw<{ id: string; local_path: string; archived: boolean }>(
-    `SELECT id, local_path, archived IS TRUE AS archived FROM sources WHERE id <> $1 AND local_path IS NOT NULL AND local_path <> '' ORDER BY id`,
-    [sourceId],
-  );
+  // Every other source with a path, in id byte order, read through the typed doctor source rows so a Rust brain answers it too.
+  const rows = (await engine.readDoctorSources('local_path_state'))
+    .filter((row): row is typeof row & { local_path: string } => row.id !== sourceId && row.local_path !== null && row.local_path !== '')
+    .sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)))
+    .map(row => ({ id: row.id, local_path: row.local_path, archived: row.archived === true }));
   const identity = (spelling: string) => { try { return canonicalFilesystemPath(msysToNativePath(spelling)); } catch { return null; } };
   const target = identity(path);
   return rows.find(row => {
