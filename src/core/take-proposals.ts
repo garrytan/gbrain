@@ -390,7 +390,7 @@ export async function supersedeStalePendingProposals(
           AND NOT EXISTS (
             SELECT 1 FROM take_proposals r
              WHERE r.source_id = $1 AND r.page_slug = $2
-               AND r.status = 'rejected' AND r.acted_at IS NOT NULL
+               AND ((r.status = 'rejected' AND r.acted_at IS NOT NULL) OR r.status = 'accepted')
                AND lower(btrim(r.claim_text)) = lower(btrim(tp.claim_text))
           )
        RETURNING id

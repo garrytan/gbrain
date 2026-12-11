@@ -137,4 +137,44 @@ describe('#11181 supersede stale pending proposals', () => {
     expect(await byStatus(SLUG, 'pending')).toEqual([claimV1]);
     expect(await byStatus(SLUG, 'superseded')).toEqual([claimV2]);
   });
+
+  test('reverting does not restore auto-superseded claims that were later rejected or accepted', async () => {
+    const rejectedLater = 'Claim rejected on the newer version.';
+    const acceptedLater = 'Claim accepted on the newer version.';
+    const stillValid = 'Claim still eligible on revert.';
+
+    await put(SLUG, 'Body v1 with three claims.');
+    await runPhaseProposeTakes(ctx(), {
+      extractor: async () => [rejectedLater, acceptedLater, stillValid].map(claim_text => ({
+        claim_text, kind: 'take' as const, holder: 'brain', weight: 0.6,
+      })),
+    });
+
+    await put(SLUG, 'Body v2 replacing v1.');
+    await runPhaseProposeTakes(ctx(), {
+      extractor: async () => [rejectedLater.toUpperCase(), acceptedLater].map(claim_text => ({
+        claim_text, kind: 'take' as const, holder: 'brain', weight: 0.6,
+      })),
+    });
+
+    // Reject one claim (different casing) and mark the other accepted on v2.
+    const [rejRow] = await engine.executeRaw<{ id: number }>(
+      "SELECT id FROM take_proposals WHERE page_slug=$1 AND status='pending' AND lower(claim_text)=lower($2)",
+      [SLUG, rejectedLater],
+    );
+    await rejectProposal({ engine, sourceId: 'default', actedBy: 'alice-example' }, Number(rejRow!.id));
+    await engine.executeRaw(
+      "UPDATE take_proposals SET status='accepted', acted_at=now(), acted_by='alice-example', promoted_row_num=1 WHERE page_slug=$1 AND status='pending' AND claim_text=$2",
+      [SLUG, acceptedLater],
+    );
+
+    // Revert to v1 (cache hit): only stillValid returns to pending.
+    await put(SLUG, 'Body v1 with three claims.');
+    await runPhaseProposeTakes(ctx(), {
+      extractor: async () => { throw new Error('should not re-extract on cache hit'); },
+    });
+
+    expect(await byStatus(SLUG, 'pending')).toEqual([stillValid]);
+    expect(await byStatus(SLUG, 'superseded')).toEqual([acceptedLater, rejectedLater]);
+  });
 });
