@@ -23,8 +23,9 @@ import { sessionPrefix } from '../graph-signals.ts';
 import { collapseResults, prefetchPageFacts } from '../collapse.ts';
 import { applyGeneratedDemotion, readGeneratedPages } from '../provenance-demotion.ts';
 import { applyPostCollapseStubPriors, applyRankPriors, postCollapseStubPriorForRow } from '../rank-priors.ts';
-import { type RerankFailedReason, type RerankPassThroughReason, type RerankSkipReason, applyReranker } from '../rerank.ts';
-import type { RerankMeta } from '../../ai/gateway.ts';
+import { type RerankFailedReason, type RerankPassThroughReason, type RerankSkipReason, type RerankerOpts, applyReranker } from '../rerank.ts';
+import { getRerankerModel, requireConfig, type RerankMeta } from '../../ai/gateway.ts';
+import { rerankerReadiness } from '../../ai/reranker-readiness.ts';
 import { applyEvidenceGate, recordRerankReceipts, startRerankShadow } from '../decide-stage.ts';
 import { rerankEgressDenied } from '../decide-retrieval.ts';
 import type { SearchResult } from '../../types.ts';
@@ -434,6 +435,24 @@ export function resolveEffectiveRerankerOpts(
 }
 
 /**
+ * Synchronous zero-I/O readiness check before pre-rerank DB expansion (B2/B3).
+ * Avoids extra getChunkWindows / embedding / orFill keyword round-trips when
+ * balanced mode enables reranking by default on a keyless install (where
+ * applyReranker immediately skips with no_key).
+ */
+function canExecuteReranker(rerankerOpts: RerankerOpts, fallbackModel: string): boolean {
+  if (!rerankerOpts.enabled || rerankerOpts.topNIn <= 0) return false;
+  if (rerankerOpts.rerankerFn) return true;
+  try {
+    const gw = requireConfig();
+    const model = rerankerOpts.model ?? getRerankerModel() ?? fallbackModel;
+    return rerankerReadiness(model, gw.env ?? {}, { baseUrlOverrides: gw.base_urls ?? null }).ready;
+  } catch { // silent-read-ok: unconfigured or unscoped gateway skips rerank with no_key inside applyReranker
+    return false;
+  }
+}
+
+/**
  * Bounded sibling-chunk expansion for multi-chunk `type === 'conversation'`
  * pages in the top fused pool (GST-6233 B2). Uses one batched, visibility-safe
  * `getChunkWindows` read (<= 6 chunks/page) and scores siblings in JS against
@@ -805,8 +824,9 @@ export async function rerankAndPin(
   identityPending.catch(() => undefined); // silent-read-ok: marks the rejection handled only; the same promise is awaited below and rethrows there
   gatePending.catch(() => undefined); // silent-read-ok: marks the rejection handled only; the same promise is awaited below and rethrows there
 
+  const rerankerReady = !egressDenied && canExecuteReranker(rerankerOpts, rerankModel);
   let rerankInput = deduped;
-  if (rerankerOpts.enabled && !egressDenied && effectiveModality !== 'image' && deduped.length > 0) {
+  if (rerankerReady && effectiveModality !== 'image' && deduped.length > 0) {
     const cappedBase = capConversationHead(deduped, rerankerOpts.topNIn);
     const [siblingRows, relaxedPool] = await Promise.all([
       expandConversationSiblings(req, cappedBase, rerankerOpts.topNIn, queryEmbedding, embeddingColumn),

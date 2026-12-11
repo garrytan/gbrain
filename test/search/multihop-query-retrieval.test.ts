@@ -1229,6 +1229,52 @@ describe('GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite)',
       expect(rerankDocs.some((d) => d.includes('Backfill note alpha'))).toBe(true);
       expect(rerankDocs.some((d) => d.includes('Backfill note beta'))).toBe(true);
     }, 60_000);
+
+    test('keyless reranker skips B2/B3 pre-rerank DB round-trips while preserving reranker_skipped:no_key', async () => {
+      await seedPage('chat/keyless-conv', {
+        type: 'conversation',
+        title: 'Keyless Conv',
+        chunks: [
+          { text: 'widget pricing primary turn', embedding: basis(22) },
+          { text: 'widget pricing sibling turn', embedding: vec2(22, 0.96, 890) },
+        ],
+      });
+      // Embeddings configured (OpenAI), NO VOYAGE_API_KEY -> balanced mode reranker skips with no_key.
+      configureGateway({
+        embedding_model: 'openai:text-embedding-3-large',
+        embedding_dimensions: DIM,
+        env: { OPENAI_API_KEY: 'sk-test-keyless-rerank' },
+      });
+
+      let keywordCalls = 0;
+      let windowCalls = 0;
+      const origKw = engine.searchKeyword.bind(engine);
+      const origWin = engine.getChunkWindows.bind(engine);
+      engine.searchKeyword = (async (...args: Parameters<typeof origKw>) => {
+        keywordCalls++;
+        return origKw(...args);
+      }) as typeof engine.searchKeyword;
+      engine.getChunkWindows = (async (...args: Parameters<typeof origWin>) => {
+        windowCalls++;
+        return origWin(...args);
+      }) as typeof engine.getChunkWindows;
+      let capturedDegraded: HybridSearchMeta['degraded'];
+      try {
+        await hybridSearch(engine, 'widget pricing', {
+          limit: 10,
+          expansion: false,
+          queryEmbedFn: async () => basis(22),
+          onMeta: (m) => { capturedDegraded = m.degraded; },
+        });
+      } finally {
+        engine.searchKeyword = origKw;
+        engine.getChunkWindows = origWin;
+      }
+
+      expect(keywordCalls).toBe(1);
+      expect(windowCalls).toBe(0);
+      expect(capturedDegraded?.some((d) => d.stage === 'reranker_skipped' && d.reason === 'no_key')).toBe(true);
+    }, 60_000);
   });
 });
 
