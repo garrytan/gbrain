@@ -505,7 +505,6 @@ src/commands/setup-brain-layout.ts#countNotes>walk	catch_empty	1
 src/commands/setup-brain-layout.ts#noteTitle	catch_empty	1
 src/commands/setup-openclaw-wakeshift.ts#openclawGatewayBind	catch_empty	1
 src/commands/setup-serves.ts#isScript	catch_empty	1
-src/commands/setup.ts#exposureServesVia	catch_empty	1
 src/commands/shared-exposure-local.ts#claudeCodeChannelPlugins	catch_empty	1
 src/commands/skillify-check.ts#recentlyModified	catch_empty	1
 src/commands/skillify-check.ts#runSkillifyCheckTarget	catch_empty	1

@@ -25,6 +25,7 @@ public struct ThreadSummary: Encodable {
     public let service: String?
     public let lastMessageAt: String?
     public let lastMessage: Message?
+    public let firstActiveRowid: Int64?
 }
 
 public struct ThreadPage: Encodable {
@@ -44,6 +45,9 @@ public struct PageMeta: Encodable {
 public struct ListMeta: Encodable {
     public let count: Int
     public let undecodable: Int
+    public let activeSince: String?
+    public let hasMore: Bool?
+    public let nextCursor: String?
 }
 
 public struct Envelope<Data: Encodable, Meta: Encodable>: Encodable {
@@ -85,25 +89,42 @@ public final class Reader {
         self.db = db
     }
 
-    public func listThreads(limit: Int, includeLastMessage: Bool) throws -> Envelope<[ThreadSummary], ListMeta> {
-        var rows: [(String, Int64)] = []
-        try db.query(listSQL(), [.int(Int64(limit))]) { row in
-            if let identifier = row.text(0) { rows.append((identifier, row.int(1))) }
+    /// With `activeSince`, keyset-pages through threads with a non-reaction message at or after it by stable key, without previews.
+    public func listThreads(limit: Int, includeLastMessage: Bool, activeSince: Date? = nil, afterKey: String? = nil) throws -> Envelope<[ThreadSummary], ListMeta> {
+        var rows: [(String, Int64, Int64?, String?)] = []
+        let raw = activeSince.map(AppleTime.raw(from:))
+        let binds: [SQLValue] = raw.map { dateRangeBinds($0) + [.int($0)] + (afterKey.map { [.text($0)] } ?? []) + [.int(Int64(limit + 1))] } ?? [.int(Int64(limit))]
+        try db.query(raw == nil ? listSQL() : activeSQL(afterKey: afterKey != nil), binds) { row in
+            if let identifier = row.text(0) { rows.append((identifier, row.int(1), raw == nil ? nil : row.int(2), raw == nil ? nil : row.text(3))) }
+        }
+        let hasMore: Bool?
+        let nextCursor: String?
+        if raw != nil {
+            let more = rows.count > limit
+            if more { rows.removeLast(rows.count - limit) }
+            hasMore = more
+            nextCursor = more ? rows.last?.3 : nil
+        } else {
+            hasMore = nil
+            nextCursor = nil
         }
         var threads: [ThreadSummary] = []
         var undecodable = 0
-        for (identifier, lastRaw) in rows {
+        for (identifier, lastRaw, firstActiveRowid, _) in rows {
             let chats = try chats(for: .identifier(identifier))
             guard !chats.isEmpty else { continue }
             let participants = try participants(of: chats)
             var last: Message?
-            if includeLastMessage {
+            if includeLastMessage && activeSince == nil {
                 last = try messages(in: chats, sinceRowid: nil, since: nil, limit: 1, includeReactions: false).messages.last
                 if last?.textStatus == "undecodable" { undecodable += 1 }
             }
-            threads.append(summary(identifier: identifier, chats: chats, participants: participants, last: last, lastRaw: lastRaw))
+            let lastMessageAt = raw != nil ? AppleTime.iso(AppleTime.date(fromNanoseconds: lastRaw))
+                : last?.timestamp ?? (lastRaw != 0 ? AppleTime.iso(fromRaw: lastRaw) : nil)
+            threads.append(summary(identifier: identifier, chats: chats, participants: participants, last: last,
+                                   lastMessageAt: lastMessageAt, firstActiveRowid: firstActiveRowid))
         }
-        return Envelope(data: threads, meta: ListMeta(count: threads.count, undecodable: undecodable))
+        return Envelope(data: threads, meta: ListMeta(count: threads.count, undecodable: undecodable, activeSince: activeSince.map(AppleTime.iso), hasMore: hasMore, nextCursor: nextCursor))
     }
 
     public func getThread(_ selector: ThreadSelector, sinceRowid: Int64?, since: Date?, limit: Int, includeReactions: Bool) throws -> Envelope<ThreadPage, PageMeta>? {
@@ -150,6 +171,8 @@ public final class Reader {
     public func healthCheck() throws {
         try db.validateSchema()
         try db.check(listSQL())
+        try db.check(activeSQL(afterKey: false))
+        try db.check(activeSQL(afterKey: true))
         try db.check(chatSQL(.identifier("")))
         try db.check(chatSQL(.chatRowid(0)))
         try db.check(chatSQL(.chatGuid("")))
@@ -201,7 +224,8 @@ public final class Reader {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    func summary(identifier: String, chats: [ChatInfo], participants: [String], last: Message?, lastRaw: Int64) -> ThreadSummary {
+    func summary(identifier: String, chats: [ChatInfo], participants: [String], last: Message?,
+                 lastMessageAt: String?, firstActiveRowid: Int64?) -> ThreadSummary {
         let named = chats.compactMap { $0.displayName }.first { !$0.isEmpty }
         let services = chats.compactMap { $0.service }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         return ThreadSummary(
@@ -213,8 +237,9 @@ public final class Reader {
             participants: participants,
             isGroup: isGroup(chats, participants),
             service: services.isEmpty ? nil : services.joined(separator: ","),
-            lastMessageAt: last?.timestamp ?? (lastRaw != 0 ? AppleTime.iso(fromRaw: lastRaw) : nil),
-            lastMessage: last
+            lastMessageAt: lastMessageAt,
+            lastMessage: last,
+            firstActiveRowid: firstActiveRowid
         )
     }
 
@@ -297,6 +322,36 @@ public final class Reader {
         """
     }
 
+    func activeSQL(afterKey: Bool = false) -> String {
+        let ident = "COALESCE(c.chat_identifier, c.guid)"
+        let date = AppleTime.normalizedSQL("m.date")
+        let cursor = afterKey ? " WHERE names.key > lower(?)" : ""
+        return """
+        WITH recent AS (
+            SELECT cmj.chat_id, MAX(\(date)) AS last, MIN(m.ROWID) AS first_rowid
+            FROM message m CROSS JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
+            WHERE (\(dateRanges("m.date").joined(separator: " OR "))) AND \(date) >= ?\(reactionFilter())
+            GROUP BY cmj.chat_id
+        ), names AS (
+            SELECT lower(\(ident)) AS key, MIN(\(ident)) AS ident FROM chat c
+            WHERE EXISTS (SELECT 1 FROM chat_message_join j WHERE j.chat_id = c.ROWID) GROUP BY lower(\(ident))
+        )
+        SELECT names.ident, MAX(recent.last) AS last, MIN(recent.first_rowid), names.key
+        FROM recent JOIN chat c ON c.ROWID = recent.chat_id JOIN names ON names.key = lower(\(ident))\(cursor)
+        GROUP BY names.key ORDER BY names.key ASC
+        LIMIT ?
+        """
+    }
+
+    private func dateRanges(_ column: String) -> [String] {
+        let threshold = AppleTime.secondsThreshold
+        return ["\(column) >= ?", "\(column) BETWEEN ? AND \(threshold - 1)", "\(column) BETWEEN ? AND -\(threshold)"]
+    }
+
+    private func dateRangeBinds(_ raw: Int64) -> [SQLValue] {
+        [.int(max(raw, AppleTime.secondsThreshold)), .int(raw / 1_000_000_000), .int(raw)]
+    }
+
     func chatSQL(_ selector: ThreadSelector) -> String {
         let condition: String
         switch selector {
@@ -320,15 +375,16 @@ public final class Reader {
 
     func messageSQL(chatCount: Int, sinceRowid: Bool, sinceDate: Bool, includeReactions: Bool) -> String {
         let date = AppleTime.normalizedSQL("m.date")
+        var joinFilter = "cmj.chat_id IN (\(placeholders(chatCount)))"
+        if sinceRowid { joinFilter += " AND cmj.message_id > ?" }
         var sql = """
         SELECT m.ROWID, m.guid, m.text, \(column("message", "attributedBody", "m", fallback: "NULL")), m.date, m.is_from_me, h.id,
                \(column("message", "cache_has_attachments", "m", fallback: "0")), \(column("message", "date_edited", "m", fallback: "0")),
                \(column("message", "date_retracted", "m", fallback: "0"))
         FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id
-        WHERE m.ROWID IN (SELECT cmj.message_id FROM chat_message_join cmj WHERE cmj.chat_id IN (\(placeholders(chatCount))))
+        WHERE m.ROWID IN (SELECT cmj.message_id FROM chat_message_join cmj WHERE \(joinFilter))
         """
         if !includeReactions { sql += reactionFilter() }
-        if sinceRowid { sql += " AND m.ROWID > ?" }
         if sinceDate { sql += " AND \(date) > ?" }
         if sinceRowid || sinceDate {
             sql += " ORDER BY m.ROWID ASC"
