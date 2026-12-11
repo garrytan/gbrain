@@ -35,6 +35,7 @@ import type { runFactsPipeline } from '../facts/backstop.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
 import { parseCorpusTurns, type CorpusTurn } from './corpus-turns.ts';
 import { classifyNoiseTurn, projectSpansOntoSlice, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { findSessionStartPullSpans, projectTextSpans } from './ambient-recall-strip.ts';
 import { VERSION } from '../../version.ts';
 import {
   CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FAILURE_SUFFIX, corpusFailureHeld, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
@@ -196,6 +197,7 @@ export function planCorpusWindows(
     shadowStrippedBytes = 0;
     len = 0;
   };
+  const firstUserTurn = turns.findIndex(turn => turn.role === 'user');
   for (let t = from.turn; t < turns.length; t++) {
     const { header, body, role } = turns[t];
     let offset = t === from.turn ? Math.min(from.offset, body.length) : 0;
@@ -204,26 +206,34 @@ export function planCorpusWindows(
       continue;
     }
     // Annotate complete-turn exclusion spans & noise class ONCE without mutating
-    // `body` or shifting legacy `.progress` stripped_offset coordinates (GST-5464).
+    // `body` or shifting legacy `.progress` stripped_offset coordinates (GST-5464, #8586).
+    const recallSpans = t === firstUserTurn ? findSessionStartPullSpans(body) : [];
     const cls = (scrubOn || scrubShadow) ? classifyNoiseTurn(body, { trustedAssistant: role === 'assistant' }) : null;
     const emitSlice = (sliceStart: number, slice: string): void => {
       if (!cls) {
-        modelParts.push(header + slice);
+        const kept = recallSpans.length ? projectTextSpans(slice, sliceStart, recallSpans) : slice;
+        if (!recallSpans.length || kept.trim().length > 0) modelParts.push(header + kept);
         return;
       }
       if (scrubShadow) {
-        modelParts.push(header + slice);
+        const kept = recallSpans.length ? projectTextSpans(slice, sliceStart, recallSpans) : slice;
+        if (!recallSpans.length || kept.trim().length > 0) modelParts.push(header + kept);
+        const baseBytes = Buffer.byteLength(kept, 'utf8');
         if (!cls.noise) {
-          const projected = projectSpansOntoSlice(slice, sliceStart, cls.spans);
-          shadowStrippedBytes += Math.max(0, Buffer.byteLength(slice, 'utf8') - Buffer.byteLength(projected, 'utf8'));
+          const projected = recallSpans.length
+            ? projectTextSpans(slice, sliceStart, [...cls.spans, ...recallSpans])
+            : projectSpansOntoSlice(slice, sliceStart, cls.spans);
+          shadowStrippedBytes += Math.max(0, baseBytes - Buffer.byteLength(projected, 'utf8'));
           if (projected.trim().length > 0) shadowSurviving++;
         } else {
-          shadowStrippedBytes += Buffer.byteLength(slice, 'utf8');
+          shadowStrippedBytes += baseBytes;
         }
         return;
       }
       if (cls.noise) return;
-      const projected = projectSpansOntoSlice(slice, sliceStart, cls.spans);
+      const projected = recallSpans.length
+        ? projectTextSpans(slice, sliceStart, [...cls.spans, ...recallSpans])
+        : projectSpansOntoSlice(slice, sliceStart, cls.spans);
       if (projected.trim().length > 0) modelParts.push(header + projected);
     };
     while (offset < body.length) {

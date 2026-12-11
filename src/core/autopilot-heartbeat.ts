@@ -13,8 +13,9 @@
  *   does not write it): the caller's flag, as before.
  */
 import { createHash } from 'node:crypto';
-import { readFileSync, renameSync, statSync, writeFileSync } from 'fs';
+import { closeSync, fstatSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from 'fs';
 import { autopilotHeartbeatPath, autopilotLockPath } from './autopilot-paths.ts';
+import { isPidAlive } from './autopilot-lock.ts';
 
 export type AutopilotHeartbeatEngine = 'postgres' | 'pglite' | 'rust';
 
@@ -189,4 +190,35 @@ export function readDaemonStaleAfter(lockPath = autopilotLockPath(), heartbeatPa
   try { lock = { mtimeMs: statSync(lockPath).mtimeMs, pid: null }; } catch { return null; }
   try { const n = parseInt(readFileSync(lockPath, 'utf-8').trim(), 10); lock.pid = Number.isFinite(n) ? n : null; } catch { /* unreadable: pid unknown */ }
   return daemonStaleAfterSeconds(readAutopilotHeartbeat(heartbeatPath), lock);
+}
+
+/** Read lock mtime and strict holder PID from the same fd so a restart race cannot mix files. */
+function inspectAutopilotLock(path: string): { available: true; mtimeMs: number; pid: number | null } | { available: false } {
+  try {
+    const fd = openSync(path, 'r');
+    try {
+      const { mtimeMs } = fstatSync(fd);
+      const value = readFileSync(fd, 'utf-8').trim();
+      const parsed = Number(value);
+      const pid = /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(parsed) && parsed <= 0x7fffffff ? parsed : null;
+      return { available: true, mtimeMs, pid };
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    try { return { available: true, mtimeMs: statSync(path).mtimeMs, pid: null }; }
+    catch { return { available: false }; }
+  }
+}
+
+export function readAutopilotStatusHeartbeat(lockPath = autopilotLockPath(), heartbeatPath = autopilotHeartbeatPath()) {
+  const snapshot = inspectAutopilotLock(lockPath);
+  const lock = snapshot.available ? snapshot : null;
+  const heartbeatAgeSeconds = lock ? Math.max(0, Math.floor((Date.now() - lock.mtimeMs) / 1000)) : null;
+  const heartbeatOwnerExited = lock?.pid != null && !isPidAlive(lock.pid);
+  const rawHeartbeat = readAutopilotHeartbeat(heartbeatPath);
+  const daemon = heartbeatOwnerExited ? null : daemonStaleAfterSeconds(rawHeartbeat, lock);
+  const verifiedHeartbeat = lock !== null && rawHeartbeat !== null && (lock.pid === null || rawHeartbeat.pid === lock.pid);
+  const daemonObserved = verifiedHeartbeat && (daemon !== null || heartbeatOwnerExited);
+  return { heartbeatAgeSeconds, heartbeatOwnerExited, daemon, daemonObserved };
 }

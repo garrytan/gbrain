@@ -1336,6 +1336,8 @@ export interface HeldManagedAtom {
   failure: string;
   attempts: number;
   held_at: string;
+  /** #11154: true when the held request's retained payload (or one of its batch children) was compacted and cannot be recovered by batch retry. */
+  receipt_expired: boolean;
 }
 
 /**
@@ -1344,11 +1346,27 @@ export interface HeldManagedAtom {
  * changed since is back in the backlog and not listed.
  */
 export async function listHeldManagedAtoms(engine: BrainEngine, sourceIds?: string[]): Promise<HeldManagedAtom[]> {
-  const rows = await engine.executeRaw<HeldManagedAtom & { attempts: string | number; held_at: string | Date }>(
+  const rows = await engine.executeRaw<HeldManagedAtom & { attempts: string | number; held_at: string | Date; receipt_expired: boolean }>(
     `SELECT DISTINCT ON (h.completed_keys->0->>'requestId')
         h.completed_keys->0->>'sourceId' AS source_id, h.completed_keys->0->>'kind' AS kind,
         h.completed_keys->0->>'locator' AS locator, h.completed_keys->0->>'requestId' AS request_id,
-        h.completed_keys->0->>'failure' AS failure, h.completed_keys->0->>'attempts' AS attempts, h.updated_at AS held_at
+        h.completed_keys->0->>'failure' AS failure, h.completed_keys->0->>'attempts' AS attempts, h.updated_at AS held_at,
+        EXISTS (SELECT 1 FROM persistence_requests pr
+          WHERE pr.source_id=s.id AND pr.source_incarnation=s.incarnation
+            AND pr.operation='submit_job'
+            AND pr.request_id=(CASE WHEN (h.completed_keys->0->>'requestId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              THEN (h.completed_keys->0->>'requestId')::uuid END)
+            AND (
+              (pr.compacted IS TRUE AND pr.intent IS NULL)
+              OR (pr.intent IS NOT NULL AND jsonb_typeof(pr.intent->'children')='array'
+                AND EXISTS (SELECT 1 FROM persistence_requests child
+                  WHERE child.source_id=s.id AND child.source_incarnation=s.incarnation
+                    AND child.compacted IS TRUE AND child.intent IS NULL
+                    AND child.id=ANY(ARRAY(
+                      SELECT CASE WHEN elem ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN elem::uuid END
+                        FROM jsonb_array_elements_text(pr.intent->'children') AS elem
+                    ))))
+            )) AS receipt_expired
        FROM op_checkpoints h JOIN sources s ON s.id=h.completed_keys->0->>'sourceId' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
       WHERE h.op='managed-atoms' AND h.completed_keys->0->>'held'='true'
         AND ($1::text[] IS NULL OR s.id=ANY($1::text[])) AND s.config->>'role' IS DISTINCT FROM $2
@@ -1361,6 +1379,6 @@ export async function listHeldManagedAtoms(engine: BrainEngine, sourceIds?: stri
             ELSE ac.completed_keys->0->>'locator'=h.completed_keys->0->>'locator' END)
           AND ac.completed_keys->0->>'contentHash'=h.completed_keys->0->>'contentHash')
       ORDER BY h.completed_keys->0->>'requestId', h.updated_at`, [sourceIds ?? null, STORAGE_ROLE]);
-  return rows.map(row => ({ ...row, attempts: Number(row.attempts), held_at: new Date(row.held_at).toISOString() }))
+  return rows.map(row => ({ ...row, attempts: Number(row.attempts), held_at: new Date(row.held_at).toISOString(), receipt_expired: Boolean(row.receipt_expired) }))
     .sort((a, b) => a.source_id.localeCompare(b.source_id) || a.locator.localeCompare(b.locator));
 }

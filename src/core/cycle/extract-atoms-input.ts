@@ -19,7 +19,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { SqlEngine } from '../persistence/model.ts';
 import { truncateUtf8 } from '../text-safe.ts';
-import { corpusTextForExtraction } from '../context/corpus-segments.ts';
+import { extractableCorpusText } from '../context/ambient-recall-strip.ts';
 import { AtomPageStateError, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { EXTRACTION_PIPELINE_VERSION, planExtraction, type ExtractionPlan, type StoredWatermark } from '../extraction-watermark.ts';
 import { PROTECTED_PAIRS, renderFactsRegion, sanitizeRemoteBody } from '../remote-body.ts';
@@ -272,7 +272,7 @@ export function extractAtomsInput(item: ExtractAtomsItem, maxInputChars: number,
     const legacyInputSha256s = [...legacySet];
     return { promptContent: plan.text, truncated: plan.mode !== 'full', inputChars: rawSanitized.length, plan, inputSha256, legacyInputSha256s };
   }
-  const text = corpusTextForExtraction(item.filePath, item.content);
+  const text = extractableCorpusText(item.filePath, item.content);
   const promptContent = truncateUtf8(text, maxInputChars);
   return { promptContent, truncated: promptContent.length < text.length, inputChars: text.length };
 }
