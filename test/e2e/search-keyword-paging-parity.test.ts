@@ -17,6 +17,11 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { operations } from '../../src/core/operations.ts';
+import { renderCliError } from '../../src/core/agent-output.ts';
+import { __resetCliRoutingForTests, installCliRouting } from '../../src/core/fix-routing.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { parseOpArgs } from '../../src/cli/main.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import type { McpSurface } from '../../src/mcp/surface.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -187,6 +192,70 @@ for (const backend of backends) {
         expect(narrowed.results[0]?.isError).toBeUndefined();
         expect(narrowed.results[1]?.isError).toBe(true);
         expect(JSON.parse(narrowed.results[1]!.content[0]!.text).code).toBe('permission_denied');
+
+        // Local member preview omits runnable retry while keeping --as restart prose;
+        // normal local federated and remote restarts stay runnable and preserve source scope on both engines.
+        const searchOp = operations.find(o => o.name === 'search')!;
+        await e.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('third', 'Third', '{"federated": false}'::jsonb) ON CONFLICT (id) DO NOTHING`);
+        await seedPage(e, 'notes/parsec-third', `The ${FILTER_TERM} milestone review for acme-example.`, {
+          type: 'note', sourceId: 'third', trustTier: 'operator_curated', frontmatter: { status: 'active', cycle: 2024 },
+        });
+        await seedPage(e, 'notes/parsec-private-other', `The ${FILTER_TERM} milestone review for acme-example.`, {
+          type: 'note', sourceId: 'other', trustTier: 'operator_curated', frontmatter: { status: 'active', cycle: 2024, visibility: 'private' },
+        });
+        installCliRouting(() => ({ source: 'default' }));
+        try {
+          const staleCursor = Buffer.from(JSON.stringify({ v: 99, s: 0.5, p: 1, n: 1, f: 'stale' })).toString('base64url');
+          const fedBase = { engine: e, remote: false, sourceId: 'default', localFederatedSourceIds: ['default', 'other'], emitMeta: () => {} };
+          const fedCtx = fedBase as never;
+          const memberCtx = { ...fedBase, accessIdentity: ['member:alice-example'], applyRemoteReadPolicy: true } as never;
+
+          // Member preview: private page hidden, cursor refusal omits runnable fix with --as prose.
+          const previewRows = await withCallerAccess(
+            { identity: ['member:alice-example'], hidePrivate: true, applyRemoteReadPolicy: true, privateReadableSources: [] },
+            () => searchOp.handler(memberCtx, { query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' } }) as Promise<Array<{ slug: string }>>,
+          );
+          expect(previewRows.some(r => r.slug === 'notes/parsec-private-other')).toBe(false);
+          let memberErr: unknown;
+          try {
+            await withCallerAccess(
+              { identity: ['member:alice-example'], hidePrivate: true, applyRemoteReadPolicy: true, privateReadableSources: [] },
+              () => searchOp.handler(memberCtx, { query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' }, cursor: staleCursor }),
+            );
+          } catch (err) { memberErr = err; }
+          const memberEnv = JSON.parse(renderCliError(memberErr, { json: true, command: 'search', tty: false }).stdout!) as { code: string; suggestion: string; fix?: unknown };
+          expect(memberEnv.code).toBe('invalid_params');
+          expect(memberEnv.fix).toBeUndefined();
+          expect(memberEnv.suggestion).toContain('--as member');
+
+          // Normal local federated control: runnable retry stays present, preserves [default, other], excludes third.
+          let fedErr: unknown;
+          try {
+            await searchOp.handler(fedCtx, { query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' }, cursor: staleCursor });
+          } catch (err) { fedErr = err; }
+          const fedEnv = JSON.parse(renderCliError(fedErr, { json: true, command: 'search', tty: false }).stdout!) as { fix?: { argv?: string[] } };
+          expect(fedEnv.fix?.argv).toBeDefined();
+          const parsedFed = parseOpArgs(searchOp as never, fedEnv.fix!.argv!.slice(2));
+          const fedRetryRows = await searchOp.handler(fedCtx, parsedFed) as Array<{ source_id?: string }>;
+          expect(new Set(fedRetryRows.map(r => r.source_id))).toEqual(new Set(['default', 'other']));
+          expect(fedRetryRows.some(r => r.source_id === 'third')).toBe(false);
+
+          // Remote multi-source HTTP control: runnable retry stays present, excludes ungranted third.
+          const remoteRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(e, 'search', { query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' }, cursor: staleCursor }, fullOpts));
+          expect(remoteRes.isError).toBe(true);
+          const remoteBody = JSON.parse(remoteRes.content[0]!.text) as { fix?: { argv?: string[] } };
+          expect(remoteBody.fix?.argv).toBeDefined();
+          const remoteRetry = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(e, 'search', parseOpArgs(searchOp as never, remoteBody.fix!.argv!.slice(2)), fullOpts));
+          expect(remoteRetry.isError).toBeUndefined();
+          const remoteRows = JSON.parse(remoteRetry.content[0]!.text) as Array<{ source_id?: string }>;
+          expect(new Set(remoteRows.map(r => r.source_id))).toEqual(new Set(['default', 'other']));
+          expect(remoteRows.some(r => r.source_id === 'third')).toBe(false);
+        } finally {
+          __resetCliRoutingForTests();
+          await e.executeRaw(`DELETE FROM pages WHERE slug = 'notes/parsec-private-other'`);
+          await e.executeRaw(`DELETE FROM pages WHERE source_id = 'third'`);
+          await e.executeRaw(`DELETE FROM sources WHERE id = 'third'`);
+        }
       } finally {
         await cleanupFilteredKeywordCorpus(e);
       }

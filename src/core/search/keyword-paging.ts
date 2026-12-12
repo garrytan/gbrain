@@ -259,7 +259,13 @@ function wouldMutateUnderHttpRedaction(value: unknown): boolean {
   return false;
 }
 
+/** True only for a local `--as <member>` preview whose CLI flag `pinRouting` cannot preserve (src/cli/as-preview.ts). */
+function isLocalMemberPreview(ctx: OperationContext): boolean {
+  return ctx.remote === false && ctx.applyRemoteReadPolicy === true && Boolean(ctx.accessIdentity?.length);
+}
+
 function buildRestartSearchFix(ctx: OperationContext, p: Record<string, unknown>): Action | undefined {
+  if (isLocalMemberPreview(ctx)) return undefined;
   if (typeof p.query !== 'string' || p.query === '') return undefined;
   const canon = canonicalSearchFilters(p);
   if (!canon.valid) return undefined;
@@ -331,23 +337,25 @@ function buildRestartSearchFix(ctx: OperationContext, p: Record<string, unknown>
 }
 
 function cursorError(ctx: OperationContext, p: Record<string, unknown>, reason: 'stale' | 'mismatch' | 'invalid'): never {
+  const memberPreview = isLocalMemberPreview(ctx);
   const fix = buildRestartSearchFix(ctx, p);
   const opts = fix ? { fix } : undefined;
+  const memberClause = memberPreview ? ' with the same --as member and filters' : '';
   if (reason === 'stale') {
     throw opError('invalid_params',
       'search: cursor uses an older or unsupported format that does not bind the current filters.',
-      'Restart once from your original filtered page-1 search call (match: "keyword", without cursor or offset), then follow the new next object instead of reusing an older next that dropped filters.',
+      `Restart once from your original filtered page-1 search call${memberClause} (match: "keyword", without cursor or offset), then follow the new next object instead of reusing an older next that dropped filters.`,
       opts);
   }
   if (reason === 'mismatch') {
     throw opError('invalid_params',
       'search: this cursor belongs to a different query or filter set.',
-      'Pass the previous response\'s next object unchanged to keep paging, or restart from your original filtered page-1 search call (match: "keyword", without cursor or offset) to search with the new filters.',
+      `Pass the previous response's next object unchanged${memberPreview ? ' with the same --as member' : ''} to keep paging, or restart from your original filtered page-1 search call${memberClause} (match: "keyword", without cursor or offset) to search with the new filters.`,
       opts);
   }
   throw opError('invalid_params',
     'search: cursor is not one this tool returned.',
-    'Restart from your original filtered page-1 search call (match: "keyword", without cursor or offset), then pass each response\'s next object unchanged.',
+    `Restart from your original filtered page-1 search call${memberClause} (match: "keyword", without cursor or offset), then pass each response's next object unchanged.`,
     opts);
 }
 

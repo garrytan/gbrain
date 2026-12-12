@@ -34,6 +34,7 @@ import type { McpSurface } from '../src/mcp/surface.ts';
 import { errorCodeRow } from '../src/core/error-docs.ts';
 import { countKeywordMatches, readKeywordPage, searchCountLine } from '../src/core/search/keyword-paging.ts';
 import { safeChunksFilter } from '../src/core/search/safe-chunks.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { withEnv } from './helpers/with-env.ts';
 import {
   DOMINANT_CHUNKS, DOMINANT_SLUG, FILTERED_SEEDS, FILTER_TERM, MANY_PAGES, MIXED_TYPES, TERM, callSearch,
@@ -863,8 +864,50 @@ describe('filtered keyword paging, cursor binding, and restart advice (GST-6558)
       const dupeP2 = await mcpWith(dupeNext, httpOpts);
       expect(dupeP2.isError).toBeUndefined();
       expect(JSON.parse(dupeP2.content[0]!.text)).toHaveLength(1);
+      // 6. Local --as <member> preview with a matching private page in the second source:
+      //    omits runnable retry (cannot preserve --as) while keeping clear --as member restart prose;
+      //    ordinary local federated, single-source, and remote retries stay runnable (checked above).
+      await seedPage(engine, 'notes/parsec-private-other', `The ${FILTER_TERM} milestone review for acme-example.`, {
+        type: 'note', sourceId: 'other', trustTier: 'operator_curated', frontmatter: { status: 'active', cycle: 2024, visibility: 'private' },
+      });
+      const memberCtx = {
+        engine,
+        remote: false,
+        sourceId: 'default',
+        localFederatedSourceIds: ['default', 'other'],
+        accessIdentity: ['member:alice-example'],
+        applyRemoteReadPolicy: true,
+        emitMeta: () => {},
+      } as never;
+      const previewRows = await withCallerAccess(
+        { identity: ['member:alice-example'], hidePrivate: true, applyRemoteReadPolicy: true, privateReadableSources: [] },
+        () => searchHandler(memberCtx, { query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' } }) as Promise<Array<{ slug: string }>>,
+      );
+      expect(previewRows.some(r => r.slug === 'notes/parsec-private-other')).toBe(false);
+      const opRows = await runLocalSearch({ query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' } }, fedCtx);
+      expect(opRows.rows.some(r => r.slug === 'notes/parsec-private-other')).toBe(true);
+
+      for (const badCursor of [staleV1, 'not-a-cursor']) {
+        let previewErr: unknown;
+        try {
+          await withCallerAccess(
+            { identity: ['member:alice-example'], hidePrivate: true, applyRemoteReadPolicy: true, privateReadableSources: [] },
+            () => searchHandler(memberCtx, { query: FILTER_TERM, match: 'keyword', limit: 50, where: { status: 'active' }, cursor: badCursor }),
+          );
+        } catch (e) {
+          previewErr = e;
+        }
+        const previewCli = renderCliError(previewErr, { json: true, command: 'search', tty: false });
+        expect(previewCli.exitCode).toBe(2);
+        const previewEnv = JSON.parse(previewCli.stdout!) as { code: string; suggestion: string; fix?: unknown };
+        expect(previewEnv.code).toBe('invalid_params');
+        expect(previewEnv.fix).toBeUndefined();
+        expect(previewEnv.suggestion).toContain('--as member');
+        expect(previewEnv.suggestion).toContain('page-1');
+      }
     } finally {
       __resetCliRoutingForTests();
+      await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/parsec-private-other'`);
       await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'third'`);
       await engine.executeRaw(`DELETE FROM sources WHERE id = 'third'`);
     }
