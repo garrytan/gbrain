@@ -22,6 +22,8 @@
  */
 
 import type { ConfigReader } from '../config-snapshot.ts';
+import { loadPricingOverrides } from '../budget/budget-tracker.ts';
+import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import {
   TIER_DEFAULTS,
   resolveAlias,
@@ -100,6 +102,21 @@ export async function readCrossModalSlotConfigFrom(
   const engine = await connect();
   try {
     return await readCrossModalSlotConfig(engine);
+  } finally {
+    await engine.disconnect().catch(() => {});
+  }
+}
+
+export async function readCrossModalPricingOverrides(engine: ConfigReader): Promise<PricingOverrides | undefined> {
+  return await loadPricingOverrides({ getConfig: async (key) => (await engine.getConfig(key)) ?? null });
+}
+
+export async function readCrossModalPricingOverridesFrom(
+  connect: () => Promise<ConfigReader & { disconnect(): Promise<void> }>,
+): Promise<PricingOverrides | undefined> {
+  const engine = await connect();
+  try {
+    return await readCrossModalPricingOverrides(engine);
   } finally {
     await engine.disconnect().catch(() => {});
   }

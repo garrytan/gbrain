@@ -1,7 +1,7 @@
 import { numericStatusOf, wrappedErrorLayers } from '../ai/errors.ts';
 import { canonicalLookup, priceAtPromptSize } from '../model-pricing.ts';
 import { ANTHROPIC_CACHE_WRITE_1H_MULT, normalizeChatSdkUsage, type CacheWriteTtl } from './chat-pricing.ts';
-import { overrideFor, type PricingOverrides } from './reservation-cost.ts';
+import { overrideFor, type priceFor, type PricingOverrides } from './reservation-cost.ts';
 
 export interface ChatCallUsage {
   input_tokens: number;
@@ -82,7 +82,10 @@ function splitWrites(cache: CacheBuckets) {
   return { w5, w1h, total: w5 + w1h };
 }
 
-function resolveEvalRow(modelId: string, overrides?: PricingOverrides) {
+type EvalModel = string | NonNullable<ReturnType<typeof priceFor>>;
+
+function resolveEvalRow(modelId: EvalModel, overrides?: PricingOverrides) {
+  if (typeof modelId !== 'string') return modelId;
   const override = overrideFor(modelId, overrides);
   if (override) return { pricing: override, source: 'override' as const };
   const table = canonicalLookup(modelId);
@@ -90,7 +93,7 @@ function resolveEvalRow(modelId: string, overrides?: PricingOverrides) {
 }
 
 function evalChatRawMicros(
-  modelId: string, inputTokens: number, outputTokens: number,
+  modelId: EvalModel, inputTokens: number, outputTokens: number,
   overrides?: PricingOverrides, cache?: CacheBuckets & { unknownUsage?: boolean },
 ): number | null {
   if (cache?.unknownUsage || !isFiniteNonNeg(inputTokens) || !isFiniteNonNeg(outputTokens) || !validCacheBuckets(cache)) {
@@ -114,7 +117,7 @@ function evalChatRawMicros(
 }
 
 export function evalChatCostUsd(
-  modelId: string, inputTokens: number, outputTokens: number,
+  modelId: EvalModel, inputTokens: number, outputTokens: number,
   overrides?: PricingOverrides, cache?: CacheBuckets & { unknownUsage?: boolean },
 ): number | null {
   const micros = evalChatRawMicros(modelId, inputTokens, outputTokens, overrides, cache);
@@ -122,7 +125,7 @@ export function evalChatCostUsd(
 }
 
 export function evalChatCostMicros(
-  modelId: string, inputTokens: number, outputTokens: number,
+  modelId: EvalModel, inputTokens: number, outputTokens: number,
   overrides?: PricingOverrides, cache?: CacheBuckets & { unknownUsage?: boolean },
 ): number | null {
   const micros = evalChatRawMicros(modelId, inputTokens, outputTokens, overrides, cache);
@@ -130,7 +133,7 @@ export function evalChatCostMicros(
 }
 
 export function conservativeCapHoldMicros(
-  modelId: string, usage: ChatCallUsage | null | undefined,
+  modelId: EvalModel, usage: ChatCallUsage | null | undefined,
   reservedInputTokens: number, budgetedOutputTokens: number, overrides?: PricingOverrides,
 ): number | null {
   const floorInput = Math.max(reservedInputTokens, measuredInputTokens(usage));
@@ -148,7 +151,7 @@ export function conservativeCapHoldMicros(
 }
 
 export function conservativeCapHoldUsd(
-  modelId: string, usage: ChatCallUsage | null | undefined,
+  modelId: EvalModel, usage: ChatCallUsage | null | undefined,
   reservedInputTokens: number, budgetedOutputTokens: number, overrides?: PricingOverrides,
 ): number | null {
   const floorInput = Math.max(reservedInputTokens, measuredInputTokens(usage));
@@ -175,14 +178,25 @@ function extractLayerUsage(layer: unknown): ChatCallUsage | null {
   const rawUsage = rec.usage ?? data?.usage ?? resp?.usage;
   if (!rawUsage || typeof rawUsage !== 'object') return null;
   const rawRec = rawUsage as Record<string, unknown>;
-  if ('cache_read_tokens' in rawRec || 'cache_creation_tokens' in rawRec || 'unknown_usage' in rawRec) {
-    return rawRec as unknown as ChatCallUsage;
+  if ('cache_read_tokens' in rawRec || 'cache_creation_tokens' in rawRec || 'unknown_usage' in rawRec
+    || 'cache_write_5m_tokens' in rawRec || 'cache_write_1h_tokens' in rawRec) {
+    const usage: ChatCallUsage = {
+      input_tokens: isFiniteNonNeg(rawRec.input_tokens) ? rawRec.input_tokens : 0,
+      output_tokens: isFiniteNonNeg(rawRec.output_tokens) ? rawRec.output_tokens : 0,
+    };
+    if (typeof rawRec.unknown_usage === 'boolean') usage.unknown_usage = rawRec.unknown_usage;
+    if (!isFiniteNonNeg(rawRec.input_tokens) || !isFiniteNonNeg(rawRec.output_tokens)) usage.unknown_usage = true;
+    for (const k of ['cache_read_tokens', 'cache_creation_tokens', 'cache_write_5m_tokens', 'cache_write_1h_tokens'] as const) {
+      if (isFiniteNonNeg(rawRec[k])) usage[k] = rawRec[k];
+      else if (rawRec[k] !== undefined) usage.unknown_usage = true;
+    }
+    if (rawRec.cache_write_ttl === '5m' || rawRec.cache_write_ttl === '1h') usage.cache_write_ttl = rawRec.cache_write_ttl;
+    return usage;
   }
   const meta = rec.providerMetadata ?? data?.providerMetadata ?? resp?.providerMetadata;
   const n = normalizeChatSdkUsage(rawUsage, meta);
   const hasReportedCount = n.totalInputTokens > 0 || n.outputTokens > 0 || n.cacheReadTokens > 0 || n.cacheWriteTokens > 0;
-  if (n.unknownUsage && !hasReportedCount && !('unknown_usage' in rawRec)) return null;
-  const rawUnknown = (rawUsage as { unknown_usage?: unknown }).unknown_usage === true;
+  if (n.unknownUsage && !hasReportedCount) return null;
   const ttl = (rawUsage as { cache_write_ttl?: unknown }).cache_write_ttl;
   return {
     input_tokens: n.totalInputTokens,
@@ -191,7 +205,7 @@ function extractLayerUsage(layer: unknown): ChatCallUsage | null {
     cache_creation_tokens: n.cacheWriteTokens,
     ...(n.hasExplicitCacheWriteSplit ? { cache_write_5m_tokens: n.cacheWrite5mTokens, cache_write_1h_tokens: n.cacheWrite1hTokens } : {}),
     ...(ttl === '5m' || ttl === '1h' ? { cache_write_ttl: ttl } : {}),
-    ...(n.unknownUsage || rawUnknown ? { unknown_usage: true } : {}),
+    ...(n.unknownUsage ? { unknown_usage: true } : {}),
   };
 }
 
@@ -214,23 +228,20 @@ function hasAuthoritativeUsage(u: ChatCallUsage | null): boolean {
 }
 
 function collectErrorAttempts(err: unknown, seen = new Set<unknown>()): unknown[] {
-  if (!err || typeof err !== 'object' || seen.has(err)) return [err];
+  if (!err || typeof err !== 'object') return [err];
+  if (seen.has(err)) return [];
   seen.add(err);
-  try {
-    for (const layer of wrappedErrorLayers(err)) {
-      if (isRetryErrorWrapper(layer)) {
-        const children = layer.errors.flatMap(e => collectErrorAttempts(e, seen));
-        if (!hasAuthoritativeUsage(extractLayerUsage(layer)) || children.some(c => hasAuthoritativeUsage(extractSingleErrorUsage(c)))) {
-          return children;
-        }
-        return [err];
+  for (const layer of wrappedErrorLayers(err)) {
+    if (isRetryErrorWrapper(layer)) {
+      const children = layer.errors.flatMap(e => collectErrorAttempts(e, seen));
+      if (!hasAuthoritativeUsage(extractLayerUsage(layer)) || children.some(c => hasAuthoritativeUsage(extractSingleErrorUsage(c)))) {
+        return children;
       }
-      if (hasAuthoritativeUsage(extractLayerUsage(layer))) return [err];
+      return [err];
     }
-    return [err];
-  } finally {
-    seen.delete(err);
+    if (hasAuthoritativeUsage(extractLayerUsage(layer))) return [err];
   }
+  return [err];
 }
 
 function extractSingleErrorUsage(err: unknown): ChatCallUsage | null {
@@ -278,6 +289,7 @@ export interface FailedCallSummary {
   usage: ChatCallUsage | null;
   unbilled: boolean;
   hasUnknownAttempt: boolean;
+  unknownAttemptCount: number;
   knownCostUsd: number | null;
   unknownHoldUsd: number;
   totalCapMicros: number | null;
@@ -285,12 +297,12 @@ export interface FailedCallSummary {
 }
 
 export function summarizeFailedCall(
-  err: unknown, modelId: string, reservedInputTokens: number, budgetedOutputTokens: number, overrides?: PricingOverrides,
+  err: unknown, modelId: EvalModel, reservedInputTokens: number, budgetedOutputTokens: number, overrides?: PricingOverrides,
 ): FailedCallSummary {
   const parsed = collectErrorAttempts(err).map(a => ({ err: a, usage: extractSingleErrorUsage(a) }));
   let usage: ChatCallUsage | null = null;
   let unbilled = parsed.length > 0;
-  let hasUnknownAttempt = false;
+  let unknownAttemptCount = 0;
   let knownCostUsd: number | null = 0;
   let unknownHoldUsd = 0;
   let totalCapMicros: number | null = 0;
@@ -302,20 +314,25 @@ export function summarizeFailedCall(
       unbilled = false;
       const usd = evalChatCostUsd(modelId, u.input_tokens, u.output_tokens, overrides, cacheBuckets(u));
       const micros = evalChatCostMicros(modelId, u.input_tokens, u.output_tokens, overrides, cacheBuckets(u));
-      if (usd === null || micros === null) { knownCostUsd = null; totalCapMicros = null; hasUnknownAttempt = true; }
+      if (usd === null || micros === null) { knownCostUsd = null; totalCapMicros = null; unknownAttemptCount++; }
       else { if (knownCostUsd !== null) knownCostUsd += usd; if (totalCapMicros !== null) totalCapMicros += micros; }
       continue;
     }
     if (!u && isSingleErrorDefinitivelyUnbilled(a)) continue;
     unbilled = false;
-    hasUnknownAttempt = true;
+    unknownAttemptCount++;
     const holdUsd = conservativeCapHoldUsd(modelId, u, inputFloor, budgetedOutputTokens, overrides);
     const holdMicros = conservativeCapHoldMicros(modelId, u, inputFloor, budgetedOutputTokens, overrides);
     if (holdUsd === null || holdMicros === null) { knownCostUsd = null; totalCapMicros = null; }
     else { unknownHoldUsd += holdUsd; if (totalCapMicros !== null) totalCapMicros += holdMicros; }
   }
+  const hasUnknownAttempt = unknownAttemptCount > 0;
   if (usage && hasUnknownAttempt) usage = { ...usage, unknown_usage: true };
-  return { usage, unbilled, hasUnknownAttempt, knownCostUsd, unknownHoldUsd, totalCapMicros, maxReportedInputTokens };
+  return { usage, unbilled, hasUnknownAttempt, unknownAttemptCount, knownCostUsd, unknownHoldUsd, totalCapMicros, maxReportedInputTokens };
+}
+
+export function extractFailedChatAttempts(err: unknown): Array<ChatCallUsage | null> {
+  return collectErrorAttempts(err).map(extractSingleErrorUsage);
 }
 
 export function extractChatUsageFromError(err: unknown): ChatCallUsage | null {

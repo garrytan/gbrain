@@ -41,8 +41,9 @@ import {
   estimateSlotCallMicros,
   priceCrossModalCallMicros,
   runEval,
+  unpricedCrossModalCapMessage,
 } from '../core/cross-modal-eval/runner.ts';
-import type { PricingOverrides } from '../core/budget/reservation-cost.ts';
+import { priceFor, type PricingOverrides } from '../core/budget/reservation-cost.ts';
 import type {
   ProgressEvent,
   RunEvalOpts,
@@ -457,6 +458,7 @@ async function resolveAvailableDefaultSlots(
 export interface RunCrossModalOpts {
   runEval?: typeof runEval;
   pricingOverrides?: PricingOverrides;
+  pricingOverridesLoader?: () => Promise<PricingOverrides | undefined>;
   /**
    * #5872: the caller already configured the gateway from its brain (the
    * nightly probe inside the autopilot daemon). Skip configureGatewayForCli(),
@@ -488,6 +490,11 @@ export function resolveSlotModels(flags: SlotFlags, pins: SlotPins): SlotConfig[
 }
 
 /** The pins to consult: none when every slot is flagged, and a throwing reader counts as no pins. */
+async function resolvePricingOverrides(opts: RunCrossModalOpts): Promise<PricingOverrides | undefined> {
+  if (opts.pricingOverrides !== undefined || !opts.pricingOverridesLoader) return opts.pricingOverrides;
+  try { return await opts.pricingOverridesLoader(); } catch { return undefined; }
+}
+
 async function readSlotPins(flags: SlotFlags, read: RunCrossModalOpts['slotConfig']): Promise<SlotPins> {
   if (!read || (flags.slotAModel && flags.slotBModel && flags.slotCModel)) return {};
   try {
@@ -573,7 +580,8 @@ export async function runEvalCrossModal(args: string[], opts: RunCrossModalOpts 
 
   // Cost estimate (T11=B).
   const inputTokens = Math.max(ESTIMATED_INPUT_TOKENS, estimateCrossModalPromptTokens(parsed.task, dimensions, outputContent));
-  const cost = estimateCost(slots, cycles, maxTokens, inputTokens, opts.pricingOverrides);
+  const pricingOverrides = await resolvePricingOverrides(opts);
+  const cost = estimateCost(slots, cycles, maxTokens, inputTokens, pricingOverrides);
   process.stderr.write(
     `[eval cross-modal] estimated cost: ~$${cost.perCycleUSD.toFixed(2)}/cycle, ` +
       `~$${cost.perRunMaxUSD.toFixed(2)} max for ${cycles} cycle(s)${cycleDefaultSuffix(cycleDef)}.\n`,
@@ -911,7 +919,7 @@ function makeBatchBudgetGate(
   let remainingMicros = Math.max(0, maxMicros - baselineMicros);
   return rowInputTokens => ({
     canDispatch(slot, context) {
-      if (remainingMicros < 0) return false;
+      if (unpriced || remainingMicros < 0) return false;
       if (context.inputTokens <= rowInputTokens) return true;
       const needed = estimateSlotCallMicros(slot, maxTokens, context.inputTokens, overrides);
       const base = estimateSlotCallMicros(slot, maxTokens, rowInputTokens, overrides);
@@ -1014,6 +1022,15 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
     });
   }
 
+  const pricingOverrides = await resolvePricingOverrides(opts);
+  if (!parsed.yes) {
+    const missing = slots.find(slot => priceFor(slot.model, 'chat', pricingOverrides) === null);
+    if (missing) {
+      process.stderr.write(`Error: ${unpricedCrossModalCapMessage(missing.model, maxUsd)}\n`);
+      return 1;
+    }
+  }
+
   // Pre-flight cost estimate. When --limit and --yes are both omitted, fit the
   // implicit batch size under --max-usd (keeping the $5 default guard intact,
   // while explicit --limit and --yes runs such as the nightly probe keep 10).
@@ -1021,7 +1038,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   const quotes: BatchQuote[] = [];
   let enforcedTotalMicros = 0;
   for (const row of rows.slice(0, limit)) {
-    const quote = quoteBatchRow(row, dimensions, slots, cycles, maxTokens, opts.pricingOverrides);
+    const quote = quoteBatchRow(row, dimensions, slots, cycles, maxTokens, pricingOverrides);
     if (parsed.limit === undefined && !parsed.yes && quotes.length && enforcedTotalMicros + quote.enforcedMicros > maxMicros) {
       process.stderr.write(
         `[eval cross-modal batch] capping implicit --limit from ${limit} to ${quotes.length} to fit --max-usd $${maxUsd.toFixed(2)} ` +
@@ -1055,7 +1072,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   // end of the batch (per D10 — keeps ~/.gbrain/eval-receipts/ clean).
   const batchTempDir = mkdtempSync(join(tmpdir(), 'gbrain-batch-receipts-'));
   const runEvalFn = opts.runEval ?? runEval;
-  const gate = parsed.yes ? undefined : makeBatchBudgetGate(maxMicros, quotes, maxTokens, opts.pricingOverrides);
+  const gate = parsed.yes ? undefined : makeBatchBudgetGate(maxMicros, quotes, maxTokens, pricingOverrides);
 
   try {
     const results = await runWithLimit({
@@ -1074,6 +1091,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
           cycles,
           receiptDir: batchTempDir,
           maxTokens,
+          ...(!parsed.yes ? { maxRetries: 0 } : {}),
           ...gate?.(quotes[idx]!.inputTokens),
         });
       },

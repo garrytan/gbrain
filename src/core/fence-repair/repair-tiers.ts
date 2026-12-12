@@ -19,7 +19,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
 import { measuredInputTokens } from '../budget/chat-usage.ts';
-import { estimateChatCallUsd, settleChatCallUsd, type DailyLedger } from '../budget/daily-ledger.ts';
+import { estimateChatCallUsd, settleChatAnswerUsd, type DailyLedger } from '../budget/daily-ledger.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import type { NoPricingGuidance } from '../budget/no-pricing.ts';
 import type { CapSource } from '../consent.ts';
@@ -257,8 +257,8 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
         await deps.store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
         return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
       }
-      const answer = await callTailClassifier(req, { model: deps.model, timeoutMs: deps.timeoutMs });
-      const actual = settleChatCallUsd(deps.model, answer.result?.usage, estimate, deps.overrides, budget).usd;
+      const answer = await callTailClassifier(req, { model: deps.model, timeoutMs: deps.timeoutMs, maxRetries: 0 });
+      const actual = settleChatAnswerUsd(deps.model, answer, reserved.reservation.estimateUsd, deps.overrides, budget);
       const settle = await deps.ledger.settle(reserved.reservation.id, actual);
       spent += settle.settled ? settle.actualUsd : actual;
       const done = await deps.store.settled(claim);
@@ -323,10 +323,10 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
         await deps.store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
         return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
       }
-      const answer = await callTier3(req, { model: deps.model, timeoutMs: deps.timeoutMs, ...(correction ? { correction: { answer: prior!, gate: correction.gate, rows: correction.rows } } : {}) });
+      const answer = await callTier3(req, { model: deps.model, timeoutMs: deps.timeoutMs, maxRetries: 0, ...(correction ? { correction: { answer: prior!, gate: correction.gate, rows: correction.rows } } : {}) });
       const measuredIn = measuredInputTokens(answer.result?.usage);
       if (!correction && measuredIn > 0) measuredInputByRequest.set(index, Math.max(measuredInputByRequest.get(index) ?? 0, measuredIn));
-      const actual = settleChatCallUsd(deps.model, answer.result?.usage, estimate, deps.overrides, budget).usd;
+      const actual = settleChatAnswerUsd(deps.model, answer, reserved.reservation.estimateUsd, deps.overrides, budget);
       const settle = await deps.ledger.settle(reserved.reservation.id, actual);
       spent += settle.settled ? settle.actualUsd : actual;
       const done = await deps.store.settled(claim);
