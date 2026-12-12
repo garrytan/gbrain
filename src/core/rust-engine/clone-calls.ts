@@ -14,6 +14,7 @@
  * for the derived-link writes, they write only inside their own savepoint, which keeps the order above. A nested
  * `transaction` call is not counted here; the savepoint counts it (`_nestedPending`).
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RustTransactionScope } from '../rust-engine.ts';
 import { assertNotFailed } from './failed-statement.ts';
 import { isReadMember } from './member-access.ts';
@@ -46,6 +47,26 @@ const OWN_ORDER: ReadonlySet<string> = new Set([
   'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'removeLinksByPagesAndSource',
 ]);
 
+/**
+ * Members a parent's own flow makes while a nested transaction is open run after that nested transaction ends, as a
+ * statement sent on the one connection of PGLite and Postgres does: otherwise a settings call or a page lock the parent
+ * makes then would land inside the nested transaction's savepoint and be lost, or restored, when it rolls back.
+ */
+const HELD_WHILE_NESTED: ReadonlySet<string> = new Set(['lockPageKeys', 'applyTransactionSettings', 'readTransactionSettings']);
+
+/** The clones whose nested transaction's callback the running code is inside (outermost last). */
+const insideNested = new AsyncLocalStorage<readonly object[]>();
+
+/** Runs `fn`, a nested transaction's callback, so that calls it makes through the enclosing clone `parent` are known as its own. */
+export function runInNestedCallback<T>(parent: object, fn: () => Promise<T>): Promise<T> {
+  return insideNested.run([parent, ...(insideNested.getStore() ?? [])], fn);
+}
+
+/** True while the running code is inside the callback of a nested transaction opened on `engine` (a clone). */
+export function insideNestedCallback(engine: object): boolean {
+  return insideNested.getStore()?.includes(engine) ?? false;
+}
+
 export function newCloneCalls(): CloneCalls {
   return { pending: 0, running: 0, waiters: [] };
 }
@@ -72,15 +93,16 @@ export function runServedCall<T>(engine: object, member: string, call: () => Pro
   if (!clone || member === 'transaction' || member === 'transactionDirect') return call();
   // A transaction a refused statement aborted refuses every call until its savepoint is rolled back (failed-statement.ts).
   try { if (clone._txScope) assertNotFailed(clone._txScope); } catch (error) { return Promise.reject(error); }
-  return counted(clone, !OWN_ORDER.has(member) && !isReadMember(member), call);
+  return counted(clone, !OWN_ORDER.has(member) && !isReadMember(member), call, HELD_WHILE_NESTED.has(member) && !insideNestedCallback(engine));
 }
 
-async function counted<T>(clone: Clone, write: boolean, call: () => Promise<T>): Promise<T> {
+async function counted<T>(clone: Clone, write: boolean, call: () => Promise<T>, held = false): Promise<T> {
   const calls = clone._cloneCalls;
   calls.pending++;
   try {
-    if (!write) return await call();
     // `_savepoints` settles when the newest nested transaction does; one started during the wait is waited for too.
+    if (held) while (clone._nestedPending.count > 0) await clone._savepoints.catch(() => undefined);
+    if (!write) return await call();
     while (clone._nestedPending.count > 0) await clone._savepoints.catch(() => undefined);
     calls.running++;
     try {

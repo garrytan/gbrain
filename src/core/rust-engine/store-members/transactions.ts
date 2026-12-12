@@ -27,7 +27,7 @@ import { transactionAborted } from '../../postgres-engine/transaction-abort.ts';
 import { validateSlug } from '../../utils.ts';
 import type { RustEngine, RustTransactionScope } from '../../rust-engine.ts';
 import { opError } from '../../ops/contract.ts';
-import { cloneCallsSettled, cloneWritesSettled, newCloneCalls, type CloneCalls } from '../clone-calls.ts';
+import { cloneCallsSettled, cloneWritesSettled, newCloneCalls, runInNestedCallback, type CloneCalls } from '../clone-calls.ts';
 import { assertSavepointNotFailed, assertNotFailed, clearFailureAt, failStatement } from '../failed-statement.ts';
 import { assertManagedHeld } from '../../persistence/managed-operations.ts';
 import { isRollbackOnly } from '../optimistic-transaction.ts';
@@ -236,16 +236,24 @@ export const applyTransactionSettings = async function applyTransactionSettings(
  */
 export const declarePersistence = async function declarePersistence(this: RustEngine, brain: StoreBrain, _opts?: Parameters<BrainEngine['declarePersistence']>[0]): Promise<string | null> {
   assertStoreSerializedTransactions(brain, 'declarePersistence');
+  // Submitted now, before any await, like every settings call: the store answers the transaction's calls in order.
   // Multi-user mode: the brain row's share lock becomes a read of the brain's stored mode, so a mode change committed before
   // this transaction commits refuses it and the transaction runs again. Single-user mode reads nothing, as before.
-  if (brain.multiuser === true) await readBrainMode(brain, 'declarePersistence');
+  const answer = (async () => {
+    if (brain.multiuser === true) await readBrainMode(brain, 'declarePersistence');
+    return readPersistenceBrainId(brain);
+  })();
   const scope = this._txScope;
-  if (scope) {
-    if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'declarePersistence' });
-    scope.settings.set('gbrain.persistence_protocol', '2');
-  }
-  seen(this).add('gbrain.persistence_protocol');
-  return readPersistenceBrainId(brain);
+  if (scope?.ended) { answer.catch(() => undefined); throw mapStoreError({ code: 'store_closed' }, { member: 'declarePersistence' }); }
+  const known = seen(this);
+  const declared = (id: string | null) => {
+    scope?.settings.set('gbrain.persistence_protocol', '2');
+    known.add('gbrain.persistence_protocol');
+    return id;
+  };
+  // On a transaction the setting lands after every settings call made before this one, as a statement on one connection
+  // does, so an earlier call that sets it to another value cannot overwrite the declaration.
+  return scope ? chained(scope, answer, declared) : answer.then(declared);
 };
 
 /** What a transaction-bound clone carries on top of the engine it was made from. */
@@ -336,7 +344,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
       };
       let value: T;
       try {
-        value = await fn(asEngine(inner));
+        value = await runInNestedCallback(engine, () => fn(asEngine(inner)));
         // The callback caught a refused statement and returned: the savepoint is aborted, so it ends as a failed one.
         assertSavepointNotFailed(scope, depth);
       } catch (error) {
