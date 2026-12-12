@@ -40,7 +40,10 @@ Each answer below is what Postgres gives for a brain that never wrote the missin
   `trust_tier: 'unknown'` and `write_origin: null`. `flagged` is `activationSuppressedSql`: the page's tier is at or
   below `agent_written` and one of its write-gate receipts (`trust/write_gate.rs`) has the verdict `flag` and a reason
   family in `standing_instruction`, `override`, `exfiltration` or `credential`. An owner rewrite that raises the tier
-  clears it and keeps the receipt. `guest` is the source's config value above.
+  clears it and keeps the receipt. `guest` is the source's config value above. The engine member
+  (`store-members/cli-reads-import.ts`) refuses on a seeded copy, the shadow runner's comparison-only copy too
+  (`suppress_flagged_unseeded`): the shadow seed copies no write-gate receipts, so `flagged` would read false for a
+  page the primary flags. It drops a negative id, which names no page on PGLite or Postgres.
 - **Row trust.** A timeline, fact or take row reads the `trust_tier` and `write_origin` its last write stamped
   ([links-graph-timeline.md](links-graph-timeline.md), [facts.md](facts.md), [takes.md](takes.md)); `flagged` is
   the same activation test as a page, on the row's own receipts. A fact or take is `contested` when a pending

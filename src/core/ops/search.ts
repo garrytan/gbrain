@@ -13,6 +13,7 @@ import { readHolders } from './context.ts';
  */
 
 import { hybridSearchCached, stampContentFlags, stampUnverifiedExtractions } from '../search/hybrid.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { KEYWORD_SEARCH_TELEMETRY_MODE, recordLookupTelemetry } from '../search/telemetry.ts';
 import { anchorOpResults } from '../search/entity-anchor.ts';
 import { applyQueryArms } from '../search/query-arms.ts';
@@ -733,6 +734,9 @@ const search: Operation = {
     min_trust: MIN_TRUST_PARAM,
   },
   handler: async (ctx, p) => {
+    // An engine without raw SQL (Rust) refuses here, before any read or write: the answer's coverage reads need raw SQL,
+    // and a later stop would leave last_retrieved_at already written for pages the caller never got.
+    requireLegacyPart5Sql(ctx.engine, 'search');
     const startedAt = Date.now();
     const timings = new SearchTimings();
     const setup = <T>(work: () => Promise<T>) => timings.stage('setup', work);
@@ -954,6 +958,9 @@ const query: Operation = {
     ...EXPLAIN_PARAMS,
   },
   handler: async (ctx, p) => {
+    // An engine without raw SQL (Rust) refuses here, before any read or write: the answer's coverage reads need raw SQL,
+    // and a later stop would leave last_retrieved_at already written for pages the caller never got.
+    requireLegacyPart5Sql(ctx.engine, 'query');
     const startedAt = Date.now();
     const timings = new SearchTimings();
     const setup = <T>(work: () => Promise<T>) => timings.stage('setup', work);
