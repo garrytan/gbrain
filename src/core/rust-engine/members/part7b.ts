@@ -9,4 +9,15 @@ export const PART7B_MEMBERS = {
   // part7b-7375
   // part7b-74
   // part7b-76
+  readTakeClaim: 'implemented',
+  listTakeHorizons: 'implemented',
+  listHorizonScanRows: 'implemented',
+  readForecastPredictions: 'implemented',
+  readPredictionLedgerEvents: 'implemented',
+  readLatestTakeGrades: 'implemented',
+  readDreamDeferralReceipt: 'implemented',
+  listLaterPersistenceRequests: 'implemented',
+  listCommittedOutputRequests: 'implemented',
+  upsertTakeHorizon: 'implemented',
+  deleteTakeHorizon: 'implemented',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

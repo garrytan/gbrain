@@ -24,6 +24,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-7375
   // part7b-74
   // part7b-76
+  'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests',
   'readDoctorSources',
   'readChronicleBackfillBatch',
   'readChronicleRow',
@@ -345,6 +346,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-7375
   // part7b-74
   // part7b-76
+  'upsertTakeHorizon', 'deleteTakeHorizon',
   'pruneHoldingPageVersions', 'insertFactWithdrawal', 'insertWriteRequest',
   'backfillSearchVectors',
   'ensureFactsKeywordIndex',

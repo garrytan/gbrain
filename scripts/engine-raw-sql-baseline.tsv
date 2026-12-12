@@ -397,7 +397,7 @@ src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5
 src/core/cycle/dream-breaker.ts	execute_raw	5
 src/core/cycle/dream-provenance.ts	execute_raw	3
-src/core/cycle/dream-write-deferral.ts	execute_raw	4
+src/core/cycle/dream-write-deferral.ts	execute_raw	3
 src/core/cycle/drift.ts	execute_raw	2
 src/core/cycle/edge-contradictions.ts	execute_raw	13
 src/core/cycle/edge-contradictions.ts	sql_template	1
@@ -422,7 +422,7 @@ src/core/cycle/source-window.ts	execute_raw	4
 src/core/cycle/synthesize-completion.ts	execute_raw	5	+1 #11044: managed re-attach batched exact-key lookup moved here from synthesize.ts (synthesize.ts lowered by one)
 src/core/cycle/synthesize-concepts.ts	execute_raw	1
 src/core/cycle/synthesize-generations.ts	execute_raw	1
-src/core/cycle/synthesize-postprocess.ts	execute_raw	3
+src/core/cycle/synthesize-postprocess.ts	execute_raw	1
 src/core/cycle/synthesize-source-routing.ts	execute_raw	1	+1 #8669: the global synthesize rotation lists live sources with a checkout (until sources get a typed engine member)
 src/core/cycle/synthesize-verify-epochs.ts	execute_raw	3
 src/core/cycle/synthesize.ts	execute_raw	5
@@ -526,7 +526,6 @@ src/core/fence-repair/hold-fix.ts	execute_raw	2
 src/core/fence-repair/import-step.ts	execute_raw	2
 src/core/fence-repair/repair-io.ts	execute_raw	1
 src/core/fence-repair/uncommitted.ts	execute_raw	3
-src/core/forecast-journal.ts	execute_raw	3
 src/core/function-search-path.ts	execute_raw	3
 src/core/generations/adapters/atoms.ts	execute_raw	3
 src/core/generations/adapters/chronicle-events.ts	execute_raw	13
@@ -1198,7 +1197,6 @@ src/core/sync-upstream.ts	execute_raw	2
 src/core/sync.ts	execute_raw	1
 src/core/synopsis-sweep.ts	execute_raw	4
 src/core/take-proposals.ts	execute_raw	9	#11181 (GST-6286): supersedeStalePendingProposals marks older-body pending proposals superseded on re-extract
-src/core/takes-horizon.ts	execute_raw	5
 src/core/takes-quality-eval/receipt-write.ts	execute_raw	1
 src/core/takes-quality-eval/replay.ts	execute_raw	1
 src/core/takes-quality-eval/runner.ts	execute_raw	1

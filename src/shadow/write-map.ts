@@ -71,6 +71,8 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // part7b-7375
   // part7b-74
   // part7b-76
+  upsertTakeHorizon: { tables: ['take_horizons'] },
+  deleteTakeHorizon: { tables: ['take_horizons'] },
   // Pages
   putPage: { tables: ['pages', 'config'], plan: (a) => [pages(a[0], a[2]?.sourceId), RESTRICTIONS_FLAG] },
   deletePage: { tables: ['pages', 'owner_only_marks'], plan: (a) => [pages(a[0], a[1]?.sourceId, true), ...OWNER_MARKS] },
