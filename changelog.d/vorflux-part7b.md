@@ -8,3 +8,4 @@
 - Fact, repair, purge and write-journal code in the core library now calls typed engine methods instead of raw SQL, so all three engines run the same statements.
 - Repair previews, the repair scope and the stale relationship sweep now report an engine that refuses a needed capability as a refusal, instead of quietly using a default value.
 - Remember on a keyless managed brain still refuses on the Rust engine, with the same typed refusal as before.
+- The `gbrain engine-swap` report now names the attribution fill as a page write it does not compare. Each phase of the fill still counts on the same line as before: page writes on the other line, fact writes on the facts line, and page version writes on the other line.

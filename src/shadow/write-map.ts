@@ -24,6 +24,8 @@ export interface WriteSpec {
   tables: readonly string[];
   plan?: (args: any[], result?: any) => Target[] | null;
   late?: boolean;
+  /** The one table a call writes, for a member that takes its table as an argument; a call it does not name is counted under the first of `tables`. */
+  family?: (args: any[]) => string | undefined;
 }
 
 const DEFAULT_SOURCE = 'default';
@@ -71,6 +73,8 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // part7b-7375
   fillProvenAttribution: {
     tables: ['pages', 'page_versions', 'facts'], late: true,
+    // One phase per call, counted under its own table as the raw UPDATE it replaced was.
+    family: (a) => (typeof a[0] === 'string' && ['pages', 'page_versions', 'facts'].includes(a[0]) ? a[0] : undefined),
     plan: (a, r) => (Array.isArray(r) ? r.map((rowId: unknown): Target => ({ relation: a[0], sel: { id: id(rowId) } })) : null),
   },
   // part7b-74
