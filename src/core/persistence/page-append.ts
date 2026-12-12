@@ -42,7 +42,7 @@ import { assessWriteGate, DEFAULT_WRITE_GATE_CONFIG, frontmatterText, stripManag
 import { applyTrustAllowRules } from '../trust/allow-rules.ts';
 import { gateField, gateInput } from '../trust/gate-outcomes.ts';
 import { recordPageGateReceipt } from '../write-gate-store.ts';
-import { pageGateTrust, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier } from '../trust/page-write.ts';
+import { assertNotLoweringTrust, pageGateTrust, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier } from '../trust/page-write.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { openSegmentedBody, readBodyRange } from '../page-body/read-range.ts';
@@ -85,6 +85,7 @@ export interface AppendPageInput {
   expected_tail_sha256?: string;
   region?: AppendRegion;
   separator?: AppendSeparator;
+  refuse_lowering?: boolean;
   wait_ms?: unknown;
 }
 
@@ -94,6 +95,7 @@ interface AppendIntent {
   body_ref?: AppendBodyRef;
   region: AppendRegion;
   separator: AppendSeparator;
+  refuse_lowering?: boolean;
   preconditions: { expected_revision?: string; expected_tail_sha256?: string };
 }
 
@@ -160,8 +162,12 @@ function parseAppendInput(input: AppendPageInput): AppendIntent {
     if (ref?.kind !== 'staging' || !isWriteRequestId(ref.staging_id) || typeof ref.sha256 !== 'string' || !SHA256.test(ref.sha256)
       || !Number.isSafeInteger(ref.bytes) || ref.bytes <= 0) throw invalid('body_ref must name a sealed upload staging.', 'Commit the upload session with commit_page_upload.');
   }
+  if (input.refuse_lowering !== undefined && typeof input.refuse_lowering !== 'boolean') {
+    throw invalid('refuse_lowering must be a boolean.', 'Pass refuse_lowering: true to refuse appends that would lower a page trust tier, or omit it.');
+  }
   return { kind: 'append_page', ...(input.text !== undefined ? { text: input.text } : { body_ref: { kind: 'staging', staging_id: input.body_ref!.staging_id,
     sha256: input.body_ref!.sha256, bytes: input.body_ref!.bytes } }), region, separator,
+    ...(input.refuse_lowering !== undefined ? { refuse_lowering: input.refuse_lowering } : {}),
     preconditions: { ...(input.expected_revision ? { expected_revision: input.expected_revision.toLowerCase() } : {}),
       ...(tail ? { expected_tail_sha256: tail.toLowerCase() } : {}) } };
 }
@@ -485,6 +491,7 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
   const [, pack, storedTier] = await Promise.all([assertKnowledgePublicationAllowed(engine, row),
     loadActivePackForEngine(engine, { remote: row.authority.remote, sourceId: row.source_id }).catch(() => null), storedPageTier(engine, row.source_id, row.slug)]);
   const trust = pageWriteTrust(row, frontmatter);
+  assertNotLoweringTrust(row, trust, storedTier);
   const gateTrust = pageGateTrust(row, trust, storedTier);
   const gateConfig = (await loadImportSanityConfig(engine)).writeGate ?? DEFAULT_WRITE_GATE_CONFIG;
   if (gateTrust?.tier === 'external_untrusted' && writeGateApplies(gateTrust.tier, gateConfig)) return null;
@@ -520,6 +527,7 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
     const { flipRetireMaxRows } = policy;
     let applied: { complete: boolean } | null = null;
     return { observedRevision: stored.revision, file, ...await pageDatabaseOnlyPublication(engine, row, file), ...(trust ? { trust } : {}),
+      validate: async tx => { assertNotLoweringTrust(row, trust, await storedPageTier(tx, row.source_id, row.slug)); },
       apply: async tx => {
         await tx.createVersion(row.slug, source);
         applied = await applySegmentedBody(tx, { slug: row.slug, sourceId: row.source_id, pageId, prepared, promotion: false, retireMaxRows: flipRetireMaxRows,

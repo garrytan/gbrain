@@ -11,6 +11,7 @@
 # One repo-relative path per line, sorted; '#' starts a comment. Adding a
 # file is a one-line edit: insert its path in sorted order. Shards balance
 # themselves from cached postgres-arm-weights.json (cold fallback: uniform).
+test/accept-fences-generalized-11314-10792.test.ts
 test/access-as.test.ts
 test/access-audience-members.test.ts
 test/access-binding.test.ts
@@ -1051,6 +1052,7 @@ test/refresh-fence-retry-id-gst2353.test.ts
 test/refresh-own-commits-replan-8828.test.ts
 test/refresh-retry-hint-gst1582.test.ts
 test/refresh-write-barrier.test.ts
+test/refuse-lowering-10859.test.ts
 test/remediation-manual-only.test.ts
 test/remember-batch-entity-7432.test.ts
 test/remember-cross-entity-duplicate-11411.test.ts
