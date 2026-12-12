@@ -21,7 +21,7 @@
  * Export only BrainEngine members from this file: index.ts spreads the whole module into STORE_MEMBERS.
  */
 import type { BrainEngine, TransactionOptions } from '../../engine.ts';
-import { NestedTransactionUnsafeError } from '../../page-state/transactions.ts';
+import { throughEnclosingError } from '../../page-state/transactions.ts';
 import { PageSourceMissingError, withHeldPageKeys, type HeldPageKeys } from '../../page-state/guards.ts';
 import type { PageKey } from '../../page-state/types.ts';
 import { transactionAborted } from '../../postgres-engine/transaction-abort.ts';
@@ -416,6 +416,9 @@ async function restoreWriteTrust(brain: StoreBrain, saved: ReadonlyArray<string 
 export const transaction = async function transaction<T>(this: RustEngine, brain: StoreBrain, fn: TransactionFn<T>, opts?: TransactionOptions): Promise<T> {
   if (this._txScope) {
     if (opts?.signal?.aborted) throw transactionAborted(opts.signal);
+    // As PGLite and Postgres refuse it (page-state/transactions.ts `openNested`): opened through an enclosing clone from inside
+    // a nested callback, it would wait for that nested transaction's savepoint to end, which waits for this callback (a deadlock).
+    if (insideNestedCallback(this)) throw throughEnclosingError('Opening a nested transaction');
     const writeTransaction = this._txScope.writeTransaction;
     if (opts?.readOnly === true || accessSessionReadOnly()) this._txScope.writeTransaction = false;
     try { return await savepoint(this as BoundEngine, brain, fn); }
@@ -454,7 +457,7 @@ export const lockPageKeys = async function lockPageKeys(this: RustEngine, brain:
   // nested callback would be released with that nested transaction while the enclosing held set kept it
   // (page-state/transactions.ts `refuseThroughEnclosing`: the same refusal on PGLite and Postgres).
   if (insideNestedCallback(this)) {
-    throw new NestedTransactionUnsafeError('Taking a page lock through an enclosing transaction\'s handle from inside a nested transaction\'s callback would run inside that nested transaction but count for the enclosing one. Use the nested transaction\'s own handle.');
+    throw throughEnclosingError('Taking a page lock');
   }
   const held = (this as BoundEngine)._heldPageKeys!;
   const pending = keys.filter((key) => { const id = guardKey(key); return id === null || !holds(held, id); });

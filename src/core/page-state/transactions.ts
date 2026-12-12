@@ -121,7 +121,11 @@ const endedNestedHandleError = () => new NestedTransactionUnsafeError('This nest
 const nestedRollbackError = () => new NestedTransactionUnsafeError('rollback() on a nested transaction\'s handle would roll back its whole top-level transaction. Throw from the nested transaction\'s callback to roll back only that nested transaction.');
 const rollbackWithOpenWorkError = () => new NestedTransactionUnsafeError('rollback() while a nested transaction is open, or a statement is held for one, would send that held work after the rollback. Let the nested transaction end first, or throw from the transaction\'s callback to roll back.');
 const abortedHeldError = () => new NestedTransactionUnsafeError('The statement was aborted while it waited for a nested transaction to end, so it was not sent.');
-const throughEnclosingError = (what: string) => new NestedTransactionUnsafeError(`${what} through an enclosing transaction's handle from inside a nested transaction's callback would run inside that nested transaction but count for the enclosing one. Use the nested transaction's own handle.`);
+/**
+ * The refusal of work recorded on an enclosing transaction but run inside a nested one (see NestedTransactionUnsafeError).
+ * The Rust engines refuse the same work with this same error (rust-engine/served/engine.ts, store-members/transactions.ts).
+ */
+export const throughEnclosingError = (what: string) => new NestedTransactionUnsafeError(`${what} through an enclosing transaction's handle from inside a nested transaction's callback would run inside that nested transaction but count for the enclosing one. Use the nested transaction's own handle.`);
 const rolledBackError = () => new Error('The nested transaction this statement was sent from rolled back.');
 
 /** The scope whose callback is running now. Only used to find the scope a call made through an enclosing handle belongs to. */

@@ -15,7 +15,7 @@ import type { EngineConfig } from '../../types.ts';
 import { opError } from '../../ops/contract.ts';
 import { installOwnerClient, missingOnRustOwner } from '../owner-ipc/client.ts';
 import { innermostNestedChild, insideNestedCallback, runInNestedCallback } from '../nested-callback.ts';
-import { NestedTransactionUnsafeError } from '../../page-state/transactions.ts';
+import { throughEnclosingError } from '../../page-state/transactions.ts';
 import { capabilityMissing } from '../errors.ts';
 import { RECEIPT_STOP_OWNERS } from '../receipt-stops.ts';
 import { OWNER_IPC_ROUTES, ownerIpcRefusal } from '../owner-ipc/routes.ts';
@@ -118,7 +118,7 @@ function transactionHandle(engine: object, connection: ServedConnection, ref: st
           ? async (...args: unknown[]) => {
             // As PGLite and Postgres refuse it (page-state/transactions.ts `refuseThroughEnclosing`): the server would hold
             // this call until the nested transaction ends, and that one is waiting for its callback, which is this call's caller.
-            if (insideNestedCallback(ref)) throw new NestedTransactionUnsafeError('Taking a page lock through an enclosing transaction\'s handle from inside a nested transaction\'s callback would run inside that nested transaction but count for the enclosing one. Use the nested transaction\'s own handle.');
+            if (insideNestedCallback(ref)) throw throughEnclosingError('Taking a page lock');
             const value = await connection.request('call', member, args, { txn: ref });
             recordHeldPageKeys(held, (Array.isArray(args[0]) ? args[0] : []) as PageKey[]);
             return value;
@@ -184,6 +184,10 @@ async function runTransactionOnce<T>(engine: object, connection: ServedConnectio
   opts: TransactionOptions | undefined, parent?: string, parentHeld: HeldPageKeys | null = null,
   rerun?: { rerunOf?: string; begun: { begun?: string } }): Promise<T> {
   if (opts?.signal?.aborted) throw opError('cancelled', 'The transaction was cancelled before it began; nothing was written.', 'Retry the transaction.', { detail: 'member=transaction via=served' });
+  // As PGLite and Postgres refuse it (page-state/transactions.ts `openNested`): a nested transaction opened through an
+  // enclosing handle from inside a nested callback would be held by the server until that nested transaction ends, which
+  // waits for this callback (a deadlock); routed to the innermost one instead, its keys would be recorded on this handle.
+  if (parent !== undefined && insideNestedCallback(parent)) throw throughEnclosingError('Opening a nested transaction');
   const ref = String(await connection.txn('begin', { ...(parent ? { txn: parent } : {}), ...(opts?.readOnly ? { readOnly: true } : {}),
     ...(rerun?.rerunOf ? { rerunOf: rerun.rerunOf } : {}) }));
   if (rerun) rerun.begun.begun = ref;
