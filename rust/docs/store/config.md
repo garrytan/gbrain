@@ -34,10 +34,11 @@ the install defaults (`voyage:voyage-4`, 1024). A stored width with no known mod
 | `brain.listConfigKeys(prefix)` | sorted `string[]`; the prefix is literal (`%` and `_` are plain characters) | `listConfigKeys` |
 | `brain.getAllConfig()` | `{ [key]: value }`, excluding `transcripts.archive.ledger.*` rows | `getAllConfig` |
 
-`readStoredConfigValue(key)`, the `sync.admission` read of `readSyncAdmission`, is not served on a Rust brain: it is
-classified `pages` with the comment "held: no Rust store member yet" (`src/core/rust-engine/members/content.ts:6`) and
-`src/core/rust-engine/store-members/config.ts` does not export it. The native `brain.getConfig(key)` above is the
-stored row, `null` without one; no TypeScript member passes `readStoredConfigValue` to it.
+`readStoredConfigValue(key)` (the resumable-backfill cursor read in `src/core/backfill-base.ts`, and the `sync.admission`
+read of `readSyncAdmission`) is served on a Rust brain by `src/core/rust-engine/store-members/config.ts`, which passes it
+to `brain.getConfig(key)`: the stored row, `null` without one. The store has no request snapshot, and a transaction's
+reads see its own writes, so the stored value and the snapshot value are the same row. Parity:
+`test/engine-parity/stored-config-value-direct.test.ts`.
 
 ## Dream map rows
 

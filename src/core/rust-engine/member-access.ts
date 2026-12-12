@@ -423,6 +423,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listRejectedTakeProposalClaims', 'listTakeProposalTombstones', 'listProposeTakesCandidatePages',
   'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'listTakePreimages', 'readTakePreimages',
   'findTakeId', 'readLivePageIdBySlug', 'matchTakeRows',
+  // The backfill cursor's stored config row and the newest calibration profile (`gbrain calibration`, brainstorm).
+  'readStoredConfigValue', 'getLatestCalibrationProfile',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
@@ -670,6 +672,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'insertTakeGrade', 'deleteTakeGrade', 'revertWaveTakeResolutions', 'unapplyWaveTakeGrades', 'purgeTakeNudgesByWave',
   'insertTakeNudge', 'claimTakeProposal', 'releaseTakeProposalClaim', 'setTakeProposalPromotedRow', 'rejectTakeProposal',
   'insertTakeProposal', 'supersedeStaleTakeProposals', 'deleteTakeProposalTombstones', 'writeOpCheckpointDoc', 'deleteTakeRows',
+  // `gbrain calibration --undo-wave`'s profile purge (a dry run counts, a real run deletes).
+  'purgeCalibrationProfilesByWave',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

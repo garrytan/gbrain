@@ -66,6 +66,7 @@ import * as opCheckpoint from './op-checkpoint.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { markSchemaInitialised, type StoreMember } from './common.ts';
 import * as chunks from './chunks.ts';
+import * as calibrationProfiles from './calibration-profiles.ts';
 import * as config from './config.ts';
 import * as graph from './graph.ts';
 import * as links from './links.ts';
@@ -200,7 +201,7 @@ const BASE_STORE_MEMBERS = {
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
   ...pageOps, ...extraction, ...pageExtractionState, ...doctorDerived, ...doctorSearch, ...aliases, ...aliasFanoutReads, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
-  ...evalCapture, ...codeEdges, ...salience, ...stats, ...c1Count, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
+  ...evalCapture, ...calibrationProfiles, ...codeEdges, ...salience, ...stats, ...c1Count, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
   ...chunkQueries, ...vectors, ...embeddings, ...embeddingCatalog, ...contentSetup, ...transactions, ...relations,
   // The field usage sample read of schema detect --fields (rust/docs/store/field-usage.md).
   ...fieldUsage,
