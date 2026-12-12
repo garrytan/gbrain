@@ -668,7 +668,7 @@ impl Store {
 
     /// `listExactIdentityCandidates`: pages matching a title, slug-basename, page-alias or email
     /// probe inside `source_ids`, by (source_id, slug). A probe or source id holding a NUL byte is
-    /// refused, as Postgres refuses it in a text parameter.
+    /// refused, as Postgres refuses it in a text parameter, when the statement binds it.
     pub fn list_exact_identity_candidates(
         &self,
         input: &ExactIdentityInput,
@@ -676,21 +676,37 @@ impl Store {
         let policy = private_policy(&input.remote, "listExactIdentityCandidates")?;
         let limit = row_count(input.limit, "LIMIT")?;
         let probes = &input.probes;
-        std::iter::once(&probes.title_raw)
-            .chain(&probes.title_keys)
-            .chain(&probes.basenames)
-            .chain(&probes.alias_keys)
-            .chain(&probes.emails)
-            .chain(&probes.phones)
-            .chain(&input.source_ids)
-            .try_for_each(|text| no_nul_pg(&[text]))?;
-        let read = self.read()?;
-        let mut sources = Sources::new(&*read);
-        let raw_key = pg_lower(&probes.title_raw);
         // The title arm runs only with a title key or a raw title; a contact match never matches names.
         let title_arm =
             !input.emails_only && (!probes.title_keys.is_empty() || !probes.title_raw.is_empty());
         let phone_arm = !input.emails_only && !probes.phones.is_empty();
+        // Only what the statement binds is checked (engine-sql/exact-identity.ts): the title and
+        // phone probes inside their arms, and the source ids inside any arm.
+        let any_arm = title_arm
+            || phone_arm
+            || !probes.basenames.is_empty()
+            || !probes.alias_keys.is_empty()
+            || !probes.emails.is_empty();
+        let title_bound: &[String] = if title_arm {
+            std::slice::from_ref(&probes.title_raw)
+        } else {
+            &[]
+        };
+        let title_keys_bound: &[String] = if title_arm { &probes.title_keys } else { &[] };
+        let phones_bound: &[String] = if phone_arm { &probes.phones } else { &[] };
+        let sources_bound: &[String] = if any_arm { &input.source_ids } else { &[] };
+        title_bound
+            .iter()
+            .chain(title_keys_bound)
+            .chain(&probes.basenames)
+            .chain(&probes.alias_keys)
+            .chain(&probes.emails)
+            .chain(phones_bound)
+            .chain(sources_bound)
+            .try_for_each(|text| no_nul_pg(&[text]))?;
+        let read = self.read()?;
+        let mut sources = Sources::new(&*read);
+        let raw_key = pg_lower(&probes.title_raw);
         // The alias arm: `page_aliases.alias_norm = key` joined to the page at the row's slug.
         let mut aliased: BTreeSet<(String, String)> = BTreeSet::new();
         for source in &input.source_ids {
