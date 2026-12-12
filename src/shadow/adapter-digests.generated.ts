@@ -261,7 +261,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-mutation-reads.ts", "9ac1dc7731c6730fa599c5da3ab79640d3268184189d38be5c330415abbf252e"],
 
-  ["store-members/page-ops.ts", "3aec685022b0f66d64e26470dffb7619c82c89051238aee67e03605ecdff56e1"],
+  ["store-members/page-ops.ts", "0cb966b3f1ae6a0debe71c7cffce4eb58f813349153edff093695f8309b4cbb0"],
 
   ["store-members/page-purge-holds.ts", "82e80152f4d2451e3d8dacc7ce9d424ec574c9929ca2684fa4d4f7b876c912ef"],
 
