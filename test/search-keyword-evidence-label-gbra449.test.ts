@@ -149,9 +149,9 @@ for (const backend of testBackends()) {
       }
     });
 
-    test('hybrid search (default match) keeps its labels', async () => {
-      expect(labels(await search('"2026-08-04" OR "2026-08-08"', {}))).toEqual(['contracts/c1 weak_semantic unknown', 'contracts/c2 weak_semantic unknown']);
-      expect(labels(await search('Escalated', {}))).toEqual([1, 2, 3, 4, 5, 6].map(i => 'tickets/t' + i + ' weak_semantic unknown'));
+    test('hybrid search (default match) labels keyword-only low-score hits weak_keyword (GST-6435)', async () => {
+      expect(labels(await search('"2026-08-04" OR "2026-08-08"', {}))).toEqual(['contracts/c1 weak_keyword unknown', 'contracts/c2 weak_keyword unknown']);
+      expect(labels(await search('Escalated', {}))).toEqual([1, 2, 3, 4, 5, 6].map(i => 'tickets/t' + i + ' weak_keyword unknown'));
     });
   });
 }
@@ -208,18 +208,18 @@ for (const backend of testBackends()) {
         const r = bySlug.get(slug)!;
         expect(r).toBeDefined();
         expect(r.score).toBeLessThan(SOLID_MATCH_FLOOR);
-        expect(r.evidence).toBe('weak_semantic');
+        expect(r.evidence).toBe('weak_keyword');
       }
     });
 
     test('every page of the walk keeps the floor labels, and page 2 on still marks rows found only under another name', async () => {
       const rows = await walk(1);
       expect(rows.length).toBeGreaterThan(2);
-      for (const r of rows) if (r.score < SOLID_MATCH_FLOOR) expect(r.evidence).toBe('weak_semantic');
+      for (const r of rows) if (r.score < SOLID_MATCH_FLOOR) expect(r.evidence).toBe('weak_keyword');
       const t1 = rows.find(r => r.slug === 'tickets/t1')!;
       expect(t1.page).toBeGreaterThan(0);
       expect(t1.matched_alias).toBe('Copper Fox');
-      expect(t1.evidence).toBe('weak_semantic');
+      expect(t1.evidence).toBe('weak_keyword');
     });
   });
 }
