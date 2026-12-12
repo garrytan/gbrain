@@ -94,6 +94,24 @@ async function settle<T>(run: () => Promise<T>): Promise<T | string> {
   }
 }
 
+/** The `code` a settled refusal recorded (`undefined` when the error carried none), read back from its record. */
+const recordedCode = (settled: unknown): string | undefined => {
+  const found = typeof settled === 'string' ? / code=([^:]*):/.exec(settled)?.[1] : undefined;
+  return found === 'undefined' ? undefined : found;
+};
+
+/**
+ * The code each arm's error carries for the two refusals the Rust engine member types. The SQL engines throw a plain
+ * Error with no code (the user-facing refusal is the operation's own, raised before the engine: edge-error-surfaces.test.ts);
+ * the Rust store attaches `empty_overwrite` and `invalid_slug` (rust/README.md "Error codes"). Each arm is checked
+ * against its own pin, so the Postgres arm's code is recorded too, and the cases that use these are the named divergences
+ * in test/rust-expected-divergence/typed-error-codes.tsv.
+ */
+const TYPED_CODE_PINS: Record<'empty_overwrite' | 'invalid_slug', Record<ParityBackend, string | undefined>> = {
+  empty_overwrite: { pglite: undefined, postgres: undefined, rust: 'empty_overwrite' },
+  invalid_slug: { pglite: undefined, postgres: undefined, rust: 'invalid_slug' },
+};
+
 /** Code units of a string, so a lone surrogate or a lost BOM shows in the diff instead of vanishing. */
 const units = (text: string | null | undefined) =>
   text == null ? text : Array.from({ length: text.length }, (_, i) => text.charCodeAt(i).toString(16)).join(' ');
@@ -275,9 +293,10 @@ describe('engine parity: edge inputs', () => {
   parityTest(
     'page write refusal: an empty body over a stored page',
     { methods: ['putPage', 'getPage'] },
-    async (engine) => {
+    async (engine, backend) => {
       await engine.putPage('notes/edge-refused', page('Kept', { compiled_truth: `kept body ${GRINNING_FACE}` }));
       const written = await settle(() => engine.putPage('notes/edge-refused', page('Kept', { compiled_truth: '' })));
+      expect({ backend, code: recordedCode(written) }).toEqual({ backend, code: TYPED_CODE_PINS.empty_overwrite[backend] });
       const read = await engine.getPage('notes/edge-refused');
       return { written: typeof written === 'string' ? written : 'ok', read: read && { title: units(read.title), body: units(read.compiled_truth) } };
     },
@@ -468,8 +487,9 @@ describe('engine parity: edge inputs', () => {
     parityTest(
       `slug with ${label}`,
       { methods: ['putPage', 'getPage'] },
-      async (engine) => {
+      async (engine, backend) => {
         const written = await settle(() => engine.putPage(slug, page('Slug edge')));
+        if (label === 'NEL') expect({ backend, code: recordedCode(written) }).toEqual({ backend, code: TYPED_CODE_PINS.invalid_slug[backend] });
         const byOriginal = await engine.getPage(slug);
         const byStored = typeof written === 'string' ? null : await engine.getPage(written.slug);
         return {
@@ -527,12 +547,14 @@ describe('engine parity: edge inputs', () => {
   }
 });
 
-// Every case above must be COMPARED on the Rust arm. A case that ends on a typed refusal, or on an expected divergence,
-// is not a comparison, so a refusal that replaced one (for example a member that started declining an input) would
-// otherwise leave the file green with fewer checks. The count is the number of cases in this file.
-test('the Rust arm compares every edge-input case, refusing and diverging on none', () => {
+// Every case above must be COMPARED on the Rust arm, except the two named divergences (the Rust store's own typed code on
+// an empty overwrite and on a slug with a next-line character; test/rust-expected-divergence/typed-error-codes.tsv). A
+// case that ends on a typed refusal, or on any other expected divergence, is not a comparison, so a refusal that replaced
+// one (for example a member that started declining an input) would otherwise leave the file green with fewer checks.
+// The counts are the number of cases in this file.
+test('the Rust arm compares every edge-input case, refusing on none and diverging on exactly the two typed-code cases', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/edge-inputs.test.ts');
   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-    .toEqual({ compared: 82, refused: 0, diverged: 0 });
+    .toEqual({ compared: 81, refused: 0, diverged: 2 });
 });

@@ -122,6 +122,17 @@ export const DIVERGENCE_NORMALIZERS: Record<string, (value: unknown) => unknown>
     }
     return value;
   },
+  // The Rust store types two refusals (rust/README.md "Error codes"): `empty_overwrite` and `invalid_slug`. The SQL engines
+  // throw a plain Error with no code for the same input, and the code never reaches the CLI --json or MCP envelope
+  // (edge-error-surfaces.test.ts). Set aside only that code: class, message and the rest must still agree.
+  'rust-typed-store-code': (value) => {
+    if (typeof value === 'string') return value.replace(/^(refused: \w+) code=(?:empty_overwrite|invalid_slug):/, '$1 code=undefined:');
+    if (Array.isArray(value)) return value.map((item) => DIVERGENCE_NORMALIZERS['rust-typed-store-code']!(item));
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, DIVERGENCE_NORMALIZERS['rust-typed-store-code']!(item)]));
+    }
+    return value;
+  },
 };
 
 const DIVERGENCE_DIR = join(import.meta.dir, '..', 'rust-expected-divergence');
