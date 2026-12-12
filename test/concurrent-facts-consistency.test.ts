@@ -1,0 +1,449 @@
+import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { currentConversationVersionToken, runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { CONVERSATION_FACTS_SOURCE_PREFIX, TERMINAL_AUDIT_SOURCE } from '../src/core/facts/audit-sources.ts';
+import { buildConversationPage, conversationGeneration, submitConversationPages, type ConversationPageResult } from '../src/core/facts/conversation-publication.ts';
+import { forgetFactInFence, type ForgetFactResult } from '../src/core/facts/forget.ts';
+import { expireSuperseded } from '../src/core/facts/write-single.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { compactReceipt } from '../src/core/persistence/journal.ts';
+import { submitForgetMutation, submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
+import type { WriteRequest } from '../src/core/persistence/model.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { maintenancePreflight, type MaintenanceAuthority } from '../src/core/persistence/prepared-maintenance.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { waitFor } from './helpers/wait-for.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const PAGE = 'meetings/plan-sync';
+const OTHER = 'meetings/other-sync';
+const PERSON = 'people/alice-example';
+const transcript = ['---', 'title: Plan sync', 'type: meeting', 'date: 2026-01-01', '---',
+  ...Array.from({ length: 32 }, (_, i) => `**${i % 2 ? 'Bob' : 'Alice'} Example:** Turn ${i + 1} about the project plan.`), ''].join('\n');
+
+async function putMeetings({ engine, ctx }: ManagedBrain, ...slugs: string[]) {
+  for (const slug of slugs) {
+    await submitPageMutation(ctx, { operation: 'put_page', params: { slug, request_id: randomUUID(), content: transcript } });
+  }
+  await disposePersistenceConsumer(engine);
+  return (await maintenancePreflight(engine, 'default'))!;
+}
+
+async function freeze(db: BrainEngine, authority: MaintenanceAuthority, value: string, slug = PAGE) {
+  const page = (await db.getPage(slug, { sourceId: 'default' }))!;
+  const versionToken = await currentConversationVersionToken(db, page);
+  const input = { slug, versionToken, since: null, segmentLimit: 10 };
+  const generation = await conversationGeneration(db, authority, { ...input, page });
+  const sessionKey = [TERMINAL_AUDIT_SOURCE, slug, versionToken].join(':');
+  return buildConversationPage(db, { engine: db.kind }, { ...input, generation, attempt: 0, scope: 'full' }, [
+    { row_num: 0, source_markdown_slug: slug, source: CONVERSATION_FACTS_SOURCE_PREFIX, fact: `Alice Example lives in ${value}`,
+      entity_slug: PERSON, dimension: 'location', value, valid_from: new Date('2026-01-01') },
+    { row_num: 1, source_markdown_slug: slug, source: TERMINAL_AUDIT_SOURCE, fact: 'EXTRACTION_COMPLETE',
+      source_session: sessionKey },
+  ], { newestEnd: null, visibility: 'world' });
+}
+
+function active(db: BrainEngine, slug = PAGE) {
+  return db.executeRaw(`SELECT id, fact, dimension, value, value_hash, source_session FROM facts
+    WHERE source_id='default' AND source_markdown_slug=$1 AND expired_at IS NULL ORDER BY row_num`, [slug]);
+}
+
+function extract(db: BrainEngine, onCall: () => Promise<void>, options: { segmentLimit?: number; force?: boolean } = {}) {
+  return runExtractConversationFactsCore(db, {
+    sourceId: 'default', slugs: [PAGE], overrideDisabled: true, workers: 1, sleepMs: 0, ...options,
+    extractor: async ({ turnText }) => {
+      await onCall();
+      const fact = turnText.includes('Turn 1 about') ? 'Alice Example sends the project plan' : 'Bob Example reviews the project plan';
+      return [{ fact, kind: 'fact', source: 'test', entity_slug: null, confidence: 1 }];
+    },
+  });
+}
+
+const fence = `---
+title: Alice Example
+type: person
+---
+# Alice Example
+
+<!--- gbrain:facts:begin -->
+| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
+|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|
+| 1 | Founded acme-example | fact | 1.0 | world | high | 2017-01-01 | 2032-01-01 | test |  |
+| 2 | Joined acme-example | fact | 1.0 | world | high | 2030-01-01 |  | test |  |
+| 3 | Left acme-example | fact | 1.0 | world | high | 2031-01-01 |  | test |  |
+<!--- gbrain:facts:end -->
+`;
+const winner = { supersededBy: { rowNum: 2, validUntil: new Date('2030-01-01') } };
+const loser = { supersededBy: { rowNum: 3, validUntil: new Date('2031-01-01') } };
+
+async function indexFence(db: BrainEngine, content: string) {
+  expect((await importFromContent(db, PERSON, content, { noEmbed: true, sourceId: 'default' })).status).toBe('imported');
+  await runExtractFacts(db, { slugs: [PERSON] });
+  const rows = await db.executeRaw<{ id: string }>('SELECT id FROM facts WHERE source_markdown_slug=$1 ORDER BY row_num', [PERSON]);
+  expect(rows).toHaveLength(3);
+  return rows.map(row => Number(row.id));
+}
+
+function expectStrike(body: string, row = 2) {
+  const line = body.split('\n').find(line => line.includes('~~Founded acme-example~~'))!;
+  expect(line).toContain(row === 2 ? '2030-01-01' : '2031-01-01');
+  expect(line.match(/superseded by #\d+/g)).toEqual([`superseded by #${row}`]);
+}
+
+async function expectExpiry(db: BrainEngine, row = 2) {
+  const facts = await db.executeRaw(`SELECT to_char(valid_until AT TIME ZONE 'UTC','YYYY-MM-DD') AS until, expired_at IS NOT NULL AS expired
+    FROM facts WHERE source_markdown_slug=$1 AND row_num=1`, [PERSON]);
+  expect(facts).toEqual([{ until: row === 2 ? '2030-01-01' : '2031-01-01', expired: true }]);
+  const [stored] = await db.executeRaw<{ compiled_truth: string }>(
+    `SELECT compiled_truth FROM pages WHERE source_id='default' AND slug=$1`, [PERSON]);
+  expectStrike(stored.compiled_truth, row);
+}
+
+async function afterFactRead<T>(db: BrainEngine, intervene: () => Promise<void>, run: (actor: BrainEngine) => Promise<T>) {
+  let fired = false;
+  const actor = new Proxy(db, { get(target, prop) {
+    if (prop === 'executeRaw') return async (...args: Parameters<BrainEngine['executeRaw']>) => {
+      const rows = await target.executeRaw(...args);
+      if (!fired && args[0].includes('source_markdown_slug, expired_at, visibility')) {
+        fired = true;
+        await intervene();
+      }
+      return rows;
+    };
+    const value = Reflect.get(target, prop, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  const result = await run(actor);
+  expect(fired).toBe(true);
+  return result;
+}
+
+for (const backend of testBackends()) {
+  const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+
+  async function actors(run: (db: BrainEngine, peer: BrainEngine, root: string, reopen: () => Promise<void>) => Promise<void>) {
+    const root = mkdtempSync(join(tmpdir(), 'concurrent-facts-'));
+    try {
+      await withEnv({ GBRAIN_HOME: root, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+        const database_path = join(root, 'db');
+        const pg = databaseUrl ? await isolatedPersistencePostgres(databaseUrl) : null;
+        const store = pg ?? await isolatedSharedSkillsEngine(undefined, database_path);
+        const db = store.engine;
+        const peer = pg ? new PostgresEngine() : db;
+        const config = pg ? { database_url: pg.databaseUrl, poolSize: 4 } : { database_path };
+        try {
+          if (pg) await peer.connect(config);
+          await run(db, peer, root, async () => {
+            await disposePersistenceConsumer(db);
+            await db.disconnect();
+            await db.connect(config);
+          });
+        } finally {
+          if (pg) { await disposePersistenceConsumer(peer); await peer.disconnect(); }
+          await store.close();
+        }
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+
+  function managedActors(run: (brain: ManagedBrain, peer: BrainEngine, reopen: () => Promise<void>) => Promise<void>) {
+    return actors((db, peer, _, reopen) => managedBrain(brain => run(brain, peer, reopen), {
+      open: async () => ({ engine: db, close: async () => {} }),
+    }));
+  }
+
+  function withFence(run: (db: BrainEngine, peer: BrainEngine, file: string, ids: number[], reopen: () => Promise<void>) => Promise<void>,
+    writeThrough = true) {
+    return actors(async (db, peer, root, reopen) => {
+      mkdirSync(join(root, 'people'));
+      const file = join(root, `${PERSON}.md`);
+      writeFileSync(file, fence);
+      await db.executeRaw(`UPDATE sources SET local_path=$1 WHERE id='default'`, [root]);
+      await db.setConfig('sync.write_through', String(writeThrough));
+      await run(db, peer, file, await indexFence(db, fence), reopen);
+    });
+  }
+
+  for (const prior of [false, true]) {
+    test(`${backend}: late extraction cannot replace another batch on an unchanged page (prior=${prior})`, async () => {
+      await managedActors(async (brain, peer, reopen) => {
+        const db = brain.engine;
+        const auth = await putMeetings(brain, PAGE, OTHER);
+        if (prior) await submitConversationPages(db, auth, [await freeze(db, auth, 'London')]);
+        const a = await freeze(peer, auth, 'Paris');
+        const b = await freeze(db, auth, 'Oslo');
+        expect(a.generation).toBe(b.generation);
+        const batch = [b, await freeze(db, auth, 'Rome', OTHER)];
+        expect(await submitConversationPages(db, auth, batch)).toMatchObject({ committed: 2 });
+        const snapshot = await active(db);
+        expect(snapshot).toMatchObject([{ fact: 'Alice Example lives in Oslo', dimension: 'location', value: 'Oslo',
+          value_hash: expect.any(String) }, { fact: 'EXTRACTION_COMPLETE', source_session: b.rows[1].source_session }]);
+        expect(await submitConversationPages(peer, auth, [a])).toMatchObject({
+          pages: [{ status: 'skipped', reason: 'revision_conflict', deleted: 0, facts_inserted: 0 }],
+        });
+        await disposePersistenceConsumer(peer);
+        await reopen();
+        expect(await active(db)).toEqual(snapshot);
+        expect((await db.listFactsByEntity('default', PERSON)).map(row => row.fact).sort())
+          .toEqual(['Alice Example lives in Oslo', 'Alice Example lives in Rome']);
+      });
+    }, 120_000);
+  }
+
+  test(`${backend}: a stale blocked entry cannot plant an outcome; a current malformed entry still blocks`, async () => {
+    await managedBrain(async brain => {
+      const db = brain.engine;
+      const auth = await putMeetings(brain, PAGE, OTHER);
+      const stale = { ...await freeze(db, auth, 'Paris'), rows: [] };
+      const batch = [await freeze(db, auth, 'Oslo'), await freeze(db, auth, 'Rome', OTHER)];
+      expect(await submitConversationPages(db, auth, batch)).toMatchObject({ committed: 2 });
+      const before = await active(db);
+      expect(await submitConversationPages(db, auth, [stale])).toMatchObject({
+        pages: [{ status: 'skipped', reason: 'revision_conflict', page_outcome: null }],
+      });
+      expect(await active(db)).toEqual(before);
+      const fresh = { ...await freeze(db, auth, 'Paris'), rows: [] };
+      expect(await submitConversationPages(db, auth, [fresh])).toMatchObject({
+        pages: [{ status: 'blocked', page_outcome: 'non_extractable' }],
+      });
+      expect((await active(db)).map(r => r.fact)).toEqual(['Alice Example lives in Oslo', 'EXTRACTION_COMPLETE', 'EXTRACTION_NOT_APPLICABLE']);
+    }, { databaseUrl });
+  }, 120_000);
+
+  test(`${backend}: invalid extractor versions and selectors are member errors, not batch failures`, async () => {
+    await managedBrain(async brain => {
+      const db = brain.engine;
+      const slugs = [PAGE, OTHER, 'meetings/third-sync', 'meetings/fourth-sync'];
+      const auth = await putMeetings(brain, ...slugs);
+      const entries = await Promise.all(slugs.map(slug => freeze(db, auth, 'Oslo', slug)));
+      entries[0].extractor_version = 0.5;
+      entries[1].selectors = null as never;
+      entries[2].selectors.since = false as never;
+      entries[3].selectors.segment_limit = Number.MAX_SAFE_INTEGER + 1;
+      expect(await submitConversationPages(db, auth, entries)).toMatchObject({ blocked: 4, committed: 0 });
+    }, { databaseUrl });
+  }, 120_000);
+
+  test(`${backend}: exact batch replays survive compaction, but regrouping a member cannot replace its own rows`, async () => {
+    await managedBrain(async brain => {
+      const db = brain.engine;
+      const auth = await putMeetings(brain, PAGE, OTHER);
+      const b = await freeze(db, auth, 'Oslo');
+      const send = () => submitConversationPages(db, auth, [b]);
+      const first = await send();
+      expect(first).toMatchObject({ committed: 1 });
+      const before = await active(db);
+      expect((await send()).request_id).toBe(first.request_id);
+      const [receipt] = await db.executeRaw<Pick<WriteRequest, 'id' | 'principal_kind' | 'principal_id'>>(
+        'SELECT id, principal_kind, principal_id FROM persistence_requests WHERE request_id=$1', [first.request_id]);
+      expect(await compactReceipt(db, receipt)).not.toHaveProperty('skipped');
+      expect((await send()).request_id).toBe(first.request_id);
+      expect(await submitConversationPages(db, auth, [b, await freeze(db, auth, 'Rome', OTHER)])).toMatchObject({
+        pages: [{ status: 'skipped', reason: 'revision_conflict' }, { status: 'committed' }],
+      });
+      expect(await active(db)).toEqual(before);
+    }, { databaseUrl });
+  }, 120_000);
+
+  test(`${backend}: partial, full, forced and resubmitted extractions advance only on commit`, async () => {
+    await managedBrain(async brain => {
+      const db = brain.engine;
+      await putMeetings(brain, PAGE);
+      let calls = 0;
+      const count = async () => { calls++; };
+      expect(await extract(db, count, { segmentLimit: 1 })).toMatchObject({ pages_processed: 1, segments_processed: 1 });
+      expect(await active(db)).toHaveLength(1);
+      expect(await extract(db, count)).toMatchObject({ pages_processed: 1, segments_processed: 2 });
+      expect(await extract(db, count, { force: true })).toMatchObject({ pages_processed: 1, segments_processed: 2 });
+      const snapshot = await active(db);
+      installFaultHook(async point => {
+        if (point === 'consumer:prepared') throw Object.assign(new Error('interrupted publication'), { code: 'storage_error' });
+      });
+      try {
+        expect((await extract(db, count, { force: true })).pages_failed).toBe(1);
+      } finally { installFaultHook(undefined); }
+      expect(await active(db)).toEqual(snapshot);
+      const paid = calls;
+      expect((await extract(db, count, { force: true })).pages_processed).toBe(1);
+      expect(calls).toBe(paid);
+      expect(await active(db)).not.toEqual(snapshot);
+    }, { databaseUrl });
+  }, 120_000);
+
+  if (backend === 'postgres') {
+    test('postgres: concurrent batches settle one winner on the shared page and publish its companion', async () => {
+      await managedActors(async (brain, peer) => {
+        const db = brain.engine;
+        const auth = await putMeetings(brain, PAGE, OTHER);
+        const a = await freeze(db, auth, 'Paris');
+        const b = await freeze(peer, auth, 'Oslo');
+        const other = await freeze(peer, auth, 'Rome', OTHER);
+        const [one, two] = await Promise.all([submitConversationPages(db, auth, [a]), submitConversationPages(peer, auth, [b, other])]);
+        const results = [one, two].map(r => (r.pages as ConversationPageResult[])[0]);
+        expect(results.map(r => r.status).sort()).toEqual(['committed', 'skipped']);
+        expect(results.find(r => r.status === 'skipped')?.reason).toBe('revision_conflict');
+        expect(two.pages).toMatchObject([{}, { slug: OTHER, status: 'committed' }]);
+        expect(await active(db)).toMatchObject([{ value: results[0].status === 'committed' ? 'Paris' : 'Oslo' }, { fact: 'EXTRACTION_COMPLETE' }]);
+        expect(await active(peer, OTHER)).toMatchObject([{ value: 'Rome' }, { fact: 'EXTRACTION_COMPLETE' }]);
+      });
+    }, 120_000);
+
+    test('postgres: ordinary unmanaged extraction skips the page held by another extractor', async () => {
+      await actors(async (db, peer) => {
+        await importFromContent(db, PAGE, transcript, { noEmbed: true, sourceId: 'default' });
+        let contender: Awaited<ReturnType<typeof extract>> | undefined;
+        let calls = 0;
+        const result = await extract(db, async () => {
+          contender ??= await extract(peer, async () => { calls++; });
+        });
+        expect(contender).toMatchObject({ pages_lock_skipped: 1, pages_processed: 0 });
+        expect(calls).toBe(0);
+        expect(result).toMatchObject({ pages_processed: 1, pages_failed: 0 });
+        expect((await active(peer)).map(r => r.fact)).toEqual([
+          'Alice Example sends the project plan', 'Bob Example reviews the project plan', 'EXTRACTION_COMPLETE',
+        ]);
+      });
+    }, 120_000);
+  }
+
+  for (const writeThrough of [false, true]) {
+    test(`${backend}: losing supersession cannot mirror its deadline (write-through=${writeThrough})`, async () => {
+      await withFence(async (db, peer, file, [id], reopen) => {
+        const result = await afterFactRead(db, async () => {
+          expect(await forgetFactInFence(peer, id, winner)).toMatchObject({ ok: true, path: writeThrough ? 'fence' : 'legacy_db' });
+        }, actor => forgetFactInFence(actor, id, loser));
+        expect(result).toMatchObject({ ok: false, path: 'already_expired' });
+        await expectExpiry(db);
+        await reopen();
+        await runExtractFacts(db, { slugs: [PERSON] });
+        await expectExpiry(db);
+        const body = readFileSync(file, 'utf8');
+        if (!writeThrough) return expect(body).toBe(fence);
+        expectStrike(body);
+        const fresh = await isolatedSharedSkillsEngine(databaseUrl);
+        try {
+          await indexFence(fresh.engine, body);
+          await expectExpiry(fresh.engine);
+        } finally { await fresh.close(); }
+      }, writeThrough);
+    }, 120_000);
+  }
+
+  if (backend === 'postgres') {
+    test('postgres: both expiry updates wait on the same row, only the winner strikes the fence', async () => {
+      await withFence(async (db, peer, file, [id]) => {
+        let pending!: Promise<ForgetFactResult[]>;
+        await db.transaction(async tx => {
+          await tx.executeRaw('SELECT id FROM facts WHERE id=$1 FOR UPDATE', [id]);
+          pending = Promise.all([forgetFactInFence(db, id, winner), forgetFactInFence(peer, id, loser)]);
+          await waitFor(async () => {
+            await tx.executeRaw('SELECT pg_stat_clear_snapshot()');
+            const waiting = await tx.executeRaw(`SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+              AND wait_event_type='Lock' AND query LIKE 'UPDATE facts SET valid_until%'`);
+            return waiting.length === 2;
+          }, { label: 'two blocked expiry UPDATEs' });
+        });
+        const results = await pending;
+        expect(results.map(r => r.path).sort()).toEqual(['already_expired', 'fence']);
+        expect(results.filter(r => r.ok)).toHaveLength(1);
+        const row = results[0].ok ? 2 : 3;
+        await expectExpiry(db, row);
+        expectStrike(readFileSync(file, 'utf8'), row);
+      });
+    }, 120_000);
+  }
+
+  for (const [name, first, last, withdrawals] of [
+    ['retirement after supersession', winner, { retired: 'removed' }, 0],
+    ['withdrawal after supersession', winner, { reason: 'removed' }, 1],
+    ['withdrawal after withdrawal', { reason: 'first' }, { reason: 'second' }, 1],
+  ] as const) {
+    test(`${backend}: ${name} preserves the winning fence and durable withdrawals`, async () => {
+      await withFence(async (db, peer, file, [id]) => {
+        let saved = '';
+        const result = await afterFactRead(db, async () => {
+          expect(await forgetFactInFence(peer, id, first)).toMatchObject({ ok: true, path: 'fence' });
+          saved = readFileSync(file, 'utf8');
+        }, actor => forgetFactInFence(actor, id, last));
+        expect(result).toMatchObject({ ok: false, path: 'already_expired' });
+        expect(readFileSync(file, 'utf8')).toBe(saved);
+        if (first === winner) {
+          expectStrike(saved);
+          await expectExpiry(db);
+        } else expect(saved).toContain('forgotten: first');
+        expect(await db.executeRaw('SELECT 1 FROM fact_withdrawals')).toHaveLength(withdrawals);
+      });
+    }, 120_000);
+  }
+
+  for (const change of ['delete', 'private']) {
+    test(`${backend}: concurrent ${change} hides facts from world-only supersession, retirement and withdrawal`, async () => {
+      await withFence(async (db, peer, file, ids) => {
+        const body = (await db.getPage(PERSON))!.compiled_truth;
+        for (const [i, options] of [winner, { retired: 'removed' }, { reason: 'withdraw' }].entries()) {
+          const result = await afterFactRead(db, async () => {
+            await peer.executeRaw(change === 'delete' ? 'DELETE FROM facts WHERE id=$1' : `UPDATE facts SET visibility='private' WHERE id=$1`, [ids[i]]);
+          }, actor => forgetFactInFence(actor, ids[i], { ...options, sourceId: 'default', worldOnly: true }));
+          expect(result).toMatchObject({ ok: false, path: 'not_found' });
+        }
+        expect(readFileSync(file, 'utf8')).toBe(fence);
+        expect((await db.getPage(PERSON))!.compiled_truth).toBe(body);
+        expect(await db.executeRaw('SELECT 1 FROM fact_withdrawals')).toHaveLength(0);
+        expect(await db.executeRaw(`SELECT id FROM facts WHERE visibility='private' AND expired_at IS NULL`)).toHaveLength(change === 'delete' ? 0 : 3);
+      });
+    }, 120_000);
+  }
+
+  test(`${backend}: a competing supersession cannot steal the winner's audit link`, async () => {
+    await withFence(async (db, peer, file, [id, second, third]) => {
+      const link = async () => (await db.executeRaw('SELECT superseded_by::int AS replacement FROM facts WHERE id=$1', [id]))[0];
+      await afterFactRead(db, async () => {
+        await expireSuperseded(peer, id, second);
+        expect(await link()).toEqual({ replacement: second });
+      }, actor => expireSuperseded(actor, id, third));
+      expect(await link()).toEqual({ replacement: second });
+      expectStrike(readFileSync(file, 'utf8'));
+      await expectExpiry(db);
+    });
+  }, 120_000);
+
+  test(`${backend}: uninterrupted scope check, supersession, retirement and withdrawal`, async () => {
+    await withFence(async (db, _, file, [id, second, third]) => {
+      expect(await forgetFactInFence(db, id, { sourceId: 'other' })).toMatchObject({ ok: false, path: 'not_found' });
+      expect(readFileSync(file, 'utf8')).toBe(fence);
+      expect(await forgetFactInFence(db, id, winner)).toMatchObject({ ok: true, path: 'fence' });
+      expect(await forgetFactInFence(db, second, { retired: 'removed' })).toMatchObject({ ok: true, path: 'fence' });
+      expect(await forgetFactInFence(db, third, { reason: 'withdraw' })).toMatchObject({ ok: true, path: 'fence' });
+      const body = readFileSync(file, 'utf8');
+      expectStrike(body);
+      expect(body).toContain('retired: removed');
+      expect(body).toContain('forgotten: withdraw');
+      expect(await db.executeRaw('SELECT 1 FROM fact_withdrawals')).toHaveLength(1);
+    });
+  }, 120_000);
+
+  test(`${backend}: concurrent remote managed forget_fact requests have exactly one successful receipt`, async () => {
+    await managedBrain(async ({ ctx, engine }) => {
+      const remote = { ...ctx, remote: true };
+      const { id } = await submitRememberMutation(remote, {
+        fact: 'Alice Example reviews the plan', provenance: 'test', visibility: 'world', request_id: randomUUID(),
+      });
+      const send = () => submitForgetMutation(remote, 'forget_fact', { id, request_id: randomUUID() }, 30_000);
+      const results = await Promise.allSettled([send(), send()]);
+      expect(results.filter(r => r.status === 'fulfilled')).toMatchObject([{ value: { state: 'committed' } }]);
+      expect(results.filter(r => r.status === 'rejected')).toMatchObject([{ reason: { code: 'fact_already_expired' } }]);
+      expect(await engine.executeRaw('SELECT 1 FROM fact_withdrawals')).toHaveLength(1);
+    }, { databaseUrl });
+  }, 120_000);
+}

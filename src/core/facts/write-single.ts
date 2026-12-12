@@ -305,6 +305,7 @@ export async function expireSuperseded(engine: BrainEngine, oldId: number, newId
   const report = (step: string, err: unknown) => console.warn(
     `[facts.supersede] FACTS_SUPERSEDE_BOOKKEEPING_FAILED: ${step} for fact ${oldId} -> ${newId}: ${err instanceof Error ? err.message : String(err)}`,
   );
+  let skipLink = false;
   try {
     const { forgetFactInFence } = await import('./forget.ts');
     const [replacement] = await engine.executeRaw<{ row_num: number | null; same_page: boolean; valid_from: Date | string | null; old_from: Date | string | null; old_until: Date | string | null }>(
@@ -312,10 +313,12 @@ export async function expireSuperseded(engine: BrainEngine, oldId: number, newId
          FROM facts n, facts o WHERE n.id = $1 AND o.id = $2`, [newId, oldId]);
     const rowNum = replacement?.same_page && replacement.row_num !== null ? Number(replacement.row_num) : null;
     const validUntil = replacement ? supersededValidUntil({ valid_from: replacement.old_from, valid_until: replacement.old_until }, replacement.valid_from == null ? null : new Date(replacement.valid_from)) : new Date();
-    await forgetFactInFence(engine, oldId, { supersededBy: { rowNum, validUntil } });
+    const res = await forgetFactInFence(engine, oldId, { supersededBy: { rowNum, validUntil } });
+    skipLink = !res.ok;
   } catch (err) {
     report('fence strike', err);
   }
+  if (skipLink) return;
   try {
     await maintenanceTransaction(engine, tx => tx.linkSupersededFact(oldId, newId));
   } catch (err) {
