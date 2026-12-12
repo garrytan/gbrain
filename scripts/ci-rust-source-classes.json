@@ -273,5 +273,10 @@
     "file": "rust/scripts/store-boundaries/fixtures/good/rust/crates/gbrain-store/src/pages.rs",
     "kind": "fixture",
     "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/repair_attribution.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
   }
 ]
