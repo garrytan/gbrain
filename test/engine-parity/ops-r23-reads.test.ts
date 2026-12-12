@@ -8,6 +8,10 @@
  *    every arm.
  *  - Contract: findTrajectory leaves out profile.<facet> claims inside the read, so a full page of tied profile rows newer
  *    than a metric point does not hide that point, and a label that only looks like a profile facet stays a point.
+ *  - Contract: a CJK keyword page search and count read `A OR B` as an OR of AND groups (cjkMatchGroups), as the SQL
+ *    statement does, so a page holding only one alternative is found and counted.
+ *  - Regression (CJK): the Rust member flattened the alternatives into one AND, so `東京 OR 大阪` found neither page that held
+ *    only one of the two words.
  *  - Regression (trajectory): the Rust member read the newest 500 rows, dropped profile claims afterwards and repeated the
  *    same tied timestamp, so with 500 tied profile rows the older metric was never reached and `points` came back empty.
  *  - Regression (sources): the walk read the sources with `executeRaw('SELECT id FROM sources ...')`, which the Rust engine
@@ -20,6 +24,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { entitySources } from '../../src/core/verbs/entity-source.ts';
 import { archiveSource, createSource, parityArms } from './harness.ts';
+import { chunk, seedPage } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -52,5 +57,29 @@ describe('engine parity: ops r23 reads', () => {
       const remote = texts(await engine.findTrajectory({ entitySlug: ent, limit: 2 }));
       expect({ newest, all, remote }).toEqual({ newest: ['MRR 10k'], all: ['size without an item', 'not a facet', 'MRR 10k'], remote: ['not a facet', 'MRR 10k'] });
       return { newest, all, remote };
+    });
+
+  parityTest('a CJK keyword page search reads OR as alternatives of AND-ed words: countKeywordPages and searchKeywordPages agree with the statement',
+    { methods: ['putPage', 'countKeywordPages', 'searchKeywordPages'] }, async engine => {
+      const page = (title: string) => ({ type: 'note' as const, title, compiled_truth: `${title} body`, timeline: '' });
+      await seedPage(engine, { slug: 'notes/tokyo', input: page('Tokyo'), chunks: [chunk(0, '東京の天気は晴れです')] });
+      await seedPage(engine, { slug: 'notes/osaka', input: page('Osaka'), chunks: [chunk(0, '大阪の天気は雨です')] });
+      await seedPage(engine, { slug: 'notes/both', input: page('Both'), chunks: [chunk(0, '東京と大阪の天気')] });
+      await seedPage(engine, { slug: 'notes/kyoto', input: page('Kyoto'), chunks: [chunk(0, '京都の天気は曇りです')] });
+      const slugs = async (q: string) => (await engine.searchKeywordPages(q, undefined, { limit: 10 })).map(r => r.slug).sort();
+      const first = await engine.searchKeywordPages('東京 OR 大阪', undefined, { limit: 1 });
+      const out = {
+        orCount: await engine.countKeywordPages('東京 OR 大阪'),
+        orPages: await slugs('東京 OR 大阪'),
+        andCount: await engine.countKeywordPages('東京 大阪'),
+        andPages: await slugs('東京 大阪'),
+        mixedPages: await slugs('東京 大阪 OR 京都'),
+        firstPage: first.length,
+      };
+      expect(out).toEqual({
+        orCount: 3, orPages: ['notes/both', 'notes/osaka', 'notes/tokyo'], andCount: 1, andPages: ['notes/both'],
+        mixedPages: ['notes/both', 'notes/kyoto'], firstPage: 1,
+      });
+      return out;
     });
 });
