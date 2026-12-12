@@ -157,7 +157,7 @@ async function recallSources(ctx: OperationContext, p: Record<string, unknown>):
 
 async function recallFacts(ctx: OperationContext, query: string, maxChars: number, sources: string[], asScope: boolean): Promise<{ facts: RecallFact[]; truncated: boolean; text: string }> {
   const remote = appliesHiddenCitationPolicy(ctx); // a --as preview ranks and redacts as the member's remote key does
-  const read: ReadPolicy = { excludePrivate: asScope && remote ? true : (await readPolicyOpts(ctx, {})).excludePrivate, eligibility: await resolveReadEligibility(ctx, {}) };
+  const read: ReadPolicy = { excludePrivate: asScope && remote ? true : (await readPolicyOpts(ctx, {})).excludePrivate === true, eligibility: await resolveReadEligibility(ctx, {}) };
   const own = asScope || !sources.length ? [] : await ownRecentFacts(ctx, sources, read);
   const { rankFactsByQuestion } = await import('../facts/question-recall.ts');
   const ranked = query && sources.length ? (await rankFactsByQuestion(ctx, {

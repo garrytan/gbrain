@@ -19,7 +19,7 @@ export async function callerIsInstallOwner(ctx: OperationContext, asReader = fal
   const { memberIdentityFor } = await import('../access/caller.ts');
   const { ownerMemberId } = await import('../access/owner.ts');
   const localStdio = ctx.transport === 'stdio' && !ctx.auth?.principal && ctx.auth?.member === undefined;
-  let identity: string[];
+  let identity: readonly string[];
   try {
     identity = asReader && ctx.applyRemoteReadPolicy === true ? currentCallerAccess().identity : await memberIdentityFor(ctx.engine, {
       ...(ctx.auth?.member !== undefined ? { member: ctx.auth.member } : {}),
