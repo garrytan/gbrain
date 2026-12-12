@@ -89,7 +89,7 @@ export function configuredSourceRefusal(approved: GBrainConfig, file: GBrainConf
   const brain = approvedBrainLabel(approved);
   const why = 'The switch would have published this run\'s Rust store over another brain\'s route, so nothing was switched and the config is as it was. The approved brain stays fenced: put its configuration back and run --resume, or leave it fenced and read gbrain engine swap --status.';
   return swapRefusal('brain_in_use',
-    `the configured brain changed while this run verified the brain it approved (${brain.where}). Restore ${brain.keys} in the gbrain config to that brain, then run gbrain engine swap --to rust --resume.`, why,
+    `the configured brain changed while this run verified the brain it approved (${brain.where}). Point ${brain.keys} in the config file back at that brain, then run gbrain engine swap --to rust --resume.`, why,
     { argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--resume'], consent: [], actor: 'user', requires_exclusive: false, docs: SWAP_RECOVERY.brain_in_use.anchor,
       // engine status is read-only and names a fenced or stopped swap run (refusals.ts ENGINE_STATUS_VERIFY).
       verify: { argv: ['gbrain', 'engine', 'status', '--json'] },
