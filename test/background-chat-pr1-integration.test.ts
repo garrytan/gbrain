@@ -269,7 +269,7 @@ for (const backend of testBackends() as TestBackend[]) {
       let chatCalls = 0;
       __setChatTransportForTests(async () => {
         chatCalls++;
-        return { text: '{}', stopReason: 'end', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0 }, model: 'test-model' };
+        return { text: '{}', blocks: [], stopReason: 'end', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'test-model', providerId: 'test' };
       });
       const prevF6 = process.env.GBRAIN_F6;
       process.env.GBRAIN_F6 = '1';
@@ -281,9 +281,9 @@ for (const backend of testBackends() as TestBackend[]) {
           { sourceId: 'source-b', noEmbed: true },
         );
 
-        const f6Res = await extractIncrementalF6ForSync(engine, { pagesAffected: ['notes/f6-b'], sourceId: 'source-b' });
-        expect(f6Res.ran).toBe(false);
-        expect(f6Res.skipped).toContain('background_chat');
+        const f6Res = await extractIncrementalF6ForSync(engine, { pagesAffected: ['notes/f6-b'], sourceId: 'source-b', since: null, changedCount: 1, firstSync: false });
+        expect(f6Res?.ran).toBe(false);
+        expect(f6Res?.skipped).toContain('background_chat');
         expect(chatCalls).toBe(0);
 
         const absorb = makeFactsAbsorbHandler(engine);
@@ -313,7 +313,7 @@ for (const backend of testBackends() as TestBackend[]) {
       let chatCalls = 0;
       __setChatTransportForTests(async () => {
         chatCalls++;
-        return { text: '{"action":"needs_human","why":"ambiguous"}', stopReason: 'end', usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_write_tokens: 0 }, model: 'anthropic:claude-sonnet-5-5' };
+        return { text: '{"action":"needs_human","why":"ambiguous"}', blocks: [], stopReason: 'end', usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-sonnet-5-5', providerId: 'test' };
       });
       try {
         const incB = await seedSource(engine, 'source-b', { background_chat: false });
@@ -394,7 +394,7 @@ for (const backend of testBackends() as TestBackend[]) {
         prompt: `Synthesize ${MARKER_B}`,
         source_id: 'source-b',
         require_writes: true,
-      })) as Record<string, unknown>;
+      }));
       expect(resB.stop_reason).toBe('source_background_chat_off');
       expect(resB.skipped).toBe('background_chat_off');
       expect(sdkCalls).toBe(0);
@@ -408,7 +408,7 @@ for (const backend of testBackends() as TestBackend[]) {
         prompt: 'Interactive request',
         source_id: 'source-b',
         explicit_interactive: true,
-      })) as Record<string, unknown>;
+      }));
       expect(resInteractive.stop_reason).toBe('end_turn');
       expect(sdkCalls).toBe(1);
 
@@ -426,7 +426,7 @@ for (const backend of testBackends() as TestBackend[]) {
       const resReplay = await handler(makeJobCtx(job3!.id, {
         prompt: 'Continue synthesis',
         source_id: 'source-a',
-      })) as Record<string, unknown>;
+      }));
       expect(resReplay.stop_reason).toBe('source_background_chat_off');
       expect(sdkCalls).toBe(1); // unchanged!
 
@@ -495,7 +495,7 @@ for (const backend of testBackends() as TestBackend[]) {
       let chatFired = false;
       __setChatTransportForTests(async () => {
         chatFired = true;
-        return { text: 'ok', stopReason: 'end', usage: { input_tokens: 5, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 }, model: 'test-model' };
+        return { text: 'ok', blocks: [], stopReason: 'end', usage: { input_tokens: 5, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'test-model', providerId: 'test' };
       });
       try {
         const bundledResult = await runSkillOptWithBackgroundChat(
@@ -581,7 +581,7 @@ for (const backend of testBackends() as TestBackend[]) {
         prompt: 'remote background subagent',
         source_id: 'source-b',
         require_writes: true,
-      }))) as Record<string, unknown>;
+      })));
       expect(remoteSub.stop_reason).toBe('source_background_chat_off');
     });
   });

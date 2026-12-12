@@ -45,7 +45,7 @@ export {
 import { canonicalLookup } from '../model-pricing.ts';
 import { chat as gatewayChat, probeChatModel } from '../ai/gateway.ts';
 import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
-import { checkBackgroundChatSource, isExplicitBackgroundChatOptOut, withBackgroundChatPreflight, type BackgroundChatSourceRef } from '../background-chat-policy.ts';
+import { checkBackgroundChatSource, isExplicitBackgroundChatOptOut, withBackgroundChatPreflight, type BackgroundChatSourceRef, type BackgroundChatWithholdReason } from '../background-chat-policy.ts';
 import { classifyLlmCallFailure } from '../think/index.ts';
 import { PINNED_QUESTION_MARKER, normalizeQuestion, sentenceId } from './identity.ts';
 import { entityAnchoredPages, prefixAnchoredPages } from '../search/entity-anchor.ts';
@@ -89,7 +89,7 @@ export type RefreshOutcome =
   | { status: 'conflict'; detail: string; cost_usd: number }
   | { status: 'failed'; error: string; cost_usd: number }
   | { status: 'timeout'; cost_usd: number }
-  | { status: 'skipped'; reason: 'archived' };
+  | { status: 'skipped'; reason: 'archived' | 'source_background_chat_off' | BackgroundChatWithholdReason };
 
 export const EST_INPUT_TOKENS = 8_000;
 /** The output cap of one refresh call; `cycle.standing_questions.max_output_tokens` overrides it. */
@@ -201,7 +201,7 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promis
   try {
     const { hybridSearch } = await import('../search/hybrid.ts');
     const { withLiteralQueryOperators } = await import('../search/query-operators.ts');
-    for (const r of await hybridSearch(engine, pin.question, withLiteralQueryOperators({ sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'], expansion: false, decide: { off: true }, crossModal: 'text' }))) slugs.add(r.slug);
+    for (const r of await hybridSearch(engine, pin.question, withLiteralQueryOperators({ sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'], expansion: false, decide: { off: true }, crossModal: 'text' as const }))) slugs.add(r.slug);
   } catch {
     for (const r of await engine.searchKeyword(pin.question, { sourceId: pin.source_id, limit: MAX_PAGES * 2 }).catch(() => [])) slugs.add(r.slug);
   }

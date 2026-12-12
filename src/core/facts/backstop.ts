@@ -195,7 +195,7 @@ export type FactsBackstopResult =
       mode: 'queue';
       enqueued: boolean;
       queueDepth: number;
-      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | `eligibility_failed:${string}`;
+      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'source_background_chat_off' | import('../background-chat-policy.ts').BackgroundChatWithholdReason | `eligibility_failed:${string}`;
     }
   | {
       mode: 'inline';
@@ -204,7 +204,7 @@ export type FactsBackstopResult =
       superseded: number;
       fact_ids: number[];
       write_requests?: WriteReceipt[];
-      skipped?: 'extraction_disabled' | 'extraction_unavailable' | `eligibility_failed:${string}`;
+      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'source_background_chat_off' | import('../background-chat-policy.ts').BackgroundChatWithholdReason | `eligibility_failed:${string}`;
       /** Set when the LLM extraction step failed non-transport-fatally (see runPipelineWithBody). */
       skipped_reason?: import('./extract.ts').ExtractFailureReason;
       /** #5575 B3: rows the write gate flagged, held or rejected (unmanaged path). */

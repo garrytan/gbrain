@@ -44,9 +44,10 @@ export function invalidSourceConfigHint(sourceId: string): string {
   return `Source ${sourceId} needs a JSON object config with background_chat absent or boolean. Run gbrain doctor (source_config_shape).`;
 }
 
-export function isExplicitBackgroundChatOptOut(reason: BackgroundChatWithholdReason): boolean {
+export function isExplicitBackgroundChatOptOut(reason: BackgroundChatWithholdReason | 'no_permitted_sources'): boolean {
   return reason === 'background_chat_off' || reason === 'source_missing' ||
-    reason === 'source_archived' || reason === 'source_incarnation_mismatch';
+    reason === 'source_archived' || reason === 'source_incarnation_mismatch' ||
+    reason === 'no_permitted_sources';
 }
 
 function lookupFailure(error: unknown): string {
@@ -173,3 +174,5 @@ export function withBackgroundChatPreflight<T>(
     if (first) throw new BackgroundChatRefusedError(first.reason, withheld.map(w => w.sourceId), first.error);
   }, run, { kinds: ['chat', 'decide'] });
 }
+
+export { BACKGROUND_CHAT_PRODUCERS, type BackgroundChatPhaseDisposition } from './background-chat-registry.ts';

@@ -15,7 +15,7 @@ import { invokeAI, sdkInvocationUsage } from '../../ai/invocation-guard.ts';
 import { chatInvocation } from '../../ai/guarded-generation.ts';
 import { hasAIInvocationGuardForKind, hasMeteredAIInvocationGuard } from '../../ai/invocation-guard-scope.ts';
 import { normalizeModelId } from '../../model-id.ts';
-import type { ChatOptions, ChatResult } from '../../ai/gateway.ts';
+import type { ChatOpts, ChatResult } from '../../ai/gateway.ts';
 import { loadPriorMessages, loadPriorTools, loadPriorToolsV2, type PersistedMessage } from './subagent-persistence.ts';
 
 export interface ActiveSubagentBackgroundChat {
@@ -190,8 +190,8 @@ export async function runSubagentWithBackgroundChat(
   addRef(touchedRefs, data.source_incarnation
     ? { sourceId: seedSourceId, expectedIncarnation: data.source_incarnation }
     : seedSourceId);
-  if (Array.isArray(data.prompt_source_refs)) {
-    for (const ref of data.prompt_source_refs) {
+  if (Array.isArray(data.prompt_sources)) {
+    for (const ref of data.prompt_sources) {
       if (ref && typeof ref.sourceId === 'string' && ref.sourceId.trim()) {
         addRef(touchedRefs, ref.expectedIncarnation
           ? { sourceId: ref.sourceId.trim(), expectedIncarnation: ref.expectedIncarnation }
@@ -313,10 +313,10 @@ export async function runSubagentWithBackgroundChat(
 
 /** Wrap an injected oneshot chat seam with `invokeAI` so test seams respect active invocation guards/preflights. */
 export function wrapSubagentOneshotChat(
-  chatFn: ((opts: ChatOptions) => Promise<ChatResult>) | undefined,
+  chatFn: ((opts: ChatOpts) => Promise<ChatResult>) | undefined,
   model: string,
   maxOutputTokens: number,
-): ((opts: ChatOptions) => Promise<ChatResult>) | undefined {
+): ((opts: ChatOpts) => Promise<ChatResult>) | undefined {
   if (!chatFn) return undefined;
   return opts => invokeAI(chatInvocation('subagent_oneshot', normalizeModelId(model), maxOutputTokens), () => chatFn(opts), sdkInvocationUsage);
 }

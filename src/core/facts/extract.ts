@@ -38,7 +38,6 @@ import { classifyNoiseTurn, isAgentMetaTalk } from '../transcripts/agent-noise-s
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { CHANGE_CUE } from './slots.ts';
 import { isNullLikeEntity } from './write-single.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 
 /**
  * v0.31 (D15): kill-switch for fact extraction.

@@ -119,7 +119,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         if (err instanceof BackgroundChatRefusedError && !isExplicitBackgroundChatOptOut(err.reason)) {
           throw new JobDeferredError(err.reason, err.lookupError ?? err.message, FACTS_ABSORB_KEYLESS_RETRY_MS);
         }
-        return { mode: 'inline' as const, inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'source_background_chat_off' };
+        return { mode: 'inline' as const, inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'source_background_chat_off' as const };
       }
       return refuse(err);
     });

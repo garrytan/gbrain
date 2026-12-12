@@ -75,7 +75,7 @@ export async function resolveSkillOptFileSources(
     const repoPath = await engine.getConfig('sync.repo_path').catch(() => null);
     if (repoPath && repoPath.trim()) {
       const inc = await engine.readSourceIncarnation?.('default').catch(() => null);
-      roots.push({ id: 'default', localPath: repoPath.trim(), ...(inc ? { incarnation: inc } : {}) });
+      roots.push({ id: 'default', localPath: repoPath.trim(), ...(inc?.incarnation ? { incarnation: inc.incarnation } : {}) });
     }
   }
 
