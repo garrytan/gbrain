@@ -19,10 +19,11 @@
  * leak. Invalid or unreadable config always resolves 'private'.
  */
 
-import type { BrainEngine } from '../engine.ts';
+import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
 import { isRawOnlyFolderOrigin } from '../access/policy.ts';
 import { hasReaders } from '../access/principals.ts';
-import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
+import { folderRestricted, isDerivationPrivate, isPrivatePage, readHonorAliases, worldOnlyFacts } from '../search/private-visibility.ts';
+import type { DedupVetoMode, DedupVetoResult } from './idf-veto.ts';
 
 export type FactVisibility = 'private' | 'world';
 
@@ -109,6 +110,75 @@ export async function originAccessRestricted(
   } catch {
     return true;
   }
+}
+
+export interface OriginalDuplicateOptions {
+  embedding?: Float32Array | null;
+  embeddingModel?: string | null;
+  lane?: string | null;
+  remote?: boolean;
+  excludePrivate?: boolean;
+  canReadPrivateFacts?: boolean;
+  dedupVetoMode?: DedupVetoMode;
+  onVeto?: (result: DedupVetoResult) => void;
+}
+
+/**
+ * GST-6589: read-only, drop-only duplicate check against an unrestricted
+ * original subject under existing source, identity, attribution and visibility
+ * rules. Fails closed when the original subject is access-restricted, hidden
+ * from an excludePrivate caller, or the caller cannot read private facts, so
+ * inaccessible IDs and existence are never disclosed and targets are never
+ * mutated, superseded, or merged across restricted origins.
+ */
+export async function findUnrestrictedOriginalDuplicate(
+  engine: BrainEngine,
+  sourceId: string,
+  fact: { entity_slug: string | null; fact: string; kind: FactRow['kind']; visibility: FactVisibility; attributed_to?: FactAttribution | null },
+  originalSubject: string | null | undefined,
+  opts: OriginalDuplicateOptions = {},
+): Promise<number | null> {
+  if (!originalSubject || originalSubject === fact.entity_slug) return null;
+  const remote = opts.remote === true;
+  const excludePrivate = opts.excludePrivate ?? remote;
+  if (fact.visibility === 'private') {
+    const canReadPrivate = opts.canReadPrivateFacts ?? (remote ? !worldOnlyFacts(true) : !excludePrivate || !worldOnlyFacts(true));
+    if (!canReadPrivate) return null;
+  }
+  if (await originAccessRestricted(engine, sourceId, originalSubject)) return null;
+  if (excludePrivate) {
+    await readHonorAliases(engine);
+    const visible = await engine.readPageSnapshot(originalSubject, { sourceId, includeDeleted: true, excludePrivate: true });
+    if (!visible || isPrivatePage(visible.page)) return null;
+  }
+  const { decideSingleFact } = await import('./single-prepare.ts');
+  const decision = await decideSingleFact(
+    engine,
+    sourceId,
+    {
+      entity_slug: originalSubject,
+      fact: fact.fact,
+      kind: fact.kind,
+      visibility: fact.visibility,
+      attributed_to: fact.attributed_to ?? null,
+    },
+    opts.embedding ?? null,
+    opts.embeddingModel ?? null,
+    opts.lane ?? null,
+    {
+      dropOnly: true,
+      excludePrivate,
+      dedupVetoMode: opts.dedupVetoMode,
+      onVeto: opts.onVeto,
+    },
+  );
+  const candidate = decision.candidate;
+  if (!candidate) return null;
+  if (candidate.source_markdown_slug && candidate.source_markdown_slug !== originalSubject
+    && await originAccessRestricted(engine, sourceId, candidate.source_markdown_slug)) {
+    return null;
+  }
+  return candidate.id;
 }
 
 /**

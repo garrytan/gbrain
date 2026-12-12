@@ -19,7 +19,8 @@ import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow
 import { readDedupVetoMode } from '../facts/idf-veto.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
 import { authorizeWrite } from './authority.ts';
-import { authorizePageVisibility } from './page-visibility.ts';
+import { authorizePageVisibility, storedOwnerSpeaksForItself } from './page-visibility.ts';
+import { findUnrestrictedOriginalDuplicate, originAccessRestricted } from '../facts/visibility.ts';
 import { authorizeFactsBackstop } from './effect-facts.ts';
 import { getWriteRequestById } from './journal.ts';
 import { preparePageMutation } from './page-prepare.ts';
@@ -65,6 +66,48 @@ function thawFact(fact: FrozenExtractedFact): NewFact & { entity_slug: string | 
   return { ...fact, entity_slug: fact.entity_slug ?? null, kind: fact.kind ?? 'fact', visibility: fact.visibility ?? 'private',
     valid_from: fact.valid_from == null ? null : new Date(fact.valid_from), valid_until: fact.valid_until ? new Date(fact.valid_until) : null,
     embedding: fact.embedding ? new Float32Array(fact.embedding) : null };
+}
+
+async function canReadManagedOriginalPrivate(tx: BrainEngine, authority: WriteRequest['authority']): Promise<boolean> {
+  const remote = authority.remote === true;
+  return !remote ? (authority.excludePrivate ?? false) !== true : await storedOwnerSpeaksForItself(tx, authority);
+}
+
+async function checkManagedOriginalDuplicate(
+  tx: BrainEngine,
+  row: WriteRequest,
+  fact: ReturnType<typeof thawFact> & { embedding_model: string | null },
+  originalSubject: string | null,
+  opts: { canReadPrivate: boolean; dedupVetoMode: Awaited<ReturnType<typeof readDedupVetoMode>>; onVeto?: () => void; restrictedCache?: Map<string, boolean>; lockKeys?: { keys: Array<{ sourceId: string; slug: string }>; seen: Set<string> } },
+): Promise<number | null> {
+  if (!originalSubject || originalSubject === fact.entity_slug) return null;
+  if (fact.visibility === 'private' && !opts.canReadPrivate) return null;
+  if (opts.restrictedCache) {
+    let restricted = opts.restrictedCache.get(originalSubject);
+    if (restricted === undefined) {
+      restricted = await originAccessRestricted(tx, row.source_id, originalSubject);
+      opts.restrictedCache.set(originalSubject, restricted);
+    }
+    if (restricted) return null;
+  }
+  if (opts.lockKeys && originalSubject !== row.slug) {
+    const lockKey = `${row.source_id}\0${originalSubject}`;
+    if (!opts.lockKeys.seen.has(lockKey)) {
+      opts.lockKeys.seen.add(lockKey);
+      opts.lockKeys.keys.push({ sourceId: row.source_id, slug: originalSubject });
+    }
+  }
+  const remote = row.authority.remote === true;
+  return findUnrestrictedOriginalDuplicate(tx, row.source_id, fact, originalSubject, {
+    embedding: dedupEmbedding(fact),
+    embeddingModel: fact.embedding_model,
+    lane: fact.source,
+    remote,
+    excludePrivate: row.authority.excludePrivate ?? remote,
+    canReadPrivateFacts: opts.canReadPrivate,
+    dedupVetoMode: opts.dedupVetoMode,
+    onVeto: opts.onVeto,
+  });
 }
 
 async function managedWithdrawal(engine: BrainEngine, sourceId: string, fact: SingleFactIntent, originalSubject: string | null,
@@ -225,7 +268,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   const fence = factsFenceEditor({ ...fenced, slug: row.slug }, section);
   const maximum = await engine.maxFenceRowNum(row.source_id, row.slug);
   let nextRow = Math.max(maximum, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, { slug: row.slug }).facts.map(fact => fact.rowNum))) + 1;
-  const entries: Array<typeof facts[number] & { duplicateId: number | null; rowNum?: number; duplicateOf?: number; supersedes?: FactCandidate; gate?: GatedRowDecision }> = [];
+  const entries: Array<typeof facts[number] & { duplicateId: number | null; originalDuplicate?: true; rowNum?: number; duplicateOf?: number; supersedes?: FactCandidate; gate?: GatedRowDecision }> = [];
   const seen = new Map<string, number[]>();
   // #5575 B3: a new row passes the write gate at the extraction's declared tier (ENG-18) before it reaches the fence;
   // held rows are recorded at publication, rejected rows are counted and skipped.
@@ -240,19 +283,27 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   let dedupVetoed = 0;
   const dedupVetoMode = await readDedupVetoMode(engine);
   const dropOnly = p.supersede !== true;
+  const hasOriginalSubjects = facts.some(item => item.originalSubject && item.originalSubject !== item.fact.entity_slug);
+  const canReadPrivatePrepare = hasOriginalSubjects ? await canReadManagedOriginalPrivate(engine, row.authority) : false;
+  const lockKeys = { keys: additionalPageKeys, seen: new Set(additionalPageKeys.map(key => `${key.sourceId}\0${key.slug}`)) };
+  const restrictedCache = new Map<string, boolean>();
   // #10288: a filed fact with no event date keeps an empty cell and is indexed at the page's fact date, as its projection is.
   const pageDate = pageFactDate({ slug: row.slug, frontmatter: page0?.frontmatter, timeZone: await engine.getConfig('brain.timezone') });
   for (const { fact, originalSubject } of facts) {
     if (await managedWithdrawal(engine, row.source_id, fact, originalSubject, p.withdrawn)) { withdrawnSkipped++; continue; }
     const key = JSON.stringify([fact.fact, fact.visibility, fact.entity_slug]);
-    const earlier = (seen.get(key) ?? []).find(i => attributionCompatible(entries[i].fact.attributed_to, fact.attributed_to));
+    const earlier = (seen.get(key) ?? []).find(i => attributionCompatible(entries[i].fact.attributed_to, fact.attributed_to)
+      && (!entries[i].originalDuplicate || entries[i].originalSubject === originalSubject));
     if (earlier !== undefined) { entries.push({ fact, originalSubject, duplicateId: null, duplicateOf: earlier }); continue; }
     seen.set(key, [...(seen.get(key) ?? []), entries.length]);
     const decision = await decideSingleFact(engine, row.source_id, fact, dedupEmbedding(fact), fact.embedding_model, fact.source, { dropOnly, dedupVetoMode, onVeto: () => { dedupVetoed++; } });
-    const shadow = decision.candidate ? null : await samePageRewording(engine, row.source_id, fact, dedupEmbedding(fact), { vetoMode: dedupVetoMode });
+    const originalDuplicateId = decision.candidate ? null
+      : await checkManagedOriginalDuplicate(engine, row, fact, originalSubject, { canReadPrivate: canReadPrivatePrepare, dedupVetoMode, onVeto: () => { dedupVetoed++; }, restrictedCache, lockKeys });
+    const shadow = decision.candidate || originalDuplicateId !== null ? null : await samePageRewording(engine, row.source_id, fact, dedupEmbedding(fact), { vetoMode: dedupVetoMode });
     if (shadow) { wouldDedupSamePage++; warnSamePageShadow(fact.source_session ?? null, shadow.id, shadow.score); }
     const supersedes = p.supersede === true && decision.status === 'superseded' ? decision.candidate! : undefined;
     if (decision.candidate && !supersedes) { entries.push({ fact, originalSubject, duplicateId: decision.candidate.id }); continue; }
+    if (originalDuplicateId !== null) { entries.push({ fact, originalSubject, duplicateId: originalDuplicateId, originalDuplicate: true }); continue; }
     const gate = taint ? decideFactWrite(fact, { sourceId: row.source_id, slug: row.slug, pageId: row.page_id, payload: { ...fact, embedding: null },
       input: derivedGateInput(taint.trust, row.id), cfg: gateCfg! }) : undefined;
     if (gate && gate.action !== 'insert') { blocked.push(gate); continue; }
@@ -305,6 +356,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     additionalPageKeys, validate: async tx => {
       await validate(tx, true);
       const validateVetoMode = await readDedupVetoMode(tx);
+      const canReadPrivateValidate = hasOriginalSubjects ? await canReadManagedOriginalPrivate(tx, row.authority) : false;
       for (const entry of entries) {
         // #6506 (R15): under `withdrawn: 'skip'` a claim forgotten between preparation and this locked validation is a
         // terminal revision_conflict whose detail names the withdrawal (the fence body is already rendered, and an
@@ -319,7 +371,9 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
         }
         if (entry.duplicateOf !== undefined) continue;
         const current = await decideSingleFact(tx, row.source_id, entry.fact, dedupEmbedding(entry.fact), entry.fact.embedding_model, entry.fact.source, { dropOnly, dedupVetoMode: validateVetoMode });
-        if ((current.candidate?.id ?? null) !== (entry.duplicateId ?? entry.supersedes?.id ?? null)) throw factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
+        const currentMatchId = current.candidate?.id
+          ?? await checkManagedOriginalDuplicate(tx, row, entry.fact, entry.originalSubject, { canReadPrivate: canReadPrivateValidate, dedupVetoMode: validateVetoMode });
+        if (currentMatchId !== (entry.duplicateId ?? entry.supersedes?.id ?? null)) throw factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,
           `A matching fact in source ${row.source_id} was added or retired before publication, so the deduplication decision for ${row.slug} is stale and none of these facts were published.`);
       }
       await page?.validate?.(tx);

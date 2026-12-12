@@ -45,11 +45,14 @@ import { serializePolicyYaml, type FolderRule } from '../src/core/access/folder-
 import { performSync } from '../src/commands/sync.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { runMirrorMode } from '../src/commands/sources-mirror.ts';
-import { runFactsBackstop, runFactsPipeline } from '../src/core/facts/backstop.ts';
+import { checkFactAgainstSaved, runFactsBackstop, runFactsPipeline } from '../src/core/facts/backstop.ts';
+import { publishManagedEntityFacts } from '../src/core/facts/managed-fact-write.ts';
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -325,6 +328,9 @@ async function assertRemoteReadMatrix(engine: BrainEngine, sourceId: string, tok
 
 const FORGOTTEN = 'Target Example reserved the synthetic harbor launch in May.';
 const NOVEL = 'Target Example plans a fictional winter workshop.';
+const TEST_ATTR = { requestId: null, principal: { kind: 'local_cli' as const, id: 'test-fixture' } };
+const coordinated = <T>(engine: BrainEngine, sourceId: string, fn: (tx: BrainEngine) => Promise<T>): Promise<T> =>
+  engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => fn(tx), TEST_ATTR));
 
 async function originFixture(engine: BrainEngine, dir: string, mode: 'managed' | 'db' | 'git', claims: string[]) {
   const sourceId = `origin-${randomUUID().slice(0, 8)}`;
@@ -669,13 +675,15 @@ for (const kind of testBackends()) {
     for (const [mode, siblings] of [['db', []], ['git', []], ['git', [NOVEL]]] as const) {
       test(`original subject: ${mode} rechecks a withdrawal at the publication transaction with ${siblings.length} sibling(s)`, async () => {
         await withOrigin(engine, mode, [FORGOTTEN, ...siblings], async s => {
-          const prior = await engine.insertFact({ fact: FORGOTTEN, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture' }, { source_id: s.sourceId });
+          // Seed prior at world visibility so Phase 1 private original-subject dedup does not drop FORGOTTEN
+          // before publication, then withdraw it (any-visibility tombstone) right before the publication tx.
+          const prior = await engine.insertFact({ fact: FORGOTTEN, entity_slug: TARGET, kind: 'fact', visibility: 'world', source: 'fixture' }, { source_id: s.sourceId });
           const fileBefore = s.file ? readFileSync(s.file, 'utf8') : '';
           const transaction = engine.transaction;
           const candidates = engine.findCandidateDuplicates;
           let checked = false, withdrew = false;
-          engine.findCandidateDuplicates = async (...args) => {
-            const rows = await candidates.apply(engine, args);
+          engine.findCandidateDuplicates = async function (this: BrainEngine, ...args) {
+            const rows = await candidates.apply(this, args);
             checked = true;
             return rows;
           };
@@ -827,6 +835,424 @@ for (const kind of testBackends()) {
         if (priorVis === null) await engine.executeRaw("DELETE FROM config WHERE key = 'facts.default_visibility'");
         else await engine.setConfig('facts.default_visibility', priorVis);
       }
+    }, 120_000);
+
+    for (const mode of ['db', 'git', 'managed'] as const) {
+      test(`original subject dedup (${mode}): drops duplicate on unrestricted target, honors after-publication forget, reads, re-extraction, and managed replay`, async () => {
+        const CLAIM = 'Target Example authorized harbor reserve 6589a.';
+        await withOrigin(engine, mode, [CLAIM], async s => {
+          const prior = await coordinated(engine, s.sourceId, tx => tx.insertFact(
+            { fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture', valid_from: new Date('2026-05-01T00:00:00Z') },
+            { source_id: s.sourceId },
+          ));
+          const tokens = await seedMembersAndTokens(engine, s.sourceId);
+          const fileBefore = s.file ? readFileSync(s.file, 'utf8') : '';
+
+          const first = await s.extract();
+          expect(first).toMatchObject({ inserted: 0, duplicate: 1, superseded: 0, fact_ids: [prior.id] });
+          if (mode === 'managed') {
+            expect(await s.extract()).toEqual(first);
+            expect(s.calls()).toBe(1);
+            const receipts = await engine.executeRaw<{ slug: string; state: string; kind: string; inserted: number; duplicate: number }>(
+              `SELECT slug, state, outcome->>'kind' AS kind, (outcome->>'inserted')::int AS inserted, (outcome->>'duplicate')::int AS duplicate
+               FROM persistence_requests WHERE source_id=$1 AND operation='extract_facts' ORDER BY sequence`,
+              [s.sourceId],
+            );
+            expect(receipts).toEqual([
+              { slug: DIRECT_ORIGIN, state: 'committed', kind: 'managed_facts_entity', inserted: 0, duplicate: 1 },
+              { slug: '__managed_facts_complete__', state: 'committed', kind: 'managed_facts_complete', inserted: 0, duplicate: 1 },
+            ]);
+          }
+          expect(await s.page()).toBe(s.before);
+          if (s.file) expect(readFileSync(s.file, 'utf8')).toBe(fileBefore);
+
+          // Exactly one live row remains — the original row on TARGET (never duplicated onto DIRECT_ORIGIN).
+          const liveBeforeForget = await engine.executeRaw<{ id: number | bigint; entity_slug: string | null; expired_at: unknown; superseded_by: unknown }>(
+            'SELECT id, entity_slug, expired_at, superseded_by FROM facts WHERE source_id=$1 ORDER BY id', [s.sourceId]);
+          expect(liveBeforeForget).toHaveLength(1);
+          expect({ ...liveBeforeForget[0], id: Number(liveBeforeForget[0].id) }).toMatchObject({ id: prior.id, entity_slug: TARGET, expired_at: null, superseded_by: null });
+
+          // Subject-scoped forget on TARGET retires the sole live row — nothing survives on DIRECT_ORIGIN.
+          if (mode === 'managed') {
+            const ctx: OperationContext = { engine, sourceId: s.sourceId, remote: false, dryRun: false, config: { engine: kind, embedding_disabled: true } as never, logger: { info() {}, warn() {}, error() {} } as never };
+            const forgotRes = await operationsByName.forget.handler(ctx, { fact_id: prior.id, reason: 'Synthetic post-dedup withdrawal.' });
+            expect((forgotRes as { expired?: boolean }).expired).toBe(true);
+          } else {
+            const forgot = await recordFactWithdrawal(engine, prior.id, s.sourceId, false, { semanticReview: false });
+            expect(forgot.withdrawn).toBe(true);
+          }
+          expect(await s.active()).toEqual([]);
+
+          // Ordinary authorized reads (owner with owner_reads_restricted off/on, and alice) return zero matches.
+          expect(await remoteRead(engine, s.sourceId, tokens.owner, 'recall', { since: '2020-01-01', limit: 50 })).not.toContain('6589a');
+          expect(await remoteRead(engine, s.sourceId, tokens.alice, 'recall', { since: '2020-01-01', limit: 50 })).not.toContain('6589a');
+          await setOwnerReadsRestricted(engine, true, { remote: false });
+          try {
+            expect(await remoteRead(engine, s.sourceId, tokens.owner, 'recall', { since: '2020-01-01', limit: 50 })).not.toContain('6589a');
+          } finally {
+            await setOwnerReadsRestricted(engine, false, { remote: false });
+          }
+
+          // Re-extraction after forget skips via original-subject withdrawal (zero resurrection).
+          stubFacts([{ fact: CLAIM, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
+          const reExtracted = await runFactsPipeline('Re-extracted restricted harbor record.', {
+            engine, sourceId: s.sourceId, requestId: randomUUID(), sessionId: 'pipe:reextract', source: 'mcp:extract_facts',
+            sourceSlug: DIRECT_ORIGIN, remote: false, mode: 'inline',
+          });
+          expect(reExtracted).toMatchObject({ inserted: 0, duplicate: 0, withdrawn_skipped: 1 });
+          expect(await s.active()).toEqual([]);
+        });
+      }, 120_000);
+    }
+
+    test('original subject dedup: enforces source, entity, visibility, and attribution boundaries (no global text match)', async () => {
+      const CLAIM = 'Approved quarterly harbor milestone 6589b.';
+      await withOrigin(engine, 'db', [CLAIM], async s => {
+        const otherSource = `other-${randomUUID().slice(0, 8)}`;
+        await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [otherSource]);
+        await engine.putPage('people/bob-example', { type: 'person', title: 'Bob Example', compiled_truth: 'Bob profile.' }, { sourceId: s.sourceId });
+        await engine.putPage(TARGET, { type: 'person', title: 'Target Example', compiled_truth: 'Target profile.' }, { sourceId: otherSource });
+
+        // 1. Same text on a DIFFERENT entity (people/bob-example) in same source — must NOT match.
+        const bobRow = await engine.insertFact({ fact: CLAIM, entity_slug: 'people/bob-example', kind: 'fact', visibility: 'private', source: 'fixture' }, { source_id: s.sourceId });
+        // 2. Same text + same TARGET in a DIFFERENT source — must NOT match.
+        await engine.insertFact({ fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture' }, { source_id: otherSource });
+        // 3. Same text + same TARGET + same source at DIFFERENT visibility (world) — must NOT match private bound extraction.
+        const worldRow = await engine.insertFact({ fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'world', source: 'fixture' }, { source_id: s.sourceId });
+        // 4. Same text + same TARGET + same source + private, but INCOMPATIBLE attributed_to ('assistant' vs 'other') — must NOT match.
+        const attrRow = await engine.insertFact({ fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture', attributed_to: 'assistant' }, { source_id: s.sourceId });
+
+        stubFacts([{ fact: CLAIM, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01', attributed_to: 'other' } as StubFact & { attributed_to: 'other' }]);
+        const res = await runFactsPipeline('Restricted turn with distinct speaker.', {
+          engine, sourceId: s.sourceId, sessionId: 'pipe:boundaries', source: 'mcp:extract_facts', sourceSlug: DIRECT_ORIGIN, remote: false, mode: 'inline',
+        });
+        expect(res.inserted).toBe(1);
+        expect(res.duplicate).toBe(0);
+        expect(res.fact_ids).toHaveLength(1);
+        expect([bobRow.id, worldRow.id, attrRow.id]).not.toContain(res.fact_ids[0]);
+
+        // Independent records stay independent when bobRow is forgotten.
+        await recordFactWithdrawal(engine, bobRow.id, s.sourceId, false, { semanticReview: false });
+        const remaining = await engine.executeRaw<{ id: number | bigint; entity_slug: string | null }>(
+          'SELECT id, entity_slug FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [s.sourceId]);
+        expect(remaining.map(r => Number(r.id))).toContain(res.fact_ids[0]);
+      });
+    }, 120_000);
+
+    test('original subject dedup: never merges across restricted origins or restricted markdown provenance', async () => {
+      const CLAIM_RESTRICTED_TARGET = 'Cross-restricted secret schedule 6589c.';
+      const CLAIM_RESTRICTED_PROV = 'Legacy restricted-provenance claim 6589d.';
+      await withOrigin(engine, 'db', [], async s => {
+        const secondRestricted = 'notes/direct-bob';
+        await engine.putPage(secondRestricted, {
+          type: 'note', title: 'Direct Bob Note', compiled_truth: 'Restricted to Bob.',
+          frontmatter: { readable_by: [`member:${BOB}`] },
+        }, { sourceId: s.sourceId });
+
+        // 1. Live private fact on a DIFFERENT restricted page (notes/direct-bob) must never dedup extraction from notes/direct-alice.
+        const bobSecret = await engine.insertFact(
+          { fact: CLAIM_RESTRICTED_TARGET, entity_slug: secondRestricted, kind: 'fact', visibility: 'private', source: 'fixture' },
+          { source_id: s.sourceId },
+        );
+        stubFacts([{ fact: CLAIM_RESTRICTED_TARGET, kind: 'fact', entity: secondRestricted, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
+        const r1 = await runFactsPipeline('Restricted alice turn naming direct-bob.', {
+          engine, sourceId: s.sourceId, sessionId: 'pipe:cross-restricted', source: 'mcp:extract_facts', sourceSlug: DIRECT_ORIGIN, remote: false, mode: 'inline',
+        });
+        expect(r1.inserted).toBe(1);
+        expect(r1.duplicate).toBe(0);
+        expect(r1.fact_ids[0]).not.toBe(bobSecret.id);
+
+        // 2. Live private fact on open TARGET whose source_markdown_slug is restricted (notes/direct-bob) must never merge.
+        const legacyProv = await engine.insertFacts([{
+          fact: CLAIM_RESTRICTED_PROV, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture',
+          row_num: 1, source_markdown_slug: secondRestricted,
+        }], { source_id: s.sourceId });
+        stubFacts([{ fact: CLAIM_RESTRICTED_PROV, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
+        const r2 = await runFactsPipeline('Restricted alice turn matching legacy restricted provenance.', {
+          engine, sourceId: s.sourceId, sessionId: 'pipe:restricted-prov', source: 'mcp:extract_facts', sourceSlug: DIRECT_ORIGIN, remote: false, mode: 'inline',
+        });
+        expect(r2.inserted).toBe(1);
+        expect(r2.duplicate).toBe(0);
+        expect(r2.fact_ids[0]).not.toBe(legacyProv.ids[0]);
+      });
+    }, 120_000);
+
+    for (const mode of ['db', 'managed'] as const) {
+      test(`original subject dedup (${mode}): enforces remote authorization and excludePrivate without exposing inaccessible IDs or counts`, async () => {
+        const OPEN_CLAIM = 'Target Example remote disclosure canary 6589e.';
+        const PRIVATE_PAGE_CLAIM = 'Owner diary remote disclosure canary 6589f.';
+        await withOrigin(engine, mode, [], async s => {
+          await coordinated(engine, s.sourceId, tx => tx.putPage(DIRECT_ORIGIN, {
+            type: 'note', title: 'Restricted memo', compiled_truth: 'Synthetic restricted memo.',
+            frontmatter: { readable_by: [`member:${ALICE}`, `member:${OWNER}`] },
+          }, { sourceId: s.sourceId }));
+          await coordinated(engine, s.sourceId, tx => tx.putPage(NORMAL_PRIVATE, {
+            type: 'note', title: 'Owner Private Diary', compiled_truth: 'Private owner diary.',
+            frontmatter: { visibility: 'private' },
+          }, { sourceId: s.sourceId }));
+          await engine.executeRaw(`INSERT INTO access_members (id) VALUES ($1), ($2) ON CONFLICT (id) DO NOTHING`, [OWNER, ALICE]);
+          await setOwner(engine, OWNER);
+          await setOwnerReadsRestricted(engine, true, { remote: false });
+
+          const aliceWrite = await mintLegacyToken(engine, {
+            name: `${s.sourceId}-alice-w`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [s.sourceId],
+          });
+          await bindCredential(engine, { kind: 'token', id: aliceWrite.id }, { member: ALICE });
+          const ownerWrite = await mintLegacyToken(engine, {
+            name: `${s.sourceId}-owner-w`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [s.sourceId],
+          });
+          await bindCredential(engine, { kind: 'token', id: ownerWrite.id }, { member: OWNER });
+
+          const openPrivateFact = await coordinated(engine, s.sourceId, tx => tx.insertFact(
+            { fact: OPEN_CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture' },
+            { source_id: s.sourceId },
+          ));
+          const privatePageFact = await coordinated(engine, s.sourceId, tx => tx.insertFact(
+            { fact: PRIVATE_PAGE_CLAIM, entity_slug: NORMAL_PRIVATE, kind: 'fact', visibility: 'private', source: 'fixture' },
+            { source_id: s.sourceId },
+          ));
+
+          try {
+            // 1. checkFactAgainstSaved with excludePrivate=true (anonymous/non-owner) must NOT disclose openPrivateFact.
+            const savedCheck = await checkFactAgainstSaved(
+              engine, s.sourceId,
+              { fact: OPEN_CLAIM, kind: 'fact', visibility: 'private', entity_slug: DIRECT_ORIGIN },
+              { excludePrivate: true, originalSubject: TARGET },
+            );
+            expect(savedCheck).toEqual({ verdict: 'new' });
+
+            // 2. Remote non-owner alice (authorized on DIRECT_ORIGIN via readable_by) must NOT learn openPrivateFact ID or existence via duplicate count.
+            stubFacts([{ fact: OPEN_CLAIM, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
+            const aliceRes = await remoteReadRaw(engine, s.sourceId, aliceWrite.token, 'extract_facts', {
+              turn_text: 'Alice restricted extraction mentioning Target Example.',
+              source_slug: DIRECT_ORIGIN,
+              request_id: randomUUID(),
+            });
+            expect(aliceRes.isError, aliceRes.text).toBe(false);
+            const aliceJson = JSON.parse(aliceRes.text) as { inserted: number; duplicate: number; fact_ids: number[] };
+            expect(aliceJson.inserted).toBe(1);
+            expect(aliceJson.duplicate).toBe(0);
+            expect(aliceJson.fact_ids).toHaveLength(1);
+            expect(aliceJson.fact_ids[0]).not.toBe(openPrivateFact.id);
+
+            // Clean up alice's newly created bound row before testing remote owner on the same claim.
+            await coordinated(engine, s.sourceId, tx => tx.executeRaw('DELETE FROM facts WHERE id = $1', [aliceJson.fact_ids[0]]));
+
+            // 3. Remote owner (owner_reads_restricted=on, excludePrivate=true default):
+            //    - CAN dedup against open TARGET private fact (owner is authorized to read it).
+            stubFacts([{ fact: OPEN_CLAIM, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
+            const ownerOpenRes = await remoteReadRaw(engine, s.sourceId, ownerWrite.token, 'extract_facts', {
+              turn_text: 'Owner restricted extraction mentioning Target Example.',
+              source_slug: DIRECT_ORIGIN,
+              request_id: randomUUID(),
+            });
+            expect(ownerOpenRes.isError, ownerOpenRes.text).toBe(false);
+            const ownerOpenJson = JSON.parse(ownerOpenRes.text) as { inserted: number; duplicate: number; fact_ids: number[] };
+            expect(ownerOpenJson).toMatchObject({ inserted: 0, duplicate: 1, fact_ids: [openPrivateFact.id] });
+
+            //    - Must NOT dedup against visibility: private page NORMAL_PRIVATE while excludePrivate=true.
+            stubFacts([{ fact: PRIVATE_PAGE_CLAIM, kind: 'fact', entity: NORMAL_PRIVATE, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
+            const ownerPrivRes = await remoteReadRaw(engine, s.sourceId, ownerWrite.token, 'extract_facts', {
+              turn_text: 'Owner restricted extraction mentioning private diary.',
+              source_slug: DIRECT_ORIGIN,
+              request_id: randomUUID(),
+            });
+            expect(ownerPrivRes.isError, ownerPrivRes.text).toBe(false);
+            const ownerPrivJson = JSON.parse(ownerPrivRes.text) as { inserted: number; duplicate: number; fact_ids: number[] };
+            expect(ownerPrivJson.inserted).toBe(1);
+            expect(ownerPrivJson.duplicate).toBe(0);
+            expect(ownerPrivJson.fact_ids[0]).not.toBe(privatePageFact.id);
+          } finally {
+            await setOwnerReadsRestricted(engine, false, { remote: false });
+          }
+        });
+      }, 120_000);
+    }
+
+    test('original subject dedup: drop-only cosine match never mutates or supersedes target even when supersede is true', async () => {
+      const BASE_CLAIM = 'Target Example operates harbor crane unit alpha.';
+      const NEAR_CLAIM = 'Target Example operates harbor crane unit alpha steadily.';
+      const emb = new Float32Array(vectorFor(BASE_CLAIM));
+      const model = 'openai:text-embedding-3-small';
+      const priorModel = await engine.getConfig('embedding_model');
+      const priorDims = await engine.getConfig('embedding_dimensions');
+      const priorThresholds = await engine.getConfig('facts.supersession_thresholds');
+      await engine.setConfig('embedding_model', model);
+      await engine.setConfig('embedding_dimensions', String(DIMS));
+      await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ [`${model}@${DIMS}`]: 0.95 }));
+      try {
+        await withOrigin(engine, 'managed', [], async s => {
+          const targetFact = await coordinated(engine, s.sourceId, tx => tx.insertFact(
+            { fact: BASE_CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture', embedding: emb, embedding_model: model },
+            { source_id: s.sourceId },
+          ));
+          const targetPageBefore = (await engine.getPage(TARGET, { sourceId: s.sourceId }))!.compiled_truth;
+
+          const out = await publishManagedEntityFacts(
+            engine,
+            s.sourceId,
+            DIRECT_ORIGIN,
+            [{
+              fact: NEAR_CLAIM,
+              originalSubject: TARGET,
+              kind: 'fact',
+              notability: 'high',
+              source: 'mcp:extract_facts',
+              visibility: 'private',
+              embedding: emb,
+              embedding_model: model,
+              sessionId: 'pipe:drop-only',
+            }],
+            { supersede: true },
+          );
+          expect(out).toMatchObject({ inserted: 0, duplicate: 1, superseded: 0, ids: [targetFact.id] });
+
+          const [row] = await engine.executeRaw<{ id: number | bigint; fact: string; expired_at: unknown; superseded_by: unknown; valid_until: unknown }>(
+            'SELECT id, fact, expired_at, superseded_by, valid_until FROM facts WHERE id=$1', [targetFact.id]);
+          expect({ ...row, id: Number(row.id) }).toMatchObject({ id: targetFact.id, fact: BASE_CLAIM, expired_at: null, superseded_by: null, valid_until: null });
+          expect((await engine.getPage(TARGET, { sourceId: s.sourceId }))!.compiled_truth).toBe(targetPageBefore);
+          expect(await s.page()).toBe(s.before);
+        });
+      } finally {
+        if (priorModel === null) await engine.executeRaw("DELETE FROM config WHERE key = 'embedding_model'");
+        else await engine.setConfig('embedding_model', priorModel);
+        if (priorDims === null) await engine.executeRaw("DELETE FROM config WHERE key = 'embedding_dimensions'");
+        else await engine.setConfig('embedding_dimensions', priorDims);
+        if (priorThresholds === null) await engine.executeRaw("DELETE FROM config WHERE key = 'facts.supersession_thresholds'");
+        else await engine.setConfig('facts.supersession_thresholds', priorThresholds);
+      }
+    }, 120_000);
+
+    test('original subject dedup: purge precedence and locked concurrent races across db, git, and managed', async () => {
+      const CLAIM = 'Target Example locked concurrent harbor claim 6589g.';
+
+      // 1. Purge precedence over an existing live fact on TARGET.
+      await withOrigin(engine, 'managed', [CLAIM], async s => {
+        await coordinated(engine, s.sourceId, tx => tx.insertFact({ fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture' }, { source_id: s.sourceId }));
+        await engine.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,actor,reason)
+          VALUES($1,'private',$2,gbrain_fact_fingerprint($3),'fixture','precedence') ON CONFLICT DO NOTHING`, [s.sourceId, TARGET, CLAIM]);
+        await expect(s.extract()).rejects.toMatchObject({ code: 'purged_content' });
+      });
+
+      // 2. Managed race A: concurrent insert on TARGET between prepare and locked validate(tx) -> revision_conflict (no duplicate row).
+      await withOrigin(engine, 'managed', [CLAIM], async s => {
+        let raced = false;
+        installFaultHook(async (point, detail) => {
+          if (raced || point !== 'consumer:prepared' || detail.operation !== 'extract_facts' || detail.sourceId !== s.sourceId) return;
+          raced = true;
+          await coordinated(engine, s.sourceId, tx => tx.insertFact({ fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'concurrent' }, { source_id: s.sourceId }));
+        });
+        await expect(s.extract()).rejects.toMatchObject({ code: 'revision_conflict' });
+        const rows = await engine.executeRaw<{ entity_slug: string | null }>('SELECT entity_slug FROM facts WHERE source_id=$1 AND expired_at IS NULL', [s.sourceId]);
+        expect(rows).toEqual([{ entity_slug: TARGET }]);
+        expect(await s.page()).toBe(s.before);
+      });
+
+      // 3. Managed race B: concurrent forget on TARGET after prepare planned drop-only duplicate -> revision_conflict naming withdrawal.
+      await withOrigin(engine, 'managed', [CLAIM], async s => {
+        const prior = await coordinated(engine, s.sourceId, tx => tx.insertFact({ fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture' }, { source_id: s.sourceId }));
+        installFaultHook(async (point, detail) => {
+          if (point !== 'consumer:prepared' || detail.operation !== 'extract_facts' || detail.sourceId !== s.sourceId) return;
+          await coordinated(engine, s.sourceId, tx => recordFactWithdrawal(tx, prior.id, s.sourceId, false, { semanticReview: false }));
+        });
+        await expect(s.extract()).rejects.toMatchObject({ code: 'revision_conflict' });
+        const [reqRow] = await engine.executeRaw<{ error_detail: unknown }>(
+          `SELECT error_detail FROM persistence_requests WHERE source_id=$1 AND operation='extract_facts' AND slug=$2`, [s.sourceId, DIRECT_ORIGIN]);
+        expect(reqRow.error_detail).toMatchObject({ withdrawn: { subject: TARGET, visibility: 'private' } });
+      });
+
+      // 4. Managed race C: TARGET becomes access-restricted after prepare planned drop-only duplicate -> revision_conflict.
+      await withOrigin(engine, 'managed', [CLAIM], async s => {
+        await coordinated(engine, s.sourceId, tx => tx.insertFact({ fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture' }, { source_id: s.sourceId }));
+        installFaultHook(async (point, detail) => {
+          if (point !== 'consumer:prepared' || detail.operation !== 'extract_facts' || detail.sourceId !== s.sourceId) return;
+          await coordinated(engine, s.sourceId, tx => tx.putPage(TARGET, {
+            type: 'person', title: 'Target Example', compiled_truth: 'Now restricted.',
+            frontmatter: { readable_by: [`member:${BOB}`] },
+          }, { sourceId: s.sourceId }));
+        });
+        await expect(s.extract()).rejects.toMatchObject({ code: 'revision_conflict' });
+      });
+
+      // 5. Unmanaged DB and Git concurrent race: concurrent insert on TARGET right before publication tx drops as duplicate (not withdrawn).
+      for (const mode of ['db', 'git'] as const) {
+        await withOrigin(engine, mode, [CLAIM], async s => {
+          const fileBefore = s.file ? readFileSync(s.file, 'utf8') : '';
+          const transaction = engine.transaction;
+          const candidates = engine.findCandidateDuplicates;
+          let checked = false, insertedConcurrentId: number | null = null;
+          engine.findCandidateDuplicates = async function (this: BrainEngine, ...args) {
+            const rows = await candidates.apply(this, args);
+            checked = true;
+            return rows;
+          };
+          engine.transaction = async function (this: BrainEngine, fn, opts) {
+            if (this === engine && insertedConcurrentId === null && (s.file ? existsSync(`${s.file}.tmp`) : checked)) {
+              engine.transaction = transaction;
+              const concurrent = await engine.insertFact(
+                { fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'concurrent' },
+                { source_id: s.sourceId },
+              );
+              insertedConcurrentId = concurrent.id;
+            }
+            return transaction.bind(this)(fn, opts);
+          };
+          try {
+            const result = await s.extract();
+            expect(insertedConcurrentId).not.toBeNull();
+            expect(result).toMatchObject({ inserted: 0, duplicate: 1, fact_ids: [insertedConcurrentId!], entity_slugs: [] });
+            expect(result.withdrawn_skipped).toBeUndefined();
+            expect(await s.page()).toBe(s.before);
+            if (s.file) expect(readFileSync(s.file, 'utf8')).toBe(fileBefore);
+            const live = await engine.executeRaw<{ id: number | bigint; entity_slug: string | null }>(
+              'SELECT id, entity_slug FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [s.sourceId]);
+            expect(live.map(r => ({ id: Number(r.id), entity_slug: r.entity_slug }))).toEqual([{ id: insertedConcurrentId!, entity_slug: TARGET }]);
+          } finally {
+            engine.transaction = transaction;
+            engine.findCandidateDuplicates = candidates;
+          }
+        });
+      }
+    }, 120_000);
+
+    test('original subject boundary: inverse order (restricted written before open target) keeps forget entity-scoped and prevents re-extraction resurrection', async () => {
+      const CLAIM = 'Target Example inverse-order harbor boundary 6589h.';
+      await withOrigin(engine, 'db', [CLAIM], async s => {
+        const tokens = await seedMembersAndTokens(engine, s.sourceId);
+
+        // Step 1: Restricted extraction runs FIRST when no live fact exists on TARGET -> binds onto DIRECT_ORIGIN.
+        const first = await s.extract();
+        expect(first.inserted).toBe(1);
+        const boundId = first.fact_ids[0];
+
+        // Step 2: Later, open TARGET independently records the same claim.
+        const openRow = await engine.insertFact(
+          { fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture' },
+          { source_id: s.sourceId },
+        );
+        expect(openRow.id).not.toBe(boundId);
+
+        // Step 3: Subject-scoped forget on TARGET retires openRow without widening forget across entities to boundId.
+        const forgot = await recordFactWithdrawal(engine, openRow.id, s.sourceId, false, { semanticReview: false });
+        expect(forgot.withdrawn).toBe(true);
+        const live = await engine.executeRaw<{ id: number | bigint; entity_slug: string | null }>(
+          'SELECT id, entity_slug FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [s.sourceId]);
+        expect(live.map(r => ({ id: Number(r.id), entity_slug: r.entity_slug }))).toEqual([{ id: boundId, entity_slug: DIRECT_ORIGIN }]);
+
+        // Bound copy stays contained inside DIRECT_ORIGIN (hidden from owner with owner_reads_restricted=off and non-owner alice).
+        expect(await remoteRead(engine, s.sourceId, tokens.owner, 'recall', { since: '2020-01-01', limit: 50 })).not.toContain('6589h');
+        expect(await remoteRead(engine, s.sourceId, tokens.alice, 'recall', { since: '2020-01-01', limit: 50 })).not.toContain('6589h');
+
+        // Re-extraction from DIRECT_ORIGIN hits original-subject withdrawal precedence (withdrawn_skipped: 1, no 3rd row).
+        stubFacts([{ fact: CLAIM, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
+        const reExtracted = await runFactsPipeline('Re-extract after open target forget.', {
+          engine, sourceId: s.sourceId, requestId: randomUUID(), sessionId: 'pipe:inverse-reextract', source: 'mcp:extract_facts',
+          sourceSlug: DIRECT_ORIGIN, remote: false, mode: 'inline',
+        });
+        expect(reExtracted).toMatchObject({ inserted: 0, duplicate: 0, withdrawn_skipped: 1 });
+        const afterRe = await engine.executeRaw<{ id: number | bigint }>('SELECT id FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [s.sourceId]);
+        expect(afterRe.map(r => ({ id: Number(r.id) }))).toEqual([{ id: boundId }]);
+      });
     }, 120_000);
   });
 }
