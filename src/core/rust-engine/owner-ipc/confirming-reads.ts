@@ -318,6 +318,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readSegmentedPageHead', 'readSegmentedVersionBodyBytes', 'listPageTypesByIds', 'listVersionReasonWriters', 'listVersionTrustTiers',
   'readWithdrawalDiscovery', 'listCoveredSources', 'countSearchVectorRows',
   'readQueueHealthSignals', 'listPrivateQueueHealth', 'listQueueWedgeCounts', 'listStuckActiveJobsByName', 'listWaitingByQueue',
+  // The claim gate's review read (engine-sql/jobs-queue.ts): a SELECT only, closed to remote callers like the queue-health reads.
+  'listUnreviewedJobs',
   'readOldestWaitingAge', 'readQueueDivergence', 'readWedgeSignals',
   // The core-edit notice read (engine-sql/trust-tier-reads.ts): a SELECT only, closed to remote callers like the other trust-tier reads.
   'listPendingCoreEditNotices',

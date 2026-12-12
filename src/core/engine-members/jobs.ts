@@ -12,6 +12,10 @@ export interface JobsMembers {
    * row, or an existing one with `coalesced` (and the audit of a cap or parameter coalesce).
    */
   admitJob(spec: AdmitJobSpec, policy: AdmitJobPolicy): Promise<AdmitJobResult>;
+
+  // Minion queue statements beyond admission (engine-sql/jobs-queue.ts). The queue keeps the policy around them.
+  /** Live jobs whose authority is not exactly the application authority, by id (the claim gate's review read). */
+  listUnreviewedJobs(): Promise<Array<{ id: number; submission_authority: unknown }>>;
   /** One `access_tokens` row at grant revision 1; its generated id. A repeated token hash is a constraint error (23505). */
   insertAccessToken(row: AccessTokenInsert): Promise<{ id: string }>;
   insertOauthClient(row: OauthClientInsert): Promise<void>;

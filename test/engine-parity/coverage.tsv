@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1459/1638
+# covered: 1460/1639
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -292,6 +292,7 @@
 # alias_fanout_reads: 5/6
 # cli_reads_export: 9/12
 # jobs_health: 8/8
+# jobs_queue: 1/1
 # trust_tier_reads: 3/20
 # withdrawal_discovery: 1/1
 # belief_reads: 0/1
@@ -1783,6 +1784,7 @@ listPrivateQueueHealth	jobs_health	yes	2	no	yes	yes	serves
 readWedgeSignals	jobs_health	yes	2	no	yes	yes	serves
 readOldestWaitingAge	jobs_health	yes	2	no	yes	yes	serves
 listStuckActiveJobsByName	jobs_health	yes	2	no	yes	yes	serves
+listUnreviewedJobs	jobs_queue	yes	1	no	yes	yes	serves
 listVersionTrustTiers	trust_tier_reads	no	0	no	-	-	-
 listVersionReasonWriters	trust_tier_reads	no	0	no	-	-	-
 listCorePageRows	trust_tier_reads	no	0	no	-	-	-
@@ -1882,7 +1884,7 @@ listMentionSourceIds	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 readPageStampTimes	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 pruneSatisfiedWantedMarkers	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 recordNotifierSyncerHost	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
-admitJob	sync_routing_job_admission_direct	yes	3	no	yes	yes	serves
+admitJob	sync_routing_job_admission_direct	yes	4	no	yes	yes	serves
 setTakeSupersededBy	part7_facts_exact21	yes	2	no	yes	yes	serves
 lockSourceShared	part7_facts_exact21	yes	2	no	yes	yes	serves
 clearConversationPageFacts	part7_facts_exact21	yes	1	no	yes	yes	serves

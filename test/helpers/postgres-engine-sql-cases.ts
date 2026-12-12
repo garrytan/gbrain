@@ -1394,6 +1394,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'readWedgeSignals': OOS.minionJobsHealth,
   'readOldestWaitingAge': OOS.minionJobsHealth,
   'listStuckActiveJobsByName': OOS.minionJobsHealth,
+  'listUnreviewedJobs': OOS.minionJobs,
   'listVersionTrustTiers': OOS.trustTierReads,
   'listVersionReasonWriters': OOS.trustTierReads,
   'readWithdrawalDiscovery': OOS.withdrawalDiscovery,

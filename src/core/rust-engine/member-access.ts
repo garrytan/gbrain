@@ -401,7 +401,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listImportOriginDirs', 'listLinkSources', 'listLocalPathSources', 'listOpenLoops', 'listPages', 'listPrefixSampledPages',
   'listPrivateQueueHealth', 'listQueueWedgeCounts', 'listSourceLocalPaths', 'listSourceRecords',
   'listSourceRoutingRows', 'listStaleChunks', 'listStaleFrontmatterKeyPages', 'listStalePagesForExtraction',
-  'listStaleTakes', 'listStuckActiveJobsByName', 'listSupersessions', 'listTakes', 'listWaitingByQueue',
+  'listStaleTakes', 'listStuckActiveJobsByName', 'listSupersessions', 'listTakes', 'listUnreviewedJobs', 'listWaitingByQueue',
   'livePageIdsAt', 'loadContradictionsTrend', 'ownsSchemaTables', 'pageCollapseFacts', 'pagesLinkingTo',
   'readDecideState', 'readEmbeddingStateCounts', 'readEntityOpenLoops', 'readFieldUsageSamples', 'readStoredSlugSpellings', 'readWindowChunk',
   'readGuestSourceRow', 'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'readLocalWriterRow',

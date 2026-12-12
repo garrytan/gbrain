@@ -25,6 +25,7 @@ import * as pagesImpl from '../engine-sql/pages.ts';
 import * as accessGrantsImpl from '../engine-sql/access-grants.ts';
 import * as jobsWake from '../engine-sql/jobs-wake.ts';
 import * as jobsAdmission from '../engine-sql/jobs.ts';
+import * as jobsQueue from '../engine-sql/jobs-queue.ts';
 import * as timelineRepairImpl from '../engine-sql/timeline-repair-reads.ts';
 import * as oauthRevocation from '../engine-sql/oauth-revocation.ts';
 import * as connectorAttempts from '../engine-sql/connector-attempts.ts';
@@ -602,6 +603,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     listStoredTimelineRows(sourceId: string, slug: string) { return cliReadsImpl.listStoredTimelineRows(this.cliReads, sourceId, slug); }
     insertCanonicalTimelineRows(pageId: number, rows: readonly timelineImpl.CanonicalTimelineRow[]) { return timelineImpl.insertCanonicalTimelineRows(this.autocommitSql, pageId, rows); }
     admitJob(spec: jobsAdmission.AdmitJobSpec, policy: jobsAdmission.AdmitJobPolicy) { return this.transaction(tx => jobsAdmission.admitJob(tx, spec, policy)); }
+    listUnreviewedJobs() { return jobsQueue.listUnreviewedJobs(this); }
     listSourceIds() { return this.engineSqlRead(exec => sourcesImpl.listSourceIds(unscopedExecutor(exec, 'sources: get_backlinks read it unscoped through executeRaw'))); }
     isSourceClaimed(sourceId: string) { return this.engineSqlRead(exec => sourcesImpl.isSourceClaimed(unscopedExecutor(exec, 'sources: sync-authority read the claim unscoped through executeRaw'), sourceId)); }
     listQuarantinedSlugs(sourceId: string) { return this.engineSqlRead(exec => sourcesImpl.listQuarantinedSlugs(unscopedExecutor(exec, 'sources: the link and timeline walk read quarantined slugs unscoped through executeRaw'), sourceId)); }

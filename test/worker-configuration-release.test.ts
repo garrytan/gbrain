@@ -6,6 +6,7 @@ import { LocalConfigurationError } from '../src/core/minions/configuration-error
 import type { BrainEngine } from '../src/core/engine.ts';
 import { ChildWorkerShutdownError } from '../src/core/minions/child-job-runner.ts';
 import { assertWorkerDbReadiness } from '../src/core/minions/db-probe.ts';
+import { withQueueMembers } from './helpers/queue-engine-members.ts';
 
 let engine: PGLiteEngine;
 let queue: MinionQueue;
@@ -101,7 +102,7 @@ describe('worker configuration admission and actual execution', () => {
     const schemaReady = deferred<void>();
     const events: string[] = [];
     let probes = 0;
-    const engine = {
+    const engine = withQueueMembers({
       kind: 'postgres',
       executeRaw: async (sql: string) => {
         if (sql.trim() === 'SELECT 1') {
@@ -111,7 +112,7 @@ describe('worker configuration admission and actual execution', () => {
         } else { events.push('authority'); }
         return [];
       },
-    } as unknown as BrainEngine;
+    }) as unknown as BrainEngine;
     await assertWorkerDbReadiness(engine);
     const worker = new MinionWorker(engine, { pollInterval: 1, healthCheckInterval: 0 });
     (worker as unknown as { queue: unknown }).queue = {
@@ -136,10 +137,10 @@ describe('worker configuration admission and actual execution', () => {
 
   test('failed ready publication aborts startup before timers and claims', async () => {
     const statements: string[] = [];
-    const engine = {
+    const engine = withQueueMembers({
       kind: 'postgres',
       executeRaw: async (sql: string) => { statements.push(sql); return []; },
-    } as unknown as BrainEngine;
+    }) as unknown as BrainEngine;
     const worker = new MinionWorker(engine, { pollInterval: 1, healthCheckInterval: 1, stalledInterval: 1 });
     const events: string[] = [];
     (worker as unknown as { queue: unknown }).queue = {
@@ -198,7 +199,7 @@ describe('worker configuration admission and actual execution', () => {
   test('transient startup failure retries readiness before admitting work', async () => {
     const events: string[] = [];
     let probes = 0;
-    const worker = new MinionWorker({
+    const worker = new MinionWorker(withQueueMembers({
       kind: 'postgres',
       executeRaw: async (sql: string) => {
         if (sql.trim() === 'SELECT 1') {
@@ -207,7 +208,7 @@ describe('worker configuration admission and actual execution', () => {
         }
         return [];
       },
-    } as unknown as BrainEngine, { pollInterval: 1, healthCheckInterval: 0 });
+    }) as unknown as BrainEngine, { pollInterval: 1, healthCheckInterval: 0 });
     (worker as unknown as { queue: unknown }).queue = {
       ensureSchema: async () => { events.push('schema'); },
       promoteDelayed: async () => { events.push('promote'); },

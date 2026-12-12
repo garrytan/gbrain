@@ -133,6 +133,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // Minion queue health reads (engine-sql/jobs-health.ts; master text pinned by test/n3-sql-move-parity.test.ts)
   'readQueueHealthSignals', 'listWaitingByQueue', 'readQueueDivergence', 'listQueueWedgeCounts', 'listPrivateQueueHealth',
   'readWedgeSignals', 'readOldestWaitingAge', 'listStuckActiveJobsByName',
+  // Minion queue members beyond admission (engine-sql/jobs-queue.ts; test/engine-parity/jobs-queue.test.ts)
+  'listUnreviewedJobs',
   // Trust-tier reads (engine-sql/trust-tier-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)
   'listVersionTrustTiers', 'listVersionReasonWriters',   // Withdrawal discovery (engine-sql/withdrawal-discovery.ts)
   'readWithdrawalDiscovery',
