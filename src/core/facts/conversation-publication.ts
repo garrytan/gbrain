@@ -36,7 +36,7 @@
  *     authorization, size), or of MAX_GENERATION_ATTEMPTS failed batches, is
  *     blocked: no model call until the page changes.
  * Under the lock each member is rechecked on its own: a page that was
- * deleted, replaced, or whose revision or version token moved is skipped and
+ * deleted, replaced, or whose extraction generation moved is skipped and
  * reported in the receipt (the next run extracts it again); a page whose rows
  * fail validation is blocked by a durable not-extractable outcome naming the
  * reason. Neither fails the batch. A committed partial entry (no outcome row)
@@ -189,6 +189,19 @@ export interface Generation { key: string; revision: string; pageId: number }
 const receiptFix = (requestId: string) => readFix('Reads the conversation facts request\'s durable receipt: its state, outcome and recorded error, read-only.',
   { argv: ['gbrain', 'write-request', '--', requestId] });
 
+async function readNewestConversationFactId(db: BrainEngine, sourceId: string, slug: string): Promise<number | null> {
+  const base = await db.readNewestConversationFactId(sourceId, slug);
+  return base == null ? null : Number(base);
+}
+
+function conversationGenerationKey(input: {
+  sourceIncarnation: string; pageId: number; revision: string; versionToken: string;
+  extractorVersion: number; since: string | null; segmentLimit: number; baseFactId: number | null;
+}): string {
+  return digest(['conversation-facts', CONVERSATION_FACTS_PROTOCOL, input.sourceIncarnation, input.pageId, input.revision,
+    input.versionToken, input.extractorVersion, input.since, input.segmentLimit, input.baseFactId]);
+}
+
 /** The page's generation as it is now; throws `revision_conflict` when it moved since the caller read it. */
 export async function conversationGeneration(engine: BrainEngine, authority: MaintenanceAuthority,
   input: { slug: string; page: Page; versionToken: string; since: string | null; segmentLimit: number }): Promise<Generation> {
@@ -198,10 +211,11 @@ export async function conversationGeneration(engine: BrainEngine, authority: Mai
     throw opError('revision_conflict', 'The conversation page changed before extraction started; nothing was submitted.',
       `Page ${input.slug} in source ${sourceId} changed or was replaced after it was read, so no model work ran for it. The next run extracts the current page.`);
   }
-  const base = await engine.readNewestConversationFactId(sourceId, input.slug);
-  const key = digest(['conversation-facts', CONVERSATION_FACTS_PROTOCOL, authority.writer.sourceIncarnation, snapshot.page.id,
-    snapshot.revision, input.versionToken, CONVERSATION_EXTRACTOR_VERSION, input.since, input.segmentLimit,
-    base == null ? null : Number(base)]);
+  const key = conversationGenerationKey({
+    sourceIncarnation: authority.writer.sourceIncarnation, pageId: snapshot.page.id, revision: snapshot.revision,
+    versionToken: input.versionToken, extractorVersion: CONVERSATION_EXTRACTOR_VERSION, since: input.since,
+    segmentLimit: input.segmentLimit, baseFactId: await readNewestConversationFactId(engine, sourceId, input.slug),
+  });
   return { key, revision: snapshot.revision, pageId: snapshot.page.id };
 }
 
@@ -694,7 +708,20 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
   if (!page || page.id !== Number(entry.page_id)) return { ...base, status: 'skipped', reason: 'page_identity_changed' };
   const token = await versionTokenOf(tx, page);
   if (page.knowledge_revision !== entry.expected_revision || token !== entry.version_token) return { ...base, status: 'skipped', reason: 'revision_conflict' };
-  const problem = entryProblem(entry);
+  const validSelectors = Number.isSafeInteger(entry.extractor_version)
+    && typeof entry.selectors === 'object' && entry.selectors !== null && !Array.isArray(entry.selectors)
+    && (entry.selectors.since === null || typeof entry.selectors.since === 'string')
+    && Number.isSafeInteger(entry.selectors.segment_limit);
+  const problem = validSelectors ? entryProblem(entry) : 'it carries an invalid extractor version or selectors';
+  if (!problem || (validSelectors && typeof entry.generation === 'string' && /^[0-9a-f]{64}$/.test(entry.generation))) {
+    const baseFactId = await readNewestConversationFactId(tx, row.source_id, entry.slug);
+    const currentGeneration = conversationGenerationKey({
+      sourceIncarnation: row.source_incarnation ?? row.authority.sourceIncarnation, pageId: page.id, revision: page.knowledge_revision,
+      versionToken: token, extractorVersion: entry.extractor_version, since: entry.selectors.since,
+      segmentLimit: entry.selectors.segment_limit, baseFactId,
+    });
+    if (currentGeneration !== entry.generation) return { ...base, status: 'skipped', reason: 'revision_conflict' };
+  }
   if (problem) {
     const top = await tx.maxConversationRowNum(row.source_id, entry.slug);
     const blocked: ConversationFactRow = { fact: 'EXTRACTION_NOT_APPLICABLE', kind: 'fact', entity_slug: null, source: NON_EXTRACTABLE_AUDIT_SOURCE,

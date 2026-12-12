@@ -139,21 +139,29 @@ test('expireSuperseded reaches linkSupersededFact with the master argument vecto
   const typed: unknown[][] = [];
   const replacementReads: unknown[][] = [];
   const factReads: unknown[][] = [];
+  const factRow = { id: '5', source_id: 'default', entity_slug: 'people/alice', row_num: null, source_markdown_slug: null, expired_at: null, visibility: 'world' };
+  const tx = {
+    readTransactionSettings: async () => ['', '', '', '', ''],
+    applyTransactionSettings: async () => {},
+    executeRaw: async (sql: string) => (sql.includes('UPDATE facts SET valid_until') ? [{ id: '5' }] : []),
+    linkSupersededFact: (async (...args: unknown[]) => { typed.push(args); }) as never,
+  };
   const engine = {
-    ...(maintenanceFake({ linkSupersededFact: (async (...args: unknown[]) => { typed.push(args); }) as never }) as object),
     // The fence strike's replacement read is the typed member readSupersessionReplacement now; master ran it as a raw read binding [newId, oldId].
     readSupersessionReplacement: async (...args: unknown[]) => { replacementReads.push(args); return null; },
-    // forgetFactInFence's own raw read of the old fact; no row, so the strike ends as not_found without writing.
-    executeRaw: async (text: string, params?: unknown[]) => {
-      if (!/FROM facts WHERE id = \$1/.test(text)) throw new Error(`unexpected raw read: ${text.slice(0, 60)}`);
+    // forgetFactInFence's own raw read of the old fact, plus the coordinated-write brain check; any other raw read fails the test.
+    executeRaw: async (sql: string, params?: unknown[]) => {
+      if (sql.includes('persistence_brain')) return [{ brain_id: 'synthetic', enabled: false }];
+      if (!sql.includes('FROM facts WHERE id = $1')) throw new Error(`unexpected raw read: ${sql.slice(0, 60)}`);
       factReads.push(params ?? []);
-      return [];
+      return [factRow];
     },
+    transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
   } as never;
   // Both bookkeeping steps are best-effort and only log a failure, so the test fails on any such log.
   const warn = spyOn(console, 'warn').mockImplementation(() => {});
   try {
-    await expireSuperseded(engine, 5, 7);
+    expect(await expireSuperseded(engine, 5, 7)).toBe(true);
     expect(warn.mock.calls.map(call => String(call[0])).filter(line => line.includes('FACTS_SUPERSEDE_BOOKKEEPING_FAILED'))).toEqual([]);
   } finally {
     warn.mockRestore();
