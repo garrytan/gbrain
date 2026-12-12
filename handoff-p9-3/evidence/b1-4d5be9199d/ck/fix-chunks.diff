@@ -1,0 +1,226 @@
+diff --git a/rust/crates/gbrain-store/src/chunks.rs b/rust/crates/gbrain-store/src/chunks.rs
+index 76b1c6365a..8e77288981 100644
+--- a/rust/crates/gbrain-store/src/chunks.rs
++++ b/rust/crates/gbrain-store/src/chunks.rs
+@@ -7,7 +7,8 @@
+ //! key `chunk_stats`; keyword search reads them for BM25.
+ 
+ use crate::error::{
+-    INVALID_ARGUMENT, INVALID_STATE, PAGE_NOT_FOUND, REVISION_CONFLICT, Result, StoreError,
++    CARDINALITY_VIOLATION, INVALID_ARGUMENT, INVALID_STATE, PAGE_NOT_FOUND, REVISION_CONFLICT,
++    Result, StoreError,
+ };
+ use crate::kv::{KvRead, KvWrite, scan_prefix};
+ use crate::pages::{PageRecord, ReadScope, read_page, write_page};
+@@ -450,6 +451,23 @@ fn remove_chunk_record(
+     Ok(())
+ }
+ 
++/// A chunk write names each `chunk_index` once. The SQL engines write the chunks with one
++/// `INSERT ... ON CONFLICT (page_id, chunk_index) DO UPDATE`, and Postgres refuses a statement that
++/// reaches a row twice (SQLSTATE 21000) with the message below, wherever the two chunks sit in the
++/// list. This refuses the same call before anything is written. The SQL writer splits a large
++/// list into statements of at most 500 rows or 16 MiB, and a duplicate split across two of them
++/// is no error there (the later chunk silently wins); this refuses it too (`rust/README.md`).
++fn refuse_duplicate_indexes(chunks: &[ChunkInput]) -> Result<()> {
++    let mut seen = HashSet::with_capacity(chunks.len());
++    if chunks.iter().all(|c| seen.insert(c.chunk_index)) {
++        return Ok(());
++    }
++    Err(StoreError::new(
++        CARDINALITY_VIOLATION,
++        "ON CONFLICT DO UPDATE command cannot affect row a second time",
++    ))
++}
++
+ /// Replaces a page's chunks with `chunks` (an empty list removes them all), at the page's
+ /// `updated_at` (see `replace_chunks_at`). `certified` is the safe-fence flag of `replace_chunks_at`.
+ pub(crate) fn replace_chunks(
+@@ -532,11 +550,12 @@ pub(crate) fn replace_chunks_at(
+     keep_unlisted: bool,
+     now_us: i64,
+ ) -> Result<()> {
+-    // The last chunk given for an index wins.
+-    let mut by_index: BTreeMap<u32, &ChunkInput> = BTreeMap::new();
+-    for chunk in chunks {
+-        by_index.insert(chunk.chunk_index, chunk);
+-    }
++    // Refused before any row is read or written: no index is given twice from here on.
++    refuse_duplicate_indexes(chunks)?;
++    let by_index: BTreeMap<u32, &ChunkInput> = chunks
++        .iter()
++        .map(|chunk| (chunk.chunk_index, chunk))
++        .collect();
+     let previous: HashMap<u32, ChunkRecord> = read_chunks(&*tx, page.id)?
+         .into_iter()
+         .filter(|c| !keep_unlisted || by_index.contains_key(&c.chunk_index))
+@@ -1482,6 +1501,8 @@ impl Store {
+                 }
+                 return upsert_at_chunker_version(tx, &mut page, chunks, version, options, now_us);
+             }
++            // PGLite's one INSERT refuses the duplicate before the page is touched, so nothing below runs.
++            refuse_duplicate_indexes(chunks)?;
+             if let Some(timeline) = options.search_timeline.as_deref().filter(|_| seal) {
+                 // The seal keeps the page's revision, so the text is recorded at it now.
+                 crate::pages::record_search_timeline(
+@@ -1590,7 +1611,7 @@ impl Store {
+     pub fn delete_chunks(&self, slug: &str, source_id: Option<&str>) -> Result<()> {
+         self.write(|tx| {
+             let source = source_id.unwrap_or(DEFAULT_SOURCE);
+-            if let Some(mut page) = read_page(&*tx, source, &slug.to_lowercase())? {
++            if let Some(mut page) = read_page(&*tx, source, slug)? {
+                 // PGLite: removing chunks voids the seal that certified them (#8502).
+                 let had_chunks = !read_chunks(&*tx, page.id)?.is_empty();
+                 clear_chunks(tx, page.id)?;
+@@ -1955,6 +1976,151 @@ mod segment_tests {
+         store.delete_chunks("a", None).unwrap();
+         assert_eq!(seal_of(&store), sealed);
+     }
++
++    fn at(index: u32, text: &str) -> ChunkInput {
++        ChunkInput {
++            chunk_index: index,
++            chunk_text: text.into(),
++            ..ChunkInput::default()
++        }
++    }
++
++    fn page_json(store: &Store, slug: &str) -> Value {
++        serde_json::to_value(
++            read_page(&*store.read().unwrap(), "default", slug)
++                .unwrap()
++                .unwrap(),
++        )
++        .unwrap()
++    }
++
++    /// PGLite's one `INSERT ... ON CONFLICT DO UPDATE` refuses a chunk list that names an index twice
++    /// (SQLSTATE 21000), wherever the two sit, and the page keeps what it had: its chunks, its seal and
++    /// its stored record.
++    #[test]
++    fn a_duplicate_chunk_index_is_refused_and_the_page_is_unchanged() {
++        let store = crate::test_support::store();
++        page(&store);
++        store
++            .upsert_chunks(
++                "a",
++                &[at(0, "zero"), at(1, "one")],
++                &UpsertChunksOptions {
++                    seal: true,
++                    ..UpsertChunksOptions::default()
++                },
++            )
++            .unwrap();
++        let (texts_before, seal_before, record_before) =
++            (texts(&store), seal_of(&store), page_json(&store, "a"));
++        assert_eq!(texts_before, vec!["zero", "one"]);
++        assert!(seal_before.is_some());
++
++        let seal = UpsertChunksOptions {
++            seal: true,
++            ..UpsertChunksOptions::default()
++        };
++        let at_version = UpsertChunksOptions {
++            seal_chunker_version: Some("4".into()),
++            ..UpsertChunksOptions::default()
++        };
++        // The duplicate is not next to its twin; each write path refuses it.
++        for (label, options) in [
++            ("upsert", UpsertChunksOptions::default()),
++            ("seal", seal),
++            ("chunker version", at_version),
++        ] {
++            let err = store
++                .upsert_chunks(
++                    "a",
++                    &[at(0, "first"), at(3, "other"), at(0, "second")],
++                    &options,
++                )
++                .unwrap_err();
++            assert_eq!(err.code, CARDINALITY_VIOLATION, "{label}");
++            assert_eq!(
++                err.message, "ON CONFLICT DO UPDATE command cannot affect row a second time",
++                "{label}"
++            );
++            assert_eq!(texts(&store), texts_before, "{label}");
++            assert_eq!(seal_of(&store), seal_before, "{label}");
++            assert_eq!(page_json(&store, "a"), record_before, "{label}");
++        }
++        // A list long enough for the SQL writer to split it into two statements: the two chunks of
++        // index 7 sit in different ones there (a silent last-wins), and here they are still refused.
++        let split: Vec<ChunkInput> = (0..600u32)
++            .map(|i| at(if i == 550 { 7 } else { i }, "split"))
++            .collect();
++        let err = store
++            .upsert_chunks("a", &split, &UpsertChunksOptions::default())
++            .unwrap_err();
++        assert_eq!(err.code, CARDINALITY_VIOLATION);
++        assert_eq!(texts(&store), texts_before);
++        assert_eq!(page_json(&store, "a"), record_before);
++
++        // The same list without the duplicate lands.
++        store
++            .upsert_chunks(
++                "a",
++                &[at(0, "first"), at(3, "other")],
++                &UpsertChunksOptions::default(),
++            )
++            .unwrap();
++        assert_eq!(texts(&store), vec!["first", "other"]);
++    }
++
++    /// `deleteChunks` matches the slug it is given (`WHERE slug = $1`): two pages whose slugs differ only
++    /// in case are two pages, and a delete by one spelling leaves the other's chunks and seal alone. A
++    /// page stored before slugs were lowercased keeps its capitals (the TypeScript engine's
++    /// `withStoredSlug`); the typed members cannot create one, so the record is written directly.
++    #[test]
++    fn delete_chunks_matches_the_slug_exactly() {
++        let store = crate::test_support::store();
++        let lower = page(&store);
++        let upper = store
++            .write(|tx| {
++                let mut twin = read_page(&*tx, "default", "a")?.unwrap();
++                twin.id = lower + 100;
++                twin.slug = "A".into();
++                write_page(tx, &twin)?;
++                replace_chunks(tx, &mut twin, &[at(0, "capital zero")], true, true, false)?;
++                write_page(tx, &twin)?;
++                Ok(twin.id)
++            })
++            .unwrap();
++        let read = store.read().unwrap();
++        let seal = |slug: &str| {
++            read_page(&*store.read().unwrap(), "default", slug)
++                .unwrap()
++                .unwrap()
++                .text_projection_revision
++        };
++        let counts = |store: &Store| {
++            let read = store.read().unwrap();
++            (
++                read_chunks(&*read, lower).unwrap().len(),
++                read_chunks(&*read, upper).unwrap().len(),
++            )
++        };
++        drop(read);
++        assert_eq!(counts(&store), (1, 1));
++        let (lower_seal, upper_seal) = (seal("a"), seal("A"));
++        assert!(lower_seal.is_some() && upper_seal.is_some());
++
++        // The capital spelling is its own page: the lowercase page keeps its chunk and its seal.
++        store.delete_chunks("A", None).unwrap();
++        assert_eq!(counts(&store), (1, 0));
++        assert_eq!(seal("a"), lower_seal);
++        assert_eq!(seal("A"), None);
++
++        // A spelling that names no stored page removes nothing.
++        store.delete_chunks("aa", None).unwrap();
++        assert_eq!(counts(&store), (1, 0));
++        assert_eq!(seal("a"), lower_seal);
++
++        store.delete_chunks("a", None).unwrap();
++        assert_eq!(counts(&store), (0, 0));
++    }
+ }
+ 
+ #[cfg(test)]

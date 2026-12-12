@@ -1,0 +1,15 @@
+test/advisor-backup-coverage.serial.test.ts
+test/backup-verification.serial.test.ts
+test/doctor-backup-coverage.serial.test.ts
+test/doctor-type-proliferation-plan.test.ts
+test/engine-parity/links.test.ts
+test/engine-swap-failback-cli.test.ts
+test/extract-rollup-schema-diagnostics.test.ts
+test/import-extract-links.test.ts
+test/page-row-deleters-guard-6712.test.ts
+test/pathological/d9-dream-summary-overwrite.test.ts
+test/rust-engine-private-reads.test.ts
+test/rust-owner-ipc-frames.test.ts
+test/rust-owner-ipc-remote-mark-tools.test.ts
+test/scripts/sql-move-check.test.ts
+test/skillpack-brain-resident-locate.test.ts

@@ -1,0 +1,26 @@
+test(owner-ipc): red tests for the insertTakeNudge lost-reply advice and a backdated nudge (part9-413)
+
+The advice for a lost insertTakeNudge reply tells the caller to look for
+the nudge "fired since the call began". A call that passed an explicit
+past firedAt (the engines keep it) writes a row that window does not
+match, so a caller that follows the advice replays and logs the nudge
+twice. Astra audit item 14 (part9-413); the code is part 8's.
+
+New tests only; no existing test or golden is changed.
+
+- test/rust-owner-ipc-nudge-advice.test.ts
+  - RED: the composed advice (confirmingReadAdvice) must name the
+    firedAt the call passed and keep "fired since the call began" only
+    for a call that passed none. The pinned wording is a PROPOSAL; part 8
+    may reword it, together with this pin (the flow test below keys on
+    the advice naming "firedAt").
+  - RED: a lost-reply flow over the real owner socket, with a caller
+    that follows the advice text literally, replays a committed
+    firedAt 2020-01-01 nudge and the log ends with two rows.
+  - GREEN guard: the same flow with no firedAt (the row is stamped now).
+- test/engine-parity/take-nudges-backdated.test.ts: GREEN guard on
+  PGLite, Postgres and Rust: insertTakeNudge keeps firedAt 2020-01-01
+  and listTakeNudges by source, take, pattern and wave returns it with
+  that fired_at. It fails only if an engine drops or restamps the time.
+- test/engine-parity/coverage.tsv (regenerated: the new case) and
+  test/postgres-unit-arms.txt (the new parity file's lane row).

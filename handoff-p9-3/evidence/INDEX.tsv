@@ -1,390 +1,754 @@
-log	pass	fail	first_failing_case
-C1-export-bytes-cli-pin-green.log	2	0	
-C1-export-bytes-revert-red-exit2.log	1	1	engine parity: the export tree > export writes the same files with the same bytes
-C1-export-bytes-revert-red-message.log	1	1	engine parity: the export tree > export writes the same files with the same bytes
-MERGE-caller-typed-reads-green.log	8	0	
-MERGE-caller-typed-reads-red.log	7	1	engine parity: the take lookup of gbrain takes horizon > takes horizon finds no take on a deleted page, in another source or at a missing row, with the same message
-MERGE-caller-typed-reads-revert-red.log	7	1	engine parity: the take lookup of gbrain takes horizon > takes horizon finds no take on a deleted page, in another source or at a missing row, with the same message
-MERGE-export-bytes-green.log	2	0	
-MERGE-export-bytes-red.log			
-MERGE-owner-ipc-orphans-green.log	21	0	
-MERGE-owner-ipc-orphans-red.log	18	3	an extract rollup add whose reply was lost (trunk lead ruling B, option 2) > the classing and its note are pinned
-MERGE-owner-ipc-orphans-revert-red.log	18	3	an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1) > the classing and its note are pinned
-MERGE1-05a6724a52-merge.log			
-MERGE2-c8947fcf81-merge.log			
-MERGE3-67528366ef-merge.log			
-MF-admin-clients-order-green.log	7	0	
-MF-admin-clients-order-red.log	4	3	the SQL engines list admin clients with master's statement, text for text (no COLLATE "C" on the Postgres arm)
-MF-admin-clients-order-revert-red.log	4	3	the SQL engines list admin clients with master's statement, text for text (no COLLATE "C" on the Postgres arm)
-MF-collation-site-green.log	9	0	
-MF-collation-site-red.log	8	1	the collation_order_differs report > the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id
-MF-collation-site-revert-red-collate-c.log	8	1	the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list
-RLS-inventory-green-part8-e046d2830d.log	1	0	
-RLS-inventory-green.log	1	0	
-RLS-inventory-red-b25f028624.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory
-RLS-inventory-red-head.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory
-U1-6b91edacbb/U1-NOPG-engine-swap-failback.log	16	0	
-U1-6b91edacbb/U1-NOPG-rust-owner-ipc.log	50	0	
-U1-6b91edacbb/U1-NOPG-shadow-follow-seal.log	108	0	
-U1-6b91edacbb/U1-PG-engine-swap-failback.log	32	0	
-U1-6b91edacbb/U1-PG-rust-owner-ipc.log	50	0	
-U1-6b91edacbb/U1-PG-shadow-follow-seal.log	108	0	
-U1-6b91edacbb/U1-green-NOPG.log	4	0	
-U1-6b91edacbb/U1-green-PG.log	6	0	
-U1-6b91edacbb/U1-green-pin.log	1	0	
-U1-6b91edacbb/U1-mut-extra-unsafe.log	0	1	the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block
-U1-6b91edacbb/U1-mut-rawsys.log	0	1	the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block
-U1-6b91edacbb/U1-mut-utf8name.log	0	1	the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block
-U1-6b91edacbb/U1-napi-lib.log			
-U1-6b91edacbb/U1-red-NOPG.log	3	1	the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block
-U1-6b91edacbb/U1-red-PG.log	5	1	the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block
-U1-6b91edacbb/U1-revert-red.log	0	1	the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block
-attribution/1cbb948a85-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-attribution/1cbb948a85-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
-attribution/1cbb948a85-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-attribution/1cbb948a85-postgres-test_e2e_shadow-off-cost.test.ts.log	4	0	
-attribution/76ff565473-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-attribution/76ff565473-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
-attribution/76ff565473-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-attribution/76ff565473-postgres-test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy
-attribution/9f7deeca95-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-attribution/9f7deeca95-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
-attribution/9f7deeca95-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-attribution/9f7deeca95-postgres-test_e2e_shadow-off-cost.test.ts.log	4	0	
-attribution/b25f028624-pglite-test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-attribution/b25f028624-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
-attribution/b25f028624-postgres-test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-attribution/b25f028624-postgres-test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy
-cargo-clippy-merge2.log			
-cargo-test-merge2.log			
-cargo-test-merge3.log			
-engine-swap-kill-no-DATABASE_URL.log	10	0	
-gates-05a6724a52/function-size.log			
-gates-05a6724a52/master-preserved.log			
-gates-05a6724a52/module-size.log			
-gates-05a6724a52/postgres-lanes.log			
-gates-05a6724a52/raw-sql-ratchet.log			
-gates-05a6724a52/regen-all.log			
-gates-05a6724a52/rust-ci-evidence.log	12	0	
-gates-05a6724a52/store-boundary-tests.log	281	0	
-gates-05a6724a52/store-boundary.log			
-gates-05a6724a52/typecheck.log			
-gates-05a6724a52/verify.log			
-gates-1788c4fdfd/function-size.log			
-gates-1788c4fdfd/master-preserved.log			
-gates-1788c4fdfd/module-size.log			
-gates-1788c4fdfd/postgres-lanes.log			
-gates-1788c4fdfd/raw-sql-ratchet.log			
-gates-1788c4fdfd/regen-all.log			
-gates-1788c4fdfd/rust-ci-evidence.log	12	0	
-gates-1788c4fdfd/store-boundary-tests.log	281	0	
-gates-1788c4fdfd/store-boundary.log			
-gates-1788c4fdfd/typecheck.log			
-gates-1788c4fdfd/verify.log			
-gates-3ea98c82d3/function-size.log			
-gates-3ea98c82d3/master-preserved.log			
-gates-3ea98c82d3/module-size.log			
-gates-3ea98c82d3/postgres-lanes.log			
-gates-3ea98c82d3/raw-sql-ratchet.log			
-gates-3ea98c82d3/regen-all.log			
-gates-3ea98c82d3/rust-ci-evidence.log	12	0	
-gates-3ea98c82d3/store-boundary-tests.log	281	0	
-gates-3ea98c82d3/store-boundary.log			
-gates-3ea98c82d3/typecheck.log			
-gates-3ea98c82d3/verify.log			
-gates-67528366ef/function-size.log			
-gates-67528366ef/master-preserved.log			
-gates-67528366ef/module-size.log			
-gates-67528366ef/postgres-lanes.log			
-gates-67528366ef/raw-sql-ratchet.log			
-gates-67528366ef/regen-all.log			
-gates-67528366ef/rust-ci-evidence.log	12	0	
-gates-67528366ef/store-boundary-tests.log	281	0	
-gates-67528366ef/store-boundary.log			
-gates-67528366ef/typecheck.log			
-gates-67528366ef/verify.log			
-gates-7ae07b6f2c/function-size.log			
-gates-7ae07b6f2c/master-preserved.log			
-gates-7ae07b6f2c/module-size.log			
-gates-7ae07b6f2c/postgres-lanes.log			
-gates-7ae07b6f2c/raw-sql-ratchet.log			
-gates-7ae07b6f2c/regen-all.log			
-gates-7ae07b6f2c/rust-ci-evidence.log	12	0	
-gates-7ae07b6f2c/store-boundary-tests.log	281	0	
-gates-7ae07b6f2c/store-boundary.log			
-gates-7ae07b6f2c/typecheck.log			
-gates-7ae07b6f2c/verify.log			
-gates-a0184dcbd9/function-size.log			
-gates-a0184dcbd9/master-preserved.log			
-gates-a0184dcbd9/module-size.log			
-gates-a0184dcbd9/postgres-lanes.log			
-gates-a0184dcbd9/raw-sql-ratchet.log			
-gates-a0184dcbd9/regen-all.log			
-gates-a0184dcbd9/rust-ci-evidence.log	12	0	
-gates-a0184dcbd9/store-boundary-tests.log	281	0	
-gates-a0184dcbd9/store-boundary.log			
-gates-a0184dcbd9/typecheck.log			
-gates-a0184dcbd9/verify.log			
-lineage-floating-pg16/test_engine-parity_part5-lineage-closed-direct.test.ts.log	17	1	Part 5 global lineage closure [postgres] > (unnamed)
-merge4-c98482db0c/clippy-at-610b3f0543.log			
-merge4-c98482db0c/clippy-at-merge-c98482db0c.log			
-merge4-c98482db0c/gates/verify.log			
-merge4-c98482db0c/sweep/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-merge4-c98482db0c/sweep/test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy
-merge4-c98482db0c/sweep/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
-merge4-c98482db0c/sweep/test_engine-parity_carried-jobs-reads.test.ts.log	7	0	
-merge4-c98482db0c/sweep/test_engine-parity_derived-link-options.test.ts.log	11	0	
-merge4-c98482db0c/sweep/test_engine-parity_export-bytes.test.ts.log	2	0	
-merge4-c98482db0c/sweep/test_engine-parity_import-command.test.ts.log	9	0	
-merge4-c98482db0c/sweep/test_engine-parity_part5-lineage-closed-direct.test.ts.log	33	0	
-merge4-c98482db0c/sweep/test_engine-parity_part7-repair33-checkpoint.test.ts.log	1	0	
-merge4-c98482db0c/sweep/test_engine-parity_part7-repair33-replay.test.ts.log	1	0	
-merge4-c98482db0c/sweep/test_engine-parity_part7-repair33.test.ts.log	12	0	
-merge4-c98482db0c/sweep/test_engine-parity_part7b-integer-binds.test.ts.log	3	0	
-merge4-c98482db0c/sweep/test_engine-parity_part7b-review-a-pages.test.ts.log	2	0	
-merge4-c98482db0c/sweep/test_engine-parity_part7b-review-a-reads.test.ts.log	5	0	
-merge4-c98482db0c/sweep/test_engine-parity_part8-83-served.test.ts.log	8	0	
-merge4-c98482db0c/sweep/test_engine-parity_part8-84-served.test.ts.log	5	0	
-merge4-c98482db0c/sweep/test_engine-parity_rank-identity-members.test.ts.log	13	0	
-merge4-c98482db0c/sweep/test_engine-parity_take-trust-reads.test.ts.log	3	0	
-merge4-c98482db0c/sweep/test_engine-surface-coverage.test.ts.log	22	0	
-merge4-c98482db0c/sweep/test_engine-swap-cli.test.ts.log	63	0	
-merge4-c98482db0c/sweep/test_engine-swap-collation-report.test.ts.log	9	0	
-merge4-c98482db0c/sweep/test_fix-wave-5-integration.test.ts.log	8	0	
-merge4-c98482db0c/sweep/test_part5-rule409-reachable-guards.test.ts.PRODUCT-ENV.log	2	0	
-merge4-c98482db0c/sweep/test_part5-rule409-reachable-guards.test.ts.log	0	1	
-merge4-c98482db0c/sweep/test_part5-rule409-surface-absence.test.ts.log	2	0	
-merge4-c98482db0c/sweep/test_part7-repair33-caller-bytes.test.ts.log	13	0	
-merge4-c98482db0c/sweep/test_postgres-rls-scope-inventory.test.ts.log	1	0	
-merge4-c98482db0c/sweep/test_repair-explicit-only.test.ts.log	10	0	
-merge4-c98482db0c/sweep/test_repair-lost-fence-rows.test.ts.log	48	0	
-merge4-c98482db0c/sweep/test_rust-engine-store-boundaries.test.ts.log	281	0	
-merge4-c98482db0c/sweep/test_rust-engine-store-corrupt-fanout.test.ts.log	1	0	
-merge4-c98482db0c/sweep/test_rust-owner-ipc-orphans.test.ts.log	21	0	
-merge4-c98482db0c/sweep/test_same-statements-helper.test.ts.log	4	0	
-merge4-c98482db0c/sweep/test_takes-reservation-callers.test.ts.log	1	0	
-merge5-0d9d72a61e/clippy-m5.log			
-merge5-0d9d72a61e/gates/function-size.log			
-merge5-0d9d72a61e/gates/master-preserved.log			
-merge5-0d9d72a61e/gates/module-size.log			
-merge5-0d9d72a61e/gates/postgres-lanes.log			
-merge5-0d9d72a61e/gates/raw-sql-ratchet.log			
-merge5-0d9d72a61e/gates/regen-all.log			
-merge5-0d9d72a61e/gates/rust-ci-evidence.log	12	0	
-merge5-0d9d72a61e/gates/store-boundary-tests.log	281	0	
-merge5-0d9d72a61e/gates/store-boundary.log			
-merge5-0d9d72a61e/gates/typecheck.log			
-merge5-0d9d72a61e/gates/verify.log			
-merge5-0d9d72a61e/napi-m5.log			
-merge5-0d9d72a61e/regen-m5.log			
-merge5-0d9d72a61e/soc-glibc241.log	4	0	
-merge5-0d9d72a61e/soc-nopg.log	0	0	
-merge5-0d9d72a61e/soc-pglite.log	4	0	
-merge5-0d9d72a61e/sweep/lane0-port5452/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-parity_derived-link-options.test.ts.log	11	0	
-merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-parity_part7-repair33-checkpoint.test.ts.log	1	0	
-merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-parity_part7b-review-a-pages.test.ts.log	2	0	
-merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-parity_rank-identity-members.test.ts.log	13	0	
-merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-swap-cli.test.ts.log	63	0	
-merge5-0d9d72a61e/sweep/lane0-port5452/test_part5-rule409-reachable-guards.test.ts.log	2	0	
-merge5-0d9d72a61e/sweep/lane0-port5452/test_repair-explicit-only.test.ts.log	10	0	
-merge5-0d9d72a61e/sweep/lane0-port5452/test_rust-engine-store-boundaries.test.ts.log	281	0	
-merge5-0d9d72a61e/sweep/lane0-port5452/test_same-statements-helper.test.ts.log	4	0	
-merge5-0d9d72a61e/sweep/lane1-port5453/test_e2e_shadow-off-cost.test.ts.log	4	0	
-merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-parity_export-bytes.test.ts.log	2	0	
-merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-parity_part7-repair33-replay.test.ts.log	1	0	
-merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-parity_part7b-review-a-reads.test.ts.log	5	0	
-merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-parity_shared-skill-members.test.ts.log	20	0	
-merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-swap-collation-report.test.ts.log	9	0	
-merge5-0d9d72a61e/sweep/lane1-port5453/test_part5-rule409-surface-absence.test.ts.log	2	0	
-merge5-0d9d72a61e/sweep/lane1-port5453/test_repair-lost-fence-rows.test.ts.log	48	0	
-merge5-0d9d72a61e/sweep/lane1-port5453/test_rust-engine-store-corrupt-fanout.test.ts.log	1	0	
-merge5-0d9d72a61e/sweep/lane1-port5453/test_shadow-follow-seal.test.ts.log	108	0	
-merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
-merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_import-command.test.ts.log	9	0	
-merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_part7-repair33.test.ts.log	12	0	
-merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_part8-83-served.test.ts.log	8	0	
-merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_take-trust-reads.test.ts.log	3	0	
-merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-swap-failback.test.ts.log	32	0	
-merge5-0d9d72a61e/sweep/lane2-port5454/test_part7-repair33-caller-bytes.test.ts.log	13	0	
-merge5-0d9d72a61e/sweep/lane2-port5454/test_rust-arm-harness.test.ts.log	13	0	
-merge5-0d9d72a61e/sweep/lane2-port5454/test_rust-owner-ipc-orphans.test.ts.log	21	0	
-merge5-0d9d72a61e/sweep/lane2-port5454/test_takes-reservation-callers.test.ts.log	1	0	
-merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-parity_carried-jobs-reads.test.ts.log	7	0	
-merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-parity_part5-lineage-closed-direct.test.ts.log	33	0	
-merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-parity_part7b-integer-binds.test.ts.log	3	0	
-merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-parity_part8-84-served.test.ts.log	5	0	
-merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-surface-coverage.test.ts.log	22	0	
-merge5-0d9d72a61e/sweep/lane3-port5455/test_fix-wave-5-integration.test.ts.log	8	0	
-merge5-0d9d72a61e/sweep/lane3-port5455/test_postgres-rls-scope-inventory.test.ts.log	1	0	
-merge5-0d9d72a61e/sweep/lane3-port5455/test_rust-engine-special-json-members.test.ts.log	6	0	
-merge5-0d9d72a61e/sweep/lane3-port5455/test_rust-owner-ipc.test.ts.log	50	0	
-merge6-88ec08ffa2/MERGE6.log			
-merge6-88ec08ffa2/boundary-m6.log			
-merge6-88ec08ffa2/clippy-m6.log			
-merge6-88ec08ffa2/gates/function-size.log			
-merge6-88ec08ffa2/gates/master-preserved.log			
-merge6-88ec08ffa2/gates/module-size.log			
-merge6-88ec08ffa2/gates/postgres-lanes.log			
-merge6-88ec08ffa2/gates/raw-sql-ratchet.log			
-merge6-88ec08ffa2/gates/regen-all.log			
-merge6-88ec08ffa2/gates/rust-ci-evidence.log	12	0	
-merge6-88ec08ffa2/gates/store-boundary-tests.log	281	0	
-merge6-88ec08ffa2/gates/store-boundary.log			
-merge6-88ec08ffa2/gates/typecheck.log			
-merge6-88ec08ffa2/gates/verify.log			
-merge6-88ec08ffa2/napi-m6.log			
-merge6-88ec08ffa2/regen-m6.log			
-merge6-88ec08ffa2/sweep/lane0-port5452/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
-merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_import-command.test.ts.log	9	0	
-merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_part7-repair33.test.ts.log	12	0	
-merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_part8-83-served.test.ts.log	8	0	
-merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_take-trust-reads.test.ts.log	3	0	
-merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-swap-failback.test.ts.log	32	0	
-merge6-88ec08ffa2/sweep/lane0-port5452/test_part5-rule409-surface-absence.test.ts.log	2	0	
-merge6-88ec08ffa2/sweep/lane0-port5452/test_postgres-rls-scope-inventory.test.ts.log	1	0	
-merge6-88ec08ffa2/sweep/lane0-port5452/test_rust-engine-special-json-members.test.ts.log	6	0	
-merge6-88ec08ffa2/sweep/lane0-port5452/test_rust-owner-ipc.test.ts.log	50	0	
-merge6-88ec08ffa2/sweep/lane0-port5452/test_takes-reservation-callers.test.ts.log	1	0	
-merge6-88ec08ffa2/sweep/lane1-port5453/test_e2e_shadow-off-cost.test.ts.log	4	0	
-merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-parity_carried-jobs-reads.test.ts.log	7	0	
-merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-parity_part5-lineage-closed-direct.test.ts.log	33	0	
-merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-parity_part7b-integer-binds.test.ts.log	3	0	
-merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-parity_part8-84-served.test.ts.log	5	0	
-merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-surface-coverage.test.ts.log	22	0	
-merge6-88ec08ffa2/sweep/lane1-port5453/test_fix-wave-5-integration.test.ts.log	8	0	
-merge6-88ec08ffa2/sweep/lane1-port5453/test_part7-repair33-caller-bytes.test.ts.log	13	0	
-merge6-88ec08ffa2/sweep/lane1-port5453/test_repair-explicit-only.test.ts.log	10	0	
-merge6-88ec08ffa2/sweep/lane1-port5453/test_rust-engine-store-boundaries.test.ts.log	281	0	
-merge6-88ec08ffa2/sweep/lane1-port5453/test_same-statements-helper.test.ts.log	4	0	
-merge6-88ec08ffa2/sweep/lane1-port5453/test_typed-preparation-read-members.test.ts.log	35	0	
-merge6-88ec08ffa2/sweep/lane2-port5454/test_e2e_typed-preparation-reads-deadline-postgres.test.ts.log	9	0	
-merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-parity_derived-link-options.test.ts.log	11	0	
-merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-parity_part7-repair33-checkpoint.test.ts.log	1	0	
-merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-parity_part7b-review-a-pages.test.ts.log	2	0	
-merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-parity_rank-identity-members.test.ts.log	13	0	
-merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-swap-cli.test.ts.log	63	0	
-merge6-88ec08ffa2/sweep/lane2-port5454/test_n3-typed-read-guards.test.ts.log	24	0	
-merge6-88ec08ffa2/sweep/lane2-port5454/test_persistence-bounded-reads.test.ts.log	6	0	
-merge6-88ec08ffa2/sweep/lane2-port5454/test_repair-lost-fence-rows.test.ts.log	48	0	
-merge6-88ec08ffa2/sweep/lane2-port5454/test_rust-engine-store-corrupt-fanout.test.ts.log	1	0	
-merge6-88ec08ffa2/sweep/lane2-port5454/test_shadow-follow-seal.test.ts.log	108	0	
-merge6-88ec08ffa2/sweep/lane3-port5455/test_e2e_typed-preparation-reads-guard-postgres.test.ts.log	48	0	
-merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-parity_export-bytes.test.ts.log	2	0	
-merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-parity_part7-repair33-replay.test.ts.log	1	0	
-merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-parity_part7b-review-a-reads.test.ts.log	5	0	
-merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-parity_shared-skill-members.test.ts.log	20	0	
-merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-swap-collation-report.test.ts.log	9	0	
-merge6-88ec08ffa2/sweep/lane3-port5455/test_part5-rule409-reachable-guards.test.ts.log	2	0	
-merge6-88ec08ffa2/sweep/lane3-port5455/test_persistence-preparation-memo-rule.test.ts.log	1	0	
-merge6-88ec08ffa2/sweep/lane3-port5455/test_rust-arm-harness.test.ts.log	13	0	
-merge6-88ec08ffa2/sweep/lane3-port5455/test_rust-owner-ipc-orphans.test.ts.log	21	0	
-merge6-88ec08ffa2/sweep/lane3-port5455/test_shadow-off-cost.test.ts.log	4	0	
-merge7-cdc650b99d/MERGE7.log			
-merge7-cdc650b99d/boundary-m7.log			
-merge7-cdc650b99d/clippy-m7.log			
-merge7-cdc650b99d/gates/function-size.log			
-merge7-cdc650b99d/gates/master-preserved.log			
-merge7-cdc650b99d/gates/module-size.log			
-merge7-cdc650b99d/gates/postgres-lanes.log			
-merge7-cdc650b99d/gates/raw-sql-ratchet.log			
-merge7-cdc650b99d/gates/regen-all.log			
-merge7-cdc650b99d/gates/rust-ci-evidence.log	12	0	
-merge7-cdc650b99d/gates/store-boundary-tests.log	281	0	
-merge7-cdc650b99d/gates/store-boundary.log			
-merge7-cdc650b99d/gates/typecheck.log			
-merge7-cdc650b99d/gates/verify.log			
-merge7-cdc650b99d/napi-m7.log			
-merge7-cdc650b99d/plugin-m7.log			
-merge7-cdc650b99d/rawsql-m7.log			
-merge7-cdc650b99d/regen-m7.log			
-merge7-cdc650b99d/sweep/lane0-port5452/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-merge7-cdc650b99d/sweep/lane0-port5452/test_e2e_typed-preparation-reads-guard-postgres.test.ts.log	48	0	
-merge7-cdc650b99d/sweep/lane0-port5452/test_engine-parity_export-bytes.test.ts.log	2	0	
-merge7-cdc650b99d/sweep/lane0-port5452/test_engine-parity_part7-repair33-replay.test.ts.log	1	0	
-merge7-cdc650b99d/sweep/lane0-port5452/test_engine-parity_part7b-review-a-reads.test.ts.log	5	0	
-merge7-cdc650b99d/sweep/lane0-port5452/test_engine-parity_shared-skill-members.test.ts.log	20	0	
-merge7-cdc650b99d/sweep/lane0-port5452/test_engine-swap-collation-report.test.ts.log	9	0	
-merge7-cdc650b99d/sweep/lane0-port5452/test_n3-typed-read-guards.test.ts.log	24	0	
-merge7-cdc650b99d/sweep/lane0-port5452/test_persistence-bounded-reads.test.ts.log	6	0	
-merge7-cdc650b99d/sweep/lane0-port5452/test_repair-lost-fence-rows.test.ts.log	48	0	
-merge7-cdc650b99d/sweep/lane0-port5452/test_rust-engine-store-corrupt-fanout.test.ts.log	1	0	
-merge7-cdc650b99d/sweep/lane0-port5452/test_shadow-follow-seal.test.ts.log	108	0	
-merge7-cdc650b99d/sweep/lane1-port5453/test_doctor.test.ts.log	105	0	
-merge7-cdc650b99d/sweep/lane1-port5453/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
-merge7-cdc650b99d/sweep/lane1-port5453/test_engine-parity_import-command.test.ts.log	9	0	
-merge7-cdc650b99d/sweep/lane1-port5453/test_engine-parity_part7-repair33.test.ts.log	12	0	
-merge7-cdc650b99d/sweep/lane1-port5453/test_engine-parity_part8-83-served.test.ts.log	8	0	
-merge7-cdc650b99d/sweep/lane1-port5453/test_engine-parity_take-trust-reads.test.ts.log	3	0	
-merge7-cdc650b99d/sweep/lane1-port5453/test_engine-swap-failback.test.ts.log	32	0	
-merge7-cdc650b99d/sweep/lane1-port5453/test_part5-rule409-reachable-guards.test.ts.log	2	0	
-merge7-cdc650b99d/sweep/lane1-port5453/test_persistence-preparation-memo-rule.test.ts.log	1	0	
-merge7-cdc650b99d/sweep/lane1-port5453/test_rust-arm-harness.test.ts.log	13	0	
-merge7-cdc650b99d/sweep/lane1-port5453/test_rust-owner-ipc-orphans.test.ts.log	21	0	
-merge7-cdc650b99d/sweep/lane1-port5453/test_shadow-off-cost.test.ts.log	4	0	
-merge7-cdc650b99d/sweep/lane2-port5454/test_e2e_shadow-off-cost.test.ts.log	4	0	
-merge7-cdc650b99d/sweep/lane2-port5454/test_engine-parity_carried-jobs-reads.test.ts.log	7	0	
-merge7-cdc650b99d/sweep/lane2-port5454/test_engine-parity_part5-lineage-closed-direct.test.ts.log	33	0	
-merge7-cdc650b99d/sweep/lane2-port5454/test_engine-parity_part7b-integer-binds.test.ts.log	3	0	
-merge7-cdc650b99d/sweep/lane2-port5454/test_engine-parity_part8-84-served.test.ts.log	5	0	
-merge7-cdc650b99d/sweep/lane2-port5454/test_engine-surface-coverage.test.ts.log	22	0	
-merge7-cdc650b99d/sweep/lane2-port5454/test_fix-wave-5-integration.test.ts.log	8	0	
-merge7-cdc650b99d/sweep/lane2-port5454/test_part5-rule409-surface-absence.test.ts.log	2	0	
-merge7-cdc650b99d/sweep/lane2-port5454/test_postgres-rls-scope-inventory.test.ts.log	1	0	
-merge7-cdc650b99d/sweep/lane2-port5454/test_rust-engine-special-json-members.test.ts.log	6	0	
-merge7-cdc650b99d/sweep/lane2-port5454/test_rust-owner-ipc.test.ts.log	50	0	
-merge7-cdc650b99d/sweep/lane2-port5454/test_takes-reservation-callers.test.ts.log	1	0	
-merge7-cdc650b99d/sweep/lane3-port5455/test_e2e_typed-preparation-reads-deadline-postgres.test.ts.log	9	0	
-merge7-cdc650b99d/sweep/lane3-port5455/test_engine-parity_derived-link-options.test.ts.log	11	0	
-merge7-cdc650b99d/sweep/lane3-port5455/test_engine-parity_part7-repair33-checkpoint.test.ts.log	1	0	
-merge7-cdc650b99d/sweep/lane3-port5455/test_engine-parity_part7b-review-a-pages.test.ts.log	2	0	
-merge7-cdc650b99d/sweep/lane3-port5455/test_engine-parity_rank-identity-members.test.ts.log	13	0	
-merge7-cdc650b99d/sweep/lane3-port5455/test_engine-swap-cli.test.ts.log	63	0	
-merge7-cdc650b99d/sweep/lane3-port5455/test_managed-pause-held-on-engine.test.ts.log	3	0	
-merge7-cdc650b99d/sweep/lane3-port5455/test_part7-repair33-caller-bytes.test.ts.log	13	0	
-merge7-cdc650b99d/sweep/lane3-port5455/test_repair-explicit-only.test.ts.log	10	0	
-merge7-cdc650b99d/sweep/lane3-port5455/test_rust-engine-store-boundaries.test.ts.log	281	0	
-merge7-cdc650b99d/sweep/lane3-port5455/test_same-statements-helper.test.ts.log	4	0	
-merge7-cdc650b99d/sweep/lane3-port5455/test_typed-preparation-read-members.test.ts.log	35	0	
-sweep-merge2/test_attendance-retrieval.test.ts.log	389	0	
-sweep-merge2/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-sweep-merge2/test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy
-sweep-merge2/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
-sweep-merge2/test_engine-parity_chunk-safe-fence.test.ts.log	5	0	
-sweep-merge2/test_engine-parity_derived-link-options.test.ts.log	11	0	
-sweep-merge2/test_engine-parity_edge-inputs.test.ts.log	39	0	
-sweep-merge2/test_engine-parity_export-bytes.test.ts.log	2	0	
-sweep-merge2/test_engine-parity_import-command.test.ts.log	9	0	
-sweep-merge2/test_engine-parity_link-evidence-direct.test.ts.log	19	0	
-sweep-merge2/test_engine-parity_link-refresh.test.ts.log	12	0	
-sweep-merge2/test_engine-parity_links.test.ts.log	26	0	
-sweep-merge2/test_engine-parity_part7-repair33.test.ts.log	12	0	
-sweep-merge2/test_engine-parity_wanted-links.test.ts.log	5	0	
-sweep-merge2/test_engine-swap-cli.test.ts.log	60	2	the swap report names each write type criterion 5 does not compare > the named loss names every page and link write that is not a pilot write, and no other
-sweep-merge2/test_extract-endpoint-revision.serial.test.ts.log	27	0	
-sweep-merge2/test_link-cross-source.test.ts.log	28	0	
-sweep-merge2/test_mcp-backup-nag.serial.test.ts.log	14	0	
-sweep-merge2/test_migrate-engine-uppercase-slug-11326.test.ts.log	5	0	
-sweep-merge2/test_part7-repair33-caller-bytes.test.ts.log	11	2	facts-rehome repair rechecks the candidate then invokes its typed move
-sweep-merge2/test_persistence-sync-company.serial.test.ts.log	11	0	
-sweep-merge2/test_postgres-rls-scope-inventory.test.ts.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory
-sweep-merge2/test_pregate-allowlist-cache-keys.test.ts.log	55	0	
-sweep-merge2/test_rust-owner-ipc-confirming-reads.test.ts.log	17	0	
-sweep-merge2/test_rust-owner-ipc-orphans.test.ts.log	21	0	
-sweep-merge3-pinned-pg16/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope
-sweep-merge3-pinned-pg16/test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy
-sweep-merge3-pinned-pg16/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
-sweep-merge3-pinned-pg16/test_engine-parity_carried-jobs-reads.test.ts.log	7	0	
-sweep-merge3-pinned-pg16/test_engine-parity_derived-link-options.test.ts.log	11	0	
-sweep-merge3-pinned-pg16/test_engine-parity_export-bytes.test.ts.log	2	0	
-sweep-merge3-pinned-pg16/test_engine-parity_import-command.test.ts.log	9	0	
-sweep-merge3-pinned-pg16/test_engine-parity_part5-lineage-closed-direct.test.ts.log	33	0	
-sweep-merge3-pinned-pg16/test_engine-parity_rank-identity-members.test.ts.log	13	0	
-sweep-merge3-pinned-pg16/test_engine-surface-coverage.test.ts.log	22	0	
-sweep-merge3-pinned-pg16/test_engine-swap-cli.test.ts.log	60	2	the swap report names each write type criterion 5 does not compare > the named loss names every page and link write that is not a pilot write, and no other
-sweep-merge3-pinned-pg16/test_engine-swap-collation-report.test.ts.log	9	0	
-sweep-merge3-pinned-pg16/test_part5-rule409-surface-absence.test.ts.log	2	0	
-sweep-merge3-pinned-pg16/test_part7-repair33-caller-bytes.test.ts.log	11	2	facts-rehome repair rechecks the candidate then invokes its typed move
-sweep-merge3-pinned-pg16/test_postgres-rls-scope-inventory.test.ts.log	1	0	
-sweep-merge3-pinned-pg16/test_rust-owner-ipc-orphans.test.ts.log	21	0	
+path	bytes
+C1-export-bytes-cli-pin-green.log	2345
+C1-export-bytes-revert-red-exit2.log	3610
+C1-export-bytes-revert-red-message.log	4035
+C2-advice-after.tsv	164190
+C2-advice-before.tsv	164190
+C2-notes-readers-grep.txt	1810
+CONFLICTS-merge1-05a6724a52.tsv	1156
+CONFLICTS-merge2-c8947fcf81.tsv	131
+CONFLICTS-merge3-67528366ef.tsv	504
+CONFLICTS-merge4-c98482db0c.tsv	1148
+CONFLICTS-merge5-0d9d72a61e.tsv	191
+CONFLICTS-merge6-88ec08ffa2.tsv	646
+CONFLICTS-merge7-cdc650b99d.tsv	1194
+MERGE-caller-typed-reads-green.log	2151
+MERGE-caller-typed-reads-red.log	3000
+MERGE-caller-typed-reads-revert-red.log	2974
+MERGE-export-bytes-green.log	2345
+MERGE-export-bytes-red.log	2073
+MERGE-owner-ipc-orphans-green.log	4029
+MERGE-owner-ipc-orphans-red.log	7036
+MERGE-owner-ipc-orphans-revert-red.log	7652
+MERGE1-05a6724a52-merge.log	2300
+MERGE2-c8947fcf81-merge.log	1544
+MERGE3-67528366ef-merge.log	1418
+MF-admin-clients-order-green.log	1483
+MF-admin-clients-order-red.log	7047
+MF-admin-clients-order-revert-red.log	7047
+MF-collation-site-green.log	1535
+MF-collation-site-red.log	2401
+MF-collation-site-revert-red-collate-c.log	2516
+RLS-inventory-green-part8-e046d2830d.log	261
+RLS-inventory-green.log	261
+RLS-inventory-red-b25f028624.log	8508
+RLS-inventory-red-head.log	8532
+U1-6b91edacbb/U1-NOPG-engine-swap-failback.log	4686
+U1-6b91edacbb/U1-NOPG-rust-owner-ipc.log	10506
+U1-6b91edacbb/U1-NOPG-shadow-follow-seal.log	20075
+U1-6b91edacbb/U1-PG-engine-swap-failback.log	9833
+U1-6b91edacbb/U1-PG-rust-owner-ipc.log	10507
+U1-6b91edacbb/U1-PG-shadow-follow-seal.log	20074
+U1-6b91edacbb/U1-green-NOPG.log	902
+U1-6b91edacbb/U1-green-PG.log	1359
+U1-6b91edacbb/U1-green-pin.log	344
+U1-6b91edacbb/U1-mut-extra-unsafe.log	1097
+U1-6b91edacbb/U1-mut-rawsys.log	1100
+U1-6b91edacbb/U1-mut-utf8name.log	4302
+U1-6b91edacbb/U1-napi-lib.log	3389
+U1-6b91edacbb/U1-red-NOPG.log	1861
+U1-6b91edacbb/U1-red-PG.log	2318
+U1-6b91edacbb/U1-revert-red.log	1303
+U1-6b91edacbb/own_json.after.rs.txt	5110
+U1-6b91edacbb/own_json.before.rs.txt	6422
+WAITS-p9-3.md	2597
+attribution/1cbb948a85-pglite-test_cli-contract.test.ts.log	8162
+attribution/1cbb948a85-pglite-test_e2e_shadow-off-cost.test.ts.log	681
+attribution/1cbb948a85-postgres-test_cli-contract.test.ts.log	8162
+attribution/1cbb948a85-postgres-test_e2e_shadow-off-cost.test.ts.log	2754
+attribution/76ff565473-pglite-test_cli-contract.test.ts.log	8162
+attribution/76ff565473-pglite-test_e2e_shadow-off-cost.test.ts.log	681
+attribution/76ff565473-postgres-test_cli-contract.test.ts.log	8162
+attribution/76ff565473-postgres-test_e2e_shadow-off-cost.test.ts.log	4257
+attribution/9f7deeca95-pglite-test_cli-contract.test.ts.log	8163
+attribution/9f7deeca95-pglite-test_e2e_shadow-off-cost.test.ts.log	681
+attribution/9f7deeca95-postgres-test_cli-contract.test.ts.log	8162
+attribution/9f7deeca95-postgres-test_e2e_shadow-off-cost.test.ts.log	4719
+attribution/b25f028624-pglite-test_cli-contract.test.ts.log	6332
+attribution/b25f028624-pglite-test_e2e_shadow-off-cost.test.ts.log	681
+attribution/b25f028624-postgres-test_cli-contract.test.ts.log	6332
+attribution/b25f028624-postgres-test_e2e_shadow-off-cost.test.ts.log	2476
+attribution/summary.tsv	2096
+b1-4d5be9199d/ck/all3-red-try.log	3117
+b1-4d5be9199d/ck/build.log	454
+b1-4d5be9199d/ck/cargo-chunks-try.log	2498
+b1-4d5be9199d/ck/chunks.rs.full	102666
+b1-4d5be9199d/ck/chunks.rs.item3	100436
+b1-4d5be9199d/ck/chunks.test.full.ts	43823
+b1-4d5be9199d/ck/chunks.test.item3.ts	41691
+b1-4d5be9199d/ck/ck2-build-rr3.log	458
+b1-4d5be9199d/ck/ck2-build3.log	458
+b1-4d5be9199d/ck/ck2-build4.log	458
+b1-4d5be9199d/ck/ck2-cargo3.log	275731
+b1-4d5be9199d/ck/ck2-cargo4.log	375514
+b1-4d5be9199d/ck/ck2-clippy3.log	304
+b1-4d5be9199d/ck/ck2-clippy4.log	229
+b1-4d5be9199d/ck/ck2-green3.log	13734
+b1-4d5be9199d/ck/ck2-green4.log	13895
+b1-4d5be9199d/ck/ck2-red3.log	5554
+b1-4d5be9199d/ck/ck2-red4.log	5805
+b1-4d5be9199d/ck/ck2-revertred3.log	3951
+b1-4d5be9199d/ck/ck2-revertred4.log	4235
+b1-4d5be9199d/ck/clippy.log	301
+b1-4d5be9199d/ck/cov3.log	57
+b1-4d5be9199d/ck/dyn-step0.log	544200
+b1-4d5be9199d/ck/fix-chunks.diff	9835
+b1-4d5be9199d/ck/fmt.log	0
+b1-4d5be9199d/ck/key-registry-baseline.log	2378
+b1-4d5be9199d/ck/pg-try.log	809
+b1-4d5be9199d/ck/pglite-try.log	643
+b1-4d5be9199d/ck/rawsql-baseline-addon.log	3041
+b1-4d5be9199d/ck/red-all3.log	5259
+b1-4d5be9199d/ck/run.sh	416
+b1-4d5be9199d/ck/wt2.log	2868
+b1-4d5be9199d/fb/base-serial-run-pg.log	751
+b1-4d5be9199d/fb/base-serial-run.log	7304
+b1-4d5be9199d/fb/chk-engine-kind-branches.log	131
+b1-4d5be9199d/fb/chk-engine-raw-sql-ratchet.log	158
+b1-4d5be9199d/fb/chk-engine-sql-brands.log	69
+b1-4d5be9199d/fb/chk-engine-sql-dynamic.log	83
+b1-4d5be9199d/fb/chk-engine-sql-ratchet.log	114
+b1-4d5be9199d/fb/chk-function-size.log	191
+b1-4d5be9199d/fb/chk-layering.log	123
+b1-4d5be9199d/fb/chk-module-size.log	132
+b1-4d5be9199d/fb/chk-silent-read-catches.log	177
+b1-4d5be9199d/fb/chk3-engine-raw-sql-ratchet.log	158
+b1-4d5be9199d/fb/chk3-engine-sql-brands.log	69
+b1-4d5be9199d/fb/chk3-engine-sql-dynamic.log	83
+b1-4d5be9199d/fb/chk3-engine-sql-ratchet.log	114
+b1-4d5be9199d/fb/chk3-function-size.log	191
+b1-4d5be9199d/fb/chk3-layering.log	123
+b1-4d5be9199d/fb/chk3-module-size.log	132
+b1-4d5be9199d/fb/env.txt	169
+b1-4d5be9199d/fb/final-failback-pg.log	15673
+b1-4d5be9199d/fb/final-serial-run-pg.log	751
+b1-4d5be9199d/fb/final-serial-run.log	7739
+b1-4d5be9199d/fb/final-status-after-revert.txt	0
+b1-4d5be9199d/fb/final.done	5
+b1-4d5be9199d/fb/final.sh	626
+b1-4d5be9199d/fb/item2-green-pglite.log	7624
+b1-4d5be9199d/fb/item2-green.log	14249
+b1-4d5be9199d/fb/item2-red.log	12573
+b1-4d5be9199d/fb/item2-revertred.log	12571
+b1-4d5be9199d/fb/item3-green.log	14992
+b1-4d5be9199d/fb/item3-red.log	13061
+b1-4d5be9199d/fb/item3-revertred.log	13061
+b1-4d5be9199d/fb/item4-check-engine-raw-sql-ratchet.log	158
+b1-4d5be9199d/fb/item4-check-engine-sql-brands.log	69
+b1-4d5be9199d/fb/item4-check-engine-sql-dynamic.log	83
+b1-4d5be9199d/fb/item4-check-engine-sql-ratchet.log	114
+b1-4d5be9199d/fb/item4-check-function-size.log	191
+b1-4d5be9199d/fb/item4-check-layering.log	123
+b1-4d5be9199d/fb/item4-check-module-size.log	132
+b1-4d5be9199d/fb/item4-green.log	15665
+b1-4d5be9199d/fb/item4-red.log	13609
+b1-4d5be9199d/fb/item4-revertred.log	13614
+b1-4d5be9199d/fb/item4-typecheck.log	237
+b1-4d5be9199d/fb/item5-probe.log	602
+b1-4d5be9199d/fb/item5-red-at-cdc650b99d.log	1218
+b1-4d5be9199d/fb/item6-base.log	494
+b1-4d5be9199d/fb/item6-head.log	491
+b1-4d5be9199d/fb/mig09-green.log	2378
+b1-4d5be9199d/fb/mig09-red.log	5337
+b1-4d5be9199d/fb/mig09-revertred.log	5334
+b1-4d5be9199d/fb/mkprobe.py	1488
+b1-4d5be9199d/fb/probe.ts	1059
+b1-4d5be9199d/fb/run.sh	649
+b1-4d5be9199d/fb/typecheck-final.log	163
+b1-4d5be9199d/fb/typecheck3.log	156
+b1-4d5be9199d/int/NOPG-chunks.test.log	2900
+b1-4d5be9199d/int/NOPG-coverage.test.log	1493
+b1-4d5be9199d/int/NOPG-engine-swap-cli.test.log	9267
+b1-4d5be9199d/int/NOPG-engine-swap-failback-cli.test.log	1584
+b1-4d5be9199d/int/NOPG-engine-swap-failback-sequence.test.log	1234
+b1-4d5be9199d/int/NOPG-engine-swap-failback.test.log	5680
+b1-4d5be9199d/int/NOPG-engine-swap-run-postgres.serial.test.log	585
+b1-4d5be9199d/int/NOPG-engine-swap-run.serial.test.log	7731
+b1-4d5be9199d/int/NOPG-shadow-rechunk-chunk-ids.test.log	334
+b1-4d5be9199d/int/PG-chunks.test.log	3068
+b1-4d5be9199d/int/PG-coverage.test.log	1493
+b1-4d5be9199d/int/PG-engine-swap-cli.test.log	9267
+b1-4d5be9199d/int/PG-engine-swap-failback-cli.test.log	1584
+b1-4d5be9199d/int/PG-engine-swap-failback-sequence.test.log	2371
+b1-4d5be9199d/int/PG-engine-swap-failback.test.log	11906
+b1-4d5be9199d/int/PG-engine-swap-run-postgres.serial.test.log	743
+b1-4d5be9199d/int/PG-engine-swap-run.serial.test.log	7733
+b1-4d5be9199d/int/PG-shadow-rechunk-chunk-ids.test.log	334
+b1-4d5be9199d/int/boundary2.log	29272
+b1-4d5be9199d/int/build.log	494
+b1-4d5be9199d/int/clippy.log	247
+b1-4d5be9199d/int/edges.tsv	92884
+b1-4d5be9199d/int/fmt.log	0
+b1-4d5be9199d/int/gates/function-size.log	191
+b1-4d5be9199d/int/gates/gates.tsv	176
+b1-4d5be9199d/int/gates/master-preserved.log	78
+b1-4d5be9199d/int/gates/module-size.log	132
+b1-4d5be9199d/int/gates/postgres-lanes.log	161
+b1-4d5be9199d/int/gates/raw-sql-ratchet.log	158
+b1-4d5be9199d/int/gates/regen-all.log	565
+b1-4d5be9199d/int/gates/rust-ci-evidence.log	1149
+b1-4d5be9199d/int/gates/store-boundary-tests.log	142054
+b1-4d5be9199d/int/gates/store-boundary.log	63
+b1-4d5be9199d/int/gates/typecheck.log	156
+b1-4d5be9199d/int/gates/verify.log	2432
+b1-4d5be9199d/int/gates2/function-size.log	191
+b1-4d5be9199d/int/gates2/gates.tsv	176
+b1-4d5be9199d/int/gates2/master-preserved.log	78
+b1-4d5be9199d/int/gates2/module-size.log	132
+b1-4d5be9199d/int/gates2/postgres-lanes.log	161
+b1-4d5be9199d/int/gates2/raw-sql-ratchet.log	158
+b1-4d5be9199d/int/gates2/regen-all.log	88
+b1-4d5be9199d/int/gates2/rust-ci-evidence.log	1152
+b1-4d5be9199d/int/gates2/store-boundary-tests.log	29271
+b1-4d5be9199d/int/gates2/store-boundary.log	63
+b1-4d5be9199d/int/gates2/typecheck.log	156
+b1-4d5be9199d/int/gates2/verify.log	646
+b1-4d5be9199d/int/napi.log	3478
+b1-4d5be9199d/reds/395-3arms.log	3168
+b1-4d5be9199d/reds/395-error-text.log	853
+b1-4d5be9199d/reds/395-sql-arms.log	2419
+b1-4d5be9199d/reds/413-owner-ipc-with-proposed-advice.log	638
+b1-4d5be9199d/reds/413-owner-ipc.log	3388
+b1-4d5be9199d/reds/413-parity-3arms.log	3098
+b1-4d5be9199d/reds/413-parity-pglite.log	1958
+b1-4d5be9199d/reds/413-parity-sql-arms.log	2141
+b1-4d5be9199d/reds/coverage-write.log	57
+b1-4d5be9199d/reds/env-rust.sh	276
+b1-4d5be9199d/reds/msg395.txt	1575
+b1-4d5be9199d/reds/msg413.txt	1542
+b1-4d5be9199d/reds/rust-build.log	462
+b1-4d5be9199d/reds/tsc-1.log	804
+b1-4d5be9199d/reds/typecheck-1.log	163
+b1-4d5be9199d/reds/typecheck-2.log	163
+cargo-clippy-merge2.log	247
+cargo-test-merge2.log	3478
+cargo-test-merge3.log	3303
+engine-swap-kill-no-DATABASE_URL.log	2260
+gates-05a6724a52/function-size.log	191
+gates-05a6724a52/gates.tsv	176
+gates-05a6724a52/master-preserved.log	78
+gates-05a6724a52/module-size.log	132
+gates-05a6724a52/postgres-lanes.log	161
+gates-05a6724a52/raw-sql-ratchet.log	158
+gates-05a6724a52/regen-all.log	88
+gates-05a6724a52/rust-ci-evidence.log	1152
+gates-05a6724a52/store-boundary-tests.log	29275
+gates-05a6724a52/store-boundary.log	63
+gates-05a6724a52/typecheck.log	156
+gates-05a6724a52/verify.log	646
+gates-1788c4fdfd/function-size.log	191
+gates-1788c4fdfd/gates.tsv	176
+gates-1788c4fdfd/master-preserved.log	78
+gates-1788c4fdfd/module-size.log	132
+gates-1788c4fdfd/postgres-lanes.log	161
+gates-1788c4fdfd/raw-sql-ratchet.log	158
+gates-1788c4fdfd/regen-all.log	88
+gates-1788c4fdfd/rust-ci-evidence.log	1152
+gates-1788c4fdfd/store-boundary-tests.log	29271
+gates-1788c4fdfd/store-boundary.log	63
+gates-1788c4fdfd/typecheck.log	156
+gates-1788c4fdfd/verify.log	646
+gates-3ea98c82d3/function-size.log	191
+gates-3ea98c82d3/gates.tsv	176
+gates-3ea98c82d3/master-preserved.log	78
+gates-3ea98c82d3/module-size.log	132
+gates-3ea98c82d3/postgres-lanes.log	161
+gates-3ea98c82d3/raw-sql-ratchet.log	158
+gates-3ea98c82d3/regen-all.log	88
+gates-3ea98c82d3/rust-ci-evidence.log	1152
+gates-3ea98c82d3/store-boundary-tests.log	29271
+gates-3ea98c82d3/store-boundary.log	63
+gates-3ea98c82d3/typecheck.log	156
+gates-3ea98c82d3/verify.log	646
+gates-67528366ef/function-size.log	191
+gates-67528366ef/gates.tsv	176
+gates-67528366ef/master-preserved.log	78
+gates-67528366ef/module-size.log	132
+gates-67528366ef/postgres-lanes.log	161
+gates-67528366ef/raw-sql-ratchet.log	158
+gates-67528366ef/regen-all.log	88
+gates-67528366ef/rust-ci-evidence.log	1152
+gates-67528366ef/store-boundary-tests.log	29279
+gates-67528366ef/store-boundary.log	63
+gates-67528366ef/typecheck.log	156
+gates-67528366ef/verify.log	646
+gates-7ae07b6f2c/function-size.log	191
+gates-7ae07b6f2c/gates.tsv	176
+gates-7ae07b6f2c/master-preserved.log	78
+gates-7ae07b6f2c/module-size.log	132
+gates-7ae07b6f2c/postgres-lanes.log	161
+gates-7ae07b6f2c/raw-sql-ratchet.log	158
+gates-7ae07b6f2c/regen-all.log	88
+gates-7ae07b6f2c/rust-ci-evidence.log	1148
+gates-7ae07b6f2c/store-boundary-tests.log	29278
+gates-7ae07b6f2c/store-boundary.log	63
+gates-7ae07b6f2c/typecheck.log	156
+gates-7ae07b6f2c/verify.log	646
+gates-a0184dcbd9/function-size.log	191
+gates-a0184dcbd9/gates.tsv	176
+gates-a0184dcbd9/master-preserved.log	78
+gates-a0184dcbd9/module-size.log	132
+gates-a0184dcbd9/postgres-lanes.log	161
+gates-a0184dcbd9/raw-sql-ratchet.log	158
+gates-a0184dcbd9/regen-all.log	88
+gates-a0184dcbd9/rust-ci-evidence.log	1148
+gates-a0184dcbd9/store-boundary-tests.log	29273
+gates-a0184dcbd9/store-boundary.log	63
+gates-a0184dcbd9/typecheck.log	156
+gates-a0184dcbd9/verify.log	646
+lineage-floating-pg16/summary.tsv	62
+lineage-floating-pg16/test_engine-parity_part5-lineage-closed-direct.test.ts.log	3952
+merge4-c98482db0c/clippy-at-610b3f0543.log	158
+merge4-c98482db0c/clippy-at-merge-c98482db0c.log	5959
+merge4-c98482db0c/docrows.py	2181
+merge4-c98482db0c/edges-merge4.tsv	92884
+merge4-c98482db0c/gates/gates.tsv	176
+merge4-c98482db0c/gates/verify.log	646
+merge4-c98482db0c/rust.txt	152
+merge4-c98482db0c/sweep/summary.tsv	1599
+merge4-c98482db0c/sweep/test_cli-contract.test.ts.log	6350
+merge4-c98482db0c/sweep/test_e2e_shadow-off-cost.test.ts.log	3681
+merge4-c98482db0c/sweep/test_engine-parity_caller-typed-reads.test.ts.log	2152
+merge4-c98482db0c/sweep/test_engine-parity_carried-jobs-reads.test.ts.log	1485
+merge4-c98482db0c/sweep/test_engine-parity_derived-link-options.test.ts.log	1579
+merge4-c98482db0c/sweep/test_engine-parity_export-bytes.test.ts.log	2346
+merge4-c98482db0c/sweep/test_engine-parity_import-command.test.ts.log	21072
+merge4-c98482db0c/sweep/test_engine-parity_part5-lineage-closed-direct.test.ts.log	4967
+merge4-c98482db0c/sweep/test_engine-parity_part7-repair33-checkpoint.test.ts.log	729
+merge4-c98482db0c/sweep/test_engine-parity_part7-repair33-replay.test.ts.log	701
+merge4-c98482db0c/sweep/test_engine-parity_part7-repair33.test.ts.log	1683
+merge4-c98482db0c/sweep/test_engine-parity_part7b-integer-binds.test.ts.log	1033
+merge4-c98482db0c/sweep/test_engine-parity_part7b-review-a-pages.test.ts.log	1325
+merge4-c98482db0c/sweep/test_engine-parity_part7b-review-a-reads.test.ts.log	1341
+merge4-c98482db0c/sweep/test_engine-parity_part8-83-served.test.ts.log	1556
+merge4-c98482db0c/sweep/test_engine-parity_part8-84-served.test.ts.log	1154
+merge4-c98482db0c/sweep/test_engine-parity_rank-identity-members.test.ts.log	2587
+merge4-c98482db0c/sweep/test_engine-parity_take-trust-reads.test.ts.log	970
+merge4-c98482db0c/sweep/test_engine-surface-coverage.test.ts.log	2533
+merge4-c98482db0c/sweep/test_engine-swap-cli.test.ts.log	9267
+merge4-c98482db0c/sweep/test_engine-swap-collation-report.test.ts.log	1535
+merge4-c98482db0c/sweep/test_fix-wave-5-integration.test.ts.log	25559
+merge4-c98482db0c/sweep/test_part5-rule409-reachable-guards.test.ts.PRODUCT-ENV.log	522
+merge4-c98482db0c/sweep/test_part5-rule409-reachable-guards.test.ts.log	913
+merge4-c98482db0c/sweep/test_part5-rule409-surface-absence.test.ts.log	332
+merge4-c98482db0c/sweep/test_part7-repair33-caller-bytes.test.ts.log	1383
+merge4-c98482db0c/sweep/test_postgres-rls-scope-inventory.test.ts.log	261
+merge4-c98482db0c/sweep/test_repair-explicit-only.test.ts.log	4466
+merge4-c98482db0c/sweep/test_repair-lost-fence-rows.test.ts.log	9750
+merge4-c98482db0c/sweep/test_rust-engine-store-boundaries.test.ts.log	29272
+merge4-c98482db0c/sweep/test_rust-engine-store-corrupt-fanout.test.ts.log	269
+merge4-c98482db0c/sweep/test_rust-owner-ipc-orphans.test.ts.log	4029
+merge4-c98482db0c/sweep/test_same-statements-helper.test.ts.log	815
+merge4-c98482db0c/sweep/test_takes-reservation-callers.test.ts.log	220
+merge5-0d9d72a61e/clippy-m5.log	247
+merge5-0d9d72a61e/edges-m5.tsv	92884
+merge5-0d9d72a61e/gates/function-size.log	191
+merge5-0d9d72a61e/gates/gates.tsv	176
+merge5-0d9d72a61e/gates/master-preserved.log	78
+merge5-0d9d72a61e/gates/module-size.log	132
+merge5-0d9d72a61e/gates/postgres-lanes.log	161
+merge5-0d9d72a61e/gates/raw-sql-ratchet.log	158
+merge5-0d9d72a61e/gates/regen-all.log	88
+merge5-0d9d72a61e/gates/rust-ci-evidence.log	1148
+merge5-0d9d72a61e/gates/store-boundary-tests.log	29278
+merge5-0d9d72a61e/gates/store-boundary.log	63
+merge5-0d9d72a61e/gates/typecheck.log	156
+merge5-0d9d72a61e/gates/verify.log	646
+merge5-0d9d72a61e/napi-m5.log	3478
+merge5-0d9d72a61e/regen-m5.log	1844
+merge5-0d9d72a61e/soc-glibc241.log	2758
+merge5-0d9d72a61e/soc-nopg.log	681
+merge5-0d9d72a61e/soc-pglite.log	718
+merge5-0d9d72a61e/sweep/lane0-port5452/summary.tsv	477
+merge5-0d9d72a61e/sweep/lane0-port5452/test_cli-contract.test.ts.log	6350
+merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-parity_derived-link-options.test.ts.log	1579
+merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-parity_part7-repair33-checkpoint.test.ts.log	729
+merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-parity_part7b-review-a-pages.test.ts.log	1325
+merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-parity_rank-identity-members.test.ts.log	2587
+merge5-0d9d72a61e/sweep/lane0-port5452/test_engine-swap-cli.test.ts.log	9270
+merge5-0d9d72a61e/sweep/lane0-port5452/test_part5-rule409-reachable-guards.test.ts.log	522
+merge5-0d9d72a61e/sweep/lane0-port5452/test_repair-explicit-only.test.ts.log	4466
+merge5-0d9d72a61e/sweep/lane0-port5452/test_rust-engine-store-boundaries.test.ts.log	29276
+merge5-0d9d72a61e/sweep/lane0-port5452/test_same-statements-helper.test.ts.log	815
+merge5-0d9d72a61e/sweep/lane1-port5453/summary.tsv	482
+merge5-0d9d72a61e/sweep/lane1-port5453/test_e2e_shadow-off-cost.test.ts.log	3161
+merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-parity_export-bytes.test.ts.log	2346
+merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-parity_part7-repair33-replay.test.ts.log	701
+merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-parity_part7b-review-a-reads.test.ts.log	1341
+merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-parity_shared-skill-members.test.ts.log	3394
+merge5-0d9d72a61e/sweep/lane1-port5453/test_engine-swap-collation-report.test.ts.log	1536
+merge5-0d9d72a61e/sweep/lane1-port5453/test_part5-rule409-surface-absence.test.ts.log	333
+merge5-0d9d72a61e/sweep/lane1-port5453/test_repair-lost-fence-rows.test.ts.log	9751
+merge5-0d9d72a61e/sweep/lane1-port5453/test_rust-engine-store-corrupt-fanout.test.ts.log	269
+merge5-0d9d72a61e/sweep/lane1-port5453/test_shadow-follow-seal.test.ts.log	20075
+merge5-0d9d72a61e/sweep/lane2-port5454/summary.tsv	462
+merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_caller-typed-reads.test.ts.log	2152
+merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_import-command.test.ts.log	21078
+merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_part7-repair33.test.ts.log	1683
+merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_part8-83-served.test.ts.log	1556
+merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-parity_take-trust-reads.test.ts.log	970
+merge5-0d9d72a61e/sweep/lane2-port5454/test_engine-swap-failback.test.ts.log	9840
+merge5-0d9d72a61e/sweep/lane2-port5454/test_part7-repair33-caller-bytes.test.ts.log	1383
+merge5-0d9d72a61e/sweep/lane2-port5454/test_rust-arm-harness.test.ts.log	1517
+merge5-0d9d72a61e/sweep/lane2-port5454/test_rust-owner-ipc-orphans.test.ts.log	4029
+merge5-0d9d72a61e/sweep/lane2-port5454/test_takes-reservation-callers.test.ts.log	220
+merge5-0d9d72a61e/sweep/lane3-port5455/summary.tsv	438
+merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-parity_carried-jobs-reads.test.ts.log	1485
+merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-parity_part5-lineage-closed-direct.test.ts.log	4968
+merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-parity_part7b-integer-binds.test.ts.log	1034
+merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-parity_part8-84-served.test.ts.log	1154
+merge5-0d9d72a61e/sweep/lane3-port5455/test_engine-surface-coverage.test.ts.log	2533
+merge5-0d9d72a61e/sweep/lane3-port5455/test_fix-wave-5-integration.test.ts.log	25560
+merge5-0d9d72a61e/sweep/lane3-port5455/test_postgres-rls-scope-inventory.test.ts.log	261
+merge5-0d9d72a61e/sweep/lane3-port5455/test_rust-engine-special-json-members.test.ts.log	1359
+merge5-0d9d72a61e/sweep/lane3-port5455/test_rust-owner-ipc.test.ts.log	10507
+merge6-88ec08ffa2/MERGE6.log	553
+merge6-88ec08ffa2/boundary-m6.log	63
+merge6-88ec08ffa2/clippy-m6.log	72
+merge6-88ec08ffa2/doc-vs-part8-a2f5fed0c2.diff	0
+merge6-88ec08ffa2/docrows-all.py	2341
+merge6-88ec08ffa2/edges-m6.tsv	92884
+merge6-88ec08ffa2/gates/function-size.log	191
+merge6-88ec08ffa2/gates/gates.tsv	176
+merge6-88ec08ffa2/gates/master-preserved.log	78
+merge6-88ec08ffa2/gates/module-size.log	132
+merge6-88ec08ffa2/gates/postgres-lanes.log	161
+merge6-88ec08ffa2/gates/raw-sql-ratchet.log	158
+merge6-88ec08ffa2/gates/regen-all.log	88
+merge6-88ec08ffa2/gates/rust-ci-evidence.log	1149
+merge6-88ec08ffa2/gates/store-boundary-tests.log	29271
+merge6-88ec08ffa2/gates/store-boundary.log	63
+merge6-88ec08ffa2/gates/typecheck.log	156
+merge6-88ec08ffa2/gates/verify.log	646
+merge6-88ec08ffa2/napi-m6.log	3303
+merge6-88ec08ffa2/regen-m6.log	1861
+merge6-88ec08ffa2/sweep/lane0-port5452/summary.tsv	551
+merge6-88ec08ffa2/sweep/lane0-port5452/test_cli-contract.test.ts.log	6349
+merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_caller-typed-reads.test.ts.log	2152
+merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_import-command.test.ts.log	21067
+merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_part7-repair33.test.ts.log	1682
+merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_part8-83-served.test.ts.log	1556
+merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-parity_take-trust-reads.test.ts.log	969
+merge6-88ec08ffa2/sweep/lane0-port5452/test_engine-swap-failback.test.ts.log	9835
+merge6-88ec08ffa2/sweep/lane0-port5452/test_part5-rule409-surface-absence.test.ts.log	332
+merge6-88ec08ffa2/sweep/lane0-port5452/test_postgres-rls-scope-inventory.test.ts.log	261
+merge6-88ec08ffa2/sweep/lane0-port5452/test_rust-engine-special-json-members.test.ts.log	1359
+merge6-88ec08ffa2/sweep/lane0-port5452/test_rust-owner-ipc.test.ts.log	10506
+merge6-88ec08ffa2/sweep/lane0-port5452/test_takes-reservation-callers.test.ts.log	220
+merge6-88ec08ffa2/sweep/lane1-port5453/summary.tsv	574
+merge6-88ec08ffa2/sweep/lane1-port5453/test_e2e_shadow-off-cost.test.ts.log	1776
+merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-parity_carried-jobs-reads.test.ts.log	1485
+merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-parity_part5-lineage-closed-direct.test.ts.log	4964
+merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-parity_part7b-integer-binds.test.ts.log	1033
+merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-parity_part8-84-served.test.ts.log	1154
+merge6-88ec08ffa2/sweep/lane1-port5453/test_engine-surface-coverage.test.ts.log	2533
+merge6-88ec08ffa2/sweep/lane1-port5453/test_fix-wave-5-integration.test.ts.log	25559
+merge6-88ec08ffa2/sweep/lane1-port5453/test_part7-repair33-caller-bytes.test.ts.log	1383
+merge6-88ec08ffa2/sweep/lane1-port5453/test_repair-explicit-only.test.ts.log	4465
+merge6-88ec08ffa2/sweep/lane1-port5453/test_rust-engine-store-boundaries.test.ts.log	29279
+merge6-88ec08ffa2/sweep/lane1-port5453/test_same-statements-helper.test.ts.log	815
+merge6-88ec08ffa2/sweep/lane1-port5453/test_typed-preparation-read-members.test.ts.log	4647
+merge6-88ec08ffa2/sweep/lane2-port5454/summary.tsv	547
+merge6-88ec08ffa2/sweep/lane2-port5454/test_e2e_typed-preparation-reads-deadline-postgres.test.ts.log	1840
+merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-parity_derived-link-options.test.ts.log	1579
+merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-parity_part7-repair33-checkpoint.test.ts.log	729
+merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-parity_part7b-review-a-pages.test.ts.log	1325
+merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-parity_rank-identity-members.test.ts.log	2587
+merge6-88ec08ffa2/sweep/lane2-port5454/test_engine-swap-cli.test.ts.log	9268
+merge6-88ec08ffa2/sweep/lane2-port5454/test_n3-typed-read-guards.test.ts.log	2931
+merge6-88ec08ffa2/sweep/lane2-port5454/test_persistence-bounded-reads.test.ts.log	927
+merge6-88ec08ffa2/sweep/lane2-port5454/test_repair-lost-fence-rows.test.ts.log	9750
+merge6-88ec08ffa2/sweep/lane2-port5454/test_rust-engine-store-corrupt-fanout.test.ts.log	269
+merge6-88ec08ffa2/sweep/lane2-port5454/test_shadow-follow-seal.test.ts.log	20080
+merge6-88ec08ffa2/sweep/lane3-port5455/summary.tsv	540
+merge6-88ec08ffa2/sweep/lane3-port5455/test_e2e_typed-preparation-reads-guard-postgres.test.ts.log	13920
+merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-parity_export-bytes.test.ts.log	2345
+merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-parity_part7-repair33-replay.test.ts.log	701
+merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-parity_part7b-review-a-reads.test.ts.log	1340
+merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-parity_shared-skill-members.test.ts.log	3393
+merge6-88ec08ffa2/sweep/lane3-port5455/test_engine-swap-collation-report.test.ts.log	1535
+merge6-88ec08ffa2/sweep/lane3-port5455/test_part5-rule409-reachable-guards.test.ts.log	522
+merge6-88ec08ffa2/sweep/lane3-port5455/test_persistence-preparation-memo-rule.test.ts.log	256
+merge6-88ec08ffa2/sweep/lane3-port5455/test_rust-arm-harness.test.ts.log	1517
+merge6-88ec08ffa2/sweep/lane3-port5455/test_rust-owner-ipc-orphans.test.ts.log	4029
+merge6-88ec08ffa2/sweep/lane3-port5455/test_shadow-off-cost.test.ts.log	718
+merge7-cdc650b99d/MERGE7.log	1937
+merge7-cdc650b99d/boundary-m7.log	63
+merge7-cdc650b99d/clippy-m7.log	247
+merge7-cdc650b99d/edges-m7.tsv	92884
+merge7-cdc650b99d/gates/function-size.log	191
+merge7-cdc650b99d/gates/gates.tsv	176
+merge7-cdc650b99d/gates/master-preserved.log	78
+merge7-cdc650b99d/gates/module-size.log	132
+merge7-cdc650b99d/gates/postgres-lanes.log	161
+merge7-cdc650b99d/gates/raw-sql-ratchet.log	158
+merge7-cdc650b99d/gates/regen-all.log	88
+merge7-cdc650b99d/gates/rust-ci-evidence.log	1149
+merge7-cdc650b99d/gates/store-boundary-tests.log	29271
+merge7-cdc650b99d/gates/store-boundary.log	63
+merge7-cdc650b99d/gates/typecheck.log	156
+merge7-cdc650b99d/gates/verify.log	646
+merge7-cdc650b99d/m7-both-keep.tsv	1099
+merge7-cdc650b99d/m7-both.txt	844
+merge7-cdc650b99d/m7-p8only.txt	4474
+merge7-cdc650b99d/m7-p9only.txt	11326
+merge7-cdc650b99d/napi-m7.log	3478
+merge7-cdc650b99d/plugin-m7.log	507
+merge7-cdc650b99d/rawsql-m7.log	112
+merge7-cdc650b99d/rawsql-print-m7.tsv	55963
+merge7-cdc650b99d/regen-m7.log	2050
+merge7-cdc650b99d/sweep/lane0-port5452/summary.tsv	576
+merge7-cdc650b99d/sweep/lane0-port5452/test_cli-contract.test.ts.log	6349
+merge7-cdc650b99d/sweep/lane0-port5452/test_e2e_typed-preparation-reads-guard-postgres.test.ts.log	13914
+merge7-cdc650b99d/sweep/lane0-port5452/test_engine-parity_export-bytes.test.ts.log	2345
+merge7-cdc650b99d/sweep/lane0-port5452/test_engine-parity_part7-repair33-replay.test.ts.log	701
+merge7-cdc650b99d/sweep/lane0-port5452/test_engine-parity_part7b-review-a-reads.test.ts.log	1341
+merge7-cdc650b99d/sweep/lane0-port5452/test_engine-parity_shared-skill-members.test.ts.log	3393
+merge7-cdc650b99d/sweep/lane0-port5452/test_engine-swap-collation-report.test.ts.log	1535
+merge7-cdc650b99d/sweep/lane0-port5452/test_n3-typed-read-guards.test.ts.log	2931
+merge7-cdc650b99d/sweep/lane0-port5452/test_persistence-bounded-reads.test.ts.log	927
+merge7-cdc650b99d/sweep/lane0-port5452/test_repair-lost-fence-rows.test.ts.log	9750
+merge7-cdc650b99d/sweep/lane0-port5452/test_rust-engine-store-corrupt-fanout.test.ts.log	269
+merge7-cdc650b99d/sweep/lane0-port5452/test_shadow-follow-seal.test.ts.log	20075
+merge7-cdc650b99d/sweep/lane1-port5453/summary.tsv	535
+merge7-cdc650b99d/sweep/lane1-port5453/test_doctor.test.ts.log	13252
+merge7-cdc650b99d/sweep/lane1-port5453/test_engine-parity_caller-typed-reads.test.ts.log	2152
+merge7-cdc650b99d/sweep/lane1-port5453/test_engine-parity_import-command.test.ts.log	21072
+merge7-cdc650b99d/sweep/lane1-port5453/test_engine-parity_part7-repair33.test.ts.log	1683
+merge7-cdc650b99d/sweep/lane1-port5453/test_engine-parity_part8-83-served.test.ts.log	1556
+merge7-cdc650b99d/sweep/lane1-port5453/test_engine-parity_take-trust-reads.test.ts.log	969
+merge7-cdc650b99d/sweep/lane1-port5453/test_engine-swap-failback.test.ts.log	9836
+merge7-cdc650b99d/sweep/lane1-port5453/test_part5-rule409-reachable-guards.test.ts.log	522
+merge7-cdc650b99d/sweep/lane1-port5453/test_persistence-preparation-memo-rule.test.ts.log	256
+merge7-cdc650b99d/sweep/lane1-port5453/test_rust-arm-harness.test.ts.log	1517
+merge7-cdc650b99d/sweep/lane1-port5453/test_rust-owner-ipc-orphans.test.ts.log	4029
+merge7-cdc650b99d/sweep/lane1-port5453/test_shadow-off-cost.test.ts.log	718
+merge7-cdc650b99d/sweep/lane2-port5454/summary.tsv	571
+merge7-cdc650b99d/sweep/lane2-port5454/test_e2e_shadow-off-cost.test.ts.log	3751
+merge7-cdc650b99d/sweep/lane2-port5454/test_engine-parity_carried-jobs-reads.test.ts.log	1485
+merge7-cdc650b99d/sweep/lane2-port5454/test_engine-parity_part5-lineage-closed-direct.test.ts.log	4966
+merge7-cdc650b99d/sweep/lane2-port5454/test_engine-parity_part7b-integer-binds.test.ts.log	1033
+merge7-cdc650b99d/sweep/lane2-port5454/test_engine-parity_part8-84-served.test.ts.log	1154
+merge7-cdc650b99d/sweep/lane2-port5454/test_engine-surface-coverage.test.ts.log	2533
+merge7-cdc650b99d/sweep/lane2-port5454/test_fix-wave-5-integration.test.ts.log	25559
+merge7-cdc650b99d/sweep/lane2-port5454/test_part5-rule409-surface-absence.test.ts.log	332
+merge7-cdc650b99d/sweep/lane2-port5454/test_postgres-rls-scope-inventory.test.ts.log	261
+merge7-cdc650b99d/sweep/lane2-port5454/test_rust-engine-special-json-members.test.ts.log	1359
+merge7-cdc650b99d/sweep/lane2-port5454/test_rust-owner-ipc.test.ts.log	10506
+merge7-cdc650b99d/sweep/lane2-port5454/test_takes-reservation-callers.test.ts.log	220
+merge7-cdc650b99d/sweep/lane3-port5455/summary.tsv	606
+merge7-cdc650b99d/sweep/lane3-port5455/test_e2e_typed-preparation-reads-deadline-postgres.test.ts.log	1840
+merge7-cdc650b99d/sweep/lane3-port5455/test_engine-parity_derived-link-options.test.ts.log	1579
+merge7-cdc650b99d/sweep/lane3-port5455/test_engine-parity_part7-repair33-checkpoint.test.ts.log	729
+merge7-cdc650b99d/sweep/lane3-port5455/test_engine-parity_part7b-review-a-pages.test.ts.log	1326
+merge7-cdc650b99d/sweep/lane3-port5455/test_engine-parity_rank-identity-members.test.ts.log	2587
+merge7-cdc650b99d/sweep/lane3-port5455/test_engine-swap-cli.test.ts.log	9269
+merge7-cdc650b99d/sweep/lane3-port5455/test_managed-pause-held-on-engine.test.ts.log	561
+merge7-cdc650b99d/sweep/lane3-port5455/test_part7-repair33-caller-bytes.test.ts.log	1383
+merge7-cdc650b99d/sweep/lane3-port5455/test_repair-explicit-only.test.ts.log	4464
+merge7-cdc650b99d/sweep/lane3-port5455/test_rust-engine-store-boundaries.test.ts.log	29275
+merge7-cdc650b99d/sweep/lane3-port5455/test_same-statements-helper.test.ts.log	815
+merge7-cdc650b99d/sweep/lane3-port5455/test_typed-preparation-read-members.test.ts.log	4647
+merge8-0184bc7b9d/MERGE8.log	1382
+merge8-0184bc7b9d/all.sh	1159
+merge8-0184bc7b9d/attr.sh	1161
+merge8-0184bc7b9d/attr.tsv	2031
+merge8-0184bc7b9d/attr/base8/test_canonical-writer-inventory.test.ts.log	512
+merge8-0184bc7b9d/attr/base8/test_eval-contradictions_no-valid-until-write.test.ts.log	2068
+merge8-0184bc7b9d/attr/base8/test_migration-host-work-owed.test.ts.log	4176
+merge8-0184bc7b9d/attr/base8/test_ops-error-fixes-g3.test.ts.log	1160
+merge8-0184bc7b9d/attr/base8/test_page-row-deleters-guard-6712.test.ts.log	322
+merge8-0184bc7b9d/attr/base8/test_refresh-barrier-state-audit.test.ts.log	1202
+merge8-0184bc7b9d/attr/base8/test_remediation-command-resolution.test.ts.log	1715
+merge8-0184bc7b9d/attr/base8/test_schema-error-write-paths.test.ts.log	1594
+merge8-0184bc7b9d/attr/base8/test_scripts_serial-files.test.ts.log	1811
+merge8-0184bc7b9d/attr/base8/test_test-sprawl-ratchet-registry.test.ts.log	657
+merge8-0184bc7b9d/attr/base8/test_write-attribution-legacy.test.ts.log	3309
+merge8-0184bc7b9d/attr/base8/test_yaml-load-bounded-only.test.ts.log	418
+merge8-0184bc7b9d/attr/base8/typecheck.log	156
+merge8-0184bc7b9d/attr/base9/test_canonical-writer-inventory.test.ts.log	1434
+merge8-0184bc7b9d/attr/base9/test_eval-contradictions_no-valid-until-write.test.ts.log	2068
+merge8-0184bc7b9d/attr/base9/test_migration-host-work-owed.test.ts.log	5016
+merge8-0184bc7b9d/attr/base9/test_ops-error-fixes-g3.test.ts.log	1160
+merge8-0184bc7b9d/attr/base9/test_page-row-deleters-guard-6712.test.ts.log	1211
+merge8-0184bc7b9d/attr/base9/test_refresh-barrier-state-audit.test.ts.log	1291
+merge8-0184bc7b9d/attr/base9/test_remediation-command-resolution.test.ts.log	3270
+merge8-0184bc7b9d/attr/base9/test_schema-error-write-paths.test.ts.log	1594
+merge8-0184bc7b9d/attr/base9/test_scripts_serial-files.test.ts.log	4141
+merge8-0184bc7b9d/attr/base9/test_test-sprawl-ratchet-registry.test.ts.log	1209
+merge8-0184bc7b9d/attr/base9/test_write-attribution-legacy.test.ts.log	4899
+merge8-0184bc7b9d/attr/base9/test_yaml-load-bounded-only.test.ts.log	418
+merge8-0184bc7b9d/attr/base9/typecheck.log	156
+merge8-0184bc7b9d/attr/cdc-canonical-writer-inventory.test.ts.log	512
+merge8-0184bc7b9d/attr/cdc-migration-host-work-owed.test.ts.log	5017
+merge8-0184bc7b9d/attr/cdc-page-row-deleters-guard-6712.test.ts.log	1211
+merge8-0184bc7b9d/attr/cdc-remediation-command-resolution.test.ts.log	3270
+merge8-0184bc7b9d/attr/cdc-serial-files.test.ts.log	4140
+merge8-0184bc7b9d/attr/cdc-test-sprawl-ratchet-registry.test.ts.log	1209
+merge8-0184bc7b9d/attr/merge/test_canonical-writer-inventory.test.ts.log	1441
+merge8-0184bc7b9d/attr/merge/test_eval-contradictions_no-valid-until-write.test.ts.log	2075
+merge8-0184bc7b9d/attr/merge/test_migration-host-work-owed.test.ts.log	4176
+merge8-0184bc7b9d/attr/merge/test_ops-error-fixes-g3.test.ts.log	1160
+merge8-0184bc7b9d/attr/merge/test_page-row-deleters-guard-6712.test.ts.log	1146
+merge8-0184bc7b9d/attr/merge/test_refresh-barrier-state-audit.test.ts.log	1209
+merge8-0184bc7b9d/attr/merge/test_remediation-command-resolution.test.ts.log	3284
+merge8-0184bc7b9d/attr/merge/test_schema-error-write-paths.test.ts.log	1601
+merge8-0184bc7b9d/attr/merge/test_scripts_serial-files.test.ts.log	2989
+merge8-0184bc7b9d/attr/merge/test_test-sprawl-ratchet-registry.test.ts.log	1216
+merge8-0184bc7b9d/attr/merge/test_write-attribution-legacy.test.ts.log	4320
+merge8-0184bc7b9d/attr/merge/test_yaml-load-bounded-only.test.ts.log	419
+merge8-0184bc7b9d/attr/merge/typecheck.log	538
+merge8-0184bc7b9d/attr/pg-mhwo-base8.log	5107
+merge8-0184bc7b9d/attr/pg-mhwo-merge.log	5121
+merge8-0184bc7b9d/build.log	494
+merge8-0184bc7b9d/ci-census.log	492236
+merge8-0184bc7b9d/clippy.log	247
+merge8-0184bc7b9d/conflicts-merge8.txt	137
+merge8-0184bc7b9d/extra.txt	183
+merge8-0184bc7b9d/extra/summary.tsv	215
+merge8-0184bc7b9d/extra/test_engine-parity_coverage.test.ts.log	1493
+merge8-0184bc7b9d/extra/test_engine-parity_raw-sql.test.ts.log	3050
+merge8-0184bc7b9d/extra/test_engine-swap-cli.test.ts.log	9267
+merge8-0184bc7b9d/extra/test_engine-swap-run-postgres.serial.test.ts.log	744
+merge8-0184bc7b9d/extra/test_shadow-rechunk-chunk-ids.test.ts.log	334
+merge8-0184bc7b9d/fmt.log	0
+merge8-0184bc7b9d/gates/function-size.log	191
+merge8-0184bc7b9d/gates/gates.tsv	176
+merge8-0184bc7b9d/gates/master-preserved.log	78
+merge8-0184bc7b9d/gates/module-size.log	132
+merge8-0184bc7b9d/gates/postgres-lanes.log	161
+merge8-0184bc7b9d/gates/raw-sql-ratchet.log	158
+merge8-0184bc7b9d/gates/regen-all.log	88
+merge8-0184bc7b9d/gates/rust-ci-evidence.log	1149
+merge8-0184bc7b9d/gates/store-boundary-tests.log	29271
+merge8-0184bc7b9d/gates/store-boundary.log	63
+merge8-0184bc7b9d/gates/typecheck.log	493
+merge8-0184bc7b9d/gates/verify.log	1915
+merge8-0184bc7b9d/gates2/function-size.log	191
+merge8-0184bc7b9d/gates2/gates.tsv	176
+merge8-0184bc7b9d/gates2/master-preserved.log	78
+merge8-0184bc7b9d/gates2/module-size.log	132
+merge8-0184bc7b9d/gates2/postgres-lanes.log	161
+merge8-0184bc7b9d/gates2/raw-sql-ratchet.log	158
+merge8-0184bc7b9d/gates2/regen-all.log	88
+merge8-0184bc7b9d/gates2/rust-ci-evidence.log	1152
+merge8-0184bc7b9d/gates2/store-boundary-tests.log	29271
+merge8-0184bc7b9d/gates2/store-boundary.log	63
+merge8-0184bc7b9d/gates2/typecheck.log	156
+merge8-0184bc7b9d/gates2/verify.log	646
+merge8-0184bc7b9d/napi.log	3478
+merge8-0184bc7b9d/sw.00	619
+merge8-0184bc7b9d/sw.01	569
+merge8-0184bc7b9d/sw.02	574
+merge8-0184bc7b9d/sw.03	575
+merge8-0184bc7b9d/sweep-summary.tsv	2738
+merge8-0184bc7b9d/sweep0/summary.tsv	721
+merge8-0184bc7b9d/sweep0/test_advisor-backup-coverage.serial.test.ts.log	2787
+merge8-0184bc7b9d/sweep0/test_backup-verification.serial.test.ts.log	3342
+merge8-0184bc7b9d/sweep0/test_doctor-backup-coverage.serial.test.ts.log	4169
+merge8-0184bc7b9d/sweep0/test_doctor-type-proliferation-plan.test.ts.log	282
+merge8-0184bc7b9d/sweep0/test_engine-parity_links.test.ts.log	3954
+merge8-0184bc7b9d/sweep0/test_engine-swap-failback-cli.test.ts.log	1586
+merge8-0184bc7b9d/sweep0/test_extract-rollup-schema-diagnostics.test.ts.log	1106
+merge8-0184bc7b9d/sweep0/test_import-extract-links.test.ts.log	8405
+merge8-0184bc7b9d/sweep0/test_page-row-deleters-guard-6712.test.ts.log	1147
+merge8-0184bc7b9d/sweep0/test_pathological_d9-dream-summary-overwrite.test.ts.log	2694
+merge8-0184bc7b9d/sweep0/test_rust-engine-private-reads.test.ts.log	22233
+merge8-0184bc7b9d/sweep0/test_rust-owner-ipc-frames.test.ts.log	2996
+merge8-0184bc7b9d/sweep0/test_rust-owner-ipc-remote-mark-tools.test.ts.log	5779
+merge8-0184bc7b9d/sweep0/test_scripts_sql-move-check.test.ts.log	3571
+merge8-0184bc7b9d/sweep0/test_skillpack-brain-resident-locate.test.ts.log	2081
+merge8-0184bc7b9d/sweep1/summary.tsv	669
+merge8-0184bc7b9d/sweep1/test_backup-cli.serial.test.ts.log	4077
+merge8-0184bc7b9d/sweep1/test_bootstrap-verify-probe-facts.test.ts.log	852
+merge8-0184bc7b9d/sweep1/test_doctor-early-stop-golden.serial.test.ts.log	590
+merge8-0184bc7b9d/sweep1/test_doctor.test.ts.log	13258
+merge8-0184bc7b9d/sweep1/test_engine-parity_pages.test.ts.log	3262
+merge8-0184bc7b9d/sweep1/test_engine-swap-failback-sequence.test.ts.log	2372
+merge8-0184bc7b9d/sweep1/test_extraction-lag-jit-off.test.ts.log	645
+merge8-0184bc7b9d/sweep1/test_large-pages_segment-vector-reuse.test.ts.log	684
+merge8-0184bc7b9d/sweep1/test_part5-rule409-reachable-guards.test.ts.log	523
+merge8-0184bc7b9d/sweep1/test_persistence-contextual-embedding.test.ts.log	2565
+merge8-0184bc7b9d/sweep1/test_rust-owner-ipc-codec.test.ts.log	3064
+merge8-0184bc7b9d/sweep1/test_rust-owner-ipc-limits.test.ts.log	2664
+merge8-0184bc7b9d/sweep1/test_rust-owner-ipc-remote-scope.test.ts.log	1890
+merge8-0184bc7b9d/sweep1/test_setup-verify-hardening.test.ts.log	5230
+merge8-0184bc7b9d/sweep1/test_sources-push-cli.serial.test.ts.log	2099
+merge8-0184bc7b9d/sweep2/summary.tsv	673
+merge8-0184bc7b9d/sweep2/test_backup-coverage.serial.test.ts.log	9170
+merge8-0184bc7b9d/sweep2/test_cli-contract.test.ts.log	6349
+merge8-0184bc7b9d/sweep2/test_doctor-sync-freshness-working-tree.test.ts.log	860
+merge8-0184bc7b9d/sweep2/test_e2e_sync-status-pglite.test.ts.log	1178
+merge8-0184bc7b9d/sweep2/test_engine-parity_probe-page-facts-direct.test.ts.log	761
+merge8-0184bc7b9d/sweep2/test_engine-swap-failback.test.ts.log	11910
+merge8-0184bc7b9d/sweep2/test_get-status-snapshot-op.test.ts.log	1009
+merge8-0184bc7b9d/sweep2/test_migration-host-work-owed.test.ts.log	5122
+merge8-0184bc7b9d/sweep2/test_part5-rule409-surface-absence.test.ts.log	333
+merge8-0184bc7b9d/sweep2/test_persistence-journal-statements.test.ts.log	307
+merge8-0184bc7b9d/sweep2/test_rust-owner-ipc-confirming-reads.test.ts.log	2625
+merge8-0184bc7b9d/sweep2/test_rust-owner-ipc-orphans.test.ts.log	4029
+merge8-0184bc7b9d/sweep2/test_rust-owner-ipc-remote.test.ts.log	2117
+merge8-0184bc7b9d/sweep2/test_shared-skills-catalog.test.ts.log	5636
+merge8-0184bc7b9d/sweep2/test_sync-all-parallel.test.ts.log	2178
+merge8-0184bc7b9d/sweep3/summary.tsv	675
+merge8-0184bc7b9d/sweep3/test_backup-pending-continuation.serial.test.ts.log	879
+merge8-0184bc7b9d/sweep3/test_config-set.test.ts.log	6890
+merge8-0184bc7b9d/sweep3/test_doctor-sync-policy.test.ts.log	1747
+merge8-0184bc7b9d/sweep3/test_engine-parity_chunks.test.ts.log	3068
+merge8-0184bc7b9d/sweep3/test_engine-surface-coverage.test.ts.log	2534
+merge8-0184bc7b9d/sweep3/test_engine-swap-run.serial.test.ts.log	7741
+merge8-0184bc7b9d/sweep3/test_import-capability-refusal.test.ts.log	1485
+merge8-0184bc7b9d/sweep3/test_ops-error-fixes-g3.test.ts.log	1161
+merge8-0184bc7b9d/sweep3/test_part7-exact21-caller-output-capture.test.ts.log	2066
+merge8-0184bc7b9d/sweep3/test_refresh-barrier-state-audit.test.ts.log	1209
+merge8-0184bc7b9d/sweep3/test_rust-owner-ipc-facts-remote.test.ts.log	527
+merge8-0184bc7b9d/sweep3/test_rust-owner-ipc-peer.test.ts.log	1443
+merge8-0184bc7b9d/sweep3/test_rust-owner-ipc.test.ts.log	10507
+merge8-0184bc7b9d/sweep3/test_skillpack-brain-resident-locate-dotdot-folder.test.ts.log	1283
+merge8-0184bc7b9d/sweep3/test_sync-rename-reconcile.serial.test.ts.log	124864
+merge8-0184bc7b9d/tc2.log	156
+sweep-merge1/sw1-summary.tsv	8332
+sweep-merge1/sw2-rerun-summary.tsv	3794
+sweep-merge2/summary.tsv	1164
+sweep-merge2/test_attendance-retrieval.test.ts.log	101828
+sweep-merge2/test_cli-contract.test.ts.log	6350
+sweep-merge2/test_e2e_shadow-off-cost.test.ts.log	3670
+sweep-merge2/test_engine-parity_caller-typed-reads.test.ts.log	2152
+sweep-merge2/test_engine-parity_chunk-safe-fence.test.ts.log	1262
+sweep-merge2/test_engine-parity_derived-link-options.test.ts.log	1579
+sweep-merge2/test_engine-parity_edge-inputs.test.ts.log	4199
+sweep-merge2/test_engine-parity_export-bytes.test.ts.log	2347
+sweep-merge2/test_engine-parity_import-command.test.ts.log	21070
+sweep-merge2/test_engine-parity_link-evidence-direct.test.ts.log	2224
+sweep-merge2/test_engine-parity_link-refresh.test.ts.log	1386
+sweep-merge2/test_engine-parity_links.test.ts.log	3954
+sweep-merge2/test_engine-parity_part7-repair33.test.ts.log	1682
+sweep-merge2/test_engine-parity_wanted-links.test.ts.log	1227
+sweep-merge2/test_engine-swap-cli.test.ts.log	11161
+sweep-merge2/test_extract-endpoint-revision.serial.test.ts.log	15652
+sweep-merge2/test_link-cross-source.test.ts.log	6112
+sweep-merge2/test_mcp-backup-nag.serial.test.ts.log	4649
+sweep-merge2/test_migrate-engine-uppercase-slug-11326.test.ts.log	1145
+sweep-merge2/test_part7-repair33-caller-bytes.test.ts.log	2972
+sweep-merge2/test_persistence-sync-company.serial.test.ts.log	7959
+sweep-merge2/test_postgres-rls-scope-inventory.test.ts.log	8535
+sweep-merge2/test_pregate-allowlist-cache-keys.test.ts.log	12895
+sweep-merge2/test_rust-owner-ipc-confirming-reads.test.ts.log	2625
+sweep-merge2/test_rust-owner-ipc-orphans.test.ts.log	4029
+sweep-merge3-pinned-pg16/summary.tsv	759
+sweep-merge3-pinned-pg16/test_cli-contract.test.ts.log	6348
+sweep-merge3-pinned-pg16/test_e2e_shadow-off-cost.test.ts.log	3286
+sweep-merge3-pinned-pg16/test_engine-parity_caller-typed-reads.test.ts.log	2152
+sweep-merge3-pinned-pg16/test_engine-parity_carried-jobs-reads.test.ts.log	1485
+sweep-merge3-pinned-pg16/test_engine-parity_derived-link-options.test.ts.log	1578
+sweep-merge3-pinned-pg16/test_engine-parity_export-bytes.test.ts.log	2346
+sweep-merge3-pinned-pg16/test_engine-parity_import-command.test.ts.log	21076
+sweep-merge3-pinned-pg16/test_engine-parity_part5-lineage-closed-direct.test.ts.log	4965
+sweep-merge3-pinned-pg16/test_engine-parity_rank-identity-members.test.ts.log	2586
+sweep-merge3-pinned-pg16/test_engine-surface-coverage.test.ts.log	2532
+sweep-merge3-pinned-pg16/test_engine-swap-cli.test.ts.log	11159
+sweep-merge3-pinned-pg16/test_engine-swap-collation-report.test.ts.log	1535
+sweep-merge3-pinned-pg16/test_part5-rule409-surface-absence.test.ts.log	332
+sweep-merge3-pinned-pg16/test_part7-repair33-caller-bytes.test.ts.log	2972
+sweep-merge3-pinned-pg16/test_postgres-rls-scope-inventory.test.ts.log	261
+sweep-merge3-pinned-pg16/test_rust-owner-ipc-orphans.test.ts.log	4029

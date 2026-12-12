@@ -1,0 +1,14 @@
+import { openPglite, writeBrain } from '/var/tmp/p9/wt-fb/test/helpers/failback-world.ts';
+const { engine: e, close } = await openPglite();
+await writeBrain(e);
+const s = { sourceId: 'default' };
+await e.softDeletePage('people/alice-example', s);
+const p = await e.getPage('people/alice-example', { ...s, includeDeleted: true });
+console.log('page', p?.deleted_at, 'default', await e.getPage('people/alice-example', s));
+console.log('tags', await e.getTags('people/alice-example', s));
+console.log('links', (await e.getLinks('people/alice-example', s)).length);
+console.log('timeline', (await e.getTimeline('people/alice-example', { ...s, limit: 100 })).length);
+console.log('chunks', (await e.getChunksWithEmbeddings('people/alice-example', { ...s, includeUnsealed: true })).length);
+console.log('raw', (await e.getRawData('people/alice-example', undefined, s)).length, (await e.getRawData('people/alice-example', undefined, { ...s, includeDeleted: true } as never)).length);
+console.log('refs', (await e.listAllPageRefs()).map(r => r.slug));
+await close();

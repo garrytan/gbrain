@@ -1,0 +1,29 @@
+test(engine-parity): red parity tests for Rust delta facts, eligibility and provenance (part9-395)
+
+On the Rust engine delta's facts arm fails and provenance is not served
+(Astra audit part9-395; master/part 8 code):
+- turn-context.ts passes `eligibility` to listFactsKeyset; the Rust
+  list options (store-members/facts.ts LIST_OPTIONS) refuse it, so
+  delta ends with degraded_reason "facts" and no facts.
+- listFactProvenance is held on Rust (members/facts.ts), and
+  ops/facts.ts withProvenance reads through executeRaw, which Rust
+  refuses; its fail-soft catch hides that as null provenance.
+
+New test only; no existing test or golden is changed. The SQL arms are
+green; the Rust arm is red.
+
+test/engine-parity/delta-facts-provenance.test.ts, three cases:
+- listFactsKeyset with the eligibility option delta passes lists the
+  same facts. Rust: stops on the typed refusal "does not support
+  listFactsKeyset (option eligibility) yet".
+- delta delivers each fact with its stored provenance and no degraded
+  arm. Rust: returns degraded_reason "facts" and no facts (the case
+  had caught the eligibility refusal); fails the comparison.
+- listFactProvenance lists the stored source of each fact by id.
+  Rust: stops on the typed refusal "does not support
+  listFactProvenance yet (it needs the pages capability)".
+- trailing pin (as take-nudges.test.ts): the Rust arm compares all 3
+  cases and refuses none; red today (0 compared, 2 refused).
+
+Also the regenerated test/engine-parity/coverage.tsv and the lane row in
+test/postgres-unit-arms.txt for the new parity file.

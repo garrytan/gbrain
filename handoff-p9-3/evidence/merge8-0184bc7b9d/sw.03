@@ -1,0 +1,15 @@
+test/backup-pending-continuation.serial.test.ts
+test/config-set.test.ts
+test/doctor-sync-policy.test.ts
+test/engine-parity/chunks.test.ts
+test/engine-surface-coverage.test.ts
+test/engine-swap-run.serial.test.ts
+test/import-capability-refusal.test.ts
+test/ops-error-fixes-g3.test.ts
+test/part7-exact21-caller-output-capture.test.ts
+test/refresh-barrier-state-audit.test.ts
+test/rust-owner-ipc-facts-remote.test.ts
+test/rust-owner-ipc-peer.test.ts
+test/rust-owner-ipc.test.ts
+test/skillpack-brain-resident-locate-dotdot-folder.test.ts
+test/sync-rename-reconcile.serial.test.ts

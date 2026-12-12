@@ -1,0 +1,15 @@
+test/backup-cli.serial.test.ts
+test/bootstrap-verify-probe-facts.test.ts
+test/doctor-early-stop-golden.serial.test.ts
+test/doctor.test.ts
+test/engine-parity/pages.test.ts
+test/engine-swap-failback-sequence.test.ts
+test/extraction-lag-jit-off.test.ts
+test/large-pages/segment-vector-reuse.test.ts
+test/part5-rule409-reachable-guards.test.ts
+test/persistence-contextual-embedding.test.ts
+test/rust-owner-ipc-codec.test.ts
+test/rust-owner-ipc-limits.test.ts
+test/rust-owner-ipc-remote-scope.test.ts
+test/setup-verify-hardening.test.ts
+test/sources-push-cli.serial.test.ts

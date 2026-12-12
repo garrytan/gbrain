@@ -1,0 +1,5 @@
+test/engine-parity/coverage.test.ts
+test/engine-parity/raw-sql.test.ts
+test/engine-swap-cli.test.ts
+test/engine-swap-run-postgres.serial.test.ts
+test/shadow-rechunk-chunk-ids.test.ts

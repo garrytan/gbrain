@@ -1,0 +1,15 @@
+test/backup-coverage.serial.test.ts
+test/cli-contract.test.ts
+test/doctor-sync-freshness-working-tree.test.ts
+test/e2e/sync-status-pglite.test.ts
+test/engine-parity/probe-page-facts-direct.test.ts
+test/engine-swap-failback.test.ts
+test/get-status-snapshot-op.test.ts
+test/migration-host-work-owed.test.ts
+test/part5-rule409-surface-absence.test.ts
+test/persistence-journal-statements.test.ts
+test/rust-owner-ipc-confirming-reads.test.ts
+test/rust-owner-ipc-orphans.test.ts
+test/rust-owner-ipc-remote.test.ts
+test/shared-skills-catalog.test.ts
+test/sync-all-parallel.test.ts

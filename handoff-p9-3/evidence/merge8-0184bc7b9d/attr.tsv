@@ -1,0 +1,39 @@
+base9	test/canonical-writer-inventory.test.ts	1	1 fail
+base9	test/eval-contradictions/no-valid-until-write.test.ts	1	1 fail
+base9	test/page-row-deleters-guard-6712.test.ts	1	1 fail
+base9	test/refresh-barrier-state-audit.test.ts	1	1 fail
+base9	test/remediation-command-resolution.test.ts	1	2 fail
+base9	test/schema-error-write-paths.test.ts	1	1 fail
+base9	test/scripts/serial-files.test.ts	1	1 fail
+base9	test/test-sprawl-ratchet-registry.test.ts	1	1 fail
+base9	test/write-attribution-legacy.test.ts	1	1 fail
+base9	test/yaml-load-bounded-only.test.ts	0	0 fail
+base9	test/migration-host-work-owed.test.ts	1	1 fail
+base9	test/ops-error-fixes-g3.test.ts	0	0 fail
+base9	typecheck	0
+base8	test/canonical-writer-inventory.test.ts	0	0 fail
+base8	test/eval-contradictions/no-valid-until-write.test.ts	1	1 fail
+base8	test/page-row-deleters-guard-6712.test.ts	0	0 fail
+base8	test/refresh-barrier-state-audit.test.ts	1	1 fail
+base8	test/remediation-command-resolution.test.ts	1	1 fail
+base8	test/schema-error-write-paths.test.ts	1	1 fail
+base8	test/scripts/serial-files.test.ts	0	0 fail
+base8	test/test-sprawl-ratchet-registry.test.ts	0	0 fail
+base8	test/write-attribution-legacy.test.ts	1	1 fail
+base8	test/yaml-load-bounded-only.test.ts	0	0 fail
+base8	test/migration-host-work-owed.test.ts	0	0 fail
+base8	test/ops-error-fixes-g3.test.ts	0	0 fail
+base8	typecheck	0
+merge	test/canonical-writer-inventory.test.ts	1	1 fail
+merge	test/eval-contradictions/no-valid-until-write.test.ts	1	1 fail
+merge	test/page-row-deleters-guard-6712.test.ts	1	1 fail
+merge	test/refresh-barrier-state-audit.test.ts	1	1 fail
+merge	test/remediation-command-resolution.test.ts	1	2 fail
+merge	test/schema-error-write-paths.test.ts	1	1 fail
+merge	test/scripts/serial-files.test.ts	1	1 fail
+merge	test/test-sprawl-ratchet-registry.test.ts	1	1 fail
+merge	test/write-attribution-legacy.test.ts	1	1 fail
+merge	test/yaml-load-bounded-only.test.ts	0	0 fail
+merge	test/migration-host-work-owed.test.ts	0	0 fail
+merge	test/ops-error-fixes-g3.test.ts	0	0 fail
+merge	typecheck	1
