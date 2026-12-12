@@ -51,15 +51,44 @@ export function isLockOpenFailure(error: unknown): error is NativeLockUnavailabl
   return error instanceof NativeLockUnavailableError && error.stage === 'open';
 }
 
-/** A node:fs error code, or the native addon's `(OS error N)` as its errno name (`os_error_N` when the platform has no name). */
+/** A node:fs/runtime error code (`EACCES`, `ERR_DLOPEN_FAILED`), or the native addon's `(OS error N)` as its errno name (`os_error_N` when the platform has no name). */
 export function nativeLockOsError(cause: unknown): string | undefined {
   const code = (cause as { code?: unknown } | null)?.code;
-  if (typeof code === 'string' && /^E[A-Z0-9]+$/.test(code)) return code;
+  if (typeof code === 'string' && /^E(?:[A-Z0-9]+|RR_[A-Z0-9_]+)$/.test(code)) return code;
   const match = /\(OS error (\d+)\)/.exec(cause instanceof Error ? cause.message : '');
   if (!match || match[1] === '0') return undefined;
   const errno = Number(match[1]);
   if (process.platform === 'win32') return `os_error_${errno}`;
   return Object.entries(osConstants.errno).find(([, value]) => value === errno)?.[0] ?? `os_error_${errno}`;
+}
+
+const APP_CONTROL_RE = /application control policy|smart app control|code integrity|0x800711c7|\b4551\b/i;
+
+function summarizeAddonLoadCause(cause: unknown): string {
+  const raw = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : '';
+  const singleLine = raw.replace(/\s+/g, ' ').trim();
+  return singleLine.length > 220 ? `${singleLine.slice(0, 217)}...` : singleLine;
+}
+
+/**
+ * #10967: format a human-accurate message when loading the platform native writer-lock addon fails.
+ * Preserves the underlying OS/loader cause and avoids advising a futile reinstall when Windows
+ * Application Control / Smart App Control or another OS loader policy blocked the binary.
+ */
+export function formatNativeLockLoadError(cause: unknown, target: string, platform: string = process.platform): string {
+  const code = (cause as { code?: unknown } | null)?.code;
+  const detail = summarizeAddonLoadCause(cause);
+  const label = target ? ` (${target})` : '';
+  if (platform === 'win32' && (APP_CONTROL_RE.test(detail) || (code === 'ERR_DLOPEN_FAILED' && /blocked this file|policy/i.test(detail)))) {
+    const why = detail ? ` (${detail})` : '';
+    return `Cannot load the native writer lock addon${label}: blocked by Windows Application Control / Smart App Control policy${why}. This is an OS code-integrity block, not a corrupt install — reinstalling will not fix it; see docs/ENGINES.md#windows-native-lock-addon`;
+  }
+  if (code === 'ERR_DLOPEN_FAILED') {
+    const why = detail ? `: ${detail}` : '';
+    return `Cannot load the native writer lock addon${label}${why}. Check OS code-integrity policy (for example Windows Smart App Control) or shared-library compatibility before reinstalling; see docs/ENGINES.md#windows-native-lock-addon`;
+  }
+  const why = detail ? `: ${detail}` : '';
+  return `Cannot load the native writer lock addon${label}${why}; reinstall this GBrain version`;
 }
 
 export interface NativeLockHandle {
@@ -96,7 +125,7 @@ function loadBindingSync(): NativeBinding {
   const arch = process.arch;
   if (arch !== 'x64' && arch !== 'arm64') throw new NativeLockUnavailableError(`Native writer locking does not support ${process.platform}/${arch}`);
   let binding: NativeBinding;
-  let target: string;
+  let target = '';
   try {
     if (process.platform === 'linux') {
       const libc = familySync();
@@ -131,7 +160,7 @@ function loadBindingSync(): NativeBinding {
     return binding;
   } catch (cause) {
     if (cause instanceof NativeLockUnavailableError) throw cause;
-    throw new NativeLockUnavailableError('Cannot load the native writer lock addon; reinstall this GBrain version', cause);
+    throw new NativeLockUnavailableError(formatNativeLockLoadError(cause, target), cause);
   }
 }
 

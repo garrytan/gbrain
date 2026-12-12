@@ -13,12 +13,13 @@ import type { BrainEngine } from '../engine.ts';
 import { matchingCloseBracket } from '../llm-json.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { parseConversation } from '../conversation-parser/parse.ts';
+import { isAssistantSpeakerLabel } from '../facts/conversation-owner-guard.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { chroniclePageDate } from './eligibility.ts';
 import { chronicleSettings } from './config.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from './contract.ts';
 import { digest, sha256 } from '../persistence/digest.ts';
-import { buildChronicleEvent, pinDepth, publishChronicleGeneration, type BuiltChronicleEvent } from './publish.ts';
+import { buildChronicleEvent, pinDepth, publishChronicleGeneration, type BuiltChronicleEvent, type ChronicleEventAttribution } from './publish.ts';
 import { diagnoseMalformedProposals, type MalformedProposalDiagnostics } from './proposal-diagnostics.ts';
 
 export interface ChronicleEventProposal {
@@ -130,6 +131,12 @@ export interface ChronicleJudgeContext {
   attendees: string[];
   /** The instants that date the page itself: its own date (eligibility's), a meeting's end, a conversation's last message. */
   pageDates: Date[];
+  /** #7937: true when every parsed conversation turn was assistant-authored (skip judge; 0 events). */
+  assistantOnly?: boolean;
+  /** #7937: number of assistant-authored turns deterministically stripped before judging. */
+  excludedAssistantTurns?: number;
+  /** #7937: deterministic speaker attribution derived from the kept non-assistant conversation turns. */
+  conversationAttribution?: ChronicleEventAttribution;
 }
 
 /** A date-only value (YYYY-MM-DD, stored as midnight UTC) is its own day; an instant is its day in `tz`. */
@@ -231,6 +238,80 @@ function asDate(value: unknown): Date | null {
  * body's last message time when the caller read the body itself (a segmented page, block by block); `compiled_truth`
  * is then its lead.
  */
+const GENERIC_ASSISTANT_ROLES = new Set(['assistant', 'ai', 'system', 'model', 'bot']);
+const GENERIC_USER_ROLES = new Set(['user', 'human', 'me', 'owner', 'self']);
+
+/**
+ * #7937: deterministically exclude assistant-authored conversation turns before the judge reads the page
+ * and derive speaker attribution from the kept human/participant turns. On non-conversation pages (e.g. a
+ * meeting transcript with a human attendee named "Claude"), only generic assistant role labels
+ * (assistant/ai/system/model/bot) are excluded unless the page is conversation-shaped or uses User/Assistant roles.
+ */
+function filterAssistantConversationTurns(
+  page: { slug: string; type: string },
+  body: string,
+  fallbackDate: string | undefined,
+): {
+  judgeBody: string;
+  assistantOnly: boolean;
+  excludedAssistantTurns: number;
+  conversationAttribution?: ChronicleEventAttribution;
+  lastKeptMessageAt: Date | null;
+} {
+  const parsed = parseConversation(body, { fallbackDate, noPolish: true, noFallback: true });
+  if (parsed.messages.length === 0) {
+    return { judgeBody: body, assistantOnly: false, excludedAssistantTurns: 0, lastKeptMessageAt: null };
+  }
+  const isConversationShaped = page.type === 'conversation' || page.slug.startsWith('conversations/');
+  const hasGenericRole = parsed.messages.some((m) => {
+    const lower = m.speaker.trim().toLowerCase();
+    return GENERIC_ASSISTANT_ROLES.has(lower) || GENERIC_USER_ROLES.has(lower);
+  });
+  const allowNamedAssistants = isConversationShaped || hasGenericRole;
+  const isExcluded = (speaker: string): boolean => {
+    const lower = speaker.trim().toLowerCase();
+    return GENERIC_ASSISTANT_ROLES.has(lower) || (allowNamedAssistants && isAssistantSpeakerLabel(speaker));
+  };
+
+  const kept = parsed.messages.filter((m) => !isExcluded(m.speaker));
+  const excludedAssistantTurns = parsed.messages.length - kept.length;
+
+  let lastKeptMessageAt: Date | null = null;
+  for (const m of kept) {
+    const d = new Date(m.timestamp);
+    if (!Number.isNaN(d.getTime()) && d.getUTCFullYear() > 1970 && (!lastKeptMessageAt || d > lastKeptMessageAt)) {
+      lastKeptMessageAt = d;
+    }
+  }
+
+  let conversationAttribution: ChronicleEventAttribution | undefined;
+  if ((isConversationShaped || excludedAssistantTurns > 0) && kept.length > 0) {
+    const speakers = [...new Set(kept.map((m) => m.speaker.trim()).filter(Boolean))];
+    if (speakers.length === 1) {
+      const only = speakers[0]!;
+      conversationAttribution = {
+        attributedTo: GENERIC_USER_ROLES.has(only.toLowerCase()) ? 'user' : 'participant',
+        speaker: only,
+      };
+    } else if (speakers.length > 1) {
+      conversationAttribution = { attributedTo: 'conversation', speakers: speakers.slice(0, 10) };
+    }
+  }
+
+  if (excludedAssistantTurns === 0) {
+    return { judgeBody: body, assistantOnly: false, excludedAssistantTurns: 0, conversationAttribution, lastKeptMessageAt };
+  }
+  if (kept.length === 0) {
+    return { judgeBody: '', assistantOnly: true, excludedAssistantTurns, lastKeptMessageAt: null };
+  }
+  const rendered = kept.map((m) => {
+    const d = new Date(m.timestamp);
+    const hasTs = !Number.isNaN(d.getTime()) && d.getUTCFullYear() > 1970;
+    return hasTs ? `[${m.timestamp}] ${m.speaker}: ${m.text}` : `**${m.speaker}:** ${m.text}`;
+  }).join('\n\n');
+  return { judgeBody: rendered, assistantOnly: false, excludedAssistantTurns, conversationAttribution, lastKeptMessageAt };
+}
+
 export function chronicleJudgeContext(page: { slug: string; type: string; title: string; compiled_truth?: string | null;
   effective_date?: unknown; effective_date_source?: string | null; frontmatter?: Record<string, unknown> | null },
   lastMessage?: Date | null): ChronicleJudgeContext {
@@ -242,14 +323,21 @@ export function chronicleJudgeContext(page: { slug: string; type: string; title:
     : typeof fm.date === 'string' ? fm.date
     : null;
   const attendees = collectAttendees(fm);
-  const body = page.compiled_truth ?? '';
+  const rawBody = page.compiled_truth ?? '';
   const own = chroniclePageDate({ effectiveDate: page.effective_date as Date | string | null | undefined,
     effectiveDateSource: page.effective_date_source ?? null, frontmatter: fm });
-  const last = lastMessage !== undefined ? lastMessage : lastMessageAt(body, own?.toISOString().slice(0, 10));
+  const fallbackDate = own?.toISOString().slice(0, 10);
+  const filtered = filterAssistantConversationTurns(page, rawBody, fallbackDate);
+  const last = lastMessage !== undefined
+    ? lastMessage
+    : (filtered.excludedAssistantTurns > 0 ? filtered.lastKeptMessageAt : lastMessageAt(rawBody, fallbackDate));
   const pageDates = [own, asDate(fm.end), last].filter((d): d is Date => d !== null);
   return {
     effectiveDate, attendees, pageDates,
-    input: { slug: page.slug, type: page.type, title: page.title, body, effectiveDate, attendees },
+    assistantOnly: filtered.assistantOnly,
+    excludedAssistantTurns: filtered.excludedAssistantTurns,
+    ...(filtered.conversationAttribution ? { conversationAttribution: filtered.conversationAttribution } : {}),
+    input: { slug: page.slug, type: page.type, title: page.title, body: filtered.judgeBody, effectiveDate, attendees },
   };
 }
 
@@ -261,6 +349,7 @@ export function buildChronicleEvents(proposals: ChronicleEventProposal[], ctx: C
   const events = kept.map((ev) => buildChronicleEvent(ev, {
     depthSlug: depth.slug, attendees: ctx.attendees, effectiveDate: ctx.effectiveDate, tz: opts.tz,
     visibility: depth.visibility, depthHash: depth.contentHash, isoDay, normalizeKind,
+    ...(ctx.conversationAttribution ? { attribution: ctx.conversationAttribution } : {}),
   }));
   return { events, dropped };
 }
@@ -285,6 +374,10 @@ export async function runChronicleExtract(
   const snapshot = await engine.readPageSnapshot(opts.slug, { sourceId });
   if (!snapshot) return { slug: opts.slug, status: 'skipped', events_written: 0, reason: 'page_not_found' };
   const ctx = chronicleJudgeContext(snapshot.page);
+  // #7937: a conversation whose parsed turns are all assistant-authored produces no chronicle events without calling the judge.
+  if (ctx.assistantOnly) {
+    return { slug: opts.slug, status: 'no_events', events_written: 0, reason: 'assistant_only_conversation' };
+  }
   // #5523: a managed brain refuses the legacy putPage/projection writers.
   // Claim maintenance authority before judge spend; null when unmanaged.
   const maintenance = await maintenancePreflight(engine, sourceId);
@@ -356,13 +449,15 @@ export async function chronicleJudgeMaxTokens(engine: BrainEngine): Promise<numb
 
 export function defaultJudge(engine: BrainEngine): ChronicleJudge {
   return async (input) => {
+    const body = (input.body || '').slice(0, JUDGE_BODY_CHARS);
+    // #7937: when deterministic assistant-turn exclusion leaves no non-assistant text, return no events with zero model spend.
+    if (!body.trim()) return { events: [] };
     const { isAvailable, chat } = await import('../ai/gateway.ts');
     // #2608: a missing chat provider used to return a bare `{events: []}` —
     // indistinguishable from "the judge read the page and found no events",
     // so keyless daemons reported clean no_events runs forever. Surface it as
     // a distinct failure (mapped to status 'skipped' / judge_llm_unavailable).
     if (!isAvailable('chat')) return { events: [], failure: 'llm_unavailable' };
-    const body = (input.body || '').slice(0, JUDGE_BODY_CHARS);
     // #2606: configurable cap so event-dense pages have headroom.
     const maxTokens = await chronicleJudgeMaxTokens(engine);
     // extraction.date_grounding: the page date is the observation date; a

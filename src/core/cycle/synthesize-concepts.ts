@@ -41,6 +41,7 @@ import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-
 import { addSpellingRedirects, canonicalConceptStem, loadConceptRedirects, loadLiveConceptStems } from './concept-redirects.ts';
 import { conceptProvenanceCovers, conceptPublicationHold, conceptPublishesDatabaseOnly, stripFenceSections } from './concept-publication.ts';
 import { conceptWriter, type ConceptWrite } from './concept-writes.ts';
+import { emptyConceptPhaseResult, reconcileConceptGeneration } from './concept-retirement.ts';
 import { heldConceptRebuild, keptReason, submitHeldConceptPurge, type ConceptRebuild, type RebuildKept } from '../persistence/concept-rebuild.ts';
 import { readPhaseConfigNumber, SYNTHESIZE_CONCEPTS_BUDGET_KEY, SYNTHESIZE_CONCEPTS_DEFAULT_BUDGET_USD } from './phase-config-values.ts';
 import { ConceptRetryBound, MAX_CONCEPT_ATTEMPTS } from './concept-retry-bound.ts';
@@ -189,6 +190,7 @@ export async function runPhaseSynthesizeConcepts(
 
   // 1. Get atom pages (test seam OR DB query)
   let atoms = opts._atoms ?? [];
+  let atomQueryFailed = false;
   if (atoms.length === 0 && opts._atoms === undefined) {
     try {
       const rows = await engine.executeRaw<{
@@ -222,18 +224,12 @@ export async function runPhaseSynthesizeConcepts(
         }));
     } catch {
       // No atoms table or query failed — phase no-ops cleanly.
+      atomQueryFailed = true;
     }
   }
 
-  if (atoms.length === 0) {
-    return {
-      phase: 'synthesize_concepts',
-      status: 'skipped',
-      duration_ms: 0,
-      summary: 'synthesize_concepts: no atoms with concept refs',
-      details: { reason: 'no_atoms' },
-    };
-  }
+  const emptyInput = { engine, sourceId: opts.sourceId ?? 'default', brainDir: opts.brainDir, dryRun: opts.dryRun ?? false, complete: !atomQueryFailed && !opts.signal?.aborted, syntheticAtoms: opts._atoms !== undefined, atoms };
+  if (atoms.length === 0) return emptyConceptPhaseResult(emptyInput, { phase: 'synthesize_concepts', status: 'skipped', duration_ms: 0, summary: 'synthesize_concepts: no atoms with concept refs', details: { reason: 'no_atoms' } });
 
   // 2. Group atoms by concept stem (#6161 human redirects, then #5965 spelling folds; see resolveAtomConceptStems); one atom counts once per concept.
   const { atomStems, foldedSpellings } = await resolveAtomConceptStems(engine, opts.sourceId ?? 'default', atoms);
@@ -269,15 +265,7 @@ export async function runPhaseSynthesizeConcepts(
     });
   }
 
-  if (atomGroups.length === 0) {
-    return {
-      phase: 'synthesize_concepts',
-      status: 'skipped',
-      duration_ms: 0,
-      summary: `synthesize_concepts: no concept groups with ≥${TIER_T3_MIN} atoms`,
-      details: { reason: 'no_groups_above_threshold', atoms_seen: atoms.length },
-    };
-  }
+  if (atomGroups.length === 0) return emptyConceptPhaseResult(emptyInput, { phase: 'synthesize_concepts', status: 'skipped', duration_ms: 0, summary: `synthesize_concepts: no concept groups with ≥${TIER_T3_MIN} atoms`, details: { reason: 'no_groups_above_threshold', atoms_seen: atoms.length } });
 
   // Spend the bounded LLM budget on the strongest concepts first, independent
   // of Postgres/PGLite row encounter order. Stable slug ordering makes equal
@@ -579,6 +567,7 @@ export async function runPhaseSynthesizeConcepts(
   }
   await stopIfAborted();
   if (maintenance) await writer.flush();
+  const conceptCleanup = await reconcileConceptGeneration({ ...emptyInput, sourceId: src, complete: emptyInput.complete && !abortedGlobalError, activeConceptSlugs: atomGroups.map((g) => `concepts/${g.conceptSlug}`), maintenance, conceptFiles });
 
   // v0.42 Wave B3: receipt + rollup for synthesize_concepts. Receipt/rollup
   // carry the cycle's resolved source (#4416, opts.sourceId); 'default'
@@ -626,11 +615,13 @@ export async function runPhaseSynthesizeConcepts(
   return reportDerivedWriteThrough({
     phase: 'synthesize_concepts',
     status: failures.length > 0 || linkWarnings.length > 0 || publicationDeferred.length > 0 || publicationHeld.length > 0 || publicationPending.length > 0
-      || skippedFileDrift.length > 0 ? 'warn' : 'ok',
+      || skippedFileDrift.length > 0 || Boolean(conceptCleanup.held) ? 'warn' : 'ok',
     duration_ms: 0,
     summary:
       `synthesize_concepts: ${conceptsWritten} concepts ` +
       `(T1=${tierCounts.T1} T2=${tierCounts.T2} T3=${tierCounts.T3})` +
+      (conceptCleanup.retired.length > 0 ? ` (${conceptCleanup.retired.length} stale concept(s) retired)` : '') +
+      (conceptCleanup.held ? ` (retirement held: ${conceptCleanup.held})` : '') +
       (failures.length > 0 ? ` (${failures.length} LLM-failed → template fallback)` : '') +
       (budgetCapped > 0 ? ` (${budgetCapped} over the $${budgetCap.toFixed(2)} budget → template fallback)` : '') +
       (linkWarnings.length > 0 ? ` (${linkWarnings.length} provenance-link warning(s))` : '') +
@@ -648,6 +639,8 @@ export async function runPhaseSynthesizeConcepts(
       (skippedFileDrift.length > 0 ? ` (${skippedFileDrift.length} skipped before synthesis: canonical file differs from the database; ${driftActions.join('; ')})` : ''),
     details: {
       concepts_written: conceptsWritten,
+      concepts_retired: conceptCleanup.retired,
+      ...(conceptCleanup.held ? { retirement_held: conceptCleanup.held } : {}),
       tier_counts: tierCounts,
       synthesis_mode_counts: synthesisModeCounts,
       groups_found: atomGroups.length,

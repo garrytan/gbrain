@@ -139,6 +139,22 @@ the plan approved on Oct 21: replace only on a complete, non-empty result, alway
   delete per retirement (`managed_generation_retire`, `generations/managed-retire.ts`) in one transaction; the next run
   resumes a retirement left behind.
 
+### Concepts (#9652)
+
+`synthesize_concepts` writes active concepts (groups with ≥ 2 live non-imported atoms) through `conceptWriter`
+(`publishesInPlace: true`), and reconciles the source's concept set at the end of each complete pass through the
+`concept` generation adapter (`adapters/concepts.ts`, owner key `concepts:<sourceId>`).
+
+- Generated concepts (`synthesized_by: synthesize_concepts*`, inline, with no timeline, `## Facets`/`## Merged`
+  sections, or `## Facts`/`## Takes` fences) whose live atom count dropped below threshold retire as part of generation
+  activation (versioned, soft-deleted, `retired_by: synthesis-cleanup`, held for `generations.restore_days`, and
+  restorable via `gbrain repair generations --kind concept --mode restore`).
+- Human-authored concept pages and generated concepts carrying curated sections, canonical fences, timelines, or
+  segmented bodies are omitted by the adapter and never retired.
+- On unmanaged brains with `cycle.synthesize_concepts.write_through`, retired concept files are removed through the
+  phase's write-through hook; on managed brains, activation and per-page `managed_generation_retire` deletes run through
+  the coordinator (`generations/managed-retire.ts`).
+
 ### Single-page kinds and fence-only writers (PR 5)
 
 Three derived pages one writer rewrites in place under a fixed slug publish as single-item generations

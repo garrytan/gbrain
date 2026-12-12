@@ -26,14 +26,16 @@
  *     payload"; the processor router decides inline-vs-Minion handler
  *     based on byte size before the event leaves the daemon.
  *
- *   - Daemon process model: subsumes the v0.37 autopilot daemon. A separate
- *     commit handles the launchd plist rename and backward-compat alias.
+ *   - Runtime status (#8812): IngestionDaemon and loadSkillpackSources are
+ *     library/test-only primitives today; neither `gbrain ingest` nor
+ *     autopilot wires them into a production runner yet.
  *
  * Error model:
  *   - Source.start() throws → SourceSupervisor catches, increments crash
  *     counter, applies exponential backoff, restarts up to maxCrashes.
  *   - Source emits invalid event → daemon logs and drops; source keeps
- *     running. Bug surfaces in `gbrain doctor ingestion_health`.
+ *     running. Bug surfaces in `IngestionDaemon.health()` (no `ingestion_health`
+ *     check is wired in `gbrain doctor` yet).
  *   - Dispatcher throws → daemon logs but does NOT crash the source. The
  *     queue write failed (DB blip, etc.); subsequent emits will retry.
  *   - Rate-limit exceeded → daemon drops the event silently. Source
@@ -269,7 +271,7 @@ export class IngestionDaemon {
     this._stopping = false;
   }
 
-  /** Aggregate health report for `gbrain doctor ingestion_health`. */
+  /** Aggregate health report across supervised sources (library/test-only; no `gbrain doctor ingestion_health` check is wired yet). */
   async healthCheck(): Promise<DaemonHealth> {
     const perSource: DaemonHealth['sources'] = [];
     let aggregateStatus: 'ok' | 'warn' | 'fail' = 'ok';
