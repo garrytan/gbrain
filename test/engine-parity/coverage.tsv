@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1459/1638
+# covered: 1461/1638
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -292,7 +292,7 @@
 # alias_fanout_reads: 5/6
 # cli_reads_export: 9/12
 # jobs_health: 8/8
-# trust_tier_reads: 3/20
+# trust_tier_reads: 5/20
 # withdrawal_discovery: 1/1
 # belief_reads: 0/1
 # search_vector: 0/1
@@ -1371,17 +1371,17 @@ transaction	lifecycle	yes	100	no	yes	yes	serves
 transactionDirect	lifecycle	yes	3	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	115	yes	yes	yes	serves
+getPage	pages	yes	116	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	493	yes	yes	yes	serves
+putPage	pages	yes	495	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	24	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	144	yes	yes	yes	serves
+softDeletePage	pages	yes	145	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	11	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
@@ -1535,8 +1535,8 @@ countSegmentedTimelinePages	timeline	yes	1	no	yes	yes	refuses:raw_sql
 countTimelineCommentMarkupRows	timeline	yes	1	no	yes	yes	refuses:raw_sql
 listTimelineOrphanPages	timeline	yes	1	no	yes	yes	refuses:raw_sql
 addTimelineEntry	timeline	yes	22	yes	yes	yes	serves
-addTimelineEntriesBatch	timeline	yes	1	no	yes	yes	serves
-getTimeline	timeline	yes	15	yes	yes	yes	serves
+addTimelineEntriesBatch	timeline	yes	2	no	yes	yes	serves
+getTimeline	timeline	yes	16	yes	yes	yes	serves
 getTimelineForDate	timeline	yes	2	no	yes	yes	serves
 getSince	timeline	yes	1	no	yes	yes	serves
 getOnThisDay	timeline	yes	1	no	yes	yes	serves
@@ -1795,14 +1795,14 @@ readTrustScanCeilings	trust_tier_reads	no	0	no	-	-	-
 readBeliefHistoryRows	trust_tier_reads	no	0	no	-	-	-
 listVisibleBeliefLifetimes	trust_tier_reads	no	0	no	-	-	-
 listPageRefsByIds	trust_tier_reads	yes	1	no	yes	yes	refuses:pages
-listPageTrustTiersByKey	trust_tier_reads	no	0	no	-	-	-
-lockLivePagesByKey	trust_tier_reads	no	0	no	-	-	-
+listPageTrustTiersByKey	trust_tier_reads	yes	1	no	yes	yes	serves
+lockLivePagesByKey	trust_tier_reads	yes	1	no	yes	yes	serves
 listValidTimeIdentities	trust_tier_reads	no	0	no	-	-	-
 pickValidTimeEdition	trust_tier_reads	yes	2	no	yes	yes	refuses:pages
 listAmendmentsNotApplied	trust_tier_reads	no	0	no	-	-	-
 readPageVersionEdition	trust_tier_reads	no	0	no	-	-	-
 readCursorEdition	trust_tier_reads	no	0	no	-	-	-
-pageAwaitsRederive	trust_tier_reads	yes	1	no	yes	yes	refuses:pages
+pageAwaitsRederive	trust_tier_reads	yes	2	no	yes	yes	serves
 readWithdrawalDiscovery	withdrawal_discovery	yes	4	no	yes	yes	refuses:raw_sql
 listCoveredSources	belief_reads	no	0	no	-	-	-
 countSearchVectorRows	search_vector	no	0	no	-	-	-

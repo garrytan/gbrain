@@ -73,6 +73,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/c1-carry-reads2.ts", "bc01a53026bd8fa2b127f5b1c1f10d25738a5337c9996bef0ef1585feda02707"],
 
+  ["store-members/c1-carry-trust.ts", "f81bffcaa7b2691e3fccf61db873228b701512b283c1777b4f20eb0caf7be123"],
+
   ["store-members/c1-count.ts", "e7082260ff8808fd77ce7403e333230a5dd1b36597d7da3fcff682c0468c56e2"],
 
   ["store-members/c1-privacy.ts", "5944082c1209b2a495a5e57f0894f1b16e2b3c83ac4bad6524f9f8e4e4b66480"],
@@ -203,7 +205,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "0c05dbcc19481b26fa90c677f9d27b766a11f7e5a2a26d58ad5b67897002d270"],
 
-  ["store-members/index.ts", "c30be31b264d8e0eb05c07ee390d497e86b48182c14becfed0c57eb1a5b89923"],
+  ["store-members/index.ts", "148432bf15085071497fc82c8d32beef64ab499a6bbf64daae2eba5be5918995"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
