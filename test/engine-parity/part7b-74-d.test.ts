@@ -408,6 +408,48 @@ parityTest('restoreUnwithdrawnFact refuses a superseding id that names no fact a
     return out;
   }));
 
+parityTest('restoreUnwithdrawnFact reads its thirteen bound texts in bind order, so the first one a NUL byte or a cast refuses decides the error', { methods: ['restoreUnwithdrawnFact', 'insertFacts', 'putPage', 'transaction'] }, async (e, b) =>
+  strict(b, ['restoreUnwithdrawnFact'], async () => {
+    const slug = 'notes/d-order';
+    await page(e, slug);
+    const [id] = (await e.insertFacts([fact('Order claim', { row_num: 1, source_markdown_slug: slug })] as never, { source_id: 'default' })).ids.map(Number) as [number];
+    const NUL = '\u0000';
+    const retiredAt = '2026-01-01T00:00:00.000000Z';
+    const call = { sourceId: 'default', slug, id, retiredAt };
+    const preimage = { fact: 'Order claim', row_num: 1, expired_at: null, valid_until: null, superseded_by: null, consolidated_at: null, consolidated_into: null };
+    // The instants are left out: postgres.js turns an instant text into a `Date` before it is sent, so a NUL byte or a refused
+    // instant is a client-side RangeError there and never reaches the server; the Rust store's unit tests pin the order for them.
+    // [label, what the call overrides: a field of the call itself, or of the preimage under `preimage`]
+    const CASES: Array<[string, { call?: Record<string, unknown>; preimage?: Record<string, unknown> }]> = [
+      ['no bad text', {}],
+      ['a NUL byte in superseded_by', { preimage: { superseded_by: `1${NUL}` } }],
+      ['a NUL byte in consolidated_into', { preimage: { consolidated_into: `1${NUL}` } }],
+      ['a NUL byte in the row number', { preimage: { row_num: `1${NUL}` } }],
+      ['a NUL byte in the fact id', { call: { id: `${id}${NUL}` } }],
+      ['a NUL byte in the slug', { call: { slug: `notes/d-order${NUL}` } }],
+      ['a NUL byte in the source id', { call: { sourceId: `de${NUL}fault` } }],
+      ['a NUL byte in the claim', { preimage: { fact: `Order claim${NUL}` } }],
+      ['a NUL byte in the retirement instant', { call: { retiredAt: `2026-01-01T00:00:00.000000${NUL}Z` } }],
+      ['a NUL byte in superseded_by and a refused consolidated_into', { preimage: { superseded_by: `1${NUL}`, consolidated_into: 'abc' } }],
+      ['a NUL byte in the row number and a refused fact id', { call: { id: 'abc' }, preimage: { row_num: `1${NUL}` } }],
+      ['a refused row number and a NUL byte in the fact id', { call: { id: `${id}${NUL}` }, preimage: { row_num: 'abc' } }],
+      ['a NUL byte in the source id and a refused fact id', { call: { sourceId: `de${NUL}fault`, id: 'abc' } }],
+      ['a refused fact id and a NUL byte in the claim', { call: { id: 'abc' }, preimage: { fact: `Order claim${NUL}` } }],
+      ['a NUL byte in the claim and in the retirement instant', { call: { retiredAt: `2026-01-01T00:00:00.000000${NUL}Z` }, preimage: { fact: `Order claim${NUL}` } }],
+    ];
+    const out: Record<string, unknown> = {};
+    for (const [label, over] of CASES) {
+      out[label] = await e.transaction(tx => tx.restoreUnwithdrawnFact({ ...call, ...over.call, preimage: { ...preimage, ...over.preimage } } as never)).then(changed => ({ changed }), rejectionText);
+    }
+    expect(out['no bad text']).toEqual({ changed: false });
+    for (const label of CASES.map(([l]) => l).filter(l => l.startsWith('a NUL byte') && !l.includes(' and '))) expect(out[label], label).toMatchObject({ code: '22021' });
+    // Two bad texts: the earlier bound one decides, whether it is the NUL byte or the refused cast.
+    for (const label of ['a NUL byte in superseded_by and a refused consolidated_into', 'a NUL byte in the row number and a refused fact id', 'a NUL byte in the source id and a refused fact id', 'a NUL byte in the claim and in the retirement instant']) expect(out[label], label).toMatchObject({ code: '22021' });
+    expect(out['a refused row number and a NUL byte in the fact id']).toEqual({ code: '22P02', message: 'invalid input syntax for type integer: "abc"' });
+    expect(out['a refused fact id and a NUL byte in the claim']).toEqual({ code: '22P02', message: 'invalid input syntax for type bigint: "abc"' });
+    return out;
+  }));
+
 const hold = (e: BrainEngine, kind: string, owner: string, holdId: string, sourceId = 'default') =>
   e.recordHeldGenerationRow({ sourceId, kind, ownerKey: owner }, { holdId, runId: 'run-d', inputPin: null, inputSize: null, setHash: `set-${holdId}`, reason: 'fence_absent',
     context: JSON.stringify({ read: 'absent', rows: 2, writer: 'w' }), proposal: null, proposalBytes: 0 });
