@@ -245,12 +245,9 @@ export function sessionCalls(ctx: SessionCallsContext) {
       // The claim above is the owner's own check (served/stored-slug-claim.ts): only a listed write member, its target
       // byte-equal, inside the caller's member claim and write grant, naming a live row the caller may read. Anything
       // else (every read included) is ignored and the callback runs unscoped, as a frame without it always does.
-      // A lookup that fails is not "no such page": the call ends with that error, never running under the normalized key.
-      let claimed = false;
-      try {
-        claimed = storedSlug !== undefined
-          && await storedSlugClaimHolds(open.engine, member, storedSlug, decoded as unknown[], { access, claim: frameOpts.claim ?? null, remote });
-      } catch (error) { replyDirect(id, member, error); return; }
+      let claimed: boolean; // a lookup that fails ends the call with its error, never running it under the normalized key
+      try { claimed = storedSlug !== undefined && await storedSlugClaimHolds(open.engine, member, storedSlug, decoded as unknown[], { access, claim: frameOpts.claim ?? null, remote }); }
+      catch (error) { replyDirect(id, member, error); return; }
       const scopedCall = () => withStoredSlug(storedSlug!, () => withMemberClaim(frameOpts.claim ?? null, () => (access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke))));
       const unscopedCall = () => withMemberClaim(frameOpts.claim ?? null, () => (access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke)));
       if (claimed) fake.storedSlug = storedSlug;

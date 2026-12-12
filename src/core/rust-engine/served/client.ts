@@ -213,7 +213,6 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
 
   /** One transport and its hello; on success the session's frames route to `onFrame`. */
   const establish = async (): Promise<void> => {
-    if (closedByUser) throw servedUnreachable('server_unreachable', 'phase=connect closed=true');
     const s = await openSocket(endpoint, opts);
     if (closedByUser) { s.destroy(); throw servedUnreachable('server_unreachable', 'phase=connect closed=true'); }
     replacement = s;
@@ -296,8 +295,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
         await new Promise(r => setTimeout(r, wait));
       }
     }
-    // An explicit close during the handshake ended every waiting call and destroyed the transport; nothing is resent.
-    if (closedByUser) { failAll(); return; }
+    if (closedByUser) { failAll(); return; } // closed during the handshake: nothing is resent
     for (const call of pending.values()) sendCall(call);
   })().finally(() => { reconnecting = null; }));
 
@@ -507,8 +505,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
     request,
     txn,
     pending: () => pending.size,
-    // Terminal: the established transport and any replacement still in its handshake are destroyed, every waiting call ends
-    // `owner_unavailable` now, and a reconnect in flight installs and resends nothing.
+    // Terminal: destroys the transport and any replacement mid-handshake, and ends every waiting call now.
     close: () => { closedByUser = true; socket?.destroy(); replacement?.destroy(); failAll(); },
   };
   return connection;
