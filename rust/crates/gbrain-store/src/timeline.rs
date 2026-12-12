@@ -213,6 +213,14 @@ pub(crate) fn parse_date(text: &str) -> Result<String> {
     if rest.first().is_some_and(|m| !time_mark(*m)) {
         return Err(syntax());
     }
+    // The buffer test below counts a separator after each field; the bytes outside whitespace and
+    // the `T` mark's separator are already a floor for it. A text past the buffer on that floor is
+    // not a date, refused before its time is read, so a long fraction is never copied (G5).
+    let marker = usize::from(rest.first().is_some_and(|m| matches!(m, b'T' | b't')));
+    let solid = b.iter().filter(|c| !clock::cast_space(**c)).count();
+    if solid + marker > MAX_DATE_BUFFER {
+        return Err(syntax());
+    }
     // What follows the day is read whole, as the cast reads it: a time, then an optional zone.
     let (clock, time_fields) = match rest.split_first() {
         Some((_, time)) => clock::read(clock::trim_start(time)),
@@ -224,9 +232,8 @@ pub(crate) fn parse_date(text: &str) -> Result<String> {
     // The cast reads a text into a buffer of 128 bytes: its fields without whitespace, and a
     // separator after each but the last (the date, a `T`, the time, the zone). A longer text is not
     // a date, ahead of any range it fails.
-    let marker = usize::from(rest.first().is_some_and(|m| matches!(m, b'T' | b't')));
     let fields = 1 + marker + time_fields;
-    let held = b.iter().filter(|c| !clock::cast_space(**c)).count() + fields - 1;
+    let held = solid + fields - 1;
     if held > MAX_DATE_BUFFER {
         return Err(syntax());
     }
