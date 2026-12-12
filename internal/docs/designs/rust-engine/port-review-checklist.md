@@ -51,7 +51,7 @@ Prefer the existing helpers to a new hand copy, and say so when a diff adds a co
 - Postgres `lower()`: `pg_lower` in `rust/crates/gbrain-store/src/cli_reads/pg_text.rs` and `keyword/stem.rs`, and
   `pg_lower_char` in `facts.rs` and `trust/fingerprint.rs`.
 - Postgres `btrim` and PGLite's `[[:space:]]`: `btrim` and `is_pg_space` in `rust/crates/gbrain-store/src/cli_reads/pg_text.rs`;
-  the edge-trim set `EDGE_SPACE` in `rust/crates/gbrain-store/src/facts/privacy.rs`.
+  the JavaScript edge-trim set `JS_WHITESPACE` and `js_trim` in `rust/crates/gbrain-store/src/js_text.rs`.
 - `jsonb` key order: `order` in `rust/crates/gbrain-store/src/jsonb.rs`.
 - UTF-16 order: the private `utf16_cmp` in `rust/crates/gbrain-store/src/link_queries/relationship_refresh.rs`.
 
