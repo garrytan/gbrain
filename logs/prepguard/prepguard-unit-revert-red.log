@@ -1,0 +1,91 @@
+bun test v1.4.5 (a7733435c)
+
+test/typed-preparation-read-members.test.ts:
+(pass) labelledOnlyFor reads only the wanted member ids, one bounded by-id statement each [2.69ms]
+82 |   expect(texts.some(t => t.includes('FROM access_members') && !t.includes('m.id = $1'))).toBe(false);
+83 | });
+84 | 
+85 | test('every typed preparation read this part adds is in TYPED_PREPARATION_READS and is a member of the Postgres engine', () => {
+86 |   for (const member of Object.keys(CALLS)) {
+87 |     expect(TYPED_PREPARATION_READS.has(member), `${member} is missing from TYPED_PREPARATION_READS`).toBe(true);
+                                                                                                          ^
+error: listSourceRecords is missing from TYPED_PREPARATION_READS
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt-g540rr/test/typed-preparation-read-members.test.ts:87:102)
+(fail) every typed preparation read this part adds is in TYPED_PREPARATION_READS and is a member of the Postgres engine [0.21ms]
+(pass) readLiveMember stalled on its connection ends at the preparation clock's abort and discards the connection [21.48ms]
+(pass) readFolderAccess stalled on its connection ends at the preparation clock's abort and discards the connection [20.40ms]
+(pass) readLinkedMember stalled on its connection ends at the preparation clock's abort and discards the connection [20.32ms]
+(pass) hasLabelledOnlyMember stalled on its connection ends at the preparation clock's abort and discards the connection [20.38ms]
+(pass) readWriteVisibilityProbe stalled on its connection ends at the preparation clock's abort and discards the connection [20.41ms]
+(pass) readWriterSlugFence stalled on its connection ends at the preparation clock's abort and discards the connection [20.33ms]
+(pass) readSourceMembership stalled on its connection ends at the preparation clock's abort and discards the connection [20.33ms]
+(pass) readOAuthClientWriteGrant stalled on its connection ends at the preparation clock's abort and discards the connection [20.42ms]
+(pass) readAccessTokenWriteGrant stalled on its connection ends at the preparation clock's abort and discards the connection [20.38ms]
+(pass) readOauthClient stalled on its connection ends at the preparation clock's abort and discards the connection [20.39ms]
+(pass) listGuestSourceIds stalled on its connection ends at the preparation clock's abort and discards the connection [20.36ms]
+(pass) readSourceRow stalled on its connection ends at the preparation clock's abort and discards the connection [20.33ms]
+(pass) getWorktreeBinding stalled on its connection ends at the preparation clock's abort and discards the connection [20.43ms]
+(pass) readMayActFor stalled on its connection ends at the preparation clock's abort and discards the connection [20.32ms]
+(pass) readAudiencePrincipals stalled on its connection ends at the preparation clock's abort and discards the connection [20.48ms]
+(pass) readScopeSourceConfigs stalled on its connection ends at the preparation clock's abort and discards the connection [20.34ms]
+(pass) readOwnerOnlySourcesPresent stalled on its connection ends at the preparation clock's abort and discards the connection [20.37ms]
+(pass) readOwnerOnlySourceConfig stalled on its connection ends at the preparation clock's abort and discards the connection [20.39ms]
+(pass) readSourceIncarnation stalled on its connection ends at the preparation clock's abort and discards the connection [20.38ms]
+(pass) hasCompanyBrainReceipt stalled on its connection ends at the preparation clock's abort and discards the connection [20.37ms]
+(pass) readGuestSourceRow stalled on its connection ends at the preparation clock's abort and discards the connection [20.32ms]
+(pass) listAllSources stalled on its connection ends at the preparation clock's abort and discards the connection [20.91ms]
+(pass) readFenceOverlayRows stalled on its connection ends at the preparation clock's abort and discards the connection [22.33ms]
+(pass) readLiveStoredBody stalled on its connection ends at the preparation clock's abort and discards the connection [20.30ms]
+(pass) readSourcePurgeFlags stalled on its connection ends at the preparation clock's abort and discards the connection [20.34ms]
+(pass) listPurgedTakeRows stalled on its connection ends at the preparation clock's abort and discards the connection [20.30ms]
+(pass) readAccessMembers stalled on its connection ends at the preparation clock's abort and discards the connection [20.24ms]
+(pass) findSameClaimFenceRow stalled on its connection ends at the preparation clock's abort and discards the connection [20.32ms]
+(pass) findOntologyTwin stalled on its connection ends at the preparation clock's abort and discards the connection [20.30ms]
+(pass) readRepairBusyRows stalled on its connection ends at the preparation clock's abort and discards the connection [20.28ms]
+(pass) readOpCheckpointRecord stalled on its connection ends at the preparation clock's abort and discards the connection [20.33ms]
+114 |     const reason = { code: 'preparation_deadline' };
+115 |     const reads = boundedReads(engine, startClaimPhase(Date.now(), controller.signal, 60_000));
+116 |     const pending = call(reads);
+117 |     setTimeout(() => controller.abort(reason), 20);
+118 |     const outcome = await Promise.race([pending.then(() => 'resolved', (error: unknown) => error), Bun.sleep(1_000).then(() => 'still pending')]);
+119 |     expect(outcome).toBe(reason);
+                          ^
+error: expect(received).toBe(expected)
+
+Expected: {
+  code: "preparation_deadline",
+}
+Received: "still pending"
+
+      at <anonymous> (/var/tmp/p8/wt-g540rr/test/typed-preparation-read-members.test.ts:119:21)
+(fail) listSourceRecords stalled on its connection ends at the preparation clock's abort and discards the connection [1000.81ms]
+114 |     const reason = { code: 'preparation_deadline' };
+115 |     const reads = boundedReads(engine, startClaimPhase(Date.now(), controller.signal, 60_000));
+116 |     const pending = call(reads);
+117 |     setTimeout(() => controller.abort(reason), 20);
+118 |     const outcome = await Promise.race([pending.then(() => 'resolved', (error: unknown) => error), Bun.sleep(1_000).then(() => 'still pending')]);
+119 |     expect(outcome).toBe(reason);
+                          ^
+error: expect(received).toBe(expected)
+
+Expected: {
+  code: "preparation_deadline",
+}
+Received: "still pending"
+
+      at <anonymous> (/var/tmp/p8/wt-g540rr/test/typed-preparation-read-members.test.ts:119:21)
+(fail) readRetiredChunkVectors stalled on its connection ends at the preparation clock's abort and discards the connection [1003.05ms]
+
+3 tests failed:
+(fail) every typed preparation read this part adds is in TYPED_PREPARATION_READS and is a member of the Postgres engine [0.21ms]
+(fail) listSourceRecords stalled on its connection ends at the preparation clock's abort and discards the connection [1000.81ms]
+(fail) readRetiredChunkVectors stalled on its connection ends at the preparation clock's abort and discards the connection [1003.05ms]
+
+ 32 pass
+ 3 fail
+ 133 expect() calls
+Ran 35 tests across 1 file. [2.85s]

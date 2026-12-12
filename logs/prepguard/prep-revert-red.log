@@ -1,0 +1,146 @@
+bun test v1.4.5 (a7733435c)
+
+test/e2e/typed-preparation-reads-guard-postgres.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+[cycle.consolidate] start
+[cycle.consolidate] done
+(pass) runCycle consolidates only its explicitly selected source across two eligible source clusters [697.68ms]
+(pass) managed disabled public phases perform no admission or owner work [66.96ms]
+(pass) managed enabled synthesis and patterns refuse a missing owner before provider work [71.18ms]
+(pass) managed consolidation publishes take, facts, canonical page, and file together and reruns exactly once [347.88ms]
+(pass) managed dry-run and private facts never publish takes or consolidate evidence [320.16ms]
+(pass) managed consolidation selects eligible world facts before limiting newer private facts [227.76ms]
+(pass) public managed consolidation preserves evidence when the matching take is inactive [291.33ms]
+(pass) public managed consolidation preserves evidence when the matching take is resolved [253.31ms]
+(pass) public admitted consolidation ignores unchanged vectors and embedding telemetry [710.23ms]
+(pass) public admitted consolidation rejects a changed semantic fact [704.29ms]
+(pass) consolidation retains a bounded semantic intent and honors configured admission byte quotas [221.14ms]
+(pass) paused owner retains an admitted consolidation and a fresh process publishes without resubmission [1477.82ms]
+(pass) retained page output conflicts after a concurrent revision and rejects replaced source authority [363.34ms]
+(pass) remote queued jobs cannot acquire fabricated local maintenance authority [76.41ms]
+(pass) publication intersects the accepted local grant with current revocation [73.47ms]
+(pass) consolidation commit failure leaves facts unconsolidated and take/file unchanged [803.04ms]
+(pass) consolidation withdrawal failure leaves facts unconsolidated and take/file unchanged [744.95ms]
+[gbrain] Error [embedding_auth_failed]: The OpenAI embedding provider rejected its key (HTTP 401); no API key is set in this process (OPENAI_API_KEY or openai_api_key), so it authenticated another way (an injected gateway environment or a token such as Azure Entra).
+Fix: Run `gbrain config set openai_api_key <valid key>`, restart that process, then run `gbrain embed --stale`.
+Docs: docs/guides/write-refusals.md#embedding_auth_failed
+
+  [embed-stale] error on maintenance-179bca71/wiki/personal/reflections/session-d43f8e: [embed(openai:text-embedding-3-large)] Incorrect API key provided: test. You can find your API key at https://platform.openai.com/account/api-keys.
+[dream] synthesize: 0/1 child job(s) incomplete + 0 synthesis-budget deferred + 0 triage-deferred + 1 publish-deferred — cooldown NOT stamped so the next run retries them.
+[persistence] phase=publication reason=generation_fenced message="The synthesis generation of transcript:corpus/sourced/2026-09-20-session.src-maintenance-179bca71.txt was not published: the live generation is 1, the producer planned against 0 (activation eb6276d5-7094-8ab1-ab27-7d42a300466f); nothing was written." request_id=eb6276d5-7094-8ab1-ab27-7d42a300466f operation=submit_job source=maintenance-179bca71 slug=__generation_activate__ principal=local_cli elapsed_ms=35; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[dream] synthesize: the synthesis generation of transcript:corpus/sourced/2026-09-20-session.src-maintenance-179bca71.txt was not activated (The synthesis generation of transcript:corpus/sourced/2026-09-20-session.src-maintenance-179bca71.txt was not published: the live generation is 1, the producer planned against 0 (activation eb6276d5-7094-8ab1-ab27-7d42a300466f); nothing was written.); every output stays live.
+
+  [embed-stale] error on maintenance-179bca71/wiki/personal/reflections/session-d43f8e: [embed(openai:text-embedding-3-large)] Incorrect API key provided: test. You can find your API key at https://platform.openai.com/account/api-keys.
+
+  [embed-stale] error on maintenance-179bca71/wiki/personal/reflections/session-d43f8e: [embed(openai:text-embedding-3-large)] Incorrect API key provided: test. You can find your API key at https://platform.openai.com/account/api-keys.
+[dream] summary file-write skipped (dream.synthesize.summary_file_write=off): dream-cycle-summaries/2026-09-21 lives in the DB only
+
+  [embed-stale] error on maintenance-179bca71/wiki/personal/reflections/session-d43f8e: [embed(openai:text-embedding-3-large)] Incorrect API key provided: test. You can find your API key at https://platform.openai.com/account/api-keys.
+(pass) managed synthesis drives real children and publishes repaired provenance plus summary without repeated model calls [1739.58ms]
+(pass) #5733: managed patterns output carries the dream_generated stamp in the database and the file [510.45ms]
+[import] wiki/personal/patterns/stamped: embedding failed ([embed(openai:text-embedding-3-large)] Incorrect API key provided: test. You can find your API key at https://platform.openai.com/account/api-keys.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) #5733: unmanaged patterns output carries the dream_generated stamp in the database and the file [447.23ms]
+(pass) #5884: managed patterns output passes raw_provenance on every run that rewrites it [599.36ms]
+[import] wiki/personal/patterns/traced: embedding failed ([embed(openai:text-embedding-3-large)] Incorrect API key provided: test. You can find your API key at https://platform.openai.com/account/api-keys.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) #5884: unmanaged patterns output passes raw_provenance [408.28ms]
+(pass) managed patterns scopes evidence and publishes through the real admitted subagent operation [554.65ms]
+[dream] patterns: 1 pattern page(s) are waiting on a claim-source rewrite (wiki/personal/patterns/legacy); no patterns child was submitted, so it never reads the oversized pages. The next cycle retries.
+(pass) #6236: a held claim-source rewrite of an existing pattern page submits no patterns child (0 model calls) [776.20ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[minions] job_spend_basis {"job_id":1,"name":"sync","basis":"unrecorded","cap_usd":null,"cap_source":null,"why":"No submit-time spend authorization exists for this job; it runs under its producer's own budget (client daily budget, cycle budget, configured embedding caps or --max-usd), if any."}
+[sync] managed brain: importing source default's checkout at its local HEAD without git pull (--no-pull is implied); to fast-forward from the remote first, run gbrain sources refresh default
+[sync] pass round 1: read 1 path(s) at 28beebef in 0s; settling them next.
+[sync] pass round 1: importing 1 file(s) and deleting 0 page(s); progress lines follow as pages commit.
+[sync] managed catch-up: 1 entries frozen, 1 remaining; publishing in bulk groups (each page keeps its own request).
+[sync] 1/1 processed (1 written, 0 waived this run) · 322.6 pages/min · indexing ETA 0s
+[sync] pass round 2: read 1 path(s) at 28beebef in 0s (patched the previous read); settling them next.
+[sync] lanes: 1 of 1; lanes are off, so one group publishes at a time. Drop --no-lanes, or run gbrain config set sync.lanes 16, to publish groups in parallel.
+Minion worker stopped.
+(pass) managed sync job without pull options (postgres) > managed job: a sync job that does not say whether to pull imports HEAD and completes [1583.90ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[minions] job_spend_basis {"job_id":1,"name":"sync","basis":"unrecorded","cap_usd":null,"cap_source":null,"why":"No submit-time spend authorization exists for this job; it runs under its producer's own budget (client daily budget, cycle budget, configured embedding caps or --max-usd), if any."}
+Job 1 (sync) refused (writer_coordinator_required), not retried: Managed sync requires skipping the Git pull (CLI `--no-pull`, sync_brain `no_pull: true`); Git pull/rebase needs an explicit drained maintenance window.
+Minion worker stopped.
+(pass) managed sync job without pull options (postgres) > managed job: a sync job that explicitly asks to pull is still refused [1302.60ms]
+(pass) managed facts publication [838.72ms]
+(pass) managed facts confined [103.94ms]
+(pass) managed facts revoked [103.66ms]
+(pass) managed facts narrowed [112.56ms]
+(pass) managed facts private_target [119.19ms]
+(pass) managed facts private_hint [109.98ms]
+(pass) managed facts owner_unavailable [95.47ms]
+(pass) managed facts source_replaced [131.43ms]
+(pass) managed facts deferred [5492.45ms]
+[minion worker] subagent handlers enabled
+[minion worker] brain-health-100 handlers registered (12 ops, 4 protected) + embed-backfill (v0.40) + embed-catch-up (v0.42) + unify-types (v0.42) + skillopt (v0.42.0.0, protected)
+(pass) managed facts worker [663.47ms]
+[minion worker] subagent handlers enabled
+[minion worker] brain-health-100 handlers registered (12 ops, 4 protected) + embed-backfill (v0.40) + embed-catch-up (v0.42) + unify-types (v0.42) + skillopt (v0.42.0.0, protected)
+(pass) managed facts worker_revoked [275.72ms]
+[minion worker] subagent handlers enabled
+[minion worker] brain-health-100 handlers registered (12 ops, 4 protected) + embed-backfill (v0.40) + embed-catch-up (v0.42) + unify-types (v0.42) + skillopt (v0.42.0.0, protected)
+(pass) managed facts worker_narrowed [275.16ms]
+(pass) managed facts unparented [466.45ms]
+(pass) managed facts ipc [594.61ms]
+(pass) omitted extraction request IDs create distinct writes and returned IDs recover the original outcome [202.27ms]
+(pass) managed direct fact fence callers publish through the coordinator instead of the legacy fallback [181.84ms]
+(pass) managed extract_facts publishes multiple private entity fences and replays without provider calls [391.53ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain] content-sanity warn: conversations/chat-example (2048097 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] content-sanity warn: conversations/chat-example (2048180 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: conversations/chat-example (2048180 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: conversations/chat-example (2048263 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: conversations/chat-example (2048263 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: conversations/chat-example (2048346 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: conversations/chat-example (2048346 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) segmented sync replace (#8729) [postgres] > each tail-only replace commits in its own run while every version prunes, and leaves no staging live [4305.59ms]
+[gbrain] content-sanity warn: conversations/chat-example (2048097 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] content-sanity warn: conversations/chat-example (2048180 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: conversations/chat-example (2048180 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[persistence] phase=preparation reason=body_staging_expired message="The staged body of this write to conversations/chat-example is expired, so nothing was published." request_id=1cb55c56-b024-5390-989a-45e4cb35701f operation=submit_job source=expired-8729 slug=conversations/chat-example principal=local_cli elapsed_ms=393; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain] content-sanity warn: conversations/chat-example (2048180 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: conversations/chat-example (2048180 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) segmented sync replace (#8729) [postgres] > a body_staging_expired refusal records its staging in error_detail and the run prepares the page again [2975.00ms]
+(pass) typed preparation reads guard (Postgres) > the flows reached both bounded views through typed reads [46.74ms]
+51 |   });
+52 | 
+53 |   test('every engine method a preparer called through its bounded view is a typed preparation read or allowed', () => {
+54 |     const unlisted = [...seen].filter(([member, entry]) => !entry.typed && !UNBOUNDED_ALLOWED.has(member))
+55 |       .map(([member, entry]) => `${member} (${[...entry.views].sort().join(', ')} view)`).sort();
+56 |     expect(unlisted, `These engine methods ran on a bounded preparer view without the preparation deadline. Make each end at the deadline and add it to TYPED_PREPARATION_READS (src/core/persistence/bounded-reads.ts, with a row in test/typed-preparation-reads-sweep.test.ts), or name it in UNBOUNDED_ALLOWED here with the reason it may stay unbounded`).toEqual([]);
+                                                                                                                                                                                                                                                                                                                                                                     ^
+error: These engine methods ran on a bounded preparer view without the preparation deadline. Make each end at the deadline and add it to TYPED_PREPARATION_READS (src/core/persistence/bounded-reads.ts, with a row in test/typed-preparation-reads-sweep.test.ts), or name it in UNBOUNDED_ALLOWED here with the reason it may stay unbounded
+
+- []
++ [
++   "listSourceRecords (plain view)",
++   "readRetiredChunkVectors (engineReads view)",
++ ]
+
+- Expected  - 1
++ Received  + 4
+
+      at <anonymous> (/var/tmp/p8/wt-g540rr/test/e2e/typed-preparation-reads-guard-postgres.test.ts:56:353)
+(fail) typed preparation reads guard (Postgres) > every engine method a preparer called through its bounded view is a typed preparation read or allowed [42.67ms]
+(pass) typed preparation reads guard (Postgres) > every allowed name is still unbounded [40.68ms]
+
+1 tests failed:
+(fail) typed preparation reads guard (Postgres) > every engine method a preparer called through its bounded view is a typed preparation read or allowed [42.67ms]
+
+ 47 pass
+ 1 fail
+ 321 expect() calls
+Ran 48 tests across 1 file. [37.44s]
