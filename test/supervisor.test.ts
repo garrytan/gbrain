@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn } from 'bun:test';
-import { existsSync, readFileSync, writeFileSync, unlinkSync, chmodSync, mkdirSync, rmSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync, unlinkSync, chmodSync, mkdirSync, rmSync, symlinkSync, utimesSync } from 'fs';
 import { spawn } from 'child_process';
 import { join } from 'path';
-import { tmpdir } from 'os';
+import { tmpdir, uptime } from 'os';
+import { classifySupervisorPid, pidFileContents, supervisorPidLockPath } from '../src/core/minions/supervisor-pid.ts';
 import { readSupervisorEvents, computeSupervisorAuditFilename } from '../src/core/minions/handlers/supervisor-audit.ts';
 import { calculateBackoffMs, resolveHardStopMaxCrashes, MinionSupervisor, type SupervisorEmission } from '../src/core/minions/supervisor.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -11,7 +12,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { maybeRunWorkerStartupRecovery } from '../src/commands/jobs.ts';
 import { surfaceFileSource } from './helpers/source-surface.ts';
 
-const TEST_PID_FILE = '/tmp/gbrain-supervisor-test.pid';
+const TEST_PID_FILE = join(tmpdir(), `gbrain-supervisor-test-${process.pid}.pid`);
 
 afterEach(() => {
   try { unlinkSync(TEST_PID_FILE); } catch { /* noop */ }
@@ -176,6 +177,156 @@ describe('MinionSupervisor', () => {
   });
 
   describe('PID file management', () => {
+    function localSupervisor(h: IntegrationHarness) {
+      return new MinionSupervisor({} as BrainEngine, { cliPath: h.workerScript, pidFile: h.pidFile, healthInterval: 0 });
+    }
+
+    function preBootFile(path: string, pid: number) {
+      writeFileSync(path, String(pid));
+      const old = new Date(Date.now() - (uptime() + 60) * 1000);
+      utimesSync(path, old, old);
+    }
+
+    for (const kind of ['previous boot', 'unlocked marker', 'fresh legacy'] as const) {
+      it(`checks ownership before replacing a live unrelated PID: ${kind}`, async () => {
+        const h = makeHarness('pid-reuse', 'exit 1');
+        const supervisor = localSupervisor(h);
+        const sleeper = Bun.spawn(['sleep', '300']);
+        try {
+          if (kind === 'previous boot') preBootFile(h.pidFile, sleeper.pid);
+          if (kind === 'unlocked marker') {
+            writeFileSync(h.pidFile, pidFileContents(sleeper.pid, 'host-a', 'old-token'));
+            writeFileSync(supervisorPidLockPath(h.pidFile), '');
+          }
+          if (kind === 'fresh legacy') {
+            writeFileSync(h.pidFile, String(sleeper.pid));
+            expect(supervisor['acquirePidLock']()).toBe('held');
+            expect(readFileSync(h.pidFile, 'utf8')).toBe(String(sleeper.pid));
+          } else {
+            expect(supervisor['acquirePidLock']()).toBe('acquired');
+            expect(classifySupervisorPid(h.pidFile)).toMatchObject({ pid: process.pid, state: 'live' });
+          }
+          expect(sleeper.exitCode).toBeNull();
+        } finally {
+          supervisor._releasePidLockForTests();
+          sleeper.kill();
+          await sleeper.exited;
+          h.cleanup();
+        }
+      });
+    }
+
+    it('keeps the winner intact on contention and only unlinks its own PID and token', () => {
+      const h = makeHarness('pid-owner', 'exit 1');
+      const owner = localSupervisor(h);
+      const other = localSupervisor(h);
+      try {
+        expect(owner['acquirePidLock']()).toBe('acquired');
+        const initial = readFileSync(h.pidFile, 'utf8');
+        expect(initial.split('\n')[5]).toStartWith('kernel-lock-v1:');
+        expect(other['acquirePidLock']()).toBe('held');
+        expect(readFileSync(h.pidFile, 'utf8')).toBe(initial);
+        const replacement = pidFileContents(process.pid, 'host-b', 'new-token');
+        writeFileSync(h.pidFile, replacement);
+        owner._releasePidLockForTests();
+        owner._releasePidLockForTests();
+        expect(readFileSync(h.pidFile, 'utf8')).toBe(replacement);
+        expect(existsSync(supervisorPidLockPath(h.pidFile))).toBe(true);
+        expect(other['acquirePidLock']()).toBe('acquired');
+        const changedPid = readFileSync(h.pidFile, 'utf8').replace(/^\d+/, '2147483600');
+        writeFileSync(h.pidFile, changedPid);
+        other._releasePidLockForTests();
+        expect(readFileSync(h.pidFile, 'utf8')).toBe(changedPid);
+      } finally {
+        owner._releasePidLockForTests();
+        other._releasePidLockForTests();
+        h.cleanup();
+      }
+    });
+
+    it('does not manufacture stale ownership evidence when a live marker has lost its lock sibling', () => {
+      const h = makeHarness('pid-missing-lock', 'exit 1');
+      const other = localSupervisor(h);
+      try {
+        const body = pidFileContents(process.pid, 'host-a', 'lost-lock');
+        writeFileSync(h.pidFile, body);
+        expect(other['acquirePidLock']()).toBe('held');
+        expect(classifySupervisorPid(h.pidFile).state).toBe('live');
+        expect(other['acquirePidLock']()).toBe('held');
+        expect(readFileSync(h.pidFile, 'utf8')).toBe(body);
+      } finally {
+        other._releasePidLockForTests();
+        h.cleanup();
+      }
+    });
+
+    it('degrades to exclusive marker-less creation when the lock sibling is a symlink', () => {
+      const h = makeHarness('pid-fallback', 'exit 1');
+      const owner = localSupervisor(h);
+      const other = localSupervisor(h);
+      try {
+        writeFileSync(h.envOutFile, 'untouched');
+        symlinkSync(h.envOutFile, supervisorPidLockPath(h.pidFile));
+        preBootFile(h.pidFile, process.pid);
+        expect(owner['acquirePidLock']()).toBe('acquired');
+        expect(readFileSync(h.pidFile, 'utf8')).toBe(pidFileContents());
+        expect(other['acquirePidLock']()).toBe('held');
+        expect(readFileSync(h.envOutFile, 'utf8')).toBe('untouched');
+        owner._releasePidLockForTests();
+        expect(existsSync(h.pidFile)).toBe(false);
+      } finally {
+        owner._releasePidLockForTests();
+        other._releasePidLockForTests();
+        h.cleanup();
+      }
+    });
+
+    it('rejects symlink and directory PID files without changing them', () => {
+      const h = makeHarness('pid-invalid', 'exit 1');
+      const supervisor = localSupervisor(h);
+      try {
+        writeFileSync(h.envOutFile, 'untouched');
+        symlinkSync(h.envOutFile, h.pidFile);
+        expect(supervisor['acquirePidLock']()).toBe('unwritable');
+        expect(readFileSync(h.envOutFile, 'utf8')).toBe('untouched');
+        unlinkSync(h.pidFile);
+        mkdirSync(h.pidFile);
+        expect(supervisor['acquirePidLock']()).toBe('unwritable');
+      } finally {
+        supervisor._releasePidLockForTests();
+        h.cleanup();
+      }
+    });
+
+    for (const initial of ['missing', 'previous boot']) {
+      it(`elects one real supervisor when racing on a ${initial} PID file`, async () => {
+        const h = makeHarness('pid-race', 'exit 1');
+        const runners: ReturnType<typeof spawnSupervisor>[] = [];
+        try {
+          if (initial === 'previous boot') preBootFile(h.pidFile, process.pid);
+          for (let i = 0; i < 2; i++) {
+            runners.push(spawnSupervisor(h, { SUP_MAX_CRASHES: '100', SUP_BACKOFF_FLOOR_MS: '8000' }));
+          }
+          const settled = await waitFor(() => runners.some(r => r.child.exitCode !== null)
+            && readAudit(h.auditDir).some(e => e.event === 'worker_exited'), 10_000);
+          expect(settled, runners.map(r => r.getStderr()).join('\n')).toBe(true);
+          const winner = runners.find(r => r.child.exitCode === null)!;
+          const loser = runners.find(r => r !== winner)!;
+          expect((await loser.exited).code).toBe(2);
+          expect(readAudit(h.auditDir).filter(e => e.event === 'started')).toHaveLength(1);
+          expect(classifySupervisorPid(h.pidFile)).toMatchObject({ state: 'live', pid: winner.child.pid });
+          winner.child.kill('SIGTERM');
+          expect(await winner.exited).toEqual({ code: 0, signal: null });
+          expect(existsSync(h.pidFile)).toBe(false);
+          expect(existsSync(supervisorPidLockPath(h.pidFile))).toBe(true);
+        } finally {
+          for (const runner of runners) if (runner.child.exitCode === null) runner.child.kill('SIGKILL');
+          await Promise.all(runners.map(r => r.exited));
+          h.cleanup();
+        }
+      }, 20_000);
+    }
+
     it('detects stale PID files', () => {
       // Write a PID file with a non-existent PID
       writeFileSync(TEST_PID_FILE, '999999999');

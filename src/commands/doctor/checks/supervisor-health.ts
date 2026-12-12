@@ -155,7 +155,9 @@ async function runSupervisor(ctx: DoctorContext): Promise<Check[]> {
       const pidFilePath = typeof lastStarted.pid_file === 'string' && lastStarted.pid_file.length > 0
         ? lastStarted.pid_file
         : DEFAULT_PID_FILE;
-      const { pid: localPid, host: pidfileHost } = readSupervisorPid(pidFilePath);
+      const pidStatus = readSupervisorPid(pidFilePath);
+      const localPid = pidStatus.running ? pidStatus.pid : null;
+      const pidfileHost = pidStatus.running ? pidStatus.host : undefined;
       const localHost = hostname();
 
       // Read the DB singleton lock holder for this queue.
