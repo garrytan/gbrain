@@ -105,20 +105,21 @@ export { EXTRACTION_LAG_WARN_PCT_DEFAULT, EXTRACTION_LAG_MIN_PAGES } from '../..
  */
 export async function checkLinksExtractionLag(
   engine: BrainEngine,
-  opts?: { sourceId?: string; remote?: boolean; deadlineAt?: number },
+  opts?: { sourceId?: string; remote?: boolean; deadlineAt?: number; noBudget?: boolean },
 ): Promise<Check> {
   const name = 'links_extraction_lag';
   const sourceId = opts?.sourceId;
   try {
     // #6803 (D1): one statement and one verdict shared with the sync nudge; attendance-blocked pages (#5761: stale
     // only by an unresolved attendee, `extract --stale` cannot clear them) are reported apart from lag.
-    const lag = await readExtractionLag(engine, { sourceId, deadlineAt: opts?.deadlineAt });
+    const bounds = { deadlineAt: opts?.deadlineAt, noBudget: opts?.noBudget };
+    const lag = await readExtractionLag(engine, { sourceId, ...bounds });
     const { total, actionable: stale, attendance_blocked: attendanceBlocked, held = 0 } = lag;
     if (total === 0) {
       return { name, status: 'ok', message: 'Extraction lag not applicable (no pages)' };
     }
     const verdict = extractionLagVerdict(lag, sourceId);
-    const { note: heldNote, fix: heldFix } = await heldExtractionReport(engine, held, sourceId);
+    const { note: heldNote, fix: heldFix } = await heldExtractionReport(engine, held, sourceId, bounds);
     if (verdict.skipped && heldFix) {
       return { name, status: 'warn', message: `Extraction lag not graded (${total} pages, too few to assess)${heldNote}`, details: { total, stale, held, source_id: sourceId ?? null }, fix: heldFix };
     }
