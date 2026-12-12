@@ -18,20 +18,25 @@
  *  - The git-gap census and the git conversion read pages through export-snapshot.ts (readExportWithdrawals,
  *    readExportPages); the second case runs that path with withdrawn fact rows, so the overlay's fence normalization
  *    (normalizeFenceLines) runs too.
- *  - Seam: the first case opens the export's own snapshot read (beginSnapshotRead, read only) once before the export.
- *    The export turns any error into process.exit(1), so a Rust arm that refuses beginSnapshotRead (the transactions
- *    capability, not served yet) would end the test process; the probe surfaces that refusal as the typed refusal the
- *    harness tallies, as the import refusal did before the Rust import members were served. On PGLite and Postgres the
- *    probe is a read-only transaction that writes nothing. Every page is written through importFromContent and
- *    putPage, and the export runs end to end. A
+ *  - The CLI path on Rust: the export's first statement is beginSnapshotRead inside a transaction, which the Rust
+ *    engine refuses (engine_capability_missing, reason transactions), and runExport turns any error into
+ *    `Error: Export failed: <message>` on stderr and process.exit(1), on every engine. The first case stubs
+ *    process.exit with a throwing spy and captures console.error: on Rust it pins exit code 1 and the stderr line
+ *    that names the refusal, then ends on that same refusal, which the harness tallies; on PGLite and Postgres it pins
+ *    no exit and no stderr. Owner of the gap: beginSnapshotRead on Rust: C1 carry lane if a C1 step reaches it, else
+ *    the transactions post-part-9 backlog. When Rust serves it, the Rust pin fails and must flip to an export that
+ *    succeeds and compares equal; it must not be loosened.
+ *  - Seam: none; every page is written through importFromContent and putPage, and the export runs end to end. A
  *    segmented page (a body over 1 MiB) is not here: its import on Rust refuses page body staging
  *    (page-body/limits.ts stageBatchBytes), which the page body lane serves.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, spyOn } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'fs';
 import { join, relative } from 'path';
 import { tmpdir } from 'os';
 import { parityArms } from './harness.ts';
+import { isCapabilityRefusal, type EngineCapability } from './arm-capabilities.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { runExport } from '../../src/commands/export.ts';
@@ -52,6 +57,40 @@ function tree(dir: string): Record<string, string> {
   };
   walk(dir);
   return out;
+}
+
+class ExitCalled extends Error {
+  constructor(readonly code: number | undefined) { super(`process.exit(${code})`); }
+}
+
+/**
+ * runExport as the CLI runs it, with process.exit stubbed by a throwing spy and console.error captured. `refusal` is
+ * the first error a transaction ended with (what runExport printed before it exited).
+ */
+async function runExportCli(engine: BrainEngine, dir: string): Promise<{ exitCode: number | null; stderr: string; refusal: unknown }> {
+  let refusal: unknown;
+  const watched = new Proxy(engine, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop);
+      if (typeof value !== 'function') return value;
+      if (prop !== 'transaction') return (value as (...a: unknown[]) => unknown).bind(target);
+      return (...args: unknown[]) => (value as (...a: unknown[]) => Promise<unknown>).apply(target, args)
+        .catch((error: unknown) => { refusal ??= error; throw error; });
+    },
+  });
+  const errors: string[] = [];
+  const exit = spyOn(process, 'exit').mockImplementation(((code?: number) => { throw new ExitCalled(code); }) as never);
+  const stderr = spyOn(console, 'error').mockImplementation((...parts: unknown[]) => { errors.push(parts.map(String).join(' ')); });
+  try {
+    await runExport(watched, ['--dir', dir]);
+    return { exitCode: null, stderr: errors.join('\n'), refusal };
+  } catch (error) {
+    if (!(error instanceof ExitCalled)) throw error;
+    return { exitCode: error.code ?? 0, stderr: errors.join('\n'), refusal };
+  } finally {
+    exit.mockRestore();
+    stderr.mockRestore();
+  }
 }
 
 const FRONTMATTER_PAGE = `---
@@ -85,16 +124,22 @@ const LONG_PAGE = `---\ntitle: Long page\ntype: note\n---\n\n${Array.from({ leng
 
 describe('engine parity: the export tree', () => {
   parityTest('export writes the same files with the same bytes', { methods: ['putPage', 'listExportPageKeys', 'readExportPageRows'] },
-    async (engine) => {
+    async (engine, backend) => {
       // Export refuses a destination under a symlink, and macOS tmpdir() sits behind the /var -> /private/var symlink.
       const dir = realpathSync(mkdtempSync(join(tmpdir(), 'export-parity-')));
       try {
         await importFromContent(engine, 'people/front', FRONTMATTER_PAGE, { sourceId: 'default' });
         await importFromContent(engine, 'notes/long', LONG_PAGE, { sourceId: 'default' });
         await engine.putPage('notes/new', { type: 'note', title: 'New page', compiled_truth: 'Fresh body.', timeline: '' }, { sourceId: 'default' });
-        // The export's first statement, alone: a refusal here is typed; inside runExport it is process.exit(1).
-        await engine.transaction(async tx => { await tx.beginSnapshotRead({ readOnly: true }); });
-        await runExport(engine, ['--dir', dir]);
+        const run = await runExportCli(engine, dir);
+        if (backend === 'rust') {
+          // Rust does not serve beginSnapshotRead yet: `gbrain export` fails with exit code 1 and names the refusal.
+          expect({ exitCode: run.exitCode, typed: isCapabilityRefusal(run.refusal, 'transactions' as EngineCapability) }).toEqual({ exitCode: 1, typed: true });
+          expect(run.stderr).toStartWith(`Error: Export failed: ${(run.refusal as Error).message}\nNo complete export was produced.`);
+          expect((run.refusal as Error).message).toContain('beginSnapshotRead');
+          throw run.refusal;
+        }
+        expect({ exitCode: run.exitCode, stderr: run.stderr }).toEqual({ exitCode: null, stderr: '' });
         const files = tree(dir);
         expect(Object.keys(files)).toEqual(expect.arrayContaining(['people/front.md', 'notes/long.md', 'notes/new.md']));
         expect(files['people/front.md']).toContain("date: '2024-03-05T00:00:00.000Z'");

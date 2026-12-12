@@ -1031,7 +1031,6 @@ export const OWNER_IPC_CONFIRMING_NOTES: Readonly<Record<string, string>> = {
   restoreArchivedSource: 'getSource confirms the archived state and source configuration, but not the lost call\'s changed boolean.',
   applyDecideReviewQueue: 'That read lists only due rows: a defer or clear that committed takes the row out of it, so a row still listed means the call did not commit, and an enqueue that committed shows its row.',
   applyDecideSweepDeferred: 'That read lists only due rows: a defer or clear that committed takes the row out of it, so a row still listed means the call did not commit. A defer of a fact that had no row is never listed, so the read cannot tell; a rerun of a defer that did commit only adds one attempt and pushes the next try back.',
-  upsertExtractRollupDay: 'Parallel extractions add to the same row, so that read cannot confirm this one delta, and a rerun can double-count the day: the rollup is a report-only cache that the JSONL audit can rebuild, and the rollup writer never reruns a call whose reply was lost.',
 };
 
 const MEMBER_TOKEN = /\b[a-z]+[A-Z]\w*\b/g;
