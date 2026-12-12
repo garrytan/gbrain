@@ -37,8 +37,9 @@ use crate::embeddings::{
     StoredVector, scan_chunk_vectors, scan_take_vectors, text_hash, vector_generation,
 };
 use crate::error::{Result, StoreError};
-use crate::facts::{OwnerOnlyCache, PrivacyPolicy, js_number};
+use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
 use crate::generations::needs_rederive::page_marked;
+use crate::js_number::js_number;
 use crate::keyword::{DateBound, DateWindow, frontmatter_holds, parse_trust_floor};
 use crate::kv::{KvRead, KvWrite};
 use crate::pages::{PageRecord, read_page_by_id};

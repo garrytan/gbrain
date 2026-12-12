@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Writes (or checks) rust/crates/gbrain-store/tests/fixtures/js_numbers.json, the table the Rust
- * number formatter (`js_number` in rust/crates/gbrain-store/src/facts.rs) is tested against.
+ * number formatter (`js_number` in rust/crates/gbrain-store/src/js_number.rs) is tested against.
  *
  * Every `text` in the file is what this JavaScript runtime prints for `String(n)`, never what the
  * Rust code prints. Each row names the double by its 64 bits (`bits`, 16 hex digits) so that
