@@ -247,6 +247,7 @@ test/engine-parity/served-remote-chunks.test.ts	served
 test/engine-parity/served-remote-code-edges.test.ts	served
 test/engine-parity/served-remote-context-reads.test.ts	served
 test/engine-parity/served-remote-contradictions.test.ts	served
+test/engine-parity/served-remote-delta-session.test.ts	served
 test/engine-parity/served-remote-doctor.test.ts	served
 test/engine-parity/served-remote-embeddings.test.ts	served
 test/engine-parity/served-remote-entity-context.test.ts	served

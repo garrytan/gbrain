@@ -530,6 +530,7 @@ test/engine-parity/served-remote-chunks.test.ts	2	0
 test/engine-parity/served-remote-code-edges.test.ts	1	0
 test/engine-parity/served-remote-context-reads.test.ts	4	0
 test/engine-parity/served-remote-contradictions.test.ts	1	0
+test/engine-parity/served-remote-delta-session.test.ts	2	0
 test/engine-parity/served-remote-doctor.test.ts	1	0
 test/engine-parity/served-remote-embeddings.test.ts	2	0
 test/engine-parity/served-remote-entity-context.test.ts	2	0
