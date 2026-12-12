@@ -826,7 +826,7 @@ queueWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
 readOpCheckpointDoc	source_checkpoint_reads_direct	yes	8	no	yes	yes	serves
 listSourceIds	source_checkpoint_reads_direct	yes	1	no	yes	yes	serves
 insertCanonicalTimelineRows	timeline_stored_direct	yes	2	no	yes	yes	serves
-listStoredTimelineRows	timeline_stored_direct	yes	3	no	yes	yes	serves
+listStoredTimelineRows	timeline_stored_direct	yes	5	no	yes	yes	serves
 listGuardedTakeRows	guarded_take_reads_direct	yes	1	no	yes	yes	serves
 listHeldRows	guarded_take_reads_direct	yes	1	no	yes	yes	serves
 writeFenceTakeResolutions	take_resolution_writes_direct	yes	1	no	yes	yes	serves
