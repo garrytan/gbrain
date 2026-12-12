@@ -77,14 +77,12 @@ export async function listEmailAliasPages(raw: EngineRawRead, aliasNorm: string,
  * Master's statement and order: a plain `ORDER BY source_id, slug`, which follows the database's collation.
  */
 export async function listLiveSlugOrigins(raw: EngineRawRead, slugs: readonly string[], sourceId?: string): Promise<Array<{ slug: string; source_path: string | null }>> {
-  const params: unknown[] = [...slugs];
-  const placeholders = slugs.map((_, j) => `$${j + 1}`).join(', ');
-  let where = `slug IN (${placeholders}) AND deleted_at IS NULL`;
-  if (sourceId !== undefined) {
-    params.push(sourceId);
-    where += ` AND source_id = $${params.length}`;
+  if (sourceId === undefined) {
+    return raw<{ slug: string; source_path: string | null }>(
+      `SELECT slug, source_path FROM pages WHERE slug = ANY($1::text[]) AND deleted_at IS NULL ORDER BY source_id, slug`, [[...slugs]]);
   }
-  return raw<{ slug: string; source_path: string | null }>(`SELECT slug, source_path FROM pages WHERE ${where} ORDER BY source_id, slug`, params);
+  return raw<{ slug: string; source_path: string | null }>(
+    `SELECT slug, source_path FROM pages WHERE slug = ANY($1::text[]) AND deleted_at IS NULL AND source_id = $2 ORDER BY source_id, slug`, [[...slugs], sourceId]);
 }
 
 /** Each of `paths` more than one live page of the source records, with their slugs in order (sync-git.ts; master's statement). */
