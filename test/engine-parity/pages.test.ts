@@ -1250,6 +1250,27 @@ describe('engine parity: pages', () => {
     },
   );
 
+  // Astra mu-122: readPageSnapshot (and so getPage) reads the exact slug bytes on the SQL engines. The Rust store read a
+  // decomposed lowercase slug again under its composed form, so it answered a page for a spelling that names no row
+  // (`fetch` and the legacy-spelling refusal read the exact bytes they were given).
+  parityTest(
+    'readPageSnapshot and getPage read the exact slug: a decomposed spelling does not find the composed page',
+    { methods: ['putPage', 'getPage', 'readPageSnapshot'] },
+    async (engine) => {
+      const composed = 'notes/caf\u00e9';
+      const decomposed = 'notes/cafe\u0301';
+      await seed(engine, [[composed, NOTE]]);
+      const view = {
+        composed: (await engine.getPage(composed))?.slug ?? null,
+        decomposed: (await engine.getPage(decomposed))?.slug ?? null,
+        snapshotComposed: (await engine.readPageSnapshot(composed))?.page.slug ?? null,
+        snapshotDecomposed: (await engine.readPageSnapshot(decomposed))?.page.slug ?? null,
+      };
+      expect(view).toEqual({ composed, decomposed: null, snapshotComposed: composed, snapshotDecomposed: null });
+      return view;
+    },
+  );
+
   parityTest(
     'the sync hook links a pending member once its page exists and fills the fingerprints of a bare different decision',
     { methods: ['putPage', 'applyIdentityDecisions', 'listIdentityDecisions', 'listEntityKeyRows', 'listEntityIdentityRows'] },
