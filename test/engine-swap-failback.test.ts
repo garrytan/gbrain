@@ -25,6 +25,8 @@ import {
   FAILBACK_ACCEPTED_LOSSES, planFailback, runFailback, verifyFailback, type FailbackDeps,
 } from '../src/core/engine-swap/failback.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { canonical } from '../src/core/engine-swap/failback-read.ts';
+import { alignTimestamps } from './helpers/failback-world.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { openFailbackWorld, openPglite, RUN, writeAfterSwap, type FailbackArm, type FailbackWorld } from './helpers/failback-world.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -122,6 +124,37 @@ for (const arm of arms) {
       await w.primary.putPage('notes/after-failback', { type: 'note', title: 'After', compiled_truth: 'Writes work again.', timeline: '' });
     }, 180_000);
 
+    // MIG-10: JSON member names that are also Object.prototype names are ordinary own data and must survive comparison and replay.
+    scenario('raw JSON with a __proto__ member is compared, copied back and verified as own data', undefined, async w => {
+      const special = JSON.parse('{"__proto__":"example","n":1,"nested":{"__proto__":{"deep":true},"constructor":"c","toString":"t"}}');
+      await w.rust.putRawData('people/alice-example', 'test-feed', special);
+      await alignTimestamps(w.primary, w.rust);
+      // The primary holds {a:1}; the only difference is data the old normalization could not represent.
+      const before = await verifyFailback(w.rust, w.primary);
+      expect(before.mismatches).toContainEqual({ part: 'pages.raw', key: 'default/people/alice-example' });
+      // A sole-property difference: the primary holds the same object without the __proto__ member.
+      const sole = JSON.parse('{"__proto__":"example"}');
+      await w.rust.putRawData('companies/widget-co', 'sole-feed', sole);
+      await withGraduationRun(w.primary, RUN, tx => tx.putRawData('companies/widget-co', 'sole-feed', {}));
+      await alignTimestamps(w.primary, w.rust);
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toContainEqual({ part: 'pages.raw', key: 'default/companies/widget-co' });
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      // Independent of the comparison's own normalization: the destination's stored JSON text, read by SQL.
+      const stored = await w.primary.executeRaw<{ slug: string; source: string; data: string }>(
+        `SELECT p.slug, r.source, r.data::text AS data FROM raw_data r JOIN pages p ON p.id = r.page_id WHERE r.source IN ('test-feed', 'sole-feed') ORDER BY p.slug, r.source`);
+      const byKey = new Map(stored.map(r => [`${r.slug}/${r.source}`, JSON.parse(r.data)]));
+      expect(Object.hasOwn(byKey.get('people/alice-example/test-feed'), '__proto__')).toBe(true);
+      const alice = byKey.get('people/alice-example/test-feed') as Record<string, any>;
+      expect(Object.getOwnPropertyDescriptor(alice, '__proto__')!.value).toBe('example');
+      expect(alice.n).toBe(1);
+      expect(Object.getOwnPropertyDescriptor(alice.nested, '__proto__')!.value).toEqual({ deep: true });
+      expect([alice.nested.constructor, alice.nested.toString]).toEqual(['c', 't']);
+      expect(Object.hasOwn(byKey.get('companies/widget-co/sole-feed'), '__proto__')).toBe(true);
+      expect((byKey.get('companies/widget-co/sole-feed') as Record<string, unknown>)['__proto__']).toBe('example');
+    }, 180_000);
+
     scenario('verification fails when a changed page is not copied back, and authority stays on Rust', ({ rust }) => ({
       // A write that lands on Rust after the copy and before the verification: the copy never saw it.
       beforeVerify: async () => {
@@ -196,3 +229,19 @@ for (const arm of arms) {
     }, 180_000);
   });
 }
+
+// MIG-10: the canonical form keeps JSON members named like Object.prototype members as own data, at every depth.
+describe('failback canonical form keeps special JSON member names', () => {
+  test('__proto__, constructor and toString round-trip as own properties, nested and in arrays', () => {
+    const raw = '{"__proto__":{"x":1},"constructor":{"prototype":2},"toString":"s","list":[{"__proto__":"a","n":1}],"n":1}';
+    const text = canonical(JSON.parse(raw));
+    const back = JSON.parse(text);
+    expect(Object.keys(back).sort()).toEqual(['__proto__', 'constructor', 'list', 'n', 'toString']);
+    expect(Object.hasOwn(back, '__proto__')).toBe(true);
+    expect(Object.hasOwn(back.list[0], '__proto__')).toBe(true);
+    expect(back.list[0]['__proto__']).toBe('a');
+    // Two values that differ only in a __proto__ member have different canonical forms.
+    expect(canonical(JSON.parse('{"__proto__":"example"}'))).not.toBe(canonical({}));
+    expect(canonical(JSON.parse('{"__proto__":{"a":1},"n":1}'))).not.toBe(canonical(JSON.parse('{"__proto__":{"a":2},"n":1}')));
+  });
+});
