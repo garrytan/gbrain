@@ -31,6 +31,7 @@ import { readCapacityConfig, readCapacityForecast } from './capacity-forecast.ts
 import { CAPACITY_VERIFY } from './capacity-verify.ts';
 import { deadlineBoundEngine, deadlineFailure, engineCacheKey, withStatementDeadline } from '../statement-deadline.ts';
 import { engineKey } from '../engine-key.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 
 export const CAPACITY_SNAPSHOT_TTL_MS = 60_000;
 export const CAPACITY_NOTICE_INTERVAL_MS = 60 * 60_000;
@@ -171,7 +172,7 @@ export function __resetCapacityNoticesForTests(): void {
 }
 
 /** #6696 (A4): a write receipt's capacity notices, throttled hourly per scope; a remote caller sees only the brain and its own principal. Never throws. */
-export async function writeReceiptCapacityNotices(engine: JournalEngine, ctx: { remote?: boolean; auth?: { principal?: Principal } }): Promise<Notice[]> {
-  const scopes = ctx.remote === false ? undefined : ['brain', ...(ctx.auth?.principal ? [principalKey(ctx.auth.principal)] : [])];
+export async function writeReceiptCapacityNotices(engine: JournalEngine, ctx: { remote?: boolean; applyRemoteReadPolicy?: boolean; auth?: { principal?: Principal } }): Promise<Notice[]> {
+  const scopes = !appliesHiddenCitationPolicy(ctx) ? undefined : ['brain', ...(ctx.auth?.principal ? [principalKey(ctx.auth.principal)] : [])];
   return capacityNotices(engine, { throttle: true, scopes, deadlineAt: Date.now() + CAPACITY_READ_WAIT_MS }).catch(() => []);
 }
