@@ -26,6 +26,7 @@ use crate::embeddings::signature_key;
 use crate::error::Result;
 use crate::links::no_nul;
 use crate::pages::{read_page_by_id, write_page};
+use crate::pg_input::no_nul_pg;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 
@@ -183,10 +184,9 @@ impl Store {
     /// `deleteProbePageFacts(sourceId, slugs)`: deletes every fact row on these probe pages of the
     /// source, the rows on each slug at delete time (bootstrap verify's cleanup); how many.
     pub fn delete_probe_page_facts(&self, source_id: &str, slugs: &[String]) -> Result<u64> {
-        no_nul("deleteProbePageFacts", &[("sourceId", source_id)])?;
-        for slug in slugs {
-            no_nul("deleteProbePageFacts", &[("slug", slug)])?;
-        }
+        // Postgres refuses a NUL byte in either text parameter of the delete (SQLSTATE 22021).
+        no_nul_pg(&[source_id])?;
+        no_nul_pg(&slugs.iter().map(String::as_str).collect::<Vec<_>>())?;
         if slugs.is_empty() {
             return Ok(0);
         }

@@ -909,7 +909,7 @@ export async function deletePurgedFacts(raw: EngineRawRead, factIds: number[], s
  * delete time (no row is left out by its `source` or expiry). Writes facts; run it in the cleanup's transaction. */
 export async function deleteProbePageFacts(raw: EngineRawRead, sourceId: string, slugs: readonly string[]): Promise<void> {
   if (slugs.length === 0) return;
-  await raw(`DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug IN (${slugs.map((_, i) => `$${i + 2}`).join(', ')})`, [sourceId, ...slugs]);
+  await raw(`DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug = ANY($2::text[])`, [sourceId, [...slugs]]);
 }
 
 /** submitPurgeFactMutation: Deletes the chunks of these pages and voids the text projection that certified them; how many pages had chunks deleted. Writes content_chunks and pages; run it in the purge transaction. */

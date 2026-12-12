@@ -353,7 +353,7 @@ async function removeProbes(
  * Delete the probe pages' fence facts. Scoped to the EXACT probe page(s) this run wrote (via the v51 fence column
  * source_markdown_slug), NEVER a `fact LIKE %token%` substring match — a user fact that merely mentions the token
  * string must survive verify's cleanup [G13]. In one transaction, the probe pages' facts are deleted by one
- * `DELETE ... WHERE source_id AND source_markdown_slug IN (...)` (deleteProbePageFacts), the rows the old
+ * `DELETE ... WHERE source_id AND source_markdown_slug = ANY(...)` (deleteProbePageFacts), the rows the old
  * raw statement deleted; the slug is checked at delete time, so a fact another
  * session moved off the probe page meanwhile stays. Returns a warning when
  * the engine refuses (the probe facts stay); a pre-migration brain without a facts table returns none (doctor_green
