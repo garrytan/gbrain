@@ -4,7 +4,7 @@
  * (a refusal caught earlier excusing an unrelated failure, and a divergence row excusing any thrown error) now fail.
  */
 import { describe, expect, test } from 'bun:test';
-import { checkRustArm, pgvectorAtLeast, pgvectorBelow, type ParityArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
+import { checkRustArm, pgvectorAtLeast, pgvectorBelow, postgresMajorAtLeast, type ParityArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
 import { DIVERGENCE_NORMALIZERS, readDivergences, rustMemberCapability, rustRefusal } from './engine-parity/rust-arm.ts';
 
 // A member the store serves, and one it does not (its capability is what a refusal must name). The refused member is
@@ -156,5 +156,34 @@ describe('a parity case that needs a newer pgvector', () => {
 
   test('a Postgres without the extension is not skipped, so the case fails loudly instead of passing silently', async () => {
     expect(await pgvectorAtLeast('0.8')(arm('postgres', []).arm)).toBeNull();
+  });
+});
+
+describe('a parity case that needs a newer Postgres', () => {
+  const arm = (backend: 'pglite' | 'postgres', num: string | undefined) => {
+    const queries: string[] = [];
+    const engine = { executeRaw: async (sql: string) => { queries.push(sql); return num === undefined ? [] : [{ server_version_num: num }]; } };
+    return { arm: { backend, engine } as unknown as ParityArm, queries };
+  };
+
+  test('only the Postgres arm below the major version is skipped, with a reason that names both versions', async () => {
+    // Postgres 16 changed how integer text is read (the digit loop no longer holds a signed value), so a case that pins that
+    // text does not hold on a 15.
+    const skip = postgresMajorAtLeast(16);
+    const old = arm('postgres', '150008');
+    const reason = await skip(old.arm);
+    expect(reason).toContain('15');
+    expect(reason).toContain('16');
+    expect(old.queries.join(' ')).toContain('server_version_num');
+    expect(await skip(arm('postgres', '160000').arm)).toBeNull();
+    expect(await skip(arm('postgres', '170005').arm)).toBeNull();
+    // PGLite ships its own server, so it is never asked.
+    const lite = arm('pglite', '150000');
+    expect(await skip(lite.arm)).toBeNull();
+    expect(lite.queries).toEqual([]);
+  });
+
+  test('a Postgres that reports no version is not skipped, so the case fails loudly instead of passing silently', async () => {
+    expect(await postgresMajorAtLeast(16)(arm('postgres', undefined).arm)).toBeNull();
   });
 });
