@@ -18,7 +18,7 @@
  *  - Every odd character is built with String.fromCharCode so the source stays
  *    ASCII and no editor or tool can rewrite it.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../../src/core/page-size-policy.ts';
@@ -40,6 +40,8 @@ const HIGH_SURROGATE = ch(0xd800);
 const LOW_SURROGATE = ch(0xdc00);
 const NFC = 'caf' + ch(0xe9);
 const NFD = 'cafe' + ch(0x301);
+const GRINNING_FACE = String.fromCodePoint(0x1f600);
+const BEAMING_FACE = String.fromCodePoint(0x1f601);
 
 /** Edge texts that every arm stores and reads back unchanged, used in titles, bodies, timelines, tags, fact text and link context. */
 const PAGE_TEXTS: Array<[string, string]> = [
@@ -50,6 +52,7 @@ const PAGE_TEXTS: Array<[string, string]> = [
   ['Kelvin sign', `${KELVIN}elvin`],
   ['NFC', NFC],
   ['NFD', NFD],
+  ['adjacent supplementary characters', `a${GRINNING_FACE}${BEAMING_FACE}b`],
 ];
 
 /** Lone surrogates: every arm stores them as U+FFFD, and compares equal on tags, facts and link context. */
@@ -101,6 +104,15 @@ async function attendanceVerdict(
   }
 }
 
+test('units keeps every UTF-16 code unit, so adjacent supplementary characters differ and a lone half shows', () => {
+  expect(units(GRINNING_FACE)).toBe('d83d de00');
+  expect(units(BEAMING_FACE)).toBe('d83d de01');
+  expect(units(GRINNING_FACE)).not.toBe(units(BEAMING_FACE));
+  expect(units(`x${HIGH_SURROGATE}`)).toBe('78 d800');
+  expect(units(`${LOW_SURROGATE}x`)).toBe('dc00 78');
+  expect(units(null)).toBeNull();
+});
+
 describe('engine parity: edge inputs', () => {
   const subtypes: Array<[string, string]> = [
     ['plain', 'meeting'],
@@ -122,8 +134,9 @@ describe('engine parity: edge inputs', () => {
     );
   }
 
-  // Page text comes back unchanged (titles, body, timeline), or every arm refuses it.
-  for (const [label, text] of PAGE_TEXTS) {
+  // Page text comes back unchanged (titles, body, timeline), or every arm refuses it. A lone surrogate is part of the
+  // loop: every arm must store it as U+FFFD or every arm must refuse it, in the title, the body and the timeline.
+  for (const [label, text] of EDGE_TEXTS) {
     parityTest(
       `page text round-trips: ${label}`,
       { methods: ['putPage', 'getPage'] },
