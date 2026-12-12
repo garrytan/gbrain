@@ -33,7 +33,7 @@ const QUARANTINED = { quarantine: { reason: 'junk', detail: 'fixture', assessed_
 /** Each case cites one source from its own entity page, so getLastSeen and getTimeline judge it alone. */
 const CASES = {
   open: 'notes/sm-open',
-  private: 'notes/sm-private',
+  privatePage: 'notes/sm-private',
   missing: 'notes/sm-missing',
   quarantined: 'notes/sm-quarantined',
   deleted: 'notes/sm-deleted',
@@ -52,7 +52,7 @@ async function seed(engine: BrainEngine): Promise<void> {
   const put = (slug: string, frontmatter: Record<string, unknown> = {}, type = 'note') =>
     engine.putPage(slug, { type, title: slug, compiled_truth: 'fixture', timeline: '', frontmatter }, { sourceId: 'default' });
   await put(CASES.open);
-  await put(CASES.private, { visibility: 'private' });
+  await put(CASES.privatePage, { visibility: 'private' });
   await put(CASES.quarantined, QUARANTINED);
   await put(CASES.deleted);
   await put(CASES.barePrivate, { visibility: 'private' });
@@ -101,7 +101,7 @@ parityTest('a hidden cited path and a missing one answer alike, and bare words s
       const value = { read, access, floored, limited: shown(limited) };
       same(read, ['open', 'barePrivate', 'bareMissing', 'chronicleBarePrivate']);
       // `access` omits the privacy conjunct: the private path shows; a missing or deleted path still hides.
-      same(access, ['open', 'private', 'barePrivate', 'bareMissing', 'chronicleBarePrivate']);
+      same(access, ['open', 'privatePage', 'barePrivate', 'bareMissing', 'chronicleBarePrivate']);
       // A floor the open page's tier does not meet hides its path mention; bare words still show.
       same(floored, ['barePrivate', 'bareMissing', 'chronicleBarePrivate']);
       // A hidden row never consumes the limit: the first two visible rows fill it.
