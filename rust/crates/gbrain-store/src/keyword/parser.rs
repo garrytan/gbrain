@@ -29,7 +29,6 @@ use actions::{
 };
 
 /// The 23 token types of the default parser. Discriminants are PG's `tokid`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TokenType {
     Asciiword = 1,
@@ -57,7 +56,10 @@ pub(crate) enum TokenType {
     Entity = 23,
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "only tests read `tokid` and `alias`, the columns `ts_parse` returns"
+)]
 impl TokenType {
     /// PG's `tokid` (the first column of `ts_parse`).
     pub(crate) fn tokid(self) -> u8 {
@@ -470,7 +472,6 @@ impl<'a> Parser<'a> {
 }
 
 /// The rows of `select tokid, token from ts_parse('default', $1)`, in order, blanks included.
-#[allow(dead_code)]
 pub(crate) fn parse(text: &str) -> Vec<(TokenType, &str)> {
     let wstr: Vec<char> = text.chars().collect();
     let mut prs = Parser::new(text.as_bytes(), &wstr);

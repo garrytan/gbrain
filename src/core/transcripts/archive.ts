@@ -1269,6 +1269,7 @@ export interface ArchiveStatus {
    */
   harnesses: Array<{ harness: string; reader: string; conversations: number; newest_session_day: string | null; newest_archived_day: string | null; read_at: string | null; read_mode?: 'run' | 'backfill'; info?: string }>;
   archived_days: number;
+  archived_entries: number;
   held: Array<{ harness: string; day: string; code: string }>;
   legacy_days: number;
   /** Readers whose last run failed, with when (at); a later successful read clears one. */
@@ -1286,9 +1287,11 @@ export async function archiveStatus(engine: BrainEngine, opts: { sourceId?: stri
   const pinned = (await engine.getConfig(`${PIN_PREFIX}${sourceId}`))?.trim() || null;
   const configured = (await engine.getConfig(ARCHIVE_TIMEZONE_KEY))?.trim() || machineTimeZone();
   const entries = await readArchiveLedger(engine, sourceId);
+  const archivedEntries = entries.filter(e => e.hash && !e.held);
   const out: ArchiveStatus = {
     enabled: await archiveEnabled(engine), source_id: sourceId, timezone: pinned, configured_timezone: configured, harnesses: [],
-    archived_days: entries.filter(e => e.hash && !e.held).length,
+    archived_days: new Set(archivedEntries.map(e => e.day)).size,
+    archived_entries: archivedEntries.length,
     held: entries.filter(e => e.held).map(e => ({ harness: e.harness, day: e.day, code: e.held!.code })),
     legacy_days: (await legacyCovered(engine, await configuredSource(engine, opts.sourceId))).size, errors: [],
   };

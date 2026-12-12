@@ -73,10 +73,7 @@ export interface StaleImageSweepResult extends EmbedCostStopFields {
 
 const SAMPLE_CAP = 5;
 
-export async function embedStaleImages(
-  engine: BrainEngine,
-  opts: { sourceId?: string; dryRun: boolean; costCap?: EmbedCostCap | null },
-): Promise<StaleImageSweepResult> {
+export async function planStaleImageWork(engine: BrainEngine, opts: { sourceId?: string } = {}) {
   const ocrWanted = process.env.GBRAIN_EMBEDDING_IMAGE_OCR === 'true';
   const params: unknown[] = [ocrWanted];
   if (opts.sourceId) params.push(opts.sourceId);
@@ -88,8 +85,8 @@ export async function embedStaleImages(
   const incompleteSealed = `(NOT (${safeChunksFilter('p')})
           OR NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL)
           OR (${ocrAllowedSql} AND COALESCE(p.frontmatter->>'ocr_status', '') <> 'done' AND btrim(p.compiled_truth) = ''))`;
-  const rows = await engine.executeRaw<{ slug: string; source_id: string; source_path: string | null; local_path: string | null }>(
-    `SELECT p.slug, p.source_id, p.source_path, s.local_path ${scope}
+  const rows = await engine.executeRaw<{ slug: string; source_id: string; source_path: string | null; local_path: string | null; ocr_allowed: boolean }>(
+    `SELECT p.slug, p.source_id, p.source_path, s.local_path, (${ocrAllowedSql}) AS ocr_allowed ${scope}
         AND CASE WHEN ${unsealed} THEN k.cls = 'reimport' ELSE ${incompleteSealed} END
       ORDER BY p.id`, params);
   const [counts] = await engine.executeRaw<Record<'reimport' | 'incomplete_sealed' | 'ocr_required' | 'sealable' | 'protected' | 'archived', number>>(
@@ -99,6 +96,16 @@ export async function embedStaleImages(
         COUNT(*) FILTER (WHERE ${unsealed} AND k.cls = 'sealable')::int AS sealable,
         COUNT(*) FILTER (WHERE ${unsealed} AND k.cls = 'protected')::int AS protected,
         COUNT(*) FILTER (WHERE ${unsealed} AND k.cls = 'archived')::int AS archived ${scope}`, params);
+  const candidates = rows.map(({ ocr_allowed, ...row }) => ({ ...row, needsVector: true, needsOcr: Boolean(ocr_allowed) }));
+  return { rows: candidates, candidates: candidates.length, imageEmbedCount: candidates.length,
+    ocrCount: candidates.filter(row => row.needsOcr).length, counts };
+}
+
+export type StaleImagePlan = Awaited<ReturnType<typeof planStaleImageWork>>;
+interface SweepOptions { sourceId?: string; dryRun: boolean; costCap?: EmbedCostCap | null; frozenPlan?: StaleImagePlan }
+
+export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions): Promise<StaleImageSweepResult> {
+  const { rows, counts } = opts.frozenPlan ?? await planStaleImageWork(engine, opts);
   const result: StaleImageSweepResult = { candidates: rows.length, rebuilt: 0, skipped: 0, missingFile: 0, missingSourcePath: rows.filter(row => row.source_path === null).length,
     failures: 0, failure_samples: [], missing_samples: [], reimport: Number(counts?.reimport ?? 0), incomplete_sealed: Number(counts?.incomplete_sealed ?? 0),
     ocr_required: Number(counts?.ocr_required ?? 0), sealable: Number(counts?.sealable ?? 0), protected: Number(counts?.protected ?? 0), archived: Number(counts?.archived ?? 0) };
@@ -169,7 +176,7 @@ function markNothingRebuilt(result: StaleImageSweepResult): void {
  * their image vector, OCR text and sealed projection in the same run instead of
  * a printed `--images` command; a text-only install gets null (and keeps the hint).
  */
-export async function runStaleImageSweepFirst(engine: BrainEngine, opts: { sourceId?: string; dryRun: boolean; costCap?: EmbedCostCap | null }): Promise<StaleImageSweepResult | null> {
+export async function runStaleImageSweepFirst(engine: BrainEngine, opts: SweepOptions): Promise<StaleImageSweepResult | null> {
   if (!isMultimodalEnabled()) return null;
   return embedStaleImages(engine, opts);
 }
@@ -192,14 +199,14 @@ export function foldImageSweep<T extends { failures: number; failure_samples: st
 }
 
 /** The `gbrain embed --stale --images` CLI surface (dispatched from commands/embed.ts). */
-export async function runEmbedStaleImagesCli(engine: BrainEngine, args: string[], costCap: EmbedCostCap | null = null): Promise<StaleImageSweepResult> {
+export async function runEmbedStaleImagesCli(engine: BrainEngine, args: string[], costCap: EmbedCostCap | null = null, frozenPlan?: StaleImagePlan): Promise<StaleImageSweepResult> {
   if (!args.includes('--stale') || !isMultimodalEnabled()) {
     serr('Usage: gbrain embed --stale --images [--source <id>] [--dry-run] [--json] (requires GBRAIN_EMBEDDING_MULTIMODAL=true)');
     process.exit(1);
   }
   const srcI = args.indexOf('--source');
   const dryRun = args.includes('--dry-run');
-  const result = await embedStaleImages(engine, { sourceId: srcI >= 0 ? args[srcI + 1] : undefined, dryRun, costCap });
+  const result = await embedStaleImages(engine, { sourceId: srcI >= 0 ? args[srcI + 1] : undefined, dryRun, costCap, frozenPlan });
   const capped = costCap?.hit();
   if (!dryRun && !capped) markNothingRebuilt(result);
   if (capped) noteEmbedCostStop(result, capped, args);

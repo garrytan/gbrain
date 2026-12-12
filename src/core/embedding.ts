@@ -5,6 +5,7 @@
  * dimension-parameter passthrough (preserving existing 1536-dim brains).
  */
 
+import { splitProviderModelId } from './model-id.ts';
 import {
   embed as gatewayEmbed,
   embedOne as gatewayEmbedOne,
@@ -132,7 +133,7 @@ export async function embedBatch(
 
 /** Currently-configured embedding model (short form without provider prefix). */
 export function getEmbeddingModelName(): string {
-  return gatewayGetModel().split(':').slice(1).join(':') || 'text-embedding-3-large';
+  return splitProviderModelId(gatewayGetModel()).model || 'text-embedding-3-large';
 }
 
 /** Currently-configured embedding dimensions. */
