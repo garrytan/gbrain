@@ -290,10 +290,10 @@ parityTest('the relink bookkeeping members read the newest extractor row, the re
   await e.deleteFactRelinkMemos('default', 'mention', 'people/p71a-x');
   const afterDelete = (await e.listFactRelinkOutcomes('default', [c!], ['linked'])).length;
   const keptModel = (await e.listFactRelinkOutcomes('default', [a!], ['ambiguous'])).length;
-  expect(Number(newest)).toBe(outcome); expect(newestNone).toBeNull(); expect(reextract).not.toBeNull(); expect(Number(reextract!.id)).toBe(outcome); expect(reextract!.source_session).toBe('session-71a'); expect(iso(reextract!.effective_date)).toBe('2026-04-05T06:07:08.000Z'); expect(reextract!.hash.length).toBeGreaterThan(0); expect(reextractNone).toBeNull();
+  expect(Number(newest)).toBe(outcome); expect(newestNone).toBeNull(); expect(reextract).not.toBeNull(); expect(reextract!.effective_date).toBeInstanceOf(Date); expect(Number(reextract!.id)).toBe(outcome); expect(reextract!.source_session).toBe('session-71a'); expect(iso(reextract!.effective_date)).toBe('2026-04-05T06:07:08.000Z'); expect(reextract!.hash.length).toBeGreaterThan(0); expect(reextractNone).toBeNull();
   expect(ctx).toEqual({ context: 'ctx first' }); expect(ctxNull).toEqual({ context: null }); expect(ctxMissing).toBeNull();
   expect(outcomes).toEqual(['a:ambiguous']); expect(outcomesNone).toEqual([]); expect([afterWrongDelete, afterDelete, keptModel]).toEqual([1, 0, 1]);
-  return { newest: Number(newest) === outcome, newestNone, reextract: reextract && { source_session: reextract.source_session, hash: reextract.hash, effective_date: iso(reextract.effective_date), id: Number(reextract.id) === outcome }, reextractNone, ctx, ctxNull, ctxMissing, outcomes, outcomesNone, afterWrongDelete, afterDelete, keptModel };
+  return { newest: Number(newest) === outcome, newestNone, reextract: reextract && { source_session: reextract.source_session, hash: reextract.hash, effective_date: (reextract.effective_date as Date).toISOString(), id: Number(reextract.id) === outcome }, reextractNone, ctx, ctxNull, ctxMissing, outcomes, outcomesNone, afterWrongDelete, afterDelete, keptModel };
 }));
 
 const fingerprint = (claim: string) => createHash('sha256').update(normalizeLoweredClaim(claim.trim().toLowerCase().replace(/\s+/g, ' '))).digest('hex');

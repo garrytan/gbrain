@@ -6,6 +6,7 @@
 import type { Part7b71aMembers } from '../../engine-members/part7b-71a.ts';
 import { RELINK_REASONS } from '../../facts/relink-reasons.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
+import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof Part7b71aMembers> = Part7b71aMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -73,7 +74,10 @@ export const listConversationRelinkPages: Member<'listConversationRelinkPages'> 
     brain.listConversationRelinkPages(sourceId, { limit: q.limit, unbacked: q.unbacked, skipTried: q.skipTried, rearmedReasons: REARMED_REASONS })));
 
 export const readReextractOutcomeRow: Member<'readReextractOutcomeRow'> = (brain, sourceId, slug) =>
-  guarded(() => storeCall({ member: 'readReextractOutcomeRow', sourceId }, () => brain.readReextractOutcomeRow({ sourceId, slug })));
+  guarded(async () => {
+    const row = await storeCall({ member: 'readReextractOutcomeRow', sourceId }, () => brain.readReextractOutcomeRow({ sourceId, slug }));
+    return row && withDates(row, ['effective_date']);
+  });
 /** The store keeps the `fact_relink_attempts` table on every brain (rust/crates/gbrain-store/src/facts/relink.rs). */
 export const factRelinkAttemptsTableExists: Member<'factRelinkAttemptsTableExists'> = async () => { throwIfRequestAborted(); return true; };
 export const upsertFactRelinkAttempt: Member<'upsertFactRelinkAttempt'> = (brain, sourceId, a, opts = {}) => {
