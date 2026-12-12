@@ -989,6 +989,24 @@ async function prepareOriginBinding(
   return { binding: { visibility, fenceable, originalSubjects }, facts, dropped, resolveForRun };
 }
 
+async function runGuardedFactExtraction<T>(
+  ctx: FactsBackstopCtx,
+  managed: ManagedFactsSession | null,
+  assertManagedFactsEmbedding: (engine: FactsBackstopCtx['engine'], config: ManagedFactsSession['config'], embedding: ManagedFactsSession['embedding']) => Promise<void>,
+  abortSignal: AbortSignal | undefined,
+  extract: () => Promise<T>,
+): Promise<T> {
+  const runManaged = () => (managed ? withAIInvocationPreflight(async call => {
+    if (call.kind !== 'embedding') return;
+    abortSignal?.throwIfAborted();
+    await assertManagedFactsEmbedding(ctx.engine, managed.config, managed.embedding);
+    if (call.model !== managed.embedding!.model) throw new Error('Fact embedding provider does not match the selected brain.');
+  }, extract) : extract());
+  return ctx.source !== 'mcp:extract_facts'
+    ? withBackgroundChatPreflight(ctx.engine, [ctx.sourceId], runManaged)
+    : runManaged();
+}
+
 async function runPipelineBodyInner(
   input: PipelineInput,
   ctx: FactsBackstopCtx,
@@ -1040,17 +1058,7 @@ async function runPipelineBodyInner(
     notabilityAdmission, observationDate: input.observationDate ?? observationDateFrom(ctx.validFrom ?? ctx.turnAt ?? null),
     ...(managed ? { embedding: managed.embedding ?? null } : {}),
   });
-  const outcome = await (ctx.source !== 'mcp:extract_facts' ? withBackgroundChatPreflight(ctx.engine, [ctx.sourceId], () => (managed ? withAIInvocationPreflight(async call => {
-    if (call.kind !== 'embedding') return;
-    abortSignal?.throwIfAborted();
-    await assertManagedFactsEmbedding(ctx.engine, managed.config, managed.embedding);
-    if (call.model !== managed.embedding!.model) throw new Error('Fact embedding provider does not match the selected brain.');
-  }, extract) : extract())) : (managed ? withAIInvocationPreflight(async call => {
-    if (call.kind !== 'embedding') return;
-    abortSignal?.throwIfAborted();
-    await assertManagedFactsEmbedding(ctx.engine, managed.config, managed.embedding);
-    if (call.model !== managed.embedding!.model) throw new Error('Fact embedding provider does not match the selected brain.');
-  }, extract) : extract()));
+  const outcome = await runGuardedFactExtraction(ctx, managed, assertManagedFactsEmbedding, abortSignal, extract);
 
   if (!outcome.ok) {
     // Transport-class failures PROPAGATE as a typed error: the queue-mode
