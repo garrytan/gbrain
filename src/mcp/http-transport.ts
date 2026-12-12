@@ -31,7 +31,7 @@ import { createSkillResources } from './skill-resources.ts';
 import { CAPABILITIES_URI } from './capabilities.ts';
 import { resolveAuthCapabilities } from '../core/harness/capabilities.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { buildToolDefs } from './tool-defs.ts';
+import { buildVisibleToolDefs } from './tool-defs.ts';
 import { MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from './instructions.ts';
 import { httpInstructionTools } from './initialize-context.ts';
 import { ambientOptsFrom, writebackCaller } from '../core/facts/writeback-config.ts';
@@ -253,7 +253,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
   // enforcement still resolves per call. mcp.advertised_surface (file plane) narrows the tool list only.
   const { fileConfig, operationConfig } = await loadServeConfigs(engine); // #6589: operations see file + env over the DB plane
   const strictParams = parseStrictParamsMode(fileConfig?.mcp?.strict_params) === 'reject';
-  const tools = buildToolDefs(advertisedOps(surfacedOps, surface, await resolveAdvertisedSurface(null, fileConfig)), { strictParams });
+  const advertisedSurface = await resolveAdvertisedSurface(null, fileConfig);
 
   /**
    * v0.41.3 (T6): single consolidated CORS header builder. Pre-fix there were
@@ -526,11 +526,10 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         // catalog lie E5 (test/truthful-catalog.e2e-lite.test.ts) pins out.
         const gateDisabled = await disabledOpsForPublishGates(engine, fileConfig);
         const publishGates = publishGatesFromDisabled(surfacedOps, gateDisabled); // A2: one callability predicate + bound-client fence
-        const visibleTools = tools.filter(t => {
-          const op = operationsByName[t.name];
-          return op && isCallable(op, { transport: 'http', surface, scopes: auth.auth!.scopes, publishGates, allowedOps: surfaceAllowedOps })
-            && opAllowedForBoundClient(auth.auth!, op);
-        });
+        const callerOps = surfacedOps.filter(op =>
+          isCallable(op, { transport: 'http', surface, scopes: auth.auth!.scopes, publishGates, allowedOps: surfaceAllowedOps })
+          && opAllowedForBoundClient(auth.auth!, op));
+        const visibleTools = buildVisibleToolDefs(callerOps, advertisedOps(callerOps, surface, advertisedSurface), { strictParams });
         logRequest(auth.tokenName!, 'tools/list', 'success', Date.now() - startedMs);
         return Response.json(
           { result: { tools: visibleTools }, jsonrpc: '2.0', id },
