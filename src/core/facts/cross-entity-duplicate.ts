@@ -56,7 +56,11 @@ export interface CrossEntityDuplicateLookupOpts {
   memberPageSlug?: string | null;
   slugPrefixes?: readonly string[] | null;
   eligibility?: ReadEligibility;
+  /** Wall-clock cap for this advisory lookup; the notice is omitted when it passes. Default 2000 ms. */
+  deadlineMs?: number;
 }
+
+const DEFAULT_LOOKUP_DEADLINE_MS = 2000;
 
 interface CandidateRow {
   id: number | string;
@@ -153,7 +157,27 @@ const SAVED_ROW_ACTIVE_SQL = `EXISTS (
     AND (sf.valid_until IS NULL OR sf.valid_until > now())
 )`;
 
+/** The notice is advisory and the fact is already committed: never hold the reply past the deadline. */
 export async function findCrossEntityDuplicates(
+  engine: BrainEngine,
+  opts: CrossEntityDuplicateLookupOpts,
+): Promise<CrossEntityDuplicateMatch[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const lookup = findCrossEntityDuplicatesUnbounded(engine, opts);
+  lookup.catch(() => {});
+  try {
+    return await Promise.race([
+      lookup,
+      new Promise<CrossEntityDuplicateMatch[]>(resolve => {
+        timer = setTimeout(() => resolve([]), opts.deadlineMs ?? DEFAULT_LOOKUP_DEADLINE_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function findCrossEntityDuplicatesUnbounded(
   engine: BrainEngine,
   opts: CrossEntityDuplicateLookupOpts,
 ): Promise<CrossEntityDuplicateMatch[]> {
