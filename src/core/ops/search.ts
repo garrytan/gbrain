@@ -239,7 +239,7 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     const own = loadOperatorMeetings(ctx.engine, results); // GST-4961: read alongside too; it never rejects (a failed read answers the empty set)
     // citeParams: the query a filtered hit is rechecked against (an entity keyword search: every name it matched by).
     const hits = await withoutHiddenCitationHits(ctx, citeParams, results), ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, hits, plan, scope, meta, operators));
-    const rows = await withoutHiddenCitationHits(ctx, citeParams, await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(hits, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote))));
+    const rows = await withoutHiddenCitationHits(ctx, citeParams, await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(hits, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(appliesHiddenCitationPolicy(ctx)))));
     const responseMeta = await timings.part('response', 'meta', async () => buildMeta(rows, await own));
     return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own);
   });
@@ -414,7 +414,7 @@ async function buildRetrievalResponseMeta(
   const hint = opts.conceptHint && looksConceptShaped(queryText)
     ? "concept-shaped question — the 'query' tool ranks the same and adds saved-fact rows and a confidence grade."
     : undefined;
-  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx));
   const excludeSlugPrefixes = resolveHardExcludes();
   const declared = (opts.declarations ?? new DeclarationMemo()).scan(results as DeclarationRow[], queryText);
   // #8384: a remote reader gets no name a quoted row declares; other_names renders it outside that row's fence.
@@ -766,7 +766,7 @@ const search: Operation = {
     if (scope.sourceIds?.length === 0) return [];
     // #4352 — untrusted callers never see `visibility: private` pages
     // (config-gated; trusted local CLI unchanged).
-    const excludePrivate = await setup(() => resolveExcludePrivatePages(ctx.engine, ctx.remote));
+    const excludePrivate = await setup(() => resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx)));
     const typeFilter = await setup(() => reconcileTypeFilter(ctx, scope, excludePrivate, types));
     types = typeFilter.types;
 
@@ -889,7 +889,7 @@ function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryT
     const fanned = await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primaryRows, queryText, { ...querySourceScope, excludePrivate },
       { excludePrivate, requireSafeChunks: appliesHiddenCitationPolicy(ctx), ...(types ? { types } : {}), ...querySourceScope }, () => declarations.scan(primaryRows, queryText), resolving));
     if (first) await emitFanoutNotices(ctx, fanned.fanout, querySourceScope, excludePrivate);
-    const results = await applyQueryArms(ctx.engine, p, queryText, filterExcludedRows(fanned.results, operators), { ...querySourceScope, excludePrivate, requireSafeChunks: appliesHiddenCitationPolicy(ctx), filtered: !!types || !!where, evidencePlan: !!plan, evidenceBudget: plan?.budgetTokens, remote: ctx.remote !== false, queryEmbedding, rowCap: () => resolveEffectiveLimit(ctx, p), timer: timings, operators, hideHiddenCitations: appliesHiddenCitationPolicy(ctx) });
+    const results = await applyQueryArms(ctx.engine, p, queryText, filterExcludedRows(fanned.results, operators), { ...querySourceScope, excludePrivate, requireSafeChunks: appliesHiddenCitationPolicy(ctx), filtered: !!types || !!where, evidencePlan: !!plan, evidenceBudget: plan?.budgetTokens, remote: appliesHiddenCitationPolicy(ctx), queryEmbedding, rowCap: () => resolveEffectiveLimit(ctx, p), timer: timings, operators, hideHiddenCitations: appliesHiddenCitationPolicy(ctx) });
     return { pageCapMeta, declarations, fanned, results, grade: gradeRetrievalConfidence(results, { query: queryText }) };
   };
 }
@@ -996,7 +996,7 @@ const query: Operation = {
     if (querySourceScope.sourceIds?.length === 0) return [];
     // #4352 — same enforcement for the full-control query op (both the image
     // searchVector branch and the text hybrid path below).
-    const excludePrivate = await setup(() => resolveExcludePrivatePages(ctx.engine, ctx.remote));
+    const excludePrivate = await setup(() => resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx)));
 
     // Image-similarity branch: bypasses the text-only hybridSearch, embeds the
     // image via embedMultimodal and searches the embedding_image column.
@@ -1042,7 +1042,7 @@ const query: Operation = {
       }))).map(r => ({ ...r }));
       stampDeepResearchIds(results);
       return timings.stage('response', async () => {
-        const labeled = await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, results), querySourceScope.minTrust, undefined, worldOnlyFacts(ctx.remote));
+        const labeled = await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, results), querySourceScope.minTrust, undefined, worldOnlyFacts(appliesHiddenCitationPolicy(ctx)));
         imageMeta.retrieved_count = labeled.length; const operatorMeetings = await loadOperatorMeetings(ctx.engine, labeled); // GST-4961
         return searchOutput(ctx, p, labeled, { ...await buildRetrievalResponseMeta(ctx, querySourceScope, queryText ?? '', labeled, imageMeta, { types, operatorMeetings }), ...(plan && (plan.unit !== 'auto' || plan.explicitUnit) ? { delivery: unsupportedDelivery(plan, 'image_query_unsupported') } : {}) }, snippetCap, timings, undefined, operatorMeetings);
       });
@@ -1217,7 +1217,7 @@ const query: Operation = {
         // only when the operator opted in AND the caller is trusted-local, not a `--as <member>` preview
         // (spend + privacy: think synthesizes with the configured LLM).
         crag.escalate_to_think = true;
-        if (thinkCfg === 'true' && ctx.remote === false && !appliesHiddenCitationPolicy(ctx) && !ops.hasOperators) {
+        if (thinkCfg === 'true' && !appliesHiddenCitationPolicy(ctx) && !ops.hasOperators) {
           try {
             const { runThink } = await import('../think/index.ts');
             const { embedQueryWithPrefix } = await import('../search/query-prefix.ts');
@@ -1328,7 +1328,7 @@ const assemble_evidence: Operation = {
         { def: assemble_evidence.params.hits, example: [{ source_id: 'default', slug: 'chat/session-0412', chunk_id: 8812 }] });
     }
     const scope = await trustedSearchScope(ctx, p, undefined);
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx));
     const out = await assembleEvidenceForHits(ctx.engine, {
       hits: (hits as FrozenHit[]).map(h => ({ source_id: h.source_id, slug: h.slug, chunk_id: h.chunk_id })),
       return_unit: (p.return_unit as ReturnUnit | undefined) ?? 'page',
@@ -1337,7 +1337,7 @@ const assemble_evidence: Operation = {
       detail: p.detail as 'low' | 'medium' | 'high' | undefined,
       caller: { remote: appliesHiddenCitationPolicy(ctx), budgetRemote: ctx.remote !== false, requireSafeChunks: appliesHiddenCitationPolicy(ctx), ...scope, excludePrivate },
     });
-    return { ...out, results: appliesHiddenCitationPolicy(ctx) ? await withoutHiddenCitationHits(ctx, p, out.results) : await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, out.results), scope.minTrust, undefined, worldOnlyFacts(ctx.remote)) };
+    return { ...out, results: appliesHiddenCitationPolicy(ctx) ? await withoutHiddenCitationHits(ctx, p, out.results) : await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, out.results), scope.minTrust, undefined, worldOnlyFacts(appliesHiddenCitationPolicy(ctx))) };
   },
 };
 
@@ -1416,7 +1416,7 @@ const search_modes: Operation = {
     // Untrusted (remote) callers get the readiness verdict without the host's
     // provider-key inventory (env var names + presence + paste-ready fix).
     const modesReport = await buildModesReport(ctx.engine);
-    return ctx.remote === false ? modesReport : redactReadinessForRemote(modesReport);
+    return appliesHiddenCitationPolicy(ctx) ? redactReadinessForRemote(modesReport) : modesReport;
   },
 };
 

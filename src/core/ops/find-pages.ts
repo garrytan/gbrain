@@ -17,6 +17,7 @@
  */
 import { clampSearchLimit } from '../engine.ts';
 import { hiddenPrefixesFor, parseFindPattern, type FindPattern } from '../page-find.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
 import type { Operation, OperationContext } from './contract.ts';
 import { assertExplicitSourceLive, federatedSearchScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
@@ -76,7 +77,7 @@ const find_pages: Operation = {
     const requested = typeof p.limit === 'number' ? p.limit : undefined;
     const cap = ctx.remote === false ? FIND_PAGES_LOCAL_MAX_LIMIT : FIND_PAGES_REMOTE_MAX_LIMIT;
     const limit = clampSearchLimit(requested, FIND_PAGES_DEFAULT_LIMIT, cap);
-    const policy = ctx.remote === false && !ctx.applyRemoteReadPolicy ? undefined : await readPolicyOpts(ctx, scope);
+    const policy = !appliesHiddenCitationPolicy(ctx) ? undefined : await readPolicyOpts(ctx, scope);
     const hiddenPrefixes = hiddenPrefixesFor(pattern, resolveHardExcludes());
     const found = await ctx.engine.findPages({
       pattern,

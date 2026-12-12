@@ -159,7 +159,7 @@ const search_exact: Operation = {
     const { floor } = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     await assertExplicitSourceLive(ctx, sourceIdParam);
     const { appliesHiddenCitationPolicy, resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx));
     const { resolveHardExcludes } = await import('../search/source-boost.ts');
     const excludeSlugPrefixes = resolveHardExcludes();
     const pattern = phrasePattern(params.phrase);
@@ -179,7 +179,7 @@ const search_exact: Operation = {
     };
     // The reader's filter runs inside the scan, so the limit counts only the matches this reader keeps and a
     // match it may not see never marks the scan incomplete (a hidden-only phrase answers exactly like an absent one).
-    const world = worldOnlyFacts(ctx.remote);
+    const world = worldOnlyFacts(appliesHiddenCitationPolicy(ctx));
     const keep = world ? (ms: ExactMatch[]) => pattern ? withoutHeldSnippets(ctx, ms, find, excludePrivate, true) : Promise.resolve([])
       : appliesHiddenCitationPolicy(ctx) ? (ms: ExactMatch[]) => withoutHeldSnippets(ctx, ms, find, excludePrivate, false) : undefined;
     const result = await runExactScan(ctx.engine, {

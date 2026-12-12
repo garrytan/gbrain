@@ -364,7 +364,7 @@ export async function assertFullReadFits(ctx: OperationContext, page: Pick<Page,
 export async function segmentedFullReadError(ctx: OperationContext, page: Page, req: BodyRequest, pin: BodyPin): Promise<OperationError> {
   let total = pageBodyBytes(page);
   if (appliesHiddenCitationPolicy(ctx)) { // a --as preview is told the member's projection size too
-    const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin, hideHeld: worldOnlyFacts(ctx.remote) });
+    const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin, hideHeld: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)) });
     total = (await segmentedReadDocument(ctx.engine, body)).total;
     await confirmBodyPin(ctx.engine, body);
   }
@@ -452,7 +452,7 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
   // The chunk as the resolver returned it (cut back to the text before a hidden block it ran into, else as stored).
   const seen = String(checked[0]!.chunk_text);
   // GST-2891: a caller whose fact reads are world-only reads the chunk without the fence rows held from it.
-  let chunkText = worldOnlyFacts(ctx.remote)
+  let chunkText = worldOnlyFacts(appliesHiddenCitationPolicy(ctx))
     ? (await dropHeldFenceRows(ctx.engine, [{ source_id: page.source_id, slug: page.slug, chunk_text: seen }]))[0]?.chunk_text ?? ''
     : seen;
   // D2: the chunk itself answers through the same hidden-citation filter as the page body.
@@ -541,7 +541,7 @@ export function partialBodyStrips(ctx: OperationContext, input: Pick<PartialRead
  */
 async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, req: BodyRequest, mode: BodyMode): Promise<{ doc: WindowDocument; size: Record<string, unknown> }> {
   const { page, revision, tags } = input;
-  const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...input.pin, revision }, hideHeld: worldOnlyFacts(ctx.remote) });
+  const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...input.pin, revision }, hideHeld: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)) });
   const audience = appliesHiddenCitationPolicy(ctx) ? 'remote' : 'trusted';
   const stored = audience === 'trusted' ? { body_bytes: body.bodyBytes, body_lines: body.bodyLines } : {};
   let seg: SegmentedDocument;
@@ -760,7 +760,7 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   else {
     const whole: PageDocument = markdown
       ? { bytes: Buffer.from(serializePageToMarkdown(input.visibleBody, tags), 'utf8'), timelineByte: -1 }
-      : await readPageDocument(ctx.engine, input.visibleBody, { hideHeld: worldOnlyFacts(ctx.remote) });
+      : await readPageDocument(ctx.engine, input.visibleBody, { hideHeld: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)) });
     size = {
       total_bytes: whole.bytes.length, total_lines: totalLines(whole.bytes),
       ...(whole.timelineByte >= 0 ? { timeline_byte_start: whole.timelineByte } : {}),

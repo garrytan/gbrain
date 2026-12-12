@@ -40,7 +40,7 @@ const GET_PAGE_AS_OF_ARGS = ['slug', 'known_as_of', 'source_id', 'include_delete
  */
 async function ownerPageRule(ctx: OperationContext): Promise<string | null> {
   if (!appliesHiddenCitationPolicy(ctx) || !callerIsOwner()) return null;
-  return await resolveExcludePrivatePages(ctx.engine, ctx.remote) ? privatePagesFilterForCaller('p') : 'TRUE';
+  return await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx)) ? privatePagesFilterForCaller('p') : 'TRUE';
 }
 
 /**
@@ -130,7 +130,7 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
   if (i.body === 'segmented' || bytes > opts.inlineMax) {
     return { ...meta, body_ref: { total_bytes: bytes } };
   }
-  const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { ...(i.live ?? { sourceId, slug: i.slug }), compiled_truth: i.page.compiled_truth ?? '', timeline: i.page.timeline });
+  const omitRows = await heldRowsForCaller(ctx.engine, appliesHiddenCitationPolicy(ctx), { ...(i.live ?? { sourceId, slug: i.slug }), compiled_truth: i.page.compiled_truth ?? '', timeline: i.page.timeline });
   const clean = async (s: string | null) => {
     if (s == null) return null;
     // Only the trusted local caller reads the fences as stored; a local --as preview reads the member's stripped text.
@@ -199,7 +199,7 @@ export async function getVersionsKnownAsOf(ctx: OperationContext, p: Record<stri
     const prev = intervals.slice(0, n).reverse().find(x => x.lifetime === i.lifetime);
     const text = async (x: GatedInterval | undefined) => {
       if (!(x?.page) || x.body === 'segmented' || x.quarantined?.body_omitted) return null;
-      const held = await heldRowsForCaller(ctx.engine, ctx.remote, { ...(x.live ?? { sourceId, slug: x.slug }), compiled_truth: x.page.compiled_truth ?? '', timeline: x.page.timeline });
+      const held = await heldRowsForCaller(ctx.engine, appliesHiddenCitationPolicy(ctx), { ...(x.live ?? { sourceId, slug: x.slug }), compiled_truth: x.page.compiled_truth ?? '', timeline: x.page.timeline });
       const raw = `${x.page.compiled_truth ?? ''}${x.page.timeline ? `\n${x.page.timeline}` : ''}`;
       if (readsFencesAsStored(ctx)) return raw;
       return await withoutHiddenSourceBullets(ctx, sourceId,

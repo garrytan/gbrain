@@ -77,7 +77,7 @@ const get_chunks: Operation = {
     const { floor } = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     // GST-2891: a held row is looked up under the source and slug of the page each chunk belongs to.
     const refs = new Map((await ctx.engine.listPageRefsByIds([...new Set(page.chunks.map(c => c.page_id))])).map(o => [Number(o.id), o] as const));
-    const owners = worldOnlyFacts(ctx.remote) && page.chunks.length ? refs : null;
+    const owners = worldOnlyFacts(appliesHiddenCitationPolicy(ctx)) && page.chunks.length ? refs : null;
     const kept = owners ? (await dropHeldFenceRows(ctx.engine, page.chunks.map(c => ({ ...c, slug: owners.get(c.page_id)?.slug ?? '', source_id: owners.get(c.page_id)?.source_id }))))
       .map(({ source_id: _source, slug: _slug, ...chunk }) => chunk) : page.chunks;
     const stamped = (await stampPageTrust(ctx.engine, kept.map(c => ({ ...c, slug: p.slug as string })), floor)).map(({ slug: _slug, ...chunk }) => chunk);

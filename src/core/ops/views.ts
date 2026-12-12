@@ -17,11 +17,11 @@ async function readOpts(ctx: OperationContext, op: string, p: Record<string, unk
   const sourceIdParam = parseSourceIdParam(p.source_id, op);
   const scope = sourceIdParam !== undefined ? await requestSourceScope(ctx, sourceIdParam, undefined) : sourceScopeOpts(ctx);
   if (scope.sourceIds?.length === 0) return null;
-  const { resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
+  const { appliesHiddenCitationPolicy, resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
   const boundPrefixes = ctx.auth?.boundSlugPrefixes;
   const subagentFenced = ctx.viaSubagent === true;
   const fenced = Boolean(boundPrefixes) || subagentFenced;
-  // Only the trusted local caller (ctx.remote strictly false, no applied remote policy) reads rows and bullets citing a hidden page.
+  // Only the trusted local caller (no remote transport, no applied remote read policy) reads rows and bullets citing a hidden page.
   const { hideSourceMentions } = await sourceMentionPolicy(ctx);
   const escLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
   let allowedSlugLike: string[] | null = null;
@@ -41,8 +41,8 @@ async function readOpts(ctx: OperationContext, op: string, p: Record<string, unk
   }
   return {
     sourceIds: scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : null),
-    worldOnlyFacts: worldOnlyFacts(ctx.remote),
-    excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
+    worldOnlyFacts: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)),
+    excludePrivate: await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx)),
     ...(hideSourceMentions ? { sourceMentions: { part: hideSourceMentions, withoutHiddenBullets: (sourceId: string, body: string) => withoutHiddenSourceBullets(ctx, sourceId, body) } } : {}),
     ...(fenced ? { pageAllowed: (slug: string) => !slugOutsideCallerFence(ctx, slug), allowedSlugLike } : {}),
   };

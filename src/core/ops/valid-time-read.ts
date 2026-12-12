@@ -209,7 +209,7 @@ async function loadEdition(tx: BrainEngine, identity: Identity, row: PickRow): P
  */
 async function editionView(ctx: OperationContext, identity: Identity, e: Edition, asOf: string, offset: number | null, maxBytes: number, quote: boolean): Promise<Record<string, unknown> | 'gone'> {
   const neutralize = quote && ctx.thinClient !== true && isQuotedPageType(e.type);
-  const omitRows = e.segmented ? undefined : await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId: identity.source_id, slug: identity.slug, compiled_truth: e.compiled_truth, timeline: e.timeline });
+  const omitRows = e.segmented ? undefined : await heldRowsForCaller(ctx.engine, appliesHiddenCitationPolicy(ctx), { sourceId: identity.source_id, slug: identity.slug, compiled_truth: e.compiled_truth, timeline: e.timeline });
   const clean = async (s: string) => {
     // Only the trusted local caller reads the fences as stored; a local --as preview reads the member's stripped text.
     if (readsFencesAsStored(ctx)) return s;
@@ -230,7 +230,7 @@ async function editionView(ctx: OperationContext, identity: Identity, e: Edition
     let body: SegmentedBody;
     try {
       body = await openSegmentedBody(ctx.engine, { pageId: identity.id, ...(e.generation !== undefined ? { generation: e.generation } : {}),
-        ...(e.versionId === null ? { pin: { revision: e.revision } } : {}), hideHeld: worldOnlyFacts(ctx.remote) });
+        ...(e.versionId === null ? { pin: { revision: e.revision } } : {}), hideHeld: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)) });
     } catch { return 'gone'; }
     // D11/D3: this edition's own generation refuses a remote window read while it holds a hidden citation block.
     await assertSegmentedBodyPermitted(ctx, body);
@@ -276,7 +276,7 @@ export async function getPageAsOf(ctx: OperationContext, p: Record<string, unkno
   const sourceIdParam = parseSourceIdParam(p.source_id, 'get_page', { allowAll: true });
   const scope = federatedSearchScope(ctx, sourceIdParam);
   await assertExplicitSourceLive(ctx, sourceIdParam);
-  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx));
   const read = await ctx.engine.transaction(async tx => {
     await tx.beginSnapshotRead();
     const identity = await resolveIdentity(tx, ctx, slug, scope, excludePrivate, asOf);

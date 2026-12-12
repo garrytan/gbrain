@@ -29,7 +29,7 @@ export function readsFencesAsStored(ctx: Pick<OperationContext, 'remote' | 'appl
  * fence too when it reads every holder (ownerFenceView), the way the local CLI reads the page.
  */
 export async function stripPrivacyFencesForRemoteReader(ctx: OperationContext, page: Page): Promise<Page> {
-  const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId: page.source_id, slug: page.slug, compiled_truth: page.compiled_truth, timeline: page.timeline });
+  const omitRows = await heldRowsForCaller(ctx.engine, appliesHiddenCitationPolicy(ctx), { sourceId: page.source_id, slug: page.slug, compiled_truth: page.compiled_truth, timeline: page.timeline });
   const opts = { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: ownerFenceView(readHolders(ctx)) }; // #5567: markers round-trip remote edits
   const visible = (text: string) => withoutHiddenSourceBullets(ctx, page.source_id, sanitizeRemoteBody(text, opts)); return { ...page, compiled_truth: await visible(page.compiled_truth), timeline: await visible(page.timeline ?? '') };
 }
