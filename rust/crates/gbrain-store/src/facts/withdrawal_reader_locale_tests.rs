@@ -378,15 +378,23 @@ fn locale_reader_conversation_tombstones_use_only_the_seed_fold() {
     let found = store
         .list_purge_tombstone_matches(&args::<TombstoneMatchArgs>(json!({
             "sourceId": "default",
+            "slug": "conversations/locale",
             "claims": {
                 "facts": [CLAIM_U85, CLAIM_U1680],
                 "visibilities": ["private", "private"],
                 "entitySlugs": [null, null],
-                "sources": ["mcp", "mcp"]
+                "sources": ["mcp", "mcp"],
+                "validFroms": [null, null]
             }
         })))
         .unwrap();
-    assert_eq!(found, vec![json!({ "ord": 1 })]);
+    assert_eq!(
+        found,
+        vec![
+            json!({ "ord": 1, "is_purged": true, "is_superseded": false }),
+            json!({ "ord": 2, "is_purged": false, "is_superseded": false })
+        ]
+    );
 }
 
 #[test]

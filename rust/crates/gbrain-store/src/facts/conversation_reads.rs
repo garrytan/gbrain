@@ -40,11 +40,13 @@
 //! - `readConversationSlotValueHash(sourceId, entitySlug, dimension, validFrom)`: the value hash of
 //!   the slot's newest live, unsuperseded conversation row valid at or before `validFrom` (ties:
 //!   the larger id), `{ value_hash }`; null for none.
-//! - `listPurgeTombstoneMatches(sourceId, claims)`: the 1-based positions of the claims (the four
-//!   arrays read side by side, a shorter one padded with NULL) that a `fact_purges` tombstone of
-//!   the claim's visibility and fingerprint covers, under `*`, under the claim's entity, or under
-//!   any subject for an unbacked name key; an outcome marker of an audit (or NULL) source never
-//!   matches.
+//! - `listPurgeTombstoneMatches(sourceId, slug, claims)`: one `{ ord, is_purged, is_superseded }`
+//!   per 1-based position of the claims (the five arrays read side by side, a shorter one padded
+//!   with NULL; an outcome marker of an audit (or NULL) source is not answered). `is_purged`: a
+//!   `fact_purges` tombstone of the claim's visibility and fingerprint covers it, under `*`, under
+//!   the claim's entity, or under any subject for an unbacked name key. `is_superseded`: the page
+//!   `slug` holds a superseded conversation row (source `cli:extract-conversation-facts%`) with the
+//!   claim's fingerprint, entity and valid-from (NULL equals NULL), whatever its visibility.
 //! - `findSameClaimFenceRow(sourceId, slug, fact, source)`: the oldest unexpired fence row of the
 //!   page with the claim `fact` and the source `source`, `{ id, visibility }`.
 //! - `findOntologyTwin(sourceId, slug, factId)`: a row of the page on entity `slug` with fact
@@ -83,7 +85,7 @@ use crate::jsonb::order as jsonb_order;
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::read_page;
 use crate::persistence::read_counter;
-use crate::pg_input::no_nul_pg;
+use crate::pg_input::{no_nul_pg, parse_timestamptz};
 use crate::sources::read_source;
 use crate::timeline_queries::jsonb_field_text;
 use crate::trust::fingerprint::WithdrawalMatcher;
@@ -92,6 +94,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
+/// `CONVERSATION_FACTS_SOURCE_PREFIX`.
+const CONVERSATION_SOURCE_PREFIX: &str = "cli:extract-conversation-facts";
 /// `TERMINAL_AUDIT_SOURCE`.
 const TERMINAL_SOURCE: &str = "cli:extract-conversation-facts:terminal:v2";
 /// `NON_EXTRACTABLE_AUDIT_SOURCE`.
@@ -220,12 +224,14 @@ pub struct TombstoneClaims {
     pub visibilities: Vec<Option<String>>,
     pub entity_slugs: Vec<Option<String>>,
     pub sources: Vec<Option<String>>,
+    pub valid_froms: Vec<Option<String>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct TombstoneMatchArgs {
     pub source_id: String,
+    pub slug: String,
     pub claims: TombstoneClaims,
 }
 
@@ -706,7 +712,7 @@ impl Store {
         Ok(best.map_or(Value::Null, |f| json!({ "value_hash": f.value_hash })))
     }
 
-    /// `listPurgeTombstoneMatches(sourceId, claims)`.
+    /// `listPurgeTombstoneMatches(sourceId, slug, claims)`.
     pub fn list_purge_tombstone_matches(&self, a: &TombstoneMatchArgs) -> Result<Vec<Value>> {
         let c = &a.claims;
         let len = c
@@ -714,40 +720,67 @@ impl Store {
             .len()
             .max(c.visibilities.len())
             .max(c.entity_slugs.len())
-            .max(c.sources.len());
-        if a.source_id.contains('\0') {
-            return Ok(Vec::new());
-        }
+            .max(c.sources.len())
+            .max(c.valid_froms.len());
+        // Postgres refuses a NUL byte in any text parameter, whatever the claims hold.
+        no_nul_pg(&[a.source_id.as_str(), a.slug.as_str()])?;
         let at = |v: &[Option<String>], i: usize| v.get(i).cloned().flatten();
+        // `$7::timestamptz[]`: every element is parsed before any row is answered, as the array cast does.
+        let valid_froms = (0..len)
+            .map(|i| {
+                at(&c.valid_froms, i)
+                    .map(|t| parse_timestamptz(&t))
+                    .transpose()
+            })
+            .collect::<Result<Vec<Option<i64>>>>()?;
         let read = self.read()?;
         let matcher = WithdrawalMatcher::load(&*read)?;
+        let page = page_rows(&*read, &a.source_id, &a.slug)?;
+        let superseded: Vec<&FactRecord> = page
+            .iter()
+            .filter(|f| {
+                f.superseded_by.is_some() && f.source.starts_with(CONVERSATION_SOURCE_PREFIX)
+            })
+            .collect();
         let mut out = Vec::new();
         for i in 0..len {
-            let (Some(fact), Some(visibility)) = (at(&c.facts, i), at(&c.visibilities, i)) else {
-                continue;
-            };
+            let fact = at(&c.facts, i);
+            let visibility = at(&c.visibilities, i);
             let source = at(&c.sources, i);
             // `NOT (source IN (...) AND fact IN (...))`: a NULL source makes a marker's test NULL,
             // which drops the claim as a true test does.
-            if OUTCOME_MARKERS.contains(&fact.as_str())
+            if fact
+                .as_deref()
+                .is_some_and(|f| OUTCOME_MARKERS.contains(&f))
                 && source
                     .as_deref()
                     .is_none_or(|s| AUDIT_ROW_SOURCES.contains(&s))
             {
                 continue;
             }
-            let hash = matcher.current(&fact);
             let entity = at(&c.entity_slugs, i);
-            let hit = match entity.as_deref() {
-                Some(e) if !e.contains('/') && !live_page(&*read, &a.source_id, e)? => {
-                    purge_hash_under(&*read, &a.source_id, &visibility, None, &hash)?
-                }
-                Some(e) => purge_hash_under(&*read, &a.source_id, &visibility, Some(e), &hash)?,
-                None => purge_hash_under(&*read, &a.source_id, &visibility, Some("*"), &hash)?,
+            let hash = fact.as_deref().map(|f| matcher.current(f));
+            let is_purged = match (&hash, visibility.as_deref()) {
+                (Some(hash), Some(visibility)) => match entity.as_deref() {
+                    Some(e) if !e.contains('/') && !live_page(&*read, &a.source_id, e)? => {
+                        purge_hash_under(&*read, &a.source_id, visibility, None, hash)?
+                    }
+                    Some(e) => purge_hash_under(&*read, &a.source_id, visibility, Some(e), hash)?,
+                    None => purge_hash_under(&*read, &a.source_id, visibility, Some("*"), hash)?,
+                },
+                _ => false,
             };
-            if hit {
-                out.push(json!({ "ord": i + 1 }));
-            }
+            let valid_from = valid_froms[i];
+            let is_superseded = hash.as_ref().is_some_and(|hash| {
+                superseded.iter().any(|f| {
+                    f.entity_slug == entity
+                        && f.valid_from() == valid_from
+                        && matcher.current(&f.fact) == *hash
+                })
+            });
+            out.push(
+                json!({ "ord": i + 1, "is_purged": is_purged, "is_superseded": is_superseded }),
+            );
         }
         Ok(out)
     }

@@ -34,7 +34,7 @@ export class Part7b71aSqlMembers {
   listEntityHintPages(sourceId: string, slugs: string[]) { return this._part7bRun(exec => sql.listEntityHintPages(exec, sourceId, slugs)); }
   listHeldFactSlots(sourceId: string, slug: string) { return this._part7bRun(exec => sql.listHeldFactSlots(exec, sourceId, slug)); }
   listMergedEntityAliases(sourceId: string, slugs: string[]) { return this._part7bRun(exec => sql.listMergedEntityAliases(exec, sourceId, slugs)); }
-  listPurgeTombstoneMatches(sourceId: string, claims: PurgeTombstoneClaims) { return this._part7bRun(exec => sql.listPurgeTombstoneMatches(exec, sourceId, claims)); }
+  listPurgeTombstoneMatches(sourceId: string, slug: string, claims: PurgeTombstoneClaims) { return this._part7bRun(exec => sql.listPurgeTombstoneMatches(exec, sourceId, slug, claims)); }
   listUnbackedConversationRows(sourceId: string, slugs: string[]) { return this._part7bRun(exec => sql.listUnbackedConversationRows(exec, sourceId, slugs)); }
   listUnlinkedConversationRows(sourceId: string, slugs: string[]) { return this._part7bRun(exec => sql.listUnlinkedConversationRows(exec, sourceId, slugs)); }
   readConversationSlotValueHash(sourceId: string, entitySlug: string, dimension: string, validFrom: Date | string) { return this._part7bRun(exec => sql.readConversationSlotValueHash(exec, sourceId, entitySlug, dimension, validFrom)); }

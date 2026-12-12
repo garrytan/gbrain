@@ -48,9 +48,9 @@ export const readRelinkSource: Member<'readRelinkSource'> = (brain, sourceId) =>
 export const readConversationSlotValueHash: Member<'readConversationSlotValueHash'> = (brain, sourceId, entitySlug, dimension, validFrom) =>
   guarded(() => storeCall({ member: 'readConversationSlotValueHash', sourceId }, () =>
     brain.readConversationSlotValueHash({ sourceId, entitySlug, dimension, validFrom: new Date(validFrom).toISOString() })));
-export const listPurgeTombstoneMatches: Member<'listPurgeTombstoneMatches'> = (brain, sourceId, claims) =>
+export const listPurgeTombstoneMatches: Member<'listPurgeTombstoneMatches'> = (brain, sourceId, slug, claims) =>
   guarded(() => storeCall({ member: 'listPurgeTombstoneMatches', sourceId }, () => brain.listPurgeTombstoneMatches({
-    sourceId, claims: { facts: [...claims.facts], visibilities: [...claims.visibilities], entitySlugs: [...claims.entitySlugs], sources: [...claims.sources] } })));
+    sourceId, slug, claims: { facts: [...claims.facts], visibilities: [...claims.visibilities], entitySlugs: [...claims.entitySlugs], sources: [...claims.sources], validFroms: [...claims.validFroms] } })));
 export const findSameClaimFenceRow: Member<'findSameClaimFenceRow'> = (brain, sourceId, slug, fact, source) =>
   guarded(() => storeCall({ member: 'findSameClaimFenceRow', sourceId }, () => brain.findSameClaimFenceRow({ sourceId, slug, fact, source })));
 export const findOntologyTwin: Member<'findOntologyTwin'> = (brain, sourceId, slug, factId) => {

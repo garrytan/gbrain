@@ -16,7 +16,9 @@ export interface ClearedRelinkedFactRow { fact: string; entity_slug: string; con
 export type RelinkCarryActiveScope = { kind: 'none' } | { kind: 'all' } | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };
 export interface ClearedRelinkedFactsOpts { candidates: readonly string[]; activeScope?: RelinkCarryActiveScope }
 export interface ConversationRelinkPagesQuery { limit: number; unbacked: boolean; skipTried: boolean }
-export interface PurgeTombstoneClaims { facts: string[]; visibilities: string[]; entitySlugs: Array<string | null>; sources: Array<string | null> }
+export interface PurgeTombstoneClaims { facts: string[]; visibilities: string[]; entitySlugs: Array<string | null>; sources: Array<string | null>; validFroms: Array<string | null> }
+/** One claim position (1-based `ord`) of a tombstone-or-superseded read: whether a purge tombstone covers it and whether the page already holds it superseded. */
+export interface PurgeTombstoneMatch { ord: number | string; is_purged: boolean; is_superseded: boolean }
 export interface ReextractOutcomeRow { id: number | string; source_session: string | null; hash: string; effective_date: Date | string | null }
 export interface FactRelinkAttempt { factId: number; outcome: string; reason: string | null; tier: string | null; model: string | null; targetSlug: string | null; runId: string | null }
 
@@ -36,7 +38,8 @@ export interface Part7b71aMembers {
   listEntityHintPages(sourceId: string, slugs: string[]): Promise<EntityHintPageRow[]>;
   listHeldFactSlots(sourceId: string, slug: string): Promise<HeldFactSlotRow[]>;
   listMergedEntityAliases(sourceId: string, slugs: string[]): Promise<MergedAliasRow[]>;
-  listPurgeTombstoneMatches(sourceId: string, claims: PurgeTombstoneClaims): Promise<Array<{ ord: number | string }>>;
+  /** Per claim (outcome markers aside): purged by a `fact_purges` tombstone, and superseded in the page `slug` (same claim, entity and valid_from, any visibility). */
+  listPurgeTombstoneMatches(sourceId: string, slug: string, claims: PurgeTombstoneClaims): Promise<PurgeTombstoneMatch[]>;
   listUnbackedConversationRows(sourceId: string, slugs: string[]): Promise<UnbackedConversationRow[]>;
   listUnlinkedConversationRows(sourceId: string, slugs: string[]): Promise<UnlinkedConversationRow[]>;
   readConversationSlotValueHash(sourceId: string, entitySlug: string, dimension: string, validFrom: Date | string): Promise<{ value_hash: string } | null>;
