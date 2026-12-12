@@ -184,10 +184,20 @@ describe('(1) existing scripts after the upgrade', () => {
     const assets = (backup.json as { assets: Array<Record<string, unknown>> }).assets;
     expect(assets.length).toBeGreaterThan(0);
     for (const asset of assets) expect('fix_argv' in asset).toBe(true);
+    // GST-6435: genuine nonexistent slug omits dead --include-deleted retry while keeping legacy error + suggestion keys.
     const err = (await run(h, ['call', 'get_page', JSON.stringify({ slug: 'no-such-page' })])).json as Record<string, any>;
     expect(err).toMatchObject({ error: 'page_not_found', code: 'page_not_found' });
     expect(typeof err.suggestion).toBe('string');
-    expect(err.fix?.argv).toEqual(['gbrain', 'get', 'no-such-page', '--include-deleted', '--brain', 'host', '--source', 'default']);
+    expect(err.fix).toBeUndefined();
+    // Seeded soft-deleted page still emits the legacy pinned --include-deleted fix.argv.
+    const seeded = await run(h, ['call', 'put_page', JSON.stringify({ slug: 'tombstone-legacy', content: '---\ntype: note\ntitle: Tombstone Legacy\n---\n\nDeleted note.' })]);
+    expect(seeded.exitCode, seeded.stderr).toBe(0);
+    const rev = (seeded.json as Record<string, any>).revision;
+    const deleted = await run(h, ['call', 'delete_page', JSON.stringify({ slug: 'tombstone-legacy', expected_revision: rev })]);
+    expect(deleted.exitCode, deleted.stderr).toBe(0);
+    const delErr = (await run(h, ['call', 'get_page', JSON.stringify({ slug: 'tombstone-legacy' })])).json as Record<string, any>;
+    expect(delErr).toMatchObject({ error: 'page_not_found', code: 'page_not_found' });
+    expect(delErr.fix?.argv).toEqual(['gbrain', 'get', 'tombstone-legacy', '--include-deleted', '--brain', 'host', '--source', 'default']);
   }, 120_000);
 });
 

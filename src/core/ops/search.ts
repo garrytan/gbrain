@@ -26,7 +26,7 @@ import { compileAliasOrWebsearchQuery, filterExcludedRows, type ParsedQueryOpera
 import { emitQueryOperatorNotices, parseAndValidateQueryOperators, refuseCjkKeywordExclusions, safeOperatorsMeta } from '../search/operator-errors.ts';
 import { expandQuery } from '../search/expansion.ts';
 import { dedupResults } from '../search/dedup.ts';
-import { markKeywordHits } from '../search/evidence.ts';
+import { capWeakKeywordDeliveredSnippets, dropWeakKeywordTailRows, isWeakKeywordLowScore, markKeywordHits, trimWeakKeywordNoise, WEAK_KEYWORD_SNIPPET_CHARS } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { DegradedStageEntry, HybridSearchMeta, SearchResult } from '../types.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
@@ -126,14 +126,12 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   const lean = { keepId: leanRowsKeepId(ctx) };
   // `explain: true` — every row carries its score breakdown (kept in lean rows).
   if (p.explain === true) for (const r of results) r.score_details = buildScoreDetails(r);
-  // #7156: the returned score follows the returned order.
-  // GST-4961: `operatorMeetings` are the meeting rows verified as the operator's own notes; steps 1 and 2 and the budget leave them unquoted.
+  // #7156: scores follow rank; save raw pre-clamp scores so GST-6435 weak_keyword trimming runs after redaction.
+  const rawScores = results.map(r => r.score);
+  const weakTrim = { explicitKeywordMatch: p.match === 'keyword', explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars), explicitReturnUnit: p.return_unit !== undefined, offset: typeof p.offset === 'number' ? p.offset : 0, rawScores };
   results = neutralizeTranscriptRows(scoresFollowRank(results), evidence?.delivery.date_header === true, operatorMeetings);
-  // GST-687: a remote reader also gets rows below the owner's tier quoted (rows carry their stamped trust_tier here).
   const untrusted = ctx.remote !== false;
-  // The shape is reported where it can vary: remote callers, or an explicit `fields`.
   const shown = ctx.remote !== false || p.fields !== undefined ? { rows } : {};
-  // Stage timings are read last, after the returned rows are assembled (meta only, never content).
   const emit = (output: { meta: Record<string, unknown> }, returned: SearchResult[]) => {
     recordRecallOutcome(returned);
     const cost = searchCostSnapshot();
@@ -152,17 +150,21 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   };
   if (!evidence) {
     const output = redactRetrievalOutput(results, { ...meta, ...shown });
-    const visible = applySnippetCap(output.results, resultChunkCap(p.snippet_chars, snippetCap));
+    const effectiveCap = resultChunkCap(p.snippet_chars, snippetCap);
+    const trimmed = trimWeakKeywordNoise(output.results, { ...weakTrim, skipSnippetCap: Number.isFinite(effectiveCap) && effectiveCap < WEAK_KEYWORD_SNIPPET_CHARS });
+    if (trimmed.length !== output.results.length) (output.meta as Record<string, unknown>).returned_count = trimmed.length;
+    const visible = applySnippetCap(trimmed, effectiveCap);
     const finalRows = projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings).map(factRowOutput), rows, lean);
     return emit(output, attachTerms(visible, finalRows, output.meta));
   }
-  // Evidence delivery: explicit snippet_chars wins over the delivered blocks;
-  // otherwise the blocks are returned whole (their budget already bounds
-  // them). The cap runs before the meta is emitted so it can report itself.
   const output = redactRetrievalOutput(results, { ...meta, delivery: evidence.delivery, ...shown });
-  // An explicit budget's cap holds at this final boundary too (snippet
-  // markers and redaction recounted); without one both are no-ops.
-  const capped = capEvidenceToBudget(evidence.explicitSnippet ? capDeliveredSnippets(output.results, snippetCap, output.meta.delivery) : output.results, output.meta.delivery, true, untrusted, operatorMeetings);
+  const rawScoreOf = new WeakMap(output.results.map((r, i) => [r, rawScores[i] ?? r.score]));
+  const snippetCapped = evidence.explicitSnippet
+    ? capDeliveredSnippets(output.results, snippetCap, output.meta.delivery)
+    : !weakTrim.explicitKeywordMatch && !weakTrim.explicitReturnUnit
+      ? capWeakKeywordDeliveredSnippets(output.results, WEAK_KEYWORD_SNIPPET_CHARS, output.meta.delivery, r => isWeakKeywordLowScore(r, rawScoreOf.get(r)), { capDelivered: capDeliveredSnippets, countTokens: t => countEvidenceTokens(t, output.meta.delivery.tokenizer) })
+      : output.results;
+  const capped = capEvidenceToBudget(snippetCapped, output.meta.delivery, true, untrusted, operatorMeetings);
   const delivery = output.meta.delivery;
   const finalRows = projectRows(fenceTranscriptRows(capped, { count: text => countEvidenceTokens(text, delivery.tokenizer), delivery }, untrusted, operatorMeetings).map(factRowOutput), rows, lean);
   return emit(output, attachTerms(capped, finalRows, output.meta));
@@ -236,7 +238,9 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     pageTrust.catch(() => {});
     const own = loadOperatorMeetings(ctx.engine, results);
     const ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, results, plan, scope, meta, operators));
-    const rows = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(results, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote)));
+    const trusted = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(results, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote)));
+    const evDelivery = ev.evidence?.delivery;
+    const rows = dropWeakKeywordTailRows(trusted, { explicitKeywordMatch: p.match === 'keyword', offset: typeof p.offset === 'number' ? p.offset : 0, delivery: evDelivery, countTokens: evDelivery ? (t => countEvidenceTokens(t, evDelivery.tokenizer)) : undefined });
     const responseMeta = await timings.part('response', 'meta', async () => buildMeta(rows, await own));
     return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own);
   });
@@ -248,7 +252,7 @@ async function stampKeywordRows(ctx: OperationContext, results: SearchResult[], 
   markKeywordHits(results);
   stampDeepResearchIds(results);
   // GBRA-449: with match "keyword" each row satisfies the caller's own keyword statement (this path never OR-relaxes), whatever its score.
-  stampEvidenceSafe(results, { keywordMode });
+  stampEvidenceSafe(results, { keywordMode, vectorRan: false });
   // #1699 / #160: the content_flag channel and the unverified-stub marker still surface off the hybrid path.
   await timings.stage('post_fusion', () => stampContentFlags(ctx.engine, results, scope));
   await timings.stage('post_fusion', () => stampUnverifiedExtractions(ctx.engine, results, scope));
@@ -863,7 +867,7 @@ const search: Operation = {
     bumpLastRetrievedAt(ctx.engine, results.map((r) => r.page_id));
     maybeCaptureSearch(ctx, queryText, results, latency_ms, true, capturedMeta);
     return evidenceOutput(ctx, p, results, plan, { ...scope, excludePrivate }, capturedMeta, snippetCap, timings,
-      async (rows, operatorMeetings) => withCountMeta(withExplainTarget({ ...(await buildRetrievalResponseMeta(ctx, scope, ops.cleanQuery, rows, capturedMeta, { conceptHint: true, types, typeFilterNotice: typeFilter.notice, declarations, feedbackOp: 'search', entity: fanned.entity, filterHintFor: { op: 'search', p }, timings, operatorMeetings, operators: ops })), ...(fanned.fanout ? { fanout: fanned.fanout } : {}), ...(capped.meta ? { page_cap: capped.meta } : {}) }, finishExplainTarget(ctx, p, explainPrep, results, 'search', capturedMeta?.degraded)),
+      async (rows, operatorMeetings) => withCountMeta(withExplainTarget({ ...(await buildRetrievalResponseMeta(ctx, scope, ops.cleanQuery, rows, capturedMeta, { conceptHint: true, types, typeFilterNotice: typeFilter.notice, declarations, feedbackOp: 'search', entity: fanned.entity, filterHintFor: { op: 'search', p }, timings, operatorMeetings, operators: ops })), ...(fanned.fanout ? { fanout: fanned.fanout } : {}), ...(capped.meta ? { page_cap: capped.meta } : {}) }, finishExplainTarget(ctx, p, explainPrep, rows, 'search', capturedMeta?.degraded)),
         keywordCount ? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), offset + limit, !!(fanned.entity || fanned.fanout)) : { meta: {} }), false, page.delivered, ops);
   },
   scope: 'read', mutating: false,
@@ -1276,7 +1280,7 @@ const query: Operation = {
     // #3800: cap AFTER capture/meta/CRAG so every internal consumer graded
     // and recorded the real payload; only the returned envelope is snipped.
     return evidenceOutput(ctx, p, results, plan, queryScope, capturedMeta, snippetCap, timings,
-      async (rows, operatorMeetings) => withCountMeta(withExplainTarget({ ...(await buildRetrievalResponseMeta(ctx, querySourceScope, ops.cleanQuery, rows, capturedMeta, { types, typeFilterNotice: typeFilter.notice, declarations, feedbackOp: 'query', entity: fanned.entity, filterHintFor: { op: 'query', p }, timings, operatorMeetings, operators: ops })), crag, ...(fanned.fanout ? { fanout: fanned.fanout } : {}), ...(pageCapMeta ? { page_cap: pageCapMeta } : {}) }, finishExplainTarget(ctx, p, explainPrep, results, 'query', capturedMeta?.degraded)), keywordCount ? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), ((p.offset as number) || 0) + results.length, !!(fanned.entity || fanned.fanout), queryUnlistedCountFilters(p)) : { meta: {} }), false, 'delivered' in page ? page.delivered : undefined, ops);
+      async (rows, operatorMeetings) => withCountMeta(withExplainTarget({ ...(await buildRetrievalResponseMeta(ctx, querySourceScope, ops.cleanQuery, rows, capturedMeta, { types, typeFilterNotice: typeFilter.notice, declarations, feedbackOp: 'query', entity: fanned.entity, filterHintFor: { op: 'query', p }, timings, operatorMeetings, operators: ops })), crag, ...(fanned.fanout ? { fanout: fanned.fanout } : {}), ...(pageCapMeta ? { page_cap: pageCapMeta } : {}) }, finishExplainTarget(ctx, p, explainPrep, rows, 'query', capturedMeta?.degraded)), keywordCount ? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), ((p.offset as number) || 0) + rows.length, !!(fanned.entity || fanned.fanout), queryUnlistedCountFilters(p)) : { meta: {} }), false, 'delivered' in page ? page.delivered : undefined, ops);
   },
   scope: 'read', mutating: false,
   cliHints: { name: 'query', positional: ['query'] },

@@ -581,7 +581,7 @@ export const verbOperations: Operation[] = [remember, entity, synthesize, forget
 // Field names and semantics are FROZEN (additive-forever); enum values are
 // part of the contract.
 
-const EVIDENCE_ENUM = ['alias_hit', 'exact_title_match', 'high_vector_match', 'keyword_exact', 'weak_semantic'];
+const EVIDENCE_ENUM = ['alias_hit', 'exact_title_match', 'high_vector_match', 'keyword_exact', 'weak_keyword', 'weak_semantic'];
 const CREATE_SAFETY_ENUM = ['exists', 'probable', 'unknown'];
 const STATUS_ENUM = ['inserted', 'duplicate', 'superseded'];
 // v0.45.x (WP2/T5+E2) — additive-forever. The verb emits 'ok' or

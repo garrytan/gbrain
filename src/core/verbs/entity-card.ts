@@ -890,7 +890,7 @@ async function nearMissSuggestions(
       .slice(0, SUGGESTION_CAP);
     // #3783 — direct FTS path: every row is a keyword hit by construction.
     markKeywordHits(results);
-    stampEvidence(results);
+    stampEvidence(results, { vectorRan: false });
     return results.map(r => ({
       slug: r.slug,
       title: r.title ?? r.slug,

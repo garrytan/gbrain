@@ -166,7 +166,14 @@ export async function getPageKnownAsOf(ctx: OperationContext, p: Record<string, 
   const sourceId = await targetSource(ctx, p, 'get_page', owner);
   const read = await readAsCaller(ctx, { sourceId, slug, at }, p.include_deleted === true, owner);
   const current = read.current && (await readable(ctx, read, [read.current], p.min_trust, owner))[0];
-  if (!current || (current.deleted && p.include_deleted !== true)) throw pageNotFoundError(ctx, slug, { includeDeleted: p.include_deleted === true, sourceIdParam: sourceId });
+  if (!current || (current.deleted && p.include_deleted !== true)) throw pageNotFoundError(ctx, slug, {
+    includeDeleted: p.include_deleted === true,
+    sourceIdParam: sourceId,
+    softDeletedExists: current?.deleted === true,
+    knownAsOf: typeof p.known_as_of === 'string' ? p.known_as_of : undefined,
+    minTrust: typeof p.min_trust === 'string' ? p.min_trust : undefined,
+    body: typeof p.body === 'string' ? p.body : undefined,
+  });
   const ignored = GET_PAGE_UNSUPPORTED.filter(k => p[k] !== undefined && p[k] !== false);
   return { ...await intervalView(ctx, sourceId, current, { body: p.body !== 'none', inlineMax: await inlineBodyBytes(ctx) }), ...ledgerView(read),
     ...(ignored.length ? { set_aside: { ignored, note: `Read the whole page as recorded at known_as_of; ignored ${ignored.length > 1 ? `${ignored.slice(0, -1).join(', ')} and ${ignored[ignored.length - 1]}` : ignored[0]}, which read the current page. Drop known_as_of to read a window or view of the current page.` } } : {}) };

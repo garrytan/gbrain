@@ -41,6 +41,7 @@ test/access-page-rule-fileless.test.ts
 test/access-qm-actor.test.ts
 test/access-raw-only-rules.test.ts
 test/access-read-log.test.ts
+test/access-restricted-fact-origin-binding-gst6589.test.ts
 test/access-room.test.ts
 test/access-rule-hints-owner-gst2128.test.ts
 test/access-rule-owner-gst2698.test.ts
@@ -92,6 +93,7 @@ test/claude-cli-output-cap.test.ts
 test/cli-page-writes.test.ts
 test/code-edges-parity.test.ts
 test/colon-slug-windows-5032.test.ts
+test/comm-feat-1211-f1-source-boosts-post-rerank.test.ts
 test/company-brain-policy.test.ts
 test/company-brain-runtime.test.ts
 test/company-two-member-first-use.test.ts
@@ -123,6 +125,7 @@ test/db-only-labels-gst2519.test.ts
 test/db-only-reimport-takes-fence-11182.test.ts
 test/db-wins-unimported-gst2579.test.ts
 test/decide-sql-move-parity.test.ts
+test/decide/conflict-conversation-facts.test.ts
 test/decide/conflict-proposals-managed.test.ts
 test/declared-lineage-visibility.test.ts
 test/dedupe-collapse.test.ts
@@ -217,6 +220,7 @@ test/engine-parity/derivation-sweep-direct.test.ts
 test/engine-parity/doctor-fence-census.test.ts
 test/engine-parity/dream-config-direct.test.ts
 test/engine-parity/duplicate-import.test.ts
+test/engine-parity/edge-inputs.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
 test/engine-parity/effect-settle-direct.test.ts
 test/engine-parity/embedding-noop-settle.test.ts
@@ -503,7 +507,9 @@ test/frontmatter-reserved-keys-6454.test.ts
 test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
+test/gbev267-fixes-gst6435.test.ts
 test/get-chunks-paging.test.ts
+test/get-page-timeline-privacy.test.ts
 test/get-versions-alias-10586.test.ts
 test/ghost-pages-git-canonical-7967.test.ts
 test/ghost-pages-move-evidence.test.ts

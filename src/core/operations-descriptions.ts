@@ -48,11 +48,40 @@ export const GET_RECENT_TRANSCRIPTS_DESCRIPTION =
 export const LIST_PAGES_DESCRIPTION =
   "List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. Default 50; truncated: continue with updated_after + updated_after_slug from the last row.";
 
-export const QUERY_DESCRIPTION =
-  "Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows. expand: one LLM call (expansion recovers synonyms; rarely helps). Still top-K; return_unit: sections or conversations. Lists: list_pages. Exact tokens: `search` is cheaper. Personal: get_recent_salience, find_anomalies; transcripts: `gbrain transcripts recent`. Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). Needs an embedding key (else keyword-only); expansion needs a chat key. Fact rows: use follow_up. fields: \"full\" adds diagnostics.";
+export type CallableToolPredicate = (name: string) => boolean;
 
-export const SEARCH_DESCRIPTION =
-  "Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. NOT proof of coverage; match: \"keyword\" pages every keyword match and takes OR across quoted names or codes (\"A\" OR \"B\" OR …): one call lists every page matching any. Name lists: entity names. Concepts/landscape or people/companies/projects by topic: `query`; lists: list_pages; personal: get_recent_salience. return_unit: sections or conversations. fields: \"full\" adds diagnostics.";
+const ALL_CALLABLE: CallableToolPredicate = () => true;
+
+export function buildQueryDescription(c: CallableToolPredicate = ALL_CALLABLE): string {
+  const personal = ['get_recent_salience', 'find_anomalies'].filter(c);
+  const personalClause = personal.length
+    ? ' Personal: ' + personal.join(', ') + '; transcripts: `gbrain transcripts recent`.'
+    : ' Transcripts: `gbrain transcripts recent`.';
+  return (
+    'Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows. expand: one LLM call (expansion recovers synonyms; rarely helps). Still top-K; return_unit: sections or conversations.' +
+    (c('list_pages') ? ' Lists: list_pages.' : '') +
+    (c('search') ? ' Exact tokens: `search` is cheaper.' : '') +
+    personalClause +
+    " Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). Needs an embedding key (else keyword-only); expansion needs a chat key. Fact rows: use follow_up. fields: \"full\" adds diagnostics."
+  );
+}
+
+export function buildSearchDescription(c: CallableToolPredicate = ALL_CALLABLE): string {
+  const redirects: string[] = [];
+  if (c('query')) redirects.push('Concepts/landscape or people/companies/projects by topic: `query`');
+  if (c('list_pages')) redirects.push(redirects.length ? 'lists: list_pages' : 'Lists: list_pages');
+  if (c('get_recent_salience')) redirects.push(redirects.length ? 'personal: get_recent_salience' : 'Personal: get_recent_salience');
+  return (
+    'Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. NOT proof of coverage; match: "keyword" pages every keyword match and takes OR across quoted names or codes ("A" OR "B" OR …): one call lists every page matching any.' +
+    (c('entity') ? ' Name lists: entity names.' : '') +
+    (redirects.length ? ` ${redirects.join('; ')}.` : '') +
+    ' return_unit: sections or conversations. fields: "full" adds diagnostics.'
+  );
+}
+
+export const QUERY_DESCRIPTION = buildQueryDescription();
+
+export const SEARCH_DESCRIPTION = buildSearchDescription();
 
 /** `search`'s `match` param (Cat 40 Hard F2). */
 export const SEARCH_MATCH_DESCRIPTION = 'keyword: every match, paged.';
@@ -206,5 +235,114 @@ export const SKILL_CLIENT_GUIDANCE = {
  * from this description alone. Phrase-pinned by
  * test/operations-descriptions.test.ts.
  */
-export const CAPTURE_DESCRIPTION =
-  "Quick note (\"just remember this\"): slugged under inbox/ by date + hash (idempotent). put_page sets slug/type; remember saves facts.";
+export function buildCaptureDescription(c: CallableToolPredicate = ALL_CALLABLE): string {
+  const peers = [c('put_page') ? 'put_page sets slug/type' : null, c('remember') ? 'remember saves facts' : null].filter(Boolean);
+  return 'Quick note ("just remember this"): slugged under inbox/ by date + hash (idempotent).' + (peers.length ? ` ${peers.join('; ')}.` : '');
+}
+
+export const CAPTURE_DESCRIPTION = buildCaptureDescription();
+
+const DYNAMIC_TOOL_DESCRIPTIONS: Readonly<Record<string, (c: CallableToolPredicate) => string>> = {
+  query: buildQueryDescription,
+  search: buildSearchDescription,
+  capture: buildCaptureDescription,
+  get_page: c => {
+    const edit = c('put_page') && c('edit_page')
+      ? ' Edit: include_content:true, `content` to put_page, or edit_page.'
+      : c('put_page') ? ' Edit: include_content:true, `content` to put_page.'
+      : c('edit_page') ? ' Edit: edit_page.' : '';
+    return 'Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep).' + edit + ' >256 KB: outline+window, then `next`.';
+  },
+  put_page: c => {
+    const head = c('get_page')
+      ? 'Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision.'
+      : 'Complete content REPLACES the whole page; pass expected_revision.';
+    const peers: string[] = [];
+    if (c('edit_page')) peers.push('Edits: edit_page');
+    if (c('append_page')) peers.push(peers.length ? 'appends: append_page' : 'Appends: append_page');
+    if (c('put_pages')) peers.push('>3: put_pages');
+    return head + ' Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep).' + (peers.length ? ' ' + peers.join('; ') + '.' : '');
+  },
+  edit_page: c =>
+    `${c('put_page') ? 'Partial edit: prefer this over put_page for small changes.' : 'Partial edit for small changes.'} Pass edits (each old_text matches exactly once, all or none) or section.${c('get_page') ? ' expected_revision: from get_page.' : ''} Stale: revision_conflict.`,
+  fetch: c =>
+    "Fetch the full text of one search result by its opaque, source-qualified `id` (OpenAI deep-research contract: the search/fetch pair). Pass the id unchanged; it does not grant access. Legacy slug ids work only when unambiguous within your current read scope. Returns { id, title, text, url, metadata } — `text` is the page's canonical markdown; a page over 256 KB returns the window around the searched chunk instead, with metadata.total_bytes and metadata.next_id (fetch it to read on)." +
+    (c('get_page') ? ' For fuzzy slugs, soft-delete recovery, or lossless edit round-trips, use get_page.' : ''),
+  add_timeline_entry: c =>
+    'Append a dated timeline entry (replays no-op; Timeline section needs no call).' +
+    (c('edit_page') ? ' To change or remove, edit its bullet via edit_page with expected_revision.' : ''),
+  find_conflicts: c =>
+    'Zero-LLM conflict view of one entity: attributes where notes or facts give 2+ values, newest first with page#paragraph or fact citations. Call before stating a disputed fact.' +
+    (c('find_contradictions') ? ' Paid judge: find_contradictions.' : ''),
+  entity_timeline: c =>
+    'Zero-LLM dated history of one entity: timeline entries, mentions on other pages, and dated facts (superseded/ended marked), oldest first with citations.' +
+    (c('get_timeline') ? ' One page only: get_timeline.' : ''),
+  recall: c => {
+    const tail: string[] = [];
+    if (c('entity')) tail.push('Card: entity');
+    if (c('synthesize')) tail.push(tail.length ? 'reasoning: synthesize' : 'Reasoning: synthesize');
+    return 'Facts by entity, since or session_id' + (c('query') ? '; `query` also searches pages' : '') + '. Remote: world facts only.' + (tail.length ? ' ' + tail.join('; ') + '.' : '');
+  },
+  remember: c =>
+    'Save {fact, provenance (required), `entity` (subject' + (c('recall') ? '; recall needs it' : '') + ')} or items[]. Branch on `status`' + (c('get_write_request') ? '; write_pending: poll get_write_request' : '') + '.',
+  entity: c =>
+    'Entity card, zero LLM. Fetch page before stating status/dates. Miss: found:false with near matches (create_safety).' +
+    (c('recall') ? ' Facts: recall.' : ''),
+  synthesize: c => {
+    const lookups = [c('recall') ? 'recall' : null, c('entity') ? 'entity' : null].filter(Boolean);
+    return '[EXPENSIVE / SLOW: LLM calls] Cited answer to a broad question across pages.' + (lookups.length ? ` Lookups: ${lookups.join(' or ')}.` : '');
+  },
+  correct: c =>
+    'Only when user states a standing rule (rule, required): saves it and replaces/withdraws fact_id; MCP may await owner approval.' +
+    (c('remember') ? ' Fact fix without rule: remember with replaces.' : '') +
+    ' Branch on state/next.',
+  get_timeline: c =>
+    'Get timeline entries for a page, optionally filtered by date window.' +
+    (c('edit_page')
+      ? ` To change or remove an entry, edit its bullet in the page's Timeline section with edit_page${c('get_page') ? ' (expected_revision from get_page include_content:true)' : ''}: the row follows the page.`
+      : ''),
+  get_versions: c =>
+    "Page version history, newest snapshot first: metadata only (id, snapshot_at, title, type, tags, frontmatter) for the newest 20 versions by default. Pass include_body: true for each version's compiled_truth and timeline, and a larger limit (at most 100 over MCP) for older versions. Trusted local and admin callers also get written_by and archived_by (who wrote each snapshot and whose write archived it). replaced_because is the reason given for the write that replaced the snapshot (null when none was given)." +
+    (c('revert_version') ? ' revert_version takes the id field.' : ''),
+  get_raw_data: c => {
+    const tail = [
+      c('restore_page') ? 'restore_page brings the rows back' : null,
+      c('get_page') ? 'get_page include_deleted: true verifies the tombstone' : null,
+    ].filter(Boolean);
+    return "Retrieve raw data for a page. Raw data follows the page's soft-delete: a tombstoned (soft-deleted) page returns [] exactly like a missing page" +
+      (tail.length === 2 ? `; ${tail[0]}, and ${tail[1]}.` : tail.length === 1 ? `; ${tail[0]}.` : '.');
+  },
+  policy_check: c =>
+    'Before an outside action for the user (send, spend, delete, sign up, call, publish), ask if their agent policy allows it: allow, ask, deny or none. Ask the user first when requires_approval is true.' +
+    (c('policy_reserve') ? ' To hold a spend, call policy_reserve.' : ''),
+  find_orphans: c =>
+    'Find disconnected pages. Default mode "islanded" (no live inbound AND no outbound link)' +
+    (c('get_health') ? ' matches get_health.orphan_pages' : '') +
+    '; mode "inbound" is the legacy no-inbound-only view. Essential for content enrichment cycles.',
+  extraction_pending: c => {
+    const stubNote = c('extraction_review') ? 'pending; promote or reject them with extraction_review' : 'pending';
+    const factNote = c('remember')
+      ? `unattributed; relink each with remember entity + replaces${c('forget') ? ', never forget first' : ''}`
+      : 'unattributed';
+    return `List what waits for review: unverified auto-extracted entity stubs (${stubNote}), facts saved without an entity (${factNote}), and, when include names it, recently created entity pages whose name is one edit or one acronym letter from another entity (possible_duplicates; flag only, never merged).`;
+  },
+  onboarding_status: c =>
+    "Whether the first-session suggestion is armed on this brain, and why not when it is off: not_new_install, not_personal, window_expired, sessions_exhausted or stopped. On this machine it also names the newest startup session's outcome (delivered, not_due, serve_not_ready, no_ipc, deadline, trimmed and the rest). Reads only" +
+    (c('onboarding_off') ? '; onboarding_off turns it off.' : '.'),
+  propose_jobs: c =>
+    "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, the same question asked in two agents, a task started the same way in three conversations, and context pasted into two. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it; a skill that declares the job (gbrain_jobs) carries its own job line and minutes, which are its estimate and never rank the job. The owner only. Offer one job at a time" +
+    (c('propose_decide') ? "; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered." : '.') +
+    ' An empty result carries empty.fix: what to run or tell the user.',
+};
+
+/**
+ * GST-6435 (GBEV-267): render a tool's description filtered through the
+ * session's callable predicate so restricted/surface-filtered MCP sessions
+ * never advertise uncallable cross-referenced tools. When `isCallable` is
+ * omitted, returns `staticDescription` byte-identically.
+ */
+export function renderToolDescription(name: string, staticDescription: string, isCallable?: CallableToolPredicate): string {
+  if (!isCallable) return staticDescription;
+  const builder = DYNAMIC_TOOL_DESCRIPTIONS[name];
+  return builder ? builder(isCallable) : staticDescription;
+}

@@ -274,7 +274,7 @@ error messages, suggestions, details and documentation references are retained,
 including ordinary read errors without mutation receipts.
 
 **evidence** (enum, zero-LLM heuristic): `alias_hit` \| `exact_title_match` \|
-`high_vector_match` \| `keyword_exact` \| `weak_semantic` — why each result
+`high_vector_match` \| `keyword_exact` \| `weak_semantic` \| `weak_keyword` — why each result
 matched. **create_safety** (enum): `exists` (a page for this already exists)
 \| `probable` (likely exists; check before creating) \| `unknown` (no
 signal). The derivation of both is implementation-defined and may improve;

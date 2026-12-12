@@ -10,6 +10,68 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.840.0] - 2026-12-12
+
+**Return stored content fingerprints on Rust segmented-page versions to match PGLite and Postgres.**
+
+**Newly derived facts from existing access-restricted pages now stay bound to their origin page instead of leaking onto open pages.**
+
+**A Rust brain now treats meeting pages whose type has a byte-order mark or a next-line character the same way PGLite and Postgres do.**
+
+**A Rust brain reports a damaged page record as a typed store error during link walks.**
+
+**Every allow in the Rust workspace now says why, and every unsafe block says why it is sound.**
+
+### Fixed
+- Kept the stored `content_hash` field on segmented-page snapshots returned by `createVersion` and `getVersions` in the optional Rust engine adapter (for both body-included and metadata-only reads, as well as `updateSlug` and `setSegmentedVersionHash` readbacks) while preserving null/omitted `content_hash` behavior on inline versions.
+- Updated segmented-body engine parity and Rust store codec tests to verify exact `content_hash` parity across published segmented pages, unpublished shells, `setSegmentedVersionHash`, `updateSlug`, and inline controls, and refreshed the Rust shadow adapter digest table.
+
+- Keep newly extracted facts from existing pages restricted by folder rules, exact page rules, pending folder coverage, or readable_by frontmatter private and bound to their restricted origin page across writable Git, DB-only, read-only mirror, segmented, and managed extraction paths. This forward-only containment stops remote owner credentials with owner_reads_restricted off from reading newly derived cross-entity or unattributed facts from restricted pages, without altering historical rows, deleting data, hiding ordinary private owner facts, or expanding member access.
+
+- Tell meeting pages apart from other pages the same way on a Rust brain as on PGLite and Postgres, even when the page type is padded with a byte-order mark or a next-line character. New parity tests cover odd text, number and key inputs on all three engines.
+
+- When a link walk meets a page record that the store cannot find by its id (the id key is gone, or it points at a record nothing holds), the Rust store now returns a `store_corrupt` error that names the page id. Callers of the Rust engine see it as `rust_store_unreadable` with reason `store_corrupt`. Before, the store panicked and callers got a generic `internal_error`.
+
+<!-- behavior-change: rust_link_walk_store_corrupt_11480 -->
+
+### Changed
+- Add a shared lint table to the Rust workspace. The Rust engine clippy check now fails an `#[allow]` without a reason and an `unsafe` block without a `// SAFETY:` comment. Every crate opts in, so a new allow or unsafe block needs a written explanation to pass.
+- Give each existing `#[allow]` in the Rust engine a reason that names the real cause, and add a `// SAFETY:` note to each unsafe block. Allows that clippy did not need are gone, including seven on the store's chunk helpers.
+- A count guard for new hand-copied trim, lowercase, whitespace and float-printing rules in the Rust store is not part of this change. A smaller check-only count guard follows in its own pull request.
+
+## [0.60.839.0] - 2026-12-12
+
+**Added opt-in `refuse_lowering` page-write protection and generalized preview-first `accept-fences` for owner-reviewed pages.**
+
+**Select GPT-6.3 Astra for OpenAI cross-modal judge substitutions and register its canonical pricing.**
+
+**Apply existing page redaction, quarantine omission, and room access marking to optional timeline entries returned by page reads.**
+
+**Keep nightly race-hunt shards inside the 65-minute timeout on slow CI runners.**
+
+**Rust engine reviewers get one question and a checklist of traps; the Rust engine plan adds speed and fuzz notes.**
+
+### Added
+- Added opt-in `refuse_lowering` across `put_page`, `edit_page`, `append_page`, and `put_pages` (checked inside the write transaction under the page lock) so curator writes refuse with `trust_lowering_refused` instead of lowering `user_confirmed` or `operator_curated` pages (#10859).
+- Generalized preview-first `gbrain transcripts accept-fences` with `--include-reviewed`, `--type`, and `--slug` so owners can clear reviewed legacy conversation pages and email or non-transcript pages (such as Gmail pages with `email-participant` links) strictly bound to `(page_id, fingerprint, content_hash)` and `--expect <plan_hash>` (#11314, #10792).
+
+<!-- behavior-change: trust_ergonomics_refuse_lowering_10859 -->
+
+### Changed
+- Use `openai:gpt-6.3-astra` (`CROSS_MODAL_OPENAI_FRONTIER_MODEL`) instead of `openai:gpt-6.2-sol` when cross-modal evaluation substitutes OpenAI for an unkeyed default judge slot, falling back to the discovered OpenAI deep tier when account model discovery confirms Astra is absent and prioritizing frontier substitutes over implicit `tier_default` chat models while keeping `DEFAULT_SLOTS`, explicit pins, configured chat fallbacks, and regular OpenAI tier defaults unchanged.
+- Add `gpt-6.3-astra` to the OpenAI recipe chat model list and record canonical pricing ($8/$40/$0.40 per 1M tokens up to 272K input tokens and $16/$60/$0.80 above 272K) in `CANONICAL_PRICING`, bumping `CANONICAL_PRICING_VERSION` to `2026-12-11.v1`, enforcing `long_prompt` pricing in `BudgetMeter`, and failing closed as unknown in local usage-ledger pricing when measured cache writes arrive for a model without a canonical cache-write rate.
+
+- Add a review checklist for Rust engine changes with the one question every reviewer answers, a table of JavaScript and Postgres behaviors where the Rust code usually differs from the code it replaces, and a list of where the shared helpers live.
+- Add three speed-work notes to the Rust engine plan, and a rule that every fuzz crash input is kept as a regression case in the same change as its fix, reduced to a made-up input, never real brain data.
+
+### Fixed
+- Run retrieval output redaction across optional timeline entries returned by `get_page` so secret redaction matches `get_timeline` for both local and remote reads.
+- Omit optional timeline entries before querying or projecting when a page is quarantined for the caller.
+- Mark optional timeline entries in room access checks alongside the page body so room handling matches standalone timeline reads.
+
+- Lowered the nightly race-hunt shard budget from 55 minutes to 36 minutes and raised the three-iteration floor ceiling from 36 to 56 shards in `scripts/stress/gate.ts`, keeping slow Ubicloud runners inside the unchanged 65-minute job timeout while preserving 12-runner concurrency, single-worker isolation, grouped three-iteration skip detection, and the 1,980 shard-minute floor plus one isolated addon shard.
+- Updated race-hunt documentation in `scripts/stress/README.md` and `docs/architecture/key-files/tooling-and-tests.md`, and added targeted regression coverage in `test/scripts/stress-gate.test.ts` for warm slow-runner headroom, evicted-stress-cache fallback, isolated-addon partial-cache coverage, and loud over-budget failure when all weight caches are empty.
+
 ## [0.60.838.0] - 2026-12-12
 
 **Safe local-only checkout identity rebind on rebuilt containers and worktrees (`gbrain sync --rebind-checkout` and automatic rebind for read-only code sources).**

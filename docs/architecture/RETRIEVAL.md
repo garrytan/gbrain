@@ -84,7 +84,7 @@ The cost: +150ms p50 latency, ~$0.025–0.05/M tokens depending on the reranker.
 
 Hybrid search applies a source-factor CASE expression at the SQL layer (lives in `src/core/search/sql-ranking.ts`). Curated content like `originals/`, `concepts/`, `writing/` outranks bulk content like `your-openclaw/chat/`, `daily/`, `media/x/`. Hard-exclude prefixes (`test/`, `attachments/`, `.raw/`, `atoms/_` — including nested `atoms/**/_*`) filter at retrieval, not post-rank.
 
-`archive/` is deliberately NOT hard-excluded: it holds high-signal historical content users expect to find, so it is demoted (`0.5x` in `DEFAULT_SOURCE_BOOSTS`), not hidden. The demote is a prior applied in the outer SQL re-rank; the cross-encoder reranker (balanced/tokenmax modes) can still PROMOTE an archive page that survives the demote into the rerank candidate window — it is not an unconditional suppression. `gbrain doctor`'s `hidden_by_search_policy` check reports how many chunked pages remain hidden by the surviving exclude prefixes.
+`archive/` is deliberately NOT hard-excluded: it holds high-signal historical content users expect to find, so it is demoted (`0.5x` in `DEFAULT_SOURCE_BOOSTS`), not hidden. The `<1.0` demote applies in SQL pre-ranking and is re-applied post-rerank inside `applyRankPriors` whenever a less-demoted reranked competitor exists (mirroring `supersede_penalty`), so a slightly higher reranker score cannot erase a configured prefix demotion while strong archive matches with no close canonical competitor still surface; `>1.0` boosts remain SQL-only and `detail: 'high'` bypasses both. `gbrain doctor`'s `hidden_by_search_policy` check reports how many chunked pages remain hidden by the surviving exclude prefixes.
 
 The defaults fit one vault layout, so each brain can carry its own map: `gbrain config set search.source_boosts "wiki/:1.3,daily/:1.0"` overrides or extends the defaults per prefix, and a `none` entry (`"none,wiki/:1.3"`) drops them entirely. The `GBRAIN_SOURCE_BOOST` env var (same format) wins over the brain config per prefix for one process; a `none` entry there drops the defaults too and keeps the brain config's entries. Hard exclusions are separate: the exclusion set is defaults ∪ `GBRAIN_SEARCH_EXCLUDE` (env, comma-separated prefixes) ∪ per-call `SearchOpts.exclude_slug_prefixes`. Temporal queries (`detail: 'high'`) bypass the boost so chat pages re-surface for time-sensitive lookups.
 
@@ -149,14 +149,17 @@ written up in [`RETRIEVAL_MAXPOOL_INCIDENT.md`](../../internal/docs/incidents/RE
   (`false` turns it back off).
 - **Evidence contract** — every result carries `evidence`
   (`alias_hit | exact_title_match | high_vector_match | keyword_exact |
-  weak_semantic`) and `create_safety` (`exists | probable | unknown`). An agent
+  weak_keyword | weak_semantic`) and `create_safety` (`exists | probable | unknown`). An agent
   deciding "is this page already here, safe to NOT write a duplicate?" keys off
   `create_safety`, not a raw blended score. `high_vector_match` is grounded in
   the result's real query↔chunk cosine (`SearchResult.cosine` at/above
   `search.evidence_cosine_floor`, default 0.80) — never the blended score, so a
-  keyword+boost pile-up can't read as semantic support; keyless runs have no
-  cosine and degrade to honest keyword-based labels. `gbrain search --explain`
-  prints each result's raw cosine next to its blended score.
+  keyword+boost pile-up can't read as semantic support; runs where vector
+  search did not execute emit `weak_keyword` instead of `weak_semantic` for
+  low-confidence fallback rows (and on page 1 cap low-score OR-relaxed
+  `weak_keyword` tail rows at 5 with 300-character snippets unless
+  `match: "keyword"`, `snippet_chars`, or `return_unit` is specified).
+  `gbrain search --explain` prints each result's raw cosine next to its blended score.
 
 **Extraction quarantine lane:** pages carrying the unverified
 auto-extracted markers (frontmatter `provenance: auto-extracted` +
