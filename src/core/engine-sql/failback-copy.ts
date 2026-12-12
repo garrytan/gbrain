@@ -3,8 +3,8 @@
  * writes the Rust engine's rows into the old primary through these statements; each takes the executor it runs on
  * (the graduation transaction handle, or the primary itself for the schema probes) and binds every value.
  *
- * The only spliced text is a table name from `UPSERT_TABLES`, a cast from `CAST_SQL`, and double-quoted column names
- * (`quoteIdentifier`, a vetted builder), all closed or constant. The statement text and bind order are the donor's.
+ * The only spliced text is a table name from `UPSERT_TABLES`, a cast from `CAST_SQL`, and double-quoted identifiers
+ * (`quoteIdentifier`, a vetted builder).
  */
 import type { BrainEngine } from '../engine.ts';
 import { quoteIdentifier } from '../search/embedding-column.ts';
@@ -59,7 +59,15 @@ export async function upsertRowsById(
       sqlFragment`INSERT INTO ${trustedSql(name)} (${columns}) VALUES (${values}) ON CONFLICT (id) DO UPDATE SET ${updates}`);
     await exec.executeRaw(text, params);
   }
-  await exec.executeRaw(`SELECT setval(pg_get_serial_sequence('${name}', 'id'), GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${name}), 1))`);
+  // setval survives rollback. Read the sequence itself: an uncalled sequence will issue last_value next.
+  const [seq] = await exec.executeRaw<{ nspname: string; relname: string }>(
+    `SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.oid = pg_get_serial_sequence($1, 'id')::regclass`, [name]);
+  if (!seq) return;
+  await exec.executeRaw(`SELECT setval(pg_get_serial_sequence('${name}', 'id'), max_id)
+    FROM ${quoteIdentifier(seq.nspname)}.${quoteIdentifier(seq.relname)}
+    CROSS JOIN (SELECT MAX(id) AS max_id FROM ${name}) AS ids
+    WHERE max_id > last_value OR (max_id = last_value AND NOT is_called)`);
 }
 
 const DELETE_TAGS_SQL = 'DELETE FROM tags WHERE page_id = $1';
