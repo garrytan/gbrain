@@ -145,6 +145,7 @@ for (const backend of testBackends()) describe(`withdrawal lookup plan #11477 ($
     await insertWithdrawal('prefers   asynchronous   REVIEWS', { subject: '*', at: '2026-02-10T00:00:00Z' });
     await insertWithdrawal('Works from Lisbon, Portugal!', { subject: SUBJECT_ALICE, at: '2026-02-01T00:00:00Z', legacy: true });
     await insertWithdrawal('Works from Lisbon, Portugal!', { subject: SUBJECT_ALICE, at: '2026-03-10T00:00:00Z', legacy: false });
+    await insertWithdrawal('Legacy v1-only punctuation claim!', { subject: SUBJECT_ALICE, at: '2026-02-05T00:00:00Z', legacy: true });
     await insertWithdrawal('Has a private budget cap', { visibility: 'private', subject: SUBJECT_ALICE, at: '2026-02-15T00:00:00Z' });
     await insertWithdrawal('Private note never withdrawn privately', { visibility: 'world', subject: SUBJECT_ALICE, at: '2026-02-18T00:00:00Z' });
     await insertWithdrawal('Leads the hardware track', { visibility: 'world', subject: SUBJECT_BOB, at: '2026-02-20T00:00:00Z' });
@@ -218,11 +219,14 @@ for (const backend of testBackends()) describe(`withdrawal lookup plan #11477 ($
       }
 
       if (backend === 'postgres') {
-        const genericPlan = parseExplainJson(
-          await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (GENERIC_PLAN, FORMAT JSON) ${wdStmt!.sql}`),
-        );
-        expect(hasFactHashOrJoinFilter(genericPlan)).toBe(false);
-        expect(hasFactHashJoinOrIndexKey(genericPlan)).toBe(true);
+        const pgVer = Number((await engine.executeRaw<{ server_version_num: string }>('SHOW server_version_num'))[0]?.server_version_num ?? 0);
+        if (pgVer >= 160000) {
+          const genericPlan = parseExplainJson(
+            await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (GENERIC_PLAN, FORMAT JSON) ${wdStmt!.sql}`),
+          );
+          expect(hasFactHashOrJoinFilter(genericPlan)).toBe(false);
+          expect(hasFactHashJoinOrIndexKey(genericPlan)).toBe(true);
+        }
 
         await engine.executeRaw("DELETE FROM pg_statistic WHERE starelid = 'fact_withdrawals'::regclass");
         try {
@@ -258,11 +262,14 @@ for (const backend of testBackends()) describe(`withdrawal lookup plan #11477 ($
       expect(hasFactHashJoinOrIndexKey(plan)).toBe(true);
 
       if (backend === 'postgres') {
-        const genericPlan = parseExplainJson(
-          await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (GENERIC_PLAN, FORMAT JSON) ${ambStmt!.sql}`),
-        );
-        expect(hasFactHashOrJoinFilter(genericPlan)).toBe(false);
-        expect(hasFactHashJoinOrIndexKey(genericPlan)).toBe(true);
+        const pgVer = Number((await engine.executeRaw<{ server_version_num: string }>('SHOW server_version_num'))[0]?.server_version_num ?? 0);
+        if (pgVer >= 160000) {
+          const genericPlan = parseExplainJson(
+            await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (GENERIC_PLAN, FORMAT JSON) ${ambStmt!.sql}`),
+          );
+          expect(hasFactHashOrJoinFilter(genericPlan)).toBe(false);
+          expect(hasFactHashJoinOrIndexKey(genericPlan)).toBe(true);
+        }
       }
     }
   });
@@ -313,7 +320,7 @@ for (const backend of testBackends()) describe(`withdrawal lookup plan #11477 ($
 
     await expect(assertPreparedFactWithdrawals(engine, SOURCE, malformed('Prefers asynchronous reviews', 'world'), '', SUBJECT_ALICE))
       .rejects.toMatchObject({ code: 'invalid_params', canonical: 'invalid_fence', reason: 'withdrawn_claim_in_malformed_fence' });
-    await expect(assertPreparedFactWithdrawals(engine, SOURCE, malformed('Works from Lisbon, Portugal!', 'world'), '', SUBJECT_ALICE))
+    await expect(assertPreparedFactWithdrawals(engine, SOURCE, malformed('Legacy v1-only punctuation claim!', 'world'), '', SUBJECT_ALICE))
       .rejects.toMatchObject({ code: 'invalid_params', canonical: 'invalid_fence', reason: 'withdrawn_claim_in_malformed_fence' });
     await expect(assertPreparedFactWithdrawals(engine, SOURCE, malformed('Has a private budget cap', 'unknown'), '', SUBJECT_ALICE))
       .rejects.toMatchObject({ code: 'invalid_params', canonical: 'invalid_fence', reason: 'withdrawn_claim_in_malformed_fence' });

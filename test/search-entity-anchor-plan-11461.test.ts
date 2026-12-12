@@ -3,7 +3,7 @@
  * under remote read policies (with `gbrain_access_origin_hidden_for`).
  *
  * Protects:
- * - Zero-match and <3-char queries never run the read-policy query at all.
+ * - Zero-match queries run one statement whose read-policy LATERAL probe executes 0 times; <3-char queries run no SQL.
  * - Matched candidate ids look up `pages` strictly via `pages_pkey` behind an
  *   OFFSET 0 LATERAL fence, so Postgres never flips to scanning all pages via
  *   `pages_source_slug_key` under default GUCs, `enable_incremental_sort = off`,
@@ -247,11 +247,14 @@ for (const backend of testBackends()) describe(`namedEntity read-policy plan #11
       assertKeyedPlan(manyPlan);
 
       if (backend === 'postgres') {
-        const genericPlan = parseExplainJson(
-          await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (GENERIC_PLAN, FORMAT JSON) ${policyStmt!.sql}`),
-        );
-        assertKeyedPlan(genericPlan);
-        expect(genericPlan['Total Cost'] ?? 0).toBeLessThan(10_000);
+        const pgVer = Number((await engine.executeRaw<{ server_version_num: string }>('SHOW server_version_num'))[0]?.server_version_num ?? 0);
+        if (pgVer >= 160000) {
+          const genericPlan = parseExplainJson(
+            await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (GENERIC_PLAN, FORMAT JSON) ${policyStmt!.sql}`),
+          );
+          assertKeyedPlan(genericPlan);
+          expect(genericPlan['Total Cost'] ?? 0).toBeLessThan(10_000);
+        }
       }
     });
   });
@@ -268,7 +271,7 @@ for (const backend of testBackends()) describe(`namedEntity read-policy plan #11
       expect(await namedEntity(engine, 'What is derived-secret-example doing now?', scope)).toBeNull();
       expect(await namedEntity(engine, 'What is quarantined-example doing now?', scope)).toBeNull();
       expect(await namedEntity(engine, 'What is deleted-example doing now?', scope)).toBeNull();
-      expect(await namedEntity(engine, 'What is archived-example doing now?', scope)).toBeNull();
+      expect(await namedEntity(engine, 'What is archived-example doing now?', { ...scope, sourceIds: [...SOURCES, ARCHIVED_SOURCE] })).toBeNull();
       expect(await namedEntity(engine, 'What is ungranted-example doing now?', scope)).toBeNull();
 
       const qMany = 'sharedtoken-00 sharedtoken-01 sharedtoken-02 sharedtoken-03';
