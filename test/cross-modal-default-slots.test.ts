@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
+  CROSS_MODAL_OPENAI_FRONTIER_MODEL,
   DEFAULT_SLOTS,
   DEFAULT_DIMENSIONS,
   buildPrompt,
@@ -56,6 +57,15 @@ describe('cross-modal DEFAULT_SLOTS ↔ recipe consistency', () => {
         `slot ${slot.id}: "${slot.model}" missing from CANONICAL_PRICING`,
       ).toBeDefined();
     }
+  });
+
+  test('OpenAI frontier substitute is listed in its recipe chat touchpoint and canonically priced', () => {
+    const { provider, model } = splitProviderModelId(CROSS_MODAL_OPENAI_FRONTIER_MODEL);
+    expect(provider).toBe('openai');
+    const recipe = getRecipe(provider!);
+    expect(recipe).toBeDefined();
+    expect(recipe!.touchpoints.chat?.models ?? []).toContain(model);
+    expect(canonicalLookup(CROSS_MODAL_OPENAI_FRONTIER_MODEL)).toBeDefined();
   });
 
   test('slots pin the 3-provider frontier default panel (Gemini 4 Neon, Opus 5.5, DeepSeek V4 Pro)', () => {

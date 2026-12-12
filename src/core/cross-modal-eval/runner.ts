@@ -54,6 +54,13 @@ export const DEFAULT_SLOTS: SlotConfig[] = [
   { id: 'C', model: 'deepseek:deepseek-v4-pro' },
 ];
 
+/**
+ * OpenAI frontier model used when cross-modal evaluation selects an OpenAI
+ * provider substitute for an unkeyed default slot (GST-6499). Must stay listed
+ * in the OpenAI recipe chat touchpoint and priced in CANONICAL_PRICING.
+ */
+export const CROSS_MODAL_OPENAI_FRONTIER_MODEL = 'openai:gpt-6.3-astra';
+
 export interface SlotConfig {
   id: string;
   /** "<provider>:<modelId>" string consumed by gateway.ts:resolveChatProvider. */
