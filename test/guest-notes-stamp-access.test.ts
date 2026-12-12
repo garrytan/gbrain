@@ -97,7 +97,7 @@ beforeAll(async () => {
   await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [PLAIN]);
   await importFromContent(engine, HOST, '---\ntype: note\ntitle: Owner plan\nref:\n  source_id: ' + SRC + '\n  slug: ' + GUEST + '\n---\n# Owner plan\n\nThe owner plans the harbor review.\n', { sourceId: PLAIN });
   await initGuestSource(engine, SRC, []);
-  const mint = async (name: string, grant: string[], binding: { member?: string; mayActFor?: string[] }) => {
+  const mint = async (name: string, grant: string[] | undefined, binding: { member?: string; mayActFor?: string[] }) => {
     const minted = await mintLegacyToken(engine, { name, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: grant });
     tokens[name] = { id: minted.id, token: minted.token };
     await bindCredential(engine, { kind: 'token', id: minted.id }, binding);
@@ -108,7 +108,7 @@ beforeAll(async () => {
   await mint('bob', [SRC], { member: 'bob-example' });
   await mint('carol', [PLAIN], { member: 'carol-example' });
   await mint('dave', [SRC, PLAIN], { member: 'dave-example' });
-  await mint('bob-floor', [], { member: 'bob-example' });
+  await mint('bob-floor', undefined, { member: 'bob-example' });
   await changeGuestWriters(engine, SRC, { add: ['legacy_token:' + tokens.broker!.id] });
   await guestPut(GUEST, SENDER);
   await guestPut(GONE, SENDER);
@@ -172,9 +172,11 @@ describe('guest marks reach only callers who can read the note', () => {
     }
     expect(stamps((await call('local', 'get_page', { slug: HOST })).text).map(s => s.guest.writer)).toEqual([writer]);
     // A --as preview reads its member's own source floor, as a key bound to that member with no source grant does: bob's
-    // floor does not hold the guest source, so the preview shows no mark, and that key shows none either.
-    expect(stamps((await preview('bob-example', 'get_raw_data', { slug: HOST })).text)).toEqual([]);
-    expect(stamps((await call('bob-floor', 'get_raw_data', { slug: HOST })).text)).toEqual([]);
+    // floor does not hold the guest source, so the preview reads the page with no mark, and that key reads it the same way.
+    const asBob = await preview('bob-example', 'get_raw_data', { slug: HOST }); const bobFloor = await call('bob-floor', 'get_raw_data', { slug: HOST });
+    expect([asBob.isError, bobFloor.isError]).toEqual([false, false]);
+    expect(stamps(asBob.text)).toEqual([]);
+    expect(stamps(bobFloor.text)).toEqual([]);
   });
 
   test("(g) a result the stamp cannot copy refuses the read and leaves the handler's own object unmarked", async () => {
