@@ -469,6 +469,7 @@ test/engine-parity/take-trust-reads.test.ts
 test/engine-parity/take-vector-search.test.ts
 test/engine-parity/take-wave-surface.test.ts
 test/engine-parity/takes.test.ts
+test/engine-parity/text-order-pin.test.ts
 test/engine-parity/think-gather-takes.test.ts
 test/engine-parity/tie-purge-files-links-facts.test.ts
 test/engine-parity/timeline-history-direct.test.ts
