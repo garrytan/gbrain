@@ -22,7 +22,7 @@ import { tmpdir } from 'os';
 import { createHash } from 'crypto';
 
 import { gbrainPath, loadConfig } from '../core/config.ts';
-import { configureGateway, getChatFallbackChain, getChatModel, isAvailable } from '../core/ai/gateway.ts';
+import { configureGateway, discoverBeforeOpenAICall, getChatFallbackChain, getChatModel, isAvailable } from '../core/ai/gateway.ts';
 import { getGatewayModelSource } from '../core/ai/gateway-model-sources.ts';
 import { latestOpenAIFrontierAstra } from '../core/ai/openai-latest.ts';
 import { getRecipe } from '../core/ai/recipes/index.ts';
@@ -423,6 +423,25 @@ export function substituteUnavailableDefaultSlots(
   });
 }
 
+async function resolveAvailableDefaultSlots(
+  slots: SlotConfig[],
+  explicit: Record<string, string | undefined>,
+  log?: (line: string) => void,
+): Promise<SlotConfig[]> {
+  const pending: string[] = [];
+  const firstPass = substituteUnavailableDefaultSlots(slots, explicit, line => { pending.push(line); });
+  const autoOpenAI = firstPass.find(
+    (s, i) => !explicit[s.id] && slots[i]?.model !== s.model && splitProviderModelId(s.model).provider === 'openai',
+  );
+  if (autoOpenAI) {
+    await discoverBeforeOpenAICall(autoOpenAI.model);
+    return substituteUnavailableDefaultSlots(slots, explicit, log);
+  }
+  const emit = log ?? (line => { process.stderr.write(line); });
+  for (const line of pending) emit(line);
+  return firstPass;
+}
+
 /**
  * v0.40.1.0 Track D / T3 (per D5) — DI seam for hermetic batch tests.
  * Mirrors the `runEvalLongMemEval(args, {client?})` pattern at
@@ -541,7 +560,7 @@ export async function runEvalCrossModal(args: string[], opts: RunCrossModalOpts 
   }
   // #4636: swap unusable frontier defaults for the configured chat model
   // (before the cost estimate so the banner prices what actually runs).
-  slots = substituteUnavailableDefaultSlots(slots, {
+  slots = await resolveAvailableDefaultSlots(slots, {
     A: parsed.slotAModel ?? pins.A, B: parsed.slotBModel ?? pins.B, C: parsed.slotCModel ?? pins.C,
   });
 
@@ -951,7 +970,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
       return 1;
     }
     // #4636: swap unusable frontier defaults for the configured chat model.
-    slots = substituteUnavailableDefaultSlots(slots, {
+    slots = await resolveAvailableDefaultSlots(slots, {
       A: parsed.slotAModel ?? pins.A, B: parsed.slotBModel ?? pins.B, C: parsed.slotCModel ?? pins.C,
     });
   }

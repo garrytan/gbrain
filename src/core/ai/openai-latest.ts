@@ -62,7 +62,7 @@ export interface OpenAITierPick {
 interface ModelCacheFile {
   version: 1;
   openai?: {
-    tiers: OpenAITierPick;
+    tiers?: OpenAITierPick;
     /**
      * Frontier Astra model confirmed on the account's /v1/models list, or null
      * when discovery succeeded without listing it. Undefined in older cache
@@ -404,19 +404,13 @@ export async function refreshLatestOpenAIModels(opts: RefreshOpts = {}): Promise
           `staying on the newest PRICED family so budget caps keep working. Add the pricing row to adopt it.\n`,
         );
       }
-      if (!tiers) {
-        // In-grammar ids but none priced: stamp the attempt so offline/
-        // misconfigured shells don't re-pay the fetch on every invocation.
-        stampAttempt(fp);
-        return;
-      }
       const frontierAstra = ids.includes('gpt-6.3-astra') && canonicalLookup('openai:gpt-6.3-astra') !== undefined
         ? 'openai:gpt-6.3-astra'
         : null;
       writeCacheFile({
         version: 1,
         openai: {
-          tiers,
+          ...(tiers ? { tiers } : {}),
           frontier_astra: frontierAstra,
           fetched_at: new Date().toISOString(),
           fingerprint: fp,

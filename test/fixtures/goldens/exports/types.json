@@ -4309,6 +4309,13 @@
       },
       {
         "kind": "function",
+        "name": "discoverBeforeOpenAICall",
+        "signature": [
+          "(modelStr: string | undefined) => Promise<void>"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "embed",
         "signature": [
           "(texts: string[], opts?: EmbedOpts) => Promise<Float32Array[]>"

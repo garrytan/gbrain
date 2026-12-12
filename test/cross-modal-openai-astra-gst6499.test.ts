@@ -15,6 +15,7 @@ import {
   estimateCost,
   estimateSlotCallMicros,
   resolveCrossModalSlotCallOptions,
+  runEval as realRunEval,
   type RunEvalResult,
   type SlotConfig,
 } from '../src/core/cross-modal-eval/runner.ts';
@@ -32,9 +33,11 @@ import { openai, openaiModelSupportsPromptCache } from '../src/core/ai/recipes/o
 import { resolveChatContextTokens, resolveRecipe } from '../src/core/ai/model-resolver.ts';
 import { getProviderCapabilities } from '../src/core/ai/capabilities.ts';
 import { thinkingOffControl } from '../src/core/ai/thinking-off.ts';
+import { getGatewayModelSource } from '../src/core/ai/gateway-model-sources.ts';
 import {
   _resetOpenAILatestForTests,
   latestOpenAIFrontierAstra,
+  latestOpenAITiers,
   rankOpenAIChatModels,
   refreshLatestOpenAIModels,
 } from '../src/core/ai/openai-latest.ts';
@@ -609,5 +612,182 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
     expect(DEFAULT_ALIASES.gpt).toBe('openai:gpt-6.2-sol');
     expect(openai.touchpoints.expansion!.models[0]).toBe('gpt-6-luna');
     expect(openai.touchpoints.embedding!.models).toEqual(['text-embedding-3-large', 'text-embedding-3-small']);
+  });
+
+  test('Pass 2 fix (red-team#1 / outside-voice#1): cold-cache Sol-only endpoint discovers before pricing and dispatch in single-task and batch modes', async () => {
+    const requests: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        requests.push(`${req.method} ${new URL(req.url).pathname}`);
+        return Response.json({ data: [{ id: 'gpt-6.2-sol' }, { id: 'gpt-6.2-terra' }, { id: 'gpt-6-luna' }] });
+      },
+    });
+    const base = `http://127.0.0.1:${server.port}/v1`;
+    const dispatchedModels: string[] = [];
+    const validScoreJson = JSON.stringify({
+      scores: {
+        goal_achievement: { score: 8.5, feedback: 'ok' },
+        depth: { score: 8.5, feedback: 'ok' },
+        sourcing: { score: 8.5, feedback: 'ok' },
+        specificity: { score: 8.5, feedback: 'ok' },
+        usefulness: { score: 8.5, feedback: 'ok' },
+      },
+      overall: 8.5,
+      improvements: [],
+    });
+
+    try {
+      await withEnv(
+        { GBRAIN_HOME: homeDir, GBRAIN_MODEL_DISCOVERY: undefined, OPENAI_BASE_URL: undefined },
+        async () => {
+          const env = { ...THREE_PROVIDER_ENV, OPENAI_BASE_URL: base };
+          const batchPath = join(tmpDir, 'cold-sol-batch.jsonl');
+          writeFileSync(
+            batchPath,
+            [
+              JSON.stringify({ question_id: 'q1', question: 'Q1?', hypothesis: 'H1', answer: 'A1' }),
+              JSON.stringify({ question_id: 'q2', question: 'Q2?', hypothesis: 'H2', answer: 'A2' }),
+            ].join('\n') + '\n',
+          );
+          const batchOut = join(tmpDir, 'cold-sol-batch-out.json');
+          const taskOut = join(tmpDir, 'cold-sol-single.md');
+          writeFileSync(taskOut, '# Draft\n\nConcrete evaluation content.\n');
+          const receiptDir = join(tmpDir, 'cold-sol-receipts');
+
+          const runEvalWithTransport: typeof realRunEval = async evalOpts => {
+            __setChatTransportForTests(async req => {
+              const fullModel = req.model ?? '';
+              dispatchedModels.push(fullModel);
+              return {
+                text: validScoreJson,
+                blocks: [],
+                stopReason: 'end',
+                usage: { input_tokens: 100, output_tokens: 50, cache_read_tokens: 0, cache_creation_tokens: 0 },
+                model: fullModel,
+                providerId: fullModel.split(':')[0] ?? 'test',
+              } as never;
+            });
+            try {
+              return await realRunEval(evalOpts);
+            } finally {
+              __setChatTransportForTests(null);
+            }
+          };
+
+          const batchStderr: string[] = [];
+          const errSpy = spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+            batchStderr.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+            return true;
+          }) as typeof process.stderr.write);
+          let batchCode = -1;
+          let singleCode = -1;
+          try {
+            configureGateway({ env });
+            batchCode = await runEvalCrossModal(
+              ['--batch', batchPath, '--cycles', '1', '--yes', '--out', batchOut],
+              { useConfiguredGateway: true, runEval: runEvalWithTransport },
+            );
+            // Fresh cold-cache check for single-task mode too (reset cache + gateway).
+            rmSync(join(homeDir, '.gbrain', 'model-cache.json'), { force: true });
+            _resetOpenAILatestForTests();
+            configureGateway({ env });
+            singleCode = await runEvalCrossModal(
+              ['--task', 'Score draft', '--output', taskOut, '--cycles', '1', '--receipt-dir', receiptDir],
+              { useConfiguredGateway: true, runEval: runEvalWithTransport },
+            );
+          } finally {
+            errSpy.mockRestore();
+          }
+
+          expect(batchCode).toBe(0);
+          expect(singleCode).toBe(0);
+          expect(requests).toEqual(['GET /v1/models', 'GET /v1/models']);
+          expect(dispatchedModels).not.toContain('openai:gpt-6.3-astra');
+          expect(dispatchedModels.filter(m => m.startsWith('openai:'))).toEqual([
+            'openai:gpt-6.2-sol',
+            'openai:gpt-6.2-sol',
+            'openai:gpt-6.2-sol',
+          ]);
+          expect(batchStderr.join('')).toContain('openai:gpt-6.2-sol');
+          expect(batchStderr.join('')).not.toContain('openai:gpt-6.3-astra');
+        },
+      );
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test('Pass 2 fix (outside-voice#2): later explicit configureGateway clears stale tier_default provenance', async () => {
+    const env = {
+      GOOGLE_GENERATIVE_AI_API_KEY: 'stub-key',
+      OPENAI_API_KEY: 'stub-key',
+      DEEPSEEK_API_KEY: 'stub-key',
+    };
+    const stubEngine = {
+      kind: 'pglite' as const,
+      async getConfig() { return null; },
+      async setConfig() {},
+    };
+    await withEnv(
+      {
+        GBRAIN_HOME: homeDir,
+        GBRAIN_MODEL: undefined,
+        GBRAIN_CHAT_MODEL: undefined,
+        ANTHROPIC_API_KEY: undefined,
+        ...env,
+      },
+      async () => {
+        configureGateway({ env });
+        await reconfigureGatewayWithEngine(stubEngine as never);
+        expect(getGatewayModelSource('chat', 'openai:gpt-6.2-sol')?.source).toBe('tier_default');
+        expect(substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT).map(s => s.model)).toEqual([
+          'google:gemini-4-neon',
+          'openai:gpt-6.3-astra',
+          'deepseek:deepseek-v4-pro',
+        ]);
+
+        // Reconfiguring explicitly with chat_model: openai:gpt-6.2-sol must clear stale tier_default.
+        configureGateway({ chat_model: 'openai:gpt-6.2-sol', env });
+        expect(getGatewayModelSource('chat', 'openai:gpt-6.2-sol')).toBeUndefined();
+        expect(substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT).map(s => s.model)).toEqual([
+          'google:gemini-4-neon',
+          'openai:gpt-6.2-sol',
+          'deepseek:deepseek-v4-pro',
+        ]);
+      },
+    );
+  });
+
+  test('Pass 2 fix (outside-voice#3): Astra-only /v1/models persists frontier_astra even when tier ranking returns null', async () => {
+    await withEnv({ GBRAIN_HOME: homeDir, GBRAIN_MODEL_DISCOVERY: undefined }, async () => {
+      // First refresh on this account: Sol-only (negative frontier_astra cache).
+      await refreshLatestOpenAIModels({
+        env: { OPENAI_API_KEY: 'stub-key' },
+        fetchImpl: fetchModelsReturning(['gpt-6.2-sol', 'gpt-6-luna']),
+        force: true,
+      });
+      expect(latestOpenAIFrontierAstra()).toBeNull();
+      configureGateway({ env: THREE_PROVIDER_ENV });
+      expect(substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT).map(s => s.model)).toEqual([
+        'google:gemini-4-neon',
+        'anthropic:claude-opus-5-5',
+        'openai:gpt-6.2-sol',
+      ]);
+
+      // Second refresh on the SAME account: Astra-only (tiers is null, frontier_astra is present).
+      await refreshLatestOpenAIModels({
+        env: { OPENAI_API_KEY: 'stub-key' },
+        fetchImpl: fetchModelsReturning(['gpt-6.3-astra']),
+        force: true,
+      });
+      expect(latestOpenAIFrontierAstra()).toBe('openai:gpt-6.3-astra');
+      expect(latestOpenAITiers()).toBeNull();
+      expect(substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT).map(s => s.model)).toEqual([
+        'google:gemini-4-neon',
+        'anthropic:claude-opus-5-5',
+        'openai:gpt-6.3-astra',
+      ]);
+    });
   });
 });
