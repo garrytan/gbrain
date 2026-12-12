@@ -76,7 +76,7 @@ function scan(stdout: string, paths: PathMarks, decayed: RegExp | undefined): { 
       if (top?.object && top.expectKey) { top.key = JSON.parse(token) as string; top.expectKey = false; out.push(token); continue; }
       const value = JSON.parse(token) as string;
       if (UUID.test(value)) out.push('"<uuid>"');
-      else if (TIMESTAMP_KEY.test(keyNow()) || INSTANT.test(value)) out.push('"<timestamp>"');
+      else if (TIMESTAMP_KEY.test(keyNow()) && INSTANT.test(value)) out.push('"<timestamp>"');
       else out.push(replacePaths(token));
       continue;
     }
@@ -135,11 +135,17 @@ export function refusedMember(run: Run): string | null {
   return fromDetail ?? fromMessage ?? UNNAMED_MEMBER;
 }
 
-/** The option a typed refusal names (`member=listPages (option listColumnsOnly)`), or null when it names none. */
+/**
+ * What a typed refusal says in parentheses after its member, with a leading `option ` removed (`member=listPages (option
+ * listColumnsOnly)` gives `listColumnsOnly`; `(option custom scope)` gives `custom scope`), or null when it names none.
+ */
 export function refusedOption(run: Run): string | null {
   if (run.exitCode === 0) return null;
   const body = parseJson(run.stdout) as { detail?: string; message?: string } | undefined;
-  return /\(option (\S+)\)/.exec(body?.detail ?? '')?.[1] ?? /\(option (\S+)\)/.exec(body?.message ?? '')?.[1] ?? null;
+  const inDetail = /member=\S+ \(([^)]*)\)/.exec(body?.detail ?? '')?.[1];
+  const inMessage = /\(option ([^)]*)\)/.exec(body?.message ?? '')?.[1];
+  const text = inDetail ?? inMessage;
+  return text === undefined ? null : text.replace(/^option /, '');
 }
 
 /** An entry whose option starts with `(none` lists a refusal of the member itself: the refusal then names no option. */

@@ -29,7 +29,7 @@ describe('what the CLI parity comparator accepts', () => {
   });
 
   test('values two runs cannot share are replaced in the raw text: uuid, timestamp keys and instants, clock keys, ids, temp paths', () => {
-    const text = (n: string, d: string, ms: number, id: number, dir: string) => `{\n  "uuid": "${n}",\n  "updated_at": "${d}",\n  "seen": "2026-12-12T12:46:53.${ms}Z",\n  "latency_ms": ${ms},\n  "page_id": ${id},\n  "path": "${dir}/page.md",\n  "kept": 7\n}\n`;
+    const text = (n: string, d: string, ms: number, id: number, dir: string) => `{\n  "uuid": "${n}",\n  "updated_at": "${d}",\n  "last_checked": "2026-12-12T12:46:53.${ms}Z",\n  "latency_ms": ${ms},\n  "page_id": ${id},\n  "path": "${dir}/page.md",\n  "kept": 7\n}\n`;
     const want = text('11111111-2222-3333-4444-555555555555', '2026-12-12T12:00:00.000Z', 12, 3, '/var/tmp/x/db');
     const got = text('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', '2026-12-13T09:30:01.500Z', 99, 41, '/var/tmp/y/db');
     expect(sameAnswer(run(want), run(got), [['/var/tmp/x/db', '<db>']], [['/var/tmp/y/db', '<db>']], get)).toBe(true);
@@ -102,7 +102,7 @@ describe('what the CLI parity comparator accepts', () => {
   });
 
   test('NEGATIVE: a calendar day the fixture holds is not a run clock: a changed day is not equal', () => {
-    const day = (d: string) => `{"date":"${d}"}\n`;
+    const day = (d: string) => `{"last_checked":"${d}"}\n`;
     expect(equal(day('2026-12-01T00:00:00.000Z'), day('2026-12-02T00:00:00.000Z'))).toBe(false);
     expect(equal(day('2026-12-01 00:00:00+00'), day('2026-12-02 00:00:00+00'))).toBe(false);
     expect(equal(day('2026-12-01T00:00:00.000Z'), day('2026-12-01T00:00:00.000Z'))).toBe(true);

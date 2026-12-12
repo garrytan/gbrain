@@ -338,10 +338,13 @@ export const CASE_RAISED = 'the case itself';
 const raisedBy = new WeakMap<object, string>();
 
 /** The member and option a refusal is about: what it names, else the call that raised it with the refusal's description. */
-function sourceOf(error: unknown): RefusalSource | null {
+function sourceOf(error: unknown, calls?: ReadonlySet<string>): RefusalSource | null {
   const named = refusalSource(error);
-  if (named !== null && named.member !== '') return named;
   const call = typeof error === 'object' && error !== null ? raisedBy.get(error) : undefined;
+  // A refusal that names a member the case called itself, raised by another call, belongs to the call that raised it:
+  // the member it names did not refuse, so it must not be credited as refused. (A member of a store the engine handed
+  // out is not in `calls`, so a delegated store keeps the name its refusal carries.)
+  if (named !== null && named.member !== '' && !(call !== undefined && call !== named.member && calls?.has(named.member))) return named;
   if (call !== undefined) return { member: call, option: named?.option ?? '(none)' };
   // A refusal no engine call raised, which the case threw itself to mark a stop it cannot reach: it must be listed under this name.
   return named === null ? null : { member: CASE_RAISED, option: named.option };
@@ -570,26 +573,30 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) capabilities.add(c.opts.requires);
   const named = (e: unknown, among: Iterable<string>) => [...among].filter((capability) => isCapabilityRefusal(e, capability as EngineCapability));
   const refusedBy = (e: unknown) => named(e, capabilities).length > 0;
-  const caught = c.refusals.filter(refusedBy).length;
+  const caught = c.refusals.length;
   // A listed decline must still be raised: an entry the case no longer reaches is stale.
   const declines = c.opts.declines ?? [];
   const ended = 'error' in outcome ? [outcome.error] : [];
-  const raised = (d: Decline) => [...c.refusals, ...ended].some((r) => { const from = sourceOf(r); return from?.member === d.member && from.option === d.option; });
+  const raised = (d: Decline) => [...c.refusals, ...ended].some((r) => { const from = sourceOf(r, c.calls); return from?.member === d.member && from.option === d.option; });
   const stale = declines.filter((d) => !raised(d));
   const staleError = () => new Error(`[rust] "${c.name}" lists ${stale.map((d) => `${d.member} (${d.option})`).join(', ')} in \`declines\`, but the case no longer raises that refusal; remove the entry`);
 
   if ('error' in outcome) {
-    // What excuses the case's terminal refusal. A member the store serves excuses it only through `declines`, for that
-    // exact option or input: its own capability alone says nothing, since any other refusal of the member would pass too.
-    // A refusal of any other member is excused by the capability of a member the case called that Rust does not serve,
-    // or by the `requires` it declared.
-    const from = sourceOf(outcome.error);
-    // A member the Rust store does not serve may refuse; whatever else refused (a served member, or a member of a store it handed out) must be listed.
-    const servedMember = from !== null && rustRefusal(from.member) === null;
+    // What excuses a refusal. A member the store serves excuses it only through `declines`, for that exact option or
+    // input: its own capability alone says nothing, since any other refusal of the member would pass too. A refusal of
+    // any other member is excused by the capability of a member the case called that Rust does not serve, or by the
+    // `requires` it declared. The terminal refusal and every refusal the case caught on the way must each be excused:
+    // one that is not listed or named does not vanish behind an accepted terminal refusal.
+    const from = sourceOf(outcome.error, c.calls);
     const unserved = new Set(reached.filter((m) => rustRefusal(m) !== null).map((m) => rustMemberCapability(m)).filter((x): x is string => x !== null));
     if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) unserved.add(c.opts.requires);
-    const listed = from !== null && declines.some((d) => d.member === from.member && d.option === from.option);
-    const excused = servedMember ? listed && refusedBy(outcome.error) : named(outcome.error, unserved).length > 0;
+    // A member the Rust store does not serve may refuse; whatever else refused (a served member, or a member of a store it handed out) must be listed.
+    const servedBy = (source: RefusalSource | null) => source !== null && rustRefusal(source.member) === null;
+    const listedBy = (source: RefusalSource | null) => source !== null && declines.some((d) => d.member === source.member && d.option === source.option);
+    const excusedRefusal = (e: unknown) => { const source = sourceOf(e, c.calls); return servedBy(source) ? listedBy(source) && refusedBy(e) : named(e, unserved).length > 0; };
+    const servedMember = servedBy(from);
+    const listed = listedBy(from);
+    const excused = excusedRefusal(outcome.error) && c.refusals.every(excusedRefusal);
     // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
     if (!excused) {
       if (outcome.error instanceof Error) {
