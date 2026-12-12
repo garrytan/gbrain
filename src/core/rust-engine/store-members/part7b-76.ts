@@ -41,20 +41,17 @@ export const listHorizonScanRows: Member<'listHorizonScanRows'> = async (brain, 
   return rows.map((r): HorizonScanRow => ({ id: Number(r.id), claim: r.claim, since_date: r.since_date ?? null, basis: r.basis ?? null, claim_sha256: r.claim_sha256 ?? null, horizon_date: r.horizon_date ?? null }));
 };
 
-/** The store filters one holder per call, so a holder list merges its calls in the order the SQL reads them: source, slug (byte order), row. */
+/** One read under one snapshot: the store filters by any listed holder and orders by source, slug (byte order) and row, as the SQL does. */
 export const readForecastPredictions: Member<'readForecastPredictions'> = async (brain, q) => {
-  const sourceIds = q.sourceIds ? [...q.sourceIds] : null;
-  const read = async (holder: string | null): Promise<PredictionRow[]> =>
-    await storeCall({ member: 'readForecastPredictions' }, () => brain.readForecastPredictions({ sourceIds, holder, about: q.about, since: q.since, until: q.until })) as PredictionRow[];
-  const holders = q.holders ? [...new Set(q.holders)] : null;
-  if (holders === null) return read(null);
-  const byte = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-  const rows = (await Promise.all(holders.map(read))).flat();
-  return rows.sort((a, b) => byte(a.source_id, b.source_id) || byte(a.page_slug, b.page_slug) || a.row_num - b.row_num);
+  const rows = await storeCall({ member: 'readForecastPredictions' }, () => brain.readForecastPredictions({
+    sourceIds: q.sourceIds ? [...q.sourceIds] : null, holders: q.holders ? [...new Set(q.holders)] : null, about: q.about, since: q.since, until: q.until })) as PredictionRow[];
+  return rows.map(r => withDates(r, ['resolved_at']));
 };
 
-export const readPredictionLedgerEvents: Member<'readPredictionLedgerEvents'> = async (brain, sourceIds, slugs) =>
-  await storeCall({ member: 'readPredictionLedgerEvents' }, () => brain.readPredictionLedgerEvents([...sourceIds], [...slugs])) as PredictionLedgerEvent[];
+export const readPredictionLedgerEvents: Member<'readPredictionLedgerEvents'> = async (brain, sourceIds, slugs) => {
+  const rows = await storeCall({ member: 'readPredictionLedgerEvents' }, () => brain.readPredictionLedgerEvents([...sourceIds], [...slugs])) as PredictionLedgerEvent[];
+  return rows.map(r => withDates(r, ['at']));
+};
 
 export const readLatestTakeGrades: Member<'readLatestTakeGrades'> = async (brain, takeIds) => {
   const ids = ints('readLatestTakeGrades', takeIds);

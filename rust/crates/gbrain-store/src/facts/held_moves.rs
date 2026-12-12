@@ -15,6 +15,7 @@
 
 use super::privacy::holding_slug;
 use super::purge::fence_columns;
+use super::unwithdrawn_restore_write::pg_int;
 use super::{FactRecord, PrivacyPolicy, page_hidden, source_rows};
 use crate::Store;
 use crate::access_rules::{folder_rules, has_exact_prefix, pending_covers};
@@ -132,9 +133,7 @@ fn edited_count(outcome: Option<&Value>) -> Result<i64> {
         Some(Value::String(s)) => s.clone(),
         Some(other) => other.to_string(),
     };
-    text.trim().parse::<i32>().map(i64::from).map_err(|_| {
-        StoreError::invalid(format!("invalid input syntax for type integer: \"{text}\""))
-    })
+    pg_int(&text, 32, "integer")
 }
 
 impl Store {
@@ -444,5 +443,37 @@ mod tests {
             n(json!({ "held_versions_edited": { "segmented_versions_not_edited": 3.5 } })).is_err()
         );
         assert!(n(json!({ "held_versions_edited": { "segmented_versions_not_edited": 3_000_000_000_i64 } })).is_err());
+    }
+
+    #[test]
+    fn the_edited_count_reads_the_spellings_and_refusals_of_int4in() {
+        let n = |text: &str| {
+            edited_count(Some(
+                &json!({ "held_versions_edited": { "segmented_versions_not_edited": text } }),
+            ))
+        };
+        for (text, want) in [
+            ("\u{b}1", 1),
+            ("1_000", 1000),
+            ("0x10", 16),
+            ("0o17", 15),
+            ("0b101", 5),
+            (" +7\t", 7),
+            ("-2147483648", -2147483648),
+        ] {
+            assert_eq!(n(text).unwrap(), want, "{text:?}");
+        }
+        let out = n("2147483648").unwrap_err();
+        assert_eq!(
+            out.message,
+            "value \"2147483648\" is out of range for type integer"
+        );
+        for bad in ["_1", "1__0", "0x", "1.5", "1 2"] {
+            let err = n(bad).unwrap_err();
+            assert_eq!(
+                err.message,
+                format!("invalid input syntax for type integer: \"{bad}\"")
+            );
+        }
     }
 }

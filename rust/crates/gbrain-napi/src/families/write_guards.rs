@@ -101,8 +101,12 @@ impl Brain {
         page_id: Value,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            let page_id: u64 = required(page_id, "readPageIndexingState pageId")?;
-            s.read_page_indexing_state(page_id)
+            let page_id: i64 = required(page_id, "readPageIndexingState pageId")?;
+            // No page has a negative id: a negative id answers nothing, as the SQL read does.
+            match u64::try_from(page_id) {
+                Ok(page_id) => s.read_page_indexing_state(page_id),
+                Err(_) => Ok(None),
+            }
         })
     }
 
@@ -114,8 +118,12 @@ impl Brain {
         page_id: Value,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            let page_id: u64 = required(page_id, "readInlinePageRegions pageId")?;
-            s.read_inline_page_regions(page_id)
+            let page_id: i64 = required(page_id, "readInlinePageRegions pageId")?;
+            // No page has a negative id: a negative id answers nothing, as the SQL read does.
+            match u64::try_from(page_id) {
+                Ok(page_id) => s.read_inline_page_regions(page_id),
+                Err(_) => Ok(None),
+            }
         })
     }
 

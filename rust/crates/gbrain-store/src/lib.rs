@@ -57,6 +57,8 @@ pub mod seed;
 pub mod shared_skill_catalog;
 pub mod shared_skill_members;
 pub mod shared_skill_publication;
+#[cfg(test)]
+mod single_snapshot_tests;
 pub mod slug_spelling_repair;
 pub mod slug_spellings;
 pub mod snapshot;

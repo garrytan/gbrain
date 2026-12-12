@@ -52,7 +52,7 @@ fn instant(what: &str, text: &Option<String>) -> Result<Option<i64>> {
 /// C-locale white space around an optional sign and a decimal, `0x`, `0o` or `0b` number whose digits single
 /// underscores may separate (not before the first decimal digit, never last). A value past the type's range is out of
 /// range as soon as the digits read so far pass it, before any trailing text is looked at.
-fn pg_int(text: &str, bits: u32, type_name: &str) -> Result<i64> {
+pub(crate) fn pg_int(text: &str, bits: u32, type_name: &str) -> Result<i64> {
     let invalid = || {
         StoreError::new(
             INVALID_TEXT_REPRESENTATION,

@@ -47,12 +47,10 @@ export const readLivePageIdText: Member<'readLivePageIdText'> = async (brain, so
   return id === null || id === undefined ? null : String(id);
 };
 
+/** One native read: the page and its revision come from the same snapshot. */
 export const readLivePageRevisionText: Member<'readLivePageRevisionText'> = async (brain, sourceId, slug) => {
   throwIfRequestAborted();
-  const id = await storeCall({ member: 'readLivePageRevisionText' }, () => brain.readLivePageIdBySlug(slug, sourceId)) as number | string | null;
-  if (id === null || id === undefined) return null;
-  const rows = await storeCall({ member: 'readLivePageRevisionText' }, () => brain.readPageRevisions([Number(id)])) as Array<{ knowledge_revision: unknown }>;
-  const revision = rows[0]?.knowledge_revision;
+  const revision = await storeCall({ member: 'readLivePageRevisionText' }, () => brain.readLivePageRevisionText(slug, sourceId)) as string | null;
   return revision === null || revision === undefined ? null : String(revision);
 };
 

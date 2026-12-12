@@ -52,3 +52,19 @@ export async function settleRejection<T>(run: () => Promise<T>): Promise<Settled
   }
   return { value };
 }
+
+export type SettledExact<T> = { value: T } | { rejected: true; code: string | null; message: string };
+
+/**
+ * Like settleRejection, but a rejection also answers its message, so a case compares the whole error (the SQLSTATE and the
+ * text Postgres gives, for example which integer type a cast named) across engines, not just that the call failed.
+ */
+export async function settleRejectionExact<T>(run: () => Promise<T>): Promise<SettledExact<T>> {
+  let value: T;
+  try {
+    value = await run();
+  } catch (error) {
+    return { rejected: true, ...rejectionOf(error), message: messageOf(error) };
+  }
+  return { value };
+}

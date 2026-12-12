@@ -6,18 +6,18 @@
  * - `listFactRowsByIds`: rust/crates/gbrain-store/src/facts/remember_reads.rs, whole rows with the SQL fence columns and nulls.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { withDates } from '../store-codec.ts';
+import { uuidText, withDates } from '../store-codec.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
+import { checkPgIntegers } from './pg-integer.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const readRepairBusyRows: Member<'readRepairBusyRows'> = async (brain, sourceId, incarnation, opts) => {
   const { excludeIds, ignoreNonSyncQueued } = takeOptions('readRepairBusyRows', opts, ['excludeIds', 'ignoreNonSyncQueued']);
-  for (const id of (excludeIds as string[] | undefined) ?? []) if (!UUID.test(id)) refuseMember('readRepairBusyRows', 'an excluded id that is not a canonical uuid');
+  const excluded = ((excludeIds as string[] | undefined) ?? []).map(uuidText); // `$2::uuid[]`: Postgres's uuid spellings, or its 22P02 before any read
   return storeCall({ member: 'readRepairBusyRows', sourceId }, () =>
-    brain.readRepairBusyRows(sourceId, incarnation, { excludeIds: [...new Set((excludeIds as string[] | undefined) ?? [])], ignoreNonSyncQueued: ignoreNonSyncQueued === true }));
+    brain.readRepairBusyRows(sourceId, incarnation, { excludeIds: [...new Set(excluded)], ignoreNonSyncQueued: ignoreNonSyncQueued === true }));
 };
 
 export const readReindexSpendInputs: Member<'readReindexSpendInputs'> = async (brain, chunkerVersion, type) => {
@@ -26,11 +26,7 @@ export const readReindexSpendInputs: Member<'readReindexSpendInputs'> = async (b
 };
 
 export const listFactRowsByIds: Member<'listFactRowsByIds'> = async (brain, sourceIds, ids) => {
-  for (const id of ids) {
-    if (Number.isSafeInteger(id)) continue;
-    if (Number.isFinite(id)) throw Object.assign(new Error(`invalid input syntax for type bigint: "${String(id)}"`), { code: '22P02' });
-    refuseMember('listFactRowsByIds', 'an id that is not a whole number');
-  }
+  checkPgIntegers('int8', ...ids); // `facts.id` is a bigint: the whole error the cast gives, past 2^53 too
   const rows: Record<string, unknown>[] = await storeCall({ member: 'listFactRowsByIds' }, () => brain.listFactRowsByIds({ sourceIds: [...sourceIds], ids: [...ids] }));
   return rows.map(row => withDates(withVector(row), FACT_DATES)) as never;
 };

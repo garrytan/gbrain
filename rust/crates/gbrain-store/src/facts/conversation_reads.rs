@@ -70,6 +70,7 @@ use super::conversation::{
 };
 use super::purge::unbacked;
 use super::purge_ledger::purge_hash_under;
+use super::unwithdrawn_restore_write::pg_int;
 use super::{AUDIT_ROW_SOURCES, FactRecord, entity_rows, fact_by_number, page_rows, read_fact};
 use crate::Store;
 use crate::aliases::read_slug_alias;
@@ -443,14 +444,10 @@ fn entry_text(entry: &Value, name: &str) -> Option<String> {
         .and_then(jsonb_field_text)
 }
 
-/// `(text)::int`: Postgres's `int4` input (blanks around an optional sign and digits).
-fn int4_text(op: &str, text: &str) -> Result<i64> {
-    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
-    trimmed.parse::<i32>().map(i64::from).map_err(|_| {
-        StoreError::invalid(format!(
-            "{op}: invalid input syntax for type integer: \"{text}\""
-        ))
-    })
+/// `(text)::int`: Postgres's `int4in` (`pg_int`: blanks, sign, decimal, `0x`/`0o`/`0b` and `_` spellings, and the
+/// 22003 range refusal), with the message Postgres gives.
+fn int4_text(text: &str) -> Result<i64> {
+    pg_int(text, 32, "integer")
 }
 
 impl Store {
@@ -490,7 +487,7 @@ impl Store {
             let mut members = Vec::new();
             for p in intent_pages(OP, &r)? {
                 let attempt = match entry_text(p, "attempt") {
-                    Some(t) => json!(int4_text(OP, &t)?),
+                    Some(t) => json!(int4_text(&t)?),
                     None => Value::Null,
                 };
                 members
@@ -953,6 +950,21 @@ fn relink_row(row: &FactRecord) -> Map<String, Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_attempt_reads_as_int4in_reads_it() {
+        for (text, want) in [("\u{b}5", 5), ("1_000", 1000), ("0x10", 16), (" -3 ", -3)] {
+            assert_eq!(super::int4_text(text).unwrap(), want, "{text:?}");
+        }
+        assert_eq!(
+            super::int4_text("2147483648").unwrap_err().message,
+            "value \"2147483648\" is out of range for type integer"
+        );
+        assert_eq!(
+            super::int4_text("0b").unwrap_err().message,
+            "invalid input syntax for type integer: \"0b\""
+        );
+    }
+
     use super::super::{InsertFactsArgs, NewFactInput};
     use super::*;
     use crate::sources::SourceInput;
