@@ -230,6 +230,8 @@ test/engine-parity/doctor-sources.test.ts
 test/engine-parity/dream-config-direct.test.ts
 test/engine-parity/dream-cycle-reads.test.ts
 test/engine-parity/duplicate-import.test.ts
+test/engine-parity/edge-proposals-cli.test.ts
+test/engine-parity/edge-proposals-direct.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
 test/engine-parity/effect-settle-direct.test.ts
 test/engine-parity/embedding-noop-settle.test.ts
