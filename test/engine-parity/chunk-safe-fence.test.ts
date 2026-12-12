@@ -10,14 +10,17 @@
  *  - Regression: the Rust store never stamped a version on seal or on a fragment write and read an absent version as safe,
  *    so a page whose chunks were edited after sealing stayed in excludePrivate / requireSafeChunks reads with unfenced text.
  *  - Why existing coverage misses it: search-privacy.test.ts and search.test.ts seal once and never write chunks again.
+ *  - getChunks with `requireSafeChunks` (the import's embedding reuse, import-chunk-reuse.ts) reads the page's chunks only
+ *    while its stamp is past the fence. The Rust member refused the option, so a Rust import stopped there.
  *  - Seam: none (typed methods only).
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
 import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
-import { parityArms } from './harness.ts';
+import { parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 
@@ -111,4 +114,33 @@ describe('chunk writes and the safe fence stamp', () => {
       return out;
     },
   );
+
+  parityTest(
+    'getChunks with requireSafeChunks reads the chunks of a page past the fence only',
+    { methods: ['sealChunks', 'upsertChunks', 'getChunks'] },
+    async (engine) => {
+      await seed(engine);
+      const read = async () => {
+        const texts = async (opts: { requireSafeChunks?: boolean }) =>
+          (await engine.getChunks(SLUG, { sourceId: 'default', includeEmbedding: true, ...opts })).map((c) => c.chunk_text);
+        return { safe: await texts({ requireSafeChunks: true }), unsafe: await texts({ requireSafeChunks: false }), plain: await texts({}) };
+      };
+      const sealed = await read();
+      expect(sealed).toEqual({ safe: ['marmot burrow ledger'], unsafe: ['marmot burrow ledger'], plain: ['marmot burrow ledger'] });
+      await engine.upsertChunks(SLUG, [chunk(0, 'marmot burrow ledger edited')]);
+      const edited = await read();
+      expect(edited).toEqual({ safe: [], unsafe: ['marmot burrow ledger edited'], plain: ['marmot burrow ledger edited'] });
+      await engine.sealChunks(SLUG, [chunk(0, 'marmot burrow ledger edited')]);
+      const resealed = await read();
+      expect(resealed.safe).toEqual(['marmot burrow ledger edited']);
+      return { sealed, edited, resealed };
+    },
+  );
+});
+
+// Every safe-fence case is served by the Rust store: a typed refusal in any case fails here.
+test('the Rust arm compares every safe-fence case, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/chunk-safe-fence.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
 });

@@ -48,6 +48,7 @@ use crate::pages::{
 };
 use crate::sources::read_source;
 use crate::trust::{TrustPolicy, TrustTier};
+use crate::wanted_links::{WantedLinkRowInput, WantedLinkRowsReplacement, replace_rows_in};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -61,14 +62,15 @@ pub use edge_filter::{DuringWindow, EdgeTemporalPolicy};
 pub(crate) mod link_temporal;
 mod manual_links;
 pub use link_temporal::{
-    ApplyTemporalInput, ApplyTemporalResult, EdgeValidityCounts, EdgeValidityInput, EvidenceInput,
-    InboundEdgeRow, KeysForOriginInput, KeysForPagesInput, KeysTouchingInput, ManualRelationship,
-    ManualWriteInput, ManualWriteResult, NoteRow, NoteRowsInput, PageStatusInput, PageStatusRow,
-    RecordMetadataInput, RecordMetadataRows, ReferrerGroupInput, ReferrerGroupRow,
-    ReferrerPageDetailRow, ReferrerPageDetailsInput, ReferrerRecordCandidateInput,
-    ReferrerRecordCandidateRow, ReferrerRecordPageRow, ReferrerRow, ReferrerRowInput,
-    ReferrerTargetCountInput, ReferrerTargetCountRow, ReferrerTargetSourcesInput, ReferrerTypeRow,
-    RelationshipEvidence, RelationshipKey, SearchVectorCounts, StaleKeysInput, StateWrite,
+    ApplyTemporalInput, ApplyTemporalResult, DerivedTransitionRow, EdgeValidityCounts,
+    EdgeValidityInput, EvidenceInput, InboundEdgeRow, KeysForOriginInput, KeysForPagesInput,
+    KeysTouchingInput, ManualRelationship, ManualWriteInput, ManualWriteResult, NoteRow,
+    NoteRowsInput, PageStatusInput, PageStatusRow, RecordMetadataInput, RecordMetadataRows,
+    ReferrerGroupInput, ReferrerGroupRow, ReferrerPageDetailRow, ReferrerPageDetailsInput,
+    ReferrerRecordCandidateInput, ReferrerRecordCandidateRow, ReferrerRecordPageRow, ReferrerRow,
+    ReferrerRowInput, ReferrerTargetCountInput, ReferrerTargetCountRow, ReferrerTargetSourcesInput,
+    ReferrerTypeRow, RelationshipEvidence, RelationshipKey, SearchVectorCounts, StaleKeysInput,
+    StateWrite, TenseRow,
 };
 pub use manual_links::{ManualLinkRead, ManualLinkWrite};
 mod atom_backlog;
@@ -254,7 +256,8 @@ pub struct ChainHopOptions {
     pub text_gate: Option<String>,
 }
 
-/// `DerivedLinkOrigin` without the refused `snapshot`.
+/// `DerivedLinkOrigin`. A caller-read `snapshot` is used by the TypeScript member for the temporal
+/// rows; the store checks the live origin.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DerivedOrigin {
@@ -290,6 +293,34 @@ pub struct DerivedItem {
     pub include_legacy_null_producer: bool,
     #[serde(default)]
     pub expected_endpoints: Vec<ExpectedEndpoint>,
+    /// `opts.wanted`, already filtered by the member (producer, slug shape, context sanitized).
+    #[serde(default)]
+    pub wanted: Option<DerivedWanted>,
+    /// The origin's temporal evidence (`temporalRowsFor` of link-temporal-apply.ts), computed by the
+    /// member from the origin read; absent when there was no origin to read.
+    #[serde(default)]
+    pub temporal: Option<DerivedTemporal>,
+}
+
+/// `opts.wanted` of a derived-link replacement: `replaceWantedLinks` of wanted-links-store.ts.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DerivedWanted {
+    pub rows: Vec<WantedLinkRowInput>,
+    pub producers: Vec<String>,
+    pub read_at: Option<String>,
+    /// A `name` row among the caller's rows (before any filter) and no `readAt`.
+    pub read_at_missing: bool,
+}
+
+/// The rows `applyTemporalEvidence` writes for one origin.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DerivedTemporal {
+    pub tense_rows: Vec<TenseRow>,
+    pub transitions: Vec<DerivedTransitionRow>,
+    pub explicit_targets: Vec<String>,
+    pub producers: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -751,6 +782,58 @@ fn attendance_status_says_redirect(status: &str) -> bool {
     })
 }
 
+/// `replaceWantedLinks` under the publication's guards: `resolveWantedRowsBatch` keeps a foreign
+/// target only when its source is registered, and a name row needs `readAt`.
+fn replace_wanted(
+    tx: &mut dyn KvWrite,
+    page_id: u64,
+    source_id: &str,
+    wanted: &DerivedWanted,
+    now: i64,
+) -> Result<()> {
+    if wanted.producers.is_empty() {
+        return Ok(());
+    }
+    if wanted.read_at_missing {
+        return Err(invalid_state(
+            "wanted_read_at",
+            "name rows need the readAt taken before the extraction read",
+        ));
+    }
+    let mut rows = Vec::with_capacity(wanted.rows.len());
+    for row in &wanted.rows {
+        if row.target_source_id == source_id || read_source(&*tx, &row.target_source_id)?.is_some()
+        {
+            rows.push(row.clone());
+        }
+    }
+    let replacement = WantedLinkRowsReplacement {
+        rows,
+        producers: wanted.producers.clone(),
+        read_at: wanted.read_at.clone(),
+    };
+    replace_rows_in(tx, now, page_id, source_id, &replacement)?;
+    Ok(())
+}
+
+/// The `applyLinkTemporalRows` input of one published origin: its own page, its derived producers
+/// and the call's temporal link types.
+fn temporal_input(
+    page: &PageRecord,
+    temporal: &DerivedTemporal,
+    ctx: &RefreshContext,
+) -> ApplyTemporalInput {
+    ApplyTemporalInput {
+        page_id: page.id,
+        source_id: page.source_id.clone(),
+        tense_rows: temporal.tense_rows.clone(),
+        transitions: temporal.transitions.clone(),
+        explicit_targets: temporal.explicit_targets.clone(),
+        producers: temporal.producers.clone(),
+        link_types: ctx.temporal_types(),
+    }
+}
+
 /// `publishDerivedLinks` for one origin, inside the caller's write transaction.
 fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> Result<Value> {
     let origin = &item.origin;
@@ -793,6 +876,9 @@ fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> 
         ));
     }
     let id = page.id;
+    if let Some(wanted) = &item.wanted {
+        replace_wanted(tx, id, &origin.source_id, wanted, now)?;
+    }
     if item.include_frontmatter && !item.preserve_existing {
         let ambiguous = touching(&*tx, id)?
             .iter()
@@ -1093,6 +1179,9 @@ impl Store {
                     ],
                 )?;
             }
+            if let Some(temporal) = &item.temporal {
+                link_temporal::check_temporal_rows(&temporal.transitions)?;
+            }
         }
         if items.is_empty() {
             return Ok(Vec::new());
@@ -1118,6 +1207,14 @@ impl Store {
                         p.id,
                         &ctx.temporal_types(),
                     )?);
+                    if let Some(temporal) = &item.temporal {
+                        let applied = link_temporal::apply_temporal_rows(
+                            tx,
+                            &temporal_input(p, temporal, ctx),
+                            now,
+                        )?;
+                        touched.extend(applied.keys_after);
+                    }
                 }
                 // SQL refreshes each origin in order, including remove/recreate history.
                 relationship_refresh::refresh(tx, touched, ctx, now)?;

@@ -98,7 +98,8 @@ export async function resolveWantedRowsBatch(
   });
 }
 
-function pageSlugShaped(target: string): boolean {
+/** A slug reference a page could have: validateSlug accepts it. */
+export function pageSlugShaped(target: string): boolean {
   try { validateSlug(target); return true; } catch { return false; } // a refused slug is the answer, not an error
 }
 

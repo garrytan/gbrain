@@ -15,16 +15,22 @@
  * page the read judges (the target, the linking page and the page that authored the edge). relationalFanout and
  * relationalChainHop also model `requireSafeChunks` (the canonical chunk's safe fence and the chain's evidence text gate,
  * `takesHoldersAllowList` included). Any other privacy, trust, flag, safe-chunk or temporal policy refuses with `engine_capability_missing`, as does `excludePrivate` on the other
- * members and a derived-link option that needs state the store does not keep (wanted pages, line-grammar ranges,
- * temporal evidence). See rust/docs/store/link_queries.md.
+ * members. Derived-link replacement serves every option but `lockTimeoutMs` (the store's write is exclusive, so there is
+ * no guard wait to bound). See rust/docs/store/link_queries.md.
  */
 import { relationshipRefreshContext } from '../relationship-refresh.ts';
 import {
-  DerivedLinkEndpointChangedError, DerivedLinkRepairRequiredError,
+  DerivedLinkEndpointChangedError, DerivedLinkRepairRequiredError, DerivedLinkSettingsChangedError,
   type DerivedLinkBatchItem, type DerivedLinkOrigin, type DerivedLinkReplacementOptions,
 } from '../../derived-links.ts';
-import type { LinkBatchInput } from '../../engine.ts';
-import { PageRevisionConflictError } from '../../page-state/types.ts';
+import type { BrainEngine, LinkBatchInput } from '../../engine.ts';
+import { PageRevisionConflictError, type PageSnapshot } from '../../page-state/types.ts';
+import { sanitizeForJsonb } from '../../batch-rows.ts';
+import { pageSlugShaped } from '../../wanted-links-store.ts';
+import { DERIVED_PRODUCERS, temporalRowsFor } from '../../link-temporal-apply.ts';
+import { primeRelationSemantics } from '../../link-semantics-pack.ts';
+import { effectiveRangesEnabled, LINK_EXTRACTION_GENERATION_KEY } from '../../line-grammar.ts';
+import type { RustEngine } from '../../rust-engine.ts';
 import type {
   AdjacencyRow, ChainHopEdge, ChainHopOpts, PageReadPolicy, PageReadScope, RelationalFanoutOpts, RelationalFanoutRow,
 } from '../../types.ts';
@@ -133,11 +139,10 @@ function derivedLinkRows(origin: DerivedLinkOrigin, links: LinkBatchInput[], opt
   return { producers, rows: [...unique.values()] };
 }
 
-/** One origin as the store reads it, after the options the store cannot honour refused. */
+/** One origin as the store reads it: the normalized rows and the options the store checks. `lockTimeoutMs` refuses. */
 function derivedItem(member: string, origin: DerivedLinkOrigin, links: LinkBatchInput[], opts: DerivedLinkReplacementOptions | undefined) {
-  const options = takeOptions(member, opts, ['includeFrontmatter', 'preserveExisting', 'includeLegacyNullProducer', 'expectedEndpoints'],
-    ['semanticsPrimed']) as DerivedLinkReplacementOptions;
-  if (origin.snapshot !== undefined) refuseMember(member, 'a caller-read origin snapshot');
+  const options = takeOptions(member, opts, ['includeFrontmatter', 'preserveExisting', 'includeLegacyNullProducer', 'expectedEndpoints',
+    'wanted', 'lineGrammar', 'temporalBody'], ['semanticsPrimed']) as DerivedLinkReplacementOptions;
   const { producers, rows } = derivedLinkRows(origin, links, opts ?? {});
   return {
     origin: { slug: origin.slug, sourceId: origin.sourceId, expectedRevision: origin.expectedRevision ?? undefined, sourceIncarnation: origin.sourceIncarnation },
@@ -147,6 +152,23 @@ function derivedItem(member: string, origin: DerivedLinkOrigin, links: LinkBatch
     preserveExisting: !!options.preserveExisting,
     includeLegacyNullProducer: options.includeLegacyNullProducer !== false,
     expectedEndpoints: options.expectedEndpoints ?? [],
+    wanted: wantedRows(options.wanted),
+  };
+}
+
+/**
+ * `opts.wanted` as `replaceWantedLinks` uses it after `resolveWantedRowsBatch` (wanted-links-store.ts): the rows of the
+ * named producers whose slug target is slug-shaped, context sanitized. The store drops a foreign target whose source is
+ * not registered, and refuses a name row (among all the caller's rows) with no `readAt`.
+ */
+function wantedRows(wanted: DerivedLinkReplacementOptions['wanted']) {
+  if (!wanted) return undefined;
+  return {
+    rows: wanted.rows.filter(row => wanted.producers.includes(row.producer) && (row.ref_kind !== 'slug' || pageSlugShaped(row.target_ref)))
+      .map(row => ({ ...row, context: sanitizeForJsonb(row.context) })),
+    producers: wanted.producers,
+    readAt: wanted.readAt,
+    readAtMissing: !wanted.readAt && wanted.rows.some(row => row.ref_kind === 'name'),
   };
 }
 
@@ -154,6 +176,7 @@ function derivedItem(member: string, origin: DerivedLinkOrigin, links: LinkBatch
 const DERIVED_ERRORS: Record<string, () => Error> = {
   bad_revision: () => new TypeError('expectedRevision must be a UUID revision'),
   origin_changed: () => new Error('Derived link origin changed or was deleted'),
+  wanted_read_at: () => new Error('replaceWantedLinks: name rows need the readAt taken before the extraction read'),
   provenance_required: () => new DerivedLinkRepairRequiredError(),
   endpoint_missing: () => new DerivedLinkEndpointChangedError('A derived link endpoint changed or was deleted'),
   endpoint_changed: () => new DerivedLinkEndpointChangedError('A derived link endpoint changed after type resolution'),
@@ -164,9 +187,10 @@ const DERIVED_ERRORS: Record<string, () => Error> = {
 };
 
 type Counts = { created: number; removed: number };
+type Entry = { origin: DerivedLinkOrigin; opts: DerivedLinkReplacementOptions; item: ReturnType<typeof derivedItem> };
 
 /** One store call for every origin (one transaction); a rejection maps onto the error the SQL engines throw. */
-async function publish(brain: StoreBrain, member: string, origins: DerivedLinkOrigin[], items: ReturnType<typeof derivedItem>[]): Promise<Counts[]> {
+async function publish(brain: StoreBrain, member: string, origins: DerivedLinkOrigin[], items: unknown[]): Promise<Counts[]> {
   try {
     return await brain.replaceDerivedLinks(items, await relationshipRefreshContext(brain));
   } catch (error) {
@@ -187,19 +211,56 @@ async function publish(brain: StoreBrain, member: string, origins: DerivedLinkOr
   }
 }
 
-export const replaceDerivedLinks: StoreMember<[origin: DerivedLinkOrigin, links: LinkBatchInput[], opts?: DerivedLinkReplacementOptions], Counts> =
-  async (brain, origin, links, opts) => {
-    const item = derivedItem('replaceDerivedLinks', origin, links, opts);
-    const [result] = await publish(brain, 'replaceDerivedLinks', [origin], [item]);
-    return result!;
-  };
+/**
+ * replaceDerivedLinks / replaceDerivedLinksBatch of derived-links.ts in one engine transaction (a savepoint inside a
+ * bound clone): the pack relation semantics primed unless every caller did, one line-grammar generation check before
+ * any publish, then every origin's read (the caller's snapshot or a fresh one) and the temporal rows its body states
+ * (`temporalRowsFor`, ranged by the caller's line-grammar settings or the stored ones). The store publishes each
+ * origin in order in one write: the checks, the wanted pages, the links, the temporal evidence, then the relationship
+ * refresh of every key the origin touched.
+ */
+async function publishDerived(engine: RustEngine, bound: StoreBrain, member: string, entries: Entry[]): Promise<Counts[]> {
+  // Inside a caller's transaction the reads and the one store write run on it, as PGLite's do: a store write is one
+  // statement there, dropped whole when it refuses. A nested transaction here would wait for this call to settle
+  // (clone-calls.ts) and never open.
+  if (engine._txScope) return publishIn(engine as unknown as BrainEngine, bound, member, entries);
+  return engine.transaction(async (tx: BrainEngine) =>
+    publishIn(tx, (await (tx as unknown as RustEngine).storeFor(member)).brain, member, entries));
+}
 
-export const replaceDerivedLinksBatch: StoreMember<[items: readonly DerivedLinkBatchItem[]], Counts[]> =
-  async (brain, items) => {
-    const wire = items.map(item => derivedItem('replaceDerivedLinksBatch', item.origin, item.links, item.opts));
-    if (!wire.length) return [];
-    return publish(brain, 'replaceDerivedLinksBatch', items.map(item => item.origin), wire);
-  };
+async function publishIn(tx: BrainEngine, brain: StoreBrain, member: string, entries: Entry[]): Promise<Counts[]> {
+  if (entries.some(e => !e.opts.semanticsPrimed)) await primeRelationSemantics(tx);
+  if (entries.some(e => e.opts.lineGrammar)) {
+    const generation = await tx.getConfig(LINK_EXTRACTION_GENERATION_KEY);
+    if (entries.some(e => e.opts.lineGrammar && e.opts.lineGrammar.generation !== generation)) throw new DerivedLinkSettingsChangedError();
+  }
+  let stored: Promise<boolean> | undefined;
+  const items: unknown[] = [];
+  for (const { origin, opts, item } of entries) {
+    const snapshot: PageSnapshot | null = origin.snapshot !== undefined ? origin.snapshot
+      : await tx.readPageSnapshot(origin.slug, { sourceId: origin.sourceId });
+    if (!snapshot) { items.push(item); continue; }
+    const inlineRanges = opts.lineGrammar ? opts.lineGrammar.effectiveRanges : await (stored ??= effectiveRangesEnabled(tx));
+    const { tenseRows, transitions, explicitTargets } = temporalRowsFor(snapshot.page, item.rows, { inlineRanges, body: opts.temporalBody });
+    items.push({ ...item, temporal: { tenseRows, transitions, explicitTargets, producers: DERIVED_PRODUCERS } });
+  }
+  return publish(brain, member, entries.map(e => e.origin), items);
+}
+
+export const replaceDerivedLinks = async function replaceDerivedLinks(this: RustEngine, brain: StoreBrain,
+  origin: DerivedLinkOrigin, links: LinkBatchInput[], opts?: DerivedLinkReplacementOptions): Promise<Counts> {
+  const item = derivedItem('replaceDerivedLinks', origin, links, opts);
+  const [result] = await publishDerived(this, brain, 'replaceDerivedLinks', [{ origin, opts: opts ?? {}, item }]);
+  return result!;
+};
+
+export const replaceDerivedLinksBatch = async function replaceDerivedLinksBatch(this: RustEngine, brain: StoreBrain,
+  items: readonly DerivedLinkBatchItem[]): Promise<Counts[]> {
+  const entries = items.map(entry => ({ origin: entry.origin, opts: entry.opts ?? {},
+    item: derivedItem('replaceDerivedLinksBatch', entry.origin, entry.links, entry.opts) }));
+  if (!entries.length) return [];
+  return publishDerived(this, brain, 'replaceDerivedLinksBatch', entries);
+};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Provenance

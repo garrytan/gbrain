@@ -297,6 +297,9 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'probeTargetRows', 'projectionRebuildProgress', 'maxFenceRowNum', 'probeNoopEmbeddingSettle', 'selectClaimableEffect', 'lockNoopEmbeddingWindow',
   // Part 6 diagnostics: these probes do not change stored rows.
   'edgeValidityCounts', 'linkRelationshipKeysForPages', 'probePageTypes', 'staleLinkRelationshipKeys',
+  // Selects without writing: the replayed live generation of an operation, the held rows of one input pin, the pages still
+  // at a named revision, and the brain-id row locked FOR UPDATE (a locking read that commits no write).
+  'liveGenerationForOperation', 'heldGenerationRowsForInput', 'filterPagesAtRevision', 'lockSharedSkillBrainId',
   // Part 8.6: whether the propose_takes cache holds a page key (a SELECT; the name carries no read prefix).
   'takeProposalCached',
   'probePurgeDerivations', 'lockLivePagesByKey', 'pickValidTimeEdition', 'pageAwaitsRederive',
@@ -598,6 +601,8 @@ export function memberKind(name: string): MemberKind {
   if (IGNORED_MEMBERS.has(name)) return 'ignored';
   if (SCHEMA_MEMBERS.has(name)) return 'schema';
   if (Object.prototype.hasOwnProperty.call(WRITE_MAP, name)) return 'mapped';
+  // A listed write stays unmapped even when its name starts like a read (`countGenerationAttempt`, `issue…` matches `is`).
+  if (UNMAPPED_WRITE_MEMBERS.has(name)) return 'unmapped';
   if (READ_ONLY_MEMBERS.has(name) || (READ_PREFIX.test(name))) return 'read_name';
   return 'unmapped';
 }
