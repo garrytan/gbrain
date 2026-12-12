@@ -71,18 +71,18 @@ export function withFix(fix: Action | undefined): { fix?: Action } {
  * surface-correct prose plus the matching read.
  */
 export function pageNotFoundError(
-  ctx: Pick<OperationContext, 'remote' | 'transport' | 'auth' | 'isCallable'>,
+  ctx: Pick<OperationContext, 'remote' | 'transport' | 'auth' | 'isCallable' | 'applyRemoteReadPolicy'>,
   slug: string,
   opts: { includeDeleted: boolean; sourceIdParam?: string; elsewhereSource?: string },
 ): OperationError {
   // GBRA-585: a member's credential misses pages kept to other members too, and it reads the same for both, so it is
-  // sent neither after a deletion nor to the host CLI.
-  if (ctx.remote !== false && ctx.auth?.member) {
+  // sent neither after a deletion nor to the host CLI. A --as preview reads as its member, so it gets the same refusal.
+  if (appliesHiddenCitationPolicy(ctx) && (ctx.auth?.member || previewing(ctx))) {
     return opError('page_not_found', `Page not found: ${slug}`,
       'This connection reads no page with this slug: it may not exist, or it may not be readable by this connection, since a page can be kept to other members. Do not create it to find out; ask the user whether the page exists and who can read it.');
   }
   // #9669: a caller whose surface refuses include_deleted or fuzzy is never pointed at them; it gets a search instead.
-  const can = (param: string) => ctx.remote === false || !ctx.isCallable || ctx.isCallable('get_page', { slug, [param]: true });
+  const can = (param: string) => !appliesHiddenCitationPolicy(ctx) || !ctx.isCallable || ctx.isCallable('get_page', { slug, [param]: true });
   const fuzzy = can('fuzzy');
   const deleted = !opts.includeDeleted && can('include_deleted');
   const check = fuzzy ? `Check the slug or use ${paramUse(ctx, 'fuzzy')}` : 'Check the slug, or search for the page';
@@ -655,7 +655,7 @@ export function validateFilename(name: string): void {
 }
 
 /** A local `--as <member>` preview: the member's read policy applies to a caller that is otherwise the trusted local one. */
-function previewing(ctx: OperationContext): boolean {
+function previewing(ctx: Pick<OperationContext, 'applyRemoteReadPolicy'>): boolean {
   return ctx.applyRemoteReadPolicy === true || currentCallerAccess().applyRemoteReadPolicy === true;
 }
 
