@@ -8,6 +8,7 @@
  * strike, no per-chunk fan-out), vectors already installed stay banked, and
  * the CLI exits BUDGET_STOP_EXIT_CODE with the command that resumes.
  */
+import { formatUsdAmount } from './budget/format-usd.ts';
 import type { CapSource } from './consent.ts';
 import { BudgetExhausted, BudgetTracker, type PricingOverrides } from './budget/budget-tracker.ts';
 import { withBudgetTracker } from './ai/gateway.ts';
@@ -61,7 +62,7 @@ export function embedCostCap(capUsd: number | null | undefined, capSource: CapSo
   return {
     signal: controller.signal,
     hit: () => refusal ?? (controller.signal.aborted
-      ? new BudgetExhausted(`embed reached its $${capUsd.toFixed(2)} cost cap`, { reason: 'cost', spent: tracker.totalSpent, cap: capUsd })
+      ? new BudgetExhausted(`embed reached its ${formatUsdAmount(capUsd)} cost cap`, { reason: 'cost', spent: tracker.totalSpent, cap: capUsd })
       : null),
     spent: () => tracker.totalSpent,
     metered: fn => withBudgetTracker(tracker, fn),
@@ -94,14 +95,15 @@ export function noteEmbedCostStop(result: EmbedCostStopFields, refusal: BudgetEx
 /** The stdout verdict line for a cost-cap stop. */
 export function embedCostStopVerdict(result: EmbedCostStopFields, refusal?: BudgetExhausted | null): string {
   // A stop below the cap is a refused reservation: say what was spent and what the next request would have held.
+  const fmt4 = (usd: number) => usd === 0 || usd >= 0.0001 ? `$${usd.toFixed(4)}` : formatUsdAmount(usd);
   const shortfall = result.projected_usd !== undefined && (result.spent_usd ?? 0) < (result.cap_usd ?? 0);
-  const inFlight = (result.outstanding_usd ?? 0) > 0 ? `, with $${result.outstanding_usd!.toFixed(4)} in flight` : '';
+  const inFlight = (result.outstanding_usd ?? 0) > 0 ? `, with ${fmt4(result.outstanding_usd ?? 0)} in flight` : '';
   const why = result.budget_reason === 'no_pricing' && refusal
     ? refusal.message
     : shortfall
-    ? `the run spent $${result.spent_usd?.toFixed(4)} of its approved $${result.cap_usd?.toFixed(2)}${result.cap_source === 'derived' ? ' derived' : ''} cost cap; `
-      + `reserving the next request (worst-case $${result.projected_usd!.toFixed(4)}${inFlight}) would exceed the cap`
-    : `the run reached its approved $${result.cap_usd?.toFixed(2)} cost cap after spending $${result.spent_usd?.toFixed(4)}`;
+    ? `the run spent ${fmt4(result.spent_usd ?? 0)} of its approved ${formatUsdAmount(result.cap_usd ?? 0)}${result.cap_source === 'derived' ? ' derived' : ''} cost cap; `
+      + `reserving the next request (worst-case ${fmt4(result.projected_usd ?? 0)}${inFlight}) would exceed the cap`
+    : `the run reached its approved ${formatUsdAmount(result.cap_usd ?? 0)} cost cap after spending ${fmt4(result.spent_usd ?? 0)}`;
   return `[embed] stopped (reason: cost_cap): ${why}; embeddings already written are kept. `
     + `Resume, after the user approves more spend: ${result.resume_command} --max-usd <usd>`;
 }
