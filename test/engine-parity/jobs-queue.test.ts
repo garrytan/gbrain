@@ -21,6 +21,7 @@
 import { afterAll, describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { AdmitJobPolicy, AdmitJobSpec, ClaimJobSpec, JobInsertValues, JobRow } from '../../src/core/engine-sql/jobs.ts';
+import { NO_JOB_ACTOR } from '../../src/core/minions/types.ts';
 import { APPLICATION_AUTHORITY, coalesceDecision, parseSubmissionAuthority, type SubmissionAuthority } from '../../src/core/minions/submission-authority.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -29,7 +30,7 @@ const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
 const MEMBERS = [
   'listUnreviewedJobs', 'promoteDelayedJobs', 'hasOverdueWatchdogSuspect', 'deleteTerminalJob', 'getJob', 'claimNextJob', 'renewJobLease',
-  'completeJob', 'failJob',
+  'completeJob', 'failJob', 'cancelJobs', 'pauseJob', 'resumeJob',
 ] as const;
 
 /** The engine, with each member call recorded as reached on success and a typed refusal turned into a failure (transactions included). */
@@ -60,6 +61,7 @@ afterAll(() => {
 });
 
 const OTHER_AUTHORITY = { version: 1, kind: 'remote_generic', principal: { kind: 'oauth_client', id: 'client-a' } } as unknown as SubmissionAuthority;
+const CLIENT_B_AUTHORITY = { version: 1, kind: 'remote_generic', principal: { kind: 'oauth_client', id: 'client-b' } } as unknown as SubmissionAuthority;
 
 function values(name: string, extra: Partial<JobInsertValues> = {}): JobInsertValues {
   return {
@@ -310,5 +312,72 @@ describe('engine parity: minion queue members', () => {
         claimGeneration: tally(rows.map(r => Number(r?.claim_generation))),
         attemptsStarted: tally(rows.map(r => Number(r?.attempts_started))),
       };
+    });
+  parityTest('cancelJobs cancels the live roots and their descendants, stamps the reason on roots only, and wakes a parent with no open child',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'cancelJobs', 'getJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const root = await add(engine, 'root');
+      const view = rowView(root);
+      const child = await add(engine, 'kid', { parent_job_id: root });
+      const grandchild = await add(engine, 'kid', { parent_job_id: child });
+      const unrelated = await add(engine, 'work');
+      const parent = await add(engine, 'parent');
+      const open = await add(engine, 'open', { parent_job_id: parent });
+      await add(engine, 'done', { parent_job_id: parent });
+      const doneId = Number((await engine.claimNextJob(claimSpec('w1:a', { names: ['done'] })))?.id);
+      await engine.completeJob(doneId, 'w1:a');
+      const byId = (rows: JobRow[]) => [...rows].sort((a, b) => Number(a.id) - Number(b.id)).map(view);
+      const tree = byId(await engine.cancelJobs([root], { reason: 'operator stop' }));
+      const again = await engine.cancelJobs([root, child, grandchild], { reason: 'second' });
+      const beforeWake = view(await engine.getJob(parent));
+      const woken = byId(await engine.cancelJobs([open]));
+      return {
+        tree, again, beforeWake, woken, none: await engine.cancelJobs([]), missing: await engine.cancelJobs([root + 1000]),
+        unrelated: view(await engine.getJob(unrelated)), parent: view(await engine.getJob(parent)), done: view(await engine.getJob(doneId)),
+      };
+    });
+
+  parityTest('cancelJobs re-checks the root status, keeps an existing error text without a reason, and fences roots on their owner',
+    { methods: ['admitJob', 'claimNextJob', 'failJob', 'cancelJobs', 'getJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const waiting = await add(engine, 'work');
+      const view = rowView(waiting);
+      const active = await add(engine, 'busy');
+      const retried = await add(engine, 'retry');
+      await engine.claimNextJob(claimSpec('w1:a', { names: ['busy'] }));
+      await engine.claimNextJob(claimSpec('w2:a', { names: ['retry'] }));
+      await engine.failJob(retried, 'w2:a', 'later', 'delayed', 60_000);
+      const byId = (rows: JobRow[]) => [...rows].sort((a, b) => Number(a.id) - Number(b.id)).map(view);
+      const fenced = byId(await engine.cancelJobs([waiting, active], { rootStatuses: ['waiting'], reason: 'ttl' }));
+      const keptText = byId(await engine.cancelJobs([retried], { reason: null }));
+      const ownedA = (await admit(engine, { insert: values('remote', { submission_authority: OTHER_AUTHORITY }) }, OTHER_AUTHORITY)).row.id;
+      const ownedB = (await admit(engine, { insert: values('remote', { submission_authority: CLIENT_B_AUTHORITY }) }, CLIENT_B_AUTHORITY)).row.id;
+      const stamped = await add(engine, 'legacy', { data: { __owner_client_id: 'client-a' } });
+      const ownerA = { principal: { kind: 'oauth_client', id: 'client-a' }, clientId: 'client-a', actor: NO_JOB_ACTOR };
+      const owned = byId(await engine.cancelJobs([Number(ownedA), Number(ownedB), stamped], { owner: ownerA }));
+      const otherActor = await engine.cancelJobs([Number(ownedB)], { owner: { principal: { kind: 'oauth_client', id: 'client-b' }, clientId: null, actor: ['sys', '', '', ''] } });
+      return { fenced, keptText, owned, otherActor, active: view(await engine.getJob(active)), ownedB: view(await engine.getJob(Number(ownedB))) };
+    });
+
+  parityTest('pauseJob pauses a waiting, active or delayed job and clears its lock; resumeJob returns only a paused job to waiting',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'pauseJob', 'resumeJob', 'getJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const waiting = await add(engine, 'work');
+      const view = rowView(waiting);
+      const active = await add(engine, 'busy');
+      const delayed = await add(engine, 'work', { status: 'delayed', delay_until: FUTURE });
+      const done = await add(engine, 'done');
+      await engine.claimNextJob(claimSpec('w1:a', { names: ['busy'] }));
+      await engine.claimNextJob(claimSpec('w2:a', { names: ['done'] }));
+      await engine.completeJob(done, 'w2:a');
+      const paused = {
+        waiting: view(await engine.pauseJob(waiting)), active: view(await engine.pauseJob(active)), delayed: view(await engine.pauseJob(delayed)),
+        done: await engine.pauseJob(done), again: await engine.pauseJob(waiting), missing: await engine.pauseJob(waiting + 1000),
+      };
+      const resumed = {
+        waiting: view(await engine.resumeJob(waiting)), again: await engine.resumeJob(waiting), active: view(await engine.resumeJob(active)),
+        done: await engine.resumeJob(done), missing: await engine.resumeJob(waiting + 1000),
+      };
+      return { paused, resumed, delayed: view(await engine.getJob(delayed)) };
     });
 });

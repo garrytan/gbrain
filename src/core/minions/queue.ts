@@ -14,7 +14,7 @@ import type {
   MinionJob, MinionJobInput, MinionJobStatus, InboxMessage, TokenUpdate,
   MinionQueueOpts, ChildDoneMessage, ChildOutcome, Attachment, AttachmentInput,
 } from './types.ts';
-import { rowToMinionJob, rowToInboxMessage, rowToAttachment, jobOwnedSql, jobOwnerParams, NO_JOB_ACTOR, type JobActor, type JobOwner } from './types.ts';
+import { rowToMinionJob, rowToInboxMessage, rowToAttachment, NO_JOB_ACTOR, type JobActor, type JobOwner } from './types.ts';
 import { releaseWatchdogClaim, requeueCoRunnerStalls } from './watchdog-attribution.ts';
 export { WATCHDOG_SUSPECT_MARK } from './watchdog-attribution.ts';
 import { decideCoalesce } from './idempotency-coalesce.ts';
@@ -746,94 +746,13 @@ export class MinionQueue {
     // opts.owner (#4098, GST-4010) fences the CTE SEED on jobOwnedSql: a fenced remote caller can cancel only roots it
     // owns; the older ownerClientId / ownerActor pair still fences, as that OAuth client. Descendants of an owned root
     // cascade regardless of their own data payload: the recursion follows the owned root, the delegating agent's job tree.
-    const rootStatuses = opts?.rootStatuses ?? null;
     const owner: JobOwner | undefined = opts?.owner ?? (opts?.ownerClientId
       ? { principal: { kind: 'oauth_client', id: opts.ownerClientId }, clientId: opts.ownerClientId, actor: opts.ownerActor ?? NO_JOB_ACTOR } : undefined);
-    return this.engine.transaction(async (tx) => {
-      const rows = await tx.executeRaw<Record<string, unknown>>(
-        `WITH RECURSIVE descendants AS (
-          SELECT id, 0 AS d FROM minion_jobs
-           WHERE id = ANY($1::int[])
-             AND ($3::text[] IS NULL OR status = ANY($3::text[]))
-             ${owner ? `AND ${jobOwnedSql(4)}` : ''}
-          UNION ALL
-          SELECT m.id, descendants.d + 1
-            FROM minion_jobs m
-            JOIN descendants ON m.parent_job_id = descendants.id
-            WHERE descendants.d < 100
-        )
-        UPDATE minion_jobs SET
-          status = 'cancelled',
-          lock_token = NULL,
-          lock_until = NULL,
-          -- Reason stamps ROOT ids only: a descendant is bookkeeping-cancelled
-          -- because its parent went away, not because IT hit the caller's
-          -- reason (e.g. a waiting-TTL child would otherwise carry a factually
-          -- false 'waited > Nh' text AND inflate the LIKE-prefix stats the
-          -- alerting surfaces count).
-          error_text = CASE WHEN id = ANY($1::int[]) THEN COALESCE($2, error_text) ELSE error_text END,
-          finished_at = now(),
-          updated_at = now()
-         WHERE id IN (SELECT id FROM descendants)
-           AND status IN ('waiting','active','delayed','waiting-children','paused')
-         RETURNING *`,
-        [ids, opts?.reason ?? null, rootStatuses, ...(owner ? jobOwnerParams(owner) : [])]
-      );
-      if (rows.length === 0) return [];
-
-      // v0.15: emit child_done(outcome='cancelled') for every cancelled row
-      // that had a parent. Without this, an aggregator waiting for N
-      // child_done messages hangs forever when a child is cancelled (codex
-      // iteration 3). Also unblock any aggregator parents whose last
-      // non-terminal child we just cancelled.
-      const parentIds = new Set<number>();
-      for (const r of rows) {
-        const childId = r.id as number;
-        const parentJobId = r.parent_job_id as number | null;
-        const name = r.name as string;
-        // Skip the root if it's the caller's cancel target AND has no parent.
-        // Descendants whose parent got cancelled in the same sweep still
-        // benefit from the inbox message — their parent exits waiting-children
-        // via the resolve sweep below even though the parent is itself
-        // cancelled (EXISTS guard on inbox INSERT handles it).
-        if (parentJobId == null) continue;
-        parentIds.add(parentJobId);
-        const childDone: ChildDoneMessage = {
-          type: 'child_done',
-          child_id: childId,
-          job_name: name,
-          result: null,
-          outcome: 'cancelled',
-          error: 'cancelled',
-        };
-        await tx.executeRaw(
-          `INSERT INTO minion_inbox (job_id, sender, payload)
-           SELECT $1, 'minions', $2::jsonb
-           WHERE EXISTS (
-             SELECT 1 FROM minion_jobs
-             WHERE id = $1 AND status NOT IN ('completed','failed','dead','cancelled')
-           )`,
-          [parentJobId, childDone]
-        );
-      }
-
-      // Resolve any non-cancelled aggregator parents sitting on
-      // waiting-children whose last open child we just cancelled.
-      for (const parentId of parentIds) {
-        await tx.executeRaw(
-          `UPDATE minion_jobs SET status = 'waiting', started_at = NULL, updated_at = now()
-           WHERE id = $1 AND status = 'waiting-children'
-             AND NOT EXISTS (
-               SELECT 1 FROM minion_jobs
-               WHERE parent_job_id = $1
-                 AND status NOT IN ('completed', 'failed', 'dead', 'cancelled')
-             )`,
-          [parentId]
-        );
-      }
-
-      return rows.map(rowToMinionJob);
-    });
+    // The member (engine-sql/jobs-queue.ts) also posts child_done(outcome='cancelled') to every live parent of a
+    // cancelled row, so an aggregator waiting for N child_done messages never hangs, and wakes an aggregator parent
+    // whose last open child it cancelled.
+    const rows = await this.engine.cancelJobs(ids, { reason: opts?.reason ?? null, rootStatuses: opts?.rootStatuses ?? null, owner: owner ?? null });
+    return rows.map(rowToMinionJob);
   }
 
   /**
@@ -1744,14 +1663,8 @@ export class MinionQueue {
   /** Pause a waiting or active job. For active jobs, clears the lock so the worker's
    *  AbortController fires and the handler stops gracefully. */
   async pauseJob(id: number): Promise<MinionJob | null> {
-    const rows = await this.engine.executeRaw<Record<string, unknown>>(
-      `UPDATE minion_jobs SET status = 'paused',
-        lock_token = NULL, lock_until = NULL, updated_at = now()
-       WHERE id = $1 AND status IN ('waiting', 'active', 'delayed')
-       RETURNING *`,
-      [id]
-    );
-    return rows.length > 0 ? rowToMinionJob(rows[0]) : null;
+    const row = await this.engine.pauseJob(id);
+    return row ? rowToMinionJob(row) : null;
   }
 
   /** Resume a paused job back to waiting. */
@@ -1759,14 +1672,8 @@ export class MinionQueue {
     const prior = await this.getJob(id);
     if (!prior) return null;
     await authorizeJobExecution(this.engine, prior);
-    const rows = await this.engine.executeRaw<Record<string, unknown>>(
-      `UPDATE minion_jobs SET status = 'waiting',
-        lock_token = NULL, lock_until = NULL, updated_at = now()
-       WHERE id = $1 AND status = 'paused'
-       RETURNING *`,
-      [id]
-    );
-    return rows.length > 0 ? rowToMinionJob(rows[0]) : null;
+    const row = await this.engine.resumeJob(id);
+    return row ? rowToMinionJob(row) : null;
   }
 
   /** Send a message to a job's inbox. Sender must be the parent job or 'admin'. */

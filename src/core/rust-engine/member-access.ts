@@ -500,7 +500,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'pruneSatisfiedWantedMarkers',
   'recordNotifierSyncerHost',
   'admitJob',
-  'promoteDelayedJobs', 'deleteTerminalJob', 'claimNextJob', 'renewJobLease', 'completeJob', 'failJob',
+  'promoteDelayedJobs', 'deleteTerminalJob', 'claimNextJob', 'renewJobLease', 'completeJob', 'failJob', 'cancelJobs', 'pauseJob', 'resumeJob',
   'insertAccessToken',
   'revokeAccessTokensNamed',
   'revokeAccessToken',

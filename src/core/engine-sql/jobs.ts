@@ -398,7 +398,7 @@ export async function renewJobLease(direct: Direct, id: number, lockToken: strin
 }
 
 /** Posts `child_done` into a parent's inbox unless the parent is gone or finished. */
-const CHILD_DONE_SQL = `INSERT INTO minion_inbox (job_id, sender, payload)
+export const CHILD_DONE_SQL = `INSERT INTO minion_inbox (job_id, sender, payload)
            SELECT $1, 'minions', $2::jsonb
            WHERE EXISTS (
              SELECT 1 FROM minion_jobs
@@ -406,7 +406,7 @@ const CHILD_DONE_SQL = `INSERT INTO minion_inbox (job_id, sender, payload)
            )`;
 
 /** Flips a `waiting-children` parent to `waiting` once every child is in a terminal state. */
-const RESOLVE_PARENT_SQL = `UPDATE minion_jobs SET status = 'waiting', started_at = NULL, updated_at = now()
+export const RESOLVE_PARENT_SQL = `UPDATE minion_jobs SET status = 'waiting', started_at = NULL, updated_at = now()
            WHERE id = $1 AND status = 'waiting-children'
              AND NOT EXISTS (
                SELECT 1 FROM minion_jobs

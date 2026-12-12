@@ -907,6 +907,9 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   renewJobLease: 'getJob for that id; a renewal only extends the lease its token holds, so running it again is safe',
   completeJob: 'getJob for that id; a second completion with the same token answers null and changes nothing',
   failJob: 'getJob for that id; a second failure with the same token answers null and changes nothing',
+  cancelJobs: 'getJob for each id; a cancelled job stays cancelled and a second cancel returns no row for it',
+  pauseJob: 'getJob for that id; a paused job reads paused and a second pause answers null',
+  resumeJob: 'getJob for that id; a resumed job reads waiting and a second resume answers null',
   pruneChronicleReservations: 'nothing: it deletes only reservations older than 48 hours, so running it again deletes nothing more',
 
   bumpPageRetrievals: 'getPage for each affected page; retrieval counts are additive, so do not repeat an uncertain increment',

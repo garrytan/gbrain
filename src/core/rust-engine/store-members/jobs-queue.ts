@@ -5,6 +5,7 @@
  * ISO strings and come back as `Date`s, as PGLite returns them.
  */
 import type { ClaimJobSpec, JobRow } from '../../engine-sql/jobs.ts';
+import type { CancelJobsSpec } from '../../engine-sql/jobs-queue.ts';
 import { WATCHDOG_SUSPECT_MARK } from '../../minions/watchdog-attribution.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { minionJobRow } from '../store-codec.ts';
@@ -24,6 +25,17 @@ export const hasOverdueWatchdogSuspect: StoreMember<[queue: string, names: reado
 };
 
 export const deleteTerminalJob: StoreMember<[id: number], boolean> = (brain, id) => call('deleteTerminalJob', () => brain.deleteTerminalJob(id));
+
+/** The store orders the cancelled rows by id; the SQL statement returns them in update order. */
+export const cancelJobs: StoreMember<[ids: readonly number[], spec?: CancelJobsSpec], JobRow[]> = async (brain, ids, spec) => {
+  if (ids.length === 0) return [];
+  const opts = { reason: spec?.reason ?? null, rootStatuses: spec?.rootStatuses ? [...spec.rootStatuses] : null, owner: spec?.owner ?? null };
+  return (await call<JobRow[]>('cancelJobs', () => brain.cancelJobs([...ids], opts))).map(r => jobRow(r)!);
+};
+
+export const pauseJob: StoreMember<[id: number], JobRow | null> = async (brain, id) => jobRow(await call('pauseJob', () => brain.pauseJob(id)));
+
+export const resumeJob: StoreMember<[id: number], JobRow | null> = async (brain, id) => jobRow(await call('resumeJob', () => brain.resumeJob(id)));
 
 export const getJob: StoreMember<[id: number], JobRow | null> = async (brain, id) => jobRow(await call('getJob', () => brain.getJob(id)));
 

@@ -11,7 +11,8 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { WATCHDOG_SUSPECT_MARK } from '../minions/watchdog-attribution.ts';
-import { overdueSuspectSql, type JobRow } from './jobs.ts';
+import { jobOwnedSql, jobOwnerParams, type ChildDoneMessage, type JobOwner } from '../minions/types.ts';
+import { CHILD_DONE_SQL, RESOLVE_PARENT_SQL, overdueSuspectSql, type JobRow } from './jobs.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -66,4 +67,92 @@ export async function deleteTerminalJob(tx: Raw, id: number): Promise<boolean> {
     [id]
   );
   return rows.length > 0;
+}
+
+/** `cancelJobs` options; each is optional. */
+export interface CancelJobsSpec {
+  /** Written to `error_text` of the requested roots only (an existing text is kept when null). */
+  reason?: string | null;
+  /** Cancel a root only while it is in one of these statuses, re-checked inside the statement. */
+  rootStatuses?: readonly string[] | null;
+  /** Cancel only roots this caller owns (`jobOwnedSql`); descendants of an owned root cascade regardless. */
+  owner?: JobOwner | null;
+}
+
+/**
+ * Cancels every live root in `ids` and its descendants (to depth 100) in the caller's transaction, then posts each
+ * cancelled child's `child_done` (outcome and error 'cancelled') to its live parent and wakes a `waiting-children`
+ * parent with no open child left. Returns the cancelled rows.
+ */
+export async function cancelJobs(tx: Raw, ids: readonly number[], spec: CancelJobsSpec = {}): Promise<JobRow[]> {
+  if (ids.length === 0) return [];
+  const owner = spec.owner ?? null;
+  const rows = await tx.executeRaw<JobRow>(
+    `WITH RECURSIVE descendants AS (
+          SELECT id, 0 AS d FROM minion_jobs
+           WHERE id = ANY($1::int[])
+             AND ($3::text[] IS NULL OR status = ANY($3::text[]))
+             ${owner ? `AND ${jobOwnedSql(4)}` : ''}
+          UNION ALL
+          SELECT m.id, descendants.d + 1
+            FROM minion_jobs m
+            JOIN descendants ON m.parent_job_id = descendants.id
+            WHERE descendants.d < 100
+        )
+        UPDATE minion_jobs SET
+          status = 'cancelled',
+          lock_token = NULL,
+          lock_until = NULL,
+          -- Reason stamps ROOT ids only: a descendant is bookkeeping-cancelled
+          -- because its parent went away, not because IT hit the caller's
+          -- reason (e.g. a waiting-TTL child would otherwise carry a factually
+          -- false 'waited > Nh' text AND inflate the LIKE-prefix stats the
+          -- alerting surfaces count).
+          error_text = CASE WHEN id = ANY($1::int[]) THEN COALESCE($2, error_text) ELSE error_text END,
+          finished_at = now(),
+          updated_at = now()
+         WHERE id IN (SELECT id FROM descendants)
+           AND status IN ('waiting','active','delayed','waiting-children','paused')
+         RETURNING *`,
+    [[...ids], spec.reason ?? null, spec.rootStatuses ? [...spec.rootStatuses] : null, ...(owner ? jobOwnerParams(owner) : [])]
+  );
+  if (rows.length === 0) return [];
+  // A child whose parent was cancelled in the same statement still posts: the EXISTS guard in CHILD_DONE_SQL skips a
+  // finished parent, and the wake below only moves a parent still in waiting-children.
+  const parentIds = new Set<number>();
+  for (const r of rows) {
+    const parentJobId = r.parent_job_id as number | null;
+    if (parentJobId == null) continue;
+    parentIds.add(parentJobId);
+    const childDone: ChildDoneMessage = {
+      type: 'child_done', child_id: r.id as number, job_name: r.name as string, result: null, outcome: 'cancelled', error: 'cancelled',
+    };
+    await tx.executeRaw(CHILD_DONE_SQL, [parentJobId, childDone]);
+  }
+  for (const parentId of parentIds) await tx.executeRaw(RESOLVE_PARENT_SQL, [parentId]);
+  return rows;
+}
+
+/** Pauses a waiting, active or delayed job, clearing its lock so an active handler's lease renewal fails; null otherwise. */
+export async function pauseJob(tx: Raw, id: number): Promise<JobRow | null> {
+  const rows = await tx.executeRaw<JobRow>(
+    `UPDATE minion_jobs SET status = 'paused',
+        lock_token = NULL, lock_until = NULL, updated_at = now()
+       WHERE id = $1 AND status IN ('waiting', 'active', 'delayed')
+       RETURNING *`,
+    [id]
+  );
+  return rows[0] ?? null;
+}
+
+/** Returns a paused job to `waiting`; null when it is not paused. The queue authorizes the job first. */
+export async function resumeJob(tx: Raw, id: number): Promise<JobRow | null> {
+  const rows = await tx.executeRaw<JobRow>(
+    `UPDATE minion_jobs SET status = 'waiting',
+        lock_token = NULL, lock_until = NULL, updated_at = now()
+       WHERE id = $1 AND status = 'paused'
+       RETURNING *`,
+    [id]
+  );
+  return rows[0] ?? null;
 }

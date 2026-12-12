@@ -409,7 +409,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // jobs_queue: the queue members a worker and `gbrain jobs smoke` reach beyond admission (engine-sql/jobs-queue.ts, jobs.ts)
   jobs_queue: [
     'listUnreviewedJobs', 'promoteDelayedJobs', 'hasOverdueWatchdogSuspect', 'deleteTerminalJob', 'getJob', 'claimNextJob',
-    'renewJobLease', 'completeJob', 'failJob',
+    'renewJobLease', 'completeJob', 'failJob', 'cancelJobs', 'pauseJob', 'resumeJob',
   ],
   // trust_tier_reads: the stamped-tier reads of core memory, the trust scan, belief history and page history (engine-sql/trust-tier-reads.ts)
   trust_tier_reads: ['pageAwaitsRederive', 'readCursorEdition', 'readPageVersionEdition', 'listAmendmentsNotApplied', 'pickValidTimeEdition', 'listValidTimeIdentities', 'lockLivePagesByKey', 'listPageTrustTiersByKey', 'listPageRefsByIds', 'listVisibleBeliefLifetimes', 'readBeliefHistoryRows', 'readTrustScanCeilings', 'listClaimPendingSourceIds', 'writeTrustScanCursor', 'readTrustScanCursor', 'countUnscannedTrustRows', 'listTrustScanRows', 'listCorePageRows', 'listVersionTrustTiers', 'listVersionReasonWriters'],

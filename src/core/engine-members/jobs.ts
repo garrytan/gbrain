@@ -1,5 +1,6 @@
 import type {OauthClientInsert,OauthClientPatch,OauthClientPatchGuard,OauthClientPatched} from '../engine-sql/oauth-clients.ts';
 import type { AdmitJobPolicy, AdmitJobResult, AdmitJobSpec, ClaimJobSpec, JobRow } from '../engine-sql/jobs.ts';
+import type { CancelJobsSpec } from '../engine-sql/jobs-queue.ts';
 import type * as JobsWake from '../engine-sql/jobs-wake.ts';
 
 import type { OauthClientRow } from '../engine-sql/oauth-clients.ts';
@@ -22,6 +23,12 @@ export interface JobsMembers {
   hasOverdueWatchdogSuspect(queue: string, names: readonly string[], waitMs: number): Promise<boolean>;
   /** Deletes a job in a terminal status; false when it is live or gone. */
   deleteTerminalJob(id: number): Promise<boolean>;
+  /** Cancels the live roots in `ids` and their descendants in one transaction, notifying and waking their parents. */
+  cancelJobs(ids: readonly number[], spec?: CancelJobsSpec): Promise<JobRow[]>;
+  /** Pauses a waiting, active or delayed job and clears its lock; null otherwise. */
+  pauseJob(id: number): Promise<JobRow | null>;
+  /** Returns a paused job to waiting; null when it is not paused. */
+  resumeJob(id: number): Promise<JobRow | null>;
   // The worker's job lifecycle (engine-sql/jobs.ts). Rows come back raw; the queue maps them with `rowToMinionJob`.
   /** One job by id, or null. */
   getJob(id: number): Promise<JobRow | null>;
