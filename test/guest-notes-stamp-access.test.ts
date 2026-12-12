@@ -46,7 +46,7 @@ let writer = '';
 const provider = () => new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
 const verify = async (who: string) => await provider().verifyAccessToken(tokens[who]!.token) as unknown as AuthInfo;
 
-type Who = 'local' | 'owner' | 'bob' | 'carol' | 'dave';
+type Who = 'local' | 'owner' | 'bob' | 'bob-floor' | 'carol' | 'dave';
 async function call(who: Who, op: string, args: Record<string, unknown>, sourceId = PLAIN) {
   const opts = who === 'local'
     ? { remote: false, sourceId }
@@ -108,6 +108,7 @@ beforeAll(async () => {
   await mint('bob', [SRC], { member: 'bob-example' });
   await mint('carol', [PLAIN], { member: 'carol-example' });
   await mint('dave', [SRC, PLAIN], { member: 'dave-example' });
+  await mint('bob-floor', [], { member: 'bob-example' });
   await changeGuestWriters(engine, SRC, { add: ['legacy_token:' + tokens.broker!.id] });
   await guestPut(GUEST, SENDER);
   await guestPut(GONE, SENDER);
@@ -170,7 +171,10 @@ describe('guest marks reach only callers who can read the note', () => {
       for (const s of found) expect(s.guest).toMatchObject({ sender: SENDER, group: 'team-a', audience_member: 'member:bob-example', writer });
     }
     expect(stamps((await call('local', 'get_page', { slug: HOST })).text).map(s => s.guest.writer)).toEqual([writer]);
-    expect(stamps((await preview('bob-example', 'get_raw_data', { slug: HOST })).text).map(s => s.at).sort()).toEqual([GONE, GUEST, String(ids[GUEST])].sort());
+    // A --as preview reads its member's own source floor, as a key bound to that member with no source grant does: bob's
+    // floor does not hold the guest source, so the preview shows no mark, and that key shows none either.
+    expect(stamps((await preview('bob-example', 'get_raw_data', { slug: HOST })).text)).toEqual([]);
+    expect(stamps((await call('bob-floor', 'get_raw_data', { slug: HOST })).text)).toEqual([]);
   });
 
   test("(g) a result the stamp cannot copy refuses the read and leaves the handler's own object unmarked", async () => {
