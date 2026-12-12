@@ -6,6 +6,7 @@ import { assertCallerSnapshotLive } from '../persistence/authority.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { enforceBoundClientOpAllowList, enforceClientSlugFence, enforceSubagentSlugFence, normalizeSlugPrefix, parseSourceIdParam, readPolicyOpts, resolveRequestedScope } from './context.ts';
 import { hasScope } from '../scope.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { publicWriteReceipt, isWriteErrorCode } from '../persistence/types.ts';
@@ -111,7 +112,7 @@ async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation,
  * writer registration owns (local writers stay isolated from each other). Every other caller is unchanged.
  */
 async function hostOperatorReceipt(ctx: OperationContext, access: ReceiptAccess, requestId: string): Promise<WriteRequest | null> {
-  if (ctx.remote !== false || ctx.auth || ctx.viaSubagent === true || access.principal.kind !== 'local_cli') return null;
+  if (appliesHiddenCitationPolicy(ctx) || ctx.auth || ctx.viaSubagent === true || access.principal.kind !== 'local_cli') return null;
   const { currentVerifiedLocalWriter } = await import('../persistence/identity.ts');
   if (currentVerifiedLocalWriter()?.remote) return null;
   const rows = await ctx.engine.readWriteRequestsByRequestId(requestId);
@@ -160,9 +161,9 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
   const checkpoint = row.error_code === CHECKPOINT_VALIDATION_TIMEOUT ? await checkpointTimeoutHint(ctx.engine, { requestId: row.request_id, sourceId: row.source_id,
     processingOptions: intent?.processingOptions, syncOptions: intent?.syncOptions, repoPath: intent?.repoPath }) : null;
   // #5929: a trusted local reader learns when the owner that ran the attempt is on another build.
-  const mismatch = ctx.remote === false ? (await import('../persistence/publication-failure.ts')).ownerBuildMismatch(row.error_detail, (await import('../../version.ts')).VERSION) : null;
+  const mismatch = !appliesHiddenCitationPolicy(ctx) ? (await import('../persistence/publication-failure.ts')).ownerBuildMismatch(row.error_detail, (await import('../../version.ts')).VERSION) : null;
   // Only a trusted local reader sees a stored withdrawal's detail; a remote reader gets the receipt without it.
-  const withdrawn = ctx.remote === false ? (await import('../facts/withdrawal.ts')).withdrawnFromDetail(row.error_detail) : undefined;
+  const withdrawn = !appliesHiddenCitationPolicy(ctx) ? (await import('../facts/withdrawal.ts')).withdrawnFromDetail(row.error_detail) : undefined;
   const diagnostic = isWriteErrorCode(row.error_code) ? writeFailureDiagnostic(row.error_code, row.error_message) : null;
   // #6650: the classification the receipt's own columns support, with the structured next step (verify is read-only).
   const terminal = isTerminalOrRecovering(row) ? (await import('../persistence/terminal-classify.ts')).classifyTerminal({ request_id: row.request_id, source_id: row.source_id,
@@ -193,13 +194,13 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
   const revisionFix = revisionHint ? { ...renderAction(revisionHint.fix, render), ...(revisionHint.fix.mcp ? { mcp: revisionHint.fix.mcp } : {}) } : null;
   return {
     ...receipt,
-    ...(ctx.remote !== false && outcome ? { outcome: await quotedOutcome(outcome, String(row.slug ?? '')) } : settled ? { outcome } : {}),
+    ...(appliesHiddenCitationPolicy(ctx) && outcome ? { outcome: await quotedOutcome(outcome, String(row.slug ?? '')) } : settled ? { outcome } : {}),
     ...(danglingLinks ? { dangling_links: danglingLinks } : {}),
     operation: row.operation, source_id: row.source_id, slug: row.slug,
     ...await liveSearchable(ctx, { request_id: row.request_id, state: row.state, source_id: row.source_id, slug: row.slug, searchable: row.outcome?.searchable }),
     ...(mismatch ? { owner_build: mismatch } : {}),
     // #7112: the owner-side detail (an owner exception's class, errno, frame, redacted database error text and statement) for a trusted local reader only.
-    ...(ctx.remote === false && row.error_detail ? { error_detail: row.error_detail } : {}),
+    ...(!appliesHiddenCitationPolicy(ctx) && row.error_detail ? { error_detail: row.error_detail } : {}),
     ...(diagnostic ? { write_error: row.error_code, write_error_message: diagnostic.message, write_error_reason: diagnostic.reason, suggestion: diagnostic.suggestion } : {}),
     ...(terminal ? { diagnosis: { category: terminal.category, public_category: terminal.public_category, code: terminal.code, class: terminal.class, safe_actions: terminal.safe_actions, needs_human: terminal.needs_human,
       ...(terminal.human_reason ? { human_reason: terminal.human_reason } : {}), escalate: terminal.escalate, historical: terminal.historical,
