@@ -501,21 +501,36 @@ fn offset_form(options: &VectorSearchOptions) -> OffsetForm {
 }
 
 /// How Postgres reads the text JavaScript gives a number as the integer type `kind` (bounds `min..=max`): `Ok` for
-/// the value, else the refusal it raises (`invalid input syntax`, or `out of range` for a whole number past the type).
+/// the value, else the refusal it raises. Postgres reads the digits until the value overflows the type and only then
+/// looks at what follows, so a whole part past the type is `out of range` even when a fraction trails it, and text that
+/// is not digits (`1e+21`, `Infinity`) or has a fraction that fits is `invalid input syntax`.
 fn integer_text(value: f64, kind: &str, min: i128, max: i128) -> Result<i128> {
     let text = js_number(value);
-    let digits = text.strip_prefix('-').unwrap_or(&text);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.as_str()),
+    };
+    let whole_len = unsigned.bytes().take_while(u8::is_ascii_digit).count();
+    let out_of_range =
+        || StoreError::invalid(format!("value \"{text}\" is out of range for type {kind}"));
+    if whole_len == 0 {
         return Err(StoreError::invalid(format!(
             "invalid input syntax for type {kind}: \"{text}\""
         )));
     }
-    match text.parse::<i128>() {
-        Ok(n) if (min..=max).contains(&n) => Ok(n),
-        _ => Err(StoreError::invalid(format!(
-            "value \"{text}\" is out of range for type {kind}"
-        ))),
+    // JavaScript prints at most 21 digits before it switches to an exponent, so the whole part fits an i128.
+    let whole = unsigned[..whole_len]
+        .parse::<i128>()
+        .map(|n| if negative { -n } else { n })
+        .ok()
+        .filter(|n| (min..=max).contains(n))
+        .ok_or_else(out_of_range)?;
+    if whole_len < unsigned.len() {
+        return Err(StoreError::invalid(format!(
+            "invalid input syntax for type {kind}: \"{text}\""
+        )));
     }
+    Ok(whole)
 }
 
 /// The offset as a row count, after the checks the SQL statement makes, in the order it makes them. The statement is
