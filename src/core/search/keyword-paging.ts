@@ -238,24 +238,28 @@ export function keywordCountMeta(count: KeywordCount, shownThrough: number, enti
   return { meta: { keyword_total: count.total, keyword_truncated: count.capped || count.total > shownThrough, ...(count.capped ? { keyword_total_capped: true } : {}), ...(entityResolved ? { query_entity_resolved: true } : {}), ...(unlisted.length ? { keyword_unlisted_filters: unlisted } : {}) } };
 }
 
+/** The read stopped at its bound with matches left unread: continue after `after`, the last row read; `passed` visible rows lie before it. */
+interface ReadBound { after: KeywordPageAfter; passed: number }
+
 /**
  * The rows `visible` keeps, read past the ones it drops until limit + 1 remain or the matches end, so
  * `truncated`, `shown_to` and `next` count only rows the caller may see; an offset skips visible rows. Stops after
- * KEYWORD_COUNT_CAP rows read.
+ * KEYWORD_COUNT_CAP rows read; that stop is not the end of the matches, so it comes back as `bound`, the position to continue from.
  */
 async function readVisibleRows(engine: BrainEngine, queryText: string, opts: SearchOpts, paging: SearchPaging, limit: number,
-  visible: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<SearchResult[]> {
+  visible: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<{ rows: SearchResult[]; bound?: ReadBound }> {
   const skip = paging.cursor ? 0 : paging.offset, want = skip + limit + 1, out: SearchResult[] = [];
   let after: KeywordPageAfter | undefined = paging.cursor ?? undefined;
-  for (let read = 0; out.length < want && read < KEYWORD_COUNT_CAP;) {
+  for (let read = 0; out.length < want;) {
     const batch = await engine.searchKeywordPages(queryText, opts, { limit: want, ...(after ? { after } : { offset: 0 }) });
     read += batch.length;
     out.push(...await visible(batch));
     const last = batch[batch.length - 1];
     if (batch.length < want || !last) break;
     after = { score: last.score, page_id: last.page_id };
+    if (read >= KEYWORD_COUNT_CAP && out.length < want) return { rows: out.slice(skip), bound: { after, passed: Math.min(skip, out.length) } };
   }
-  return out.slice(skip);
+  return { rows: out.slice(skip) };
 }
 
 export interface KeywordPage {
@@ -275,22 +279,25 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
   const queryText = String(p.query);
   let bound: DegradedStageEntry | undefined;
   const rowsRead = (visible ? readVisibleRows(engine, queryText, opts, paging, limit, visible)
-    : engine.searchKeywordPages(queryText, opts, { limit: limit + 1, ...(paging.cursor ? { after: paging.cursor } : { offset: paging.offset }) }))
-    .catch((e: unknown): SearchResult[] => {
+    : engine.searchKeywordPages(queryText, opts, { limit: limit + 1, ...(paging.cursor ? { after: paging.cursor } : { offset: paging.offset }) }).then(rows => ({ rows } as { rows: SearchResult[]; bound?: ReadBound })))
+    .catch((e: unknown): { rows: SearchResult[]; bound?: ReadBound } => {
       if (!hasCJK(queryText) || !isTimeout(e)) throw e;
       bound = { stage: 'keyword_candidates_incomplete', reason: 'timeout' };
-      return [];
+      return { rows: [] };
     });
-  const [probe, count] = await Promise.all([rowsRead, visible ? null : countKeywordMatches(engine, queryText, opts, KEYWORD_COUNT_TIMEOUT_MS, rowsRead)]);
-  const rows = probe.slice(0, limit);
+  const [read, count] = await Promise.all([rowsRead, visible ? null : countKeywordMatches(engine, queryText, opts, KEYWORD_COUNT_TIMEOUT_MS, rowsRead)]);
+  const probe = read.rows, rows = probe.slice(0, limit);
   const start = paging.cursor ? paging.cursor.shown : paging.offset;
-  const truncated = probe.length > limit;
+  const truncated = probe.length > limit || read.bound !== undefined;
   const last = rows[rows.length - 1];
   let next: Record<string, unknown> | undefined;
-  if (truncated && last) {
+  if (truncated && (last || read.bound)) {
     next = { query: queryText, match: 'keyword' };
     for (const key of CARRIED_PARAMS) if (p[key] !== undefined) next[key] = p[key];
-    next.cursor = encodeCursor({ score: last.score, page_id: last.page_id }, start + rows.length, p, names);
+    // Past the limit the cursor stands on the last row shown; at the read bound it stands on the last row read, so the next page reads on from there.
+    next.cursor = read.bound
+      ? encodeCursor(read.bound.after, (paging.cursor ? start : read.bound.passed) + rows.length, p, names)
+      : encodeCursor({ score: last!.score, page_id: last!.page_id }, start + rows.length, p, names);
   }
   const counted = !count || 'unavailable' in count ? null : count;
   const degraded = counted || !count ? undefined : keywordCountMeta(count, 0).degraded;
