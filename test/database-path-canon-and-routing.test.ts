@@ -872,7 +872,7 @@ describe('re-init path retention and tilde escape hatch (A2)', () => {
     expect(readJsonFile<{ database_path: string }>(cfgPath).database_path).toBe(customDb);
     const combinedOutput = `${reinitRes.stdout}\n${reinitRes.stderr}`;
     expect(combinedOutput).toContain(customDb);
-    expect(combinedOutput).toContain('--path ~/.gbrain/brain.pglite');
+    expect(combinedOutput).toContain(`--path ${join(home, '.gbrain', 'brain.pglite')}`);
 
     const readAfterReinit = await runCli(['get', 'notes/retained-a2', '--include-content', '--json'], {
       home,
@@ -965,5 +965,82 @@ describe('re-init path retention and tilde escape hatch (A2)', () => {
     }, 'http');
     expect(httpHeadline).not.toContain('/secret/home');
     expect(httpHeadline).not.toContain('./secret-rel.pglite');
+  }, 120_000);
+
+  test('round-2 review hardening: trailing-space POSIX paths, pglite+leftover url, pglite-repair/migrate-graduation guards, mount engine-status probe, and distinct GBRAIN_HOME hint', async () => {
+    // 1. Trailing-space POSIX absolute paths are preserved verbatim (trim only rejects blank input).
+    expect(canonicalizeDatabasePath('/tmp/my brain ', { platform: 'linux' })).toBe('/tmp/my brain ');
+    expect(() => canonicalizeDatabasePath('   ', { platform: 'linux' })).toThrow();
+
+    // 2. Explicit engine: 'pglite' with a leftover database_url in config.json STILL enforces database_path validation.
+    const staleUrlHome = makeTempDir('gbrain-r2-stale-url-');
+    const workDir = makeTempDir('gbrain-r2-cwd-');
+    mkdirSync(join(staleUrlHome, '.gbrain'), { recursive: true });
+    writeFileSync(join(staleUrlHome, '.gbrain', 'config.json'), JSON.stringify({
+      engine: 'pglite',
+      database_path: './legacy-stale.pglite',
+      database_url: 'postgres://localhost:5432/leftover',
+    }));
+    const existingStore = join(workDir, 'legacy-stale.pglite');
+    mkdirSync(existingStore, { recursive: true });
+    writeFileSync(join(existingStore, 'marker.txt'), 'keep');
+    const reinitStale = await runCli(['reinit-pglite', '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--yes', '--json'], { home: staleUrlHome, cwd: workDir });
+    expect(reinitStale.exitCode).toBe(3);
+    expect(reinitStale.stdout + reinitStale.stderr).toContain('database_path_relative');
+    expect(existsSync(join(existingStore, 'marker.txt'))).toBe(true);
+    expect(existsSync(existingStore + '.bak')).toBe(false);
+    const docStale = await runCli(['doctor', '--only', 'database_path_relative', '--json'], { home: staleUrlHome, cwd: workDir });
+    const docStaleReport = JSON.parse(docStale.stdout) as { checks: Array<{ name: string; status: string }> };
+    expect(docStaleReport.checks.find(c => c.name === 'database_path_relative')?.status).toBe('fail');
+
+    // 3. pglite-repair (without --path) and migrate --to postgres --plan refuse legacy relative database_path before touching CWD.
+    const relHome = makeTempDir('gbrain-r2-rel-');
+    const relCwd = makeTempDir('gbrain-r2-rel-cwd-');
+    mkdirSync(join(relHome, '.gbrain'), { recursive: true });
+    writeFileSync(join(relHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: './cwd-target.pglite' }));
+    const repairRefuse = await runCli(['pglite-repair', '--dry-run', '--json'], { home: relHome, cwd: relCwd });
+    expect(repairRefuse.exitCode).toBe(1);
+    expect(repairRefuse.stdout + repairRefuse.stderr).toContain('database_path_relative');
+    expect(existsSync(join(relCwd, 'cwd-target.pglite'))).toBe(false);
+    const migRefuse = await runCli(['migrate', '--to', 'postgres', '--plan', '--url', 'postgres://localhost:5432/unused', '--json'], { home: relHome, cwd: relCwd });
+    expect(migRefuse.exitCode).not.toBe(0);
+    expect(migRefuse.stdout + migRefuse.stderr).toContain('database_path_relative');
+    expect(existsSync(join(relCwd, 'cwd-target.pglite'))).toBe(false);
+
+    // 4. engine status --brain <mount> --probe names the mount in mounts.json (never host config.json).
+    const mountHome = makeTempDir('gbrain-r2-mount-');
+    const mountDir = makeTempDir('gbrain-r2-mount-dir-');
+    mkdirSync(join(mountHome, '.gbrain'), { recursive: true });
+    writeFileSync(join(mountHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(mountHome, '.gbrain', 'brain.pglite') }));
+    writeJsonFile(join(mountHome, '.gbrain', 'mounts.json'), {
+      version: 1,
+      mounts: [{ id: 'side', path: mountDir, engine: 'pglite', database_path: './rel-mount.pglite', enabled: true }],
+    });
+    const statusProbe = await runCli(['engine', 'status', '--probe', '--json'], { home: mountHome, cwd: relCwd, env: { GBRAIN_BRAIN_ID: 'side' } });
+    expect(statusProbe.exitCode).toBe(1);
+    const probeDoc = JSON.parse(statusProbe.stdout) as { probe?: { ok: boolean; note?: string; refusal?: { code: string; message: string } } };
+    expect(probeDoc.probe?.ok).toBe(false);
+    expect(probeDoc.probe?.refusal?.code).toBe('database_path_relative');
+    expect(probeDoc.probe?.refusal?.message).toContain('mount "side"');
+    expect(probeDoc.probe?.refusal?.message).not.toContain('config.json');
+
+    // 5. Distinct GBRAIN_HOME vs HOME prints the effective GBRAIN_HOME default path (never ~/.gbrain/brain.pglite).
+    const osHome = makeTempDir('gbrain-r2-oshome-');
+    const customGbrainHome = makeTempDir('gbrain-r2-gbrainhome-');
+    const customDb = join(customGbrainHome, 'alt-store.pglite');
+    const initA = await runCli(['init', '--pglite', '--no-embedding', '--non-interactive', '--path', customDb], {
+      home: osHome,
+      cwd: workDir,
+      env: { GBRAIN_HOME: customGbrainHome },
+    });
+    expect(initA.exitCode).toBe(0);
+    const initB = await runCli(['init', '--pglite', '--no-embedding', '--non-interactive'], {
+      home: osHome,
+      cwd: workDir,
+      env: { GBRAIN_HOME: customGbrainHome },
+    });
+    expect(initB.exitCode).toBe(0);
+    expect(initB.stderr).toContain(join(customGbrainHome, '.gbrain', 'brain.pglite'));
+    expect(initB.stderr).not.toContain('~/.gbrain/brain.pglite');
   }, 120_000);
 });

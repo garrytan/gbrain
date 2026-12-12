@@ -61,10 +61,13 @@ export async function preflightPgliteRestoreCompat(engine: BrainEngine, compat: 
     if (missing.length) pgliteRestoreUnsupported(opts, reason, missing);
   }
   requireSchema('schema_below_floor', CORE);
+  if (compat.hasTable('persistence_brain') && !compat.hasTable('shared_skill_state')) {
+    pgliteRestoreUnsupported(opts, 'schema_below_floor', ['shared_skill_state']);
+  }
   if (compat.hasTable('shared_skill_state')) {
     const missing: string[] = [];
     for (const col of ['execution_token', 'claim_expires_at']) if (!compat.hasCol('persistence_requests', col)) missing.push(`persistence_requests.${col}`);
-    for (const col of ['error_code', 'updated_at']) if (!compat.hasCol('persistence_effects', col)) missing.push(`persistence_effects.${col}`);
+    for (const col of ['state', 'execution_token', 'claim_expires_at', 'error_code', 'updated_at']) if (!compat.hasCol('persistence_effects', col)) missing.push(`persistence_effects.${col}`);
     if (missing.length) pgliteRestoreUnsupported(opts, 'pending_effects_true_up_incompatible', missing);
   }
   const work = await restoreWork(engine, compat);

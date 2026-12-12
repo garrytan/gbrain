@@ -459,11 +459,16 @@ describe('source default & attach archive guard (K2)', () => {
     const { home, cwd } = cloneSeededBrain();
     const dryRes = await runCli(['sources', 'archive', '--dry-run', 'beta', '--json'], { home, cwd });
     expect(dryRes.exitCode).toBe(0);
-    const dryDoc = JSON.parse(dryRes.stdout) as { id: string; dry_run: boolean; archived: boolean; notices?: Array<{ code: string }> };
+    const dryDoc = JSON.parse(dryRes.stdout) as { id: string; dry_run: boolean; archived: boolean; warning?: string; notices?: Array<{ code: string }> };
     expect(dryDoc.id).toBe('beta');
     expect(dryDoc.dry_run).toBe(true);
     expect(dryDoc.archived).toBe(false);
-    expect(dryDoc.notices?.some(n => n.code === 'active_default_archived')).toBe(true);
+    expect(dryDoc.warning).toContain('Would archive active default source "beta"');
+    expect(dryDoc.notices).toBeUndefined();
+    // Already-archived source dry-run reports an idempotent no-op.
+    const dryArchived = await runCli(['sources', 'archive', '--dry-run', 'old', '--json'], { home, cwd });
+    expect(dryArchived.exitCode).toBe(0);
+    expect(JSON.parse(dryArchived.stdout)).toMatchObject({ id: 'old', dry_run: true, archived: true, noop: true });
     // Confirm beta is still active (sources default beta still succeeds!).
     const stillActive = await runCli(['sources', 'default', 'beta', '--json'], { home, cwd });
     expect(stillActive.exitCode).toBe(0);

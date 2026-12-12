@@ -807,5 +807,30 @@ describe('PGLite historical backup restore compatibility (I1)', () => {
       expect(hashFile(archive).sha256).toBe(archiveSha);
       expect(existsSync(join(into, '.gbrain'))).toBe(false);
     }, 120_000);
+
+    test('refuses archive with persistence_brain but without shared_skill_state (v151-163) so brain_id and bindings are never leaked', async () => {
+      const { root, dbPath } = await createSchemaHistoryRoot(267);
+      await withPglite(dbPath, async engine => {
+        await engine.executeRaw('DROP TABLE shared_skill_state CASCADE');
+      });
+      const outDir = makeTempDir('gbrain-i1-v151-refuse-');
+      const archive = join(outDir, 'v151-like.gbrain-backup');
+      await createPgliteBackup({ root, output: archive });
+      const archiveSha = hashFile(archive).sha256;
+      const into = join(outDir, 'restored');
+
+      let caught: unknown;
+      try {
+        await restorePgliteBackup({ archive, into });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(OperationError);
+      expect((caught as OperationError).code).toBe('pglite_restore_step_unsupported');
+      expect((caught as OperationError).reason).toBe('schema_below_floor');
+      expect((caught as OperationError).message).toContain('shared_skill_state');
+      expect(hashFile(archive).sha256).toBe(archiveSha);
+      expect(existsSync(join(into, '.gbrain'))).toBe(false);
+    }, 120_000);
   });
 });

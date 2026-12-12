@@ -9,6 +9,7 @@ const __dirname = dirname(__filename);
 import { saveConfig, loadConfig, loadConfigFileOnly, toEngineConfig, gbrainPath, configPath, isThinClient, effectiveEnvDatabaseUrl, type GBrainConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { assertHostDatabasePath, canonicalizeDatabasePath } from '../core/database-path.ts';
+import { shellQuote } from '../core/shell-quote.ts';
 import { discoverOAuth, mintClientCredentialsToken, smokeTestMcp } from '../core/remote-mcp-probe.ts';
 import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { PgliteBusyError } from '../core/pglite-lock.ts';
@@ -204,7 +205,7 @@ async function runInitBranches(args: string[]) {
     const retained = !customPath && keptPglitePath ? local?.database_path : null;
     if (retained) {
       assertHostDatabasePath(retained, configPath());
-      console.error(`[init] Keeping the existing PGLite database at ${retained}. Pass --path ~/.gbrain/brain.pglite to switch back to the default store.`);
+      console.error(`[init] Keeping the existing PGLite database at ${retained}. Pass --path ${shellQuote(gbrainPath('brain.pglite'))} to switch back to the default store.`);
     }
     // Smart detection: scan for .md files unless --pglite flag forces it
     if (!isPGLite && !isSupabase) {

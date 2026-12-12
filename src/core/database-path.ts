@@ -7,8 +7,8 @@ import { shellQuote } from './shell-quote.ts';
 export function canonicalizeDatabasePath(rawPath: string, opts: { cwd?: string; homeDir?: string; platform?: NodeJS.Platform } = {}): string {
   const platform = opts.platform ?? process.platform;
   const path = platform === 'win32' ? win32 : posix;
-  let expanded = rawPath.trim();
-  if (!expanded) throw opError('invalid_params', 'The database path cannot be empty.', 'Specify the directory of the intended database.');
+  if (!rawPath.trim()) throw opError('invalid_params', 'The database path cannot be empty.', 'Specify the directory of the intended database.');
+  let expanded = rawPath;
   if (/^~(?:[\\/]|$)/.test(expanded)) expanded = path.join(opts.homeDir ?? homedir(), expanded.slice(2));
   expanded = msysToNativePath(expanded, platform);
   return isHostAbsolutePath(expanded, platform) ? path.normalize(expanded) : path.resolve(opts.cwd ?? process.cwd(), expanded);
@@ -22,13 +22,13 @@ export function isLegacyRelativeDatabasePath(storedPath: string | null | undefin
 }
 
 export function usesLocalDatabasePath(cfg: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string } | null | undefined): boolean {
-  if (!cfg || cfg.database_url) return false;
+  if (!cfg) return false;
   const kind = cfg.engine;
   switch (kind) {
     case 'postgres': return false;
     case 'pglite':
-    case 'rust':
-    case undefined: return true;
+    case 'rust': return true;
+    case undefined: return !cfg.database_url;
     default: { const unreachable: never = kind; return unreachable; }
   }
 }

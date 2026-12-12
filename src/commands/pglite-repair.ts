@@ -26,7 +26,8 @@ import { shellQuote } from '../core/agent-output.ts';
 import { currentExitCode } from '../core/cli-force-exit.ts';
 import { HANDS_OFF_BRAIN_FILES, WAL_REPAIR_BACKUP_SUFFIX, WAL_REPAIR_RISK, walRepairPlan } from '../core/pglite-repair-consent.ts';
 import { consentGate } from '../core/consent-cli.ts';
-import { loadConfig, gbrainPath } from '../core/config.ts';
+import { configPath, loadConfig, gbrainPath } from '../core/config.ts';
+import { databasePathRelativeError, isLegacyRelativeDatabasePath } from '../core/database-path.ts';
 import { acquireLock, releaseLock, LiveServeLockError, msSinceLastReap } from '../core/pglite-lock.ts';
 import {
   clearRepairFailedMarker,
@@ -173,6 +174,12 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
         `gbrain pglite-repair is for PGLite brains (current engine: ${cfg?.engine || 'none'}). ` +
           'Pass --path <dir> to repair a specific data dir.',
       );
+      return 1;
+    }
+    if (cfg.database_path && isLegacyRelativeDatabasePath(cfg.database_path)) {
+      const err = databasePathRelativeError({ brainId: 'host', storedPath: cfg.database_path, configPath: configPath() });
+      if (opts.jsonOutput) console.log(JSON.stringify({ status: 'error', ...err.toJSON() }));
+      else console.error(`Error (${err.code}): ${err.message}\n  ${err.suggestion}`);
       return 1;
     }
     dataDir = cfg.database_path || gbrainPath('brain.pglite');

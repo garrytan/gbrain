@@ -27,6 +27,7 @@ import { OperationError } from '../core/ops/contract.ts';
 import type { RustAddonStatus } from '../core/rust-engine/addon-install.ts';
 
 import {
+  configPath,
   envShadowDetected,
   getDbUrlSource,
   gbrainPath,
@@ -36,7 +37,8 @@ import {
   toEngineConfig,
   type GBrainConfig,
 } from '../core/config.ts';
-import { HOST_BRAIN_ID, loadMounts, type MountEntry } from '../core/brain-registry.ts';
+import { HOST_BRAIN_ID, getMountsPath, loadMounts, type MountEntry } from '../core/brain-registry.ts';
+import { databasePathRelativeError, isLegacyRelativeDatabasePath, usesLocalDatabasePath } from '../core/database-path.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { connectWithRetry, resolvePoolSize, resolvePrepare } from '../core/db.ts';
 import { createEngine } from '../core/engine-factory.ts';
@@ -331,11 +333,16 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         brainId,
       };
     } else if (opts.probe && mount.engine) {
-      report.probe = await probeSafely(mount.engine, {
-        engine: mount.engine,
-        database_url: mount.database_url,
-        database_path: mount.database_path,
-      }, mount.database_path ?? null, mount.database_url ?? null, 'config-file', brainId);
+      if (usesLocalDatabasePath(mount) && mount.database_path && isLegacyRelativeDatabasePath(mount.database_path)) {
+        const err = databasePathRelativeError({ brainId, storedPath: mount.database_path, mountsPath: getMountsPath(), mountPath: mount.path });
+        report.probe = { ok: false, note: err.code, refusal: { code: err.code, message: err.message } };
+      } else {
+        report.probe = await probeSafely(mount.engine, {
+          engine: mount.engine,
+          database_url: mount.database_url,
+          database_path: mount.database_path,
+        }, mount.database_path ?? null, mount.database_url ?? null, 'config-file', brainId);
+      }
     }
   } else {
     const cfg = loadConfig();
@@ -378,11 +385,12 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         direct_pool_size: process.env.GBRAIN_DIRECT_POOL_SIZE ? Number(process.env.GBRAIN_DIRECT_POOL_SIZE) : null,
       };
     }
-    if (cfg?.engine === 'pglite') {
+    const hostRelative = Boolean(cfg && usesLocalDatabasePath(cfg) && cfg.database_path && isLegacyRelativeDatabasePath(cfg.database_path));
+    if (cfg?.engine === 'pglite' && !hostRelative) {
       const lock = inspectLockHolder(dataDir ?? undefined);
       report.pglite_lock = { held: lock.held, serve: lock.serve, pid: lock.pid, subcommand: lock.subcommand };
     }
-    const graduation = graduationBlock(cfg?.engine === 'pglite' ? dataDir : null);
+    const graduation = graduationBlock(cfg?.engine === 'pglite' && !hostRelative ? dataDir : null);
     if (graduation) report.graduation = graduation;
     const { configuredBrainUsesRust } = await import('./rust-addon-upgrade.ts');
     if (configuredBrainUsesRust(cfg as import('../core/types.ts').EngineConfig | null)) {
@@ -398,6 +406,9 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         report.probe = { ok: true, note: 'thin_client — no local engine to probe; the remote brain serves this machine' };
       } else if (!cfg) {
         report.probe = { ok: false, diagnosis: report.config_diagnosis };
+      } else if (hostRelative && cfg.database_path) {
+        const err = databasePathRelativeError({ brainId: 'host', storedPath: cfg.database_path, configPath: configPath() });
+        report.probe = { ok: false, note: err.code, refusal: { code: err.code, message: err.message } };
       } else {
         report.probe = await probeSafely(cfg.engine ?? 'postgres', toEngineConfig(cfg), dataDir, url, source, brainId);
       }

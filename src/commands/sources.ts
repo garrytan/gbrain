@@ -35,7 +35,7 @@
 
 import { readFileSync, statSync, writeFileSync, unlinkSync, existsSync } from 'fs';
 import { exitCliError } from '../cli/cli-error.ts';
-import { activeDefaultArchivedWarning, assertActiveSourceForSelection, readConfiguredDefaultSource, setDefaultSourceSafely } from '../core/source-default-guard.ts';
+import { activeDefaultArchivedWarning, assertActiveSourceForSelection, readConfiguredDefaultSource, readSourceRowSafe, setDefaultSourceSafely } from '../core/source-default-guard.ts';
 import { ensureLocalGitExclude } from '../cli/local-git-exclude.ts';
 import { join } from 'path';
 import { createHash } from 'crypto';
@@ -948,9 +948,16 @@ async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
   }
 
   if (dryRun) {
-    const warning = activeDefaultArchivedWarning(id, await readConfiguredDefaultSource(engine));
-    if (warning) console.error(`Warning: ${warning.message}`);
-    if (json) console.log(JSON.stringify({ id, dry_run: true, archived: false, ...impact, ...(warning ? { notices: [warning] } : {}) }));
+    const row = await readSourceRowSafe(engine, id);
+    if (row?.archived) {
+      if (json) console.log(JSON.stringify({ id, dry_run: true, archived: true, noop: true }));
+      else console.log(`Source "${id}" is already archived — nothing to do.`);
+      return;
+    }
+    const isDefault = (await readConfiguredDefaultSource(engine)) === id;
+    const warning = isDefault ? `Would archive active default source "${id}". Unqualified calls would fail until you choose another active source.` : null;
+    if (warning) console.error(`Warning: ${warning}`);
+    if (json) console.log(JSON.stringify({ id, dry_run: true, archived: false, ...impact, ...(warning ? { warning } : {}) }));
     else console.log(`[dry-run] Would archive source "${id}" (${impact.pageCount} page(s)); no changes made.`);
     return;
   }
