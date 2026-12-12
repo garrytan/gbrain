@@ -227,30 +227,38 @@ export function mountMcp(app: Express, ctx: ServeHttpContext) {
   const nodeHandler = toNodeHandler(mcpHandler, { maxRequestBodySize: bodyCap, onerror });
   app.post('/mcp', ipLimit, withBearerScopeHint(
     requireBearerAuth({ verifier: resourceVerifier, resourceMetadataUrl }), ['read', 'write'],
-  ), mcpForegroundMiddleware, tokenLimit, async (req: Request, res: Response) => {
-    const method = req.get('mcp-method')?.toLowerCase();
-    if (method === 'subscriptions/listen') {
-      if (req.get(QM_AUDIENCE_HEADER) !== undefined) {
-        const { rpc } = audienceRefusal(method, { auth: (req as any).auth as AuthInfo, transport: 'http' });
-        res.status(400).json({ jsonrpc: '2.0', error: rpc, id: null });
-        return;
-      }
-      if (req.get(ACTOR_HEADER) !== undefined) {
-        res.status(400).json({ jsonrpc: '2.0', id: null, error: {
-          code: ProtocolErrorCode.InvalidRequest, message: `actor_not_attested: subscriptions cannot be opened with ${ACTOR_HEADER}.`,
-          data: { code: 'actor_not_attested', reason: 'op_not_attested' },
-        } });
-        return;
-      }
-    }
-    try {
-      await withEngineScope(engine, () => withRequestConfigSnapshot(engine, () => nodeHandler(req, res)));
-    } catch (e) {
-      onerror(e instanceof Error ? e : new Error(String(e)));
-      if (!res.headersSent) res.status(500).json(toAgentError(e, { transport: 'http', render: dispatchRenderContext({ remote: true, transport: 'http' }) }));
-    }
-  });
+  ), mcpForegroundMiddleware, tokenLimit, (req: Request, res: Response) => serveMcpRequest(engine, nodeHandler, onerror, req, res));
   return { close: () => mcpHandler.close() };
+}
+
+async function serveMcpRequest(
+  engine: ServeHttpContext['engine'],
+  nodeHandler: ReturnType<typeof toNodeHandler>,
+  onerror: (error: Error) => void,
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const method = req.get('mcp-method')?.toLowerCase();
+  if (method === 'subscriptions/listen') {
+    if (req.get(QM_AUDIENCE_HEADER) !== undefined) {
+      const { rpc } = audienceRefusal(method, { auth: (req as any).auth as AuthInfo, transport: 'http' });
+      res.status(400).json({ jsonrpc: '2.0', error: rpc, id: null });
+      return;
+    }
+    if (req.get(ACTOR_HEADER) !== undefined) {
+      res.status(400).json({ jsonrpc: '2.0', id: null, error: {
+        code: ProtocolErrorCode.InvalidRequest, message: `actor_not_attested: subscriptions cannot be opened with ${ACTOR_HEADER}.`,
+        data: { code: 'actor_not_attested', reason: 'op_not_attested' },
+      } });
+      return;
+    }
+  }
+  try {
+    await withEngineScope(engine, () => withRequestConfigSnapshot(engine, () => nodeHandler(req, res)));
+  } catch (e) {
+    onerror(e instanceof Error ? e : new Error(String(e)));
+    if (!res.headersSent) res.status(500).json(toAgentError(e, { transport: 'http', render: dispatchRenderContext({ remote: true, transport: 'http' }) }));
+  }
 }
 
 function createMcpRequestServer(
