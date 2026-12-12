@@ -142,6 +142,8 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_CALLER_CWD', 'GBRAIN_LAUNCHER_ROOT',
   // Cross-process shared capacity-snapshot disk cache TTL (#11380): read on write/sync/status/metrics capacity paths, never on warm socket reads.
   'GBRAIN_CAPACITY_SHARED_TTL_MS',
+  // Bounded PGLite lock retry window for post-session transcripts archive run against an exiting stdio serve (GST-6295); never alters a socket read.
+  'GBRAIN_SERVE_TEARDOWN_WAIT_MS',
 ]);
 
 describe('identity', () => {

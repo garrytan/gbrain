@@ -27,6 +27,7 @@ import { join, resolve } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { EngineConfig } from './types.ts';
 import { GBrainError } from './types.ts';
+import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
 
 /** Host brain id. Reserved — users cannot create a mount with this id. */
@@ -329,9 +330,9 @@ export class BrainRegistry {
    * Resolve a brain id to a connected handle. Returns the host brain for
    * `id === 'host'` (or undefined). Throws UnknownBrainError for unknown ids.
    */
-  async getBrain(id: string | undefined | null): Promise<BrainHandle> {
+  async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
     const resolved = id && id.length > 0 ? id : HOST_BRAIN_ID;
-    if (resolved === HOST_BRAIN_ID) return this.getDefaultBrain();
+    if (resolved === HOST_BRAIN_ID) return this.getDefaultBrain(opts);
 
     const cached = this.handles.get(resolved);
     if (cached) return cached;
@@ -344,7 +345,7 @@ export class BrainRegistry {
     const mount = this.mounts.get(resolved);
     if (!mount) throw new UnknownBrainError(resolved, this.listBrainIds());
 
-    const promise = this.initMountBrain(mount);
+    const promise = this.initMountBrain(mount, opts);
     this.pending.set(resolved, promise);
     try {
       const handle = await promise;
@@ -359,11 +360,11 @@ export class BrainRegistry {
    * Return the host brain handle (from ~/.gbrain/config.json). Lazy-
    * initialized so callers that only touch mounts don't require host config.
    */
-  async getDefaultBrain(): Promise<BrainHandle> {
+  async getDefaultBrain(opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
     if (this.hostHandle) return this.hostHandle;
     if (this.pendingHost) return this.pendingHost;
 
-    this.pendingHost = this.initHostBrain();
+    this.pendingHost = this.initHostBrain(opts);
     try {
       this.hostHandle = await this.pendingHost;
       return this.hostHandle;
@@ -392,7 +393,7 @@ export class BrainRegistry {
     await Promise.allSettled(handles.map(h => h.engine.disconnect()));
   }
 
-  private async initHostBrain(): Promise<BrainHandle> {
+  private async initHostBrain(opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
     const config = loadConfig();
     if (!config) {
       throw new GBrainError(
@@ -408,11 +409,13 @@ export class BrainRegistry {
       database_path: config.database_path,
     };
     const engine = await createEngine(engineConfig);
-    await engine.connect(engineConfig);
+    if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
+    try { await engine.connect(engineConfig); }
+    finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
     return { id: HOST_BRAIN_ID, engine, config, path: null };
   }
 
-  private async initMountBrain(mount: MountEntry): Promise<BrainHandle> {
+  private async initMountBrain(mount: MountEntry, opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
     const { createEngine } = await import('./engine-factory.ts');
     const engineConfig = mountToEngineConfig(mount);
     const engine = await createEngine(engineConfig);
@@ -423,7 +426,9 @@ export class BrainRegistry {
     // connected first (Codex finding #1). PGLite ignores poolSize — it has
     // no pool. Hard-coded 5: conservative cap for mounts given N brains
     // can be mounted at once. Override per-mount is PR 1.
-    await engine.connect({ ...engineConfig, poolSize: 5 } as EngineConfig & { poolSize: number });
+    if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
+    try { await engine.connect({ ...engineConfig, poolSize: 5 } as EngineConfig & { poolSize: number }); }
+    finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
     return {
       id: mount.id,
       engine,
