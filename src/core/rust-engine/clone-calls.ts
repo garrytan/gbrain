@@ -14,6 +14,8 @@
  * for the derived-link writes, they write only inside their own savepoint, which keeps the order above. A nested
  * `transaction` call is not counted here; the savepoint counts it (`_nestedPending`).
  */
+import type { RustTransactionScope } from '../rust-engine.ts';
+import { assertNotFailed } from './failed-statement.ts';
 import { isReadMember } from './member-access.ts';
 
 /** The counts one clone keeps; made by `newCloneCalls` for each clone. */
@@ -31,6 +33,7 @@ interface Clone {
   _cloneCalls: CloneCalls;
   _savepoints: Promise<unknown>;
   _nestedPending: { count: number };
+  _txScope?: RustTransactionScope;
 }
 
 /**
@@ -67,6 +70,8 @@ async function until(calls: CloneCalls, done: () => boolean): Promise<void> {
 export function runServedCall<T>(engine: object, member: string, call: () => Promise<T>): Promise<T> {
   const clone = cloneOf(engine);
   if (!clone || member === 'transaction' || member === 'transactionDirect') return call();
+  // A transaction a refused statement aborted refuses every call until its savepoint is rolled back (failed-statement.ts).
+  try { if (clone._txScope) assertNotFailed(clone._txScope); } catch (error) { return Promise.reject(error); }
   return counted(clone, !OWN_ORDER.has(member) && !isReadMember(member), call);
 }
 

@@ -30,6 +30,7 @@ import { withManagedPersistencePaused as withManagedPersistencePausedOver, type 
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
 import { isAbortedTransaction, mapStoreError, storeErrorCode } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
+import { throwIfFailedAtEnd } from './rust-engine/failed-statement.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { withSeededStore } from './rust-engine/seeded-store.ts';
 import { brainForSwapRun } from './rust-engine/swap-run.ts';
@@ -182,6 +183,10 @@ export interface RustTransactionScope {
   committedAt?: CommitPosition;
   /** Settles once every settings call made on it so far has (store-members/transactions.ts), so they take effect in order. */
   settingsTail?: Promise<unknown>;
+  /** A statement refused in TypeScript that aborted the transaction at savepoint `depth` (rust-engine/failed-statement.ts). */
+  failure?: { depth: number; error: unknown };
+  /** The depth of the innermost open savepoint: 0 at the transaction's own level (rust-engine/failed-statement.ts). */
+  savepointDepth?: number;
 }
 
 /** An open transaction as the writer gate holds it (RustEngine `_writer`). */
@@ -1024,6 +1029,8 @@ export class RustEngine implements BrainEngine {
             'Wait for every nested transaction(fn) to finish (Promise.allSettled, not Promise.all) before the transaction returns, then retry.',
             { reason: 'transaction_child_pending', detail: `member=transaction pending=${scope.pendingChildren}` });
         }
+        // A statement refused and caught aborts the transaction (failed-statement.ts): it rolls back, with that error.
+        throwIfFailedAtEnd(scope);
       } catch (error) {
         scope.live = false;
         await brain.rollbackTransaction().catch(() => undefined);

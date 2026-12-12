@@ -28,6 +28,7 @@ import { validateSlug } from '../../utils.ts';
 import type { RustEngine, RustTransactionScope } from '../../rust-engine.ts';
 import { opError } from '../../ops/contract.ts';
 import { cloneCallsSettled, cloneWritesSettled, newCloneCalls, type CloneCalls } from '../clone-calls.ts';
+import { assertSavepointNotFailed, assertNotFailed, clearFailureAt, failStatement } from '../failed-statement.ts';
 import { assertManagedHeld } from '../../persistence/managed-operations.ts';
 import { isRollbackOnly } from '../optimistic-transaction.ts';
 import { capabilityMissing } from '../errors.ts';
@@ -202,6 +203,8 @@ export const applyTransactionSettings = async function applyTransactionSettings(
   const plannerError = refusedPlanner && new Error(`invalid value for parameter "${refusedPlanner[0]}": "${values[names.indexOf(refusedPlanner[0])] ?? ''}"`);
   const known = seen(this);
   const scope = this._txScope;
+  // A refused planner value fails the statement, as the server's does: the transaction is aborted from this call on.
+  if (scope && plannerError && !scope.ended) failStatement(scope, plannerError);
   if (!scope) {
     if (unsupported ?? plannerError) throw unsupported ?? plannerError;
     for (const name of names) known.add(name);
@@ -319,7 +322,10 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     const settings = new Map(scope.settings);
     const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...STORE_SETTINGS]));
+    // A savepoint on an aborted transaction is refused, as SQL's is (25P02): only a rollback ends the abort.
+    assertNotFailed(scope);
     const depth: number = await storeCall({ member: 'transaction' }, () => brain.savepoint());
+    scope.savepointDepth = depth;
     return await withHeldPageKeys(engine._heldPageKeys, async (held) => {
       const inner = boundEngine(engine, scope, held);
       // A nested transaction `fn` started and left unsettled may not have opened its savepoint yet, so neither the
@@ -331,6 +337,8 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
       let value: T;
       try {
         value = await fn(asEngine(inner));
+        // The callback caught a refused statement and returned: the savepoint is aborted, so it ends as a failed one.
+        assertSavepointNotFailed(scope, depth);
       } catch (error) {
         leftPending();
         // A call `fn` made and left pending ends inside this savepoint, so the rollback drops its writes.
@@ -342,6 +350,8 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
           // still in the transaction, so it must not commit. The caller still gets the original error.
           scope.savepointRollbackFailed ??= rollbackError;
         }
+        scope.savepointDepth = depth - 1;
+        clearFailureAt(scope, depth);
         // ROLLBACK TO SAVEPOINT restores the settings too; a name first set inside reads '' (its placeholder stays), and a
         // name never set still reads null. A restore the store refuses leaves the savepoint's trust in the transaction,
         // so the transaction must not commit. A settings call `fn` left pending changes the map first, as it ran inside.
@@ -352,6 +362,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
         throw error;
       }
       leftPending();
+      scope.savepointDepth = depth - 1;
       // A call `fn` made and left pending ends inside this savepoint, so the release keeps its writes.
       await settleLeftCalls(scope, inner);
       try {

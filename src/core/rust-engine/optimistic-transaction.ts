@@ -35,6 +35,7 @@ import { nativeCallDeadline, nativeDeadlineAt, noteNativeDeadlineInstalled } fro
 import { accessScopeHandle } from './access-self-check.ts';
 import { denied } from './session-refusal.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
+import { throwIfFailedAtEnd } from './failed-statement.ts';
 import { carryFoldersUnseeded, readView, type StoreBrain } from './store.ts';
 
 /** What an optimistic engine keeps about its open attempts (`disconnect` ends them). */
@@ -406,6 +407,8 @@ async function runAttempt<T>(
           'Wait for every nested transaction(fn) to finish (Promise.allSettled, not Promise.all) before the transaction returns, then retry.',
           { reason: 'transaction_child_pending', detail: `member=transaction pending=${scope.pendingChildren}` });
       }
+      // A statement refused and caught aborts the transaction (failed-statement.ts): it rolls back, with that error.
+      throwIfFailedAtEnd(scope);
     } catch (error) {
       scope.live = false;
       // A store failure is never a conflict to run again, even when the transaction was doomed before it.
