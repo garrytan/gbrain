@@ -19,7 +19,7 @@
 //! (`searchHandlePages`, the keyword arm's rows for the pages a slug handle names).
 //!
 //! A CJK query (`cjkTerms` set) runs `buildKeywordMatch`'s CJK arm instead: a text chunk matches
-//! when it holds every term (LIKE, or ILIKE for a term with case), scored
+//! when some alternative (`cjkGroups`, else all the terms) holds every one of its terms (LIKE, or ILIKE for a term with case), scored
 //! `((Σ term occurrences) * factor)::float8`; no handle arm, and `handlesOnly` matches nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,7 +72,7 @@ impl Store {
             return Ok(());
         }
         if let Some(terms) = &options.cjk_terms {
-            return self.cjk_keyword_pages(terms, options, with_stale, visit);
+            return self.cjk_keyword_pages(terms, options.cjk_groups.as_deref(), options, with_stale, visit);
         }
         let matcher = Matcher {
             query: websearch_to_tsquery(query)?,
@@ -162,12 +162,14 @@ impl Store {
         })
     }
 
-    /// `keyword_pages` on a CJK query (`buildKeywordMatch`'s CJK arm): every term matches the text
-    /// chunk (`LIKE` / `ILIKE`), scored `((Σ count(t, term_i)) * factor)::float8`, with no
-    /// handle arm, so a handles-only call matches nothing.
+    /// `keyword_pages` on a CJK query (`buildKeywordMatch`'s CJK arm): some alternative has every
+    /// one of its terms in the text chunk (`LIKE` / `ILIKE`; one alternative is the strict AND),
+    /// scored `((Σ count(t, term_i)) * factor)::float8` over every term, with no handle arm, so a
+    /// handles-only call matches nothing.
     fn cjk_keyword_pages(
         &self,
         terms: &[CjkTerm],
+        groups: Option<&[Vec<usize>]>,
         options: &KeywordOptions,
         with_stale: bool,
         mut visit: impl FnMut(PageRecord, Best) -> bool,
@@ -176,6 +178,9 @@ impl Store {
             return Ok(());
         }
         let matcher = CjkMatcher::new(terms);
+        if let Some(groups) = groups {
+            matcher.check_groups(groups)?;
+        }
         let read = self.read()?;
         let mut filter = PageFilter::new(options)?;
         let mut admit = Admit {
@@ -187,7 +192,7 @@ impl Store {
             let mut factor: Option<f64> = None;
             let mut best: Option<Best> = None;
             for chunk in chunks {
-                if !matcher.all(&chunk.chunk_text) {
+                if !matcher.any_group(&chunk.chunk_text, groups) {
                     continue;
                 }
                 let factor = *factor.get_or_insert_with(|| source_factor(&page, &options.boosts));

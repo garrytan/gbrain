@@ -111,6 +111,9 @@ pub struct KeywordOptions {
     /// (`cjkMatchTerms`), matched with `LIKE` / `ILIKE` in place of the text search, with no
     /// handle arm (`keyword/cjk.rs`).
     pub cjk_terms: Option<Vec<CjkTerm>>,
+    /// With `cjkTerms`: the OR-ed alternatives (`cjkMatchGroups`), each a list of indexes into `cjkTerms` that
+    /// must all match. Absent is one alternative holding every term (the strict AND).
+    pub cjk_groups: Option<Vec<Vec<usize>>>,
 }
 
 /// A parsed date bound.

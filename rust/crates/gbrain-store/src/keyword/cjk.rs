@@ -48,7 +48,7 @@ use super::walk::{Admit, walk_text_chunks};
 use crate::Store;
 use crate::chunks::{ChunkRecord, read_stats};
 use crate::cli_reads::pg_text::pg_lower;
-use crate::error::Result;
+use crate::error::{Result, StoreError};
 use crate::pages::PageRecord;
 use crate::timeline::latest_entry_micros;
 
@@ -118,20 +118,51 @@ impl<'a> CjkMatcher<'a> {
         }
     }
 
-    /// How many terms `text` matches.
-    pub(super) fn matched(&self, text: &str) -> usize {
+    /// Which terms `text` matches, in term order.
+    fn hits(&self, text: &str) -> Vec<bool> {
         let mut lowered_text: Option<String> = None;
-        let mut n = 0;
-        for (term, lowered) in self.terms.iter().zip(&self.lowered) {
-            let hit = match lowered {
+        self.terms
+            .iter()
+            .zip(&self.lowered)
+            .map(|(term, lowered)| match lowered {
                 None => text.contains(term.text.as_str()),
                 Some(pattern) => lowered_text
                     .get_or_insert_with(|| pg_lower(text))
                     .contains(pattern.as_str()),
-            };
-            n += usize::from(hit);
+            })
+            .collect()
+    }
+
+    /// How many terms `text` matches.
+    pub(super) fn matched(&self, text: &str) -> usize {
+        self.hits(text).into_iter().filter(|hit| *hit).count()
+    }
+
+    /// `groups` checked against the terms: every index names a term and no alternative is empty.
+    pub(super) fn check_groups(&self, groups: &[Vec<usize>]) -> Result<()> {
+        for group in groups {
+            if group.is_empty() || group.iter().any(|i| *i >= self.terms.len()) {
+                return Err(StoreError::invalid(
+                    "cjkGroups must name only indexes of cjkTerms, and no group may be empty",
+                ));
+            }
         }
-        n
+        Ok(())
+    }
+
+    /// `cjkMatchGroups`' predicate: some alternative has every one of its terms in `text` (`OR` of `AND`s). No
+    /// `groups` is the strict AND of every term; no alternatives (or no terms) match nothing.
+    pub(super) fn any_group(&self, text: &str, groups: Option<&[Vec<usize>]>) -> bool {
+        let Some(groups) = groups else {
+            return self.all(text);
+        };
+        if self.terms.is_empty() {
+            return false;
+        }
+        let hits = self.hits(text);
+        groups
+            .iter()
+            .any(|group| !group.is_empty() && group.iter().all(|i| hits.get(*i).copied().unwrap_or(false)))
     }
 
     /// Every term matches (the strict `AND`; no terms match nothing).
@@ -624,5 +655,37 @@ mod tests {
         assert_eq!(scores, [2.0, 1.0]);
         let none = opts(json!({ "cjkTerms": [] }));
         assert_eq!(store.count_keyword_pages("東京", &none).unwrap(), 0);
+    }
+
+    #[test]
+    fn page_alternatives_are_ored_groups_of_anded_terms() {
+        let store = crate::test_support::store();
+        put(&store, "notes/tokyo", "東京", "");
+        put(&store, "notes/osaka", "大阪", "");
+        put(&store, "notes/both", "東京と大阪", "");
+        put(&store, "notes/neither", "京都", "");
+        let o = |groups: Value| {
+            opts(json!({ "cjkTerms": [{ "text": "東京", "ilike": false }, { "text": "大阪", "ilike": false }],
+                "cjkGroups": groups }))
+        };
+        let q = "東京 OR 大阪";
+        assert_eq!(store.count_keyword_pages(q, &o(json!([[0], [1]]))).unwrap(), 3);
+        assert_eq!(store.count_keyword_pages(q, &o(json!([[0, 1]]))).unwrap(), 1);
+        let slugs = |groups: Value| {
+            let mut s: Vec<String> = store
+                .search_keyword_pages(q, &o(groups))
+                .unwrap()
+                .iter()
+                .map(|r| r["slug"].as_str().unwrap().to_string())
+                .collect();
+            s.sort();
+            s
+        };
+        assert_eq!(slugs(json!([[0], [1]])), ["notes/both", "notes/osaka", "notes/tokyo"]);
+        assert_eq!(slugs(json!([[0, 1]])), ["notes/both"]);
+        assert_eq!(slugs(json!([])), Vec::<String>::new());
+        for bad in [json!([[2]]), json!([[]])] {
+            assert!(store.count_keyword_pages(q, &o(bad)).is_err());
+        }
     }
 }

@@ -15,7 +15,7 @@
  * index.ts spreads the whole module into STORE_MEMBERS, so every export is served. Row decoders and other helpers stay
  * unexported.
  */
-import { cjkMatchTerms, hasCJK, splitCJKQueryTerms } from '../../cjk.ts';
+import { cjkMatchGroups, cjkMatchTerms, hasCJK, splitCJKQueryTerms } from '../../cjk.ts';
 import { clampSearchLimit } from '../../engine.ts';
 import { CJK_CANDIDATE_CAP, PGLITE_CJK_CAPPED_CHUNKS, type CjkKeywordMeta } from '../../engine-sql/cjk-search.ts';
 import { rankByRarity } from '../../engine-sql/titles.ts';
@@ -148,6 +148,17 @@ function cjkTerms(query: string): { text: string; ilike: boolean }[] {
   return cjkMatchTerms(query).map(text => ({ text, ilike: text.toLowerCase() !== text.toUpperCase() }));
 }
 
+/** `buildKeywordMatch`'s CJK match: the terms, and the OR-ed alternatives of AND-ed terms (`cjkMatchGroups`) as indexes into them. */
+function cjkMatch(query: string): { cjkTerms: { text: string; ilike: boolean }[]; cjkGroups: number[][] } {
+  const groups = cjkMatchGroups(query);
+  const terms = [...new Set(groups.flat())];
+  const index = new Map(terms.map((text, i) => [text, i]));
+  return {
+    cjkTerms: terms.map(text => ({ text, ilike: text.toLowerCase() !== text.toUpperCase() })),
+    cjkGroups: groups.map(group => group.map(text => index.get(text)!)),
+  };
+}
+
 /**
  * engine-sql/cjk-search.ts `searchKeywordCJK` as PGLite runs it, over the raw query: strict AND, the OR fallback when
  * `orFallback` applies and the strict rows fall short, and with `cjkKeyword` the bounded arm (bounded by work: the
@@ -212,8 +223,8 @@ export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & 
   const options = keywordOptions(brain, 'countKeywordPages', query, opts);
   if (query.trim() === '') return 0;
   if (hasCJK(query)) {
-    // buildKeywordMatch's CJK arm: the terms ANDed, no handle arm; no terms match nothing.
-    options.cjkTerms = cjkTerms(query);
+    // buildKeywordMatch's CJK arm: OR-ed alternatives of AND-ed terms, no handle arm; no terms match nothing.
+    Object.assign(options, cjkMatch(query));
     if ((options.cjkTerms as unknown[]).length === 0) return 0;
   } else {
     options.handles = slugHandles(query, true) ?? [];
@@ -227,7 +238,7 @@ export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | 
     const options = keywordOptions(brain, 'searchKeywordPages', query, opts);
     if (query.trim() === '') return [];
     if (hasCJK(query)) {
-      options.cjkTerms = cjkTerms(query);
+      Object.assign(options, cjkMatch(query));
       if ((options.cjkTerms as unknown[]).length === 0) return [];
     } else {
       options.handles = slugHandles(query, true) ?? [];
