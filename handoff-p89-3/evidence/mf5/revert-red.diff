@@ -1,0 +1,3 @@
+29,30d28
+< export const readLegacyClaimFingerprints: Member<'readLegacyClaimFingerprints'> = (brain, sourceId, claims) =>
+<   storeCall({ member: 'readLegacyClaimFingerprints', sourceId }, () => brain.readLegacyClaimFingerprints({ sourceId, claims: [...claims] }));

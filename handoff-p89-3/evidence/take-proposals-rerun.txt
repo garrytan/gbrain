@@ -1,0 +1,5 @@
+[pglite arm] test/engine-parity/take-proposals.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-proposals.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-proposals.test.ts: 4 equal to PGLite, 6 stopped on a typed refusal, 0 expected divergences
+ 11 pass
+ 0 fail

@@ -1,0 +1,7 @@
+PostgresError: deadlock detected
+       file: "deadlock.c",
+[pglite arm] test/engine-parity/take-proposals.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-proposals.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-proposals.test.ts: 3 equal to PGLite, 6 stopped on a typed refusal, 0 expected divergences
+ 9 pass
+ 2 fail
