@@ -107,11 +107,11 @@ describe('engine parity: membership grants and restore expiry', () => {
     await engine.expireAllOauthCredentials();
     const again = await state();
     const result = { before, after, again };
-    const refreshRow = { token_hash: hashToken('ex-refresh'), token_type: 'refresh', client_id: 'expire-a', scopes: ['read'], resource: null, grant_type: 'client_credentials', created_at: 0 };
+    const refreshRow = { token_hash: hashToken('ex-refresh'), token_type: 'refresh', client_id: 'expire-a', scopes: ['read'], resource: null, grant_type: 'client_credentials', family_id: null, created_at: 0 };
     expect(before.refresh).toMatchObject({ ...refreshRow, expires_at: 7200 });
     expect(before).toEqual({ a: ['live'], b: ['live'], refresh: before.refresh, codeA: true, codeB: true });
     // The seeded refresh credential is the same row, expired and nothing else changed, and a repeat leaves it expired.
-    expect(after.refresh).toEqual({ ...before.refresh, expires_at: 0 });
+    expect(after.refresh).toEqual({ ...before.refresh!, expires_at: 0 });
     expect(after).toEqual({ a: ['expired'], b: ['expired'], refresh: after.refresh, codeA: false, codeB: false });
     expect(again).toEqual(after);
     return result;
