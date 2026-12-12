@@ -229,15 +229,33 @@ describe('engine parity: edge inputs', () => {
     },
   );
 
-  // Frontmatter numbers: -0 stores as 0 and NaN as null in JSON, so every arm must answer the same.
+  // Frontmatter numbers: -0 and NaN, as a scalar, in a list and nested. The answer is read back by type, by
+  // Number.isNaN and by Object.is(-0), not through JSON text, because JSON.stringify prints -0 as 0 and NaN as null and
+  // so hides a backend that returns the other one.
+  const numberProbe = (value: unknown) => ({
+    type: typeof value,
+    isNull: value === null,
+    isNaN: typeof value === 'number' && Number.isNaN(value),
+    isNegativeZero: Object.is(value, -0),
+    isPositiveZero: Object.is(value, 0),
+  });
   parityTest(
-    'frontmatter -0 is stored the same on every arm',
+    'frontmatter -0 and NaN are stored the same on every arm',
     { methods: ['putPage', 'getPage'] },
     async (engine) => {
-      const written = await settle(() => engine.putPage('notes/edge-negzero', page('Negative zero', { frontmatter: { neg_zero: -0, list: [-0, 1] } })));
-      const read = await engine.getPage('notes/edge-negzero');
-      if (typeof written === 'string' || !read) return { written: typeof written === 'string' ? written : 'ok', read: read && 'found' };
-      return { text: JSON.stringify(read.frontmatter), hash: read.content_hash };
+      const frontmatter = { neg_zero: -0, nan: NaN, list: [-0, NaN, 1], nested: { neg_zero: -0, nan: NaN, deeper: [{ nan: NaN }] } };
+      const written = await settle(() => engine.putPage('notes/edge-numbers', page('Numbers', { frontmatter })));
+      const read = await engine.getPage('notes/edge-numbers');
+      const fm = read?.frontmatter as Record<string, any> | undefined;
+      return {
+        written: typeof written === 'string' ? written : 'ok',
+        found: read !== null,
+        scalar: fm && { neg_zero: numberProbe(fm.neg_zero), nan: numberProbe(fm.nan) },
+        list: fm && fm.list?.map(numberProbe),
+        nested: fm && { neg_zero: numberProbe(fm.nested?.neg_zero), nan: numberProbe(fm.nested?.nan), deeper: numberProbe(fm.nested?.deeper?.[0]?.nan) },
+        text: fm && JSON.stringify(fm),
+        hash: read?.content_hash,
+      };
     },
   );
   // Tags are stored, deduplicated and listed with the same text.
