@@ -104,7 +104,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,377 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,383 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 111 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -564,7 +564,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `trust` | `cascade` | 2 (test) | `cascade::remove_source_rows` | dev-dep access → pages |
 | `trust` | `generations` | 13 | `generations::needs_rederive::MarkRederiveArgs`, `generations::needs_rederive::fact_hidden_by_rederive`, `generations::needs_rederive::marked_at`, `generations::needs_rederive::page_marked`, +7 | dep access → pages |
 | `trust` | `page_body` | 7 | `page_body::purge_scan::page_is_segmented`, `page_body::segmented_reference` | dep access → pages |
-| `trust` | `pages` | 139 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::PutPageOptions::default`, +9 | dep access → pages |
+| `trust` | `pages` | 142 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::PutPageOptions::default`, +9 | dep access → pages |
 | `trust` | `sources` | 44 | `sources::SourceInput`, `sources::all_sources`, `sources::read_source`, `sources::require_source`, +1 | dep access → pages |
 | `trust` | `version_prune` | 3 | `version_prune::PAGE_INLINE_MAX_BYTES` | dep access → pages |
 | `write_attribution` | `pages` | 13 | `pages::PageInput`, `pages::PutPageOptions`, `pages::VersionRecord`, `pages::read_page`, +1 | dep access → pages |
@@ -583,7 +583,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `guest_sources` | `links` | 4 | `links::no_nul` | facade (call moves up) |
 | `owner_only_marks` | `links` | 5 | `links::AddLinkOptions`, `links::in_links` | facade (call moves up) |
 | `trust` | `link_queries` | 8 | `link_queries::all_links`, `link_queries::link_temporal::transitions_owned_by`, `link_queries::origin_links` | facade (call moves up) |
-| `trust` | `links` | 90 | `links::LinkRecord`, `links::no_nul`, `links::out_links` | facade (call moves up) |
+| `trust` | `links` | 91 | `links::LinkRecord`, `links::no_nul`, `links::out_links` | facade (call moves up) |
 
 ### access → search (3 module pairs, against the target order)
 
@@ -607,7 +607,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `owner_only` | `takes` | 2 | `takes::read_take` | facade (call moves up) |
 | `owner_only` | `timeline_queries` | 2 | `timeline_queries::jsonb_field_text` | core (helper moves down) |
 | `page_visibility` | `facts` | 14 | `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::privacy_allows`, `facts::stamped_rules` | facade (call moves up) |
-| `trust` | `facts` | 207 | `facts::FactRecord`, `facts::FenceContext`, `facts::InsertFactArgs`, `facts::InsertFactsArgs`, +35 | facade (call moves up) |
+| `trust` | `facts` | 209 | `facts::FactRecord`, `facts::FenceContext`, `facts::InsertFactArgs`, `facts::InsertFactsArgs`, +35 | facade (call moves up) |
 | `trust` | `memory_mutation_reads` | 11 | `memory_mutation_reads::RemoteFloor`, `memory_mutation_reads::WithdrawalClaimQuery`, `memory_mutation_reads::floor_hides`, `memory_mutation_reads::source_fact` | facade (call moves up) |
 | `trust` | `takes` | 36 | `takes::TakeRecord`, `takes::all_takes`, `takes::not_null`, `takes::page_takes`, +3 | facade (call moves up) |
 | `trust` | `timeline` | 5 | `timeline::TimelineRecord` | core (type moves down) |
