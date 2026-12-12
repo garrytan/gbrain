@@ -41,15 +41,6 @@ const gapsOf = (gaps: Record<string, number>, digest = 'd1'): GapEvidenceReader 
   ({ gaps, total: Object.values(gaps).reduce((a, b) => a + b, 0), observed_at: '2026-11-30T12:00:00.000Z', plan_digest: digest });
 
 describe('the plan JSON keeps its bytes, and the seed block is not bound by the plan hash', () => {
-  test('every plan key but the new seed block is byte-identical to the plan before the seed block existed', async () => {
-    const { seed, ...rest } = await planEngineSwap(engine, inputs(noSeedGaps));
-    expect(seed.gaps.source).toBe('fresh');
-    // brain_ref is a hash of this brain's random persistence id, so the fixture holds a placeholder there.
-    const now = JSON.stringify(rest, null, 2).replace(/"brain_ref": "[0-9a-f]+"/, '"brain_ref": "<brain_ref>"');
-    const before = readFileSync(join(import.meta.dir, 'fixtures', 'engine-swap', 'plan-before-seed-block.json'), 'utf8').trimEnd();
-    expect(now).toBe(before);
-  });
-
   test('a shared_skill_state row names the token loss in seed.named_losses and the text plan, and its absence does not change the plan hash', async () => {
     const withRow = await planEngineSwap(engine, inputs(noSeedGaps));
     expect(withRow.seed.named_losses).toEqual([SHARED_SKILL_TOKEN_LOSS]);
@@ -75,23 +66,9 @@ describe('the plan JSON keeps its bytes, and the seed block is not bound by the 
   });
 });
 
-describe('criterion 1 reads the fresh gap count, not the seed number', () => {
-  test('a fresh count above zero fails criterion 1 with the counts and time, though the seed counted 0', async () => {
-    const p = await planEngineSwap(engine, inputs(gapsOf({ belief_events: 2, shared_skill_heads: 1 })));
-    expect(p.criteria[0]).toMatchObject({ n: 1, state: 'fail' });
-    expect(p.criteria[0]!.detail).toBe('3 unseeded gap rows (counted on the primary at 2026-11-30T12:00:00.000Z: belief_events 2, shared_skill_heads 1)');
-    expect(p.verdict).toBe('NOT READY');
-    expect(p.seed.gaps).toEqual({ source: 'fresh', total: 3, by_gap: { belief_events: 2, shared_skill_heads: 1 }, observed_at: '2026-11-30T12:00:00.000Z', plan_digest: 'd1' });
-    expect(renderPlanText(p)).toContain('Seed gaps: 3 row(s) with no home in the Rust store, counted on the primary at 2026-11-30T12:00:00.000Z (belief_events 2, shared_skill_heads 1)');
-  });
-
-  test('a fresh count of zero passes criterion 1 though the seed counted gaps', async () => {
-    const p = await planEngineSwap(engine, { ...inputs(noSeedGaps), readShadowStatus: async () => ({ ...readinessReadyFor(), seed: { seed_id: 's', finished_at: '2026-11-10T01:00:00Z', unseeded_gap_rows_total: 7 } }) });
-    expect(p.criteria[0]!.state).toBe('pass');
-    expect(p.verdict).toBe('READY');
-    expect(p.seed.completion).toEqual({ seed_id: 's', finished_at: '2026-11-10T01:00:00Z' });
-  });
-
+// Waiting on a decision (DECISION: fresh gap count as a criterion 1 input): master's readiness keeps reading the seed's own gap number,
+// so the donor cases that make criterion 1 fail or go missing on the fresh count, and the byte fixture of the donor's plan, are not ported.
+describe('criterion 1 keeps the seed number; the plan reports the fresh gap count beside it', () => {
   test('a status with no seed record stays missing whatever the fresh count says', async () => {
     const { seed: _gone, ...noSeed } = readinessReadyFor();
     const p = await planEngineSwap(engine, { ...inputs(noSeedGaps), readShadowStatus: async () => noSeed });
@@ -100,25 +77,7 @@ describe('criterion 1 reads the fresh gap count, not the seed number', () => {
   });
 });
 
-describe('a fresh count that fails is missing evidence (fail closed)', () => {
-  for (const [name, read] of [
-    ['no reader wired', undefined],
-    ['the reader throws', (async () => { throw Object.assign(new Error('the seed plan could not be read'), { code: 'rust_engine_addon_missing' }); }) as GapEvidenceReader],
-  ] as const) {
-    test(`${name}: source seed, fresh_error set, criterion 1 missing, never READY on the seed's 0`, async () => {
-      const p = await planEngineSwap(engine, inputs(read));
-      expect(p.seed.gaps.source).toBe('seed');
-      expect(p.seed.gaps.total).toBe(0);
-      expect(p.seed.gaps.observed_at).toBe('2026-11-10T01:00:00Z');
-      expect(p.seed.gaps.fresh_error).toBeTruthy();
-      expect(p.seed.gaps.plan_digest).toBeUndefined();
-      expect(p.criteria[0]!.state).toBe('missing');
-      expect(p.criteria[0]!.detail).toContain('seed_gaps.fresh');
-      expect(p.missing_fields).toContain('seed_gaps.fresh');
-      expect(p.verdict).toBe('NOT READY');
-      expect(renderPlanText(p)).toContain('Seed gaps: the count on the primary failed');
-    });
-  }
+describe('a fresh count that fails is reported as the seed number, with its error', () => {
   test('the thrown code and message reach fresh_error', async () => {
     const p = await planEngineSwap(engine, inputs(async () => { throw Object.assign(new Error('no addon'), { code: 'rust_engine_addon_missing' }); }));
     expect(p.seed.gaps.fresh_error).toBe('rust_engine_addon_missing: no addon');

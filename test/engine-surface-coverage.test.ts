@@ -91,6 +91,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'readWithdrawalDiscovery',
   // Carried reads the serve, doctor and worker callers make (engine-sql/health.ts, oauth-clients.ts, jobs.ts, doctor-persistence.ts)
   'pingStore', 'listAdminClientRows', 'readJobDataByIdempotencyKey', 'listRefusalBreakerRows',
+  // Folder-view reads the CLI's enforced-member path makes (engine-sql/page-mutation-reads.ts; engine-parity/enforced-member-reads.test.ts).
+  'readStoredPageLabels', 'readMemberPageReadable', 'readSlugFolderRules', 'readHiddenPageSlugs',
   // Lifecycle
   'connect', 'disconnect', 'reconnect', 'initSchema', 'transaction', 'transactionDirect', 'registerBeforeDisconnect', 'withReservedConnection',
   // Pages CRUD

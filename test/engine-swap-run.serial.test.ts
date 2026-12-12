@@ -346,70 +346,9 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
   }, 180_000);
 
-  // A managed brain can reach the run although the plan refused it: the plan check runs before the approval, and the brain
-  // can turn managed since. The fence step checks again, before the drain, so nothing is drained, fenced or switched.
-  // `approved` is the managed mode the approved plan read (the run record's `managed`); `says` is the refusal's cause.
-  for (const [label, over, config, approved, says] of [
-    ['the switch off', {}, null, true, 'The managed-swap switch is off'],
-    ['the switch on but a seed plan that does not copy the managed-mode tables', { managedSwapEnv: '1' }, null, true, 'seed plan does not copy the managed-mode tables'],
-    ['the switch on in config but a seed plan that does not copy the managed-mode tables', {}, 'true', true, 'seed plan does not copy the managed-mode tables'],
-    ['the switch on but a plan approved while the brain was unmanaged', { managedSwapEnv: '1' }, null, false, 'The approved plan read this brain as unmanaged'],
-  ] as const) {
-    test(`a brain that is managed when the run reaches the fence, with ${label}, is refused managed_storage before the drain`, async () => {
-      const w = await open(over);
-      await w.primary.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-      if (config !== null) await w.primary.setConfig('engine.swap.managed', config);
-      const error = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash', approved), w.deps).then(() => null, (e: unknown) => e));
-      expect(error).toBeInstanceOf(OperationError);
-      expect((error as OperationError).reason).toBe('managed_storage');
-      expect(String((error as OperationError).why)).toContain(says);
-      expect(String((error as OperationError).why)).toContain('The run stopped before the write fence');
-      const stopped = readSwapRecord(w.deps.recordPath)!;
-      expect(stopped.state).toBe('checkpointed');
-      expect(stopped.error!.reason).toBe('managed_storage');
-      expect(await primaryFenced(w.primary, stopped.run_id)).toBe(false);
-      expect(await readGraduationRow(w.primary)).toBeNull();
-      expect(configEngine(w)).toBe('pglite');
-      // A managed brain sends canonical writes through the persistence coordinator, so turn
-      // managed mode off before the direct write that proves no fence trigger was left.
-      await w.primary.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-      expect(await w.primary.putPage('notes/after-refusal-example', { type: 'note', title: 'After', compiled_truth: 'Still writable.', timeline: '' })).toBeTruthy();
-    }, 120_000);
-  }
-
-  // A run recorded at fenced or verified by a build that had no fence check can hold a managed brain. Its resume checks again
-  // before it copies or switches: this build's seed plan does not copy the managed-mode tables, so the switch alone is not enough.
-  for (const at of ['fenced', 'verified'] as SwapState[]) {
-    test(`a managed brain resumed at ${at} with the switch on is refused managed_storage, and the fence stays up`, async () => {
-      let armed = true;
-      const w = await open({ managedSwapEnv: '1', beforeState: (s) => { if (armed && s === at) { armed = false; throw new Error('killed'); } } });
-      const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, e => e));
-      expect(String((first as Error).message)).toBe('killed');
-      const stopped = readSwapRecord(w.deps.recordPath)!;
-      expect(stopped.state).toBe(at);
-      const verifiedBefore = JSON.stringify(stopped.verify ?? null);
-      await withGraduationRun(w.primary, stopped.run_id, tx => tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'));
-      // Approved as managed (a re-approval with --resume --expect), so the refusal is the seed plan's, not the approval's.
-      stopped.managed = true;
-      const error = await inHome(w, async () => runSwapStates(stopped, w.deps).then(() => null, (e: unknown) => e));
-      expect(error).toBeInstanceOf(OperationError);
-      expect((error as OperationError).reason).toBe('managed_storage');
-      expect(String((error as OperationError).why)).toContain('The run stopped with the write fence up');
-      expect(String((error as OperationError).why)).toContain('seed plan does not copy the managed-mode tables');
-      const fix = (error as OperationError).fix as { user_message?: string; requires_exclusive?: boolean };
-      expect(fix.user_message).toContain('on a build whose swap copies the managed-mode tables');
-      expect(fix.user_message).toContain('the fence also refuses the write that would turn managed storage off');
-      expect(fix.user_message).not.toContain('Do you want to keep this brain');
-      expect(fix.requires_exclusive).toBe(true);
-      const after = readSwapRecord(w.deps.recordPath)!;
-      expect(after.state).toBe(at);
-      expect(after.error!.reason).toBe('managed_storage');
-      expect(JSON.stringify(after.verify ?? null)).toBe(verifiedBefore);
-      expect(after.switch ?? null).toBeNull();
-      expect(await primaryFenced(w.primary, stopped.run_id)).toBe(true);
-      expect(configEngine(w)).toBe('pglite');
-    }, 120_000);
-  }
+  // Waiting on the Rust engine serving managed storage (master holds managed_persistence back, store-capabilities.ts): the donor's
+  // managed-swap refusals (switch off, seed plan without the managed-mode tables, resume at fenced or verified, legacy fenced
+  // records) only apply once it does. The plan's own managed refusal (`unserved`) stays covered by test/engine-swap-managed-storage.test.ts.
 
   test('managed mode committed after the check before the drain is refused inside the fence, and the committed mode stays', async () => {
     const w = await open();
@@ -513,58 +452,6 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(configEngine(w)).toBe('pglite');
   }, 120_000);
 
-  test('a fenced run recorded before records said managed has a way out: --resume asks to approve the managed plan, and --resume --expect <hash> finishes it', async () => {
-    let armed = true;
-    const w = await open({ beforeState: (s) => { if (armed && s === 'fenced') { armed = false; throw new Error('killed'); } } });
-    const config = { engine: 'pglite' as const, database_path: w.dbPath };
-    const brainKey = shadowBrainKey(config as never)!;
-    w.deps.brainKey = brainKey;
-    w.deps.recordPath = await inHome(w, async () => swapRecordPath(brainKey));
-    await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, () => null));
-    const legacy = JSON.parse(readFileSync(w.deps.recordPath, 'utf8'));
-    expect(legacy.state).toBe('fenced');
-    delete legacy.managed;
-    writeFileSync(w.deps.recordPath, JSON.stringify(legacy));
-    await withGraduationRun(w.primary, legacy.run_id, tx => tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'));
-    // The seed plan of a build whose swap copies the managed-mode tables; every later call is the real store.
-    let asked = false;
-    const openRust = async () => {
-      const side = await w.deps.openRust();
-      if (asked) return side;
-      asked = true;
-      return { ...side, rpc: async <T>(method: string, args?: Record<string, unknown>, ms?: number): Promise<T> =>
-        method === 'seedPlan' ? ({ relations: MANAGED_MODE_RELATIONS.map(relation => ({ relation })) } as T) : side.rpc<T>(method, args, ms) };
-    };
-    const cli = async (extra: string[]): Promise<{ code: number; doc: Record<string, any> }> => {
-      let text = '';
-      const code = await withEnv({ GBRAIN_HOME: w.home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, async () => runEngineSwap(['--to', 'rust', '--resume', ...extra, '--json'], {
-        openEngine: async () => Object.assign(Object.create(w.primary), { disconnect: async () => undefined }) as BrainEngine,
-        readShadowStatus: async () => null, resolveBrain: () => 'host', env: { GBRAIN_SWAP_MANAGED: '1' }, home: '',
-        // The store fence (run.ts `verified`) opens the run's store with the addon this file built, as openRust does;
-        // the production default would look for an installed addon under the test's scratch GBRAIN_HOME.
-        run: { brainInUse: () => false, addonCheck: async () => null, openRust,
-          storeFence: defaultStoreFence(w.deps.rustStore, { env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } }),
-          prober: async () => ({ effective_engine: 'rust', database_path: join(shadowDirFor(brainKey), 'store'), ok: true }) },
-        out: t => { text += t; },
-        writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); text = r.stdout ?? ''; return r.exitCode; },
-      }));
-      return { code, doc: JSON.parse(text) };
-    };
-    const asks = await cli([]);
-    expect(asks.code).toBe(3);
-    expect(asks.doc.reason).toBe('managed_storage');
-    expect(asks.doc.fix.requires_exclusive).toBe(true);
-    const argv = asks.doc.fix.argv as string[];
-    expect(argv.slice(0, 7)).toEqual(['gbrain', 'engine', 'swap', '--to', 'rust', '--resume', '--expect']);
-    const hash = argv[7]!;
-    expect(hash).toMatch(/^[0-9a-f]{16}$/);
-    expect(readSwapRecord(w.deps.recordPath)!.managed).toBeUndefined();
-    const done = await cli(['--expect', hash]);
-    expect(done.code).toBe(0);
-    expect(done.doc.run.state).toBe('succeeded');
-    expect(done.doc.run.managed).toBe(true);
-    expect(configEngine(w)).toBe('rust');
-  }, 180_000);
 });
 
 /** A belief_events row: a table the Rust store has no home for (a seed gap, rust/docs/store/seed.md). */

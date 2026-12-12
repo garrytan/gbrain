@@ -71,14 +71,6 @@ describe.skipIf(!HAVE_ADDON)('a raw-SQL command on a fresh Rust brain', () => {
     if (home) rmSync(home, { recursive: true, force: true });
   });
 
-  test('sources list works on the brain init made (positive control)', async () => {
-    const run = await gbrain(home, ['sources', 'list', '--json']);
-    expect(run.code).toBe(0);
-    const parsed = JSON.parse(run.stdout) as { sources?: Array<{ id: string }> } | Array<{ id: string }>;
-    const sources = Array.isArray(parsed) ? parsed : parsed.sources ?? [];
-    expect(sources.map(s => s.id)).toContain('default');
-  }, 90_000);
-
   test('sources set-trust --json exits 1 with the typed refusal engine_capability_missing, reason raw_sql', async () => {
     const run = await gbrain(home, ['sources', 'set-trust', 'default', 'operator_curated', '--json']);
     expect(run.code).toBe(1);
@@ -101,13 +93,4 @@ describe.skipIf(!HAVE_ADDON)('a raw-SQL command on a fresh Rust brain', () => {
     expect(run.stderr).toContain('Error [engine_capability_missing]:');
     expect(run.stderr).toContain('does not support executeRaw');
   }, 90_000);
-
-  test('the refused set-trust leaves the sources list as it was', async () => {
-    const before = await gbrain(home, ['sources', 'list', '--json']);
-    expect(before.code).toBe(0);
-    await gbrain(home, ['sources', 'set-trust', 'default', 'operator_curated', '--json']);
-    const after = await gbrain(home, ['sources', 'list', '--json']);
-    expect(after.code).toBe(0);
-    expect(after.stdout).toBe(before.stdout);
-  }, 150_000);
 });

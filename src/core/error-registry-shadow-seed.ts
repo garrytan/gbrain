@@ -1,6 +1,7 @@
 /**
  * Error codes of `gbrain engine shadow seed` (the piece seed, src/shadow/seed-pieces.ts, and its CLI,
- * src/commands/engine-shadow-seed.ts). Spread into `CODES` in error-registry.ts; `bun run build:error-codes`
+ * src/commands/engine-shadow-seed.ts), and the store fence of `gbrain engine swap` (engine_swap_write_fenced, kept here
+ * because error-registry.ts is at its size ceiling). Spread into `CODES` in error-registry.ts; `bun run build:error-codes`
  * documents them in docs/guides/error-codes.md.
  */
 import type { CodeEntry } from './error-registry.ts';
@@ -67,4 +68,5 @@ export const SHADOW_SEED_CODES = {
     summary: 'The shadow seed command refused before it copied anything (shadow mode is running, the brain is already seeded, the brain or the Rust engine could not be opened, or a reseed or restart could not move the old store), so nothing was changed.',
     why: 'These are checks of the state around the seed, not stops of a copy: each names the one command that fixes it. `--json` prints them in the same envelope as a typed stop, so automation can pick the recovery by `reason`.',
     suggestion: 'Read the reason: for shadow_running run gbrain engine shadow stop; for already_seeded run gbrain engine shadow seed --reseed (a preview); for reseed_interrupted run gbrain engine shadow seed --reseed --yes; otherwise fix what the message names and run the command again.' },
+  engine_swap_write_fenced: { class: 'unavailable', actor: 'user', retryable: false, summary: "An engine swap is between its authority switch and its route probe, and it fences the brain's Rust store until the probe passes, so this write did not happen.", why: 'If the probe fails, authority goes back to the old engine; a write that landed only in the Rust store would be lost. Earlier writes of a compound operation may already have happened.', docs: 'docs/guides/engine-swap.md#write-fence', suggestion: 'On the brain host, read the run with gbrain engine swap --status --json, then finish it with gbrain engine swap --to rust --resume; retry the write once after.', fix: { argv: ['gbrain', 'engine', 'swap', '--status', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the swap run that holds the fence without opening the brain.' } },
 } as const satisfies Record<string, CodeEntry>;

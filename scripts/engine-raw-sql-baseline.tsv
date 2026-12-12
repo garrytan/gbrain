@@ -4,11 +4,9 @@
 # Generated from the tree at its own commit (`bun scripts/check-engine-raw-sql-ratchet.ts --print`).
 # Counts fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows. docs/ci-guards.md#engine-raw-sql-ratchet
 src/cli/enforced-commit-push.ts	execute_raw	1
-src/cli/enforced-member.ts	execute_raw	6
 src/commands/access-read-by-nobody.ts	execute_raw	2
 src/commands/access-read-log.ts	execute_raw	4	GST-2476 gap 1: the access read log readers (access log, who-read) over the new access_read_log table (v331); the access area is still raw SQL (access.ts, access-rules.ts) and converts with it
 src/commands/access-rules.ts	execute_raw	4
-src/commands/access-serves.ts	execute_raw	8	came from master #9625 (shared company brains: owner setup, member keys), which landed after this ratchet was cut
 src/commands/access-team.ts	execute_raw	11	O1 v1 team template: the fresh-brain preflight counts (pages, history tables, sources, live tokens, OAuth clients, credentials that may act for others), the source lookup and the member-key lookup, the same statements access-serves.ts and household-template.ts run; the key step locks pages and re-checks for a live key of the same name inside the transaction that mints it, so two runs never both issue keys
 src/commands/access.ts	execute_raw	6
 src/commands/agent-logs.ts	execute_raw	1
@@ -230,12 +228,10 @@ src/commands/serve-http-access.ts	execute_raw	1
 src/commands/serve-http-admin-api.ts	execute_raw	5	GST-6165: /admin/api/stats coalesced 4 sql_template calls into 1 abortable executeRaw (net -3 raw SQL sites)
 src/commands/serve-http-admin-api.ts	sql_template	8
 src/commands/serve-http-api-keys.ts	execute_raw	2
-src/commands/serve-http-clients.ts	execute_raw	1
-src/commands/serve-http-mcp.ts	execute_raw	6
-src/commands/serve-http-metrics.ts	execute_raw	2
+src/commands/serve-http-metrics.ts	execute_raw	1
 src/commands/serve-http-registration.ts	execute_raw	2
 src/commands/serve-http-registration.ts	sql_template	3
-src/commands/serve-http-webhooks.ts	execute_raw	5
+src/commands/serve-http-webhooks.ts	execute_raw	3
 src/commands/serve-http.ts	sql_template	1
 src/commands/skill-brain-bridge.ts	execute_raw	15	GST-4236 G2/G6: sources, persistence_brain, unmanaged precondition checks, unpolicied-source lockdown, and access_members lookups alongside sources/shared-skills raw SQL; converts with Track 2
 src/commands/skill-follow.ts	execute_raw	6	GST-4236 G2: shared_skill_policies/heads/packs lookups for personal skill follow alongside core/shared-skills raw SQL; converts with Track 2
@@ -905,7 +901,7 @@ src/core/persistence/reconcile.ts	execute_raw	3
 src/core/persistence/recovery-resolve.ts	execute_raw	10
 src/core/persistence/refresh-barrier.ts	execute_raw	9
 src/core/persistence/refresh-retry-hint.ts	execute_raw	1
-src/core/persistence/refusal-breaker.ts	execute_raw	2
+src/core/persistence/refusal-breaker.ts	execute_raw	1
 src/core/persistence/repair-busy.ts	execute_raw	4
 src/core/persistence/resolve-paths.ts	execute_raw	5
 src/core/persistence/rows-behind.ts	execute_raw	4
@@ -1274,7 +1270,6 @@ src/eval/longmemeval/harness.ts	execute_raw	2
 src/eval/longmemeval/retrieval-arms.ts	execute_raw	2
 src/eval/shared/embed-cache.ts	driver_call	4
 src/mcp/http-transport.ts	sql_template	3
-src/mcp/source-preflight.ts	execute_raw	1
 src/shadow/capture-hooks.ts	execute_raw	34	the Postgres write capture installed at shadow start and dropped at shadow stop (no migration): catalog reads of the captured tables, triggers and server version, the hooks advisory lock and lock timeout inside each install, repair and removal transaction, CREATE/DROP of the capture tables, function and statement-level triggers, the generation row, and the trigger catalog check; trigger DDL has no typed engine method and Rust never holds the capture; review pass 1 added the row-level security and insert-only policy on the side tables, the uncovered-role check, the marker read and renewal, and the capture function created in the brain's schema; the final review added the removal's read of the capture's own triggers and function (an application's same-named ones stay); +3 the install's and repair's closing of the capture tables (lane-owner ruling EMBER-pgcapture-10801:0829-PST): one read of which hosted-Postgres roles exist, one REVOKE of what default privileges gave PUBLIC and those roles on the capture tables and sequences, and one privilege check that refuses the install when a role keeps a right
 src/shadow/checks.ts	execute_raw	9	the shadow privacy check reads the access tables' revisions and times and the primary's snapshot bound and the transactions in progress (pg_snapshot_xmax, pg_current_snapshot, pg_stat_activity, pg_prepared_xacts, pg_xact_status: the proof that nothing was written or became visible since a read started), judges the pages and chunks a Rust answer named with the primary's own read-policy fragment and safe-chunk fence under the captured caller (verdicts only), and the exact vector reference sets two planner switches and runs the engine's own exact statement on its read-only transaction: only the primary can say what the caller may read or what an exact scan returns
 src/shadow/fingerprints.ts	execute_raw	6	the fingerprint probe and fact-fingerprint check run the primary's own SQL functions and read its own lower(), [[:space:]], locale and facts text (gbrain_fact_fingerprint, per-code-point tables, datctype, a count of facts holding a differing code point); the comparison is against the primary's SQL by design

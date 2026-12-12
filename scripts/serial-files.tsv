@@ -507,3 +507,8 @@ test/backup-rust-cli.serial.test.ts	R1	R1: mutates GBRAIN_HOME and GBRAIN_RUST_E
 test/known-names-thin-client.serial.test.ts	R2	R2: mock.module(../src/core/mcp-client.ts) replaces the module for every file in the process
 test/real-repo-onboarding-fixes.serial.test.ts	global-state	global-state: R3 constructs PGLiteEngine inside tests; mutates process-wide AI gateway via configureGateway and __setEmbedTransportForTests; withEnv scopes GBRAIN_HOME and GBRAIN_GIT_ALLOW_FILE_TRANSPORT
 test/remote-postgres-hook-budgets.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME, and GBRAIN_HOOKS and binds local resolve IPC sockets under a temp home; restored in afterEach
+test/engine-gateway.serial.test.ts	global-state	global-state: replaces process-wide gateway transport/configuration and embedding-cache state while exercising the shared gateway singleton
+test/engine-swap-kill.serial.test.ts	global-state	global-state: kills real child processes at swap fence checkpoints while they hold a Rust store and writes swap records under a shared process-wide addon configuration
+test/engine-swap-run-postgres.serial.test.ts	global-state	global-state: creates isolated PostgreSQL primaries and real Rust shadow stores while setting process-wide swap route and follow-rig state
+test/engine-swap-run.serial.test.ts	global-state	global-state: selects a test part and runs real PGLite primary/Rust shadow swaps that hold process-wide route and fence state
+test/rust-raw-read-refusal.serial.test.ts	global-state	global-state: runs real CLI children against one freshly initialized Rust brain and asserts the refusing command leaves that store unchanged

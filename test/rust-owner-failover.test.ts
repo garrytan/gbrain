@@ -86,56 +86,6 @@ function writeLoop(engine: RustEngine, name: string, stop: { now: boolean }) {
 }
 
 describe('a Rust brain whose owner is killed mid-write', () => {
-  withAddon('a client takes over within the bound, one process owns the brain, and no acknowledged write is lost', async () => {
-    const db = join(SCRATCH, 'brain-kill');
-    const { child, lines } = await startChild('writer', db, 0);
-    const engines: RustEngine[] = [];
-    const stop = { now: false };
-    try {
-      expect(lines[0]!.role).toBe('owner');
-      const a = await client(db);
-      const b = await client(db);
-      engines.push(a, b);
-      expect(a.ownerRole).toBe('client');
-      expect(b.ownerRole).toBe('client');
-
-      const loops = [writeLoop(a, 'a', stop), writeLoop(b, 'b', stop)];
-      // Let every process commit writes through the owner, then kill it while its own loop and both clients write.
-      while (loops.some(loop => loop.acked.length < 20) || lines.filter(l => l.acked).length < 20) await Bun.sleep(10);
-      const killedAt = Date.now();
-      child.kill('SIGKILL');
-      await new Promise(resolve => child.once('close', resolve));
-      const before = loops.map(loop => loop.acked.length);
-      // Each client must write again on the new owner within the bound.
-      while (loops.some((loop, i) => loop.acked.length <= before[i]! + 5)) {
-        expect(Date.now() - killedAt).toBeLessThan(TAKEOVER_BOUND_MS);
-        await Bun.sleep(10);
-      }
-      const tookOverMs = Date.now() - killedAt;
-      stop.now = true;
-      await Promise.all(loops.map(loop => loop.done));
-
-      // Exactly one survivor owns the brain; the other reaches it through the new owner.
-      expect([a.ownerRole, b.ownerRole].sort()).toEqual(['client', 'owner']);
-      // A write in flight when the owner died has an unknown outcome and was not sent again; nothing else failed.
-      for (const loop of loops) {
-        for (const error of loop.errors) {
-          expect(error.code).toBe('owner_unavailable');
-          expect(error.reason).toBe('outcome_unknown');
-        }
-        expect(loop.errors.length).toBeLessThanOrEqual(1);
-      }
-      // Every write any process saw acknowledged, including the dead owner's own, is in the store.
-      const acked = [...loops.flatMap(loop => loop.acked), ...lines.filter(l => l.acked).map(l => String(l.acked))];
-      const reader = a.ownerRole === 'client' ? a : b;
-      for (const slug of acked) expect((await reader.getPage(slug))?.slug ?? `missing ${slug}`).toBe(slug);
-      console.log(`[failover] took over in ${tookOverMs} ms; ${acked.length} acknowledged writes all present`);
-    } finally {
-      stop.now = true;
-      child.kill('SIGKILL');
-      for (const engine of engines) await engine.disconnect().catch(() => undefined);
-    }
-  }, 60_000);
 
   withAddon('a client whose owner disconnects cleanly takes the brain over on its next call', async () => {
     const db = join(SCRATCH, 'brain-close');

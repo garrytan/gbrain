@@ -21,6 +21,20 @@ const PART7A_CHRONICLE_ALLOWED = [
   'readPageTruthLead',
   'reserveChronicleJudgeSlot',
 ];
+// Part 9's carried Part 5/6 members (each has a typed member on all three engines and a 3-arm parity case): the
+// company page count, the admin client rows, the keys reading a source, the unbound client ids, the store ping,
+// the live access token read, the row attribution read, the token setup reads and the token revoke by id.
+const PART9_CARRIED_ALLOWED = [
+  'countCompanyPages',
+  'listAdminClientRows',
+  'listKeysReadingSource',
+  'listUnboundClientIds',
+  'pingStore',
+  'readLiveAccessToken',
+  'readRowAttribution',
+  'recordTokenSetupReads',
+  'revokeAccessTokenById',
+];
 const C1A_ALLOWED = [
   'admitJob',
   'advanceEffectRow',
@@ -73,5 +87,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART9_CARRIED_ALLOWED])].sort());
 });
