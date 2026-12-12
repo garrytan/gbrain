@@ -238,6 +238,7 @@ test/engine-parity/entity-reads.test.ts
 test/engine-parity/eval-candidate-queries.test.ts
 test/engine-parity/eval-harness-reads.test.ts
 test/engine-parity/exact-identity-copy-meta.test.ts
+test/engine-parity/exact-identity-nul.test.ts
 test/engine-parity/exact-scan-direct.test.ts
 test/engine-parity/extract-bookkeeping.test.ts
 test/engine-parity/extract-relationship-sweep.test.ts
