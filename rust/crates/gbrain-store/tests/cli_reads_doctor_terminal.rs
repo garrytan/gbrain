@@ -104,7 +104,10 @@ impl Seed {
     }
 
     /// Admits a request and returns its row id and request id.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a test helper that takes every field of the row it builds"
+    )]
     fn admit(
         &mut self,
         s: &Store,

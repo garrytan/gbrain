@@ -54,7 +54,10 @@ impl Brain {
 
     /// `deleteOrphanConnectorCheckpoint(row, loadable, bounds)`: true when the row was deleted.
     #[napi]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one parameter per argument of the JavaScript member it binds"
+    )]
     pub fn delete_orphan_connector_checkpoint<'env>(
         &self,
         env: &'env Env,

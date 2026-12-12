@@ -90,7 +90,10 @@ fn projections_of(
 /// or, when the event index names a stored projection, updates its page, source, summary and
 /// detail and keeps its id and `created_at` (`ON CONFLICT (event_page_id, date) DO UPDATE`).
 /// `date` is already parsed. Shared by `upsertEventProjection` and `restoreEventProjection`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters mirror the TypeScript function or SQL statement this ports"
+)]
 pub(super) fn put_event_projection(
     tx: &mut dyn KvWrite,
     depth_id: u64,

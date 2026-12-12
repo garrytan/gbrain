@@ -1116,7 +1116,10 @@ impl Store {
     /// exactly `rows` with a sort key in `[lo, hi)` (`None`: unbounded). Entries in the interval that
     /// are not among them are deleted, the rows are stored over their old versions or inserted. One
     /// write transaction.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parameters mirror the TypeScript function or SQL statement this ports"
+    )]
     pub fn replace_interval(
         &self,
         seed_id: &str,

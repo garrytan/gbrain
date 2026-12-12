@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared by many test files; each uses only some of the helpers"
+)]
 //! A store on a clock the test moves, for the memory-record families (dream, contradictions,
 //! facts, ontology, raw_files, stats). `GBRAIN_RUST_CONCURRENT_WRITES=1` puts it on the
 //! concurrent-write record file (`OccKv`), as `common::open` does, so the gate checks both modes.

@@ -141,7 +141,10 @@ impl OntologyQuery {
     ) -> Result<bool> {
         // SQL binds the floor as the column's REAL type, so compare at f32: a stored 0.7 is
         // 0.699999988 and still meets a floor of 0.7.
-        #[allow(clippy::cast_possible_truncation)]
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "SQL binds the floor as the REAL column type, so it is compared at f32"
+        )]
         let floor = self.min_confidence as f32;
         if r.confidence < floor || floor.is_nan() {
             return Ok(false);

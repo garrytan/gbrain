@@ -56,6 +56,8 @@ export interface ExactIdentityStatementOpts {
   emailsOnly?: boolean;
   /** Internal write-path callers (contact identity linking) include needs_rederive pages so links are not dropped. */
   includeMarked?: boolean;
+  /** Owner identity resolution (#10936): also project copy-stub pointers and entity_identities links. */
+  includeCopyMeta?: boolean;
   limit: number;
 }
 
@@ -69,6 +71,9 @@ export interface ExactIdentityRow {
   phone: unknown;
   phones: unknown;
   aliases: unknown;
+  canonical_page?: unknown;
+  redirect_to?: unknown;
+  identity_links?: unknown;
 }
 
 /**
@@ -118,7 +123,9 @@ export function exactIdentityStatement(opts: ExactIdentityStatementOpts): { text
     )
     SELECT p.slug, p.source_id, p.title, p.type,
            p.frontmatter->'email' AS email, p.frontmatter->'emails' AS emails,
-           p.frontmatter->'phone' AS phone, p.frontmatter->'phones' AS phones, p.frontmatter->'aliases' AS aliases
+           p.frontmatter->'phone' AS phone, p.frontmatter->'phones' AS phones, p.frontmatter->'aliases' AS aliases${opts.includeCopyMeta ? sqlFragment`,
+           p.frontmatter->'canonical_page' AS canonical_page, p.frontmatter->'redirect_to' AS redirect_to,
+           (SELECT jsonb_agg(jsonb_build_object('entity_id', ei.entity_id, 'canonical', ei.canonical)) FROM entity_identities ei WHERE ei.source_id = p.source_id AND ei.page_id = p.id) AS identity_links` : sqlFragment``}
       FROM cand JOIN pages p ON p.id = cand.id
      WHERE p.deleted_at IS NULL${opts.includeMarked ? sqlFragment`` : sqlFragment`
        AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}`}

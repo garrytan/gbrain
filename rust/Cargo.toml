@@ -10,6 +10,13 @@ license = "MIT"
 publish = false
 rust-version = "1.100"
 
+# Every crate opts in with `[lints] workspace = true`. CI runs clippy with `-D warnings`, so each of these fails the build.
+[workspace.lints.clippy]
+# An `#[allow(...)]` must say why: `#[allow(lint, reason = "...")]`.
+allow_attributes_without_reason = "warn"
+# Every `unsafe` block and `unsafe impl` needs a `// SAFETY:` comment that says why it is sound.
+undocumented_unsafe_blocks = "warn"
+
 [profile.release]
 # The binding turns a Rust panic into a JavaScript error with catch_unwind, which needs unwinding.
 panic = "unwind"

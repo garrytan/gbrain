@@ -198,7 +198,10 @@ impl Brain {
 
     /// `failJob(id, lockToken, errorText, newStatus, backoffMs?, result?)`: the failed row, or null.
     #[napi]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one parameter per argument of the JavaScript member it binds"
+    )]
     pub fn fail_job<'env>(
         &self,
         env: &'env Env,

@@ -155,6 +155,18 @@ async function requireReadableAccessState(engine: Exec): Promise<void> {
   }
 }
 
+/**
+ * Whether `slug` in `sourceId` is covered solely by applied raw-only rules (`covers_derived: false`), with readable
+ * access state and no pending/invalid coverage covering `slug`. Throws or returns false fail-closed otherwise.
+ */
+export async function isRawOnlyFolderOrigin(engine: Exec, sourceId: string, slug: string): Promise<boolean> {
+  await requireReadableAccessState(engine);
+  const [rules, pending] = await Promise.all([appliedRules(engine, sourceId), coverageRows(engine, sourceId)]);
+  if (pending.some(c => c.prefix === '' || ruleCovers(slug, c.prefix))) return false;
+  const matching = rules.filter(r => ruleCovers(slug, r.prefix));
+  return matching.length > 0 && matching.every(r => !coversDerived(r));
+}
+
 async function installRulebook(tx: Exec, sourceId: string, target: readonly FolderRule[], revision: number, actor: string): Promise<boolean> {
   await requireReadableAccessState(tx);
   const current = await appliedRules(tx, sourceId);

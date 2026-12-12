@@ -518,7 +518,10 @@ pub(crate) fn embedding_dimensions(read: &dyn KvRead) -> Result<usize> {
 /// With `keep_unlisted` only the indexes in `chunks` are written: every other chunk of the page
 /// stays as it was (PGLite's `upsertChunks` with `sealChunkerVersion`, whose caller deleted the
 /// rows it replaces and kept the rest).
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters mirror the TypeScript function or SQL statement this ports"
+)]
 pub(crate) fn replace_chunks_at(
     tx: &mut dyn KvWrite,
     page: &mut PageRecord,
@@ -1030,7 +1033,6 @@ pub(crate) fn keyed_chunks(
 /// Writes segment chunks for `generation` after the page's highest chunk index and returns their
 /// indexes in input order.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn append_segment_chunks(
     tx: &mut dyn KvWrite,
     page_id: u64,
@@ -1127,7 +1129,6 @@ pub(crate) fn append_segment_chunks(
 
 /// Records the page's new body generation and live occurrence offsets.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn publish_segment_chunks(
     tx: &mut dyn KvWrite,
     page_id: u64,
@@ -1146,14 +1147,12 @@ pub(crate) fn publish_segment_chunks(
 
 /// Deletes the page's segment view (a page deleted for good).
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn forget_segment_view(tx: &mut dyn KvWrite, page_id: u64) -> Result<()> {
     tx.delete(&segment_view_key(page_id))
 }
 
 /// Number of the page's chunks that `pred` matches.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn count_chunks_matching(
     read: &dyn KvRead,
     page_id: u64,
@@ -1168,7 +1167,6 @@ pub(crate) fn count_chunks_matching(
 /// Removes the page's chunks that `pred` matches, with their postings, and calls the chunk-delete
 /// hook once with their sorted ids. Returns those ids.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn delete_chunks_matching(
     tx: &mut dyn KvWrite,
     page_id: u64,
@@ -1194,7 +1192,6 @@ pub(crate) fn delete_chunks_matching(
 
 /// The segment chunks of the given occurrences, at or below `max_generation` when it is given.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn occurrence_match(
     place: Option<SegmentPlace>,
     occurrences: &BTreeSet<u64>,
@@ -1208,7 +1205,6 @@ pub(crate) fn occurrence_match(
 
 /// The segment chunks of `generation` whose occurrence is not in `keep`.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn generation_match(
     place: Option<SegmentPlace>,
     generation: u64,
@@ -1221,7 +1217,7 @@ pub(crate) fn generation_match(
 
 /// Removes the segment chunks of `occurrences` (at or below `max_generation` when given).
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn delete_occurrence_chunks(
     tx: &mut dyn KvWrite,
     page_id: u64,
@@ -1235,7 +1231,7 @@ pub(crate) fn delete_occurrence_chunks(
 
 /// Removes the segment chunks of `generation` whose occurrence is not in `keep`.
 // The page-body family is the first caller.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn delete_generation_chunks(
     tx: &mut dyn KvWrite,
     page_id: u64,

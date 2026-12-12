@@ -137,14 +137,129 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
     if (resolved.status === 'pack_unavailable') degraded = 'person_types_unavailable';
     const { text, params } = exactIdentityStatement({
       probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: [...new Set(emails.flatMap(e => [...(spellings.get(e) ?? [e])]))].sort() },
-      sourceIds, types: resolved.filter, emailsOnly: true, limit: CANDIDATE_CAP,
+      sourceIds, types: resolved.filter, emailsOnly: true, includeCopyMeta: true, limit: CANDIDATE_CAP + 1,
     });
     const wanted = new Set(emails);
-    pages = (await engine.executeRaw<ExactIdentityRow>(text, params))
-      .filter(r => frontmatterEmails(r).some(e => wanted.has(e)))
-      .map(r => ({ slug: r.slug, source_id: r.source_id }));
-    const own = pages.length === 1 ? pages : pages.filter(p => !connectorSources.has(p.source_id));
-    if (own.length === 1) entity = { ...own[0]!, basis: 'identifier_page' };
+    const rawMatched = await engine.executeRaw<ExactIdentityRow>(text, params);
+    const truncated = rawMatched.length > CANDIDATE_CAP;
+    const matchedRows = rawMatched.slice(0, CANDIDATE_CAP)
+      .filter(r => frontmatterEmails(r).some(e => wanted.has(e)));
+    pages = matchedRows.map(r => ({ slug: r.slug, source_id: r.source_id }));
+    let own = matchedRows.length === 1 ? matchedRows : matchedRows.filter(r => !connectorSources.has(r.source_id));
+    if (!truncated && own.length > 1) own = filterDeclaredCopyPages(own);
+    if (!truncated && own.length === 1) entity = { slug: own[0]!.slug, source_id: own[0]!.source_id, basis: 'identifier_page' };
   }
   return { member, identifiers, entity, pages, conflicts, skipped_sources: skipped, ...(degraded ? { degraded } : {}) };
+}
+
+function normalizePagePointer(raw: unknown): { source_id: string | null; slug: string } | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const colon = trimmed.indexOf(':');
+  const source_id = colon > 0 ? trimmed.slice(0, colon).trim() || null : null;
+  const rest = (colon > 0 ? trimmed.slice(colon + 1) : trimmed).trim().replace(/^\/+/, '').replace(/\.md$/i, '');
+  return rest ? { source_id, slug: rest } : null;
+}
+
+/**
+ * #10936: skip non-connector contact/calendar stubs that explicitly declare themselves a copy of
+ * another email-matched owner page (via frontmatter `canonical_page` or `redirect_to`, or a
+ * non-canonical `entity_identities` link to a canonical match in the same group). Unverified
+ * targets and cycles are never resolved so ambiguity still fails safely to the fallback page.
+ */
+function parseIdentityLinks(raw: unknown): Array<{ entity_id: string; canonical: boolean }> {
+  const parsed = typeof raw === 'string' ? (() => { try { return JSON.parse(raw); } catch { return []; } })() : raw;
+  if (!Array.isArray(parsed)) return [];
+  const out: Array<{ entity_id: string; canonical: boolean }> = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.entity_id !== 'string' || !rec.entity_id) continue;
+    out.push({ entity_id: rec.entity_id, canonical: rec.canonical === true || rec.canonical === 't' });
+  }
+  return out;
+}
+
+function filterDeclaredCopyPages(candidates: ExactIdentityRow[]): ExactIdentityRow[] {
+  const key = (p: { source_id: string; slug: string }) => `${p.source_id}:${p.slug}`;
+  const candidateKeys = new Set(candidates.map(key));
+  const targets = new Map<string, Set<string>>(candidates.map(c => [key(c), new Set<string>()]));
+  const unresolvedCopy = new Set<string>();
+  const addPointerTargets = (row: { source_id: string; slug: string }, raw: unknown, sameSourceWhenBare: boolean): void => {
+    const ptr = normalizePagePointer(raw);
+    if (!ptr) return;
+    const selfKey = key(row);
+    if (ptr.source_id !== null) {
+      const targetKey = `${ptr.source_id}:${ptr.slug}`;
+      if (targetKey === selfKey) return;
+      if (candidateKeys.has(targetKey)) targets.get(selfKey)!.add(targetKey);
+      else unresolvedCopy.add(selfKey);
+      return;
+    }
+    if (ptr.slug === row.slug) return;
+    let matched = false;
+    for (const c of candidates) {
+      const ck = key(c);
+      if (c.slug === ptr.slug && ck !== selfKey && (!sameSourceWhenBare || c.source_id === row.source_id)) {
+        targets.get(selfKey)!.add(ck);
+        matched = true;
+      }
+    }
+    if (!matched) unresolvedCopy.add(selfKey);
+  };
+  const byEntity = new Map<string, Array<{ key: string; canonical: boolean }>>();
+  for (const row of candidates) {
+    const k = key(row);
+    addPointerTargets(row, row.canonical_page, false);
+    addPointerTargets(row, row.redirect_to, true);
+    for (const l of parseIdentityLinks(row.identity_links)) {
+      const list = byEntity.get(l.entity_id) ?? [];
+      list.push({ key: k, canonical: l.canonical });
+      byEntity.set(l.entity_id, list);
+    }
+  }
+  for (const members of byEntity.values()) {
+    const canonicalKeys = members.filter(m => m.canonical).map(m => m.key);
+    for (const m of members) {
+      if (m.canonical) continue;
+      if (canonicalKeys.length === 0) { unresolvedCopy.add(m.key); continue; }
+      for (const ck of canonicalKeys) {
+        if (ck !== m.key) targets.get(m.key)!.add(ck);
+      }
+    }
+  }
+  if (unresolvedCopy.size > 0) return candidates;
+  const roots = candidates.filter(c => targets.get(key(c))!.size === 0);
+  if (roots.length !== 1) return candidates;
+  // Verify the copy graph is a DAG (no cycle anywhere) and every candidate reaches the sole root.
+  const state = new Map<string, 0 | 1 | 2>();
+  const hasCycle = (node: string): boolean => {
+    const s = state.get(node) ?? 0;
+    if (s === 1) return true;
+    if (s === 2) return false;
+    state.set(node, 1);
+    for (const next of targets.get(node) ?? []) {
+      if (hasCycle(next)) return true;
+    }
+    state.set(node, 2);
+    return false;
+  };
+  for (const c of candidates) {
+    if (hasCycle(key(c))) return candidates;
+  }
+  const winnerKey = key(roots[0]!);
+  const reachesWinner = (start: string): boolean => {
+    const seen = new Set<string>([start]);
+    const queue = [start];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (cur === winnerKey) return true;
+      for (const next of targets.get(cur) ?? []) {
+        if (!seen.has(next)) { seen.add(next); queue.push(next); }
+      }
+    }
+    return false;
+  };
+  return candidates.every(c => reachesWinner(key(c))) ? [roots[0]!] : candidates;
 }

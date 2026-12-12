@@ -22,7 +22,6 @@ pub(crate) struct PageColumns<'a> {
 impl PageColumns<'_> {
     /// Adds the column `name`. Dates go as ISO strings (`env::iso`), as core writes its own; the
     /// TypeScript decoder turns the page dates it knows into `Date`.
-    #[allow(dead_code)] // No family adds a column yet; the first one built calls this.
     pub(crate) fn set(&mut self, name: &str, value: Value) {
         // Two writers of one column is a bug in a family: tests fail on it, and a release build
         // keeps the value written first.

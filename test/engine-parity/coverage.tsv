@@ -342,7 +342,7 @@ listAudienceAccessMembers	credential_bindings_direct	yes	1	no	yes	yes	serves
 restorePageUpdatedAt	segmented_page_mutations_direct	yes	1	no	yes	yes	serves
 restorePageDeletedAt	segmented_page_mutations_direct	yes	1	no	yes	yes	serves
 splitManifestGeneration	segmented_page_mutations_direct	yes	1	no	yes	yes	serves
-setSegmentedVersionHash	segmented_page_mutations_direct	yes	1	no	yes	yes	serves
+setSegmentedVersionHash	segmented_page_mutations_direct	yes	2	no	yes	yes	serves
 setMaterializingRevision	segmented_page_mutations_direct	yes	3	no	yes	yes	serves
 installSegmentedVectors	segmented_page_mutations_direct	yes	1	no	yes	yes	serves
 readSegmentedLivePage	segmented_page_reads_direct	yes	2	no	yes	yes	serves
@@ -942,11 +942,11 @@ transaction	lifecycle	yes	35	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	91	yes	yes	yes	serves
+getPage	pages	yes	92	yes	yes	yes	serves
 readPageSnapshot	pages	yes	38	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	324	yes	yes	yes	serves
+putPage	pages	yes	325	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves

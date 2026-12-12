@@ -101,6 +101,7 @@ import { globalMaintenanceTimeoutsEntry } from './checks/global-maintenance-time
 import { globalMaintenanceStalledEntry } from './checks/global-maintenance-stalled.ts';
 import { unattendedMaintenanceEntry } from './checks/unattended-maintenance.ts';
 import { transcriptArchiveEntry } from './checks/transcript-archive.ts';
+import { brainAudienceEntry } from './checks/brain-audience.ts';
 import { factsPagesEntry } from './checks/facts-pages.ts';
 import { embedBackfillStalledEntry } from './checks/embed-backfill-stalled.ts';
 import { contentDriftSweepEntry } from './checks/content-drift-sweep.ts';
@@ -344,6 +345,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   globalMaintenanceTimeoutsEntry,
   globalMaintenanceStalledEntry,
   unattendedMaintenanceEntry,
+  brainAudienceEntry,
   transcriptArchiveEntry,
   embedBackfillStalledEntry,
   contentDriftSweepEntry,
