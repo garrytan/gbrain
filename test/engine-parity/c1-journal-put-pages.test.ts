@@ -185,6 +185,27 @@ describe('engine parity: C1 journal reads a put_pages batch makes', () => {
     return answers;
   });
 
+  // Postgres refuses a text parameter with a NUL byte (22021) before it reads any parameter's value, even with no ids.
+  parityTest('readWriteRequestsByRequestIds refuses a NUL byte in the principal or an id with 22021, before any uuid check', {
+    methods: ['readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'readWriteRequestsByRequestIds'],
+  }, async engine => {
+    const writer: Principal = { kind: 'local_cli', id: 'c1pp-nul-writer' };
+    await seedChild(engine, writer, 0, 1);
+    const id = pageBatchChildRequestIds(BATCH, 1)[0]!;
+    const read = (kind: string, principalId: string, requestIds: string[]) => strictly(() => engine.readWriteRequestsByRequestIds(kind, principalId, requestIds))
+      .then(rows => rows.map(row => row.request_id === id), (e: { code?: string; message?: string }) => `${e.code ?? 'no code'}: ${e.message ?? ''}`);
+    const answers = {
+      own: await read(writer.kind, writer.id, [id]),
+      kind: await read('local\u0000cli', writer.id, [id]),
+      principal: await read(writer.kind, 'c1pp-nul\u0000writer', [id]),
+      principalNoIds: await read(writer.kind, 'c1pp-nul\u0000writer', []),
+      idBeforeNotUuid: await read(writer.kind, writer.id, ['nope', `${id}\u0000`]),
+    };
+    const nul = '22021: invalid byte sequence for encoding "UTF8": 0x00';
+    expect(answers).toEqual({ own: [true], kind: nul, principal: nul, principalNoIds: nul, idBeforeNotUuid: nul });
+    return answers;
+  });
+
   parityTest('a put_pages poll and a resized replay read the batch of their own caller only', {
     methods: ['readWriteRequestsByRequestIds'],
   }, async engine => {
@@ -245,6 +266,18 @@ describe('engine parity: C1 journal reads a put_pages batch makes', () => {
     const row = await strictly(() => engine.readAdmissionSource('digits'));
     expect(row).toMatchObject({ kind: '1.50', role: '12345678901234567890' });
     return { kind: row!.kind, role: row!.role };
+  });
+
+  // Postgres refuses a source id with a NUL byte before it runs the read (22021), where a plain unknown id reads null.
+  parityTest('readAdmissionSource refuses a source id with a NUL byte with 22021', {
+    methods: ['readAdmissionSource'],
+  }, async engine => {
+    const read = (sourceId: string) => strictly(() => engine.readAdmissionSource(sourceId))
+      .then(row => row === null ? null : { kind: row.kind, archived: row.archived }, (e: { code?: string; message?: string }) => `${e.code ?? 'no code'}: ${e.message ?? ''}`);
+    const answers = { known: await read('default'), unknown: await read('c1pp-no-such-source'), nul: await read('default\u0000x') };
+    expect(answers).toEqual({ known: { kind: null, archived: false }, unknown: null,
+      nul: '22021: invalid byte sequence for encoding "UTF8": 0x00' });
+    return answers;
   });
 
   parityTest('the knowledge guard reads the shared skillpack table and roots, and refuses a skills/ write in a pack source', {
@@ -339,5 +372,5 @@ describe('engine parity: C1 journal reads a put_pages batch makes', () => {
 test('the Rust arm compares every C1 put_pages journal case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-put-pages.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 8, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 10, refused: 0, diverged: 0 });
 });

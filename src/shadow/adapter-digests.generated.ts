@@ -35,7 +35,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
 
-  ["store-codec.ts", "947fc3103fa3cfbf45f19bbc48907900d968646219950bc61065fabeab8d5674"],
+  ["store-codec.ts", "db4144eb77edc9f8a30729c1a8327a5fba1ddf3e1e4fc86570960eaad7749a03"],
 
   ["store-errors.ts", "3da9a4e6f3e44528ed5aa4a1da74b6b74c4931cd5641a5ead427856025fa4230"],
 
@@ -77,7 +77,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/c1-count.ts", "e7082260ff8808fd77ce7403e333230a5dd1b36597d7da3fcff682c0468c56e2"],
 
-  ["store-members/c1-journal.ts", "d299c077a1d32c480bb0ef58fc5285fb10f571b65c39de96ca792a45cceb99ba"],
+  ["store-members/c1-journal.ts", "e8d4565d086a4a805cdabc4e2b07e2698483b5954afbf71ec2766dd1c0b46b40"],
 
   ["store-members/c1-privacy.ts", "5944082c1209b2a495a5e57f0894f1b16e2b3c83ac4bad6524f9f8e4e4b66480"],
 
@@ -449,7 +449,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/write-guards.ts", "bdf4f2d964ab76a5105145c9e4d3d16655f16cbf67c8071fd20d25349456de75"],
 
-  ["store-members/write-misc.ts", "53e2b71d4b2a682b6231ff1c17f1904624d647422de6659d1830f769972604d5"],
+  ["store-members/write-misc.ts", "e20459beb6af428c12589693cce0189be8c2e7edd1c9a7f93c4317f539d98047"],
 
   ["store-members/write-scope.ts", "a3b1efe408218b3f447e74b20ffec06d90f8c8c4ce90f1c4f2f100e138ff7380"],
 
