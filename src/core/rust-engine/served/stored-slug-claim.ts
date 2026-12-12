@@ -5,7 +5,7 @@
  * scope. The claim covers exactly those members (a closed list), each read from its exact parameter slots. Every other
  * member, every read among them, never consults the claim: it is not checked, no page is read, and the call runs
  * unscoped. A claim the check rejects is dropped the same way, so the reply never depends on a page the caller may not
- * address.
+ * address. A claim whose page lookup fails is neither: the call ends with that error.
  */
 import { withMemberClaim, type MemberClaim } from '../../member-claim.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
@@ -63,7 +63,9 @@ export function storedSlugApplies(member: string, storedSlug: string, args: unkn
  * Whether the claim holds: the member is a listed write, its target is `storedSlug` byte for byte, every source it
  * writes that slug in is inside the caller's write grant (the member claim's source; no claim: an entitled caller),
  * and in each of them a live page stored under exactly that spelling is one the caller may read. The read runs under
- * the caller's member claim, remote mark and access record. Anything else drops the claim.
+ * the caller's member claim, remote mark and access record. Any negative answer drops the claim (false). A lookup that
+ * throws is not a negative answer: it rejects with that error, so the caller ends the call instead of running it under
+ * the normalized key, which would write a different page.
  */
 export async function storedSlugClaimHolds(engine: unknown, member: string, storedSlug: string, args: unknown[],
   ctx: { access: CallerAccess | null; claim: MemberClaim | null; remote: boolean }): Promise<boolean> {
@@ -76,12 +78,11 @@ export async function storedSlugClaimHolds(engine: unknown, member: string, stor
   for (const sourceId of sources) {
     // A caller with an access record reads under its page policy (a page it may not read is missing); one without is entitled.
     const read = () => reader.readPageSnapshot!(storedSlug, { sourceId, ...(ctx.access ? { excludePrivate: true } : {}) });
-    try {
-      const snapshot = await withRemoteCaller(ctx.remote, () => withMemberClaim(ctx.claim,
-        () => (ctx.access ? withCallerAccess(ctx.access, read) : withoutCallerAccess(read))));
-      // The page must be the one stored under that spelling in the source asked, not a row another source answered.
-      if (snapshot?.page?.slug !== storedSlug || snapshot.page.source_id !== sourceId || (snapshot.page.deleted_at !== null && snapshot.page.deleted_at !== undefined)) return false;
-    } catch { return false; }
+    // A lookup that throws is not an answer: it propagates, and the caller ends the call.
+    const snapshot = await withRemoteCaller(ctx.remote, () => withMemberClaim(ctx.claim,
+      () => (ctx.access ? withCallerAccess(ctx.access, read) : withoutCallerAccess(read))));
+    // The page must be the one stored under that spelling in the source asked, not a row another source answered.
+    if (snapshot?.page?.slug !== storedSlug || snapshot.page.source_id !== sourceId || (snapshot.page.deleted_at !== null && snapshot.page.deleted_at !== undefined)) return false;
   }
   return true;
 }
