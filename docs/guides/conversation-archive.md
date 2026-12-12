@@ -55,6 +55,9 @@ and the next pass picks up the rest.
 
 `gbrain transcripts archive run` archives now, on demand, whatever the pass is doing; it works with automatic
 maintenance turned off (`maintenance.auto false`), and `gbrain transcripts archive status` says so when it is off.
+On a PGLite brain whose agent `gbrain serve` is still shutting down after its session, `run` waits up to 15 seconds
+for that server to exit (`GBRAIN_SERVE_TEARDOWN_WAIT_MS`, at most 60000; `0` turns the wait off), then fails with
+`pglite_busy` (`live_serve`) if the server is still running.
 
 `run` and `backfill` exit 1 when anything in the run failed, and 0 otherwise, even when most days were written:
 the days that did not make it are retried by the next run on their own, and a script or scheduler should see that

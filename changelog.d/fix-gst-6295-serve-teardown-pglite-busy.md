@@ -1,0 +1,6 @@
+**Eliminate the PGLite `pglite_busy` teardown race between an exiting stdio `gbrain serve` MCP server and post-session `gbrain transcripts archive run`.**
+
+### Fixed
+- Unified stdio `gbrain serve` shutdown in `src/commands/serve.ts` and `src/mcp/server.ts` so `stdin` EOF drains in-flight RPCs, cancels the startup and idle maintenance sweeps, stops resident tickers in parallel, closes IPC sockets, and disconnects PGLite cleanly under one deadline instead of racing duplicate shutdown listeners or stacking a second stdout drain when the cleanup deadline fires.
+- Registered stdio `gbrain serve` as a `SIGTERM`/`SIGHUP`/`SIGPIPE` owner with `process-cleanup` so termination signals flush and release the PGLite kernel lock instead of exiting `143` mid-disconnect, added eager launch-PPID capture for boot-time parent death, and tightened the Linux parent-PID watchdog to 1s using `/proc/self/stat` (keeping 5s on the `ps` fallback).
+- Added an owner-verified `.gbrain-lock/closing` hint giving PGLite opens up to 6s while a server is actively closing (failing fast against a live non-closing server) plus bounded retry in `transcripts archive run` (`GBRAIN_SERVE_TEARDOWN_WAIT_MS`, default 15s) so post-session archiving waits cleanly for an exiting or orphaned `gbrain serve` while preserving lock mutual exclusion.
