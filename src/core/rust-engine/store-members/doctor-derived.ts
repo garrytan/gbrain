@@ -7,6 +7,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { StoreBrain } from '../store.ts';
+import { withEmbeddingColumn } from '../../engine-sql/doctor-derived.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -49,3 +50,17 @@ export const readExtractKindRollup7d: Member<'readExtractKindRollup7d'> = async 
     halt_count: String(sumInt(rows, 'halt_count')), round_completed_count: String(sumInt(rows, 'round_completed_count')), last_updated_at: latest(rows),
   };
 };
+
+/**
+ * Held and capped large pages with chunks still waiting, by source, state and reason, from the store's budget ledger,
+ * pages and chunks. The column name is checked as the SQL engines check it (`withEmbeddingColumn`); the store keeps one
+ * vector per chunk, so it reads whether that vector is there.
+ */
+export const listBudgetLimitedRows: Member<'listBudgetLimitedRows'> = async (brain, opts) => {
+  withEmbeddingColumn('"__COL__"', opts.column);
+  return storeCall({ member: 'listBudgetLimitedRows' }, () => brain.listBudgetLimitedRows(opts.sourceId ?? null, opts.signature ?? null));
+};
+
+/** Of the same holds (chunks or not), how many were last updated over a day ago, and the oldest update time (ISO text). */
+export const readBudgetHoldAge: Member<'readBudgetHoldAge'> = async (brain) =>
+  storeCall({ member: 'readBudgetHoldAge' }, () => brain.readBudgetHoldAge());

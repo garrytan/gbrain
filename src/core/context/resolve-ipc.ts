@@ -555,7 +555,7 @@ export async function hookResolveSocketForConfig(cfg: IpcPathConfig | null | und
  */
 export function ipcSecretPathForConfig(cfg: IpcPathConfig | null | undefined): string | null {
   if (!cfg) return null;
-  if (cfg.engine === 'pglite' && cfg.database_path) return ipcSecretPath(cfg.database_path);
+  if ((cfg.engine === 'pglite' || cfg.engine === 'rust') && cfg.database_path) return ipcSecretPath(cfg.database_path);
   if (cfg.engine === 'postgres' && cfg.database_url) {
     return join(ipcRunDir(), `secret-${hash12(cfg.database_url)}`);
   }
