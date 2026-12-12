@@ -841,6 +841,19 @@ free. Where PGLite orders by a locale-sensitive collation and a parity fixture w
 family's divergence file with the `text-order` reason, or the fixture uses ASCII. Case folding is ASCII `lower()`
 unless the PGLite query uses `lower()` on non-ASCII text in a parity case.
 
+Lists the engine-swap report names as reordering on a Postgres brain with a non-C collation (Rust keeps byte order,
+Postgres keeps its collation's order, PGLite keeps byte order):
+
+- `file_list` (`src/core/engine-sql/files.ts`, `ORDER BY filename, id` and `ORDER BY page_slug, filename, id`).
+- the projection window's slug order (`src/core/page-state/projection-window.ts`).
+- the first source a doctor origin-twin check picks when `default` is absent (`readFirstSourceId`, `src/core/engine-sql/sources.ts`, `ORDER BY (id = 'default') DESC, id`).
+- the alias targets of the doctor and onboard `dangling_aliases` check (`listAliasTargets`, `src/core/engine-sql/alias-orphans.ts`, `ORDER BY o.source_id,o.slug`; master's `ORDER BY source_id`).
+- the qualified symbol names of the code walk's disambiguation (`listQualifiedSymbolNames`, `src/core/engine-sql/chunk-reads.ts`, `ORDER BY symbol_name_qualified`; master's statement had no `ORDER BY`).
+- the file reads of `gbrain files verify` and the file operations (`listFileRowsForVerify`, `listReadableFileRows`, `listReadableFilePaths`, `src/core/engine-sql/files-ops.ts`, `ORDER BY storage_path`, `ORDER BY page_slug, filename, id` and `ORDER BY filename, id`; master has no `id` tie-break).
+- the pending members and the orphan candidates of a managed generation (`listPendingGenerationMembers`, `listGenerationOrphanCandidates`, `src/core/engine-sql/generation-activations.ts`, master's `ORDER BY g.source_id, g.kind, g.owner_key, (i.action='retired') ASC, i.item_key` and `ORDER BY a.source_id, a.kind, a.owner_key, slug, a.id`, where master has no `a.id` tie-break).
+- the source incarnations of a generation repair (`listGenerationSourceIncarnations`, `src/core/engine-sql/generation-repair.ts`, `ORDER BY id`).
+- the link sources, hold codes and parked effect targets of the git-gap census (`readGitGapSourceRows`, `src/core/engine-sql/git-gap-census.ts`, `GROUP BY ... ORDER BY 1` and `ORDER BY 1, 2`).
+
 ### Scores
 
 A float score (cosine similarity, salience, rank) matches PGLite within an absolute tolerance of `1e-6`. Ties break the

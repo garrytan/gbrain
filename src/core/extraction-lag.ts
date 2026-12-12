@@ -12,7 +12,7 @@ import { StatementDeadlineError, deadlineFailure } from './statement-deadline.ts
 import { withRequestConfigSnapshot } from './config-snapshot.ts';
 import { AGENT_TOOL_LIMIT_MS, type Action, type Decision } from './agent-output.ts';
 import { cliRouting, pinRouting, type FixRouting } from './fix-routing.ts';
-import { extractionLagStatement, heldLinkExtractionStatement } from './engine-sql/pages.ts';
+import { heldLinkExtractionStatement } from './engine-sql/pages.ts';
 import { effectiveLinkExtractorWatermark } from './link-extraction-watermark.ts';
 import { previewMentionPass } from './mentions/stale.ts';
 import { readMentionPolicy } from './mentions/policy.ts';
@@ -80,13 +80,12 @@ async function readLagRow(engine: BrainEngine, opts: { sourceId?: string; timeou
   const [versionTs, managed] = await Promise.all([effectiveLinkExtractorWatermark(engine), managedPersistenceEnabled(engine)]);
   const wantedProducers = managed || await resolveIncludeFrontmatter(engine) ? undefined : ['body'];
   const read = async (attendance: boolean, held: boolean, guests: boolean) => {
-    const { text, params } = extractionLagStatement({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers });
     const callStartedAt = Date.now();
     const timeoutMs = resolveLagTimeoutMs(opts);
     const effectiveDeadlineAt = opts.deadlineAt !== undefined ? Math.min(opts.deadlineAt, callStartedAt + timeoutMs) : undefined;
     const slackMs = Math.min(100, Math.floor(timeoutMs / 2));
     try {
-      return (await engine.executeRaw<{ total: number; stale: number; attendance_blocked: number; held: number }>(text, params, { timeoutMs, jitOff: true }))[0];
+      return await engine.readExtractionLagCounts({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers, timeoutMs });
     } catch (error) {
       rethrowCapabilityRefusal(error);
       if (error instanceof StatementDeadlineError) throw error;

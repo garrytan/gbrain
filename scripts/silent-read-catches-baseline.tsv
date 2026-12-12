@@ -235,7 +235,6 @@ src/commands/doctor/checks/memory-writeback.ts#remoteFactReaders	catch_empty	2
 src/commands/doctor/checks/memory-writeback.ts#sessionCorpusDir	promise_catch_empty	1
 src/commands/doctor/checks/missing-recorded-files.ts#runMissingRecordedFiles	capability_refusal_swallowed	1
 src/commands/doctor/checks/ontology-facts.ts#ontologyFactsCheck	capability_refusal_swallowed	1
-src/commands/doctor/checks/origin-twins.ts#runOriginTwins	capability_refusal_swallowed	1
 src/commands/doctor/checks/orphan-bindings.ts#checkForeignOwnershipMarkers	capability_refusal_swallowed	1
 src/commands/doctor/checks/orphan-estimate.ts#orphanFullScanMaxPages	promise_catch_empty	1
 src/commands/doctor/checks/overwritten-edits.ts#runOverwrittenEdits	capability_refusal_swallowed	1
@@ -283,7 +282,6 @@ src/commands/doctor/checks/search-eval.ts#computeConversationFactsBacklogCheck	c
 src/commands/doctor/checks/secret-store.ts#inspectSecretStore	promise_catch_empty	1
 src/commands/doctor/checks/self-capture.ts#harnessSessionIds	catch_empty	1
 src/commands/doctor/checks/shared-agent-access.ts#sharedAgentVerdict	capability_refusal_swallowed	1
-src/commands/doctor/checks/shared-skills.ts#checkSharedSkillsSources	capability_refusal_swallowed	1
 src/commands/doctor/checks/slug-collisions.ts#slugCollisionsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/slug-path-mismatch.ts#runSlugPathMismatch	capability_refusal_swallowed	1
 src/commands/doctor/checks/stale-embedding-effects.ts#staleEmbeddingEffectsCheck	capability_refusal_swallowed	1
@@ -353,14 +351,10 @@ src/commands/eval-replay.ts#runEvalReplay	catch_empty	1
 src/commands/eval-whoknows.ts#loadReplayRows	capability_refusal_swallowed	1
 src/commands/eval-whoknows.ts#loadReplayRows	catch_empty	1
 src/commands/export.ts#runExport	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
-src/commands/extract-explain.ts#runExtractExplain	capability_refusal_swallowed	1
 src/commands/extract-explain.ts#runExtractExplain	catch_empty	2
-src/commands/extract-mentions-explain.ts#pageNames	capability_refusal_swallowed	1
 src/commands/extract-mentions-explain.ts#pageNames	promise_catch_empty	1
 src/commands/extract-status.ts#runExtractStatus	capability_refusal_swallowed	1
-src/commands/extract.ts#extractMentionsFromDb	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/extract.ts#extractTimelineFromDir>onItem	catch_empty	1
-src/commands/extract.ts#loadSlugAliasTargets	capability_refusal_swallowed	1
 src/commands/features.ts#featuresTeaserForDoctor	catch_empty	1
 src/commands/features.ts#integrationHeartbeatExists	catch_empty	1
 src/commands/features.ts#scanFeatures	catch_empty	1
@@ -373,7 +367,6 @@ src/commands/frontmatter.ts#runGenerate>processFile	catch_empty	1
 src/commands/git.ts#untrackPageVerdict	promise_catch_empty	1
 src/commands/google-attachments.ts#runGoogleAttachments	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/google.ts#readPending	catch_empty	1
-src/commands/google.ts#runGoogleStatus	capability_refusal_swallowed	1
 src/commands/google.ts#runGoogleStatus	catch_empty	1
 src/commands/graph-query.ts#countForeignEdges	capability_refusal_swallowed	1
 src/commands/graph-query.ts#countForeignEdges	catch_empty	1
@@ -454,7 +447,6 @@ src/commands/migrations/v0_29_1.ts#phaseCVerify	capability_refusal_swallowed	1
 src/commands/migrations/v0_31_0.ts#phaseASchema	capability_refusal_swallowed	1
 src/commands/migrations/v0_32_2.ts#getEngine	catch_empty	1
 src/commands/migrations/v0_32_2.ts#phaseASchema	capability_refusal_swallowed	1
-src/commands/migrations/v0_32_2.ts#phaseCVerify	capability_refusal_swallowed	1
 src/commands/notability-eval.ts#classifyBatch	catch_empty	1
 src/commands/notability-eval.ts#mineNotabilityCandidates	catch_empty	1
 src/commands/pages-status.ts#readGitView	catch_empty	1
@@ -635,7 +627,7 @@ src/core/ai/providers/claude-cli-scratch.ts#claudeCliSelfProjectDirs	catch_empty
 src/core/ai/providers/claude-cli-scratch.ts#sweepDeadClaudeCliScratchDirs	catch_empty	1
 src/core/ai/reranker-readiness-engine.ts#rerankerReadinessForEngine	catch_empty	2
 src/core/apple-contacts/apple-contacts-source.ts#runAppleContactsSync	promise_catch_empty	1	landed on master (#9950) after this guard was written; known debt, fix by a typed degraded marker
-src/core/apple-contacts/apple-contacts-source.ts#runInner	capability_refusal_swallowed	2
+src/core/apple-contacts/apple-contacts-source.ts#runInner	capability_refusal_swallowed	1
 src/core/apple-contacts/apple-contacts-source.ts#runInner	promise_catch_empty	2
 src/core/apple-contacts/enrich.ts#proposeEnrichment	promise_catch_empty	1	landed on master (#9950) after this guard was written; known debt, fix by a typed degraded marker
 src/core/apple-contacts/enrich.ts#runAppleContactsEnrichment	promise_catch_empty	3	landed on master (#9950) after this guard was written; known debt, fix by a typed degraded marker
@@ -720,11 +712,8 @@ src/core/bootstrap/verify.ts#checkHookCarrierOverlap<anon@1>	catch_empty	1
 src/core/bootstrap/verify.ts#checkHooksSmoke	catch_empty	1
 src/core/bootstrap/verify.ts#checkInertSkills<anon@1>	catch_empty	1
 src/core/bootstrap/verify.ts#persistVerifyRun	catch_empty	1
-src/core/bootstrap/verify.ts#removeProbes	capability_refusal_swallowed	1
-src/core/bootstrap/verify.ts#removeProbes	catch_empty	1
 src/core/bootstrap/verify.ts#resolveSourceIdCollision	capability_refusal_swallowed	1
 src/core/bootstrap/verify.ts#runRoundtrip	capability_refusal_swallowed	1
-src/core/bootstrap/verify.ts#verifyWorkspace	capability_refusal_swallowed	1
 src/core/brain-repo-durability.ts#appendPushLog	catch_empty	1
 src/core/brain-repo-durability.ts#durabilityJobStatus	catch_empty	1
 src/core/brain-repo-durability.ts#ensureExcluded	catch_empty	1
@@ -764,14 +753,10 @@ src/core/claw-test/seed-pglite.ts#readPgliteSchemaVersion	catch_empty	1
 src/core/cli-preflight.ts#bunfigDeclaresTopLevelPreload	catch_empty	1
 src/core/cli-preflight.ts#resolveRuntimePath	catch_empty	1
 src/core/cli-socket/refusals.ts#readRefusals	catch_empty	1
-src/core/code-intel/recursive-walk.ts#disambiguateSymbol	capability_refusal_swallowed	1
 src/core/code-intel/recursive-walk.ts#runRecursiveWalk	catch_empty	1
-src/core/code-intel/recursive-walk.ts#symbolLanguages	capability_refusal_swallowed	1
 src/core/code-intel/recursive-walk.ts#symbolLanguages	catch_empty	1
-src/core/code-intel/traversal-cache.ts#getCachedTraversal	capability_refusal_swallowed	1
 src/core/code-intel/traversal-cache.ts#getCachedTraversal	catch_empty	1
 src/core/code-intel/traversal-cache.ts#getClusterGeneration	catch_empty	1
-src/core/code-intel/traversal-cache.ts#putCachedTraversal	capability_refusal_swallowed	1
 src/core/company-brain/revision.ts#workingBlob	catch_empty	1
 src/core/company-brain/runtime.ts#execute	capability_refusal_swallowed	1
 src/core/config-db-merge.ts#readDbPlaneMergeValues	capability_refusal_swallowed	1
@@ -788,7 +773,6 @@ src/core/connect-probe.ts#DEFAULT_DEPS.connectAndCall	catch_empty	1
 src/core/connection-audit.ts#tailRecentErrors	catch_empty	1
 src/core/connection-manager.ts#ConnectionManager.healthCheck	catch_empty	2
 src/core/connection-manager.ts#ConnectionManager.retire	promise_catch_empty	1
-src/core/connectors/api-source.ts#recordRateLimit	capability_refusal_swallowed	1
 src/core/connectors/api-source.ts#recordRateLimit	promise_catch_empty	1
 src/core/connectors/connector-hold-session.ts#ConnectorHoldSession.open	capability_refusal_swallowed	1
 src/core/connectors/connector-hold-session.ts#ConnectorHoldSession.open	promise_catch_empty	2
@@ -882,7 +866,6 @@ src/core/core-memory.ts#readCoreSettings	promise_catch_empty	3
 src/core/creds/providers/google.ts#fetchSendAsAliases	catch_empty	1
 src/core/cycle.ts#acquireFileLock	catch_empty	1
 src/core/cycle.ts#acquireFileLock>release	catch_empty	1
-src/core/cycle.ts#resolveSourceForDir	capability_refusal_swallowed	1
 src/core/cycle.ts#resolveSourceForDir	catch_empty	1
 src/core/cycle.ts#runCycleUnscoped	promise_catch_empty	1
 src/core/cycle/atom-source-date.ts#transcriptAtomSourceDate	promise_catch_empty	1
@@ -900,24 +883,16 @@ src/core/cycle/derived-write-through.ts#writeDreamFile	catch_empty	1
 src/core/cycle/dream-provenance.ts#stampDreamProvenance	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/cycle/extract-atoms-cost-gate.ts#readExtractAtomsNoPricing	catch_empty	1
 src/core/cycle/extract-atoms-cost-gate.ts#resolveEmbedModelForCostGate	catch_empty	1
-src/core/cycle/extract-atoms-input.ts#releasePartialDispositions	capability_refusal_swallowed	1
 src/core/cycle/extract-atoms-input.ts#resolveExtractAtomsInputCap	catch_empty	1
-src/core/cycle/extract-atoms-input.ts#stampTranscriptTombstone	capability_refusal_swallowed	1
 src/core/cycle/extract-atoms-input.ts#stampTranscriptTombstone	catch_empty	1
 src/core/cycle/extract-atoms-stamp.ts#sourcesWithStaleExtractAtomsRun	capability_refusal_swallowed	1
 src/core/cycle/extract-atoms-stamp.ts#sourcesWithStaleExtractAtomsRun	catch_empty	1
-src/core/cycle/extract-atoms.ts#atomsExistingForHashes	capability_refusal_swallowed	1
-src/core/cycle/extract-atoms.ts#countExtractAtomsBacklog	capability_refusal_swallowed	1
-src/core/cycle/extract-atoms.ts#discoverExtractablePages	capability_refusal_swallowed	1
 src/core/cycle/extract-atoms.ts#resolveExtractAtomsModelWithSource	catch_empty	1
 src/core/cycle/extract-atoms.ts#resolveExtractableTypes	catch_empty	1
 src/core/cycle/extract-atoms.ts#resolvePageDiscoveryLimit	catch_empty	1
 src/core/cycle/extract-atoms.ts#runPhaseExtractAtoms	catch_empty	2
-src/core/cycle/extract-atoms.ts#runPhaseExtractAtoms>recordItemFailureCount	capability_refusal_swallowed	1
-src/core/cycle/extract-atoms.ts#tombstonedTranscriptsForHashes	capability_refusal_swallowed	1
 src/core/cycle/filing-rules.ts#loadFromCandidates	catch_empty	1
 src/core/cycle/filing-rules.ts#resolveBrainRepoPath	catch_empty	1
-src/core/cycle/grade-takes.ts#GradeTakesPhase.process	capability_refusal_swallowed	1
 src/core/cycle/grade-takes.ts#GradeTakesPhase.process	promise_catch_empty	1
 src/core/cycle/grounding-decide.ts#embedWindows	catch_empty	1
 src/core/cycle/inline-drain.ts#drainLoop	capability_refusal_swallowed	1
@@ -942,7 +917,6 @@ src/core/cycle/synthesize-child-verify.ts#readTranscript	catch_empty	1
 src/core/cycle/synthesize-completion.ts#readManagedSourceIncarnation	capability_refusal_swallowed	1
 src/core/cycle/synthesize-completion.ts#readManagedSourceIncarnation	catch_empty	1
 src/core/cycle/synthesize-concepts.ts#resolveAtomConceptStems	promise_catch_empty	2
-src/core/cycle/synthesize-concepts.ts#runPhaseSynthesizeConcepts	capability_refusal_swallowed	1
 src/core/cycle/synthesize-concepts.ts#runPhaseSynthesizeConcepts	catch_empty	1
 src/core/cycle/synthesize-generations.ts#retirePreviousEnabled	promise_catch_empty	1
 src/core/cycle/synthesize-postprocess-deferral.ts#readPostprocessDeferrals	catch_empty	1
@@ -974,7 +948,6 @@ src/core/embed-concurrency.ts#resolveStaleEmbedConcurrency	catch_empty	1
 src/core/embed-consent.ts#embeddingProviderIsFree	catch_empty	1
 src/core/embed-consent.ts#estimateEmbedBackfillUsd	capability_refusal_swallowed	1
 src/core/embed-consent.ts#estimateEmbedBackfillUsd	catch_empty	1
-src/core/embed-facts.ts#embedStaleFacts	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/embed-stale-images.ts#embedStaleImages	promise_catch_empty	1
 src/core/embed-stale.ts#embedStalePages	capability_refusal_swallowed	1
 src/core/embedding-ann-build.ts#buildDeferredAnnIndexes<anon@2>	capability_refusal_swallowed	1
@@ -1028,18 +1001,10 @@ src/core/extract-takes-from-pages.ts#databaseOnlyPage	catch_empty	1
 src/core/extract-takes-from-pages.ts#extractTakesFromPages	catch_empty	1
 src/core/extract-takes-from-pages.ts#resolveBudgetUsd	promise_catch_empty	1
 src/core/extract/rollup-writer.ts#readRecordedHaltReasons7d	capability_refusal_swallowed	1
-src/core/extract/rollup-writer.ts#upsertExtractRollup	capability_refusal_swallowed	2
 src/core/extract/rollup-writer.ts#upsertExtractRollup	catch_empty	1
-src/core/extraction-watermark.ts#commitExtractionPlan	capability_refusal_swallowed	1
-src/core/extraction-watermark.ts#readExtractionReceipt	capability_refusal_swallowed	1
-src/core/extraction-watermark.ts#readPageWatermark	capability_refusal_swallowed	1
-src/core/extraction-watermark.ts#setExtractionReceipt	capability_refusal_swallowed	1
 src/core/facts/absorb-log.ts#pendingReceipt	capability_refusal_swallowed	1
 src/core/facts/absorb-log.ts#pendingReceipt	catch_empty	1
-src/core/facts/capture-dedup.ts#collapseFactReads	capability_refusal_swallowed	1
-src/core/facts/capture-dedup.ts#entityNames	capability_refusal_swallowed	1
 src/core/facts/capture-dedup.ts#entityNames	catch_empty	1
-src/core/facts/contested-claims.ts#withDecideContested	capability_refusal_swallowed	1
 src/core/facts/dead-absorb-retry.ts#loadMaxResubmits	promise_catch_empty	1
 src/core/facts/dead-absorb-retry.ts#readState	catch_empty	1
 src/core/facts/drain.ts#estimateBacklogUsd	capability_refusal_swallowed	1
@@ -1052,10 +1017,7 @@ src/core/facts/extract.ts#isJunkFilterEnabled	promise_catch_empty	1
 src/core/facts/extract.ts#readFlag	promise_catch_empty	1
 src/core/facts/extraction-availability.ts#extractionConfigFingerprint	catch_empty	1
 src/core/facts/facts-home.ts#nearestPage	promise_catch_empty	1
-src/core/facts/fence-write.ts#writeFactsToFence<anon@2>	capability_refusal_swallowed	1
 src/core/facts/forget.ts#forgetFactInFence>mirrorWithdrawal<anon@1>	catch_empty	1
-src/core/facts/held-fact-move.ts#holdingPageFor	capability_refusal_swallowed	1
-src/core/facts/held-fact-move.ts#moveHeldFacts	capability_refusal_swallowed	1
 src/core/facts/held-fact-move.ts#planningView>boundedRaw	capability_refusal_swallowed	1	kept: the bounded executor only reaches the store's own member, and #6318 caps its runtime; the catch there rethrows typed refusals
 src/core/facts/meta-hook.ts#getBrainHotMemoryMeta	promise_catch_empty	1
 src/core/facts/meta-hook.ts#readHotMemorySessionOnly	promise_catch_empty	1
@@ -1064,11 +1026,7 @@ src/core/facts/purge-verify.ts#boundedCount	capability_refusal_swallowed	1	seen 
 src/core/facts/purge-verify.ts#onDiskReports>carrying	catch_empty	1
 src/core/facts/question-recall.ts#admissionRule	promise_catch_empty	1
 src/core/facts/recall-config.ts#readRecallSwitches	promise_catch_empty	2
-src/core/facts/reconcile-watermark.ts#readFactsReconcileBacklog	capability_refusal_swallowed	1
-src/core/facts/reconcile-watermark.ts#readFactsReconcileBacklog	promise_catch_empty	1
 src/core/facts/supersession-threshold.ts#readSupersessionThreshold	promise_catch_empty	1
-src/core/facts/unfenced-facts.ts#fenceDatabaseOnlyPage	capability_refusal_swallowed	1
-src/core/facts/write-single.ts#expireSuperseded	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/facts/writeback-audience.ts#classifyBrainAudience	capability_refusal_swallowed	2
 src/core/facts/writeback-audience.ts#classifyBrainAudience	catch_empty	1
 src/core/facts/writeback-audience.ts#classifyBrainAudience	promise_catch_empty	1
@@ -1076,7 +1034,6 @@ src/core/feedback/record.ts#recordAnswer	catch_empty	1
 src/core/feedback/settings.ts#loadFeedbackSettings>read	catch_empty	1
 src/core/fence-repair/census.ts#passHorizon	capability_refusal_swallowed	1
 src/core/fence-repair/config.ts#readFenceRepairCaps>read	catch_empty	1
-src/core/fence-repair/hold-fix.ts#readFenceAutoRepair	capability_refusal_swallowed	1
 src/core/fence-repair/hold-fix.ts#readFenceAutoRepair	promise_catch_empty	1
 src/core/fence-repair/model.ts#fileConfig	catch_empty	1
 src/core/fence-repair/model.ts#resolveFenceRepairModelWithSource	promise_catch_empty	1
@@ -1086,7 +1043,6 @@ src/core/friction.ts#readTranscriptAt	catch_empty	1
 src/core/function-search-path.ts#pinTempLast	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/funnel.ts#recordFunnelEvent	catch_empty	1
 src/core/generations/config.ts#readGenerationsConfig>read	promise_catch_empty	1
-src/core/generations/publish.ts#publishGeneration	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/git-first-commit.ts#gitFirstCommitDates	catch_empty	1
 src/core/git-remote.ts#gitStateExists	catch_empty	1
 src/core/git/background-publish.ts#backgroundPublish	catch_empty	1
@@ -1107,9 +1063,7 @@ src/core/git/push-credential.ts#readCredentialRefusalFile	catch_empty	1
 src/core/git/push-credential.ts#recordCredentialRefusalFile	catch_empty	1
 src/core/git/range-secret-scan.ts#pageWriteCommits	catch_empty	1
 src/core/git/range-secret-scan.ts#stagedScanPublishRefusal	catch_empty	1
-src/core/git/redact-finish.ts#secretPublishMaintenance	capability_refusal_swallowed	3
 src/core/git/redact-finish.ts#secretPublishMaintenance	catch_empty	2
-src/core/git/redact-finish.ts#secretPublishMaintenance	promise_catch_empty	1
 src/core/git/redact-finish.ts#sourceRoots	capability_refusal_swallowed	1
 src/core/git/redact-finish.ts#sourceRoots	catch_empty	1
 src/core/git/skipped-paths.ts#validGitDir	catch_empty	1
@@ -1118,13 +1072,9 @@ src/core/git/upstream-history.ts#upstreamBeforeFetch	catch_empty	1
 src/core/github-source.ts#fetchChecks	catch_empty	1
 src/core/github-source.ts#readStoredUpdatedAt	catch_empty	1
 src/core/github-source.ts#runGitHubSyncInner	catch_empty	1
-src/core/github-source.ts#touchSourceRow	capability_refusal_swallowed	1
 src/core/github-source.ts#touchSourceRow	catch_empty	1
-src/core/google/counterparty.ts#canonicalTwin	capability_refusal_swallowed	1
-src/core/google/counterparty.ts#emailAliasElsewhere	capability_refusal_swallowed	1
 src/core/google/file-modes.ts#scanGoogleFileModes	catch_empty	1
 src/core/google/google-clients.ts#GoogleApiClient.fetchJSON	promise_catch_empty	1
-src/core/google/google-source.ts#runGoogleSyncInner	capability_refusal_swallowed	1
 src/core/google/google-source.ts#runGoogleSyncInner	catch_empty	2
 src/core/google/loop-catchup.ts#pendingLoopsExtractDepth	capability_refusal_swallowed	1
 src/core/google/loop-catchup.ts#pendingLoopsExtractDepth	catch_empty	1
@@ -1144,7 +1094,6 @@ src/core/harness/shared-skills.ts#installSharedSkillsConnection	promise_catch_em
 src/core/health-memo.ts#readGeneration	catch_empty	1
 src/core/held-embedding.ts#oversizedFacts	catch_empty	1
 src/core/imessage/imessage-source.ts#helperPort	promise_catch_empty	1
-src/core/imessage/imessage-source.ts#runIMessageSyncInner	capability_refusal_swallowed	2
 src/core/imessage/imessage-source.ts#runIMessageSyncInner	promise_catch_empty	1
 src/core/import-checkpoint.ts#clearCheckpoint	catch_empty	1
 src/core/import-checkpoint.ts#loadCheckpoint	catch_empty	1
@@ -1190,7 +1139,6 @@ src/core/mcp-client.ts#forwardRemoteToolCall>send	catch_empty	1
 src/core/mcp-client.ts#listRemoteToolDefs>list	catch_empty	1
 src/core/mcp-request-log-retention.ts#readLastMcpLogPrune	catch_empty	1
 src/core/mcp-request-log-retention.ts#readMcpLogRetentionDays	catch_empty	1
-src/core/meetings/meetings-source.ts#runMeetingsSyncInner	capability_refusal_swallowed	2
 src/core/meetings/meetings-source.ts#runMeetingsSyncInner	promise_catch_empty	1
 src/core/mentions/coverage.ts#readMentionCoverage	capability_refusal_swallowed	1
 src/core/mentions/coverage.ts#readMentionCoverage	promise_catch_empty	1
@@ -1201,13 +1149,8 @@ src/core/mentions/policy.ts#readPolicyKeys	catch_empty	1
 src/core/mentions/referrers.ts#readRecordMetadata	capability_refusal_swallowed	1
 src/core/mentions/referrers.ts#readRecordMetadata	promise_catch_empty	1
 src/core/mentions/referrers.ts#targetPages	catch_empty	1
-src/core/mentions/siblings.ts#factEntitySlugs	capability_refusal_swallowed	1
 src/core/mentions/siblings.ts#factEntitySlugs	promise_catch_empty	1
-src/core/mentions/siblings.ts#readIdentitySiblings	capability_refusal_swallowed	1
-src/core/mentions/siblings.ts#siblingCanonical	capability_refusal_swallowed	1
 src/core/mentions/siblings.ts#siblingCanonical	catch_empty	1
-src/core/mentions/siblings.ts#unclaimedBasename	capability_refusal_swallowed	1
-src/core/mentions/siblings.ts#unclaimedBasename	promise_catch_empty	1
 src/core/migrate.ts#getIdleBlockers	catch_empty	1
 src/core/migrate.ts#runMigrationSQL<anon@1>	catch_empty	1
 src/core/migrate.ts#tryRunPendingMigrations	catch_empty	1
@@ -1280,15 +1223,9 @@ src/core/notifier/status.ts#readNotifierBlock	promise_catch_empty	2
 src/core/npm-squat-check.ts#classifyGlobalGbrainPackage	catch_empty	1
 src/core/npm-squat-check.ts#isNativeExecutable	catch_empty	1
 src/core/npm-squat-check.ts#nearestPackageJson	catch_empty	1
-src/core/onboard/checks.ts#checkDanglingAliases	capability_refusal_swallowed	1
 src/core/onboard/checks.ts#checkPackUpgradeAvailable	catch_empty	1
 src/core/onboard/checks.ts#checkPackUpgradeAvailable	promise_catch_empty	1
 src/core/onboard/checks.ts#checkTakesCount	catch_empty	1
-src/core/onboard/checks.ts#checkTypeProliferation	capability_refusal_swallowed	1
-src/core/onboard/checks.ts#safeCount	capability_refusal_swallowed	1
-src/core/onboard/checks.ts#safeCount	catch_empty	1
-src/core/onboard/checks.ts#sampleVisibleEntityCoverage	capability_refusal_swallowed	1
-src/core/onboard/impact-capture.ts#captureMetric	capability_refusal_swallowed	1
 src/core/onboard/mcp-onboarding.ts#cachePath	catch_empty	1
 src/core/onboard/mcp-onboarding.ts#readPersisted	catch_empty	1
 src/core/onboard/writeback-nudge.ts#writebackAskApplies	catch_empty	2
@@ -1300,7 +1237,6 @@ src/core/ops/chronicle.ts#chronicle_backfill.handler	catch_empty	1
 src/core/ops/facts.ts#context_pack.handler	promise_catch_empty	2
 src/core/ops/facts.ts#withProvenance	capability_refusal_swallowed	1
 src/core/ops/facts.ts#withProvenance	promise_catch_empty	1
-src/core/ops/files.ts#file_upload.handler	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/ops/get-page-body.ts#inlineBodyBytes	catch_empty	1
 src/core/ops/get-page-projection.ts#pageTrustForRead	promise_catch_empty	1	audit contract-10, pages-13: a failed trust lookup becomes unknown/unrecorded, or "not found" under a trust floor
 src/core/ops/graph-rank.ts#rank_entities.handler	capability_refusal_swallowed	1
@@ -1330,10 +1266,8 @@ src/core/ops/search.ts#query.handler	catch_empty	1
 src/core/ops/search.ts#query.handler	promise_catch_empty	2
 src/core/ops/search.ts#resolveSnippetCap	catch_empty	1
 src/core/ops/search.ts#startEntityResolution	promise_catch_empty	1
-src/core/ops/skills-catalog.ts#get_status_snapshot.handler	capability_refusal_swallowed	1
 src/core/ops/sources.ts#sources_status.handler	promise_catch_empty	1
 src/core/ops/sources.ts#whoami.handler	catch_empty	1
-src/core/ops/takes.ts#countMcpResolved	capability_refusal_swallowed	1
 src/core/ops/takes.ts#countMcpResolved	catch_empty	1
 src/core/ops/valid-time-read.ts#amendmentsNotApplied	capability_refusal_swallowed	1
 src/core/ops/valid-time-read.ts#amendmentsNotApplied	promise_catch_empty	1
@@ -1477,7 +1411,6 @@ src/core/persistence/refresh-barrier.ts#deferredWaiting	capability_refusal_swall
 src/core/persistence/refresh-barrier.ts#expireDeferredWrites	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/refresh-retry-hint.ts#refreshRetryHint	capability_refusal_swallowed	1
 src/core/persistence/refresh-retry-hint.ts#refreshRetryHint	promise_catch_empty	1
-src/core/persistence/repair-busy.ts#loadRepairBusySet	capability_refusal_swallowed	1
 src/core/persistence/resolve-paths.ts#resolveSourcePaths	promise_catch_empty	1
 src/core/persistence/root-registry.ts#isGitDirectory	catch_empty	1
 src/core/persistence/schema-admission.ts#readSchemaBehind	capability_refusal_swallowed	1
@@ -1622,7 +1555,6 @@ src/core/questions/refresh.ts#resolveMaxOutputTokens	promise_catch_empty	1
 src/core/questions/refresh.ts#retrieveEvidence	promise_catch_empty	1
 src/core/raw-file-upload.ts#rawUploadRefusedFor	promise_catch_empty	1
 src/core/readiness.ts#stdioRegistration<anon@2>	catch_empty	1
-src/core/reindex-consent.ts#estimateReindexSpend	capability_refusal_swallowed	1
 src/core/remediation-checkpoint.ts#listRemediationCheckpoints	catch_empty	1
 src/core/remediation/context.ts#firstSourceLocalPath	capability_refusal_swallowed	1
 src/core/remediation/context.ts#firstSourceLocalPath	catch_empty	1
@@ -1630,18 +1562,14 @@ src/core/remediation/context.ts#loadRecommendationContext	catch_empty	1
 src/core/remediation/run.ts#manualOnlySkips>withoutManualOnly	capability_refusal_swallowed	1
 src/core/remediation/run.ts#manualOnlySkips>withoutManualOnly	promise_catch_empty	1
 src/core/remote-token-cache.ts#readCachedToken	catch_empty	1
-src/core/repair/agent-session-facts.ts#brainId	capability_refusal_swallowed	1
 src/core/repair/agent-session-facts.ts#brainId	promise_catch_empty	1
 src/core/repair/captured-facts.ts#codexSessionIds>walk	catch_empty	1
 src/core/repair/captured-facts.ts#harnessSessionIds	catch_empty	1
-src/core/repair/captured-facts.ts#plan	capability_refusal_swallowed	1
 src/core/repair/captured-facts.ts#plan	promise_catch_empty	1
-src/core/repair/captured-facts.ts#plan>emptyHash	capability_refusal_swallowed	1
 src/core/repair/captured-facts.ts#plan>emptyHash	promise_catch_empty	1
 src/core/repair/core.ts#resolveRepairScope	capability_refusal_swallowed	1
 src/core/repair/core.ts#resolveRepairScope	promise_catch_empty	1
 src/core/repair/failed-writes.ts#previewTimeoutRefusal	promise_catch_empty	1
-src/core/repair/fences.ts#reportFences	capability_refusal_swallowed	1
 src/core/repair/fences.ts#settings	promise_catch_empty	1
 src/core/repair/fences.ts#tier3	promise_catch_empty	1
 src/core/repair/file-drift-class.ts#readManifest	catch_empty	1
@@ -1654,7 +1582,6 @@ src/core/repair/open-facts.ts#countReasons	capability_refusal_swallowed	1
 src/core/repair/origin-twins-heal.ts#healOriginTwinsAfterManagedSync	capability_refusal_swallowed	1
 src/core/repair/origin-twins.ts#originFileId	catch_empty	1
 src/core/repair/orphan-children.ts#probeTornPages	capability_refusal_swallowed	2
-src/core/repair/redacted-facts.ts#hashParts	capability_refusal_swallowed	1
 src/core/repair/redacted-facts.ts#hashParts	promise_catch_empty	1
 src/core/repair/redacted-facts.ts#pageTexts	promise_catch_empty	1
 src/core/repair/registry.ts#repairRunner	catch_empty	1
@@ -1666,7 +1593,6 @@ src/core/repair/settle.ts#repairPublicationOwner	promise_catch_empty	1
 src/core/repair/slug-conflicts.ts#judge	promise_catch_empty	1
 src/core/repair/slug-conflicts.ts#recordState	capability_refusal_swallowed	1
 src/core/repair/slug-conflicts.ts#recordState	promise_catch_empty	1
-src/core/repair/slug-conflicts.ts#reportConflicts	capability_refusal_swallowed	1
 src/core/repair/slug-conflicts.ts#settings	promise_catch_empty	1
 src/core/repo-root.ts#autoDetectSkillsDirReadOnly	catch_empty	1
 src/core/repo-root.ts#hasFrontmatterTriggerSkill	catch_empty	1
@@ -1736,7 +1662,6 @@ src/core/search/exact-lookup.ts#structuralExactLookup	catch_empty	2
 src/core/search/exact-scan.ts#runExactScan	capability_refusal_swallowed	1
 src/core/search/fact-relevance.ts#wordStems	capability_refusal_swallowed	1
 src/core/search/fact-relevance.ts#wordStems	catch_empty	1
-src/core/search/facts-arm.ts#applyFactSourcePages	capability_refusal_swallowed	1
 src/core/search/facts-arm.ts#factSourcePagesEnabled	catch_empty	1
 src/core/search/facts-arm.ts#observedDates	promise_catch_empty	1
 src/core/search/facts-arm.ts#queryFactsArmEnabled	catch_empty	1
@@ -1847,7 +1772,6 @@ src/core/setup/turn-hook-check.ts#inspectTurnHook	catch_empty	1
 src/core/setup/turn-hook-check.ts#readJson	catch_empty	1
 src/core/setup/turn-hook.ts#readJson	catch_empty	1
 src/core/shared-skills/adopted-packs.ts#adoptedSkillPackSourceIds	capability_refusal_swallowed	1
-src/core/shared-skills/membership.ts#issue	capability_refusal_swallowed	1
 src/core/shared-skills/migration-export.ts#exportDatabaseContent	capability_refusal_swallowed	1
 src/core/shared-skills/migration.ts#runSharedSkillsMigration	capability_refusal_swallowed	2
 src/core/shared-skills/migration.ts#runSharedSkillsMigration	catch_empty	1
@@ -1962,7 +1886,6 @@ src/core/sync.ts#pruneDir	catch_empty	1
 src/core/synopsis-sweep.ts#readLastSynopsisSweep	capability_refusal_swallowed	1
 src/core/synopsis-sweep.ts#readLastSynopsisSweep	catch_empty	1
 src/core/tailscale.ts#findTailscaleBinary<anon@2>	catch_empty	1
-src/core/take-proposals.ts#acceptProposal	capability_refusal_swallowed	1
 src/core/take-proposals.ts#acceptProposal	catch_empty	1
 src/core/temporal-edges-upgrade-notice.ts#temporalEdgesUpgradeNotice	catch_empty	1
 src/core/think/decide.ts#startThinkDecide	promise_catch_empty	1

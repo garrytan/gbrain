@@ -31,6 +31,9 @@ import type { AmendmentNotAppliedRow, AmendmentsNotAppliedSpec, BeliefHistoryRow
 import type { ReflexPageMatch, ReflexPageRow, ReflexScope } from '../engine-sql/reflex-reads.ts';
 import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFenceCellRow } from '../engine-sql/cli-reads-ops.ts';
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
+import type { ExtractReceiptSlot, ExtractRollupDelta } from '../engine-sql/extract-bookkeeping.ts';
+import type { ExtractionLagCounts, ExtractionLagQuery } from '../engine-sql/entity-reads.ts';
+import type { ExtractionPendingRow } from '../engine-sql/cli-reads-ops.ts';
 
 export interface ReadStatementMembers {
   /** The text chunk a get_page window centers on, at the page's live generation. */
@@ -181,4 +184,14 @@ export interface ReadStatementMembers {
   listFileClaimCandidates(read: FileClaimCandidatesRead): Promise<FileClaimCandidateRow[]>;
   /** A source's checkout path; null for no source or no path. */
   readSourceLocalPath(sourceId: string): Promise<string | null>;
+  /** The page an extract receipt's slug holds, live or a tombstone (SQL in engine-sql/extract-bookkeeping.ts), or null. */
+  readExtractReceiptSlot(sourceId: string, slug: string): Promise<ExtractReceiptSlot | null>;
+  /** Whether the page's chunks are sealed at `safeVersion` with its current text; null for no page or a NULL answer. */
+  readExtractReceiptSeal(sourceId: string, slug: string, safeVersion: number): Promise<boolean | null>;
+  /** Add one extract event's deltas to its `(kind, source_id, day)` extract_rollup_7d row (the pre-v141 statement on request). */
+  upsertExtractRollupDay(d: ExtractRollupDelta, opts?: { preV141?: boolean }): Promise<void>;
+  /** The link-extraction lag row (live pages, stale, attendance-blocked and held counts) under a statement deadline (SQL in engine-sql/entity-reads.ts). */
+  readExtractionLagCounts(q: ExtractionLagQuery): Promise<ExtractionLagCounts | undefined>;
+  /** The unverified auto-extracted pages waiting for review, newest first (`excludePrivate` adds the caller's page policy; SQL in engine-sql/cli-reads-ops.ts). */
+  listExtractionPendingPages(opts: { sourceIds?: string[]; sourceId?: string; excludePrivate?: boolean; limit: number; offset: number }): Promise<ExtractionPendingRow[]>;
 }

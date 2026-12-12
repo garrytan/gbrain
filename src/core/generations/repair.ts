@@ -22,6 +22,7 @@
  * --yes` applies exactly that set, rechecking each key under its locks (`changed_since_preview` otherwise).
  */
 import type { BrainEngine } from '../engine.ts';
+import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sql/generation-repair.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -38,7 +39,7 @@ import { RELEASABLE_HELD_REASONS, type GenerationAdapter, type GenerationKey, ty
 import { listOrphanCandidates, listPendingMembers, planManagedGeneration, requestUuid } from './managed.ts';
 import { admitInPlaceGeneration } from './managed-retire.ts';
 import { SYNTHESIS_CLEANUP_RETIRED_BY } from './adapters/synthesis.ts';
-import { deleteOrphanedFenceHoldRow, listOrphanedFenceHoldRows, lockGenerationKey } from '../engine-sql/fence-holds.ts';
+import { deleteOrphanedFenceHoldRow, lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { fenceSlugOf } from './fence.ts';
 import { applyFenceRestore, planFenceRestore } from './fence-restore.ts';
 import { activateGeneration, assertItemsLive, generationKeyLock, itemSetHash, lockGeneration, publishGeneration, readLiveGeneration, type LedgerItem } from './publish.ts';
@@ -103,22 +104,15 @@ interface CleanupEntry {
 type Entry = RestoreEntry | ReleaseEntry | CleanupEntry;
 interface EntryItem extends RepairItem { entry: Entry; hash: string; last: boolean; selection: GenerationsSelection }
 
-function selectorSql(selection: GenerationsSelection, params: unknown[], alias: string): string {
-  const parts: string[] = [];
-  const add = (sql: string, value: unknown) => { params.push(value); parts.push(sql.replace('?', `$${params.length}`)); };
-  if (selection.run) add(`${alias}.run_id = ?`, selection.run);
-  if (selection.since) add(`${alias}.created_at >= ?::timestamptz`, selection.since);
-  if (selection.key) add(`${alias}.owner_key = ?`, selection.key);
-  if (selection.generation !== undefined) add(`${alias}.id = ?`, selection.generation);
-  return parts.length ? ` AND ${parts.join(' AND ')}` : '';
-}
+/** The selector as the typed filter of the generation reads: `--run`, `--since`, `--key`, `--generation`, or one entry's id. */
+const selectionFilter = (selection: GenerationsSelection, id?: number): GenerationRepairFilter => id !== undefined ? { id }
+  : { runId: selection.run || undefined, since: selection.since || undefined, ownerKey: selection.key || undefined, id: selection.generation };
 
 const keyOf = (kind: string, sourceId: string, ownerKey: string): GenerationKey => ({ kind, sourceId, ownerKey });
 
 /** What restoring the live generation `liveId` of `key` to its predecessor would do, read now. */
 async function planRestore(db: BrainEngine, adapter: GenerationAdapter<unknown>, key: GenerationKey, liveId: number, prevId: number) {
-  const items = await db.executeRaw<{ generation_id: number; item_key: string; identity_hash: string; action: string; preimage: Record<string, unknown> | null }>(
-    'SELECT generation_id, item_key, identity_hash, action, preimage FROM derived_generation_items WHERE generation_id = ANY($1::bigint[])', [[liveId, prevId]]);
+  const items = await db.readGenerationItemsByIds([liveId, prevId]);
   const owned = (id: number) => new Map(items.filter(item => Number(item.generation_id) === id && item.action !== 'retired').map(item => [item.item_key, item.identity_hash]));
   const target = owned(prevId);
   const current = owned(liveId);
@@ -147,11 +141,7 @@ async function planRestore(db: BrainEngine, adapter: GenerationAdapter<unknown>,
 
 /** The earlier outputs live generations of an in-place kind left live unmatched, still live, unedited and still theirs. */
 async function unmatchedPredecessors(db: BrainEngine, adapter: GenerationAdapter<unknown>, sources: string[], selection: GenerationsSelection) {
-  const params: unknown[] = [sources, adapter.kind];
-  const where = selectorSql(selection, params, 'g');
-  const rows = await db.executeRaw<{ id: number; source_id: string; owner_key: string; activation_id: string | null; unmatched: Array<{ slug: string; why: string; missing: CleanupEntry['missing'] }> }>(
-    `SELECT g.id, g.source_id, g.owner_key, g.activation_id, g.completeness->'unmatched' AS unmatched FROM derived_generations g
-      WHERE g.source_id = ANY($1::text[]) AND g.kind = $2 AND g.state = 'live' AND jsonb_typeof(g.completeness->'unmatched') = 'array'${where} ORDER BY g.id`, params);
+  const rows = await db.listUnmatchedGenerationRows(sources, adapter.kind, selectionFilter(selection));
   const out: Array<Omit<CleanupEntry, 'mode' | 'id' | 'refused'>> = [];
   for (const row of rows) {
     const key = keyOf(adapter.kind, row.source_id, row.owner_key);
@@ -168,7 +158,6 @@ async function unmatchedPredecessors(db: BrainEngine, adapter: GenerationAdapter
 }
 
 async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown>, sources: string[], selection: GenerationsSelection, id?: number): Promise<Entry[]> {
-  const params: unknown[] = [sources, adapter.kind];
   if (selection.mode === 'cleanup') {
     const since = selection.since ? Date.parse(selection.since) : null;
     const keyed = (row: { owner_key: string }) => !selection.key || row.owner_key === selection.key;
@@ -177,7 +166,7 @@ async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown
     const orphans = selection.generation !== undefined ? [] : (await listOrphanCandidates(db, sources, adapter.kind)).filter(keyed)
       .filter(row => since === null || Date.parse(row.created_at) >= since);
     const orphanedFences = adapter.fence
-      ? (await listOrphanedFenceHoldRows(db.executeRaw.bind(db), sources, [adapter.kind], {
+      ? (await db.listOrphanedFenceHoldRows(sources, [adapter.kind], {
           ownerKey: selection.key, runId: selection.run, since: selection.since, id: selection.generation,
         })).map(row => ({
           source_id: row.source_id,
@@ -199,11 +188,7 @@ async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown
     ].map((row, index) => ({ mode: 'cleanup' as const, id: index + 1, ...row, refused: [] }));
   }
   if (selection.mode === 'restore') {
-    const where = id === undefined ? selectorSql(selection, params, 'g') : (params.push(id), ` AND g.id = $${params.length}`);
-    const rows = await db.executeRaw<{ id: number; source_id: string; owner_key: string; generation: number; prev_id: number; prev_generation: number }>(
-      `SELECT g.id, g.source_id, g.owner_key, g.generation, p.id AS prev_id, p.generation AS prev_generation
-         FROM derived_generations g JOIN derived_generations p ON p.superseded_by = g.id AND p.state = 'superseded'
-        WHERE g.source_id = ANY($1::text[]) AND g.kind = $2 AND g.state = 'live'${where} ORDER BY g.id`, params);
+    const rows = await db.listRestorableGenerationRows(sources, adapter.kind, selectionFilter(selection, id));
     const entries: Entry[] = [];
     for (const row of rows) {
       const key = keyOf(adapter.kind, row.source_id, row.owner_key);
@@ -214,13 +199,9 @@ async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown
     }
     return entries;
   }
-  const where = id === undefined ? selectorSql(selection, params, 'g') : (params.push(id), ` AND g.id = $${params.length}`);
   const config = await readGenerationsConfig(db);
   const managed = await managedPersistenceEnabled(db);
-  const rows = await db.executeRaw<{ id: number; source_id: string; owner_key: string; held_reason: HeldReason; hold_id: string; input_pin: string | null;
-    attempts: number; proposal_bytes: number | null; items: number | null }>(
-    `SELECT g.id, g.source_id, g.owner_key, g.held_reason, g.hold_id, g.input_pin, g.attempts, g.proposal_bytes, jsonb_array_length(g.proposal) AS items
-       FROM derived_generations g WHERE g.source_id = ANY($1::text[]) AND g.kind = $2 AND g.state = 'held'${where} ORDER BY g.id`, params);
+  const rows = (await db.listHeldGenerationRows(sources, adapter.kind, selectionFilter(selection, id))) as Array<HeldGenerationListRow & { held_reason: HeldReason }>;
   return rows.map(row => {
     const refused = !RELEASABLE_HELD_REASONS.has(row.held_reason) ? [`${row.owner_key}: ${row.held_reason} is not releasable`]
       : row.items === null ? [`${row.owner_key}: no retained proposal`]
@@ -322,8 +303,7 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
   if (approved.refused.length) return { applied: false, outcome: 'refused', reason: approved.refused.join(', ') };
   const key = keyOf(adapter.kind, approved.source_id, approved.owner_key);
   if (approved.mode === 'release-held') {
-    const [row] = await ctx.engine.executeRaw<{ proposal: ProposedItem[] | null; hold_id: string }>(
-      `SELECT proposal, hold_id FROM derived_generations WHERE id=$1 AND state='held'`, [approved.id]);
+    const row = await ctx.engine.readHeldGenerationProposal(approved.id) as { proposal: ProposedItem[] | null; hold_id: string } | null;
     if (!row || row.hold_id !== approved.hold_id || !row.proposal) return changed('the held result changed or was released since the preview');
     if (await managedPersistenceEnabled(ctx.engine)) return releaseManaged(ctx.engine, adapter, key, approved, row.proposal);
     const outcome = await publishGeneration(ctx.engine, adapter, { key, items: row.proposal, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason } });

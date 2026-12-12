@@ -141,13 +141,19 @@ describe('file_upload fail-closed (#4302)', () => {
   // smart-upload/sync lanes are the other four). They all merge through the
   // one hoisted fragment so the non-object guard cannot drift per site.
   test('every files upsert merges metadata through FILES_METADATA_MERGE_SQL', () => {
-    for (const f of ['src/commands/files.ts', 'src/core/ops/files.ts']) {
+    // The upserts live in the typed files-ops members (engine-sql/files-ops.ts); the command and op callers hold none.
+    let conflicts = 0;
+    let merges = 0;
+    for (const f of ['src/commands/files.ts', 'src/core/ops/files.ts', 'src/core/engine-sql/files-ops.ts']) {
       const src = readFileSync(join(import.meta.dir, '..', f), 'utf8');
       expect(src).not.toMatch(/files\.metadata\s*\|\|\s*EXCLUDED\.metadata/);
-      const conflicts = src.match(/ON CONFLICT \(storage_path\)/g)?.length ?? 0;
-      expect(conflicts).toBeGreaterThan(0);
-      expect(src.match(/\$\{FILES_METADATA_MERGE_SQL\}/g)?.length ?? 0).toBe(conflicts);
+      const here = src.match(/ON CONFLICT \(storage_path\)/g)?.length ?? 0;
+      conflicts += here;
+      // The typed members carry the merge text inline: the object guard, then the `||` merge of the incoming metadata.
+      merges += src.match(/\$\{FILES_METADATA_MERGE_SQL\}|CASE WHEN jsonb_typeof\(files\.metadata\) = 'object' THEN files\.metadata ELSE '\{\}'::jsonb END\) \|\| EXCLUDED\.metadata/g)?.length ?? 0;
+      if (f.endsWith('files-ops.ts')) expect(here).toBeGreaterThan(0);
     }
+    expect(merges).toBe(conflicts);
   });
 
   test('already_exists only when the backend really holds the object', async () => {

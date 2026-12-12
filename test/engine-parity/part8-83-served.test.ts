@@ -1,0 +1,261 @@
+/**
+ * BrainEngine parity: the 8.3 members (managed sync, sources and topology) are SERVED on every arm.
+ *
+ * Authoring gate (docs/TESTING.md#authoring-gate):
+ *  - Contract: each member this cut moved off raw SQL (the files commands, the sources and sync reads and stamps, the
+ *    git-gap census, the head-blocker probe, the carried 5/6 caller statements) answers the same bytes on PGLite,
+ *    Postgres and the Rust engine, and the Rust engine answers it instead of refusing it.
+ *  - Regression: a member the Rust engine stops serving (a lost registration, a store adapter that throws the typed
+ *    `engine_capability_missing` refusal). A plain parityTest passes on that refusal (the harness counts it as a stopped
+ *    case), so every call here goes through `served`, which turns a refusal into an ordinary failure on every arm, and
+ *    the closing test pins that each member was reached.
+ *  - Why existing coverage misses it: the per-area parity files compare answers, and a typed refusal ends a Rust case
+ *    as `refused`, which the harness accepts for a served member that declines an option.
+ *  - Seam: none. Fixtures come from putPage, sealChunks, insertFact and the typed members.
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { createSource, parityArms } from './harness.ts';
+import { chunk, installChunks } from './chunk-fixtures.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest, selected, arms, resetArm } = parityArms(testBackends());
+const reached = new Set<string>();
+
+async function served<T>(backend: string, name: string, call: () => Promise<T>): Promise<T> {
+  try {
+    const result = await call();
+    reached.add(`${backend}:${name}`);
+    return result;
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') {
+      throw new Error(`${name}: native capability refusal is a parity failure, not a stopped case: ${(error as Error).message}`);
+    }
+    throw error;
+  }
+}
+
+const MEMBERS = [
+  'advanceSourcePurgeEpoch', 'claimFilePage', 'countFilesRegisteredElsewhere', 'countGitGapFactsOnPages', 'countGitGapLivePages',
+  'countGitGapTimelineOnPages', 'countGitGapUnreadFacts', 'countTakes', 'countUnreadableFilesAt', 'hasFileWithHash',
+  'insertReasonPurgeTombstones', 'listGitGapNewestPages', 'listOwnedContentRows', 'listReadableFilePaths', 'listReadableFileRows',
+  'listSourcePathPages', 'listSourcePathRows', 'markTransactionReadOnly', 'readFileOwner', 'readFirstSourceId', 'readGitGapPageBatch',
+  'readGitGapSourceRow', 'readGitGapSourceRows', 'readHeadBlockerRows', 'readPlainSyncSource', 'readReadableFileForUrl',
+  'readReadableFileForVerify', 'readReadablePageId', 'readRecoveringHeadRow', 'readSourceLocalPathForVerify', 'readSourcesNotReadable',
+  'registerFileRow', 'sourceIdExists', 'upsertCliFileRow', 'upsertOpFileRow', 'upsertRawFileRow', 'upsertSyncFileRow',
+  'writeConnectorDbCursor', 'writeSourceSyncHeartbeat',
+  'countDatedMeetingPages', 'countEntityPages', 'entityFeatureCoverage', 'listAliasTargets', 'listEmailAliasPages', 'listFactsForPage',
+  'listFileRowsForVerify', 'listOpenTwinRows', 'listPageTypePairs', 'listQualifiedSymbolNames', 'listSupportedChunkIds',
+  'listSymbolLanguages', 'probeSlugSources', 'readCanonicalTwin', 'readDoctorSources', 'readImageSealProbe', 'readMeetingPage',
+  'readPageIdInSource', 'readRetiredChunkVectors', 'readSoleSourceId', 'readTextMentionPages', 'writeOpCheckpointRecord',
+];
+
+afterAll(() => {
+  for (const backend of selected()) for (const name of MEMBERS) expect(reached.has(`${backend}:${name}`), `${backend}:${name} not reached`).toBe(true);
+});
+
+const note = (title: string, frontmatter: Record<string, unknown> = {}) => ({ type: 'note' as const, title, compiled_truth: `${title} body`, timeline: '', frontmatter });
+const fileRow = (storage_path: string, over: Record<string, unknown> = {}) => ({
+  page_slug: null as string | null, filename: storage_path.split('/').at(-1)!, storage_path, mime_type: 'text/plain' as string | null,
+  size_bytes: 5, content_hash: `h-${storage_path}`, ...over,
+});
+
+describe('engine parity: 8.3 members are served', () => {
+  parityTest('the files members', { methods: [
+    'upsertCliFileRow', 'upsertRawFileRow', 'upsertSyncFileRow', 'upsertOpFileRow', 'registerFileRow', 'claimFilePage', 'readFileOwner',
+    'countFilesRegisteredElsewhere', 'hasFileWithHash', 'listReadableFileRows', 'listReadableFilePaths', 'readReadableFileForUrl',
+    'readReadableFileForVerify', 'readReadablePageId', 'countUnreadableFilesAt', 'listFileRowsForVerify', 'readSourceLocalPathForVerify',
+    'sourceIdExists', 'readPageIdInSource', 'putPage',
+  ] }, async (engine: BrainEngine, backend) => {
+    await createSource(engine, backend, 'files83', {}, '/var/brain/files83');
+    await engine.putPage('notes/open', note('Open'));
+    await engine.putPage('notes/hidden', note('Hidden', { visibility: 'private' }));
+    await engine.putPage('notes/open', note('Open there'), { sourceId: 'files83' });
+    const here = await served(backend, 'readPageIdInSource', () => engine.readPageIdInSource('notes/open', 'default'));
+    const there = await served(backend, 'readPageIdInSource', () => engine.readPageIdInSource('notes/open', 'files83'));
+    expect(here).not.toBeNull();
+    expect(there).not.toBeNull();
+    await served(backend, 'upsertCliFileRow', () => engine.upsertCliFileRow(fileRow('cli/a.txt', { page_slug: 'notes/open' }), { storage: 'local' }));
+    await served(backend, 'upsertRawFileRow', () => engine.upsertRawFileRow({ ...fileRow('raw/b.txt'), source_id: 'default' }, { storage: 'git', type: 'txt' }));
+    await served(backend, 'upsertSyncFileRow', () => engine.upsertSyncFileRow(fileRow('sync/c.txt'), { storage: 's3' }));
+    await served(backend, 'upsertOpFileRow', () => engine.upsertOpFileRow({ ...fileRow('op/d.txt', { page_slug: 'notes/open' }), source_id: 'default', page_id: here }, { storage: 'local' }));
+    await served(backend, 'upsertOpFileRow', () => engine.upsertOpFileRow({ ...fileRow('hidden/e.txt', { page_slug: 'notes/hidden' }), source_id: 'default', page_id: null }, { storage: 'local' }));
+    const registered = await served(backend, 'registerFileRow', () => engine.registerFileRow({ ...fileRow('reg/f.txt', { page_slug: 'notes/open' }), source_id: 'files83', page_id: there }, { storage: 'local' }));
+    await served(backend, 'claimFilePage', () => engine.claimFilePage('op/d.txt', 'files83', there!));
+    const owner = await served(backend, 'readFileOwner', () => engine.readFileOwner('op/d.txt'));
+    const elsewhere = await served(backend, 'countFilesRegisteredElsewhere', () => engine.countFilesRegisteredElsewhere({ storage_path: 'op/d.txt', page_slug: 'notes/open', filename: 'd.txt', source_id: 'default', page_id: here }));
+    const out = {
+      registered, owner: owner === null ? null : { source_id: owner.source_id, hash: owner.content_hash }, elsewhere,
+      hashed: await served(backend, 'hasFileWithHash', () => engine.hasFileWithHash('h-cli/a.txt', 'cli/a.txt')),
+      rows: (await served(backend, 'listReadableFileRows', () => engine.listReadableFileRows(undefined, true))).map(r => r.storage_path),
+      allRows: (await served(backend, 'listReadableFileRows', () => engine.listReadableFileRows(undefined, false))).map(r => r.storage_path),
+      paths: (await served(backend, 'listReadableFilePaths', () => engine.listReadableFilePaths(undefined, true))).map(r => ({ ...r })),
+      url: (await served(backend, 'readReadableFileForUrl', () => engine.readReadableFileForUrl('hidden/e.txt', true)))?.storage_path ?? null,
+      urlOpen: (await served(backend, 'readReadableFileForUrl', () => engine.readReadableFileForUrl('cli/a.txt', true)))?.storage_path ?? null,
+      verify: await served(backend, 'readReadableFileForVerify', async () => { const r = await engine.readReadableFileForVerify('cli/a.txt', true); return r === null ? null : { size: Number(r.size_bytes), hash: r.content_hash }; }),
+      pageId: [await served(backend, 'readReadablePageId', () => engine.readReadablePageId('notes/hidden', 'default', true)), (await served(backend, 'readReadablePageId', () => engine.readReadablePageId('notes/open', 'default', true))) === undefined],
+      unreadable: await served(backend, 'countUnreadableFilesAt', () => engine.countUnreadableFilesAt('hidden/e.txt', true)),
+      verifyList: (await served(backend, 'listFileRowsForVerify', () => engine.listFileRowsForVerify())).map(r => r.storage_path),
+      localPath: await served(backend, 'readSourceLocalPathForVerify', () => engine.readSourceLocalPathForVerify('files83')),
+      exists: [await served(backend, 'sourceIdExists', () => engine.sourceIdExists('files83')), await served(backend, 'sourceIdExists', () => engine.sourceIdExists('nowhere'))],
+    };
+    expect(out).toMatchObject({ registered: true, hashed: true, unreadable: 1, localPath: '/var/brain/files83', exists: [true, false], url: null, urlOpen: 'cli/a.txt' });
+    return out;
+  });
+
+  parityTest('the sources, sync heartbeat and bookkeeping members', { methods: [
+    'readFirstSourceId', 'readSoleSourceId', 'readDoctorSources', 'listSourcePathRows', 'listSourcePathPages', 'readPlainSyncSource',
+    'readSourcesNotReadable', 'writeSourceSyncHeartbeat', 'advanceSourcePurgeEpoch', 'insertReasonPurgeTombstones', 'writeConnectorDbCursor',
+    'writeOpCheckpointRecord', 'readOpCheckpointRecord', 'getSource', 'putPage',
+  ] }, async (engine: BrainEngine, backend) => {
+    await createSource(engine, backend, 'sync83', {}, '/var/brain/sync83');
+    await engine.putPage('notes/synced', { ...note('Synced'), source_path: 'notes/synced.md' } as never, { sourceId: 'sync83' });
+    const out = {
+      first: await served(backend, 'readFirstSourceId', () => engine.readFirstSourceId()),
+      sole: await served(backend, 'readSoleSourceId', () => engine.readSoleSourceId()),
+      doctor: await served(backend, 'readDoctorSources', async () => ({ ids: (await engine.readDoctorSources('all_ids')).map(r => ({ ...r })), pathless: (await engine.readDoctorSources('pathless_live')).map(r => ({ ...r })) })),
+      pathRows: await served(backend, 'listSourcePathRows', async () => (await engine.listSourcePathRows()).map(r => ({ ...r }))),
+      pathPages: await served(backend, 'listSourcePathPages', async () => (await engine.listSourcePathPages('sync83')).map(r => ({ ...r }))),
+      plain: await served(backend, 'readPlainSyncSource', async () => { const r = await engine.readPlainSyncSource('sync83'); return r === null ? null : { local_path: r.local_path }; }),
+      plainMissing: await served(backend, 'readPlainSyncSource', () => engine.readPlainSyncSource('nowhere')),
+      notReadable: [
+        await served(backend, 'readSourcesNotReadable', () => engine.readSourcesNotReadable(['sync83'], { facts: false, excludePrivate: false })),
+        await served(backend, 'readSourcesNotReadable', () => engine.readSourcesNotReadable(['default'], { facts: true, excludePrivate: true })),
+      ],
+    };
+    const before = await engine.getSource('sync83');
+    await served(backend, 'writeSourceSyncHeartbeat', () => engine.writeSourceSyncHeartbeat('sync83'));
+    const after = await engine.getSource('sync83');
+    const epoch1 = await served(backend, 'advanceSourcePurgeEpoch', () => engine.advanceSourcePurgeEpoch('sync83'));
+    const epoch2 = await served(backend, 'advanceSourcePurgeEpoch', () => engine.advanceSourcePurgeEpoch('sync83'));
+    const epochMissing = await served(backend, 'advanceSourcePurgeEpoch', () => engine.advanceSourcePurgeEpoch('nowhere'));
+    const tombstones = await served(backend, 'insertReasonPurgeTombstones', () => engine.insertReasonPurgeTombstones('sync83', ['c1', 'c2'], ['a.md', 'b.md']));
+    const tombstonesAgain = await served(backend, 'insertReasonPurgeTombstones', () => engine.insertReasonPurgeTombstones('sync83', ['c1'], ['a.md']));
+    await served(backend, 'writeConnectorDbCursor', () => engine.writeConnectorDbCursor('cursor83', [{ version: 1, state: { n: 1 } }]));
+    await served(backend, 'writeOpCheckpointRecord', () => engine.writeOpCheckpointRecord('op83', 'fp83', [{ version: 1, k: 'v' }]));
+    const record = await engine.readOpCheckpointRecord('op83', 'fp83');
+    const cursor = await engine.readOpCheckpointRecord('connector-db-cursor', 'cursor83');
+    const result = {
+      ...out,
+      stamped: { before: before?.last_sync_at ?? null, after: after?.last_sync_at instanceof Date },
+      epochs: [Number(epoch1), Number(epoch2), epochMissing],
+      tombstones: [tombstones, tombstonesAgain],
+      record: record === null ? null : record.completed_keys,
+      cursor: cursor === null ? null : cursor.completed_keys,
+    };
+    expect(result).toMatchObject({ first: 'default', stamped: { after: true }, plain: { local_path: '/var/brain/sync83' }, plainMissing: null });
+    expect(Number(epoch2) - Number(epoch1)).toBe(1);
+    expect(epochMissing).toBeNull();
+    return result;
+  });
+
+  parityTest('an empty brain answers the owned-content, take count, read-only mark and head-blocker members', { methods: [
+    'listOwnedContentRows', 'countTakes', 'readHeadBlockerRows', 'readRecoveringHeadRow', 'markTransactionReadOnly', 'transaction',
+  ] }, async (engine: BrainEngine, backend) => {
+    const out = {
+      owned: await served(backend, 'listOwnedContentRows', () => engine.listOwnedContentRows(null, false)),
+      takes: await served(backend, 'countTakes', () => engine.countTakes()),
+      blockers: await served(backend, 'readHeadBlockerRows', () => engine.readHeadBlockerRows([], null)),
+      recovering: await served(backend, 'readRecoveringHeadRow', () => engine.readRecoveringHeadRow('b0000000-0000-4000-8000-0000000000b1')),
+    };
+    await engine.transaction(async tx => { await served(backend, 'markTransactionReadOnly', () => tx.markTransactionReadOnly()); });
+    expect(out).toEqual({ owned: [], takes: 0, blockers: [], recovering: null });
+    return out;
+  });
+
+  parityTest('the git-gap census members', { methods: [
+    'readGitGapSourceRow', 'readGitGapSourceRows', 'countGitGapLivePages', 'listGitGapNewestPages', 'readGitGapPageBatch',
+    'countGitGapUnreadFacts', 'countGitGapFactsOnPages', 'countGitGapTimelineOnPages', 'putPage',
+  ] }, async (engine: BrainEngine, backend) => {
+    await createSource(engine, backend, 'gap83', {}, '/var/brain/gap83');
+    await engine.putPage('notes/one', note('One'), { sourceId: 'gap83' });
+    await engine.putPage('notes/two', note('Two'), { sourceId: 'gap83' });
+    const source = await served(backend, 'readGitGapSourceRow', () => engine.readGitGapSourceRow('gap83'));
+    const batch = await served(backend, 'readGitGapPageBatch', () => engine.readGitGapPageBatch('gap83', { after: '0' }));
+    const ids = batch.map(r => r.id);
+    const byIds = await served(backend, 'readGitGapPageBatch', () => engine.readGitGapPageBatch('gap83', { ids }));
+    const out = {
+      source: source === null ? null : { local_path: source.local_path, incarnation: typeof source.incarnation },
+      missing: await served(backend, 'readGitGapSourceRow', () => engine.readGitGapSourceRow('nowhere')),
+      rows: await served(backend, 'readGitGapSourceRows', async () => { const r = await engine.readGitGapSourceRows('gap83', ['frontmatter'], 'sync-hold'); return JSON.parse(JSON.stringify(r)); }),
+      live: await served(backend, 'countGitGapLivePages', () => engine.countGitGapLivePages('gap83')),
+      liveHidden: await served(backend, 'countGitGapLivePages', () => engine.countGitGapLivePages('gap83', { includeRederiveHidden: true })),
+      newest: (await served(backend, 'listGitGapNewestPages', () => engine.listGitGapNewestPages('gap83', 1))).length,
+      batch: batch.map(r => ({ slug: r.slug, source_id: r.source_id, type: r.type })),
+      byIds: byIds.map(r => r.slug),
+      unreadFacts: await served(backend, 'countGitGapUnreadFacts', () => engine.countGitGapUnreadFacts('gap83', ids)),
+      factsOn: await served(backend, 'countGitGapFactsOnPages', () => engine.countGitGapFactsOnPages('gap83', ['notes/one', 'notes/two'])),
+      timelineOn: await served(backend, 'countGitGapTimelineOnPages', () => engine.countGitGapTimelineOnPages(ids.map(Number))),
+    };
+    expect(out).toMatchObject({ live: 2, newest: 1, source: { local_path: '/var/brain/gap83' }, missing: null });
+    return out;
+  });
+
+  parityTest('the carried 5/6 caller reads', { methods: [
+    'countDatedMeetingPages', 'countEntityPages', 'entityFeatureCoverage', 'listAliasTargets', 'listEmailAliasPages', 'listFactsForPage',
+    'listOpenTwinRows', 'listPageTypePairs', 'listQualifiedSymbolNames', 'listSymbolLanguages', 'listSupportedChunkIds', 'probeSlugSources',
+    'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage', 'readRetiredChunkVectors', 'readTextMentionPages', 'readPageIdInSource',
+    'putPage', 'sealChunks', 'insertFacts', 'getChunks',
+  ] }, async (engine: BrainEngine, backend) => {
+    await createSource(engine, backend, 'carry83');
+    await engine.putPage('notes/alpha', note('Alpha'));
+    await engine.putPage('notes/alpha', note('Alpha elsewhere'), { sourceId: 'carry83' });
+    await engine.putPage('meetings/2026-01-02-standup', { type: 'meeting' as never, title: 'Standup', compiled_truth: 'notes', timeline: '', frontmatter: { meeting_id: 'm-83' } });
+    await engine.putPage('src/run', { type: 'code', page_kind: 'code', title: 'run (typescript)', compiled_truth: 'function run() {}', timeline: '' } as never);
+    const code = [chunk(0, 'function run() {}', { language: 'typescript', symbol_name: 'run', symbol_type: 'function', symbol_name_qualified: 'run' })];
+    await installChunks(engine, 'src/run', code);
+    const chunkIds = (await engine.getChunks('src/run')).map(c => c.id);
+    await engine.insertFacts([{ fact: 'alpha fact', entity_slug: null, visibility: 'world', source: 'test', embedding: null, row_num: 1, source_markdown_slug: 'notes/alpha' }], { source_id: 'default' });
+    const pageId = await engine.readPageIdInSource('notes/alpha', 'default');
+    const filter = { types: ['note'], per_source: [] };
+    const out = {
+      datedMeetings: await served(backend, 'countDatedMeetingPages', () => engine.countDatedMeetingPages()),
+      entities: [await served(backend, 'countEntityPages', () => engine.countEntityPages(filter)), await served(backend, 'countEntityPages', () => engine.countEntityPages(filter, { sourceId: 'carry83', excludeQuarantined: true }))],
+      coverage: [await served(backend, 'entityFeatureCoverage', () => engine.entityFeatureCoverage(filter, 'links')), await served(backend, 'entityFeatureCoverage', () => engine.entityFeatureCoverage(filter, 'timeline', { samplePercent: 100 }))],
+      aliasTargets: [await served(backend, 'listAliasTargets', () => engine.listAliasTargets(null)), await served(backend, 'listAliasTargets', () => engine.listAliasTargets([]))],
+      emailAlias: await served(backend, 'listEmailAliasPages', () => engine.listEmailAliasPages('nobody@example.com', 'default')),
+      facts: (await served(backend, 'listFactsForPage', () => engine.listFactsForPage('default', 'notes/alpha'))).map(f => f.fact),
+      twins: await served(backend, 'listOpenTwinRows', async () => (await engine.listOpenTwinRows([{ source_id: 'default', slug: 'notes/alpha' }], [{ identity: [], satisfied: [] }])).map(r => ({ source_id: r.source_id, slug: r.slug, twin_of: r.twin_of }))),
+      typePairs: (await served(backend, 'listPageTypePairs', () => engine.listPageTypePairs())).length > 0,
+      qualified: [await served(backend, 'listQualifiedSymbolNames', () => engine.listQualifiedSymbolNames('default', 'run', { match: 'exact', limit: 25 })), await served(backend, 'listQualifiedSymbolNames', () => engine.listQualifiedSymbolNames('default', 'ru', { match: 'contains', limit: 5 }))],
+      languages: await served(backend, 'listSymbolLanguages', () => engine.listSymbolLanguages('default', 'run')),
+      supported: (await served(backend, 'listSupportedChunkIds', () => engine.listSupportedChunkIds(chunkIds, ['typescript']))).length,
+      unsupported: (await served(backend, 'listSupportedChunkIds', () => engine.listSupportedChunkIds(chunkIds, ['python']))).length,
+      slugSources: await served(backend, 'probeSlugSources', async () => (await engine.probeSlugSources(['notes/alpha', 'notes/missing'], 'carry83')).map(r => ({ ...r }))),
+      canonical: await served(backend, 'readCanonicalTwin', async () => (await engine.readCanonicalTwin('default', 'notes/alpha')).map(r => ({ ...r }))),
+      seal: await served(backend, 'readImageSealProbe', () => engine.readImageSealProbe('default', 'images/none.png')),
+      meeting: await served(backend, 'readMeetingPage', async () => { const r = await engine.readMeetingPage('default', 'm-83'); return r === null ? null : { slug: r.slug, source_path: r.source_path }; }),
+      pageIds: [await served(backend, 'readPageIdInSource', async () => (await engine.readPageIdInSource('notes/alpha', 'default')) !== null), await served(backend, 'readPageIdInSource', () => engine.readPageIdInSource('notes/none', 'default'))],
+      retired: [await served(backend, 'readRetiredChunkVectors', () => engine.readRetiredChunkVectors(pageId!, [], 'embedding')), await served(backend, 'readRetiredChunkVectors', () => engine.readRetiredChunkVectors(pageId!, [1], 'embedding'))],
+      mentions: await served(backend, 'readTextMentionPages', async () => (await engine.readTextMentionPages(['default', 'carry83'], ['notes/alpha'])).map(r => `${r.source_id}/${r.slug}`).sort()),
+    };
+    expect(out).toMatchObject({ facts: ['alpha fact'], languages: ['typescript'], supported: 1, unsupported: 0, meeting: { slug: 'meetings/2026-01-02-standup' }, mentions: ['carry83/notes/alpha', 'default/notes/alpha'] });
+    return out;
+  });
+});
+
+/**
+ * DECISION (listOwnedContentRows on a populated brain): the Rust engine does not serve the owned-content read when a live,
+ * path-bearing source could carry a row. The SQL joins the persistence worktree, host binding, source binding, receipt and
+ * request/effect counts in one statement's snapshot; separate store reads cannot reproduce that snapshot or the SQL NULL
+ * versus JSON null of the recovery counts. It refuses with the typed `engine_capability_missing` refusal naming the member
+ * (it never answers a wrong list), and this case pins that refusal. PGLite and Postgres answer `[]` on the same fixture
+ * (no worktree binding), so the case checks each arm against its own pinned answer, not against the others.
+ */
+describe('engine parity: 8.3 members are served > populated owned content', () => {
+  test('a live path-bearing source makes the Rust engine refuse listOwnedContentRows by name; the SQL engines answer []', async () => {
+    const seen: Record<string, unknown> = {};
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await createSource(arm.engine, arm.backend, 'owned83', {}, '/var/brain/owned83');
+      const outcome = await arm.engine.listOwnedContentRows(null, true).then(
+        (rows) => ({ rows }),
+        (error: { code?: string; message?: string }) => ({ code: error.code, member: /listOwnedContentRows/.test(error.message ?? '') }),
+      );
+      seen[arm.backend] = outcome;
+    }
+    for (const [backend, outcome] of Object.entries(seen)) {
+      expect(outcome, backend).toEqual(backend === 'rust' ? { code: 'engine_capability_missing', member: true } : { rows: [] });
+    }
+  });
+});

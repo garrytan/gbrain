@@ -11,6 +11,11 @@ import * as part7b72 from './part7b-72.ts';
 import * as part7b7375 from './part7b-7375.ts';
 import * as part7b74 from './part7b-74.ts';
 import * as part7b76 from './part7b-76.ts';
+import * as part883 from './part8-83.ts';
+import * as part56carried83 from './part56-carried-83.ts';
+import * as part887 from './part8-87.ts';
+import * as part56carried87 from './part56-carried-87.ts';
+import * as part886 from './part8-86.ts';
 import * as catalogHoldTriple from './catalog-hold-triple.ts';
 import * as poolPairs from './pool-pairs.ts';
 import * as originPurgeReads from './origin-purge-reads.ts';
@@ -29,6 +34,7 @@ import * as quotedTakes from './quoted-takes.ts';
 import * as pageSpend from './page-spend.ts';
 import * as wakeReads from './wake-reads.ts';
 import * as dreamConfig from './dream-config.ts';
+import * as dreamCycle from './dream-cycle.ts';
 import * as timelineRepairReads from './timeline-repair-reads.ts';
 import * as oauthClientReads from './oauth-client-reads.ts';
 import * as jobsAccessTokens from './jobs-access-tokens.ts';
@@ -131,6 +137,7 @@ import * as writeGuards from './write-guards.ts';
 import * as fileClaims from './file-claims.ts';
 import * as pageMutationReads from './page-mutation-reads.ts';
 import * as mentionPass from './mention-pass.ts';
+import * as projectionRebuild from './projection-rebuild.ts';
 import * as notifier from './notifier.ts';
 import * as factsCycle from './facts-cycle.ts';
 import * as fenceHolds from './fence-holds.ts';
@@ -155,6 +162,9 @@ import * as fenceRepairRecords from './fence-repair-records.ts';
 import * as doctorCheckpoints from './doctor-checkpoints.ts';
 import * as embeddingCatalog from './embedding-catalog.ts';
 import * as contentSetup from './content-setup.ts';
+import * as pageExtractionState from './page-extraction-state.ts';
+import * as doctorDerived from './doctor-derived.ts';
+import * as doctorSearch from './doctor-search.ts';
 
 /** Schema is created when the store opens (rust/README.md, `brain.open`), so initSchema only records that setup has run on this handle (readFreshContentDatabase). */
 const initSchema: StoreMember<[], void> = async (brain) => markSchemaInitialised(brain);
@@ -170,6 +180,11 @@ const BASE_STORE_MEMBERS = {
   ...part7b7375,
   ...part7b74,
   ...part7b76,
+  ...part883,
+  ...part56carried83,
+  ...part887,
+  ...part56carried87,
+  ...part886,
   ...factsTrustReads,
   ...repairApplies,
 
@@ -180,7 +195,7 @@ const BASE_STORE_MEMBERS = {
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
-  ...pageOps, ...extraction, ...aliases, ...aliasFanoutReads, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
+  ...pageOps, ...extraction, ...pageExtractionState, ...doctorDerived, ...doctorSearch, ...aliases, ...aliasFanoutReads, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
   ...evalCapture, ...codeEdges, ...salience, ...stats, ...c1Count, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
   ...chunkQueries, ...vectors, ...embeddings, ...embeddingCatalog, ...contentSetup, ...transactions, ...relations,
   // The field usage sample read of schema detect --fields (rust/docs/store/field-usage.md).
@@ -192,10 +207,10 @@ const BASE_STORE_MEMBERS = {
   // Queue health reads (rust/crates/gbrain-store/src/jobs/health.rs).
   ...jobsHealth,
   // Import-path members: source and resolver reads, persistence identity and mode, cycle locks, the seal read.
-  ...fileClaims, ...pageMutationReads, ...mentionPass, ...notifier,
+  ...fileClaims, ...pageMutationReads, ...mentionPass, ...projectionRebuild, ...notifier,
   ...cliSources, ...cliReadsImport, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
   // Access reads the store answers (rust/docs/store/access-members.md).
-  ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...accessIdentity, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...timelineRepairReads, ...oauthClientReads, ...oauthCodes, ...jobsAccessTokens, ...c1Privacy, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...writeAttribution, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...noopSettle, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...retrievalCoverage, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
+  ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...accessIdentity, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...dreamCycle, ...timelineRepairReads, ...oauthClientReads, ...oauthCodes, ...jobsAccessTokens, ...c1Privacy, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...writeAttribution, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...noopSettle, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...retrievalCoverage, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
 advanceSourceCommit: producer0,
 recordHeldGenerationRow: producer1,
 readDoctorSources: producer2,

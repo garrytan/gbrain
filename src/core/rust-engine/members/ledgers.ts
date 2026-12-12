@@ -4,6 +4,10 @@ import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
   logMcpRequest: 'telemetry',
+  // The extract receipt write's page reads and the extract_rollup_7d day upsert (engine-sql/extract-bookkeeping.ts).
+  readExtractReceiptSlot: 'pages',
+  readExtractReceiptSeal: 'pages',
+  upsertExtractRollupDay: 'pages',
   // The write-time chronicle decision's ledger rows and judge reservations (engine-sql/chronicle-ledger.ts) and the
   // chronicle executor's statements (engine-sql/chronicle-executor.ts), served from the store's chronicle rows.
   upsertChronicleRow: 'telemetry',

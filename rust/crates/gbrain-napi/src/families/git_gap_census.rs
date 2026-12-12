@@ -18,14 +18,17 @@ impl Brain {
         self.run(env, move |s| s.read_git_gap_source_row(&source_id))
     }
 
-    /// `countGitGapLivePages(sourceId)`.
+    /// `countGitGapLivePages(sourceId, includeRederiveHidden?)`.
     #[napi]
     pub fn count_git_gap_live_pages<'env>(
         &self,
         env: &'env Env,
         source_id: String,
+        include_rederive_hidden: Option<bool>,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.count_git_gap_live_pages(&source_id))
+        self.run(env, move |s| {
+            s.count_git_gap_live_pages(&source_id, include_rederive_hidden)
+        })
     }
 
     /// `listGitGapNewestPages(sourceId, limit)`.

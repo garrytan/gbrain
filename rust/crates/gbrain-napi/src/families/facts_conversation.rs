@@ -15,9 +15,9 @@ use gbrain_store::facts::conversation::{
     WindowMoveArgs, WindowStampArgs,
 };
 use gbrain_store::facts::conversation_reads::{
-    BatchRequestArgs, CounterArgs, EmbeddedAmongArgs, OntologyTwinArgs, PagesToExtractArgs,
-    SameClaimArgs, SlotValueArgs, SourceArgs, SourceSlugsArgs, SpentRequestArgs, StoredEntryArgs,
-    TombstoneMatchArgs,
+    BatchRequestArgs, ClearedRelinkedArgs, CounterArgs, EmbeddedAmongArgs, FactContextArgs,
+    OntologyTwinArgs, PagesToExtractArgs, SameClaimArgs, SlotValueArgs, SourceArgs,
+    SourceSlugsArgs, SpentRequestArgs, StoredEntryArgs, TombstoneMatchArgs,
 };
 
 #[napi]
@@ -308,7 +308,7 @@ impl Brain {
         })
     }
 
-    /// `readReextractOutcomeRow`: resolves `{ id, hash }` or null.
+    /// `readReextractOutcomeRow`: resolves `{ id, source_session, hash, effective_date }` or null.
     #[napi]
     pub fn read_reextract_outcome_row<'env>(
         &self,
@@ -407,8 +407,21 @@ impl Brain {
         args: Value,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            let a: ConversationPageArgs = required(args, "listClearedRelinkedFacts args")?;
+            let a: ClearedRelinkedArgs = required(args, "listClearedRelinkedFacts args")?;
             s.list_cleared_relinked_facts(&a)
+        })
+    }
+
+    /// `readFactContext`: resolves `{ context }` or null.
+    #[napi]
+    pub fn read_fact_context<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: FactContextArgs = required(args, "readFactContext args")?;
+            s.read_fact_context(&a)
         })
     }
 

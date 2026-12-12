@@ -1,0 +1,368 @@
+{
+ "_provenance": "Extracted from git 509054b0be (master): `callers` is each caller statement that ran through executeRaw (file:line there), ${} splices rendered; `helpers` is what master engine-sql helpers sent to raw for the probe inputs in test/part7b-72-master-sql-pin.test.ts.",
+ "callers": {
+  "listRetiredFenceItems": {
+   "file": "src/core/repair/lost-fence-rows.ts",
+   "line": 91,
+   "text": "SELECT g.kind, g.source_id, substr(g.owner_key, 6) AS slug, g.created_at::text AS retired_at, i.preimage\n      FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id\n     WHERE g.source_id = ANY($1::text[]) AND g.kind IN ('fact_fence','take_fence') AND g.state <> 'held' AND left(g.owner_key, 5) = 'page:'\n       AND i.action = 'retired' AND i.preimage IS NOT NULL AND COALESCE(g.completeness->>'proof', '') = ''\n       AND ($2::text IS NULL OR (g.source_id = $2 AND g.owner_key = 'page:' || $3))\n     ORDER BY g.source_id, g.owner_key, g.id, i.item_key"
+  },
+  "listInlineVersionTexts": {
+   "file": "src/core/repair/lost-fence-rows.ts",
+   "line": 107,
+   "text": "SELECT id::int AS id, compiled_truth, timeline\n          FROM page_versions WHERE page_id=$1 AND compiled_truth IS NOT NULL ORDER BY id"
+  },
+  "hasActiveFactText": {
+   "file": "src/core/repair/lost-fence-rows.ts",
+   "line": 121,
+   "text": "SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND expired_at IS NULL AND fact=$3 AND visibility=$4"
+  },
+  "hasTakeClaim": {
+   "file": "src/core/repair/lost-fence-rows.ts",
+   "line": 122,
+   "text": "SELECT 1 FROM takes WHERE page_id=$1 AND claim=$2"
+  },
+  "readFactTrustTier": {
+   "file": "src/core/repair/lost-fence-rows.ts",
+   "line": 136,
+   "text": "SELECT trust_tier FROM facts WHERE id=$1"
+  },
+  "listFenceFactRowNums": {
+   "file": "src/core/repair/lost-fence-rows.ts",
+   "line": 165,
+   "text": "SELECT row_num AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL"
+  },
+  "listTakeRowNums": {
+   "file": "src/core/repair/lost-fence-rows.ts",
+   "line": 178,
+   "text": "SELECT row_num AS n FROM takes WHERE page_id=$1"
+  },
+  "readLiveFactRowTier": {
+   "file": "src/core/repair/lost-fence-rows.ts",
+   "line": 207,
+   "text": "SELECT id::int AS id, trust_tier FROM facts\n        WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num=$3 AND fact=$4 AND expired_at IS NULL"
+  },
+  "readTakeRowTierByClaim": {
+   "file": "src/core/repair/lost-fence-rows.ts",
+   "line": 209,
+   "text": "SELECT id::int AS id, trust_tier FROM takes WHERE page_id=$1 AND row_num=$2 AND claim=$3"
+  },
+  "listFenceRowClaims": {
+   "file": "src/core/facts/unfenced-facts.ts",
+   "line": 448,
+   "text": "SELECT row_num, fact, source FROM facts\n      WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL"
+  },
+  "countSegmentedVersionsOfPage": {
+   "file": "src/core/facts/fence-fact-append.ts",
+   "line": 353,
+   "text": "SELECT count(*)::int AS n FROM page_versions v JOIN pages p ON p.id = v.page_id\n    WHERE p.source_id = $1 AND p.slug = $2 AND v.body_storage = 'segmented'"
+  },
+  "listLiveEntityPages": {
+   "file": "src/core/facts/slot-tagging.ts",
+   "line": 121,
+   "text": "SELECT p.slug, p.title, p.type, (((((p.page_readers IS NULL AND NOT (p.frontmatter ? 'readable_by'))) AND (p.folder_rule_ids IS NULL) AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = p.source_id AND (starts_with(p.slug, pc.prefix) AND (pc.prefix = '' OR right(pc.prefix, 1) = '/' OR p.slug = pc.prefix))) AND NOT (SELECT gbrain_access_state_unreadable()) AND ((p.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (p.frontmatter ? 'derived_from'))\n    OR NOT gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)) AND NOT (EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id >= '' AND (read_source.config->>'kind' IN ('imessage') OR read_source.config->>'owner_only' = 'true')) OR EXISTS (SELECT 1 FROM pg_catalog.pg_description held\n  WHERE held.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND held.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass\n    AND held.objsubid = 0 AND held.description = 'gbrain:owner_only_held (GST-3032): this brain has held owner-only data, so owner-only lineage stays guarded'))) AND ((COALESCE(p.frontmatter->>'visibility', CASE WHEN (p.type IN ('atom', 'question') OR (p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)) THEN 'private' ELSE 'world' END) <> 'private'\n    AND NOT COALESCE(p.frontmatter ? 'pinned_question', false)\n    AND NOT (p.frontmatter->>'visibility' IS NULL AND (COALESCE(translate(btrim(p.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(p.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))))\n    AND NOT (CASE WHEN p.type = 'atom' THEN (EXISTS (SELECT 1 FROM pages derived_origin WHERE derived_origin.source_id = p.source_id\n      AND derived_origin.slug = ANY(ARRAY[(p.frontmatter->>'source_slug'), (SELECT renamed.canonical_slug FROM slug_aliases renamed\n    WHERE renamed.source_id=p.source_id AND renamed.alias_slug=(p.frontmatter->>'source_slug') AND renamed.notes='rename')]) AND derived_origin.frontmatter->>'visibility' = 'private') OR EXISTS (SELECT 1 FROM slug_rename_history moved JOIN pages moved_to ON moved_to.source_id=moved.source_id\n    AND moved_to.slug=moved.new_slug WHERE moved.source_id=p.source_id AND moved.old_slug=(p.frontmatter->>'source_slug')\n    AND moved_to.frontmatter->>'visibility'='private'))\n    WHEN (p.type IN ('atom', 'question') OR (p.type = 'concept' AND p.frontmatter->>'synthesized_by' IS NOT NULL)) THEN EXISTS (SELECT 1 FROM links derived_input_link\n      JOIN pages derived_input ON derived_input.id = derived_input_link.to_page_id\n      WHERE derived_input_link.from_page_id = p.id AND derived_input_link.link_source = 'concept-provenance'\n        AND derived_input_link.link_type = 'synthesized_from'\n        AND (COALESCE(derived_input.frontmatter->>'visibility', CASE WHEN derived_input.type = 'atom' THEN 'private' ELSE 'world' END) = 'private'\n          OR EXISTS (SELECT 1 FROM pages derived_input_origin WHERE derived_input_origin.source_id = derived_input.source_id\n      AND derived_input_origin.slug = ANY(ARRAY[(derived_input.frontmatter->>'source_slug'), (SELECT renamed.canonical_slug FROM slug_aliases renamed\n    WHERE renamed.source_id=derived_input.source_id AND renamed.alias_slug=(derived_input.frontmatter->>'source_slug') AND renamed.notes='rename')]) AND derived_input_origin.frontmatter->>'visibility' = 'private') OR EXISTS (SELECT 1 FROM slug_rename_history moved JOIN pages moved_to ON moved_to.source_id=moved.source_id\n    AND moved_to.slug=moved.new_slug WHERE moved.source_id=derived_input.source_id AND moved.old_slug=(derived_input.frontmatter->>'source_slug')\n    AND moved_to.frontmatter->>'visibility'='private')))\n    WHEN p.type = 'event' AND p.frontmatter->>'captured_via' LIKE 'life-chronicle:%' THEN NOT EXISTS (SELECT 1 FROM pages chronicle_origin WHERE chronicle_origin.source_id = p.source_id\n      AND chronicle_origin.slug = p.frontmatter->'event'->>'depth'\n      AND (COALESCE(chronicle_origin.frontmatter->>'visibility', CASE WHEN (chronicle_origin.type IN ('atom', 'question') OR (chronicle_origin.type = 'concept' AND chronicle_origin.frontmatter->>'synthesized_by' IS NOT NULL)) THEN 'private' ELSE 'world' END) <> 'private'\n    AND NOT COALESCE(chronicle_origin.frontmatter ? 'pinned_question', false)\n    AND NOT (chronicle_origin.frontmatter->>'visibility' IS NULL AND (COALESCE(translate(btrim(chronicle_origin.frontmatter->>'access', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('private','restricted','confidential'), false) OR COALESCE(translate(btrim(chronicle_origin.frontmatter->>'confidentiality', (E'\\u0020\\u0009\\u000a\\u000b\\u000c\\u000d' || CASE WHEN current_setting('server_encoding') = 'UTF8' THEN convert_from(decode('c2a0e19a80e28080e28081e28082e28083e28084e28085e28086e28087e28088e28089e2808ae280a8e280a9e280afe2819fe38080efbbbf', 'hex'), 'UTF8') ELSE '' END)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') IN ('confidential','secret','private','restricted'), false))))\n      AND NOT (CASE WHEN jsonb_typeof(chronicle_origin.frontmatter->'derived_from') IN ('array', 'string') THEN EXISTS (\n    SELECT 1 FROM pages declared_origin\n    WHERE declared_origin.source_id = chronicle_origin.source_id\n      AND declared_origin.frontmatter->>'visibility' = 'private'\n      AND declared_origin.slug = ANY(ARRAY(\n        SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(\n          CASE WHEN jsonb_typeof(chronicle_origin.frontmatter->'derived_from') = 'array' THEN chronicle_origin.frontmatter->'derived_from'\n            ELSE jsonb_build_array(chronicle_origin.frontmatter->'derived_from') END) AS declared(slug)))) ELSE false END))\n    ELSE false END)\n    AND NOT (CASE WHEN jsonb_typeof(p.frontmatter->'derived_from') IN ('array', 'string') THEN EXISTS (\n    SELECT 1 FROM pages declared_origin\n    WHERE declared_origin.source_id = p.source_id\n      AND declared_origin.frontmatter->>'visibility' = 'private'\n      AND declared_origin.slug = ANY(ARRAY(\n        SELECT regexp_replace(declared.slug, '\\.md$', '') FROM jsonb_array_elements_text(\n          CASE WHEN jsonb_typeof(p.frontmatter->'derived_from') = 'array' THEN p.frontmatter->'derived_from'\n            ELSE jsonb_build_array(p.frontmatter->'derived_from') END) AS declared(slug)))) ELSE false END)))) AS world_readable FROM pages p\n        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) AND NOT (lower(COALESCE(p.frontmatter->>'canonical', '')) IN ('false', 'no')\n    OR btrim(COALESCE(p.frontmatter->>'superseded_by', '')) <> ''\n    OR btrim(COALESCE(p.frontmatter->>'merged_into', '')) <> ''\n    OR lower(COALESCE(p.frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)')"
+  },
+  "listRecordedFenceItemKeys": {
+   "file": "src/core/generations/fence-evidence.ts",
+   "line": 52,
+   "text": "SELECT DISTINCT i.item_key FROM derived_generation_items i\n      JOIN derived_generations g ON g.id = i.generation_id\n     WHERE g.source_id = $1 AND g.kind = $2 AND g.owner_key = $3 AND g.state <> 'held' AND i.action <> 'retired' AND i.item_key = ANY($4::text[])"
+  },
+  "hasBodylessPageVersion": {
+   "file": "src/core/generations/fence-evidence.ts",
+   "line": 60,
+   "text": "SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id\n      WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NULL LIMIT 1"
+  },
+  "listFenceVersionBodies": {
+   "file": "src/core/generations/fence-evidence.ts",
+   "line": 64,
+   "text": "SELECT v.id, v.compiled_truth, v.timeline FROM page_versions v\n        JOIN pages p ON p.id = v.page_id\n       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL AND ($3::bigint IS NULL OR v.id < $3::bigint)\n         AND (strpos(v.compiled_truth, 'gbrain:facts:') > 0 OR strpos(COALESCE(v.timeline, ''), 'gbrain:facts:') > 0)\n       ORDER BY v.id DESC LIMIT $4"
+  },
+  "listHeldHomeRows": {
+   "file": "src/core/facts/facts-home.ts",
+   "line": 92,
+   "text": "SELECT f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,\n  f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to, EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL) AS page_exists, f.source_markdown_slug AS from_slug,\n      to_char(f.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS held_since, f.created_at < now() - ($2 || ' days')::interval AS old\n     FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = $1 AND (hp.slug = 'memory/unattributed' OR hp.slug LIKE '%/memory/unattributed')) AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND f.dimension IS NULL\n      AND f.entity_slug IS NOT NULL AND NOT (f.entity_slug = 'memory/unattributed' OR f.entity_slug LIKE '%/memory/unattributed') ORDER BY f.entity_slug, f.id"
+  },
+  "listOrphanedFenceRows": {
+   "file": "src/core/facts/facts-home.ts",
+   "line": 110,
+   "text": "SELECT f.id, f.source_markdown_slug AS slug FROM facts f WHERE f.source_id=$1 AND f.row_num IS NOT NULL\n      AND f.expired_at IS NULL AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL) ORDER BY f.id"
+  },
+  "readFenceOriginGone": {
+   "file": "src/core/generations/fence.ts",
+   "line": 118,
+   "text": "SELECT deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id=$1 AND slug=$2"
+  },
+  "readFenceHoldFiles": {
+   "file": "src/core/generations/fence.ts",
+   "line": 231,
+   "text": "SELECT source_id, slug, NULLIF(btrim(source_path), '') IS NULL AS database_only FROM pages\n      WHERE source_id = ANY($1::text[]) AND slug = ANY($2::text[]) AND deleted_at IS NULL"
+  },
+  "readRowTrustTierPages": {
+   "file": "src/core/trust/page-handlers.ts",
+   "line": 86,
+   "text": "SELECT trust_tier FROM pages WHERE id = $1"
+  },
+  "readRowTrustTierDynamic": {
+   "file": "src/core/trust/page-handlers.ts",
+   "line": 156,
+   "text": "SELECT trust_tier FROM facts WHERE id = $1"
+  },
+  "readFactCacheWatermark": {
+   "file": "src/core/facts/meta-hook.ts",
+   "line": 145,
+   "text": "SELECT count(*)::int AS n, max(withdrawn_at)::text AS at,\n       (SELECT md5(coalesce(string_agg(source_id || '/' || rule_id || '/' || prefix || '/' || array_to_string(readable_by, ',') || '/' || revision::text, '|' ORDER BY source_id, rule_id), '')) FROM access_rules)\n         || ':' || (SELECT md5(coalesce(string_agg(source_id || '/' || prefix || '/' || reason || '/' || coalesce(revision::text, ''), '|' ORDER BY source_id, prefix, reason), '')) FROM access_pending_coverage) AS rules\n     FROM fact_withdrawals WHERE source_id = $1"
+  },
+  "readTrustGeneration": {
+   "file": "src/core/eligibility/generation.ts",
+   "line": 27,
+   "text": "SELECT generation::text AS generation FROM trust_policy_state WHERE id = 1"
+  },
+  "countUnfencedFactGroups": {
+   "file": "src/core/facts/unfenced-facts.ts",
+   "line": 330,
+   "text": "SELECT source_id, has_entity, page_exists, COUNT(*) AS n\n       FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL) AS page_exists FROM facts f WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL AND source_id = $1) c\n      GROUP BY source_id, has_entity, page_exists"
+  },
+  "countUnfencedFactGroupsAll": {
+   "file": "src/core/facts/unfenced-facts.ts",
+   "line": 330,
+   "text": "SELECT source_id, has_entity, page_exists, COUNT(*) AS n\n       FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL) AS page_exists FROM facts f WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL) c\n      GROUP BY source_id, has_entity, page_exists"
+  },
+  "listUnfencedFactRows": {
+   "file": "src/core/facts/unfenced-facts.ts",
+   "line": 350,
+   "text": "SELECT id, source_id, entity_slug, fact, kind, visibility, notability,\n            context, valid_from, valid_until, source, confidence,\n            claim_metric, claim_value, claim_unit, claim_period, attributed_to,\n            trust_tier, ((CASE f.trust_tier WHEN 'user_confirmed' THEN 6 WHEN 'operator_curated' THEN 5 WHEN 'tool_observed' THEN 4 WHEN 'agent_written' THEN 3 WHEN 'unknown' THEN 2 WHEN 'external_untrusted' THEN 1 ELSE 0 END) <= 3\n    AND EXISTS (SELECT 1 FROM write_gate_receipts elig_r WHERE elig_r.target_table = 'facts' AND elig_r.target_id = f.id::text\n      AND elig_r.verdict = 'flag' AND elig_r.reason_families && ARRAY['standing_instruction','override','exfiltration','credential']::text[])) AS flagged, TRUE AS page_exists\n       FROM facts f\n      WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL\n        AND source_id = ANY($1::text[]) AND entity_slug IS NOT NULL AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)\n      ORDER BY source_id, entity_slug, id"
+  },
+  "listRelinkCandidateRows": {
+   "file": "src/core/facts/relink.ts",
+   "line": 98,
+   "text": "SELECT id, fact, visibility, context, source, attributed_to FROM facts\n      WHERE source_id = $1 AND entity_slug IS NULL AND expired_at IS NULL\n        AND row_num IS NULL AND source_markdown_slug IS NULL\n        AND (valid_until IS NULL OR valid_until > now())\n        AND id > $2 AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)\n      ORDER BY id LIMIT $4"
+  },
+  "countRelinkCandidates": {
+   "file": "src/core/facts/relink.ts",
+   "line": 139,
+   "text": "SELECT COUNT(*) AS n FROM facts WHERE source_id = $1 AND entity_slug IS NULL AND expired_at IS NULL\n       AND (row_num IS NOT NULL OR source_markdown_slug IS NOT NULL)"
+  },
+  "readFactEntitySlugById": {
+   "file": "src/core/facts/write-single.ts",
+   "line": 173,
+   "text": "SELECT entity_slug FROM facts WHERE id=$1"
+  },
+  "listPageStates": {
+   "file": "src/core/facts/file-body-guard.ts",
+   "line": 142,
+   "text": "(SELECT p.compiled_truth, p.timeline, p.frontmatter, p.title, p.type,\n             to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags\n        FROM pages p WHERE p.source_id = $1 AND p.slug = $2)\n     UNION ALL\n     (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags FROM page_versions v JOIN pages p ON p.id = v.page_id\n       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL ORDER BY v.id DESC LIMIT 20)"
+  },
+  "readPageKind": {
+   "file": "src/core/facts/unfenced-facts.ts",
+   "line": 823,
+   "text": "SELECT page_kind FROM pages WHERE id = $1"
+  },
+  "readPageVersion": {
+   "file": "src/core/trust/page-handlers.ts",
+   "line": 117,
+   "text": "SELECT * FROM page_versions WHERE id = $1 AND page_id = $2"
+  },
+  "latestPageVersionId": {
+   "file": "src/core/trust/page-handlers.ts",
+   "line": 124,
+   "text": "SELECT id FROM page_versions WHERE page_id = $1 ORDER BY id DESC LIMIT 1"
+  },
+  "readProposalTargetRevision": {
+   "file": "src/core/trust/page-handlers.ts",
+   "line": 220,
+   "text": "SELECT p.knowledge_revision::text AS revision\n    FROM trust_proposals t JOIN pages p ON p.id = t.target_id WHERE t.id = $1 AND t.target_table = 'pages'"
+  }
+ },
+ "helpers": {
+  "listCaptureDuplicateCandidates": {
+   "file": "src/core/engine-sql/facts-trust.ts",
+   "calls": [
+    {
+     "text": "SELECT id,entity_slug,source,source_session,created_at FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])\n      AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until>now())\n      AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)\n      AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')\n      AND NOT (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope')\n      ORDER BY created_at DESC, id DESC LIMIT 40",
+     "params": [
+      "src",
+      [
+       "private",
+       "world"
+      ],
+      "a fact",
+      "user",
+      "people/a"
+     ]
+    }
+   ]
+  },
+  "listCaptureDuplicateCandidatesPlain": {
+   "file": "src/core/engine-sql/facts-trust.ts",
+   "calls": [
+    {
+     "text": "SELECT id,entity_slug,source,source_session,created_at FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])\n      AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until>now())\n      AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)\n      AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')\n      AND NOT (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope')\n      ORDER BY created_at DESC, id DESC LIMIT 7",
+     "params": [
+      "src",
+      [
+       "private"
+      ],
+      "a fact",
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  "listFactsFromQuotedPages": {
+   "file": "src/core/engine-sql/facts-trust.ts",
+   "calls": [
+    {
+     "text": "SELECT f.id FROM facts f WHERE f.id = ANY($1::bigint[]) AND (\n       EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.type = ANY($2::text[]))\n       OR EXISTS (SELECT 1 FROM derivation_inputs d JOIN pages p ON p.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)\n         WHERE d.derived_table = 'facts' AND d.derived_id = f.id::text AND d.input_table = 'pages' AND p.type = ANY($2::text[]))\n       OR EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.type = ANY($2::text[]) AND p.slug = (CASE\n         WHEN f.source = $3::text AND left(f.source_session, length($4::text)) = $4::text THEN substr(f.source_session, length($4::text) + 1)\n         WHEN f.source = $5::text AND left(f.source_session, length($6::text)) = $6::text THEN substr(f.source_session, length($6::text) + 1) END)))",
+     "params": [
+      [
+       3,
+       4
+      ],
+      [
+       "note",
+       "meeting"
+      ],
+      "sync:import",
+      "src:",
+      "mcp:put_page",
+      "put:"
+     ]
+    }
+   ]
+  },
+  "listLivePersonTitles": {
+   "file": "src/core/engine-sql/facts-trust.ts",
+   "calls": [
+    {
+     "text": "SELECT slug, title FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND type = 'person' AND slug = ANY($2::text[]) AND NOT (lower(COALESCE(pages.frontmatter->>'canonical', '')) IN ('false', 'no')\n    OR btrim(COALESCE(pages.frontmatter->>'superseded_by', '')) <> ''\n    OR btrim(COALESCE(pages.frontmatter->>'merged_into', '')) <> ''\n    OR lower(COALESCE(pages.frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)')",
+     "params": [
+      "src",
+      [
+       "people/a",
+       "people/b"
+      ]
+     ]
+    }
+   ]
+  },
+  "listPageAliasNames": {
+   "file": "src/core/engine-sql/facts-trust.ts",
+   "calls": [
+    {
+     "text": "SELECT slug,alias_norm FROM page_aliases WHERE source_id=$1 AND slug=ANY($2::text[])",
+     "params": [
+      "src",
+      [
+       "people/a",
+       "people/b"
+      ]
+     ]
+    }
+   ]
+  },
+  "readReviewAcceptedMark": {
+   "file": "src/core/engine-sql/facts-trust.ts",
+   "calls": [
+    {
+     "text": "SELECT id FROM facts WHERE id = $1 AND source_id = $2 AND expired_at IS NOT NULL\n      AND strpos(COALESCE(context, ''), $3) > 0",
+     "params": [
+      5,
+      "src",
+      "accepted"
+     ]
+    }
+   ]
+  },
+  "readSupersessionReplacement": {
+   "file": "src/core/engine-sql/facts-trust.ts",
+   "calls": [
+    {
+     "text": "SELECT n.row_num, n.source_markdown_slug IS NOT DISTINCT FROM o.source_markdown_slug AS same_page, n.valid_from, o.valid_from AS old_from, o.valid_until AS old_until\n         FROM facts n, facts o WHERE n.id = $1 AND o.id = $2",
+     "params": [
+      7,
+      5
+     ]
+    }
+   ]
+  },
+  "readWithdrawalAnchor": {
+   "file": "src/core/engine-sql/facts-trust.ts",
+   "calls": [
+    {
+     "text": "SELECT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility\n        AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact))\n        AND (CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN w.subject = f.source_markdown_slug\n    ELSE (w.subject = '*' OR w.subject = COALESCE(f.entity_slug, '*') OR (COALESCE(strpos(f.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page\n    WHERE unbacked_page.source_id = f.source_id AND unbacked_page.slug = f.entity_slug AND unbacked_page.deleted_at IS NULL), false) AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND w.subject = f.source_markdown_slug)) END)) AS withdrawn\n       FROM facts f WHERE f.id = $1 AND f.source_id = $2",
+     "params": [
+      5,
+      "src"
+     ]
+    }
+   ]
+  },
+  "countSegmentedFencePages": {
+   "file": "src/core/engine-sql/fence-census.ts",
+   "calls": [
+    {
+     "text": "SELECT COUNT(*)::int AS n FROM pages\n    WHERE deleted_at IS NULL AND page_kind = 'markdown' AND body_storage = 'segmented' AND source_id = ANY($1::text[])\n      AND (source_path IS NULL OR NOT (source_id = ANY($2::text[])))",
+     "params": [
+      [
+       "a",
+       "b"
+      ],
+      [
+       "a"
+      ]
+     ]
+    }
+   ]
+  },
+  "listHeldFenceFactRows": {
+   "file": "src/core/engine-sql/facts-purge.ts",
+   "calls": [
+    {
+     "text": "SELECT id, row_num, fact, kind, visibility, notability, context,\n      valid_from, valid_until, source, confidence, claim_metric, claim_value, claim_unit, claim_period, attributed_to, entity_slug FROM facts\n     WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL\n       AND COALESCE(source,'') NOT LIKE 'cli:extract-conversation-facts%' ORDER BY row_num, id",
+     "params": [
+      "src",
+      "notes/a"
+     ]
+    }
+   ]
+  },
+  "listOrphanedFenceHoldRows": {
+   "file": "src/core/engine-sql/fence-holds.ts",
+   "calls": [
+    {
+     "text": "SELECT g.id, g.source_id, g.kind, g.owner_key, g.held_reason, g.hold_id, g.held_context, g.created_at::text AS created_at\n       FROM derived_generations g\n      WHERE g.source_id = ANY($1::text[]) AND g.kind = ANY($2::text[])\n        AND g.state = 'held'\n      AND starts_with(g.owner_key, 'page:')\n      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = g.source_id AND p.slug = substring(g.owner_key from 6))\n      AND (g.kind <> 'fact_fence' OR NOT EXISTS (\n        SELECT 1 FROM facts f\n         WHERE f.source_id = g.source_id\n           AND f.source_markdown_slug = substring(g.owner_key from 6)\n           AND f.expired_at IS NULL AND f.superseded_by IS NULL\n      ))\n      ORDER BY g.created_at, g.id",
+     "params": [
+      [
+       "a",
+       "b"
+      ],
+      [
+       "fact_fence",
+       "take_fence"
+      ]
+     ]
+    }
+   ]
+  },
+  "listOrphanedFenceHoldRowsFiltered": {
+   "file": "src/core/engine-sql/fence-holds.ts",
+   "calls": [
+    {
+     "text": "SELECT g.id, g.source_id, g.kind, g.owner_key, g.held_reason, g.hold_id, g.held_context, g.created_at::text AS created_at\n       FROM derived_generations g\n      WHERE g.source_id = ANY($1::text[]) AND g.kind = ANY($2::text[])\n        AND g.state = 'held'\n      AND starts_with(g.owner_key, 'page:')\n      AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = g.source_id AND p.slug = substring(g.owner_key from 6))\n      AND (g.kind <> 'fact_fence' OR NOT EXISTS (\n        SELECT 1 FROM facts f\n         WHERE f.source_id = g.source_id\n           AND f.source_markdown_slug = substring(g.owner_key from 6)\n           AND f.expired_at IS NULL AND f.superseded_by IS NULL\n      )) AND g.owner_key = $3 AND g.run_id = $4 AND g.created_at >= $5::timestamptz AND g.id = $6\n      ORDER BY g.created_at, g.id",
+     "params": [
+      [
+       "a"
+      ],
+      [
+       "fact_fence"
+      ],
+      "page:notes/x",
+      "run-1",
+      "2027-01-01T00:00:00.000000Z",
+      7
+     ]
+    }
+   ]
+  }
+ }
+}

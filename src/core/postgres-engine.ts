@@ -676,7 +676,6 @@ export class PostgresEngine implements BrainEngine {
   softDeleteDerivedPages(ids: number[], sourceId: string) { return factsTrustImpl.softDeleteDerivedPages(this.executeRaw.bind(this), ids, sourceId); }
   markNeedsRederive(table: string, ids: string[], sourceId: string, requestId: string | null, reason: string, hiddenNow: string[]) { return factsTrustImpl.markNeedsRederive(this.executeRaw.bind(this), table, ids, sourceId, requestId, reason, hiddenNow); }
   listSlotRows(scope: factsTrustImpl.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: factsRecallImpl.SlotRowsOptions) { return factsRecallImpl.listSlotRows(this.executeRaw.bind(this), scope, slots, opts); }
-  readUnslottedTransitionRows(q: factsRecallImpl.UnslottedTransitionQuery) { return factsRecallImpl.readUnslottedTransitionRows(this.executeRaw.bind(this), q); }
   getSourceStrictness(sourceId: string) { return this.preparationRead(exec => persistenceStateImpl.getSourceStrictness(unscopedExecutor(exec, 'persistence: strict-source read ran unscoped through executeRaw'), sourceId)); }
   readPersistenceBrainId() { return this.preparationRead(exec => persistenceStateImpl.readPersistenceBrainId(unscopedExecutor(exec, 'persistence: brain identity read ran unscoped through executeRaw'))); }
   declarePersistence(opts?: { durable?: DurablePersistenceSettings }) { return persistenceDeclarationImpl.declarePersistence(this, opts?.durable); }
@@ -1204,7 +1203,7 @@ export class PostgresEngine implements BrainEngine {
     return opts?.inline && this._pageTransaction ? write(this) : this.transaction(write);
   }
 
-  async deletePage(slug: string, opts?: { sourceId?: string }): Promise<void> {
+  async deletePage(slug: string, opts?: { sourceId?: string; ifUnchanged?: { revision: string | null; contentHash: string | null } }): Promise<void> {
     return pagesImpl.deletePage(this.engineSql, slug, opts);
   }
 
@@ -1433,7 +1432,7 @@ export class PostgresEngine implements BrainEngine {
   sampleImportedDirSlugs(sourceId: string, dirUris: string[]) { return this.ownRawRead(exec => sourcesImpl.sampleImportedDirSlugs(exec, sourceId, dirUris)); }
   sampleDefaultHashTwinSlugs(targetSourceId: string) { return this.ownRawRead(exec => sourcesImpl.sampleDefaultHashTwinSlugs(exec, targetSourceId)); }
   readSourceRow(sourceId: string) { return this.ownRawRead(exec => sourcesImpl.readSourceRow(exec, sourceId)); }
-  markSourceSynced(sourceId: string) { return sourcesImpl.markSourceSynced(refuseAborted(this.autocommitSql), sourceId); }
+  markSourceSynced(sourceId: string, opts?: sourcesImpl.SourceSyncStampOptions) { return sourcesImpl.markSourceSynced(refuseAborted(this.autocommitSql), sourceId, opts); }
   readLiveMember(via: MemberBindingVia, key: string) { return this.ownRawRead(exec => accessControlImpl.readLiveMember(exec, via, key)); }
   readFolderAccess(readers: readonly string[]) { return this.ownRawRead(exec => accessControlImpl.readFolderAccess(exec, readers)); }
   readMayActFor(via: MayActForVia, key: string): Promise<string[] | string | null> { return this.ownRawRead(raw => accessControlImpl.readMayActFor(raw, via, key)); }
@@ -3905,7 +3904,11 @@ Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entr
 
 import { Part7FactsSqlMembers } from './engine-sql/part7-facts-facade.ts';
 import { Track2RepairSqlFacade } from './engine-sql/track2-repair-facade.ts';
-import { PART7B_SQL_FACADES } from './engine-sql/part7b-facades.ts';
+import { PART7B_SQL_FACADES, PART8_SQL_FACADES } from './engine-sql/part8-facades.ts';
 import type { FactsRepairMembers } from './engine-members/facts-repair-composition.ts';
 export interface PostgresEngine extends FactsRepairMembers {}
-for (const facade of [Track2RepairSqlFacade, Part7FactsSqlMembers, ...PART7B_SQL_FACADES]) Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(facade.prototype)).filter(([name]) => name !== 'constructor')));
+for (const facade of [Track2RepairSqlFacade, Part7FactsSqlMembers, ...PART7B_SQL_FACADES, ...PART8_SQL_FACADES]) Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(facade.prototype)).filter(([name]) => name !== 'constructor')));
+import { Part881PostgresFacade } from './engine-sql/part8-81-postgres-facade.ts';
+import type { Part881PostgresFacadeName } from './engine-sql/part8-81-postgres-facade.ts';
+export interface PostgresEngine extends Pick<Part881PostgresFacade, Part881PostgresFacadeName> {}
+Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(Part881PostgresFacade.prototype)).filter(([name]) => name !== 'constructor')));

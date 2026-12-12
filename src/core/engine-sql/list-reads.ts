@@ -59,3 +59,15 @@ export async function readChatCensusRows(raw: EngineRawRead, sourceIds: readonly
   );
   return rows.map(row => ({ ...row, chat_pages: Number(row.chat_pages), channels: Number(row.channels) }));
 }
+
+/** Up to two distinct live pages in another source that carry `aliasNorm` as a page alias (google/counterparty.ts emailAliasElsewhere). */
+export async function listEmailAliasPages(raw: EngineRawRead, aliasNorm: string, sourceId: string): Promise<Array<{ slug: string; source_id: string }>> {
+  return raw<{ slug: string; source_id: string }>(
+    `SELECT DISTINCT pa.slug, pa.source_id
+         FROM page_aliases pa
+         JOIN pages p ON p.slug = pa.slug AND p.source_id = pa.source_id AND p.deleted_at IS NULL
+        WHERE pa.alias_norm = $1 AND pa.source_id <> $2
+        LIMIT 2`,
+    [aliasNorm, sourceId],
+  );
+}

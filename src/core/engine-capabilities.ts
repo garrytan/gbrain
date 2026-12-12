@@ -142,3 +142,14 @@ export function lacksRawSql(engine: object): boolean {
   const caps = (engine as { capabilities?: EngineCapabilities }).capabilities;
   return typeof caps === 'object' && caps !== null && typeof caps.has === 'function' && !caps.has('raw_sql');
 }
+
+/**
+ * Whether `engine` can hold managed-checkout state at all. Without `managed_persistence` no worktree, refresh or
+ * worktree-owned write can exist, so an owner scan over them has nothing to find and returns empty instead of reading.
+ * Like `lacksRawSql`, a handle without a capability set (a transaction handle) counts as managing, so PGLite and
+ * Postgres always run their reads.
+ */
+export function managesWorktrees(engine: object): boolean {
+  const caps = (engine as { capabilities?: EngineCapabilities }).capabilities;
+  return !(typeof caps === 'object' && caps !== null && typeof caps.has === 'function') || caps.has('managed_persistence');
+}

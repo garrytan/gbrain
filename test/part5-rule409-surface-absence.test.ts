@@ -35,6 +35,49 @@ const PART9_CARRIED_ALLOWED = [
   'recordTokenSetupReads',
   'revokeAccessTokenById',
 ];
+// Part 8.1's synthesize page reads, each served on all three engines:
+// listDreamAtomPages, listSynthesisPageBodies: test/engine-parity/dream-cycle-reads.test.ts (atoms with their privacy and revision, page bodies by slug).
+// scrubGenerationPageRows, scrubGenerationTextRows: test/engine-parity/generation-ledger-members.test.ts (the purge scrubs of the generation ledger).
+// listAttendanceMatches: test/engine-parity/attendance-pages.test.ts (a meeting's attendees resolve to one live person page).
+const PART8_81_ALLOWED = [
+  'listAttendanceMatches',
+  'listDreamAtomPages',
+  'listSynthesisPageBodies',
+  'scrubGenerationPageRows',
+  'scrubGenerationTextRows',
+];
+// Part 8.7 carries these historical names back, each with a three-engine implementation, for the shared-skill join,
+// sync and restore callers (membership-authority.ts, restore.ts, catalog.ts); each is reached on PGLite, Postgres and
+// Rust by test/engine-parity/shared-skill-members.test.ts and shared-skill-member-grants-direct.test.ts.
+const PART8_87_ALLOWED = [
+  'readLocalWriterMemberGrant',
+  'readOAuthClientMemberGrant',
+  'readSharedSkillRevision',
+];
+// Part 7b carries four part-5 reads (forecast predictions, the prediction ledger events, the latest
+// take grades and the dream deferral receipt), each served on all three engines and checked by
+// test/engine-parity/part7b-76.test.ts.
+const PART7B_CARRIED_ALLOWED = [
+  'readDreamDeferralReceipt',
+  'readForecastPredictions',
+  'readLatestTakeGrades',
+  'readPredictionLedgerEvents',
+];
+// Part 8 carries these historical names back, each with a three-engine implementation, for the part 8 callers that
+// call them (managed sync, sources and topology); each is reached on PGLite, Postgres and Rust by
+// test/engine-parity/part8-83-served.test.ts.
+const PART8_ALLOWED = [
+  'listAliasTargets',
+  'listEmailAliasPages',
+  'listFactsForPage',
+  'listFileRowsForVerify',
+  'listQualifiedSymbolNames',
+  'readMeetingPage',
+  'readPageIdInSource',
+  'readRetiredChunkVectors',
+  'readTextMentionPages',
+  'writeOpCheckpointRecord',
+];
 const C1A_ALLOWED = [
   'admitJob',
   'advanceEffectRow',
@@ -87,5 +130,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART9_CARRIED_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART7B_CARRIED_ALLOWED, ...PART9_CARRIED_ALLOWED])].sort());
 });

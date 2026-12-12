@@ -14,8 +14,10 @@
 use super::{GenerationRecord, ItemRecord, RECORD, int8, item_prefix, read_record, source_records};
 use crate::env::parse_iso;
 use crate::error::{INVALID_ARGUMENT, Result, StoreError};
+use crate::facts::page_rows;
 use crate::kv::collect_prefix;
 use crate::links::no_nul;
+use crate::pages::read_page;
 use crate::{Store, keys};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -270,6 +272,58 @@ impl Store {
             }));
         }
         Ok(out)
+    }
+
+    /// `listOrphanedFenceHoldRows(sourceIds, kinds, filter)`: the held rows of `kinds` whose owner is
+    /// `page:<slug>` for a slug with no page row (a soft-deleted page is a row) and, for a
+    /// `fact_fence` hold, no live fact on the slug (`expired_at` and `superseded_by` both null),
+    /// as `{ id, source_id, kind, owner_key, held_reason, hold_id, held_context, created_at }` in
+    /// `created_at, id` order (`created_at` is `timestamptz::text`).
+    pub fn list_orphaned_fence_hold_rows(
+        &self,
+        source_ids: &[String],
+        kinds: &[String],
+        filter: &RepairFilter,
+    ) -> Result<Vec<Value>> {
+        const OP: &str = "listOrphanedFenceHoldRows";
+        let mut held = Vec::new();
+        for kind in kinds.iter().map(String::as_str).collect::<BTreeSet<_>>() {
+            held.extend(selected(self, OP, source_ids, kind, "held", filter)?);
+        }
+        let read = self.read()?;
+        let mut orphans = Vec::new();
+        for record in held {
+            let Some(slug) = record.owner_key.strip_prefix("page:") else {
+                continue;
+            };
+            if read_page(&*read, &record.source_id, slug)?.is_some() {
+                continue;
+            }
+            if record.kind == "fact_fence"
+                && page_rows(&*read, &record.source_id, slug)?
+                    .iter()
+                    .any(|fact| fact.expired_at_us.is_none() && fact.superseded_by.is_none())
+            {
+                continue;
+            }
+            orphans.push(record);
+        }
+        orphans.sort_by_key(|record| (record.created_at_us, record.id));
+        Ok(orphans
+            .into_iter()
+            .map(|record| {
+                json!({
+                    "id": record.id,
+                    "source_id": record.source_id,
+                    "kind": record.kind,
+                    "owner_key": record.owner_key,
+                    "held_reason": record.held_reason,
+                    "hold_id": record.hold_id,
+                    "held_context": record.held_context,
+                    "created_at": crate::cli_reads::pg_text::timestamptz_text(record.created_at_us),
+                })
+            })
+            .collect())
     }
 
     /// `readHeldGenerationProposal(id)`: `{ proposal, hold_id }` of the row `id` while it is held,

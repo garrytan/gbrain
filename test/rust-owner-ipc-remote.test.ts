@@ -157,6 +157,13 @@ describe('a client of the owner, for a remote caller', () => {
     expect(ran).toEqual(['getPage:remote/page']);
   });
 
+  test('readSourcesNotReadable is a remote read, while writes remain refused', async () => {
+    ran.length = 0;
+    await withRemoteCaller(true, () => client.readSourcesNotReadable!(['default'], { facts: false, excludePrivate: true }));
+    expect(ran.map(call => call.split(':')[0])).toEqual(['readSourcesNotReadable']);
+    expect(await refusal(withRemoteCaller(true, () => client.markSourceSynced!('default')))).toMatchObject({ code: 'engine_capability_missing' });
+  });
+
   test('a job whose submission authority is not the application is a remote caller too', async () => {
     ran.length = 0;
     const remoteJob = { version: 1, kind: 'remote_generic' } as unknown as SubmissionAuthority;

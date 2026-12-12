@@ -9,7 +9,7 @@
  * facts extracted from the page, deferral of meetings still processing, the
  * account pin, and the provider's rate limit recorded for the scheduler.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +19,7 @@ import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { json, options } from './helpers/connector-fixture.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { runMeetingsSync } from '../src/core/meetings/meetings-source.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { parseMeetingsSourceConfig } from '../src/core/meetings/source-config.ts';
 import { firefliesProvider } from '../src/core/meetings/providers/fireflies.ts';
 import { meetingPagePath } from '../src/core/meetings/render.ts';
@@ -110,9 +111,26 @@ describe('repo-less brain (record: database)', () => {
     expect(byTitle['Weekly planning']!.body).toContain('Summary of Weekly planning.');
     const [cursor] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM op_checkpoints WHERE op=$1', [CONNECTOR_DB_CURSOR_OP]);
     expect(cursor!.n).toBeGreaterThan(0);
+    // A clean run on an unmanaged brain stamps the last sync time and the newest content time (markSourceSynced).
+    const stamped = (await engine.listSourceRecords()).find(r => r.id === id)!;
+    expect(stamped.last_sync_at).not.toBeNull();
+    expect(stamped.newest_content_at ?? null).not.toBeNull();
 
     const again = await runMeetingsSync(engine, id, cfg, options, { provider: provider(fake), now: () => NOW + 60_000 });
     expect(again.added + again.modified + again.deleted).toBe(0);
+  });
+
+  test('a typed marker refusal stops instead of reporting connector success', async () => {
+    const fake: Fake = { userId: 'u-marker', email: OWNER, calls: [], meetings: [
+      { id: 'mtg-marker', title: 'Marker refusal', date: NOW - DAY },
+    ] };
+    const { id, cfg } = await meetingsSource();
+    const marker = spyOn(engine, 'markSourceSynced').mockRejectedValue(capabilityMissing('sources', 'markSourceSynced'));
+    try {
+      await expect(runMeetingsSync(engine, id, cfg, options, { provider: provider(fake), now: () => NOW })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    } finally {
+      marker.mockRestore();
+    }
   });
 
   test('an edit upstream updates the page and retires its facts; a deletion removes the page and retires its facts', async () => {

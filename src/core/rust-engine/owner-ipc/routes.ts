@@ -95,6 +95,8 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles',
   'searchVector', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths',
   'traversePathsDetailed',
+  // part8-83: the readers a remote caller may not read, floored by the remote private-read policy (engine-sql/sources.ts).
+  'readSourcesNotReadable',
 ]);
 
 /** The capability family a member belongs to, for the refusal's `reason`. */

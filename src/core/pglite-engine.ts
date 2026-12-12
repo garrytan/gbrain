@@ -96,7 +96,7 @@ import { capabilitiesForEngineKind, type EngineCapabilities } from './engine-cap
 import { writerStamp } from './persistence/writer-versions.ts';
 import { assertReservedConfigWrite, BULK_CONFIG_EXCLUDED_WHERE, noteRequestConfigWrite, requestConfigRows, requestConfigValue } from './config-snapshot.ts';
 import { replaceDerivedLinks, replaceDerivedLinksBatch, type DerivedLinkBatchItem, type DerivedLinkOrigin, type DerivedLinkReplacementOptions } from './derived-links.ts';
-import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened, snapshotPglitePreOpenLocks, pgliteReconnectState, runPgliteReconnectRetainingLock } from './pglite-lifecycle.ts';
+import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened, snapshotPglitePreOpenLocks, pgliteReconnectState, runPgliteReconnectRetainingLock, markPgliteClosing, registerPgliteClosingMarker, getPgliteClosingWaitCapMs, withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { mutatePageTag } from './page-state/tags.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
 import type { GetVersionsOpts, PageVersionRows } from './page-state/version-types.ts';
@@ -1057,10 +1057,9 @@ export class PGLiteEngine implements BrainEngine {
     // Engine graduation: a tombstone, a stray datastore or a live run stops the open before the lock.
     if (dataDir) assertPgliteGraduationOpenable(dataDir, 'pre_lock');
     // Acquire file lock to prevent concurrent PGLite access (crashes with Aborted())
-    this._lock = this._adoptedLock ?? await acquireLock(dataDir);
-    if (!this._lock.acquired) {
-      throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
-    }
+    this._lock = this._adoptedLock ?? await acquireLock(dataDir, withPgliteClosingWaitCap({}, getPgliteClosingWaitCapMs(this)));
+    if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
+    registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
     if (dataDir && this._lock !== this._adoptedLock) {
       try { assertPgliteGraduationOpenable(dataDir, 'locked'); }
       catch (error) { await releaseLock(this._lock); this._lock = null; throw error; }
@@ -1240,6 +1239,7 @@ export class PGLiteEngine implements BrainEngine {
     const db = this._db;
     const lock = this._lock;
     const work = this._dbWork;
+    if (lock?.acquired && !opts.retainLock) markPgliteClosing(lock);
     let watchdog: { dispose(): void } | null = null;
     if (db) {
       const { deadlineMs, graceMs } = pgliteCloseWatchdogMs();
@@ -1408,7 +1408,7 @@ export class PGLiteEngine implements BrainEngine {
     };
     return opts?.inline && this._pageTransaction ? write(this) : this.transaction(write);
   }
-  async deletePage(slug: string, opts?: { sourceId?: string }): Promise<void> {
+  async deletePage(slug: string, opts?: { sourceId?: string; ifUnchanged?: { revision: string | null; contentHash: string | null } }): Promise<void> {
     return pagesImpl.deletePage(this.engineSql, slug, opts);
   }
   /**
@@ -3546,7 +3546,7 @@ Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entrie
 
 import { Part7FactsSqlMembers } from './engine-sql/part7-facts-facade.ts';
 import { Track2RepairSqlFacade } from './engine-sql/track2-repair-facade.ts';
-import { PART7B_SQL_FACADES } from './engine-sql/part7b-facades.ts';
+import { PART7B_SQL_FACADES, PART8_SQL_FACADES } from './engine-sql/part8-facades.ts';
 import type { FactsRepairMembers } from './engine-members/facts-repair-composition.ts';
 export interface PGLiteEngine extends FactsRepairMembers {}
-for (const facade of [Track2RepairSqlFacade, Part7FactsSqlMembers, ...PART7B_SQL_FACADES]) Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(facade.prototype)).filter(([name]) => name !== 'constructor')));
+for (const facade of [Track2RepairSqlFacade, Part7FactsSqlMembers, ...PART7B_SQL_FACADES, ...PART8_SQL_FACADES]) Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(facade.prototype)).filter(([name]) => name !== 'constructor')));

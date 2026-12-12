@@ -1010,6 +1010,14 @@ pub(crate) fn all_pages(read: &dyn KvRead) -> Result<Vec<PageRecord>> {
     failure.map_or(Ok(out), Err)
 }
 
+/// Whether the page is excluded from reads until its derived fields are recomputed.
+///
+/// The rederive marker belongs to the page domain even though its storage implementation lives in
+/// `generations`: page readers should not need to depend on that implementation detail.
+pub(crate) fn rederive_hidden(read: &dyn KvRead, page_id: u64) -> Result<bool> {
+    page_marked(read, page_id)
+}
+
 /// The sources a read covers: `source_ids` when not empty, else `source_id`, else every source
 /// (`default` first).
 pub(crate) fn scope_sources(

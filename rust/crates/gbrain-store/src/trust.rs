@@ -66,6 +66,7 @@ mod fingerprint_corpus;
 pub(crate) use fingerprint::native::fact_fingerprint_v1;
 pub mod held_rows;
 pub mod label_guards;
+pub mod page_version_reads;
 pub mod proposals;
 mod row_tier;
 mod row_trust;

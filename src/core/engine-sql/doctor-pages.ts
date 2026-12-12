@@ -269,3 +269,25 @@ export async function listSlugPathCandidates(raw: EngineRawRead, sourceIds: stri
     ? raw<SlugPathCandidate>(SLUG_PATH_CANDIDATES_IN_SOURCES_SQL, [SLUG_PATH_CANDIDATE_PATTERN, sourceIds])
     : raw<SlugPathCandidate>(SLUG_PATH_CANDIDATES_SQL, [SLUG_PATH_CANDIDATE_PATTERN]);
 }
+
+/** One candidate slug and a source among `default` and the probed source holding a live page at it; `source_id` null: neither does. */
+export interface SlugSourceRow { slug: string; source_id: string | null }
+
+/** The multi_source_drift existence probe (src/core/multi-source-drift.ts `batchProbeExistence`), byte for byte. */
+const SLUG_SOURCE_PROBE_SQL = `
+    WITH candidates(slug) AS (SELECT unnest($1::text[]))
+    SELECT c.slug, p.source_id
+    FROM candidates c
+    LEFT JOIN pages p
+      ON p.slug = c.slug AND p.deleted_at IS NULL
+         AND p.source_id IN ('default', $2::text)
+    ORDER BY c.slug, p.source_id
+  `;
+
+/**
+ * For each of `slugs` (one row per candidate, a slug given twice answers twice), each source among `default` and
+ * `sourceId` with a live page at it, or one row with a null `source_id` when neither has one; by slug, then source.
+ */
+export async function probeSlugSources(raw: EngineRawRead, slugs: readonly string[], sourceId: string): Promise<SlugSourceRow[]> {
+  return raw<SlugSourceRow>(SLUG_SOURCE_PROBE_SQL, [[...slugs], sourceId]);
+}

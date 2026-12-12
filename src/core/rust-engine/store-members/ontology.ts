@@ -139,3 +139,12 @@ export const findOntologyConflicts: Member<'findOntologyConflicts'> = async (bra
   const filters = await readFilters(brain, member, o);
   return await storeCall({ member }, () => brain.findOntologyConflicts(filters));
 };
+
+/** The stint an observation left open, with its stored tier (engine-sql/facts-trust.ts); `dimension` comes normalised. */
+export const readOntologyRival: Member<'readOntologyRival'> = async (brain, sourceId, entitySlug, dimension, excludeId) => {
+  const member = 'readOntologyRival';
+  if (!Number.isSafeInteger(excludeId)) refuseMember(member, 'an id that is not a safe integer');
+  const row: { id: number; trust_tier: string } | null = await storeCall({ member }, () =>
+    brain.readOntologyRival(ensureWellFormed(sourceId), ensureWellFormed(entitySlug), ensureWellFormed(dimension), excludeId));
+  return row ? { id: Number(row.id), trust_tier: row.trust_tier } : null;
+};

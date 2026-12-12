@@ -11,13 +11,71 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  // Cut 8.1 extraction reads (engine-sql/page-extraction-state.ts, extract-bookkeeping.ts, entity-reads.ts, cli-reads-ops.ts,
+  // cli-reads-import.ts, attendance-pages.ts, facts-trust.ts, atom-backlog.ts, doctor-derived.ts): SELECTs and store reads only.
+  'readPageExtractionWatermark',
+  'readPageExtractionReceipt',
+  'readExtractReceiptSlot',
+  'readExtractReceiptSeal',
+  'readExtractionLagCounts',
+  'readOntologyRival',
+  'filterPagesAtRevision',
+  'listAttendanceMatches',
+  'listExtractionPendingPages',
+  'readExtractKindRollup7d',
+  'countAtomExtractionBacklog',
   // part7b-71a
+  'countActiveConversationFacts', 'countConversationFactsOutsideWindows', 'countConversationPagesToExtract',
+  'countConversationWindowFacts', 'countEmbeddedFactsAmong', 'countPageConversationFacts', 'findOntologyTwin', 'findSameClaimFenceRow',
+  'findSpentConversationRequest', 'listClearedRelinkedFacts', 'listConversationBatchRequests', 'listConversationRelinkPages',
+  'listEntityHintPages', 'listHeldFactSlots', 'listMergedEntityAliases', 'listPurgeTombstoneMatches', 'listUnbackedConversationRows',
+  'listUnlinkedConversationRows', 'readConversationSlotValueHash', 'readPrincipalCounters', 'readRelinkSource',
+  'readStoredConversationEntry', 'readNewestConversationFactId', 'readReextractOutcomeRow', 'readFactContext',
+  'factRelinkAttemptsTableExists', 'listFactRelinkOutcomes',
   // part7b-71b
+  'listOversizedStaleFacts',
+  'listExistingPageFacts', 'listPageDateFields', 'listSlugHolderSourceIds', 'listAdmittedPageDateFields', 'listReadableEntityPages',
+  'countClaimConflictPairs', 'countLegacyFactsPending', 'findBulkFactDays', 'listAllUnarchivedSourceIds', 'listClaimConflictPairs', 'listContestedProposalPairs', 'listDeletedPageSlugsWithActiveFacts', 'listExpirableFactIdsOfDeletedPage', 'listFactHoldingRefs', 'listFactSourcePages', 'listFactsReconcileBacklog', 'listFenceRowGroups', 'listFenceRowSupersession', 'listFencedFactsOfMissingPages', 'listFreshExtractionOutcomes', 'listHeldFactRows', 'listHeldMoveRows', 'listHeldWideningFactIds', 'listOntologyObservationSlugs', 'listReadablePageSlugs', 'listStruckHeldRows', 'listTypedClaimFactsAtPages', 'listUnarchivedSourceRows', 'readDeletedPageBody', 'readFactWrittenDates', 'readFenceRowNumHint', 'readFenceRowOccupant', 'readHeldAccessState', 'readHeldConfigValue', 'readHeldPageLocation', 'readHeldRowVisibility', 'readHeldVersionsEdited', 'readLiveFactEntityPage',
   // part7b-72
+  'countRelinkCandidates', 'countSegmentedFencePages', 'countSegmentedVersionsOfPage', 'countUnfencedFactGroups', 'hasActiveFactText', 'hasBodylessPageVersion',
+  'hasTakeClaim', 'listCaptureDuplicateCandidates', 'listFactsFromQuotedPages', 'listFenceFactRowNums', 'listFenceRowClaims', 'listFenceVersionBodies',
+  'listHeldFenceFactRows', 'listHeldHomeRows', 'listInlineVersionTexts', 'listLiveEntityPages', 'listLivePersonTitles', 'listOrphanedFenceHoldRows', 'listOrphanedFenceRows',
+  'listPageAliasNames', 'listPageStates', 'listRecordedFenceItemKeys', 'listRelinkCandidateRows', 'listRetiredFenceItems', 'listTakeRowNums',
+  'listUnfencedFactRows', 'readFactCacheWatermark', 'readFactEntitySlugById', 'readFactTrustTier', 'readPageKind', 'readPageVersion', 'readProposalTargetRevision', 'readFenceHoldFiles', 'readFenceOriginGone', 'readLiveFactRowTier',
+  'readReviewAcceptedMark', 'readRowTrustTier', 'readSupersessionReplacement', 'readTakeRowTierByClaim', 'readTrustGeneration', 'readWithdrawalAnchor',
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  'listAgentSessionTakeCandidates', 'listCapturedFactsForClassification', 'listExpiredFactIds', 'listFenceRewriteRows', 'listInactiveTakeIds', 'listOtherAttributedFactIds', 'listSessionFactTwins', 'listSessionFactsForClassification', 'listSettledSessionFacts', 'readEntityRehomeState', 'listPagelessEntityFacts', 'readRepairBrainId',
+  // part7b-74-a2
+  'listDuplicateFactRows', 'listExtractorFactsForClassification', 'listFactsOnValidDay', 'listUnwithdrawnFacts', 'listOntologyFactCandidates', 'readLivePageByPath', 'hasDatabaseOnlyClaim', 'readSourceCloneRow', 'listLiveDuplicateRows', 'listCommittedRestorePages', 'readFactRestorePage',
+  // part7b-74-b
+  // The conversation-labels and redacted-facts preview reads: SELECTs over facts and pages, the same local scope.
+  'countLabelFacts', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'hasActiveAuditMarker', 'listRedactedFactCandidates', 'listProjectedFenceRows', 'listUnexpiredFactIds', 'readMaxFactRowNum',
+  // part7b-74-c1
+  'readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt',
+  // part7b-74-c2
+  'readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds',
   // part7b-76
-  'readDreamJobStatus',
+  // part8-83
+  'countFilesRegisteredElsewhere', 'countGitGapFactsOnPages', 'countGitGapLivePages', 'countGitGapTimelineOnPages',
+  'countGitGapUnreadFacts', 'countTakes', 'countUnreadableFilesAt', 'hasFileWithHash', 'listGitGapNewestPages',
+  'listOwnedContentRows', 'listReadableFilePaths', 'listReadableFileRows', 'listSourcePathPages',
+  'listSourcePathRows', 'markTransactionReadOnly', 'readFileOwner', 'readFirstSourceId', 'readGitGapPageBatch',
+  'readGitGapSourceRow', 'readGitGapSourceRows', 'readHeadBlockerRows', 'readPlainSyncSource',
+  'readReadableFileForUrl', 'readReadableFileForVerify', 'readReadablePageId', 'readRecoveringHeadRow',
+  'readSourceLocalPathForVerify', 'sourceIdExists', 'countDatedMeetingPages', 'countEntityPages',
+  'entityFeatureCoverage', 'listAliasTargets', 'listEmailAliasPages', 'listFactsForPage', 'listFileRowsForVerify',
+  'listOpenTwinRows', 'listPageTypePairs', 'listQualifiedSymbolNames', 'listSupportedChunkIds',
+  'listSymbolLanguages', 'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage',
+  'readPageIdInSource', 'readRetiredChunkVectors', 'readTextMentionPages',
+  // part8-87
+  'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillFollowSources',
+  'lockSharedSkillBrainId', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readSharedSkillDeliveryBatch',
+  'readSharedSkillMember', 'readSharedSkillRevision',
+  'readDreamJobStatus', 'readChunkInputHashes',
+  'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades',
+  'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests',
   'lockDreamMapConfigRow',
   'hasWakeTermsAcceptance',
   'readOauthAccessTokenRows',
@@ -203,6 +261,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'pingStore', 'readJobDataByIdempotencyKey', 'listAdminClientRows',
   'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork',
   'readLiveGenerationRow', 'readGenerationRestored', 'listHeldGenerationRows',
+  'heldGenerationRowsForInput', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',
+  'readGenerationActivationState', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
   'readPageSizeRows',
   'listOverdueHeldWrites', 'listOwnerRecoveryHeads', 'listSourceLastCommits',
   'readBeliefRedactions',
@@ -281,6 +341,15 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readPageDatabaseOnlyReason',
   'listMentionSourceIds',
   'readPageStampTimes',
+  'readPageRevisionForShare',
+  'readExplainPage',
+  'readExplainScanPage',
+  'countMentionLinksTo',
+  'readPageNameText',
+  'listFrontmatterAliasNorms',
+  'listRejectedDeclarationPages',
+  'listDreamAtomPages',
+  'listSynthesisPageBodies',
   'readStoredPageTier',
   'readRetirementHop',
   'probeTargetRows',
@@ -306,6 +375,11 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listPendingPeoplePromotions',
   'selectClaimableEffect',
   'readMirrorGateRows',
+  // Part 8.6: the take grade cache, nudge log, proposal queue and take reads are SELECTs only, with the local scope.
+  'listLatestTakeGrades', 'readTakeGrade', 'readLiveTakePage', 'listWaveAppliedTakeIds', 'listTakeNudges',
+  'listPendingTakeProposals', 'readTakeProposal', 'readStrandedTakeProposalClaim', 'takeProposalCached',
+  'listRejectedTakeProposalClaims', 'listTakeProposalTombstones', 'listProposeTakesCandidatePages',
+  'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'listTakePreimages', 'readTakePreimages',
 ]);
 
 const page = 'getPage for that slug and source';
@@ -320,12 +394,51 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  // Cut 8.1 extraction writes. The rollup day upsert adds to one (kind, source, day) row; no read returns that one row,
+  // so the confirming read is the 7-day sum of the kind.
+  commitPageExtraction: 'readPageExtractionReceipt for that page',
+  clearPageExtractionState: 'readPageExtractionReceipt for that page',
+  writePageExtractionReceipt: 'readPageExtractionReceipt for that page',
+  upsertExtractRollupDay: 'readExtractKindRollup7d for that kind (the sum over 7 days; no read returns the one day row)',
   // part7b-71a
+  upsertFactRelinkAttempt: 'listFactRelinkOutcomes for that source and fact id',
+  deleteFactRelinkMemos: 'nothing: a second delete finds no memo left, so running it again repeats no write',
   // part7b-71b
+  lockFactEmbeddingConfig: 'nothing: the shared config row lock is released when the call ends, so running it again repeats no write',
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  lockFactRows: 'nothing: the lock is released when the call ends, so running it again repeats no write',
+  expireFactWithNote: 'listUnexpiredFactIds for that fact id',
+  expirePageFactsBySource: 'hasActiveAuditMarker for that page and those sources',
+  restoreRedactedFactTexts: 'listRedactedFactCandidates for those fact ids',
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
+  // part8-83
+  advanceSourcePurgeEpoch: 'readSourcePurgeEpoch for that source id',
+  claimFilePage: 'getFile for that path',
+  insertReasonPurgeTombstones: 'readReasonPurgeTombstones for that source and each commit/path pair',
+  registerFileRow: 'getFile for that path',
+  upsertCliFileRow: 'getFile for that storage path (compare the file fields)',
+  upsertOpFileRow: 'getFile for that path',
+  upsertRawFileRow: 'getFile for that storage path (compare the file fields)',
+  upsertSyncFileRow: 'getFile for that storage path (compare the file fields)',
+  writeConnectorDbCursor: 'readOpCheckpointRecord for that cursor row',
+  writeSourceSyncHeartbeat: 'getSource for that source id (compare its last_sync_at)',
+  writeOpCheckpointRecord: 'readOpCheckpointRecord for that operation',
+  // part8-87
+  acknowledgeSharedSkillDeliveryBatch: 'readSharedSkillDeliveryBatch for that batch',
+  enrollSharedSkillMember: 'readSharedSkillMember for that member',
+  expireAllOauthCredentials: 'countOauthAccessTokens',
+  issueSharedSkillDeliveryBatch: 'readSharedSkillDeliveryBatch for that batch',
+  leaveSharedSkillMember: 'readSharedSkillMember for that member',
+  rebindSharedSkillMember: 'readSharedSkillMember for that member',
+  upsertTakeHorizon: 'listTakeHorizons for that take',
+  deleteTakeHorizon: 'listTakeHorizons for that take',
   readWriteWatermarkRow: 'readWriteWatermarkRow for that source',
   readLedgerSource: 'readLedgerSource for that source',
   readSharedSkillCatalogIdentity: 'readPersistenceBrainId and readSharedSkillServingEpoch; the secret creation is idempotent, so retry only after those reads answer',
@@ -460,6 +573,15 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   clearQueryCache: 'inspect purge receipt counts before another attempt',
   writeSyncAdmissionStamp: 'readOpCheckpointRecord for the same operation and fingerprint before another attempt',
   clearTieHeldGenerationRows: 'listHeldGenerationRows for the source and owner prefix before another attempt',
+  activateGenerationRows: 'readLiveGenerationRow for the source, kind and owner key before another attempt',
+  countGenerationAttempt: 'ask the operator to inspect the generation attempt counters before another attempt; no read lists them',
+  clearGenerationAttempts: 'ask the operator to inspect the generation attempt counters before another attempt; no read lists them',
+  bumpGenerationValve: 'readGenerationValve for the same source, kind and window before another attempt',
+  scrubGenerationPageRows: 'ask the operator to inspect the purge receipt before another attempt; the scrubbed ledger text is no longer readable',
+  scrubGenerationTextRows: 'ask the operator to inspect the purge receipt before another attempt; the scrubbed ledger text is no longer readable',
+  recordGenerationActivation: 'readGenerationActivationState for that activation before another attempt',
+  markGenerationActivated: 'readGenerationActivationState for that activation before another attempt',
+  settleGenerationMember: 'readGenerationActivationState for that activation and slug before another attempt',
   holdPageEmbedding: 'readSourceRow and readPageSizeRows for the affected source; confirm before another attempt',
   insertSource: 'readSourceRow and readPageSizeRows for the affected source; confirm before another attempt',
   lockSourceForUpdate: 'readSourceRow and readPageSizeRows for the affected source; confirm before another attempt',
@@ -599,6 +721,8 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   lockEffectGuard: 'nothing: the lock is released when the call ends, so running it again repeats no write',
   deleteProjectionJob: 'hasDrainableProjectionJob',
   clearUnkeptChunkVectors: 'readChunkKeepState',
+  clearChunkEmbeddingsByIds: 'readChunkInputHashes for that page (a cleared chunk records no input hash)',
+  writeChunkInputHashes: 'readChunkInputHashes for that page',
   setProjectionChunkerVersion: 'readProjectionHead',
   queuePageProjectionJob: 'readProjectionHead',
   deleteUnkeptChunks: 'readChunkKeepState',
@@ -738,6 +862,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
 
   insertConfigIfAbsent: 'readStoredConfigValue for that key',
   setTakeSupersededBy: 'operator inspection required',
+  pruneInlineVersionsById: 'getVersions for that slug',
   pruneHoldingPageVersions: 'nothing: no rerun is needed. A prune deletes only the oldest excess versions, at most 100 versions a call and never one of the newest 5, and the next save of the holding page prunes again, so a lost prune is drained there',
   supersedeDuplicateFacts: 'operator inspection required',
   linkStruckDuplicateFacts: 'operator inspection required',
@@ -763,6 +888,22 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   releasePeoplePromotionLease: 'operator inspection required',
   settleNoopEmbeddingRows: 'operator inspection required',
   lockNoopEmbeddingWindow: 'operator inspection required',
+
+  // Part 8.6: the take grade cache, a calibration wave's undo, the nudge log and the proposal queue.
+  insertTakeGrade: 'readTakeGrade for that key',
+  deleteTakeGrade: 'readTakeGrade for that key',
+  revertWaveTakeResolutions: 'listTakes for the takes of that wave',
+  unapplyWaveTakeGrades: 'listWaveAppliedTakeIds for that wave',
+  insertTakeNudge: 'listTakeNudges for that source and the take or proposal the call named (look for that pattern and wave, fired since the call began)',
+  purgeTakeNudgesByWave: 'nothing: it deletes only that wave\'s rows, so running it again deletes nothing more',
+  claimTakeProposal: 'readTakeProposal for that proposal',
+  releaseTakeProposalClaim: 'readTakeProposal for that proposal',
+  setTakeProposalPromotedRow: 'readTakeProposal for that proposal',
+  rejectTakeProposal: 'readTakeProposal for that proposal',
+  insertTakeProposal: 'nothing: a proposal whose claim is already stored under its page key (source, page, content hash, prompt version, claim) is skipped, so running it again adds no row (the id the first call returned is not returned again)',
+  supersedeStaleTakeProposals: 'nothing: it supersedes only what is still pending under an older body and restores only what it superseded, so running it again changes no row (the count the first call returned is not returned again)',
+  deleteTakeProposalTombstones: 'listTakeProposalTombstones for that source',
+  writeOpCheckpointDoc: 'readOpCheckpointDoc for that checkpoint',
 };
 
 /**
@@ -782,6 +923,11 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts',
   'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders',

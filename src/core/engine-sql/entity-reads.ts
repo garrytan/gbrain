@@ -4,6 +4,7 @@ import { quarantineFilterFragment } from '../quarantine.ts';
 
 import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import { extractionLagStatement } from './pages.ts';
 import { ignoredPrivacyLabelSql, NOTICE_READ_TIMEOUT_MS, privacyLabelKeySql, SCAN_CAP } from '../search/ignored-privacy-labels.ts';
 
 /**
@@ -49,7 +50,7 @@ export interface IgnoredLabelPageRow { type: string | null; frontmatter: Record<
  * `statement_timeout` on Postgres; PGLite ignores it). The engine passes itself so the bound holds as before.
  */
 export interface TimedRawRead {
-  executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }): Promise<R[]>;
+  executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean }): Promise<R[]>;
 }
 
 export interface SiblingCandidateRow { slug: string; title: string | null; type: string | null; identity: string | null }
@@ -125,4 +126,49 @@ export async function readRetirementHop(exec: LegacyUnscopedRead, sourceId: stri
 export async function readPageChunkerVersion(exec: TimedRawRead, pageId: number): Promise<{ chunker_version: number | null } | null> {
   const [row] = await exec.executeRaw<{ chunker_version: number | null }>('SELECT chunker_version FROM pages WHERE id = $1', [pageId]);
   return row ? { chunker_version: row.chunker_version === null ? null : Number(row.chunker_version) } : null;
+}
+
+/**
+ * Whether the image page at `slug` of the source (any row, live or soft-deleted) carries chunks sealed past the
+ * safe-chunk fence, as `{ has_visual }` (whether any chunk holds an image vector); null when no row passes the fence
+ * (import-file.ts importImageFile: an unchanged image whose index is complete is skipped). The fence test is written
+ * out (`safeChunksFilter('p')`, SAFE_FENCE_CHUNKER_VERSION 4); the caller raw-SQL pins rebuild it from the builder.
+ */
+export async function readImageSealProbe(exec: TimedRawRead, sourceId: string, slug: string): Promise<{ has_visual: boolean } | null> {
+  const [row] = await exec.executeRaw<{ has_visual: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL) AS has_visual
+         FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.chunker_version >= 4`,
+    [sourceId, slug]);
+  return row ? { has_visual: row.has_visual === true } : null;
+}
+
+/** One page a text-mention probe lists; `date` is `COALESCE(effective_date, updated_at)`. */
+export interface TextMentionPageRow { slug: string; source_id: string; title: string | null; type: string | null; frontmatter: Record<string, unknown> | null; date: Date | string | null }
+
+/** The live pages at `slugs` in `sourceIds`, in no set order (the entity card's text-mention probe; the caller keeps the keyword hits only). */
+export async function readTextMentionPages(exec: TimedRawRead, sourceIds: readonly string[], slugs: readonly string[]): Promise<TextMentionPageRow[]> {
+  return exec.executeRaw<TextMentionPageRow>(
+    `SELECT slug, source_id, title, type, frontmatter, COALESCE(effective_date, updated_at) AS date
+       FROM pages WHERE deleted_at IS NULL AND source_id = ANY($1::text[]) AND slug = ANY($2::text[])`,
+    [[...sourceIds], [...slugs]]);
+}
+
+export interface ExtractionLagQuery {
+  sourceId?: string;
+  versionTs: string;
+  attendance: boolean;
+  held?: boolean;
+  guests?: boolean;
+  wantedProducers?: readonly string[];
+  /** Statement bound; default 10 s. */
+  timeoutMs?: number;
+}
+
+export interface ExtractionLagCounts { total: number; stale: number; attendance_blocked: number; held: number }
+
+/** The link-extraction lag row (`extractionLagStatement`): live pages, stale, attendance-blocked and held counts. */
+export async function readExtractionLagCounts(exec: TimedRawRead, q: ExtractionLagQuery): Promise<ExtractionLagCounts | undefined> {
+  const { timeoutMs, ...shape } = q;
+  const { text, params } = extractionLagStatement(shape);
+  return (await exec.executeRaw<ExtractionLagCounts>(text, params, { timeoutMs: timeoutMs ?? 10_000, jitOff: true }))[0];
 }

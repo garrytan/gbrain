@@ -38,11 +38,12 @@ test('owner privileges cannot enter world policy',async () => {
   expect(owner.originPolicy.ownerOnly).not.toBe('off');
   expect(Object.keys(owner.originPolicy).sort()).toEqual(['entityPrivacy','honorAliases','ownerOnly']);
 });
-test('stale sweep retains typed refusal before config and raw SQL through the real entry point',async () => {
-  let raw=0, config=0;
-  const e={kind:'rust',executeRaw:async ()=>{raw++;throw new Error('must not run');},getConfig:async ()=>{config++;return null;}} as unknown as BrainEngine;
-  await expect(sweepStaleRelationships(e)).rejects.toMatchObject({code:'engine_capability_missing'});
-  expect(raw).toBe(0); expect(config).toBe(0);
+test('stale sweep on a Rust-kind brain runs through typed members: no raw SQL, the semantics read once, a clean brain reports nothing',async () => {
+  let raw=0, config=0, stale=0;
+  const e={kind:'rust',executeRaw:async ()=>{raw++;throw new Error('must not run');},getConfig:async ()=>{config++;return null;},
+    listConfigKeys:async ()=>[],staleLinkRelationshipKeys:async (limit:number)=>{stale++;expect(limit).toBe(2000);return [];}} as unknown as BrainEngine;
+  expect(await sweepStaleRelationships(e)).toEqual({});
+  expect(raw).toBe(0); expect(stale).toBe(1); expect(config).toBeGreaterThan(0);
 });
 
 (rustArmRequested() ? test : test.skip)('custom semantics survive unreadable packs across real transactions',async()=>{
