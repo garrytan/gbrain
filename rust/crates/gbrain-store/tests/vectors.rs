@@ -101,6 +101,168 @@ fn a_query_pglite_cannot_parse_is_refused_on_any_brain() {
     );
 }
 
+/// What PGLite and Postgres 17 raise for an offset, captured by calling `searchVector` on both with a valid
+/// query, limit 20, on an empty and on a one-page store (the refusals are the same on both stores and on both
+/// engines; only the error class name differs). The statement is `LIMIT offset + max(limit * 5, 100) OFFSET offset`.
+/// An unscoped search with no type or date filter takes the index-walk form, which first sets
+/// `hnsw.max_scan_tuples` to `max(2000, 2 * window)` as an int4 and then binds the window as `::int` and the
+/// offset as bigint text. A type filter or the legacy guard takes the joined form, where both bind as bigint.
+fn offset_refusal(options: Value) -> Option<(String, String)> {
+    let dir = TempDir::new("vectors-offset");
+    let store = open(&dir);
+    store
+        .search_vector(&[1.0], &de::<VectorSearchOptions>(options))
+        .err()
+        .map(|e| (e.code.to_string(), e.message))
+}
+
+fn walk(offset: Value) -> Option<(String, String)> {
+    offset_refusal(json!({"limit": 20, "offset": offset}))
+}
+
+fn joined(offset: Value) -> Option<(String, String)> {
+    offset_refusal(json!({"limit": 20, "offset": offset, "type": "note"}))
+}
+
+fn refused(message: &str) -> Option<(String, String)> {
+    Some(invalid(message))
+}
+
+fn hnsw(value: &str) -> Option<(String, String)> {
+    refused(&format!(
+        "invalid value for parameter \"hnsw.max_scan_tuples\": \"{value}\""
+    ))
+}
+
+#[test]
+fn an_offset_the_index_walk_statement_cannot_hold_is_refused_not_saturated() {
+    // Up to the largest window whose doubled value is an int4, the search runs.
+    assert_eq!(walk(json!(0)), None);
+    assert_eq!(walk(json!(1_073_741_723u64)), None);
+    // Past it Postgres refuses the setting it would write, naming the text JavaScript prints for it.
+    assert_eq!(walk(json!(1_073_741_724u64)), hnsw("2147483648"));
+    assert_eq!(walk(json!(2_147_483_647u64)), hnsw("4294967494"));
+    assert_eq!(walk(json!(9_007_199_254_740_992u64)), hnsw("18014398509482184"));
+    assert_eq!(walk(json!(9_223_372_036_854_775_807u64)), hnsw("18446744073709552000"));
+    assert_eq!(walk(json!(1e19)), hnsw("20000000000000000000"));
+    assert_eq!(walk(json!(1e21)), hnsw("2e+21"));
+    assert_eq!(walk(json!(2813227656015.5312)), hnsw("5626455312231.0625"));
+    assert_eq!(walk(json!("Infinity")), hnsw("Infinity"));
+    // A window that is not a whole number is refused as an int4 first when it is in range.
+    assert_eq!(walk(json!(1_073_741_723.75)), hnsw("2147483647.5"));
+    assert_eq!(
+        walk(json!(1_073_741_723.5)),
+        refused("invalid input syntax for type integer: \"1073741823.5\"")
+    );
+    assert_eq!(
+        walk(json!(1.5)),
+        refused("invalid input syntax for type integer: \"101.5\"")
+    );
+    assert_eq!(
+        walk(json!("-Infinity")),
+        refused("invalid input syntax for type integer: \"-Infinity\"")
+    );
+    assert_eq!(
+        walk(json!(-1e21)),
+        refused("invalid input syntax for type integer: \"-1e+21\"")
+    );
+    // A negative window: out of int4 as a value, then as the doubled `LIMIT $n::int * 2`, then negative.
+    assert_eq!(
+        walk(json!(-1e10)),
+        refused("value \"-9999999900\" is out of range for type integer")
+    );
+    assert_eq!(walk(json!(-1.5e9)), refused("integer out of range"));
+    assert_eq!(walk(json!(-1000)), refused("LIMIT must not be negative"));
+    assert_eq!(walk(json!(-1)), refused("OFFSET must not be negative"));
+}
+
+#[test]
+fn an_offset_whose_fraction_vanishes_in_the_window_is_refused_as_bigint_text() {
+    // 100 + EPSILON is exactly 100 in a double, so the window is a whole number; the offset itself is bound as
+    // bigint text, `2.220446049250313e-16`, which Postgres refuses.
+    let epsilon = "invalid input syntax for type bigint: \"2.220446049250313e-16\"";
+    assert_eq!(walk(json!(f64::EPSILON)), refused(epsilon));
+    assert_eq!(joined(json!(f64::EPSILON)), refused(epsilon));
+    assert_eq!(
+        walk(json!(-1e-17)),
+        refused("invalid input syntax for type bigint: \"-1e-17\"")
+    );
+    assert_eq!(
+        walk(json!(5e-324)),
+        refused("invalid input syntax for type bigint: \"5e-324\"")
+    );
+}
+
+#[test]
+fn an_offset_the_bigint_statement_cannot_hold_is_refused_but_a_large_one_is_not() {
+    // The joined statement binds both numbers as bigint: no int4 cap, so these run and skip every row.
+    assert_eq!(joined(json!(2_147_483_648u64)), None);
+    assert_eq!(joined(json!(9_007_199_254_740_992u64)), None);
+    assert_eq!(joined(json!(9_223_372_036_854_774_784u64)), None);
+    // Past int8, or spelled with an exponent, the text is refused.
+    assert_eq!(
+        joined(json!(9_223_372_036_854_775_807u64)),
+        refused("value \"9223372036854776000\" is out of range for type bigint")
+    );
+    assert_eq!(
+        joined(json!(1e19)),
+        refused("value \"10000000000000000000\" is out of range for type bigint")
+    );
+    assert_eq!(
+        joined(json!(1e21)),
+        refused("invalid input syntax for type bigint: \"1e+21\"")
+    );
+    assert_eq!(
+        joined(json!(-1e21)),
+        refused("invalid input syntax for type bigint: \"-1e+21\"")
+    );
+    assert_eq!(
+        joined(json!(-9.3e18)),
+        refused("value \"-9300000000000000000\" is out of range for type bigint")
+    );
+    assert_eq!(joined(json!(-9e18)), refused("LIMIT must not be negative"));
+    assert_eq!(
+        joined(json!(1.5)),
+        refused("invalid input syntax for type bigint: \"101.5\"")
+    );
+    assert_eq!(
+        joined(json!(1_073_741_723.5)),
+        refused("invalid input syntax for type bigint: \"1073741823.5\"")
+    );
+    assert_eq!(
+        joined(json!("Infinity")),
+        refused("invalid input syntax for type bigint: \"Infinity\"")
+    );
+    assert_eq!(
+        joined(json!("-Infinity")),
+        refused("invalid input syntax for type bigint: \"-Infinity\"")
+    );
+    assert_eq!(joined(json!(-1)), refused("OFFSET must not be negative"));
+}
+
+#[test]
+fn the_legacy_guard_and_a_source_scope_take_the_bigint_statement() {
+    let text = "invalid input syntax for type bigint: \"1e+21\"";
+    assert_eq!(
+        offset_refusal(json!({"limit": 20, "offset": 1e21, "vector_legacy_guard": true})),
+        refused(text)
+    );
+    // Whether a scoped search walks depends on the scope's share of pages, which the store does not weigh: it
+    // refuses only what the bigint statement refuses.
+    assert_eq!(
+        offset_refusal(json!({"limit": 20, "offset": 1e21, "source_ids": ["default"]})),
+        refused(text)
+    );
+    // A query too wide for an HNSW index has no walk.
+    let wide = vec![1.0; 2001];
+    let dir = TempDir::new("vectors-offset-wide");
+    let store = open(&dir);
+    let err = store
+        .search_vector(&wide, &de::<VectorSearchOptions>(json!({"limit": 20, "offset": 1e21})))
+        .unwrap_err();
+    assert_eq!((err.code.to_string(), err.message), invalid(text));
+}
+
 #[test]
 fn chunk_vectors_written_by_the_chunk_write_rank_by_cosine() {
     let dir = TempDir::new("vectors-rank");
