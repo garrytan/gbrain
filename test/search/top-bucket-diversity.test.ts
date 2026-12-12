@@ -73,6 +73,10 @@ describe('B1 pure unit: diversityBucketKey & applyTopBucketDiversity', () => {
     expect(diversityBucketKey({ source_id: 'default', slug: 'meetings/sync-2' })).toBeNull();
     expect(diversityBucketKey({ source_id: 'default', slug: 'projects/alpha-launch' })).toBeNull();
     expect(diversityBucketKey({ source_id: 'default', slug: 'projects/alpha-3' })).toBeNull();
+    // Non-history numbered wiki/concept/test slugs are NEVER falsely capped
+    expect(diversityBucketKey({ source_id: 'default', slug: 'concepts/fixture-077' })).toBeNull();
+    expect(diversityBucketKey({ source_id: 'default', slug: 'notes/chapter-3' })).toBeNull();
+    expect(diversityBucketKey({ source_id: 'default', slug: 'decoy-0' })).toBeNull();
   });
 
   test('caps flat pr-101..pr-110 to <=2 in Top-5 and promotes qualified conversations/ & code hits', () => {

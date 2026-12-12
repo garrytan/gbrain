@@ -341,9 +341,20 @@ export const TOP_BUCKET_DIVERSITY_MIN_FLOOR = 0.01;
 export const TOP_BUCKET_DIVERSITY_STRICT_RRF_RATIO = 0.30;
 export const TOP_BUCKET_DIVERSITY_STRICT_COSINE_MIN = 0.55;
 
-const NUMBERED_SERIES_LEAF_RE = /^([a-z][a-z0-9_]*)[-_][0-9]+$/i;
+const NUMBERED_SERIES_LEAF_RE = /^([a-z][a-z0-9_-]*?)[-_][0-9]+$/i;
 const ARCHIVE_DAY_INDEX_SLUG_RE = /^conversations\/days\/(\d{4}-\d{2}-\d{2})$/i;
 const EXEMPT_ENTITY_ROOTS: ReadonlySet<string> = new Set(['people', 'companies', 'meetings', 'projects']);
+/**
+ * Repetitive history, tracker, and log stems whose flat/nested `<stem>-<digits>` pages
+ * can flood Top-5 recall. Generic wiki concepts/notes (e.g. `concepts/fixture-077`) stay uncapped.
+ */
+const CAPPED_HISTORY_SERIES_STEMS: ReadonlySet<string> = new Set([
+  'pr', 'pull', 'pull-request', 'pull_request', 'mr',
+  'issue', 'ticket', 'bug', 'commit', 'diff', 'patch',
+  'run', 'job', 'build', 'deploy', 'release', 'alert', 'incident', 'inc',
+  'log', 'event', 'msg', 'message', 'email', 'mail', 'thread',
+  'chat', 'session', 'transcript', 'conv', 'conversation',
+]);
 
 export interface TopBucketDiversityOpts {
   /** Top window size to diversify (default 5). */
@@ -380,6 +391,7 @@ export function diversityBucketKey(row: Pick<SearchResult, 'source_id' | 'slug'>
   const m = NUMBERED_SERIES_LEAF_RE.exec(leaf);
   if (!m) return null;
   const stem = m[1]!.toLowerCase();
+  if (!CAPPED_HISTORY_SERIES_STEMS.has(stem)) return null;
   const prefix = dir ? dir.toLowerCase() + '/' : '';
   return `${sourceId}:series:${prefix}${stem}`;
 }
