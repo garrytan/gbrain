@@ -1037,7 +1037,7 @@ writeSyncAdmissionStamp	sync_admission_direct	yes	2	no	yes	yes	serves
 readSyncAdmissionEffects	sync_admission_direct	yes	1	no	yes	yes	serves
 listLivePageTitles	fact_write_reads_direct	yes	1	no	yes	yes	serves
 computeFactFingerprints	fact_write_reads_direct	yes	5	no	yes	yes	serves
-readReceiptBudget	receipt_diagnostics_direct	yes	2	no	yes	yes	serves
+readReceiptBudget	receipt_diagnostics_direct	yes	3	no	yes	yes	serves
 listCompactableReceipts	receipt_diagnostics_direct	yes	3	no	yes	yes	serves
 listCapacityCounters	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 readIncompleteSyncReceipt	checkpoint_validation_direct	yes	3	no	yes	yes	serves
@@ -1271,8 +1271,8 @@ readAccessTokenWriteGrant	persistence_journal	no	0	no	-	-	-
 shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	yes	3	no	yes	yes	serves
 readAdmissionRate	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
-lockPersistenceCounters	persistence_journal	yes	21	no	yes	yes	serves
-insertWriteRequest	persistence_journal	yes	23	no	yes	yes	serves
+lockPersistenceCounters	persistence_journal	yes	22	no	yes	yes	serves
+insertWriteRequest	persistence_journal	yes	24	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
 stampWriteClaim	persistence_journal	yes	14	no	yes	yes	serves
 lockWriteRequest	persistence_journal	yes	4	no	yes	yes	serves
@@ -1280,7 +1280,7 @@ completeWriteRow	persistence_journal	yes	8	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	32	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	33	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
@@ -1679,12 +1679,12 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	15	no	yes	yes	serves
-setConfig	config	yes	39	no	yes	yes	serves
-unsetConfig	config	yes	3	no	yes	yes	serves
+setConfig	config	yes	40	no	yes	yes	serves
+unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
 getConfigValues	config	yes	2	no	yes	yes	serves
-readStoredConfigValue	config	yes	1	no	yes	yes	serves
+readStoredConfigValue	config	yes	2	no	yes	yes	serves
 listSegmentedPages	withdrawal_pages	no	0	no	-	-	-
 invalidateWithdrawnPages	withdrawal_pages	no	0	no	-	-	-
 hasWithdrawnFenceClaim	withdrawal_fence	no	0	no	-	-	-

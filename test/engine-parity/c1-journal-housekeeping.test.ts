@@ -16,7 +16,9 @@
  * Rust arm stops comparing a case.
  */
 import { describe, expect, test } from 'bun:test';
-import { DEFAULT_RECEIPT_TARGET_BYTES, RECEIPT_TARGET_KEY, readReceiptTargetBytes } from '../../src/core/persistence/limits.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { housekeepReceipts } from '../../src/core/persistence/compaction-pass.ts';
+import { DEFAULT_RECEIPT_TARGET_BYTES, RECEIPT_RETENTION_KEY, RECEIPT_TARGET_KEY, readReceiptTargetBytes } from '../../src/core/persistence/limits.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -31,6 +33,20 @@ async function strictly<T>(run: () => Promise<T>): Promise<T> {
     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`typed refusal is a parity failure: ${(error as Error).message}`);
     throw error;
   }
+}
+
+/** Admits one queued put_page outside a transaction, so the brain counter reserves 4096 terminal bytes. */
+async function admitOne(engine: BrainEngine): Promise<void> {
+  const source = await engine.readSourceMembership('default');
+  const keys = ['principal:local_cli:c1hk-writer', 'brain'];
+  await engine.lockPersistenceCounters(keys);
+  await engine.insertWriteRequest({
+    principalKind: 'local_cli', principalId: 'c1hk-writer', requestId: 'b0000000-0000-4000-8000-00000000c1a1', operation: 'put_page', sourceId: 'default',
+    sourceIncarnation: source!.incarnation, pageId: null, slug: 'notes/c1hk-example', worktreeId: null, topologyGeneration: null,
+    digest: 'd'.repeat(64), intent: { kind: 'put_page', slug: 'notes/c1hk-example' }, authority: { scopes: ['write'] }, intentBytes: 100,
+    terminalReservation: 4096, targetKind: 'page', protocolVersion: 1, admitterVersion: 'c1hk', admitterHostId: null, counterKeys: keys,
+    clientRequestId: null, state: 'queued', deferredRefreshId: null,
+  });
 }
 
 /** The error code a call rejects with, or 'resolved'. */
@@ -60,11 +76,34 @@ describe('engine parity: C1 journal receipt housekeeping', () => {
     });
     return answers;
   });
+
+  // Each pass stops before it lists candidates: with an explicit retention (the operator's), with the target 0 (off),
+  // and while the reserved bytes are within the target. Every stop needs the target and the receipt budget reads.
+  parityTest('receipt housekeeping keeps receipts under an explicit retention, a target of 0 and a budget within the target', {
+    methods: ['readStoredConfigValue', 'readReceiptBudget', 'setConfig', 'unsetConfig', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest'],
+    timeout: 60000,
+  }, async engine => {
+    await admitOne(engine);
+    const budget = await strictly(() => engine.readReceiptBudget(RECEIPT_RETENTION_KEY, 7));
+    await engine.setConfig(RECEIPT_TARGET_KEY, '1');
+    await engine.setConfig(RECEIPT_RETENTION_KEY, '90');
+    const explicitRetention = await strictly(() => housekeepReceipts(engine));
+    await engine.unsetConfig(RECEIPT_RETENTION_KEY);
+    await engine.setConfig(RECEIPT_TARGET_KEY, '0');
+    const targetOff = await strictly(() => housekeepReceipts(engine));
+    await engine.setConfig(RECEIPT_TARGET_KEY, '1048576');
+    const withinTarget = await strictly(() => housekeepReceipts(engine));
+    const days = (Date.now() - Date.parse(budget.cutoff)) / 86_400_000;
+    const answers = { budget: { retention: budget.retention, used: Number(budget.used), cutoffDays: Math.round(days) }, explicitRetention, targetOff, withinTarget };
+    const kept = { compacted: 0, freed_bytes: 0, skipped_by_reason: {} };
+    expect(answers).toEqual({ budget: { retention: null, used: 4096, cutoffDays: 7 }, explicitRetention: kept, targetOff: kept, withinTarget: kept });
+    return answers;
+  });
 });
 
 // Every read must run on the Rust store: a refusal fails here and in the case.
 test('the Rust arm compares every C1 journal housekeeping case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-housekeeping.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });
