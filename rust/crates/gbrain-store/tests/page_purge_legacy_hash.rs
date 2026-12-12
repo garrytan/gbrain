@@ -42,6 +42,7 @@ fn rewrite_after_purge(name: &str, extra: Value, supplied: Option<&str>) -> Opti
         .unwrap();
     let mut again = input(extra);
     again.content_hash = supplied.map(str::to_owned);
+    again.content_hash_from_engine = supplied.is_some();
     match write(&store, slug, &again) {
         Ok(_) => None,
         Err(e) => {
@@ -100,6 +101,7 @@ fn a_page_whose_neither_hash_is_tombstoned_is_written() {
         .unwrap();
     let mut page = input(json!({ "tags": ["\u{ff21}", "\u{1f600}"] }));
     page.content_hash = Some(SUPPLIED.to_string());
+    page.content_hash_from_engine = true;
     assert!(write(&store, "notes/purged", &page).is_ok());
 }
 
@@ -137,6 +139,7 @@ fn the_legacy_hash_is_checked_in_the_source_the_page_is_written_to() {
         .unwrap();
     let mut page = input(extra);
     page.content_hash = Some(SUPPLIED.to_string());
+    page.content_hash_from_engine = true;
     assert!(write(&store, "notes/purged", &page).is_ok());
     let options: PutPageOptions = serde_json::from_value(json!({ "sourceId": "other" })).unwrap();
     assert_eq!(

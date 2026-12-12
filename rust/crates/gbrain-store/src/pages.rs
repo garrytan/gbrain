@@ -264,6 +264,10 @@ pub struct PageInput {
     pub frontmatter: Option<Map<String, Value>>,
     pub tags: Option<Vec<String>>,
     pub content_hash: Option<String>,
+    /// Set by the engine member when `content_hash` is the SQL engines' hash it computed because the caller sent none.
+    /// Only then does the page guard also look up the hash this store would have computed (see `put_page_in`); a hash the
+    /// caller chose is the only one that names its page.
+    pub content_hash_from_engine: bool,
     pub page_kind: Option<String>,
     pub effective_date: Option<String>,
     pub effective_date_source: Option<String>,
@@ -1441,13 +1445,17 @@ pub(crate) fn put_page_in(
     // `putPage` is `INSERT ... ON CONFLICT DO UPDATE`: the `BEFORE INSERT` purge trigger fires for the
     // insert attempt, so a tombstoned hash is refused here even when the page already holds it.
     crate::facts::page_purges::refuse_purged_page(&*tx, None, &record)?;
-    // A caller that supplies the hash (the engine member sends the SQL engines' own) stores that one, but a brain written
-    // before it did holds its tombstones under the hash this store computes from the same content (the text with a lone
-    // surrogate half as U+FFFD, tags in UTF-8 byte order). That hash is refused too, so purged content cannot be saved again.
-    if let Some(supplied) = input.content_hash.as_deref().filter(|h| !h.is_empty()) {
-        let computed = content_hash(input);
-        if computed != supplied {
-            crate::facts::page_purges::refuse_purged_hash(&*tx, &record.source_id, &computed)?;
+    // The engine member sends the SQL engines' hash when the caller sent none, where this store used to compute its own. A
+    // brain written before that holds its tombstones under the hash this store computes from the same content (the text
+    // with a lone surrogate half as U+FFFD, tags in UTF-8 byte order), so that hash is refused too and purged content
+    // cannot be saved again. A hash the caller chose is not second-guessed: the importer hashes a page with its tags and
+    // writes it without them, so the store's own hash over that write would name a different page.
+    if input.content_hash_from_engine {
+        if let Some(supplied) = input.content_hash.as_deref().filter(|h| !h.is_empty()) {
+            let computed = content_hash(input);
+            if computed != supplied {
+                crate::facts::page_purges::refuse_purged_hash(&*tx, &record.source_id, &computed)?;
+            }
         }
     }
     // The trust trigger's guest rules fire for the insert attempt too: a page that already exists is refused as a
