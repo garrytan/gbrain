@@ -133,10 +133,12 @@ the shape `searchTakes` returns, with the cosine as `score`.
   A window below -42,949,672 gets a refusal text that depends on the same state: `LIMIT must not be negative`,
   `integer out of range`, or a bigint range or syntax text. The member refuses a scoped search whose window is past
   either bound with `engine_capability_missing` naming the limit (`above 42,949,672` or `below -42,949,672`), and a
-  type filter or a `where` does not spare it, because a scoped search with one still walks for some scopes. Two
+  type filter or a `where` does not spare it: either one turns the index walk off, but the scope scan still sets
+  `hnsw.max_scan_tuples`, so a scoped search with one is refused in some scope states too. Two
   cases are never refused for this: `vectorLegacyGuard`, and a column with no HNSW index. Their statements bind
-  bigint parameters, so every engine holds the offset (up to int8, as above). From -42,949,672 to 42,949,672 all
-  engines agree, and a negative window in that range gets `LIMIT must not be negative` from each. In rare states
+  bigint parameters, so every engine holds the offset (up to int8, as above). From -42,949,672 to 42,949,672 the
+  engines agree, and a negative window in that range gets `LIMIT must not be negative` from each.
+  The one difference is the text of a fractional offset, described below. In rare states
   PGLite and Postgres return `[]` where this engine refuses. Matching the scope-share estimate is a design follow-up.
   A scoped search with a fractional offset inside those bounds keeps one difference: with no type filter, a mid or
   tiny scope runs the joined statement and says `invalid input syntax for type bigint`, where this engine says
