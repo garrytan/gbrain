@@ -29,7 +29,7 @@ import { markFoldersUnseeded, openRustStore, readView, seedEmbeddingIdentity, st
 import { withManagedPersistencePaused as withManagedPersistencePausedOver, type ManagedPauseOutcome } from './engine-sql/eval-harness-reads.ts';
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
 import { isAbortedTransaction, mapStoreError, storeErrorCode } from './rust-engine/store-errors.ts';
-import { runServedCall } from './rust-engine/clone-calls.ts';
+import { orderedStore, runServedCall } from './rust-engine/clone-calls.ts';
 import { refusedOnceFailed, throwIfFailedAtEnd } from './rust-engine/failed-statement.ts';
 import { rollbackFailure } from './rust-engine/rollback-failure.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
@@ -1200,9 +1200,10 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
           return this.seeded ? withSeededStore(call) : call();
         });
       });
-      // A store returned on a transaction refuses its method calls once the transaction is failed (failed-statement.ts).
+      // A store returned on a transaction refuses its method calls once the transaction is failed (failed-statement.ts), and
+      // keeps its method calls in order with the transaction's nested transactions (clone-calls.ts).
       const scope = this._txScope;
-      if (scope && STORE_RETURNING_MEMBERS.has(member)) return run().then((store) => refusedOnceFailed(scope, store));
+      if (scope && STORE_RETURNING_MEMBERS.has(member)) return run().then((store) => refusedOnceFailed(scope, orderedStore(this, member, store)));
       // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.
       return !this._txScope && (member === 'transaction' || member === 'transactionDirect')
         ? transactionCallNumber.run(++this._transactionsCalled, run) : run();

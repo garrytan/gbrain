@@ -131,6 +131,25 @@ export function runServedCall<T>(engine: object, member: string, call: () => Pro
   return counted(clone, !OWN_ORDER.has(member) && !isReadMember(member), call, HELD_WHILE_NESTED.has(member) && !insideNestedCallback(engine));
 }
 
+/**
+ * The store `member` returned on `engine`, with each of its methods run as a call of that member on `engine`: on a
+ * transaction-bound clone a method keeps its order with the clone's nested transactions, as the call that returned the store
+ * did (and, from inside a nested callback, goes to the innermost one); on the engine itself it runs at once. Without this a
+ * method ran on the transaction's store handle whenever it was called, so a write made while a nested transaction was open
+ * landed inside that nested transaction's savepoint and was lost when it rolled back.
+ */
+export function orderedStore<T>(engine: object, member: string, store: T): T {
+  if (!cloneOf(engine) || store === null || typeof store !== 'object') return store;
+  return new Proxy(store as object, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key, target);
+      if (typeof value !== 'function') return value;
+      // Applied to the store itself: a method's own calls to its sibling methods are part of its one call, never counted again.
+      return (...args: unknown[]): Promise<unknown> => runServedCall(engine, member, async () => Reflect.apply(value, target, args));
+    },
+  }) as T;
+}
+
 /** True when `places` holds a place before `place`. */
 function anyBefore(places: ReadonlySet<number>, place: number): boolean {
   for (const other of places) if (other < place) return true;
