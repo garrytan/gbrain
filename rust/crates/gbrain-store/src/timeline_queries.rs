@@ -322,9 +322,15 @@ fn date_micros(date: &str) -> i64 {
     parse_iso(&format!("{date}T00:00:00Z")).unwrap_or(0)
 }
 
-/// The `YYYY-MM-DD` day of a UTC instant.
+/// The `YYYY-MM-DD` day of a UTC instant, with the five-digit year (`10000-01-02`) when it has one.
 fn day_of(micros: i64) -> String {
-    iso(micros)[..10].to_string()
+    let text = iso(micros);
+    text[..text.find('T').unwrap_or(10)].to_string()
+}
+
+/// Order of two days as dates: a longer text has the larger year (years are not negative).
+fn day_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
 /// `timestamptz::text` with the session time zone UTC: `2026-06-18 09:00:00+00`, the fraction
@@ -341,42 +347,10 @@ pub(crate) fn timestamptz_text(micros: i64) -> String {
     }
 }
 
-/// The text form Postgres gives a `jsonb` value: `{"a": 1, "b": [1, 2]}`, object keys ordered
-/// by length and then bytes, as jsonb stores them.
+/// The text form Postgres gives a `jsonb` value: the shared `pg_text::jsonb_text` (keys by length then
+/// bytes, numbers as `numeric` prints them: `1.5e-7` is `0.00000015`).
 pub(crate) fn jsonb_text(value: &Value) -> String {
-    let mut out = String::new();
-    write_jsonb(value, &mut out);
-    out
-}
-
-fn write_jsonb(value: &Value, out: &mut String) {
-    match value {
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                write_jsonb(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort_by(|a, b| crate::jsonb::key_cmp(a, b));
-            out.push('{');
-            for (i, key) in keys.into_iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                out.push_str(&Value::String(key.clone()).to_string());
-                out.push_str(": ");
-                write_jsonb(&map[key], out);
-            }
-            out.push('}');
-        }
-        other => out.push_str(&other.to_string()),
-    }
+    crate::cli_reads::pg_text::jsonb_text(value)
 }
 
 /// `->>`: a string's contents, any other value's jsonb text, and SQL NULL for JSON null.
@@ -448,17 +422,11 @@ fn joined_entries(
     let mut failure = None;
     scan_prefix(read, &[keys::TIMELINE], false, &mut |_, v| {
         match serde_json::from_slice::<TimelineRecord>(v) {
-            Ok(entry) if !is_stored_day(&entry.date) => {
-                failure = Some(StoreError::new(
-                    STORE_CORRUPT,
-                    format!(
-                        "a stored timeline entry has a date that is not a day: {:?}",
-                        entry.date
-                    ),
-                ));
-            }
+            // A date that is not a day is refused below, once the entry is known to be in scope and
+            // visible: an entry the reader may not see neither fails the read nor names its date.
             Ok(entry) => {
-                if keep(&entry) {
+                // `keep` reads the date as a day, so it never sees one that is not.
+                if !is_stored_day(&entry.date) || keep(&entry) {
                     entries.push(entry);
                 }
             }
@@ -513,6 +481,15 @@ fn joined_entries(
             )?
         {
             continue;
+        }
+        if !is_stored_day(&entry.date) {
+            return Err(StoreError::new(
+                STORE_CORRUPT,
+                format!(
+                    "a stored timeline entry has a date that is not a day: {:?}",
+                    entry.date
+                ),
+            ));
         }
         let event = match entry.event_page_id {
             None => None,
@@ -575,6 +552,9 @@ impl Store {
         } else {
             (day.clone(), day)
         };
+        // Dates are `YYYY-MM-DD` text of years 0001 to 9999; the Sunday of the last week of 9999 is in
+        // year 10000, a five-digit year that sorts below every four-digit one as text. A day compares
+        // by its length first, so it stays after every day of 9999 (the `::date` comparison).
         let scope = scope(&options.source_id, &options.source_ids);
         let read = self.read()?;
         let rows = joined_entries(
@@ -582,7 +562,7 @@ impl Store {
             &scope,
             &options.exclude_private,
             &options.hide_source_mentions,
-            &|e| e.date.as_str() >= lower.as_str() && e.date.as_str() <= upper.as_str(),
+            &|e| day_cmp(&e.date, &lower).is_ge() && day_cmp(&e.date, &upper).is_le(),
         )?;
         Ok(by_instant(rows, limit))
     }
