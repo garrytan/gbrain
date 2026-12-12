@@ -158,9 +158,12 @@ describe('engine parity: edge inputs', () => {
       { methods: ['putPage', 'getPage'] },
       async (engine) => {
         const written = await settle(() => engine.putPage('notes/edge-text', page(text, { compiled_truth: text, timeline: `- 2026-01-01 | ${text}` })));
-        if (typeof written === 'string') return written;
+        // Read on every path, so a refusal is compared together with the page it left behind.
         const read = await engine.getPage('notes/edge-text');
-        return read && { ...pick(read, ['slug', 'content_hash']), title: units(read.title), body: units(read.compiled_truth), timeline: units(read.timeline) };
+        return {
+          written: typeof written === 'string' ? written : 'ok',
+          read: read && { ...pick(read, ['slug', 'content_hash']), title: units(read.title), body: units(read.compiled_truth), timeline: units(read.timeline) },
+        };
       },
     );
   }
@@ -173,9 +176,8 @@ describe('engine parity: edge inputs', () => {
     async (engine) => {
       await engine.putPage('notes/edge-refused', page('Kept', { compiled_truth: 'kept body' }));
       const written = await settle(() => engine.putPage('notes/edge-refused', page('Kept', { compiled_truth: '' })));
-      if (typeof written === 'string') return written;
       const read = await engine.getPage('notes/edge-refused');
-      return read && { title: units(read.title), body: units(read.compiled_truth) };
+      return { written: typeof written === 'string' ? written : 'ok', read: read && { title: units(read.title), body: units(read.compiled_truth) } };
     },
   );
 
