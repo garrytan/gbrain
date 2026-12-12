@@ -23,6 +23,7 @@ import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { Link, PageInput } from '../../src/core/types.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../../src/core/page-size-policy.ts';
+import { contentHash } from '../../src/core/utils.ts';
 import { parityArms, pick, rustArmTally, type ParityBackend } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -580,6 +581,57 @@ describe('engine parity: edge inputs', () => {
   }
 });
 
+// The page purge guard and the content hash. The Rust engine member sends the SQL engines' hash with every page (the store
+// used to compute its own). A Rust brain written before that holds its purge tombstones under the store's hash, which differs
+// from the SQL engines' for text with a lone surrogate half (the store sees U+FFFD) and for tags in another order (UTF-8
+// bytes, not UTF-16 code units). Content purged under either hash must still be refused when it is written again.
+describe('engine parity: purged content and the page hash', () => {
+  const byteOrder = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+  /** The hash the Rust store computed for a page before the engine member sent its own: text as U+FFFD, tags in UTF-8 byte order. */
+  const storeHash = (p: PageInput): string => createHash('sha256').update(JSON.stringify({
+    title: p.title.toWellFormed(), type: p.type, compiled_truth: p.compiled_truth.toWellFormed(), timeline: (p.timeline ?? '').toWellFormed(),
+    frontmatter: {}, tags: [...(p.tags ?? [])].sort(byteOrder),
+  })).digest('hex');
+  const CASES: Array<[string, PageInput]> = [
+    ['a lone surrogate half', page('Purge lone', { compiled_truth: `half ${HIGH_SURROGATE} pair` })],
+    ['tags in byte order unlike code unit order', page('Purge tags', { tags: [ch(0xff21), GRINNING_FACE] })],
+    ['plain text', page('Purge plain')],
+  ];
+
+  for (const [label, input] of CASES) {
+    parityTest(
+      `content purged under its hash is refused when written again: ${label}`,
+      { methods: ['putPage', 'getPage'] },
+      async (engine, backend) => {
+        // A Rust brain written before the member sent its hash holds the store's hash; the SQL engines hold their own.
+        const hash = backend === 'rust' ? storeHash(input) : contentHash(input);
+        const target = backend === 'rust' ? (engine as unknown as { openStore(m: string): { brain: any } }).openStore('putPage').brain : (engine as any);
+        await target.upsertPagePurges({ sourceId: 'default', contentHashes: [hash], slug: 'notes/edge-purged', requestId: null });
+        const written = await settle(() => engine.putPage('notes/edge-purged', input));
+        const read = await engine.getPage('notes/edge-purged');
+        expect({ backend, refused: typeof written === 'string' && written.includes('purged_content: this page content was purged') }).toEqual({ backend, refused: true });
+        return { refused: true, stored: read !== null };
+      },
+    );
+  }
+
+  parityTest(
+    'a page with a lone surrogate half or tags in byte order stores the SQL engines\' content hash',
+    { methods: ['putPage', 'getPage'] },
+    async (engine) => {
+      const hashes: Record<string, string> = {};
+      for (const [label, input] of CASES) {
+        const slug = `notes/edge-hash-${label.length}`;
+        await engine.putPage(slug, input);
+        const read = await engine.getPage(slug);
+        hashes[label] = read?.content_hash ?? 'missing';
+        expect({ label, hash: hashes[label] }).toEqual({ label, hash: contentHash(input) });
+      }
+      return hashes;
+    },
+  );
+});
+
 // Every case above must be COMPARED on the Rust arm, except the three named divergences (the Rust store's own typed code on
 // an empty overwrite of a stored page and of a segmented page, and on a slug with a next-line character; test/rust-expected-divergence/typed-error-codes.tsv). A
 // case that ends on a typed refusal, or on any other expected divergence, is not a comparison, so a refusal that replaced
@@ -589,5 +641,5 @@ test('the Rust arm compares every edge-input case, refusing on none and divergin
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/edge-inputs.test.ts');
   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-    .toEqual({ compared: 81, refused: 0, diverged: 3 });
+    .toEqual({ compared: 85, refused: 0, diverged: 3 });
 });
