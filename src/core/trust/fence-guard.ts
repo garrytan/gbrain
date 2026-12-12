@@ -33,6 +33,7 @@
  *   (trust/held-removals.ts).
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
+import { hasCapability } from '../engine-capabilities.ts';
 import { currentWriteTrust, openedFactRowSql } from '../persistence/context.ts';
 import type { WriteGateConfig } from '../write-gate.ts';
 import { decideFactWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../write-gate-store.ts';
@@ -213,9 +214,19 @@ const OPEN_CONTEST = (table: HeldTable) => `EXISTS (SELECT 1 FROM trust_proposal
  * declared tier when omitted) and, with `pending`, rows an open contest already holds. A reconcile that restates the
  * page text passes `pending`: the held row is absent from that text by design.
  */
-export async function heldRows(tx: BrainEngine, table: HeldTable, pageId: number, ids: readonly number[], opts: { writer?: TrustTier; pending?: boolean } = {}): Promise<Map<number, TrustTier>> {
+export async function heldRows(tx: BrainEngine, table: HeldTable, pageId: number | null, ids: readonly number[], opts: { writer?: TrustTier; pending?: boolean } = {}): Promise<Map<number, TrustTier>> {
   if (!ids.length) return new Map();
-  const rows = await tx.listHeldRows({ table, pageId, ids, ...(opts.writer ? { writer: opts.writer } : {}), ...(opts.pending ? { pending: true } : {}) });
+  // PGLite and Postgres keep the hand-written lock over `ids` whatever their page (test/fence-guard-held-rows-sql-pin.test.ts).
+  // A brain with no raw SQL (the Rust store) reads the typed member, which is keyed by the page; with no page row it has none to read.
+  if (!hasCapability(tx, 'raw_sql')) {
+    if (pageId === null) return new Map();
+    const rows = await tx.listHeldRows({ table, pageId, ids, ...(opts.writer ? { writer: opts.writer } : {}), ...(opts.pending ? { pending: true } : {}) });
+    return new Map(rows.map(r => [Number(r.id), storedTrustTier(r.trust_tier)]));
+  }
+  const writer = opts.writer ? trustRankSql('$2::text') : WRITER_RANK;
+  const rows = await tx.executeRaw<{ id: number; trust_tier: string }>(`SELECT x.id, x.trust_tier FROM ${table} x WHERE x.id = ANY($1::bigint[])
+      AND (${trustRankSql('x.trust_tier')} > ${writer}${opts.pending ? ` OR ${OPEN_CONTEST(table)}` : ''}) ORDER BY x.id FOR UPDATE`,
+  opts.writer ? [[...ids], opts.writer] : [[...ids]]);
   return new Map(rows.map(r => [Number(r.id), storedTrustTier(r.trust_tier)]));
 }
 

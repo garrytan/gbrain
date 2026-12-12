@@ -1076,7 +1076,7 @@ src/core/trust/claim-state.ts	execute_raw	1
 src/core/trust/claim.ts	execute_raw	9
 src/core/trust/derived-gate.ts	execute_raw	1
 src/core/trust/fence-append.ts	execute_raw	3
-src/core/trust/fence-guard.ts	execute_raw	7
+src/core/trust/fence-guard.ts	execute_raw	8	C1 carry: heldRows keeps its hand-written lock over the ids on PGLite and Postgres (no page filter, FOR UPDATE; test/fence-guard-held-rows-sql-pin.test.ts); the typed listHeldRows is keyed by the page and serves only a brain with no raw SQL
 src/core/trust/held-removals.ts	execute_raw	4
 src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to by id for the owner release; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/trust/label-lowerings.ts	execute_raw	1
