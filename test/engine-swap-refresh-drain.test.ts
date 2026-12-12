@@ -13,6 +13,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
 import { runEngineSwap } from '../src/commands/engine-swap.ts';
+import { planEngineSwap } from '../src/core/engine-swap/plan.ts';
+import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { ACTIVE_REFRESH_STATES } from '../src/core/persistence/worktree-refresh-schema.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -132,6 +134,25 @@ describe(`engine swap refuses a brain with an unfinished worktree refresh (L7-1,
     expect(await count()).toBe(before);
     const [row] = await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_worktree_refreshes');
     expect(row!.state).toBe('merged');
+  });
+
+  test('a refresh that starts during the settled-status wait still refuses the plan (the check is made again after the wait)', async () => {
+    // The journal is clean when the plan starts; the status is unsettled until the sleep seam runs, and a refresh begins in that wait.
+    const unresolved = { write_comparisons: { state: 'capability_missing', unresolved_replays: 2 } } as unknown as ShadowStatus;
+    let reads = 0; let started = '';
+    const err = await planEngineSwap(engine, {
+      readShadowStatus: async () => (++reads < 2 ? unresolved : null), now: new Date('2026-11-21T00:00:00Z'),
+      sleep: async () => { started = (await addRefresh(engine, 'draining')).id; },
+    }).then(() => null, (e: unknown) => e as { code: string; reason: string; message: string });
+    expect(reads).toBe(2);
+    expect(err?.code).toBe('engine_swap_refused');
+    expect(err?.reason).toBe('refresh_unsettled');
+    expect(err?.message).toContain(started);
+  });
+
+  test('the plan reports the count the final check read', async () => {
+    const plan = await planEngineSwap(engine, { readShadowStatus: async () => null, now: new Date('2026-11-21T00:00:00Z') });
+    expect(plan.refreshes).toEqual({ unsettled: 0, checked: true });
   });
 });
 }
