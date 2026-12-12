@@ -123,21 +123,35 @@ describe('engine parity: cycle locks', () => {
     return { wrongToken, wrongPid, own, missing };
   });
 
-  parityTest('release deletes the row only for the holder, and frees the lock', { methods: ['acquireCycleLock', 'releaseCycleLock', 'readCycleLocks'] }, async (engine) => {
+  // The answers of `releaseCycleLock` and the lock's state as `acquireCycleLock` shows it (a held lock refuses the next
+  // taker, a freed one admits it): every member here returns on every arm, so the Rust arm compares them.
+  parityTest('release deletes the row only for the holder, and frees the lock', { methods: ['acquireCycleLock', 'releaseCycleLock'] }, async (engine) => {
     await engine.acquireCycleLock('gbrain-fs:rel', lease(501, TOKEN_A));
     const wrongToken = await engine.releaseCycleLock('gbrain-fs:rel', { holderPid: 501, acquisitionToken: TOKEN_B });
     const wrongPid = await engine.releaseCycleLock('gbrain-fs:rel', { holderPid: 502, acquisitionToken: TOKEN_A });
-    const heldAfterWrong = await holderOf(engine, 'gbrain-fs:rel');
+    // Still held after the two refused releases: the next taker is turned away.
+    const takenWhileHeld = await engine.acquireCycleLock('gbrain-fs:rel', lease(504, TOKEN_B));
     const own = await engine.releaseCycleLock('gbrain-fs:rel', { holderPid: 501, acquisitionToken: TOKEN_A });
     const again = await engine.releaseCycleLock('gbrain-fs:rel', { holderPid: 501, acquisitionToken: TOKEN_A });
-    const heldAfterOwn = await holderOf(engine, 'gbrain-fs:rel');
     // Free again: the next taker wins.
     const reacquired = await engine.acquireCycleLock('gbrain-fs:rel', lease(503, TOKEN_C));
     expect({ wrongToken, wrongPid, own, again }).toEqual({ wrongToken: false, wrongPid: false, own: true, again: false });
-    expect(heldAfterWrong).toMatchObject({ holder_pid: 501, acquisition_token: TOKEN_A });
-    expect(heldAfterOwn).toBeNull();
+    expect(takenWhileHeld).toBeNull();
     expect(reacquired).not.toBeNull();
-    return { wrongToken, wrongPid, own, again, heldAfterWrong, heldAfterOwn, reacquired: acquired(reacquired) };
+    return { wrongToken, wrongPid, takenWhileHeld: acquired(takenWhileHeld), own, again, reacquired: acquired(reacquired) };
+  });
+
+  // The same scenario read back through `readCycleLocks`, which the Rust engine does not serve: that arm ends on the typed refusal.
+  parityTest('release leaves the holder row for a stranger and removes it for the holder (read back)', { methods: ['acquireCycleLock', 'readCycleLocks'] }, async (engine) => {
+    await engine.acquireCycleLock('gbrain-fs:rel-read', lease(511, TOKEN_A));
+    await engine.releaseCycleLock('gbrain-fs:rel-read', { holderPid: 511, acquisitionToken: TOKEN_B });
+    await engine.releaseCycleLock('gbrain-fs:rel-read', { holderPid: 512, acquisitionToken: TOKEN_A });
+    const heldAfterWrong = await holderOf(engine, 'gbrain-fs:rel-read');
+    await engine.releaseCycleLock('gbrain-fs:rel-read', { holderPid: 511, acquisitionToken: TOKEN_A });
+    const heldAfterOwn = await holderOf(engine, 'gbrain-fs:rel-read');
+    expect(heldAfterWrong).toMatchObject({ holder_pid: 511, acquisition_token: TOKEN_A });
+    expect(heldAfterOwn).toBeNull();
+    return { heldAfterWrong, heldAfterOwn };
   });
 
   parityTest('readCycleLocks reads by id, by ids, stale, and all', { methods: ['acquireCycleLock', 'readCycleLocks'] }, async (engine) => {
