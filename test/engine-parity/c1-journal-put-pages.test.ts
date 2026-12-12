@@ -207,6 +207,25 @@ describe('engine parity: C1 journal reads a put_pages batch makes', () => {
     return answers;
   });
 
+  // Postgres keeps a jsonb number's digits: config->>'kind' of 1.50 is '1.50', and an integer past 2^53 keeps every digit.
+  parityTest("readAdmissionSource returns config kind and role with the stored number's digits", {
+    methods: ['readAdmissionSource'],
+  }, async (engine, backend) => {
+    const config = '{"kind": 1.50, "role": 12345678901234567890}';
+    if (engine instanceof RustEngine) {
+      const store = engine.openStore('admission source digits fixture');
+      await store.configureSeedFingerprintContext('c1-admission-digits', 'native-v1');
+      await store.importRelation('c1-admission-digits', 'sources', [{ id: 'digits', name: 'digits', config, archived: 'f',
+        incarnation: 'c1000000-0000-4000-8000-0000000000d1', created_at: '2026-01-01 00:00:00+00' }]);
+    } else {
+      await createSource(engine, backend, 'digits');
+      await engine.executeRaw('UPDATE sources SET config=$2::text::jsonb WHERE id=$1', ['digits', config]);
+    }
+    const row = await strictly(() => engine.readAdmissionSource('digits'));
+    expect(row).toMatchObject({ kind: '1.50', role: '12345678901234567890' });
+    return { kind: row!.kind, role: row!.role };
+  });
+
   parityTest('the knowledge guard reads the shared skillpack table and roots, and refuses a skills/ write in a pack source', {
     methods: ['sharedSkillPackTablePresent', 'listSharedSkillPackRoots'],
   }, async (engine, backend) => {
@@ -299,5 +318,5 @@ describe('engine parity: C1 journal reads a put_pages batch makes', () => {
 test('the Rust arm compares every C1 put_pages journal case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-put-pages.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 7, refused: 0, diverged: 0 });
 });

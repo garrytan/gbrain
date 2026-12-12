@@ -1828,7 +1828,7 @@ purgeStaleAppliedCaptures	open_loops	no	0	no	-	-	-
 listPendingCoreEditNotices	open_loops	no	0	no	-	-	-
 readEntityOpenLoops	open_loops	yes	4	no	yes	yes	serves
 readSourceState	write_misc	yes	3	no	yes	yes	serves
-readAdmissionSource	write_misc	yes	1	no	yes	yes	serves
+readAdmissionSource	write_misc	yes	2	no	yes	yes	serves
 sharedSkillPackTablePresent	write_misc	yes	1	no	yes	yes	serves
 listSharedSkillPackRoots	write_misc	yes	2	no	yes	yes	serves
 getWorktreeBinding	write_misc	yes	1	no	yes	yes	serves

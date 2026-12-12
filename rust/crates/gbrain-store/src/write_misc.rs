@@ -10,7 +10,6 @@
 //!
 //! Keys: none of its own. It reads the source and page records, and the path attach rewrites one.
 
-use crate::cli_reads::pg_text::fm_text;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::facts::privacy::access_readers;
 use crate::links::no_nul;
@@ -126,8 +125,8 @@ impl Store {
         };
         let guest = crate::guest_sources::read_guest_row(&*read, source_id)?;
         Ok(Some(AdmissionSourceRow {
-            kind: fm_text(&source.config, "kind"),
-            role: fm_text(&source.config, "role"),
+            kind: source.config.field_text("kind"),
+            role: source.config.field_text("role"),
             incarnation: source.incarnation,
             archived: source.archived,
             local_path: source.local_path,
