@@ -31,7 +31,7 @@ const noopLogger = { info: () => {}, warn: () => {}, error: () => {} };
  * makes executeRaw reject for statements matching a pattern; `delayMs` adds
  * latency to listPages. Everything else passes through.
  */
-interface Faults { failing: Set<string>; throwOnAccess: Set<string>; sql: RegExp | null; delayMs: number }
+interface Faults { failing: Set<string>; refusing: Set<string>; throwOnAccess: Set<string>; sql: RegExp | null; delayMs: number }
 
 function faulty(engine: BrainEngine, faults: Faults): BrainEngine {
   return new Proxy(engine, {
@@ -40,6 +40,9 @@ function faulty(engine: BrainEngine, faults: Faults): BrainEngine {
       if (typeof k === 'string' && faults.throwOnAccess.has(k)) throw new Error(`injected ${k} access failure`);
       if (typeof k === 'string' && faults.failing.has(k)) {
         return async () => { throw new Error(`injected ${k} failure`); };
+      }
+      if (typeof k === 'string' && faults.refusing.has(k)) {
+        return async () => { throw Object.assign(new Error(`engine_capability_missing: ${k}`), { code: 'engine_capability_missing' }); };
       }
       if (k === 'executeRaw' && faults.sql) {
         const re = faults.sql;
@@ -62,7 +65,7 @@ for (const kind of testBackends()) {
     let engine: BrainEngine;
     let close: () => Promise<void>;
     let databaseUrl = '';
-    const faults: Faults = { failing: new Set(), throwOnAccess: new Set(), sql: null, delayMs: 0 };
+    const faults: Faults = { failing: new Set(), refusing: new Set(), throwOnAccess: new Set(), sql: null, delayMs: 0 };
     let notices: Notice[] = [];
     const ctx = (): OperationContext => ({
       engine: faulty(engine, faults), config: {} as GBrainConfig, logger: noopLogger, dryRun: false, remote: false, sourceId: 'default',
@@ -120,6 +123,7 @@ for (const kind of testBackends()) {
     afterAll(async () => { await close?.(); });
     beforeEach(async () => {
       faults.failing.clear();
+      faults.refusing.clear();
       faults.throwOnAccess.clear();
       faults.sql = null;
       faults.delayMs = 0;
@@ -173,6 +177,30 @@ for (const kind of testBackends()) {
       const retry = await call({ session_id: 's1' });
       expect(retry.facts.map((f: R) => f.fact)).toContain('fact recorded before the failed read');
       expect(retry.pages).toEqual([]);
+    });
+
+    test('an engine refusal in an arm surfaces as the typed refusal, never an empty degraded arm, and moves no cursor', async () => {
+      await call({ session_id: 's1' });
+      await rewind('10 seconds');
+      const before = await state();
+      const factsBefore = await factsCursor();
+      await fact('fact behind the refused read', 5_000);
+      await page('notes/page-behind-refused-read', 3_000);
+
+      for (const member of ['listFactsKeyset', 'listPages']) {
+        faults.refusing.clear();
+        faults.refusing.add(member);
+        const err = await call({ session_id: 's1' }).then(() => null, (e: unknown) => e);
+        expect(err).toMatchObject({ code: 'engine_capability_missing' });
+        expect((await state())!.last_wake_at).toBe(before!.last_wake_at);
+        expect(await factsCursor()).toMatchObject({ at: factsBefore.at });
+      }
+
+      faults.refusing.clear();
+      const retry = await call({ session_id: 's1' });
+      expect(retry.degraded_reason).toBeUndefined();
+      expect(retry.facts.map((f: R) => f.fact)).toContain('fact behind the refused read');
+      expect(retry.pages.map((p: R) => p.slug)).toContain('notes/page-behind-refused-read');
     });
 
     test('deadline: injected latency leaves every arm unknown in one snapshot, and an unknown arm holds its cursor', async () => {
