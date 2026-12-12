@@ -513,9 +513,9 @@ const recall: Operation = {
     ({ rows, withheld: factsWithheld } = await recallVisibleFacts(ctx, rows.filter((r) => !(AUDIT_ROW_SOURCES as readonly string[]).includes(r.source)), factsWithheld));
     if (p.supersessions !== true && !ranking) rows = await applySlotEnds(ctx.engine, factScope, rows, { activeOnly: !includeExpired, entities: entityParam ? factSources.map(src => ({ source_id: src, slugs: [...new Set(rows.flatMap(r => (r.source_id === src && r.entity_slug ? [r.entity_slug] : [])))] })) : undefined }); // GST-3170: read-time slot ends
 
-    // Engines apply grep in SQL (pre-limit). This client-side pass stays only
-    // as the filter for the supersessions branch, which bypasses FactListOpts.
-    if (grep && p.supersessions === true) rows = rows.filter(r => r.fact.toLowerCase().includes(grep));
+    // Engines apply grep in SQL (pre-limit), on the stored text: it runs again on the supersessions branch (no FactListOpts)
+    // and on the cut text, so a word only a hidden citation bullet held matches nothing (no yes/no on the bullet's words).
+    if (grep && (p.supersessions === true || appliesHiddenCitationPolicy(ctx))) rows = rows.filter(r => r.fact.toLowerCase().includes(grep));
     if (!ranking && activeFactOps?.hasExclusions) rows = rows.filter(r => !matchesNegativeFilter(r.fact, activeFactOps));
     if (!ranking) rows = (await collapseFactReads(ctx.engine, rows)).slice(0, limit);
     // v0.32: optional pending-consolidation count piggy-backed on the recall

@@ -289,7 +289,9 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
     const grouped = switches.grouping && !input.entity;
     // A citation bullet the caller cannot read drops before scoring: its words neither rank a fact nor count below the floor.
     const hides = appliesHiddenCitationPolicy(ctx);
-    const visible = hides ? await withoutHiddenCitationFacts(ctx.engine, pool.candidates) : pool.candidates;
+    const cut = hides ? await withoutHiddenCitationFacts(ctx.engine, pool.candidates) : pool.candidates;
+    // grep ran in SQL on the stored text: on the cut text it runs again, so a word only a cut bullet held matches nothing.
+    const visible = hides && input.grep ? cut.filter(c => c.fact.toLowerCase().includes(input.grep!.toLowerCase())) : cut;
     const poolCandidates = input.operators?.hasExclusions ? visible.filter(c => !matchesNegativeFilter(c.fact, input.operators!)) : visible;
     // A fact pooled only by a word its cut bullet held matches no question word now: it leaves the pool, so it is never
     // counted below the floor either (the count would answer whether the hidden bullet holds the word).
