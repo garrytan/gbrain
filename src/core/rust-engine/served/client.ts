@@ -203,6 +203,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
   let caps = new Set<string>();
   let floorRemote = false; // the hello said this credential allows only remote callers (a member key, served/auth.ts)
   let closedByUser = false;
+  let replacement: Socket | null = null; // a reconnect's transport before its hello is answered; an explicit close destroys it
   let lastPosition: CommitPositionWire | null = null;
   let reconnecting: Promise<void> | null = null;
   let write: (frame: object) => boolean = () => false;
@@ -212,7 +213,10 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
 
   /** One transport and its hello; on success the session's frames route to `onFrame`. */
   const establish = async (): Promise<void> => {
+    if (closedByUser) throw servedUnreachable('server_unreachable', 'phase=connect closed=true');
     const s = await openSocket(endpoint, opts);
+    if (closedByUser) { s.destroy(); throw servedUnreachable('server_unreachable', 'phase=connect closed=true'); }
+    replacement = s;
     const helloFrame = { t: 'hello', v: OWNER_IPC_VERSION_V3, version: OWNER_IPC_VERSION_V3, caps: offered,
       ...(opts.token ? { auth: { scheme: 'bearer', token: opts.token } } : {}) };
     await new Promise<void>((resolve, reject) => {
@@ -234,6 +238,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
             reject(ownerIpcProtocol('version_mismatch', null, `client_version=${OWNER_IPC_VERSION_V3} owner_version=${String(frame.version ?? 'none').slice(0, 16)}`));
             return;
           }
+          if (closedByUser) { s.destroy(); reject(servedUnreachable('server_unreachable', 'phase=hello closed=true')); return; }
           hello = frame as unknown as ServedConnection['hello'];
           caps = new Set(Array.isArray(frame.caps) ? frame.caps.filter((c): c is string => typeof c === 'string') : []);
           floorRemote = frame.floor === 'remote';
@@ -265,7 +270,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
         if (socket === s) onLost();
       });
       write(helloFrame);
-    });
+    }).finally(() => { if (replacement === s) replacement = null; });
     refresh();
   };
 
@@ -287,10 +292,12 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
     const until = Date.now() + (opts.reconnectMs ?? DEFAULT_RECONNECT_MS);
     for (let wait = 50; ; wait = Math.min(1000, wait * 2)) {
       try { await establish(); lost = false; break; } catch (error) {
-        if (Date.now() + wait >= until || (error as { code?: string }).code === 'permission_denied') { failAll(); return; }
+        if (closedByUser || Date.now() + wait >= until || (error as { code?: string }).code === 'permission_denied') { failAll(); return; }
         await new Promise(r => setTimeout(r, wait));
       }
     }
+    // An explicit close during the handshake ended every waiting call and destroyed the transport; nothing is resent.
+    if (closedByUser) { failAll(); return; }
     for (const call of pending.values()) sendCall(call);
   })().finally(() => { reconnecting = null; }));
 
@@ -500,7 +507,9 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
     request,
     txn,
     pending: () => pending.size,
-    close: () => { closedByUser = true; socket?.destroy(); },
+    // Terminal: the established transport and any replacement still in its handshake are destroyed, every waiting call ends
+    // `owner_unavailable` now, and a reconnect in flight installs and resends nothing.
+    close: () => { closedByUser = true; socket?.destroy(); replacement?.destroy(); failAll(); },
   };
   return connection;
 }
