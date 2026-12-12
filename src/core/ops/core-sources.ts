@@ -1,19 +1,22 @@
 /**
  * The sources context_pack's always-loaded core block may read, as a list the session's own sources (`default` plus the home
- * source) are narrowed to; null reads both unnarrowed. A named source reads just that one; a granted source list is the
- * grant; a local `--as` preview reads the member's floor. A remote caller with no source list (a stdio server bound to a
- * member, a token with no grant) reads the floor its context carries, which already dropped every personal source bound to
- * someone else, so `default` leaves the block when `default` is another member's personal source. A remote caller whose
- * context carries no floor is not narrowed, as before.
+ * source) are narrowed to; null reads both unnarrowed. A named source reads just that one, and a granted source list is the
+ * grant. Every other caller (a local `--as` preview, a remote caller with no source list such as a floor token or a stdio
+ * server bound to a member, the trusted local CLI) keeps both sources except the personal sources bound to someone else, the
+ * rule a member's own floor read applies (memberFloorScope in access/member-sources.ts): the brain owner, a caller bound to
+ * nobody and the trusted local CLI keep both, and `default` stays when nobody owns it, whatever the caller's source is.
  */
 import type { OperationContext } from './contract.ts';
-import { previewSourceIds } from './context.ts';
-import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
+import { boundMemberId, hiddenPersonalSources } from '../access/member-sources.ts';
+import { ownerMemberId } from '../access/owner.ts';
+import { currentCallerAccess } from '../search/private-visibility.ts';
 
-export function coreBlockSources(ctx: OperationContext, named: boolean, sourceId: string): string[] | null {
+export async function coreAllowedSources(ctx: OperationContext, named: boolean, sourceId: string): Promise<string[] | null> {
   if (named) return [sourceId];
   if (ctx.auth?.allowedSources?.length) return ctx.auth.allowedSources;
-  const preview = previewSourceIds(ctx);
-  if (preview) return preview;
-  return appliesHiddenCitationPolicy(ctx) && ctx.localFederatedSourceIds?.length ? ctx.localFederatedSourceIds : null;
+  const candidates = [...new Set(['default', sourceId || 'default'])];
+  const member = boundMemberId(currentCallerAccess().identity);
+  if (!member || member === await ownerMemberId(ctx.engine)) return null;
+  const hidden = await hiddenPersonalSources(ctx.engine, candidates, member, false);
+  return hidden.size ? candidates.filter(s => !hidden.has(s)) : null;
 }
