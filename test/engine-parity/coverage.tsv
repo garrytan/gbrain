@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 974/1213
+# covered: 1010/1243
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -197,7 +197,7 @@
 # cli_reads_ops: 0/2
 # link_reads: 0/2
 # calibration_profiles: 0/3
-# trust: 3/10
+# trust: 4/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
 # persistence_journal: 11/45
@@ -206,14 +206,14 @@
 # purge_plan: 0/3
 # facts_purge: 1/42
 # reflex_reads: 0/2
-# trust_proposals: 0/3
+# trust_proposals: 2/3
 # remote_links: 0/5
 # page_visibility: 0/2
 # write_guards: 0/3
 # access_members: 1/1
-# cli_reads_import: 3/8
+# cli_reads_import: 4/8
 # lifecycle: 9/9
-# pages: 39/47
+# pages: 40/47
 # search: 7/7
 # search_reads: 11/11
 # chunks: 23/33
@@ -223,7 +223,7 @@
 # timeline: 19/19
 # ontology: 4/4
 # raw_files: 5/6
-# takes: 21/22
+# takes: 52/52
 # dream: 3/3
 # contradictions: 5/7
 # facts: 14/14
@@ -385,7 +385,7 @@ endWakeWatches	wake_watch_state_direct	yes	1	no	yes	yes	serves
 settleWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
 claimWakeForgets	wake_forgets_direct	yes	4	no	yes	yes	serves
 queueWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
-readOpCheckpointDoc	source_checkpoint_reads_direct	yes	4	no	yes	yes	serves
+readOpCheckpointDoc	source_checkpoint_reads_direct	yes	8	no	yes	yes	serves
 listSourceIds	source_checkpoint_reads_direct	yes	1	no	yes	yes	serves
 insertCanonicalTimelineRows	timeline_stored_direct	yes	2	no	yes	yes	serves
 listStoredTimelineRows	timeline_stored_direct	yes	2	no	yes	yes	serves
@@ -449,9 +449,9 @@ countPeopleFolderPages	access_setup_reads_direct	yes	1	no	yes	yes	serves
 filterUnarchivedSourceIds	access_setup_reads_direct	yes	1	no	yes	yes	serves
 readTimelineVersionBody	timeline_versions_direct	yes	2	no	yes	yes	serves
 listTimelineVersionWitnesses	timeline_versions_direct	yes	2	no	yes	yes	serves
-deletePurgedSlugHolds	slug_purge_direct	yes	1	no	yes	yes	serves
-listPageSecretOccurrences	slug_purge_direct	yes	1	no	yes	yes	refuses:pages
-deletePurgedSlugStoreRows	slug_purge_direct	yes	1	no	yes	yes	serves
+deletePurgedSlugHolds	slug_purge_direct	yes	4	no	yes	yes	serves
+listPageSecretOccurrences	slug_purge_direct	yes	3	no	yes	yes	refuses:pages
+deletePurgedSlugStoreRows	slug_purge_direct	yes	3	no	yes	yes	serves
 deleteSourceRecord	source_delete_direct	yes	3	no	yes	yes	serves
 readLatestCatalogProvenanceAudit	grant_persist_direct	yes	2	no	yes	yes	serves
 persistOauthClientGrant	grant_persist_direct	yes	2	no	yes	yes	serves
@@ -800,7 +800,7 @@ insertFactWithdrawal	trust	yes	4	no	yes	yes	serves
 isFactPurged	trust	yes	1	no	yes	yes	serves
 readSourcePurgeFlags	trust	no	0	no	-	-	-
 listPurgedTakeRows	trust	no	0	no	-	-	-
-upsertWriteGateReceipt	trust	no	0	no	-	-	-
+upsertWriteGateReceipt	trust	yes	4	no	yes	yes	refuses:pages
 upsertPageWriteGateReceipt	trust	no	0	no	-	-	-
 listWriteGateReceiptsFor	trust	yes	1	no	yes	yes	serves
 upsertWriteGateHold	trust	no	0	no	-	-	-
@@ -914,9 +914,9 @@ listPurgedPageRevisions	facts_purge	no	0	no	-	-	-
 insertPurgeEffects	facts_purge	no	0	no	-	-	-
 readReflexLiveKeys	reflex_reads	no	0	no	-	-	-
 readReflexPages	reflex_reads	no	0	no	-	-	-
-insertTrustProposal	trust_proposals	no	0	no	-	-	-
+insertTrustProposal	trust_proposals	yes	1	no	yes	yes	refuses:pages
 getTrustProposal	trust_proposals	no	0	no	-	-	-
-listTrustProposals	trust_proposals	no	0	no	-	-	-
+listTrustProposals	trust_proposals	yes	1	no	yes	yes	refuses:pages
 setEffectTransactionLimits	remote_links	no	0	no	-	-	-
 readOwnedLinks	remote_links	no	0	no	-	-	-
 deleteOwnedLinks	remote_links	no	0	no	-	-	-
@@ -934,31 +934,31 @@ readSourceIncarnation	cli_reads_import	yes	3	no	yes	yes	serves
 hasCompanyBrainReceipt	cli_reads_import	no	0	no	-	-	-
 listGuestSourceIds	cli_reads_import	no	0	no	-	-	-
 readPageTrustRows	cli_reads_import	no	0	no	-	-	-
-readRowTrustRows	cli_reads_import	no	0	no	-	-	-
+readRowTrustRows	cli_reads_import	yes	7	no	yes	yes	refuses:timeline
 hasGuestSource	cli_reads_import	yes	1	no	yes	yes	serves
 connect	lifecycle	yes	1	yes	yes	yes	serves
 disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	35	no	yes	yes	serves
+transaction	lifecycle	yes	47	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	85	yes	yes	yes	serves
+getPage	pages	yes	87	yes	yes	yes	serves
 readPageSnapshot	pages	yes	37	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	314	yes	yes	yes	serves
+putPage	pages	yes	345	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
-deletePages	pages	yes	3	yes	yes	yes	serves
+deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	77	yes	yes	yes	serves
+softDeletePage	pages	yes	82	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	10	yes	yes	yes	serves
-purgeDeletedPages	pages	yes	5	no	yes	yes	serves
+purgeDeletedPages	pages	yes	6	no	yes	yes	serves
 listPages	pages	yes	17	yes	yes	yes	serves
 findPages	pages	yes	2	no	yes	yes	serves
 listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
@@ -969,7 +969,7 @@ listEntityKeyRows	pages	yes	1	no	yes	yes	refuses:pages
 listIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listRestrictedIdentityMembers	pages	yes	1	no	yes	yes	refuses:pages
 applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
-listAllPageRefs	pages	yes	1	yes	yes	yes	serves
+listAllPageRefs	pages	yes	2	yes	yes	yes	serves
 listAllSources	pages	yes	5	no	yes	yes	serves
 updateSourceConfig	pages	yes	18	no	yes	yes	serves
 getSource	pages	yes	9	no	yes	yes	serves
@@ -991,7 +991,7 @@ listCorpusSample	pages	yes	3	no	yes	yes	serves
 bumpPageRetrievals	pages	yes	2	no	yes	yes	serves
 getPageSealState	pages	yes	1	no	yes	yes	serves
 refreshPageOrigin	pages	yes	1	no	yes	yes	refuses:pages
-readLivePageIdBySlug	pages	no	0	no	-	-	-
+readLivePageIdBySlug	pages	yes	1	no	yes	yes	serves
 searchKeyword	search	yes	34	yes	yes	yes	serves
 countKeywordPages	search	yes	6	no	yes	yes	serves
 searchKeywordPages	search	yes	10	no	yes	yes	serves
@@ -1119,28 +1119,58 @@ upsertFile	raw_files	yes	7	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	3	no	yes	yes	serves
 listFiles	raw_files	no	0	no	-	-	-
-addTakesBatch	takes	yes	32	yes	yes	yes	serves
-updateTakeEmbeddings	takes	yes	4	no	yes	yes	serves
-listTakes	takes	yes	17	no	yes	yes	serves
-searchTakes	takes	yes	2	no	yes	yes	serves
-searchTakesVector	takes	yes	3	no	yes	yes	serves
+addTakesBatch	takes	yes	51	yes	yes	yes	serves
+updateTakeEmbeddings	takes	yes	8	no	yes	yes	serves
+listTakes	takes	yes	34	no	yes	yes	serves
+searchTakes	takes	yes	5	no	yes	yes	serves
+searchTakesVector	takes	yes	6	no	yes	yes	serves
 getTakeEmbeddings	takes	yes	1	no	yes	yes	serves
 countStaleTakes	takes	yes	1	no	yes	yes	serves
 listStaleTakes	takes	yes	1	no	yes	yes	serves
-updateTake	takes	yes	1	no	yes	yes	serves
-supersedeTake	takes	yes	1	no	yes	yes	serves
-resolveTake	takes	yes	5	no	yes	yes	serves
+updateTake	takes	yes	3	no	yes	yes	serves
+supersedeTake	takes	yes	5	no	yes	yes	serves
+resolveTake	takes	yes	8	no	yes	yes	serves
 getScorecard	takes	yes	1	no	yes	yes	serves
 getCalibrationCurve	takes	yes	1	no	yes	yes	serves
 addSynthesisEvidence	takes	yes	2	no	yes	yes	serves
-listActiveTakesForPages	takes	yes	2	no	yes	yes	serves
-matchTakeRows	takes	yes	1	no	yes	yes	refuses:takes
-deleteTakeRows	takes	yes	1	no	yes	yes	refuses:takes
+listActiveTakesForPages	takes	yes	5	no	yes	yes	serves
+matchTakeRows	takes	yes	1	no	yes	yes	serves
+deleteTakeRows	takes	yes	1	no	yes	yes	serves
 countOffGridTakeWeights	takes	yes	2	no	yes	yes	serves
 listTakeRowsForPage	takes	yes	1	no	yes	yes	serves
 listHeldFenceTakeRows	takes	yes	1	no	yes	yes	serves
-readTakeRowTrust	takes	yes	1	no	yes	yes	serves
-findTakeId	takes	no	0	no	-	-	-
+readTakeRowTrust	takes	yes	3	no	yes	yes	serves
+findTakeId	takes	yes	1	no	yes	yes	serves
+listLatestTakeGrades	takes	yes	1	no	yes	yes	serves
+readTakeGrade	takes	yes	1	no	yes	yes	serves
+insertTakeGrade	takes	yes	2	no	yes	yes	serves
+deleteTakeGrade	takes	yes	1	no	yes	yes	serves
+readLiveTakePage	takes	yes	1	no	yes	yes	serves
+listWaveAppliedTakeIds	takes	yes	1	no	yes	yes	serves
+revertWaveTakeResolutions	takes	yes	1	no	yes	yes	serves
+unapplyWaveTakeGrades	takes	yes	1	no	yes	yes	serves
+purgeTakeNudgesByWave	takes	yes	1	no	yes	yes	serves
+insertTakeNudge	takes	yes	3	no	yes	yes	serves
+listTakeNudges	takes	yes	2	no	yes	yes	serves
+listPendingTakeProposals	takes	yes	9	no	yes	yes	serves
+readTakeProposal	takes	yes	5	no	yes	yes	serves
+claimTakeProposal	takes	yes	3	no	yes	yes	serves
+readStrandedTakeProposalClaim	takes	yes	2	no	yes	yes	serves
+releaseTakeProposalClaim	takes	yes	2	no	yes	yes	serves
+setTakeProposalPromotedRow	takes	yes	2	no	yes	yes	serves
+rejectTakeProposal	takes	yes	3	no	yes	yes	serves
+supersedeStaleTakeProposals	takes	yes	1	no	yes	yes	serves
+takeProposalCached	takes	yes	2	no	yes	yes	serves
+listRejectedTakeProposalClaims	takes	yes	3	no	yes	yes	serves
+insertTakeProposal	takes	yes	11	no	yes	yes	serves
+listTakeProposalTombstones	takes	yes	2	no	yes	yes	serves
+deleteTakeProposalTombstones	takes	yes	4	no	yes	yes	serves
+listProposeTakesCandidatePages	takes	yes	2	no	yes	yes	serves
+writeOpCheckpointDoc	takes	yes	3	no	yes	yes	serves
+listWriteRequestsByRequestId	takes	yes	3	no	yes	yes	serves
+countMcpResolvedTakes	takes	yes	1	no	yes	yes	serves
+readTakePreimages	takes	yes	1	no	yes	yes	serves
+listTakePreimages	takes	yes	1	no	yes	yes	serves
 getDreamVerdict	dream	yes	1	yes	yes	yes	serves
 putDreamVerdict	dream	yes	1	yes	yes	yes	serves
 sweepDreamVerdicts	dream	yes	1	no	yes	yes	serves
@@ -1217,7 +1247,7 @@ readPersistenceBrainId	import_guards	yes	1	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	7	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	9	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	21	no	yes	yes	serves
 readLedgerSource	import_guards	yes	6	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	serves
 beginSnapshotRead	import_guards	no	0	no	-	-	-
@@ -1233,7 +1263,7 @@ renewPageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 releasePageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 listCatalogForeignKeys	catalog	yes	2	no	yes	yes	refuses:raw_sql
 runMigration	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
-executeRaw	raw_sql	yes	8	yes	yes	yes	refuses:raw_sql
+executeRaw	raw_sql	yes	9	yes	yes	yes	refuses:raw_sql
 executeRawDirect	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 keywordBoundedRead	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 addCodeEdges	code_edges	yes	3	yes	yes	yes	serves
@@ -1337,9 +1367,9 @@ pageAwaitsRederive	trust_tier_reads	yes	1	no	yes	yes	refuses:pages
 readWithdrawalDiscovery	withdrawal_discovery	yes	4	no	yes	yes	refuses:raw_sql
 listCoveredSources	belief_reads	no	0	no	-	-	-
 countSearchVectorRows	search_vector	no	0	no	-	-	-
-upsertOpenLoop	open_loops	yes	10	no	yes	yes	serves
+upsertOpenLoop	open_loops	yes	12	no	yes	yes	serves
 closeOpenLoop	open_loops	yes	7	no	yes	yes	serves
-listOpenLoops	open_loops	yes	4	no	yes	yes	serves
+listOpenLoops	open_loops	yes	6	no	yes	yes	serves
 countOpenLoopsByCounterpartyEmail	open_loops	yes	1	no	yes	yes	serves
 purgeStaleAppliedCaptures	open_loops	no	0	no	-	-	-
 listPendingCoreEditNotices	open_loops	no	0	no	-	-	-
