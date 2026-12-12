@@ -246,7 +246,7 @@ parityTest('readRelinkSource reads an active source and answers null for an unkn
 
 parityTest('the relink bookkeeping members read the newest extractor row, the re-extract outcome row, a fact context, and keep and delete the attempt memos', { methods: ['readNewestConversationFactId', 'readReextractOutcomeRow', 'readFactContext', 'upsertFactRelinkAttempt', 'listFactRelinkOutcomes', 'deleteFactRelinkMemos'] }, async (e, b) => strict(b, ['readNewestConversationFactId', 'readReextractOutcomeRow', 'readFactContext', 'upsertFactRelinkAttempt', 'listFactRelinkOutcomes', 'deleteFactRelinkMemos'], async () => {
   const slug = 'conversations/p71a-book';
-  await e.putPage(slug, { type: 'conversation', title: slug, compiled_truth: 'body', timeline: '', effective_date: '2026-04-05T06:07:08.000Z' });
+  await e.putPage(slug, { type: 'conversation', title: slug, compiled_truth: 'body', timeline: '', effective_date: new Date('2026-04-05T06:07:08.000Z') });
   const [a, c, outcome] = await seed(e, [row(slug, 1, 'first', { context: 'ctx first' }), row(slug, 2, 'second', { context: null }), row(slug, 3, 'done', { source: TERMINAL, source_session: 'session-71a' })]);
   const newest = await e.readNewestConversationFactId('default', slug);
   const newestNone = await e.readNewestConversationFactId('default', 'conversations/p71a-book-none');
