@@ -1,0 +1,63 @@
+/**
+ * `delta` keeps a cursor per (source, caller, session id). The trusted local CLI's cursor lives under the reserved
+ * 'local' name; the member's key has its own. A local `gbrain delta --as bob-example` preview ran with remote false, so it
+ * read and moved the OPERATOR's local cursor instead of a member namespace: a session id the operator had used showed
+ * the preview everything since the operator's last wake, and the preview then moved the operator's cursor.
+ *
+ * Each case: the operator establishes session `s` locally, a page changes, then the member's key, the --as preview and the
+ * trusted local CLI each call `delta` with that session id. The member and the preview start their own cursor (nothing to
+ * report), and the preview leaves the operator's cursor where it was, so the
+ * operator's next call still reports the change.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { testBackends } from './helpers/test-backends.ts';
+import { openMemberBrain, type MemberBrain } from './helpers/as-member-brain.ts';
+
+const PAGE = 'notes/zqdeltans-example';
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const shows = (text: string) => text.includes(PAGE);
+/** A first wake reports an empty delta and sets the cursor at now (the notice about it rides dispatch only, not the CLI preview). */
+const firstWake = (text: string) => text.includes('"pages":[]');
+
+for (const kind of testBackends()) {
+  describe(`--as delta session namespace (${kind})`, () => {
+    let brain: MemberBrain;
+    beforeAll(async () => { brain = await openMemberBrain(kind, 'as-delta-ns'); }, 120_000);
+    afterAll(async () => { await brain?.close(); });
+
+    test('a --as preview starts its own delta cursor, as the member\'s key does, and leaves the operator\'s cursor alone', async () => {
+      const session = `zq-session-${kind}`;
+      const first = await brain.local('delta', { session_id: session });
+      expect(firstWake(first)).toBe(true);
+      await delay(20);
+      await brain.engine.putPage(PAGE, { type: 'note', title: 'Zqdeltans Example', compiled_truth: 'A note written after the wake.', timeline: '' });
+      await delay(20);
+
+      const remote = await brain.remote('delta', { session_id: session });
+      const as = await brain.as('delta', { session_id: session });
+      // The member and the preview both start a cursor now: nothing before it is reported.
+      expect({ remote: { shows: shows(remote), first: firstWake(remote) }, as: { shows: shows(as), first: firstWake(as) } })
+        .toEqual({ remote: { shows: false, first: true }, as: { shows: false, first: true } });
+
+      // The operator's own cursor did not move: the local CLI still sees the page the preview must not have consumed.
+      const local = await brain.local('delta', { session_id: session });
+      expect({ shows: shows(local), first: firstWake(local) }).toEqual({ shows: true, first: false });
+    }, 120_000);
+
+    test('a --as preview keeps its own session row: the local CLI\'s row and the member\'s row are three distinct namespaces', async () => {
+      const session = `zq-session-rows-${kind}`;
+      await brain.local('delta', { session_id: session });
+      const rows = async () => (await brain.engine.executeRaw<{ client_id: string }>(
+        `SELECT client_id FROM session_context_state WHERE session_id = $1 ORDER BY client_id`, [session])).map(r => r.client_id);
+      expect(await rows()).toEqual(['local']);
+      await brain.remote('delta', { session_id: session });
+      expect(await rows()).toEqual(['as-member-brain-token', 'local']);
+      await brain.as('delta', { session_id: session });
+      const after = await rows();
+      // The preview's namespace is neither the operator's 'local' nor the member's key: it is a third row.
+      expect(after).toHaveLength(3);
+      expect(after).toContain('local');
+      expect(after).toContain('as-member-brain-token');
+    }, 120_000);
+  });
+}
