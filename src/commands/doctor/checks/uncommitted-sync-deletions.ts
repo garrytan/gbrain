@@ -70,8 +70,13 @@ async function runUncommittedSyncDeletions(ctx: DoctorContext): Promise<Check[]>
           : 'Not applicable: no source has a canonical checkout on this host.' });
       return checks;
     }
+    if (truncated) {
+      checks.push({ name: 'uncommitted_sync_deletions', status: 'warn', details: { ...details, health: 'unknown' },
+        message: `No uncommitted sync deletions found in the checked window (${scans.reduce((sum, scan) => sum + scan.checked, 0)} tombstone(s)); older tombstones remain unchecked, so health past it is unknown.${otherNote}${continueNote}` });
+      return checks;
+    }
     checks.push({ name: 'uncommitted_sync_deletions', status: 'ok', details,
-      message: `No soft-deleted page was removed by a sync while Git never held its file (${scans.reduce((sum, scan) => sum + scan.checked, 0)} tombstone(s) checked${truncated ? '; bounded, more not checked' : ''}).${otherNote}${continueNote}` });
+      message: `No soft-deleted page was removed by a sync while Git never held its file (${scans.reduce((sum, scan) => sum + scan.checked, 0)} tombstone(s) checked).${otherNote}` });
   } catch (error) {
     checks.push(checkError('uncommitted_sync_deletions', 'check soft-deleted pages for files Git never held', error, { details: { count: 'unknown', health: 'unknown', docs: DOCS } }));
   }
