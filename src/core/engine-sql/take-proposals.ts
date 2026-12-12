@@ -118,6 +118,43 @@ export async function rejectTakeProposal(tx: Raw, id: number, actedBy: string): 
   return rows.length > 0;
 }
 
+/** A page's current content keys and, on a revert to a body it was proposed from, the prompt version whose superseded claims return. */
+export interface TakeProposalSupersedeSpec { sourceId: string; pageSlug: string; currentKeys: readonly string[]; restorePromptVersion?: string }
+
+/**
+ * #11181: mark a page's pending proposals made from an older body (content_hash not among `currentKeys`) 'superseded'.
+ * With `restorePromptVersion` (a cache hit on a reverted body), also restore this step's earlier auto-supersessions of
+ * the current body under that prompt, unless an operator later rejected or accepted the same claim. How many were superseded.
+ */
+export async function supersedeStaleTakeProposals(tx: Raw, spec: TakeProposalSupersedeSpec): Promise<number> {
+  const rows = await tx.executeRaw<{ superseded_count: number }>(
+    `WITH superseded AS (
+       UPDATE take_proposals
+          SET status = 'superseded', acted_at = now(), acted_by = 'propose_takes'
+        WHERE source_id = $1 AND page_slug = $2 AND status = 'pending'
+          AND NOT (content_hash = ANY($3::text[]))
+       RETURNING id
+     ), restored AS (
+       UPDATE take_proposals tp
+          SET status = 'pending', acted_at = NULL, acted_by = NULL
+        WHERE $4::text IS NOT NULL
+          AND tp.source_id = $1 AND tp.page_slug = $2 AND tp.status = 'superseded'
+          AND tp.acted_by = 'propose_takes'
+          AND tp.content_hash = ANY($3::text[]) AND tp.prompt_version = $4
+          AND NOT EXISTS (
+            SELECT 1 FROM take_proposals r
+             WHERE r.source_id = $1 AND r.page_slug = $2
+               AND ((r.status = 'rejected' AND r.acted_at IS NOT NULL) OR r.status = 'accepted')
+               AND lower(btrim(r.claim_text)) = lower(btrim(tp.claim_text))
+          )
+       RETURNING id
+     )
+     SELECT (SELECT count(*)::int FROM superseded) AS superseded_count`,
+    [spec.sourceId, spec.pageSlug, [...spec.currentKeys], spec.restorePromptVersion ?? null],
+  );
+  return Number(rows[0]?.superseded_count ?? 0);
+}
+
 /** The propose_takes cache key of one page: a page with any row under it was extracted at this content and prompt. */
 export interface TakeProposalPageKey { sourceId: string; pageSlug: string; contentHash: string; promptVersion: string }
 

@@ -768,6 +768,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   setTakeProposalPromotedRow: 'readTakeProposal for that proposal',
   rejectTakeProposal: 'readTakeProposal for that proposal',
   insertTakeProposal: 'nothing: a proposal whose claim is already stored under its page key (source, page, content hash, prompt version, claim) is skipped, so running it again adds no row (the id the first call returned is not returned again)',
+  supersedeStaleTakeProposals: 'nothing: it supersedes only what is still pending under an older body and restores only what it superseded, so running it again changes no row (the count the first call returned is not returned again)',
   deleteTakeProposalTombstones: 'listTakeProposalTombstones for that source',
   writeOpCheckpointDoc: 'readOpCheckpointDoc for that checkpoint',
 };

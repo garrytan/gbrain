@@ -1,6 +1,6 @@
 /** Part 8 (8.6 takes reads and take proposals): the BrainEngine members this area adds. */
 import type {
-  ProposeTakesCandidateScope, ProposeTakesPageRow, TakeProposalClaim, TakeProposalInsert, TakeProposalPageKey, TakeProposalRow,
+  ProposeTakesCandidateScope, ProposeTakesPageRow, TakeProposalClaim, TakeProposalSupersedeSpec, TakeProposalInsert, TakeProposalPageKey, TakeProposalRow,
   TakeProposalTombstone,
 } from '../engine-sql/take-proposals.ts';
 import type {
@@ -46,6 +46,8 @@ export interface Part886Members {
   setTakeProposalPromotedRow(id: number, rowNum: number): Promise<void>;
   /** Reject a pending proposal; false when it is not pending. */
   rejectTakeProposal(id: number, actedBy: string): Promise<boolean>;
+  /** #11181: a page's pending proposals of an older body become superseded, and on a revert the earlier auto-supersessions of the current body return; how many were superseded. */
+  supersedeStaleTakeProposals(spec: TakeProposalSupersedeSpec): Promise<number>;
   /** Whether any proposal (tombstones too) is stored under the propose_takes page key: the page is a cache hit. */
   takeProposalCached(key: TakeProposalPageKey): Promise<boolean>;
   /** The claims an operator rejected on a page, at any content. */

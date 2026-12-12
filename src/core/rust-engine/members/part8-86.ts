@@ -25,6 +25,7 @@ export const PART886_MEMBERS = {
   releaseTakeProposalClaim: 'takes',
   setTakeProposalPromotedRow: 'takes',
   rejectTakeProposal: 'takes',
+  supersedeStaleTakeProposals: 'takes',
   takeProposalCached: 'takes',
   listRejectedTakeProposalClaims: 'takes',
   insertTakeProposal: 'takes',

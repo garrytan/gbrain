@@ -213,7 +213,7 @@ const INTERFACE_METHODS: readonly string[] = [
   'listLatestTakeGrades', 'readTakeGrade', 'insertTakeGrade', 'deleteTakeGrade', 'readLiveTakePage', 'listWaveAppliedTakeIds',
   'revertWaveTakeResolutions', 'unapplyWaveTakeGrades', 'purgeTakeNudgesByWave', 'insertTakeNudge', 'listTakeNudges',
   'listPendingTakeProposals', 'readTakeProposal', 'claimTakeProposal', 'readStrandedTakeProposalClaim', 'releaseTakeProposalClaim',
-  'setTakeProposalPromotedRow', 'rejectTakeProposal', 'takeProposalCached', 'listRejectedTakeProposalClaims', 'insertTakeProposal',
+  'setTakeProposalPromotedRow', 'rejectTakeProposal', 'supersedeStaleTakeProposals', 'takeProposalCached', 'listRejectedTakeProposalClaims', 'insertTakeProposal',
   'listTakeProposalTombstones', 'deleteTakeProposalTombstones', 'listProposeTakesCandidatePages', 'writeOpCheckpointDoc',
   'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'readTakePreimages', 'listTakePreimages',
   // Members that land ahead of their callers (Rust engine landing parts), as on the main branch.

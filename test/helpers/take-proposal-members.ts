@@ -1,5 +1,5 @@
 /**
- * Adds the sixteen take-proposal engine members to a hand-built mock engine. Each member runs the real
+ * Adds the seventeen take-proposal engine members to a hand-built mock engine. Each member runs the real
  * engine-sql/take-proposals.ts statement over the mock's own executeRaw, so a mock that answers by SQL text keeps
  * seeing the same statements the PGLite and Postgres engines send. A member the mock already defines stays.
  */
@@ -8,7 +8,7 @@ import * as proposals from '../../src/core/engine-sql/take-proposals.ts';
 
 const MEMBERS = [
   'listPendingTakeProposals', 'readTakeProposal', 'claimTakeProposal', 'readStrandedTakeProposalClaim',
-  'releaseTakeProposalClaim', 'setTakeProposalPromotedRow', 'rejectTakeProposal', 'takeProposalCached',
+  'releaseTakeProposalClaim', 'setTakeProposalPromotedRow', 'rejectTakeProposal', 'supersedeStaleTakeProposals', 'takeProposalCached',
   'listRejectedTakeProposalClaims', 'insertTakeProposal', 'listTakeProposalTombstones', 'deleteTakeProposalTombstones',
   'listProposeTakesCandidatePages', 'readOpCheckpointDoc', 'writeOpCheckpointDoc', 'listWriteRequestsByRequestId',
 ] as const;

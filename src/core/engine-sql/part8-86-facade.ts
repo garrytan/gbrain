@@ -30,6 +30,7 @@ export class Part886SqlMembers {
   releaseTakeProposalClaim(id: number, claimedAt: string | null) { return takeProposals.releaseTakeProposalClaim(this._part886Sql, id, claimedAt); }
   setTakeProposalPromotedRow(id: number, rowNum: number) { return takeProposals.setTakeProposalPromotedRow(this._part886Sql, id, rowNum); }
   rejectTakeProposal(id: number, actedBy: string) { return takeProposals.rejectTakeProposal(this._part886Sql, id, actedBy); }
+  supersedeStaleTakeProposals(spec: takeProposals.TakeProposalSupersedeSpec) { return takeProposals.supersedeStaleTakeProposals(this._part886Sql, spec); }
   takeProposalCached(key: takeProposals.TakeProposalPageKey) { return takeProposals.takeProposalCached(this._part886Sql, key); }
   listRejectedTakeProposalClaims(sourceId: string, pageSlug: string) { return takeProposals.listRejectedTakeProposalClaims(this._part886Sql, sourceId, pageSlug); }
   insertTakeProposal(p: takeProposals.TakeProposalInsert) { return takeProposals.insertTakeProposal(this._part886Sql, p); }

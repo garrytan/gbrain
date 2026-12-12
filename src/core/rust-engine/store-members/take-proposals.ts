@@ -10,7 +10,7 @@
  */
 import type {
   ProposeTakesCandidateScope, ProposeTakesPageRow, TakeProposalClaim, TakeProposalInsert, TakeProposalPageKey, TakeProposalRow,
-  TakeProposalTombstone,
+  TakeProposalSupersedeSpec, TakeProposalTombstone,
 } from '../../engine-sql/take-proposals.ts';
 import type { WriteRequest } from '../../persistence/model.ts';
 import { requestRow, withDates } from '../store-codec.ts';
@@ -59,6 +59,12 @@ export const setTakeProposalPromotedRow: StoreMember<[id: number, rowNum: number
 
 export const rejectTakeProposal: StoreMember<[id: number, actedBy: string], boolean> = async (brain, id, actedBy) =>
   Boolean(await storeCall({ member: 'rejectTakeProposal' }, () => brain.rejectTakeProposal(int('rejectTakeProposal', id), actedBy)));
+
+export const supersedeStaleTakeProposals: StoreMember<[spec: TakeProposalSupersedeSpec], number> = async (brain, spec) => {
+  const input: Record<string, unknown> = { sourceId: spec.sourceId, pageSlug: spec.pageSlug, currentKeys: [...spec.currentKeys] };
+  if (spec.restorePromptVersion !== undefined) input.restorePromptVersion = spec.restorePromptVersion;
+  return Number(await storeCall({ member: 'supersedeStaleTakeProposals' }, () => brain.supersedeStaleTakeProposals(input)));
+};
 
 export const takeProposalCached: StoreMember<[key: TakeProposalPageKey], boolean> = async (brain, key) =>
   Boolean(await storeCall({ member: 'takeProposalCached' }, () => brain.takeProposalCached({
