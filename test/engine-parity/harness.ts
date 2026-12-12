@@ -41,7 +41,7 @@ import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
 import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability } from './arm-capabilities.ts';
-import type { CaseRecord } from './method-proof.ts';
+import { assertEveryServedMethodProven, type CaseRecord } from './method-proof.ts';
 import {
   archiveRustSource, createRustSource, newRustBrain, openRustBrain, refreshRustPageOrigin, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
 } from './rust-arm.ts';
@@ -370,7 +370,10 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   let arms: ParityArm[] = [];
   const selected: ParityBackend[] = [...backends, ...(rustArmRequested() ? ['rust' as const] : [])];
   const testFile = callerTestFile(new Error().stack);
-  const tally: RustTally = { compared: 0, refused: 0, diverged: 0 };
+  const tally: RustTally = { compared: 0, refused: 0, diverged: 0, cases: [] };
+  // Cases that reached the Rust arm against cases registered: a filtered run (`-t`) skips some, and then the per-member proof is not asked.
+  let registered = 0;
+  let rustReached = 0;
   if (rustArmRequested()) PARITY_TALLIES.set(callerTestFile(new Error().stack), tally);
   const sqlTally = {
     pglite: { served: 0, refused: 0, skipped: 0 },
@@ -397,10 +400,13 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
     }
     if (closing.some((arm) => arm.backend === 'rust')) {
       console.log(`[rust arm] ${testFile}: ${tally.compared} equal to PGLite, ${tally.refused} stopped on a typed refusal, ${tally.diverged} expected divergences`);
+      // Totals cannot say which member was compared: every served member some case declares needs one successful comparison.
+      if (rustReached === registered) assertEveryServedMethodProven(testFile, tally.cases ?? []);
     }
   }, 60_000);
 
   function parityTest<T>(name: string, opts: ParityCaseOpts, scenario: ParityScenario<T>): void {
+    registered++;
     test(name, async () => {
       expect(arms.length).toBeGreaterThan(0);
       const results: Array<{ backend: ParityBackend; value: T }> = [];
@@ -417,6 +423,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
           },
         };
         const runs = armHas(arm.backend, opts.requires);
+        if (arm.backend === 'rust') rustReached++;
         if (!runs && missingCapability(opts.requires!).kind === 'n/a') {
           if (arm.backend !== 'rust') sqlTally[arm.backend].skipped++;
           continue;
@@ -519,7 +526,8 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   } catch (error) {
     outcome = { error };
   }
-  const reached = [...new Set([...c.calls, ...c.opts.methods])];
+  // Only a member the case actually called can excuse a refusal: a declared member it never reached did not raise it.
+  const reached = [...c.calls];
   const refusing = reached.filter((m) => rustRefusal(m) !== null);
   // A refusal is expected from a member Rust does not serve, or from a served member declining one option or input it
   // does not store (its capability is still the member's own); `requires` adds the capability a case needs.
@@ -527,6 +535,7 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) capabilities.add(c.opts.requires);
   const refusedBy = (e: unknown) => [...capabilities].some((capability) => isCapabilityRefusal(e, capability as EngineCapability));
   const caught = c.refusals.filter(refusedBy).length;
+  const unsupportedOption = c.opts.requires !== undefined && !armHas('rust', c.opts.requires) ? c.opts.requires : undefined;
 
   if ('error' in outcome) {
     // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
@@ -540,6 +549,8 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
       throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
     }
     tally.refused++;
+    // Declared members the case never reached were not compared; the file-level proof needs another case for each.
+    tally.cases?.push({ ...record(c), outcome: 'refused', ...(unsupportedOption !== undefined ? { unsupportedOption } : {}) });
     return;
   }
 
@@ -558,6 +569,7 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   }
   if (!c.divergence) {
     tally.compared++;
+    tally.cases?.push({ ...record(c), outcome: 'equal' });
     return;
   }
   if (same) {
@@ -569,6 +581,12 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   expect({ backend: 'rust', case: c.name, normalizedBy: c.divergence.normalizer, value: normalize(outcome.value) })
     .toEqual({ backend: 'rust', case: c.name, normalizedBy: c.divergence.normalizer, value: normalize(reference.value) });
   tally.diverged++;
+  tally.cases?.push({ ...record(c), outcome: 'diverged' });
+}
+
+/** The parts of a case's record that do not depend on how it ended. */
+function record(c: RustCase<unknown>): Omit<CaseRecord, 'outcome'> {
+  return { name: c.name, declared: [...c.opts.methods], called: [...c.calls], notCompared: c.opts.methods.filter((m) => !c.calls.has(m)) };
 }
 
 /** Sorted copy, for order-free comparisons. */
