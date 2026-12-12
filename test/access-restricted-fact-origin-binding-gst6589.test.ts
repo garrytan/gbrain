@@ -24,6 +24,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,6 +49,7 @@ import { runFactsBackstop, runFactsPipeline } from '../src/core/facts/backstop.t
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -107,15 +109,20 @@ const RESTRICTED_CANARIES = [
   CANARIES.pipeCross, CANARIES.pipeUnattr,
 ] as const;
 
-function stubFacts(facts: StubFact[]): void {
-  __setChatTransportForTests(async (): Promise<ChatResult> => ({
-    text: JSON.stringify({ facts }),
-    blocks: [],
-    stopReason: 'end',
-    usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 },
-    model: 'test:stub',
-    providerId: 'test',
-  }));
+function stubFacts(facts: StubFact[]): () => number {
+  let calls = 0;
+  __setChatTransportForTests(async (): Promise<ChatResult> => {
+    calls++;
+    return {
+      text: JSON.stringify({ facts }),
+      blocks: [],
+      stopReason: 'end',
+      usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 },
+      model: 'test:stub',
+      providerId: 'test',
+    };
+  });
+  return () => calls;
 }
 
 function pageMd(title: string, type: string, fm: string[], body: string): string {
@@ -313,6 +320,51 @@ async function assertRemoteReadMatrix(engine: BrainEngine, sourceId: string, tok
     }
   } finally {
     await engine.executeRaw(`DELETE FROM access_group_members WHERE group_id = 'admins' AND member_id = $1`, [OWNER]);
+  }
+}
+
+const FORGOTTEN = 'Target Example reserved the synthetic harbor launch in May.';
+const NOVEL = 'Target Example plans a fictional winter workshop.';
+
+async function originFixture(engine: BrainEngine, dir: string, mode: 'managed' | 'db' | 'git', claims: string[]) {
+  const sourceId = `origin-${randomUUID().slice(0, 8)}`;
+  const requestId = randomUUID();
+  const repo = mode === 'git' ? join(dir, 'repo') : null;
+  await engine.executeRaw('INSERT INTO sources (id, name, local_path) VALUES ($1, $1, $2)', [sourceId, repo]);
+  if (repo) {
+    makeRepo(repo);
+    await performSync(engine, { sourceId, repoPath: repo, noPull: true, noEmbed: true, noExtract: true, full: true, concurrency: 1 });
+  } else {
+    await engine.putPage(DIRECT_ORIGIN, { type: 'note', title: 'Restricted memo', compiled_truth: 'Synthetic restricted memo.',
+      frontmatter: { readable_by: [`member:${ALICE}`] } }, { sourceId });
+    await engine.putPage(TARGET, { type: 'person', title: 'Target Example', compiled_truth: 'Synthetic profile.' }, { sourceId });
+  }
+  const page = async () => (await engine.getPage(DIRECT_ORIGIN, { sourceId }))!.compiled_truth;
+  const before = await page();
+  const active = async () => (await engine.executeRaw<{ fact: string }>(
+    'SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [sourceId])).map(r => r.fact);
+  const withdraw = () => engine.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash)
+    VALUES($1,'private',$2,gbrain_fact_fingerprint($3)) ON CONFLICT DO NOTHING`, [sourceId, TARGET, FORGOTTEN]);
+  const purge = () => engine.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,actor,reason)
+    VALUES($1,'private',$2,gbrain_fact_fingerprint($3),'fixture','regression') ON CONFLICT DO NOTHING`, [sourceId, TARGET, FORGOTTEN]);
+  const calls = stubFacts(claims.map(fact => ({ fact, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' })));
+  if (mode === 'managed') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+  const extract = () => runFactsPipeline('Synthetic restricted harbor record.', {
+    engine, sourceId, requestId, sessionId: 'pipe:original', source: 'mcp:extract_facts', sourceSlug: DIRECT_ORIGIN, remote: false, mode: 'inline',
+  });
+  return { sourceId, extract, page, before, active, withdraw, purge, calls, file: repo && join(repo, `${DIRECT_ORIGIN}.md`) };
+}
+
+async function withOrigin(engine: BrainEngine, mode: 'managed' | 'db' | 'git', claims: string[],
+  run: (fixture: Awaited<ReturnType<typeof originFixture>>) => Promise<void>) {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-origin-'));
+  try {
+    await withEnv({ GBRAIN_HOME: join(dir, 'home') }, async () => run(await originFixture(engine, dir, mode, claims)));
+  } finally {
+    installFaultHook(undefined);
+    await disposePersistenceConsumer(engine);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -569,6 +621,94 @@ for (const kind of testBackends()) {
         rmSync(dir, { recursive: true, force: true });
       }
     }, 120_000);
+
+    for (const siblings of [[], [NOVEL]]) {
+      test(`original subject: managed ${siblings.length ? 'mixed' : 'all-skipped'} withdrawal replays both receipts`, async () => {
+        await withOrigin(engine, 'managed', [FORGOTTEN, ...siblings], async s => {
+          await s.withdraw();
+          const first = await s.extract();
+          expect(first).toMatchObject({ inserted: siblings.length, duplicate: 0, withdrawn_skipped: 1 });
+          expect(await s.extract()).toEqual(first);
+          expect(s.calls()).toBe(1);
+          expect(await s.active()).toEqual(siblings);
+          expect(await s.page()).not.toContain(FORGOTTEN);
+          if (siblings.length) expect(await s.page()).toContain(NOVEL);
+          else expect(await s.page()).toBe(s.before);
+          const receipts = await engine.executeRaw(`SELECT slug,state,outcome->>'kind' AS kind,
+            (outcome->>'withdrawn_skipped')::int AS skipped,(outcome->>'inserted')::int AS inserted
+            FROM persistence_requests WHERE source_id=$1 AND operation='extract_facts' ORDER BY sequence`, [s.sourceId]);
+          expect(receipts).toEqual([
+            { slug: DIRECT_ORIGIN, state: 'committed', kind: 'managed_facts_entity', skipped: 1, inserted: siblings.length },
+            { slug: '__managed_facts_complete__', state: 'committed', kind: 'managed_facts_complete', skipped: 1, inserted: siblings.length },
+          ]);
+        });
+      }, 120_000);
+    }
+
+    for (const scenario of ['purged', 'late purge', 'late withdrawal'] as const) {
+      test(`original subject: managed ${scenario} refuses the entire group`, async () => {
+        await withOrigin(engine, 'managed', [NOVEL, FORGOTTEN], async s => {
+          if (scenario === 'purged') await s.purge();
+          else installFaultHook(async (point, detail) => {
+            if (point !== 'consumer:prepared' || detail.operation !== 'extract_facts' || detail.sourceId !== s.sourceId) return;
+            await (scenario === 'late purge' ? s.purge() : s.withdraw());
+          });
+          const withdrawal = scenario === 'late withdrawal';
+          await expect(s.extract()).rejects.toMatchObject({ code: withdrawal ? 'revision_conflict' : 'purged_content' });
+          expect(await s.active()).toEqual([]);
+          expect(await s.page()).toBe(s.before);
+          if (withdrawal) {
+            const [row] = await engine.executeRaw(`SELECT error_detail FROM persistence_requests
+              WHERE source_id=$1 AND operation='extract_facts' AND slug=$2`, [s.sourceId, DIRECT_ORIGIN]);
+            expect(row.error_detail).toMatchObject({ withdrawn: { subject: TARGET, visibility: 'private' } });
+          }
+        });
+      }, 120_000);
+    }
+
+    for (const [mode, siblings] of [['db', []], ['git', []], ['git', [NOVEL]]] as const) {
+      test(`original subject: ${mode} rechecks a withdrawal at the publication transaction with ${siblings.length} sibling(s)`, async () => {
+        await withOrigin(engine, mode, [FORGOTTEN, ...siblings], async s => {
+          const prior = await engine.insertFact({ fact: FORGOTTEN, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture' }, { source_id: s.sourceId });
+          const fileBefore = s.file ? readFileSync(s.file, 'utf8') : '';
+          const transaction = engine.transaction;
+          const candidates = engine.findCandidateDuplicates;
+          let checked = false, withdrew = false;
+          engine.findCandidateDuplicates = async (...args) => {
+            const rows = await candidates.apply(engine, args);
+            checked = true;
+            return rows;
+          };
+          engine.transaction = async function (this: BrainEngine, fn, opts) {
+            if (this === engine && (s.file ? existsSync(`${s.file}.tmp`) : checked)) {
+              engine.transaction = transaction;
+              withdrew = true;
+              expect((await recordFactWithdrawal(engine, prior.id, s.sourceId, false, { semanticReview: false })).withdrawn).toBe(true);
+            }
+            return transaction.bind(this)(fn, opts);
+          };
+          try {
+            const result = await s.extract();
+            expect(withdrew).toBe(true);
+            expect(result).toMatchObject({ inserted: siblings.length, duplicate: 0, withdrawn_skipped: 1, entity_slugs: siblings.length ? [DIRECT_ORIGIN] : [] });
+            expect(result.fact_ids).toHaveLength(siblings.length);
+            expect(await s.active()).toEqual([...siblings]);
+            expect(await s.page()).not.toContain(FORGOTTEN);
+            if (!siblings.length) expect(await s.page()).toBe(s.before);
+            if (s.file) {
+              const body = readFileSync(s.file, 'utf8');
+              expect(body).not.toContain(FORGOTTEN);
+              if (siblings.length) expect(body).toContain(NOVEL);
+              else expect(body).toBe(fileBefore);
+              expect(existsSync(`${s.file}.tmp`)).toBe(false);
+            }
+          } finally {
+            engine.transaction = transaction;
+            engine.findCandidateDuplicates = candidates;
+          }
+        });
+      }, 120_000);
+    }
 
     test('segmented page: runSegmentedPipeline binds restricted cross-entity and unattributed facts to the restricted origin', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'gbrain-gst6589-segmented-'));

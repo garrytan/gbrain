@@ -55,7 +55,7 @@ import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { extractFactsFromFenceText, pageFactDate } from './extract-from-fence.ts';
 import { logStubGuardEvent } from './stub-guard-audit.ts';
-import { isFactWithdrawn } from './withdrawal.ts';
+import { assertFactNotPurged, isBoundFactWithdrawn } from './withdrawal.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { withPageTierKept } from '../trust/fence-append.ts';
@@ -93,6 +93,7 @@ export interface FenceTarget {
 /** Input fact prepared by runPipelineWithBody (post-dedup). */
 export interface FenceInputFact {
   embedding_model?: string | null;
+  originalSubject?: string | null;
   fact: string;
   kind: NewFact['kind'];
   notability: NewFact['notability'];
@@ -310,6 +311,18 @@ export function stubEntityPage(
   return `---\ntype: ${yamlScalar(type)}\ntitle: ${yamlScalar(title)}\nslug: ${yamlScalar(slug)}\n---\n\n# ${title}\n`;
 }
 
+async function keepFenceFacts(engine: BrainEngine, target: FenceTarget, facts: FenceInputFact[], managed = false): Promise<FenceInputFact[]> {
+  const kept: FenceInputFact[] = [];
+  for (const f of facts) {
+    if (managed) {
+      await assertFactNotPurged(engine, target.sourceId, { ...f, entity_slug: target.slug });
+      if (f.originalSubject && f.originalSubject !== target.slug) await assertFactNotPurged(engine, target.sourceId, { ...f, entity_slug: f.originalSubject });
+    }
+    if (!await isBoundFactWithdrawn(engine, target.sourceId, target.automatic ? null : f.visibility, f.fact, target.slug, f.originalSubject)) kept.push(f);
+  }
+  return kept;
+}
+
 /**
  * Run a markdown-first fence write for one entity. Acquires the page
  * lock, reads or stub-creates the file, appends each input fact to
@@ -344,10 +357,7 @@ export async function writeFactsToFence(
   if (await managedPersistenceEnabled(engine)) {
     // The coordinator owns the canonical file on a managed brain: publish the
     // fence rows through its fact intent instead of editing the file here.
-    const kept: FenceInputFact[] = [];
-    for (const f of facts) {
-      if (!await isFactWithdrawn(engine, target.sourceId, target.automatic ? null : f.visibility, f.fact, target.slug)) kept.push(f);
-    }
+    const kept = await keepFenceFacts(engine, target, facts, true);
     const withdrawnSkipped = facts.length - kept.length ? { withdrawnSkipped: facts.length - kept.length } : {};
     if (!kept.length) return { inserted: 0, ids: [], ...withdrawnSkipped };
     const { publishManagedEntityFacts } = await import('./managed-fact-write.ts');
@@ -390,16 +400,13 @@ export async function writeFactsToFence(
   }
   const tmpPath = `${filePath}.tmp`;
   const durabilityEnabled = isDurabilityHardened(writeRoot);
+  const inputCount = facts.length;
 
   return withPageLock(
     target.slug,
-    async () => {
-      const kept: FenceInputFact[] = [];
-      for (const f of facts) {
-        if (!await isFactWithdrawn(engine, target.sourceId, target.automatic ? null : f.visibility, f.fact, target.slug)) kept.push(f);
-      }
-      const withdrawnSkipped = facts.length - kept.length ? { withdrawnSkipped: facts.length - kept.length } : {};
-      facts = kept;
+    async function append(): Promise<FenceWriteResult> {
+      facts = await keepFenceFacts(engine, target, facts);
+      const withdrawnSkipped = inputCount > facts.length ? { withdrawnSkipped: inputCount - facts.length } : {};
       if (!facts.length) return { inserted: 0, ids: [], ...withdrawnSkipped };
 
       // 1. Read existing body or stub-create.
@@ -596,6 +603,11 @@ export async function writeFactsToFence(
         rmSync(tmpPath, { force: true });
         return drift('during');
       }
+      if ('retry' in result) {
+        rmSync(tmpPath, { force: true });
+        facts = result.retry;
+        return append();
+      }
       // v0.46 (#3014) — an unresolvable `superseded by #N` reference (self
       // / dangling / struck target) leaves superseded_by NULL; log it rather
       // than swallow it. The row still lands (expired_at set for struck
@@ -639,6 +651,9 @@ async function commitFenceWriteTransaction(
   const { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold } = ctx;
   const unchanged = () => (fileBefore === null ? !existsSync(filePath) : existsSync(filePath) && readFileSync(filePath, 'utf-8') === fileBefore);
   return maintenanceTransaction(engine, async tx => {
+    await tx.lockSourceShared(target.sourceId);
+    const kept = await keepFenceFacts(tx, target, facts);
+    if (kept.length < facts.length) return { retry: kept };
     if (!unchanged()) return null;
     let mirrored = false;
     if (stored && !await bestEffortStoredBodyMirror(tx, target.sourceId, target.slug, stored,
