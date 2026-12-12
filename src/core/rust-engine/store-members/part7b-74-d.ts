@@ -13,6 +13,7 @@
 import type { Part7b74DMembers } from '../../engine-members/part7b-74-d.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refusing } from './constraint-errors.ts';
 
 type Member<K extends keyof Part7b74DMembers> = Part7b74DMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 const guarded = async <T>(fn: () => Promise<T>): Promise<T> => { throwIfRequestAborted(); return fn(); };
@@ -78,9 +79,10 @@ export const restoreUnwithdrawnFact: Member<'restoreUnwithdrawnFact'> = (brain, 
     superseded_by: bindText('a superseding fact id', p.superseded_by), consolidated_at: p.consolidated_at ?? null,
     consolidated_into: bindText('a consolidated-into fact id', p.consolidated_into),
   };
-  return storeCall({ member: 'restoreUnwithdrawnFact', sourceId: restore.sourceId, slug: restore.slug }, () => brain.restoreUnwithdrawnFact({
+  // A superseding id that names no fact is the foreign key's refusal (23503), as it is on the SQL engines.
+  return refusing('restoreUnwithdrawnFact', () => storeCall({ member: 'restoreUnwithdrawnFact', sourceId: restore.sourceId, slug: restore.slug }, () => brain.restoreUnwithdrawnFact({
     sourceId: restore.sourceId, slug: restore.slug, id, retiredAt: restore.retiredAt, preimage,
-  }));
+  })));
 });
 
 export const deleteOrphanedFenceHoldRow: Member<'deleteOrphanedFenceHoldRow'> = (brain, row) => guarded(async () => {
