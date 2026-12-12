@@ -8,8 +8,10 @@ import type { EngineRawRead } from './cli-reads-ops.ts';
 import * as cycle from './part7b-71b.ts';
 import * as purge from './facts-purge.ts';
 import * as trust from './facts-trust.ts';
-import type { PageReadScope } from '../types.ts';
+import type { BrainEngine, PageReadScope } from '../types.ts';
 
+/** The engine's own `executeRaw`, which a statement under a `timeoutMs` goes through (it bounds the statement on the server). */
+export interface Part7b71bSqlMembers extends Pick<BrainEngine, 'executeRaw'> {}
 export class Part7b71bSqlMembers {
   declare private readonly engineSql: SqlExecutor;
   /** Postgres only: engineSql whose statement a read-only session default refused (25006) runs once more in BEGIN READ WRITE, as executeRaw's did (#7183). */
@@ -40,7 +42,7 @@ export class Part7b71bSqlMembers {
   listStruckHeldRows(sourceId: string) { return cycle.listStruckHeldRows(this._part7b71bRaw, sourceId); }
   readHeldRowVisibility(sourceId: string, slug: string) { return purge.readHeldRowVisibility(this._part7b71bRaw, sourceId, slug); }
   readHeldConfigValue(name: string) { return purge.readHeldConfigValue(this._part7b71bRaw, name); }
-  readHeldPageLocation(sourceId: string, slug: string, opts?: { timeoutMs?: number }) { return purge.readHeldPageLocation(this._part7b71bRaw, sourceId, slug, opts); }
+  readHeldPageLocation(sourceId: string, slug: string, opts?: { timeoutMs?: number }) { return purge.readHeldPageLocation(opts?.timeoutMs === undefined ? this._part7b71bRaw : (<R = Record<string, unknown>>(sql: string, params?: unknown[], o?: { timeoutMs?: number }) => this.executeRaw<R>(sql, params, o)) as EngineRawRead, sourceId, slug, opts); }
   readHeldVersionsEdited(requestId: string) { return purge.readHeldVersionsEdited(this._part7b71bRaw, requestId); }
   listClaimConflictPairs(sourceId: string, auditSources: string[], cap: number) { return trust.listClaimConflictPairs(this._part7b71bRaw, sourceId, auditSources, cap); }
   countClaimConflictPairs(sourceId: string, auditSources: string[]) { return trust.countClaimConflictPairs(this._part7b71bRaw, sourceId, auditSources); }
