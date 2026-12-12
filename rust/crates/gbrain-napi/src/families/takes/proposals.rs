@@ -5,6 +5,7 @@
 
 use gbrain_store::takes::{
     ProposeTakesCandidateScope, TakeProposalInput, TakeProposalListSpec, TakeProposalPageKey,
+    TakeProposalSupersedeSpec,
 };
 use napi::Env;
 use napi::bindgen_prelude::Object;
@@ -103,6 +104,21 @@ impl Brain {
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
             s.reject_take_proposal(whole(id, "id")?, &acted_by)
+        })
+    }
+
+    /// `supersedeStaleTakeProposals({ sourceId, pageSlug, currentKeys, restorePromptVersion? })`: how many pending
+    /// proposals of a stale body were superseded.
+    #[napi]
+    pub fn supersede_stale_take_proposals<'env>(
+        &self,
+        env: &'env Env,
+        spec: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let spec: TakeProposalSupersedeSpec =
+                required(spec, "supersedeStaleTakeProposals spec")?;
+            s.supersede_stale_take_proposals(&spec)
         })
     }
 
