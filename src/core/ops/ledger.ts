@@ -9,6 +9,7 @@
 import type { Operation, OperationContext } from './contract.ts';
 import { AGENT_VERBS, RECIPIENT_CLASSES, SPEND_PURPOSES, isAgentVerb, isRecipientClass } from '../agent-verbs.ts';
 import { invalidParam } from './op-fix.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { parseLimit } from '../policy/fence.ts';
 import { ACTION_STATUSES, APPROVERS, SAVED_PERIODS } from '../ledger/action.ts';
 import { decodeEntriesCursor, getLedgerAction, ledgerReader, ledgerReport, listLedgerEntries, logAction, parseSince, policyReserve, type LogActionInput } from '../ledger/store.ts';
@@ -91,7 +92,7 @@ const ledger: Operation = {
     const since = parseSince(p.since, now);
     if (!since) throw invalidParam(ctx, 'ledger', 'since', 'since must be a number of days like 30d, or an ISO date.', { example: '30d' });
     if (p.verb !== undefined) verbOf(ctx, 'ledger', p.verb);
-    return ledgerReport(ctx.engine, ledgerReader(ctx.remote !== false, ctx), { since, until: new Date(now.getTime() + 1), verb: p.verb as never, counterparty: str(p.counterparty) }, now);
+    return ledgerReport(ctx.engine, ledgerReader(appliesHiddenCitationPolicy(ctx), ctx), { since, until: new Date(now.getTime() + 1), verb: p.verb as never, counterparty: str(p.counterparty) }, now);
   },
 };
 
@@ -182,7 +183,7 @@ const ledger_entries: Operation = {
     if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > ENTRIES_MAX) throw invalidParam(ctx, 'ledger_entries', 'limit', `limit must be a whole number from 1 to ${ENTRIES_MAX}.`, { example: 50 });
     const cursor = str(p.cursor);
     if (cursor && !decodeEntriesCursor(cursor)) throw invalidParam(ctx, 'ledger_entries', 'cursor', 'cursor must be the next_cursor a previous ledger_entries call returned.', { example: '<next_cursor>' });
-    return listLedgerEntries(ctx.engine, ledgerReader(ctx.remote !== false, ctx), { since, until: new Date(now.getTime() + 1), verb: p.verb as never, status: p.status as never,
+    return listLedgerEntries(ctx.engine, ledgerReader(appliesHiddenCitationPolicy(ctx), ctx), { since, until: new Date(now.getTime() + 1), verb: p.verb as never, status: p.status as never,
       counterparty: str(p.counterparty), harness: str(p.harness), limit, cursor });
   },
 };
