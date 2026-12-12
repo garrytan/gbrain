@@ -27,6 +27,7 @@ import { parityArms, pick, rustArmTally, type ParityBackend } from './harness.ts
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
+import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -302,6 +303,22 @@ describe('engine parity: edge inputs', () => {
     },
   );
 
+  // The same refusal over a segmented page (its body columns are NULL), whose message gives the stored size in bytes.
+  // Like the case above, the typed code differs on the Rust arm and the class and message are compared.
+  parityTest(
+    'page write refusal: an empty body over a segmented page',
+    { methods: ['putPage', 'getPage', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging',
+      'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState', 'transaction'] },
+    async (engine, backend) => {
+      await publishSegmentedPage(engine, 'notes/edge-refused-segmented', [segmentText(`# Big ${GRINNING_FACE}\n\nfirst segment \u00e9 \u20ac\n`)]);
+      const written = await settle(() => engine.putPage('notes/edge-refused-segmented', page('Kept', { compiled_truth: '' })));
+      expect({ backend, code: recordedCode(written) }).toEqual({ backend, code: TYPED_CODE_PINS.empty_overwrite[backend] });
+      // The page is still there after the refusal. Its body is segmented, so a read of compiled_truth refuses on every arm: compare the title.
+      const read = await engine.getPage('notes/edge-refused-segmented');
+      return { written: typeof written === 'string' ? written : 'ok', read: read && { title: units(read.title), storage: read.body_storage } };
+    },
+  );
+
   // Known finding, pinned per arm: a text that STARTS with U+FEFF. PGLite (the reference arm) returns it without the
   // BOM, because its result decoder (a TextDecoder) drops a leading BOM when it reads text back; the stored bytes are
   // intact. Postgres and Rust return it unchanged, so Rust differs from the reference here. PGLite is not changed, so
@@ -547,14 +564,14 @@ describe('engine parity: edge inputs', () => {
   }
 });
 
-// Every case above must be COMPARED on the Rust arm, except the two named divergences (the Rust store's own typed code on
-// an empty overwrite and on a slug with a next-line character; test/rust-expected-divergence/typed-error-codes.tsv). A
+// Every case above must be COMPARED on the Rust arm, except the three named divergences (the Rust store's own typed code on
+// an empty overwrite of a stored page and of a segmented page, and on a slug with a next-line character; test/rust-expected-divergence/typed-error-codes.tsv). A
 // case that ends on a typed refusal, or on any other expected divergence, is not a comparison, so a refusal that replaced
 // one (for example a member that started declining an input) would otherwise leave the file green with fewer checks.
 // The counts are the number of cases in this file.
-test('the Rust arm compares every edge-input case, refusing on none and diverging on exactly the two typed-code cases', () => {
+test('the Rust arm compares every edge-input case, refusing on none and diverging on exactly the three typed-code cases', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/edge-inputs.test.ts');
   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-    .toEqual({ compared: 81, refused: 0, diverged: 2 });
+    .toEqual({ compared: 82, refused: 0, diverged: 3 });
 });

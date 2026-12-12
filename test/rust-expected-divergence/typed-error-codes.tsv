@@ -1,6 +1,7 @@
 # Parity cases of the edge-input family where the Rust engine member carries a typed error code the SQL engines' errors do not have. Edited by hand.
 # Columns (tab separated): parity file, case name, normaliser, why the answer differs (see the header of search.tsv for the row rules).
-# Both rows: the typed code exists only on the Rust engine member (rust/README.md "Error codes"); it never reaches the CLI --json or the MCP output
-# (test/engine-parity/edge-error-surfaces.test.ts compares those envelopes byte for byte on every arm), and the class and message are compared as usual.
+# Every row: the typed code exists only on the Rust engine member (rust/README.md "Error codes"). For the stored-page and NEL cases it never reaches the CLI --json
+# or the MCP output (test/engine-parity/edge-error-surfaces.test.ts compares those envelopes byte for byte on every arm); the class and message are compared as usual.
 test/engine-parity/edge-inputs.test.ts	page write refusal: an empty body over a stored page	rust-typed-store-code	the Rust engine member's refusal carries the typed code empty_overwrite; the SQL engines' plain Error has none; the code never reaches CLI --json or MCP (rust/README.md "Error codes")
+test/engine-parity/edge-inputs.test.ts	page write refusal: an empty body over a segmented page	rust-typed-store-code	the same typed code empty_overwrite as the stored-page case above, on the refusal over a segmented page; the SQL engines' plain Error has none (rust/README.md "Error codes")
 test/engine-parity/edge-inputs.test.ts	slug with NEL	rust-typed-store-code	the Rust engine member's refusal carries the typed code invalid_slug; the SQL engines' plain Error has none; the code never reaches CLI --json or MCP (rust/README.md "Error codes")
