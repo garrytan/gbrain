@@ -106,7 +106,8 @@ the shape `searchTakes` returns, with the cosine as `score`.
 
 - **Refusal code.** A query PGLite cannot parse and an offset its `LIMIT`/`OFFSET` cannot take refuse
   with `invalid_argument` and PostgreSQL's message, in PGLite's order: an empty vector, a NaN, an infinite
-  value, then the candidate limit (`offset + max(limit * 5, 100)`: a fraction gives
+  value, then the candidate limit (`offset + max(limit * 5, 100)`; the texts here are the index-walk statement's, which
+  binds the window as int4, and the bigint statement says `bigint` where they say `integer` (next bullet): a fraction gives
   `invalid input syntax for type integer: "101.5"`, a negative one `LIMIT must not be negative`; a fraction whose
   whole part is past the type, such as `-2147484000.125`, gives `value "-2147484000.125" is out of range for type
   integer`, as Postgres refuses a digit that would overflow before it looks at what follows; a whole part of
