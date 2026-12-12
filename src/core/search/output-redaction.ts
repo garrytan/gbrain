@@ -2,6 +2,7 @@ import { applyRedaction, planRedaction, TRANSCRIPT_LANE_SCAN_OPTS, type Redactio
 import { copyDeliveredLineMeta } from '../line-anchors.ts';
 import { DEGRADED_REASONS, DEGRADED_STAGES } from '../types.ts';
 import type { Operation } from '../ops/contract.ts';
+import { appliesHiddenCitationPolicy } from './private-visibility.ts';
 
 export const OUTPUT_REDACTION_MAX_FIELD_CHARS = 64 * 1024;
 export const OUTPUT_REDACTION_MAX_TOTAL_CHARS = 1024 * 1024;
@@ -163,7 +164,7 @@ export function withOutputRedaction(op: Pick<Operation, 'handler' | 'outputRedac
   const localVerbatim = policy === 'retrieval' ? [] : policy.retrieval.localVerbatim;
   return async (ctx, params) => {
     const result = await handler(ctx, params);
-    const redacted = redactRetrievalOutput([result], {}, { uncapped: true, verbatim: ctx.remote === false ? localVerbatim : [] }).results[0];
+    const redacted = redactRetrievalOutput([result], {}, { uncapped: true, verbatim: appliesHiddenCitationPolicy(ctx) ? [] : localVerbatim }).results[0];
     // In-process side channels (symbol keys, e.g. a think answer's room evidence) survive the redaction copy; no response carries them.
     if (result && typeof result === 'object' && redacted && typeof redacted === 'object') {
       for (const key of Object.getOwnPropertySymbols(result)) (redacted as Record<symbol, unknown>)[key] = (result as Record<symbol, unknown>)[key];
