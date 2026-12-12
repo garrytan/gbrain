@@ -33,6 +33,7 @@ import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import type { Page, PageInput } from '../../src/core/types.ts';
 import { archiveSource, createSource, parityArms, pick, sorted } from './harness.ts';
 import { isInputRefusal } from './input-refusal.ts';
+import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -1124,6 +1125,68 @@ describe('engine parity: pages', () => {
       }
       // A bound with no NUL still lists.
       return (await engine.listPages({ updated_after: '2000-01-01T00:00:00Z' })).map((p) => p.slug);
+    },
+  );
+
+  // Astra mu-121: Postgres reads a timestamptz text with a zone offset; the Rust store read only a trailing Z. A text the
+  // database cannot read is the caller's input at the operation (invalid_params with a fix), not an internal error.
+  const atOffset = (ms: number, offset: string) => {
+    const sign = offset.startsWith('-') ? -1 : 1;
+    const digits = offset.slice(1).replace(':', '');
+    const local = new Date(ms + sign * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2) || 0)) * 60_000).toISOString().slice(0, -1);
+    return `${local}${offset}`;
+  };
+
+  parityTest(
+    'listPages reads updated_after and the keyset timestamp with a zone offset as the timestamptz cast does, and the operation maps a text it cannot read to invalid_params',
+    { methods: ['putPage', 'getPage', 'listPages'] },
+    async (engine) => {
+      await seed(engine, [['notes/offset-a', NOTE]]);
+      const stamped = (await engine.getPage('notes/offset-a'))!.updated_at;
+      const at = new Date(stamped).getTime();
+      const hour = 3_600_000;
+      const view: Record<string, string[]> = {};
+      for (const offset of ['+00:00', '+05:30', '-08:00', '+02', '-0800']) {
+        const before = atOffset(at - hour, offset);
+        const after = atOffset(at + hour, offset);
+        const sep = (text: string) => text.replace('T', ' ');
+        for (const [name, bound] of [['t', (x: string) => x], ['space', sep]] as const) {
+          const listed = async (text: string) => (await engine.listPages({ updated_after: bound(text) })).map((p) => p.slug);
+          const keyset = async (text: string) => (await engine.listPages({ updatedAfterKeyset: { updatedAt: bound(text), slug: '' } })).map((p) => p.slug);
+          expect({ offset, name, plain: await listed(before), keyset: await keyset(before) }).toEqual({ offset, name, plain: ['notes/offset-a'], keyset: ['notes/offset-a'] });
+          expect({ offset, name, plain: await listed(after), keyset: await keyset(after) }).toEqual({ offset, name, plain: [], keyset: [] });
+          view[`${offset} ${name}`] = await listed(before);
+        }
+      }
+      // The same instant by its offset form and by Z lists the same rows.
+      const viaZ = (await engine.listPages({ updated_after: new Date(at - hour).toISOString() })).map((p) => p.slug);
+      const viaOffset = (await engine.listPages({ updated_after: atOffset(at - hour, '+02:00') })).map((p) => p.slug);
+      expect(viaOffset).toEqual(viaZ);
+      // The operation reports a text the database cannot read as invalid_params, whichever engine ran it.
+      const ctx = { engine, config: { engine: engine.kind }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+      const refusals: Record<string, string | undefined> = {};
+      for (const text of ['garbage', '2026-13-45T99:00:00Z']) {
+        refusals[text] = await operationsByName.list_pages!.handler(ctx, { updated_after: text }).then(() => 'listed', (e: { code?: string }) => e.code);
+      }
+      expect(refusals).toEqual({ garbage: 'invalid_params', '2026-13-45T99:00:00Z': 'invalid_params' });
+      return { view, viaZ, viaOffset, refusals };
+    },
+  );
+
+  // Astra mu-123: an empty type or tag filter adds no predicate on the SQL engines (`filters?.type ? ... : ''`); the Rust store
+  // kept it as a predicate no page satisfies.
+  parityTest(
+    'listPages ignores an empty type or tag filter, as the SQL engines do',
+    { methods: ['putPage', 'listPages', 'addTag'] },
+    async (engine) => {
+      await seed(engine, [['notes/plain-a', NOTE], ['notes/plain-b', { ...NOTE, title: 'Second note' }]]);
+      await engine.addTag('notes/plain-b', 'kept');
+      const slugs = async (filters: Parameters<BrainEngine['listPages']>[0]) => sorted((await engine.listPages(filters)).map((p) => p.slug));
+      const all = await slugs({});
+      expect(all).toEqual(['notes/plain-a', 'notes/plain-b']);
+      const view = { emptyTag: await slugs({ tag: '' }), emptyType: await slugs({ type: '' as never }), both: await slugs({ tag: '', type: '' as never }), kept: await slugs({ tag: 'kept' }) };
+      expect(view).toEqual({ emptyTag: all, emptyType: all, both: all, kept: ['notes/plain-b'] });
+      return view;
     },
   );
 
