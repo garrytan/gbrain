@@ -112,6 +112,8 @@ pub mod repair_previews;
 pub mod rest_sites;
 pub mod saved_match;
 pub mod session_takes;
+#[cfg(test)]
+mod single_snapshot_tests;
 pub mod take_purges;
 pub mod text_repair;
 pub mod trust;
