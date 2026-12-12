@@ -239,16 +239,73 @@ function asDate(value: unknown): Date | null {
  * is then its lead.
  */
 const GENERIC_ASSISTANT_ROLES = new Set(['assistant', 'ai', 'system', 'model', 'bot']);
+const EXPLICIT_AI_TRANSCRIPT_ROLES = new Set(['assistant', 'ai', 'system', 'model', 'user', 'human']);
 const GENERIC_USER_ROLES = new Set(['user', 'human', 'me', 'owner', 'self']);
+const NON_TURN_HEADINGS = new Set([
+  'summary', 'notes', 'context', 'decisions', 'action items', 'overview', 'metadata',
+  'takeaways', 'facts', 'takes', 'timeline', 'transcript', 'messages', 'conversation',
+  'background', 'key points', 'open loops', 'follow-ups', 'follow ups', 'references',
+]);
+const AI_TRANSCRIPT_META_RE = /claude|codex|chatgpt|openai|anthropic|openclaw|transcript-archive|agent-session|ai-chat|cursor|hermes|gemini/i;
+
+function normalizeSpeakerHeading(raw: string): string {
+  return raw
+    .replace(/\s*(?:\([^)]*\)|\[[^\]]*\]|[-—–]\s*\d{4}-\d{2}-\d{2}.*)$/g, '')
+    .replace(/:+$/, '')
+    .trim();
+}
+
+function matchConversationTurnHeader(line: string): { kind: 'turn'; speaker: string } | { kind: 'section' } | null {
+  const heading = /^#{2,6}\s+(.+?)\s*$/.exec(line);
+  if (heading) {
+    const label = normalizeSpeakerHeading(heading[1]!);
+    if (!label) return { kind: 'section' };
+    if (NON_TURN_HEADINGS.has(label.toLowerCase())) return { kind: 'section' };
+    return { kind: 'turn', speaker: label };
+  }
+  const bold = /^\*\*([^*\n]{1,60}?)\*\*(?:\s*\([^)\n]{1,40}\))?\s*:?(?:\s|$)/.exec(line);
+  if (bold) {
+    const label = bold[1]!.replace(/:+$/, '').trim();
+    if (label && /^\*\*[^*\n]+?:\*\*|^\*\*[^*\n]+?\*\*(?:\s*\([^)\n]+\))?\s*:/.test(line)) {
+      return { kind: 'turn', speaker: label };
+    }
+  }
+  const bracketed = /^\[[^\]\n]{4,40}\]\s+([^:\n]{1,60}):(?:\s|$)/.exec(line);
+  if (bracketed) {
+    const label = bracketed[1]!.trim();
+    if (label) return { kind: 'turn', speaker: label };
+  }
+  const plain = /^([A-Za-z][A-Za-z0-9 _.-]{0,40}):(?:\s|$)/.exec(line);
+  if (plain) {
+    const label = plain[1]!.trim();
+    const lower = label.toLowerCase();
+    if (GENERIC_ASSISTANT_ROLES.has(lower) || GENERIC_USER_ROLES.has(lower) || isAssistantSpeakerLabel(label)) {
+      return { kind: 'turn', speaker: label };
+    }
+  }
+  return null;
+}
+
+function isAiTranscriptMetadata(fm: Record<string, unknown>): boolean {
+  for (const key of ['captured_via', 'source_kind', 'platform', 'harness', 'source', 'ingested_via']) {
+    const val = fm[key];
+    if (typeof val === 'string' && AI_TRANSCRIPT_META_RE.test(val)) return true;
+  }
+  return false;
+}
 
 /**
- * #7937: deterministically exclude assistant-authored conversation turns before the judge reads the page
- * and derive speaker attribution from the kept human/participant turns. On non-conversation pages (e.g. a
- * meeting transcript with a human attendee named "Claude"), only generic assistant role labels
- * (assistant/ai/system/model/bot) are excluded unless the page is conversation-shaped or uses User/Assistant roles.
+ * #7937: deterministically exclude assistant-authored turns on conversation pages before the judge reads
+ * the page, stripping only the raw assistant turn spans so non-turn sections (`## Summary`, preamble,
+ * decisions) stay intact and filtered text never grows past the original body length.
+ *
+ * Non-conversation pages (such as `meetings/` transcripts) are never filtered. On conversation pages,
+ * named assistant labels (e.g. Claude, ChatGPT) are excluded only when the conversation carries explicit
+ * AI-transcript evidence (User/Human/Assistant/System roles or AI-harness metadata), never solely because
+ * a human thread uses `Me:` alongside a person named Claude.
  */
 function filterAssistantConversationTurns(
-  page: { slug: string; type: string },
+  page: { slug: string; type: string; frontmatter?: Record<string, unknown> | null },
   body: string,
   fallbackDate: string | undefined,
 ): {
@@ -258,35 +315,80 @@ function filterAssistantConversationTurns(
   conversationAttribution?: ChronicleEventAttribution;
   lastKeptMessageAt: Date | null;
 } {
-  const parsed = parseConversation(body, { fallbackDate, noPolish: true, noFallback: true });
-  if (parsed.messages.length === 0) {
+  const isConversationShaped = page.type === 'conversation' || page.slug.startsWith('conversations/');
+  if (!isConversationShaped) {
     return { judgeBody: body, assistantOnly: false, excludedAssistantTurns: 0, lastKeptMessageAt: null };
   }
-  const isConversationShaped = page.type === 'conversation' || page.slug.startsWith('conversations/');
-  const hasGenericRole = parsed.messages.some((m) => {
-    const lower = m.speaker.trim().toLowerCase();
-    return GENERIC_ASSISTANT_ROLES.has(lower) || GENERIC_USER_ROLES.has(lower);
-  });
-  const allowNamedAssistants = isConversationShaped || hasGenericRole;
+
+  const lines = body.split('\n');
+  type Span = { kind: 'preamble' | 'section' | 'turn'; speaker?: string; start: number; end: number };
+  const spans: Span[] = [];
+  let current: Span = { kind: 'preamble', start: 0, end: 0 };
+  let fence: { char: '`' | '~'; len: number } | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const trimmed = line.trimStart();
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      const ch = fenceMatch[1]![0] as '`' | '~';
+      const len = fenceMatch[1]!.length;
+      if (!fence) fence = { char: ch, len };
+      else if (fence.char === ch && len >= fence.len && trimmed.slice(len).trim() === '') fence = null;
+      current.end = i + 1;
+      continue;
+    }
+    if (!fence) {
+      const header = matchConversationTurnHeader(line);
+      if (header) {
+        if (current.end > current.start) spans.push(current);
+        current = header.kind === 'turn'
+          ? { kind: 'turn', speaker: header.speaker, start: i, end: i + 1 }
+          : { kind: 'section', start: i, end: i + 1 };
+        continue;
+      }
+    }
+    current.end = i + 1;
+  }
+  if (current.end > current.start) spans.push(current);
+
+  const turns = spans.filter((s): s is Span & { kind: 'turn'; speaker: string } => s.kind === 'turn' && Boolean(s.speaker));
+  if (turns.length === 0) {
+    return { judgeBody: body, assistantOnly: false, excludedAssistantTurns: 0, lastKeptMessageAt: null };
+  }
+
+  const hasExplicitAiRole = turns.some((t) => EXPLICIT_AI_TRANSCRIPT_ROLES.has(t.speaker.trim().toLowerCase()));
+  const allowNamedAssistants = hasExplicitAiRole || isAiTranscriptMetadata(page.frontmatter ?? {});
   const isExcluded = (speaker: string): boolean => {
     const lower = speaker.trim().toLowerCase();
     return GENERIC_ASSISTANT_ROLES.has(lower) || (allowNamedAssistants && isAssistantSpeakerLabel(speaker));
   };
 
-  const kept = parsed.messages.filter((m) => !isExcluded(m.speaker));
-  const excludedAssistantTurns = parsed.messages.length - kept.length;
+  let excludedAssistantTurns = 0;
+  const keptTurnSpeakers: string[] = [];
+  const keptChunks: string[] = [];
+  let nonTurnContent = false;
 
-  let lastKeptMessageAt: Date | null = null;
-  for (const m of kept) {
-    const d = new Date(m.timestamp);
-    if (!Number.isNaN(d.getTime()) && d.getUTCFullYear() > 1970 && (!lastKeptMessageAt || d > lastKeptMessageAt)) {
-      lastKeptMessageAt = d;
+  for (const span of spans) {
+    if (span.kind === 'turn' && span.speaker) {
+      if (isExcluded(span.speaker)) {
+        excludedAssistantTurns++;
+        continue;
+      }
+      keptTurnSpeakers.push(span.speaker.trim());
+      keptChunks.push(lines.slice(span.start, span.end).join('\n'));
+    } else {
+      const text = lines.slice(span.start, span.end).join('\n');
+      if (text.replace(/^#+\s+.*$/gm, '').replace(/^[-*_]{3,}$/gm, '').trim().length > 0) {
+        nonTurnContent = true;
+      }
+      keptChunks.push(text);
     }
   }
 
   let conversationAttribution: ChronicleEventAttribution | undefined;
-  if ((isConversationShaped || excludedAssistantTurns > 0) && kept.length > 0) {
-    const speakers = [...new Set(kept.map((m) => m.speaker.trim()).filter(Boolean))];
+  if (keptTurnSpeakers.length > 0) {
+    const speakers = [...new Set(keptTurnSpeakers.filter(Boolean))];
     if (speakers.length === 1) {
       const only = speakers[0]!;
       conversationAttribution = {
@@ -299,17 +401,25 @@ function filterAssistantConversationTurns(
   }
 
   if (excludedAssistantTurns === 0) {
-    return { judgeBody: body, assistantOnly: false, excludedAssistantTurns: 0, conversationAttribution, lastKeptMessageAt };
+    return {
+      judgeBody: body,
+      assistantOnly: false,
+      excludedAssistantTurns: 0,
+      conversationAttribution,
+      lastKeptMessageAt: lastMessageAt(body, fallbackDate),
+    };
   }
-  if (kept.length === 0) {
+  if (keptTurnSpeakers.length === 0 && !nonTurnContent) {
     return { judgeBody: '', assistantOnly: true, excludedAssistantTurns, lastKeptMessageAt: null };
   }
-  const rendered = kept.map((m) => {
-    const d = new Date(m.timestamp);
-    const hasTs = !Number.isNaN(d.getTime()) && d.getUTCFullYear() > 1970;
-    return hasTs ? `[${m.timestamp}] ${m.speaker}: ${m.text}` : `**${m.speaker}:** ${m.text}`;
-  }).join('\n\n');
-  return { judgeBody: rendered, assistantOnly: false, excludedAssistantTurns, conversationAttribution, lastKeptMessageAt };
+  const judgeBody = keptChunks.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return {
+    judgeBody,
+    assistantOnly: false,
+    excludedAssistantTurns,
+    conversationAttribution,
+    lastKeptMessageAt: lastMessageAt(judgeBody, fallbackDate),
+  };
 }
 
 export function chronicleJudgeContext(page: { slug: string; type: string; title: string; compiled_truth?: string | null;
@@ -374,13 +484,28 @@ export async function runChronicleExtract(
   const snapshot = await engine.readPageSnapshot(opts.slug, { sourceId });
   if (!snapshot) return { slug: opts.slug, status: 'skipped', events_written: 0, reason: 'page_not_found' };
   const ctx = chronicleJudgeContext(snapshot.page);
-  // #7937: a conversation whose parsed turns are all assistant-authored produces no chronicle events without calling the judge.
-  if (ctx.assistantOnly) {
-    return { slug: opts.slug, status: 'no_events', events_written: 0, reason: 'assistant_only_conversation' };
-  }
   // #5523: a managed brain refuses the legacy putPage/projection writers.
   // Claim maintenance authority before judge spend; null when unmanaged.
   const maintenance = await maintenancePreflight(engine, sourceId);
+  // #7937: a conversation whose turns are all assistant-authored produces no chronicle events without calling the judge,
+  // and retires any previously-published events for this depth page via an originIneligible empty generation.
+  if (ctx.assistantOnly) {
+    const pin = await pinDepth(engine, snapshot);
+    const generation = await publishChronicleGeneration(engine, {
+      sourceId,
+      pin,
+      maintenance,
+      decisionRequestId: null,
+      signal: opts.signal,
+      events: [],
+      replaces: true,
+      proof: { kind: 'originIneligible', reason: 'assistant_only_conversation' },
+    });
+    if (generation.superseded) {
+      return { slug: opts.slug, status: 'skipped', events_written: 0, reason: generation.superseded, events_retired: generation.retired.length };
+    }
+    return { slug: opts.slug, status: 'no_events', events_written: 0, events_retired: generation.retired.length, reason: 'assistant_only_conversation' };
+  }
 
   const judge = opts.judge ?? defaultJudge(engine);
   let result: ChronicleJudgeResult;

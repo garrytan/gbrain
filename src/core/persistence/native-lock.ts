@@ -62,11 +62,17 @@ export function nativeLockOsError(cause: unknown): string | undefined {
   return Object.entries(osConstants.errno).find(([, value]) => value === errno)?.[0] ?? `os_error_${errno}`;
 }
 
-const APP_CONTROL_RE = /application control policy|smart app control|code integrity|0x800711c7|\b4551\b/i;
+const APP_CONTROL_RE = /application control policy|smart app control|code integrity|0x800711c7|error(?:\s+code)?\s*[:=]?\s*4551\b|os error 4551\b|\(4551\)/i;
+
+function sanitizeHomePaths(text: string): string {
+  return text
+    .replace(/[A-Za-z]:\\Users\\[^\\\s'"]+/g, '<home>')
+    .replace(/\/(?:Users|home)\/[^/\s'"]+/g, '<home>');
+}
 
 function summarizeAddonLoadCause(cause: unknown): string {
   const raw = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : '';
-  const singleLine = raw.replace(/\s+/g, ' ').trim();
+  const singleLine = sanitizeHomePaths(raw.replace(/\s+/g, ' ').trim());
   return singleLine.length > 220 ? `${singleLine.slice(0, 217)}...` : singleLine;
 }
 

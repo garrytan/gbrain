@@ -1,18 +1,28 @@
 /**
- * #9652: the concept generation adapter. One owner key per source (`concepts:<sourceId>`), kind `concept`.
+ * #9652: the concept generation adapter. One owner key per generated concept (`concept:<slug>`), kind `concept`.
  *
  * `synthesize_concepts` writes active concepts (groups with >= 2 live atoms) through `conceptWriter`
- * (`publishesInPlace: true`); this adapter activates the live concept generation and retires stale generated
- * concepts (`synthesized_by: synthesize_concepts*`, carrying no human-curated sections or fences) whose live
- * atom count fell below threshold. Retirements are versioned, soft-deleted, stamped `retired_by: synthesis-cleanup`,
- * held for `generations.restore_days`, and restorable via `gbrain repair generations --kind concept --mode restore`.
+ * (`publishesInPlace: true`). When a generated concept's live atom count drops below threshold,
+ * `reconcileConceptGeneration` baselines its current identity (if untracked or updated in-place) and
+ * activates an empty successor generation through this adapter, versioning and soft-deleting the concept
+ * (`retired_by: synthesis-cleanup`, held for `generations.restore_days`, restorable via
+ * `gbrain repair generations --kind concept --mode restore`).
  *
- * Human-authored concept pages (lacking `synthesized_by: synthesize_concepts*`) and generated concepts with
- * curated `## Facets` / `## Merged` sections, `## Facts` / `## Takes` fences, timelines, or segmented bodies
- * are never owned by this adapter and never retired.
+ * Per-concept owner keys ensure:
+ *   - `lockKeys` always acquires the concept's page lock BEFORE `readItems` and planning (no concurrent
+ *     edit race with `## Facets` or human curation on unmanaged Postgres).
+ *   - `readInput` and `proofHolds` re-read live atoms, redirects, and spelling folds under lock, so a
+ *     concurrent atom landing during synthesis fences or holds instead of retiring an active concept.
+ *   - Rewriting active concept A never interferes with restoring retired concept B, and first-run
+ *     legacy retirements always carry a baseline predecessor so `--mode restore` works immediately.
+ *
+ * Human-authored concepts, merged archive records (`concepts/_merged/...`), pages with `merged_into`
+ * or human `aliases`, and generated concepts carrying `## Facets` / `## Merged` sections,
+ * `## Facts` / `## Takes` fences, timelines, or segmented bodies are omitted by this adapter and never retired.
  */
 import type { BrainEngine } from '../../engine.ts';
 import { opError } from '../../ops/contract.ts';
+import { digest } from '../../persistence/digest.ts';
 import { retireDerivedPagesInTransaction, type DerivedRetiredBy } from '../../persistence/derived-retirement-hold.ts';
 import { preservedConceptSections } from '../../cycle/concept-sections.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../../facts-fence.ts';
@@ -23,24 +33,26 @@ import { slugifySegment } from '../../sync.ts';
 import { validatePageSlug } from '../../ops/context.ts';
 import type { GenerationAdapter, GenerationKey, InputState } from '../contract.ts';
 import type { EmptySourceProof } from '../proofs.ts';
-import { importPageItem, pageItemRow, preimageIdentity, preimageMarkdown, readPageRows, type PageRowData } from './page.ts';
+import { importPageItem, pageIdentityHash, pageItemRow, preimageIdentity, preimageMarkdown, readPageRows, type PageRowData } from './page.ts';
 
 export const CONCEPT_KIND = 'concept';
 export const CONCEPT_RETIRED_BY: DerivedRetiredBy = 'synthesis-cleanup';
-export const CONCEPT_OWNER_PREFIX = 'concepts:';
-export const CONCEPT_NO_ACTIVE_GROUPS_REASON = 'no_concept_groups_above_threshold';
+export const CONCEPT_OWNER_PREFIX = 'concept:';
+export const CONCEPT_NO_ACTIVE_GROUPS_REASON = 'concept_below_atom_threshold';
 const CONCEPT_MIN_ATOMS = 2;
+const TOP_LEVEL_CONCEPT_SLUG_RE = /^concepts\/[^/]+$/;
 
-export interface ConceptGenerationContext {
-  atomInput: InputState;
-}
+export const conceptOwnerKey = (slug: string): string => `${CONCEPT_OWNER_PREFIX}${slug}`;
 
-export const conceptOwnerKey = (sourceId: string): string => `${CONCEPT_OWNER_PREFIX}${sourceId}`;
-
-function assertKey(key: GenerationKey): void {
-  if (key.ownerKey !== conceptOwnerKey(key.sourceId)) {
-    throw new Error(`not a concept owner key for source ${key.sourceId}: ${key.ownerKey}`);
+export function conceptSlugOf(key: GenerationKey): string {
+  if (!key.ownerKey.startsWith(CONCEPT_OWNER_PREFIX)) {
+    throw new Error(`not a concept owner key: ${key.ownerKey}`);
   }
+  const slug = key.ownerKey.slice(CONCEPT_OWNER_PREFIX.length);
+  if (!TOP_LEVEL_CONCEPT_SLUG_RE.test(slug)) {
+    throw new Error(`concept owner key must name a top-level concepts/<stem> slug: ${key.ownerKey}`);
+  }
+  return slug;
 }
 
 function conceptStemForProof(ref: string): string | null {
@@ -67,17 +79,22 @@ export function hasCuratedConceptContent(row: Pick<PageRowData, 'compiled_truth'
   return false;
 }
 
-/** Whether a page row is an uncurated concept generated by `synthesize_concepts`. */
+/** Whether a page row is a top-level, uncurated concept generated by `synthesize_concepts` (never a human merge/redirect/archive record). */
 export function isOwnedGeneratedConcept(row: PageRowData): boolean {
-  return (
-    row.type === 'concept' &&
-    String(row.frontmatter?.synthesized_by ?? '').startsWith('synthesize_concepts') &&
-    !hasCuratedConceptContent(row)
-  );
+  if (row.type !== 'concept') return false;
+  if (!TOP_LEVEL_CONCEPT_SLUG_RE.test(row.slug)) return false;
+  const fm = row.frontmatter ?? {};
+  if (!String(fm.synthesized_by ?? '').startsWith('synthesize_concepts')) return false;
+  if (fm.merged_into) return false;
+  if (Array.isArray(fm.aliases) && fm.aliases.length > 0) return false;
+  return !hasCuratedConceptContent(row);
 }
 
-/** Rechecks under lock that no owned concept stem in `sourceId` currently has >= 2 live non-imported atoms. */
-async function sourceHasNoQualifyingConceptGroups(engine: BrainEngine, sourceId: string): Promise<boolean> {
+/** Live atom membership and deterministic input pin for one source's concept stems, read directly from the DB. */
+export async function readLiveConceptAtomState(
+  engine: BrainEngine,
+  sourceId: string,
+): Promise<{ counts: Map<string, number>; input: InputState }> {
   const rows = await readPageRows(
     engine,
     sourceId,
@@ -86,60 +103,74 @@ async function sourceHasNoQualifyingConceptGroups(engine: BrainEngine, sourceId:
   );
   const atoms = rows
     .filter((r) => Array.isArray(r.frontmatter?.concepts) && (r.frontmatter!.concepts as unknown[]).length > 0)
-    .map((r) => ({ concept_refs: r.frontmatter!.concepts as string[] }));
-  if (atoms.length === 0) return true;
+    .map((r) => ({
+      slug: r.slug,
+      identity: pageIdentityHash(r),
+      concept_refs: (r.frontmatter!.concepts as unknown[]).map(String),
+    }));
+
+  const counts = new Map<string, number>();
+  if (atoms.length === 0) {
+    return { counts, input: { pin: digest(['concept-atoms-v2', sourceId, []]), size: 0 } };
+  }
 
   const redirects = await loadConceptRedirects(engine, sourceId, conceptStemForProof);
   const afterHuman = atoms.map((atom) => new Set(
     atom.concept_refs.map(conceptStemForProof).filter((s): s is string => s !== null).map((stem) => canonicalConceptStem(stem, redirects)),
   ));
-  const counts = new Map<string, number>();
-  for (const stems of afterHuman) for (const stem of stems) counts.set(stem, (counts.get(stem) ?? 0) + 1);
+  const rawCounts = new Map<string, number>();
+  for (const stems of afterHuman) for (const stem of stems) rawCounts.set(stem, (rawCounts.get(stem) ?? 0) + 1);
   const liveStems = await loadLiveConceptStems(engine, sourceId, conceptStemForProof);
-  addSpellingRedirects(redirects, counts, liveStems);
+  addSpellingRedirects(redirects, rawCounts, liveStems);
 
-  const finalCounts = new Map<string, number>();
-  for (const stems of afterHuman) {
-    const folded = new Set([...stems].map((stem) => canonicalConceptStem(stem, redirects)));
-    for (const stem of folded) finalCounts.set(stem, (finalCounts.get(stem) ?? 0) + 1);
+  const foldedPerAtom: Array<[string, string, string[]]> = [];
+  for (let i = 0; i < atoms.length; i++) {
+    const folded = [...new Set([...afterHuman[i]!].map((stem) => canonicalConceptStem(stem, redirects)))].sort();
+    for (const stem of folded) counts.set(stem, (counts.get(stem) ?? 0) + 1);
+    foldedPerAtom.push([atoms[i]!.slug, atoms[i]!.identity, folded]);
   }
-  const qualifyingSlugs = [...finalCounts.entries()]
-    .filter(([, count]) => count >= CONCEPT_MIN_ATOMS)
-    .map(([stem]) => `concepts/${stem}`);
-  if (qualifyingSlugs.length === 0) return true;
-
-  // A qualifying slug whose existing live page is human-authored or curated is outside this adapter's
-  // ownership; only a missing page or an owned generated concept can still produce an active owned item.
-  const existing = await readPageRows(engine, sourceId, `p.deleted_at IS NULL AND p.slug = ANY($2::text[])`, [qualifyingSlugs]);
-  const bySlug = new Map(existing.map((row) => [row.slug, row]));
-  for (const slug of qualifyingSlugs) {
-    const row = bySlug.get(slug);
-    if (!row || isOwnedGeneratedConcept(row)) return false;
-  }
-  return true;
+  foldedPerAtom.sort((a, b) => a[0].localeCompare(b[0]));
+  return {
+    counts,
+    input: {
+      pin: digest(['concept-atoms-v2', sourceId, foldedPerAtom]),
+      size: atoms.length,
+    },
+  };
 }
 
-export const conceptGenerationAdapter: GenerationAdapter<ConceptGenerationContext> = {
+/** Reads every live owned generated concept row in `sourceId`. */
+export async function readOwnedGeneratedConcepts(engine: BrainEngine, sourceId: string): Promise<PageRowData[]> {
+  const rows = await readPageRows(
+    engine,
+    sourceId,
+    `p.deleted_at IS NULL AND p.type = 'concept' AND COALESCE(p.frontmatter->>'synthesized_by', '') LIKE 'synthesize\_concepts%'`,
+    [],
+  );
+  return rows.filter(isOwnedGeneratedConcept);
+}
+
+export const conceptGenerationAdapter: GenerationAdapter<undefined> = {
   kind: CONCEPT_KIND,
   retiredBy: CONCEPT_RETIRED_BY,
   modelProduced: false,
   publishesInPlace: true,
-  lockKeys: (key, itemKeys) => itemKeys.map((slug) => ({ sourceId: key.sourceId, slug })),
-  async readInput(_engine, key, context) {
-    assertKey(key);
-    return context?.atomInput ?? null;
+  // Always include the owner concept slug so unmanaged Postgres acquires the page lock BEFORE readItems and planning (D7).
+  lockKeys: (key, itemKeys) => {
+    const slugs = [...new Set([conceptSlugOf(key), ...itemKeys])].sort();
+    return slugs.map((slug) => ({ sourceId: key.sourceId, slug }));
+  },
+  async readInput(engine, key) {
+    conceptSlugOf(key);
+    return (await readLiveConceptAtomState(engine, key.sourceId)).input;
   },
   async readItems(engine, key, itemKeys) {
-    assertKey(key);
-    const rows = await readPageRows(
-      engine,
-      key.sourceId,
-      `p.slug = ANY($2::text[]) OR (p.deleted_at IS NULL AND p.type = 'concept' AND COALESCE(p.frontmatter->>'synthesized_by', '') LIKE 'synthesize\_concepts%')`,
-      [[...new Set(itemKeys)]],
-    );
+    const slug = conceptSlugOf(key);
+    const wanted = [...new Set([slug, ...itemKeys])];
+    const rows = await readPageRows(engine, key.sourceId, `p.slug = ANY($2::text[])`, [wanted]);
     const out = new Map<string, ReturnType<typeof pageItemRow>>();
     for (const row of rows) {
-      if (!isOwnedGeneratedConcept(row)) continue;
+      if (row.slug !== slug || !isOwnedGeneratedConcept(row)) continue;
       if (row.deleted) {
         const stamp = row.frontmatter?.retired_by;
         if (stamp !== CONCEPT_RETIRED_BY && stamp !== 'generation-restore') continue;
@@ -148,8 +179,6 @@ export const conceptGenerationAdapter: GenerationAdapter<ConceptGenerationContex
     }
     return out;
   },
-  // Pre-ledger generated concepts (written before concept generation tracking) carry `synthesized_by: synthesize_concepts*`
-  // and passed `isOwnedGeneratedConcept` (uncurated, inline); adopting them lets the first post-upgrade run retire stale ones.
   legacyEvidence: async (_engine, _key, rows) => new Set(rows.filter((row) => row.owned && row.live && !row.segmented).map((row) => row.key)),
   async publishItems(_tx, key, items) {
     throw opError(
@@ -163,8 +192,10 @@ export const conceptGenerationAdapter: GenerationAdapter<ConceptGenerationContex
   restoreItem: (tx, key, itemKey, preimage) => importPageItem(tx, key.sourceId, itemKey, preimageMarkdown(preimage)),
   preimageIdentity,
   async proofHolds(engine, key, proof: EmptySourceProof) {
-    assertKey(key);
+    const slug = conceptSlugOf(key);
     if (proof.kind !== 'originIneligible' || proof.reason !== CONCEPT_NO_ACTIVE_GROUPS_REASON) return false;
-    return sourceHasNoQualifyingConceptGroups(engine, key.sourceId);
+    const stem = slug.slice('concepts/'.length);
+    const { counts } = await readLiveConceptAtomState(engine, key.sourceId);
+    return (counts.get(stem) ?? 0) < CONCEPT_MIN_ATOMS;
   },
 };

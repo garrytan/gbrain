@@ -172,7 +172,7 @@ function filtered(member: Member, skills: SkillDeliveryEntry[], opsByName: Reado
     const surfaceUnservableOnly =
       policyApproved &&
       unavailable.length > 0 &&
-      unavailable.every(r => isSurfaceUnservableRequirement(r, opsByName));
+      unavailable.every(r => requirement.capabilities.includes(r) && isSurfaceUnservableRequirement(r, opsByName));
     blocked.push({ ...skill, block_reason: surfaceUnservableOnly ? 'surface_unservable' : 'requirements_changed' });
   }
   return { accepted, blocked };

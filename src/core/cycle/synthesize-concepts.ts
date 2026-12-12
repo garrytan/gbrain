@@ -41,7 +41,7 @@ import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-
 import { addSpellingRedirects, canonicalConceptStem, loadConceptRedirects, loadLiveConceptStems } from './concept-redirects.ts';
 import { conceptProvenanceCovers, conceptPublicationHold, conceptPublishesDatabaseOnly, stripFenceSections } from './concept-publication.ts';
 import { conceptWriter, type ConceptWrite } from './concept-writes.ts';
-import { emptyConceptPhaseResult, reconcileConceptGeneration } from './concept-retirement.ts';
+import { emptyConceptPhaseResult, isVerifiedConceptCleanupRetirement, reconcileConceptGeneration } from './concept-retirement.ts';
 import { heldConceptRebuild, keptReason, submitHeldConceptPurge, type ConceptRebuild, type RebuildKept } from '../persistence/concept-rebuild.ts';
 import { readPhaseConfigNumber, SYNTHESIZE_CONCEPTS_BUDGET_KEY, SYNTHESIZE_CONCEPTS_DEFAULT_BUDGET_USD } from './phase-config-values.ts';
 import { ConceptRetryBound, MAX_CONCEPT_ATTEMPTS } from './concept-retry-bound.ts';
@@ -228,11 +228,12 @@ export async function runPhaseSynthesizeConcepts(
     }
   }
 
-  const emptyInput = { engine, sourceId: opts.sourceId ?? 'default', brainDir: opts.brainDir, dryRun: opts.dryRun ?? false, complete: !atomQueryFailed && !opts.signal?.aborted, syntheticAtoms: opts._atoms !== undefined, atoms };
+  const emptyInput = { engine, sourceId: opts.sourceId ?? 'default', brainDir: opts.brainDir, dryRun: opts.dryRun ?? false, complete: !atomQueryFailed && !opts.signal?.aborted, syntheticAtoms: opts._atoms !== undefined, atomsSeen: atoms.length };
   if (atoms.length === 0) return emptyConceptPhaseResult(emptyInput, { phase: 'synthesize_concepts', status: 'skipped', duration_ms: 0, summary: 'synthesize_concepts: no atoms with concept refs', details: { reason: 'no_atoms' } });
 
   // 2. Group atoms by concept stem (#6161 human redirects, then #5965 spelling folds; see resolveAtomConceptStems); one atom counts once per concept.
-  const { atomStems, foldedSpellings } = await resolveAtomConceptStems(engine, opts.sourceId ?? 'default', atoms);
+  const { atomStems, foldedSpellings, lookupsComplete } = await resolveAtomConceptStems(engine, opts.sourceId ?? 'default', atoms);
+  emptyInput.complete = emptyInput.complete && lookupsComplete;
   const groups = new Map<string, { slugs: string[]; titles: string[]; bodies: string[]; revisions: Array<string | undefined>; visibilities: Visibility[] }>();
   for (const [i, atom] of atoms.entries()) {
     for (const conceptSlug of atomStems[i]!) {
@@ -382,8 +383,9 @@ export async function runPhaseSynthesizeConcepts(
     // #6161: a deleted concept is never resurrected, except (#9653) one hidden only by an input purge and carrying nothing
     // stated: after the model call its tombstone is purged and a fresh page written from the current members (concept-rebuild.ts).
     const rebuild = existingSnapshot?.page.deleted_at ? await conceptRebuildFor(engine, src, existingSnapshot, group, !!opts.dryRun, rebuildKept) : null;
-    if (existingSnapshot?.page.deleted_at && !rebuild) { skippedDeleted.push(conceptSlug); continue; }
-    const existing = rebuild ? null : existingSnapshot?.page ?? null;
+    const reviveRetired = existingSnapshot?.page.deleted_at && !rebuild ? await isVerifiedConceptCleanupRetirement(engine, src, existingSnapshot) : false;
+    if (existingSnapshot?.page.deleted_at && !rebuild && !reviveRetired) { skippedDeleted.push(conceptSlug); continue; }
+    const existing = rebuild || reviveRetired ? null : existingSnapshot?.page ?? null;
     if (existing && !String(existing.frontmatter?.synthesized_by ?? '').startsWith('synthesize_concepts')) {
       skippedHumanOwned.push(conceptSlug);
       continue;
@@ -681,14 +683,15 @@ export async function runPhaseSynthesizeConcepts(
  * spellings are left apart). The folds are reported, never written.
  */
 async function resolveAtomConceptStems(engine: BrainEngine, sourceId: string, atoms: Array<{ concept_refs: string[] }>):
-  Promise<{ atomStems: Set<string>[]; foldedSpellings: Array<{ from: string; to: string }> }> {
-  const redirects = await loadConceptRedirects(engine, sourceId, conceptStemFor).catch(() => new Map<string, string>());
+  Promise<{ atomStems: Set<string>[]; foldedSpellings: Array<{ from: string; to: string }>; lookupsComplete: boolean }> {
+  let lookupsComplete = true;
+  const redirects = await loadConceptRedirects(engine, sourceId, conceptStemFor).catch(() => { lookupsComplete = false; return new Map<string, string>(); });
   const afterHumanHop = atoms.map((atom) => new Set(atom.concept_refs.map(conceptStemFor).filter((s): s is string => s !== null).map((stem) => canonicalConceptStem(stem, redirects))));
   const atomCounts = new Map<string, number>();
   for (const stems of afterHumanHop) for (const stem of stems) atomCounts.set(stem, (atomCounts.get(stem) ?? 0) + 1);
-  const liveStems = await loadLiveConceptStems(engine, sourceId, conceptStemFor).catch(() => new Set<string>());
+  const liveStems = await loadLiveConceptStems(engine, sourceId, conceptStemFor).catch(() => { lookupsComplete = false; return new Set<string>(); });
   const foldedSpellings = addSpellingRedirects(redirects, atomCounts, liveStems);
-  return { atomStems: afterHumanHop.map((stems) => new Set([...stems].map((stem) => canonicalConceptStem(stem, redirects)))), foldedSpellings };
+  return { atomStems: afterHumanHop.map((stems) => new Set([...stems].map((stem) => canonicalConceptStem(stem, redirects)))), foldedSpellings, lookupsComplete };
 }
 
 /**

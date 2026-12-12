@@ -40,17 +40,56 @@ describe('#7937 deterministic chronicle assistant-turn exclusion and attribution
     expect(ctx.conversationAttribution).toMatchObject({ attributedTo: 'user', speaker: 'User' });
   });
 
-  test('does not strip a human attendee named Claude in a meetings/ transcript', () => {
-    const body = `**Claude:** We finalized the Q3 budget with bob-example.\n\n**bob-example:** Confirmed and sent the sheet.\n`;
+  test('never filters meetings/ pages even with AI:, System:, or **Me:**/**Claude:** lines', () => {
+    const meetingWithAiLine = [
+      'Attendees: alice-example, bob-example',
+      '',
+      '- Alice agreed to lead the Series A on 2026-04-28.',
+      'AI: we agreed to pilot the new workflow next month.',
+      'System: Recording started.',
+      '',
+      '**Me:** Let us review the roadmap.',
+      '**Claude:** We finalized the Q3 budget with bob-example.',
+    ].join('\n');
     const ctx = chronicleJudgeContext({
       slug: 'meetings/q3-budget',
       type: 'meeting',
       title: 'Q3 Budget Meeting',
-      compiled_truth: body,
+      compiled_truth: meetingWithAiLine,
       frontmatter: { date: DAY, attendees: ['people/claude-example', 'people/bob-example'] },
     });
-    expect(ctx.input.body).toContain('finalized the Q3 budget');
-    expect(ctx.excludedAssistantTurns ?? 0).toBe(0);
+    expect(ctx.assistantOnly).toBe(false);
+    expect(ctx.excludedAssistantTurns).toBe(0);
+    expect(ctx.input.body).toBe(meetingWithAiLine);
+  });
+
+  test('preserves ## Summary and never expands body length on filtered conversations, and keeps human Claude in non-AI threads', () => {
+    const convWithSummary = `## Summary\n\nKey decision recorded here.\n\n## User\n\n${REAL_USER_EVENT}\n\n## Assistant\n\n${STALE_ASSISTANT_CLAIM}\n`;
+    const ctx = chronicleJudgeContext({
+      slug: 'conversations/with-summary',
+      type: 'conversation',
+      title: 'Summary Chat',
+      compiled_truth: convWithSummary,
+      frontmatter: { date: DAY },
+    });
+    expect(ctx.assistantOnly).toBe(false);
+    expect(ctx.excludedAssistantTurns).toBe(1);
+    expect(ctx.input.body).toContain('Key decision recorded here.');
+    expect(ctx.input.body).toContain(REAL_USER_EVENT);
+    expect(ctx.input.body).not.toContain(STALE_ASSISTANT_CLAIM);
+    expect(ctx.input.body.length).toBeLessThanOrEqual(convWithSummary.length);
+
+    // Multi-person human conversation thread using **Me:** and **Claude:** without AI metadata keeps Claude
+    const humanThread = `**Me:** Did you sign off on the contract?\n\n**Claude:** Yes, signed and sent today.\n`;
+    const humanCtx = chronicleJudgeContext({
+      slug: 'conversations/imessage-claude',
+      type: 'conversation',
+      title: 'Chat with Claude',
+      compiled_truth: humanThread,
+      frontmatter: { date: DAY, source_kind: 'imessage' },
+    });
+    expect(humanCtx.excludedAssistantTurns).toBe(0);
+    expect(humanCtx.input.body).toContain('Yes, signed and sent today.');
   });
 
   for (const kind of testBackends()) {
@@ -102,6 +141,27 @@ describe('#7937 deterministic chronicle assistant-turn exclusion and attribution
         expect(onlyRes.status).toBe('no_events');
         expect(onlyRes.events_written).toBe(0);
         expect(calls).toBe(0);
+
+        // 3. Re-extracting a previously-extracted conversation that becomes assistant-only retires its prior events without calling the judge
+        await importFromContent(
+          engine,
+          'conversations/mixed-7937',
+          `---\ntype: conversation\ntitle: Mixed Chat\ndate: ${DAY}\n---\n\n## Assistant\n\n${STALE_ASSISTANT_CLAIM}\n`,
+          { noEmbed: true },
+        );
+        let retireCalls = 0;
+        const retireRes = await runChronicleExtract(engine, {
+          slug: 'conversations/mixed-7937',
+          judge: async () => { retireCalls++; return { events: [] }; },
+        });
+        expect(retireRes.status).toBe('no_events');
+        expect(retireRes.reason).toBe('assistant_only_conversation');
+        expect(retireRes.events_retired).toBe(1);
+        expect(retireCalls).toBe(0);
+        const remaining = await engine.executeRaw<{ slug: string }>(
+          "SELECT slug FROM pages WHERE source_id='default' AND type='event' AND deleted_at IS NULL AND frontmatter->'event'->>'depth' = 'conversations/mixed-7937'",
+        );
+        expect(remaining).toHaveLength(0);
       } finally {
         await close();
       }

@@ -213,5 +213,89 @@ for (const kind of testBackends()) {
         await close();
       }
     }, 60_000);
+
+    test('preserves _merged archives and aliases, restores first-run legacy retirements & after sibling rewrite, regenerates re-qualified concepts, and skips on incomplete runs', async () => {
+      const { engine, close } = await openBackend(kind);
+      try {
+        // Pre-upgrade legacy generated concept (no derived_generations row) + _merged archive + aliased concept
+        await importFromContent(
+          engine,
+          'concepts/legacy-preupgrade',
+          '---\ntype: concept\ntitle: Legacy Preupgrade\nsynthesized_by: synthesize_concepts-v0.41\nvisibility: world\n---\n\nLegacy body.\n',
+          { noEmbed: true },
+        );
+        await importFromContent(
+          engine,
+          'concepts/_merged/c/merged-old',
+          '---\ntype: concept\ntitle: Merged Old\nsynthesized_by: synthesize_concepts-v0.41\nmerged_into: concepts/sibling-a\nvisibility: world\n---\n\nMerged redirect.\n',
+          { noEmbed: true },
+        );
+        await importFromContent(
+          engine,
+          'concepts/aliased-keep',
+          '---\ntype: concept\ntitle: Aliased Keep\nsynthesized_by: synthesize_concepts-v0.41\naliases:\n  - old-alias\nvisibility: world\n---\n\nHuman merged canonical.\n',
+          { noEmbed: true },
+        );
+        await importFromContent(engine, 'atoms/sa-1', atomMd('SA 1', ['sibling-a'], 'Sibling A one.'), { noEmbed: true });
+        await importFromContent(engine, 'atoms/sa-2', atomMd('SA 2', ['sibling-a'], 'Sibling A two.'), { noEmbed: true });
+        await importFromContent(engine, 'atoms/sb-1', atomMd('SB 1', ['sibling-b'], 'Sibling B one.'), { noEmbed: true });
+        await importFromContent(engine, 'atoms/sb-2', atomMd('SB 2', ['sibling-b'], 'Sibling B two.'), { noEmbed: true });
+
+        // Guard: dryRun and aborted signal and _atoms seam retire NOTHING
+        const dry = await runPhaseSynthesizeConcepts(engine, { dryRun: true });
+        expect(dry.details?.concepts_retired ?? []).toEqual([]);
+        expect(await engine.getPage('concepts/legacy-preupgrade')).not.toBeNull();
+
+        const synthSeam = await runPhaseSynthesizeConcepts(engine, {
+          _atoms: [{ slug: 'atoms/sa-1', title: 'SA 1', body: 'x', concept_refs: ['sibling-a'] }],
+        });
+        expect(synthSeam.details?.concepts_retired ?? []).toEqual([]);
+        expect(await engine.getPage('concepts/legacy-preupgrade')).not.toBeNull();
+
+        const ac = new AbortController();
+        ac.abort();
+        await expect(runPhaseSynthesizeConcepts(engine, { signal: ac.signal })).rejects.toThrow();
+        expect(await engine.getPage('concepts/legacy-preupgrade')).not.toBeNull();
+
+        // First real run: creates sibling-a & sibling-b, retires legacy-preupgrade (first-run legacy!), preserves _merged & aliased-keep
+        const r1 = await runPhaseSynthesizeConcepts(engine);
+        expect(r1.status).toBe('ok');
+        expect(r1.details?.concepts_retired).toEqual(['concepts/legacy-preupgrade']);
+        expect(await engine.getPage('concepts/legacy-preupgrade')).toBeNull();
+        expect(await engine.getPage('concepts/_merged/c/merged-old')).not.toBeNull();
+        expect(await engine.getPage('concepts/aliased-keep')).not.toBeNull();
+
+        // First-run legacy retirement MUST be restorable via repair generations --kind concept --mode restore
+        const restoredLegacy = await restoreConceptGeneration(engine);
+        expect(restoredLegacy.length).toBeGreaterThan(0);
+        expect(await engine.getPage('concepts/legacy-preupgrade')).not.toBeNull();
+
+        // Now rewrite sibling-a in-place (add 3rd atom) while dropping sibling-b below threshold
+        await importFromContent(engine, 'atoms/sa-3', atomMd('SA 3', ['sibling-a'], 'Sibling A three.'), { noEmbed: true });
+        await retireDerivedPages(engine, 'default', ['atoms/sb-2'], 'extract-atoms');
+
+        const r2 = await runPhaseSynthesizeConcepts(engine);
+        expect(r2.status).toBe('ok');
+        expect((r2.details?.concepts_retired as string[]).sort()).toEqual(['concepts/legacy-preupgrade', 'concepts/sibling-b']);
+        expect(await engine.getPage('concepts/sibling-b')).toBeNull();
+
+        // Restoring sibling-b works cleanly despite sibling-a being rewritten in-place!
+        const restoredB = await restoreConceptGeneration(engine);
+        expect(restoredB.length).toBeGreaterThan(0);
+        expect(await engine.getPage('concepts/sibling-b')).not.toBeNull();
+
+        // Retire sibling-b again, then re-qualify it with a new 2nd atom -> must regenerate cleanly!
+        const r3 = await runPhaseSynthesizeConcepts(engine);
+        expect((r3.details?.concepts_retired as string[])).toContain('concepts/sibling-b');
+        expect(await engine.getPage('concepts/sibling-b')).toBeNull();
+
+        await importFromContent(engine, 'atoms/sb-3', atomMd('SB 3', ['sibling-b'], 'Sibling B returns.'), { noEmbed: true });
+        const r4 = await runPhaseSynthesizeConcepts(engine);
+        expect(r4.status).toBe('ok');
+        expect(await engine.getPage('concepts/sibling-b')).not.toBeNull();
+      } finally {
+        await close();
+      }
+    }, 90_000);
   });
 }

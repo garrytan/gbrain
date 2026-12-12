@@ -101,7 +101,7 @@ export function ownsEventPage(
 export const CHRONICLE_EVENT_KIND = 'chronicle_event';
 export const CHRONICLE_RETIRED_BY = 'life-chronicle';
 /** Ineligibility reasons that retire a depth page's events with no model call (chronicle/ledger.ts RETIRE_REASONS). */
-export const CHRONICLE_INELIGIBLE_REASONS = ['not_chronicle_shaped', 'dream_generated', 'too_short', 'retired_page'] as const;
+export const CHRONICLE_INELIGIBLE_REASONS = ['not_chronicle_shaped', 'dream_generated', 'too_short', 'retired_page', 'assistant_only_conversation'] as const;
 
 /** The judged depth page; publication re-checks every field. */
 export interface ChronicleDepthPin {
@@ -355,6 +355,10 @@ export const chronicleEventAdapter: GenerationAdapter<ChronicleGenerationContext
     if (proof.kind !== 'originIneligible' || !(CHRONICLE_INELIGIBLE_REASONS as readonly string[]).includes(proof.reason)) return false;
     const snapshot = await engine.readPageSnapshot(depthOf(key), { sourceId: key.sourceId });
     if (!snapshot?.page.content_hash) return false;
+    if (proof.reason === 'assistant_only_conversation') {
+      const { chronicleJudgeContext } = await import('../../chronicle/extract-events.ts');
+      return chronicleJudgeContext(snapshot.page).assistantOnly === true;
+    }
     const { CHRONICLE_EXTRACTOR_VERSION } = await import('../../chronicle/contract.ts');
     const rows = await engine.executeRaw('SELECT 1 FROM chronicle_page_state WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state=$5 AND reason=$6',
       [key.sourceId, Number(snapshot.page.id), snapshot.page.content_hash, CHRONICLE_EXTRACTOR_VERSION, 'skipped', proof.reason]);

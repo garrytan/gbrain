@@ -53,4 +53,15 @@ describe('#10967 Pt 1 native lock error clarity', () => {
     expect(msg).toContain('Cannot find module');
     expect(msg).toMatch(/reinstall this GBrain version/i);
   });
+
+  test('does not misclassify bare 4551 in paths as Application Control and redacts user home directories', () => {
+    const cause = Object.assign(
+      new Error('Failed to load C:\\Users\\alice\\build-4551\\gbrain-lock.node: missing VCRUNTIME140.dll'),
+      { code: 'ERR_DLOPEN_FAILED' },
+    );
+    const msg = nativeLock.formatNativeLockLoadError(cause, 'win32-x64-msvc', 'win32');
+    expect(msg).not.toContain('reinstalling will not fix it');
+    expect(msg).not.toContain('C:\\Users\\alice');
+    expect(msg).toContain('<home>');
+  });
 });

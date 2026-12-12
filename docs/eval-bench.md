@@ -1329,7 +1329,9 @@ direct`, 512-token budget) with a probe-specific directness instruction
 — omitting retrieval-session provenance preambles, superseded history, itemized
 lists, and scope disclaimers unless requested or genuinely uncertain — and
 passes each fixture's `question_date` to the batch judges so relative dates are
-evaluated against the question date rather than today's clock (#6627, #7501). Standalone `gbrain eval longmemeval` runs keep the frozen baseline
+evaluated against the question date rather than today's clock (#6627, #7501;
+`buildRow` and `eval cross-modal --batch` also forward `question_date` when a
+dataset row includes it). Standalone `gbrain eval longmemeval` runs keep the frozen baseline
 prompts and
 the notes default. A PASS says the retrieval-plus-answer
 pipeline and the judges work end to end tonight; it says nothing about the

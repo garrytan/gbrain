@@ -2,27 +2,37 @@
  * #9652: retire stale generated concepts whose live atom count dropped below TIER_T3_MIN (2).
  *
  * Runs at the end of a complete `synthesize_concepts` pass (unmanaged or managed) through the
- * `concept` generation adapter (`src/core/generations/adapters/concepts.ts`):
- *   - Active concepts (>= 2 live atoms) are recorded as live items in the generation.
- *   - Generated concepts (`synthesized_by: synthesize_concepts*`, no curated sections/fences)
- *     no longer in the active set are versioned, soft-deleted, and stamped `retired_by: synthesis-cleanup`.
- *   - Human-authored concepts and generated concepts with curated sections/fences are never touched.
+ * per-concept `concept` generation adapter (`src/core/generations/adapters/concepts.ts`,
+ * owner key `concept:<slug>`):
+ *   - For each live owned generated concept not in `activeConceptSlugs`:
+ *     1. Ensures the live generation ledger records the concept's current identity hash (establishing
+ *        a baseline generation when pre-upgrade or rewritten in-place) so `gbrain repair generations
+ *        --kind concept --mode restore` always has a matching predecessor preimage.
+ *     2. Activates an empty successor generation bound to the live DB atom pin and
+ *        `originIneligible` proof, versioning and soft-deleting the concept (`retired_by:
+ *        synthesis-cleanup`).
+ *   - Human-authored concepts, `concepts/_merged/...`, `merged_into`/`aliases` records, and
+ *     concepts with curated sections/fences are omitted by the adapter and never touched.
  *   - On unmanaged brains with `cycle.synthesize_concepts.write_through`, retired files are removed
  *     through the phase's write-through hook so sync cannot resurrect them.
  */
 import type { BrainEngine } from '../engine.ts';
-import { digest } from '../persistence/digest.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
+import { OperationError } from '../ops/contract.ts';
 import { maintenancePreflight, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
-import type { ProposedItem } from '../generations/contract.ts';
-import { publishGeneration, type PublishRequest } from '../generations/publish.ts';
+import type { InputState, ProposedItem } from '../generations/contract.ts';
+import { publishGeneration, readLiveGeneration, type PublishRequest } from '../generations/publish.ts';
 import { planManagedGeneration } from '../generations/managed.ts';
 import { admitInPlaceGeneration, resumeRetireMembers } from '../generations/managed-retire.ts';
+import { pageIdentityHash } from '../generations/adapters/page.ts';
 import {
   CONCEPT_KIND,
   CONCEPT_NO_ACTIVE_GROUPS_REASON,
+  CONCEPT_RETIRED_BY,
   conceptGenerationAdapter,
   conceptOwnerKey,
-  type ConceptGenerationContext,
+  readLiveConceptAtomState,
+  readOwnedGeneratedConcepts,
 } from '../generations/adapters/concepts.ts';
 import { derivedWriteThrough, reportDerivedWriteThrough, type DerivedWriteThrough } from './derived-write-through.ts';
 import type { PhaseResult } from '../cycle.ts';
@@ -32,12 +42,10 @@ export interface ConceptRetirementInput {
   sourceId: string;
   brainDir?: string;
   dryRun: boolean;
-  /** True when the run evaluated all live atoms without a query failure or whole-run abort. */
+  /** True when the run evaluated all live atoms and redirects without query failure or whole-run abort. */
   complete: boolean;
   /** True when atoms came from the synthetic `_atoms` test seam (skip DB retirement). */
   syntheticAtoms: boolean;
-  /** Live atoms observed during this run (for deterministic input pin). */
-  atoms: ReadonlyArray<{ slug: string; revision?: string; concept_refs: readonly string[] }>;
   /** Full slugs (`concepts/<stem>`) that met the >= 2 live atom threshold this run. */
   activeConceptSlugs: readonly string[];
   /** Existing maintenance authority if already resolved; undefined triggers lazy preflight only when stale concepts exist. */
@@ -52,30 +60,61 @@ export interface ConceptRetirementOutcome {
   conceptFiles: DerivedWriteThrough | null;
 }
 
+/**
+ * True when `snapshot` is a soft-deleted concept retired by this adapter (`retired_by: synthesis-cleanup`
+ * with a live empty `concept` generation on the ledger), so a later run whose live atoms returned to >= 2
+ * may regenerate it without ever reviving human-deleted concepts (#6161, #9652).
+ */
+export async function isVerifiedConceptCleanupRetirement(
+  engine: BrainEngine,
+  sourceId: string,
+  snapshot: PageSnapshot | null | undefined,
+): Promise<boolean> {
+  if (!snapshot?.page.deleted_at) return false;
+  if (snapshot.page.frontmatter?.retired_by !== CONCEPT_RETIRED_BY) return false;
+  if (!/^concepts\/[^/]+$/.test(snapshot.page.slug)) return false;
+  const live = await readLiveGeneration(engine, {
+    kind: CONCEPT_KIND,
+    sourceId,
+    ownerKey: conceptOwnerKey(snapshot.page.slug),
+  });
+  return live !== null && live.items.size === 0;
+}
+
+async function publishOne(
+  engine: BrainEngine,
+  maintenance: MaintenanceAuthority | null,
+  request: PublishRequest<undefined>,
+): Promise<{ retired: string[]; held?: string; fenced?: boolean }> {
+  try {
+    if (maintenance) {
+      const plan = await planManagedGeneration(engine, conceptGenerationAdapter, request);
+      if (plan.kind === 'held') return { retired: [], held: plan.outcome.reason };
+      if (plan.kind === 'unchanged') return { retired: [] };
+      await admitInPlaceGeneration(engine, maintenance, plan);
+      return { retired: plan.members.filter((m) => m.action === 'retire').map((m) => m.slug) };
+    }
+    const outcome = await publishGeneration(engine, conceptGenerationAdapter, request);
+    if (outcome.state === 'held') return { retired: [], held: outcome.reason };
+    if (outcome.state === 'unchanged') return { retired: [] };
+    return { retired: outcome.retired };
+  } catch (err) {
+    if (err instanceof OperationError && (err.code === 'generation_fenced' || err.code === 'generation_live_conflict')) {
+      return { retired: [], fenced: true };
+    }
+    throw err;
+  }
+}
+
 export async function reconcileConceptGeneration(input: ConceptRetirementInput): Promise<ConceptRetirementOutcome> {
   const { engine, sourceId, dryRun, complete, syntheticAtoms, activeConceptSlugs } = input;
   let conceptFiles = input.conceptFiles ?? null;
   if (dryRun || !complete || syntheticAtoms) return { retired: [], conceptFiles };
 
-  const activeSet = [...new Set(activeConceptSlugs)].sort();
-  const key = { kind: CONCEPT_KIND, sourceId, ownerKey: conceptOwnerKey(sourceId) };
-  const atomPin = digest([
-    'concept-atoms-v1',
-    [...input.atoms]
-      .map((a) => [a.slug, a.revision ?? '', [...a.concept_refs].sort()])
-      .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
-  ]);
-  const context: ConceptGenerationContext = { atomInput: { pin: atomPin, size: input.atoms.length } };
-  const rows = await conceptGenerationAdapter.readItems(engine, key, activeSet, context);
-  const items: ProposedItem[] = activeSet.flatMap((slug) => {
-    const row = rows.get(slug);
-    return row?.live && row.owned ? [{ key: slug, content: '', identityHash: row.identityHash }] : [];
-  });
-
-  // Fast path: when no owned live concepts exist in this source (neither active nor stale),
-  // avoid opening maintenance preflight or writing an empty generation row on an untouched brain.
-  const anyOwnedLive = [...rows.values()].some((row) => row.live && row.owned);
-  if (items.length === 0 && !anyOwnedLive) return { retired: [], conceptFiles };
+  const activeSet = new Set(activeConceptSlugs);
+  const owned = await readOwnedGeneratedConcepts(engine, sourceId);
+  const stale = owned.filter((row) => !activeSet.has(row.slug));
+  if (stale.length === 0) return { retired: [], conceptFiles };
 
   const maintenance = input.maintenance !== undefined
     ? input.maintenance
@@ -85,39 +124,66 @@ export async function reconcileConceptGeneration(input: ConceptRetirementInput):
     await resumeRetireMembers(engine, maintenance, CONCEPT_KIND);
   }
 
-  const request: PublishRequest<ConceptGenerationContext> = {
-    key,
-    items,
-    input: context.atomInput,
-    context,
-    ...(items.length === 0 ? { proof: { kind: 'originIneligible', reason: CONCEPT_NO_ACTIVE_GROUPS_REASON } } : {}),
-  };
-
-  let retired: string[] = [];
-  if (maintenance) {
-    const plan = await planManagedGeneration(engine, conceptGenerationAdapter, request);
-    if (plan.kind === 'held') return { retired: [], held: plan.outcome.reason, conceptFiles };
-    if (plan.kind === 'unchanged') return { retired: [], conceptFiles };
-    await admitInPlaceGeneration(engine, maintenance, plan);
-    retired = plan.members.filter((m) => m.action === 'retire').map((m) => m.slug);
-  } else {
-    const outcome = await publishGeneration(engine, conceptGenerationAdapter, request);
-    if (outcome.state === 'held') return { retired: [], held: outcome.reason, conceptFiles };
-    if (outcome.state === 'unchanged') return { retired: [], conceptFiles };
-    retired = outcome.retired;
-    if (retired.length > 0) {
-      if (input.conceptFiles === undefined) {
-        conceptFiles = await derivedWriteThrough(engine, 'synthesize_concepts', sourceId, { managed: false, dryRun: false });
-      }
-      if (conceptFiles) await conceptFiles.write([], retired);
-    }
+  let atomInput: InputState;
+  try {
+    atomInput = (await readLiveConceptAtomState(engine, sourceId)).input;
+  } catch {
+    // Fail closed if re-reading live atoms/redirects fails; never retire concepts on partial state.
+    return { retired: [], conceptFiles };
   }
-  return { retired, conceptFiles };
+
+  const retired: string[] = [];
+  let held: string | undefined;
+
+  for (const row of stale) {
+    const key = { kind: CONCEPT_KIND, sourceId, ownerKey: conceptOwnerKey(row.slug) };
+    const identityHash = pageIdentityHash(row);
+    const live = await readLiveGeneration(engine, key);
+
+    // Ensure the live generation records this exact pre-retirement identity so `repair generations
+    // --kind concept --mode restore` always has a matching predecessor preimage (even on first-run
+    // legacy concepts or concepts rewritten in-place before retiring).
+    if (!live || live.items.get(row.slug) !== identityHash) {
+      const baselineItems: ProposedItem[] = [{ key: row.slug, content: '', identityHash }];
+      const baseRes = await publishOne(engine, maintenance, {
+        key,
+        items: baselineItems,
+        input: atomInput,
+        expectedGeneration: live?.generation ?? 0,
+      });
+      if (baseRes.fenced || baseRes.held) {
+        if (baseRes.held && !held) held = baseRes.held;
+        continue;
+      }
+    }
+
+    const afterBase = await readLiveGeneration(engine, key);
+    if (!afterBase || afterBase.items.get(row.slug) !== identityHash) continue;
+
+    const retireRes = await publishOne(engine, maintenance, {
+      key,
+      items: [],
+      input: atomInput,
+      expectedGeneration: afterBase.generation,
+      proof: { kind: 'originIneligible', reason: CONCEPT_NO_ACTIVE_GROUPS_REASON },
+    });
+    if (retireRes.held && !held) held = retireRes.held;
+    if (retireRes.retired.length > 0) retired.push(...retireRes.retired);
+  }
+
+  if (!maintenance && retired.length > 0) {
+    if (input.conceptFiles === undefined) {
+      conceptFiles = await derivedWriteThrough(engine, 'synthesize_concepts', sourceId, { managed: false, dryRun: false });
+    }
+    if (conceptFiles) await conceptFiles.write([], retired);
+  }
+
+  return { retired: retired.sort(), ...(held ? { held } : {}), conceptFiles };
 }
 
 /** Runs stale-concept retirement when no qualifying atom groups exist, returning either the retirement result or the skipped fallback. */
 export async function emptyConceptPhaseResult(
-  input: Omit<ConceptRetirementInput, 'activeConceptSlugs'>,
+  input: Omit<ConceptRetirementInput, 'activeConceptSlugs'> & { atomsSeen: number },
   skipped: PhaseResult,
 ): Promise<PhaseResult> {
   const cleanup = await reconcileConceptGeneration({ ...input, activeConceptSlugs: [] });
@@ -131,7 +197,7 @@ export async function emptyConceptPhaseResult(
       concepts_written: 0,
       concepts_retired: cleanup.retired,
       ...(cleanup.held ? { retirement_held: cleanup.held } : {}),
-      atoms_seen: input.atoms.length,
+      atoms_seen: input.atomsSeen,
       groups_found: 0,
       dry_run: input.dryRun,
     },

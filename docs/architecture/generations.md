@@ -142,15 +142,19 @@ the plan approved on Oct 21: replace only on a complete, non-empty result, alway
 ### Concepts (#9652)
 
 `synthesize_concepts` writes active concepts (groups with ≥ 2 live non-imported atoms) through `conceptWriter`
-(`publishesInPlace: true`), and reconciles the source's concept set at the end of each complete pass through the
-`concept` generation adapter (`adapters/concepts.ts`, owner key `concepts:<sourceId>`).
+(`publishesInPlace: true`), and reconciles stale generated concepts at the end of each complete pass through the
+per-concept `concept` generation adapter (`adapters/concepts.ts`, owner key `concept:<slug>`).
 
-- Generated concepts (`synthesized_by: synthesize_concepts*`, inline, with no timeline, `## Facets`/`## Merged`
-  sections, or `## Facts`/`## Takes` fences) whose live atom count dropped below threshold retire as part of generation
-  activation (versioned, soft-deleted, `retired_by: synthesis-cleanup`, held for `generations.restore_days`, and
-  restorable via `gbrain repair generations --kind concept --mode restore`).
-- Human-authored concept pages and generated concepts carrying curated sections, canonical fences, timelines, or
-  segmented bodies are omitted by the adapter and never retired.
+- Top-level generated concepts (`concepts/<stem>`, `synthesized_by: synthesize_concepts*`, inline, with no timeline,
+  `merged_into`, `aliases`, `## Facets`/`## Merged` sections, or `## Facts`/`## Takes` fences) whose live atom count
+  dropped below threshold are baselined at their current identity (if untracked or updated in-place) and retired as an
+  empty successor generation under the page lock with a live atom-count proof (versioned, soft-deleted,
+  `retired_by: synthesis-cleanup`, held for `generations.restore_days`, and restorable via
+  `gbrain repair generations --kind concept --mode restore`). If a concept retired by verified `synthesis-cleanup` later
+  re-qualifies with ≥ 2 live atoms, `synthesize_concepts` regenerates it while keeping human-deleted concepts skipped.
+- Human-authored concepts, `concepts/_merged/...` archive redirects, pages with `merged_into` or `aliases`, and
+  generated concepts carrying curated sections, canonical fences, timelines, or segmented bodies are omitted by the
+  adapter and never retired.
 - On unmanaged brains with `cycle.synthesize_concepts.write_through`, retired concept files are removed through the
   phase's write-through hook; on managed brains, activation and per-page `managed_generation_retire` deletes run through
   the coordinator (`generations/managed-retire.ts`).
