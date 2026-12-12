@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1432/1633
+# covered: 1433/1633
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -297,7 +297,7 @@
 # belief_reads: 0/1
 # search_vector: 0/1
 # open_loops: 5/7
-# write_misc: 8/42
+# write_misc: 9/42
 # doctor_search: 1/1
 # doctor_derived: 1/1
 # entity_reads: 3/3
@@ -1808,7 +1808,7 @@ countOpenLoopsByCounterpartyEmail	open_loops	yes	1	no	yes	yes	serves
 purgeStaleAppliedCaptures	open_loops	no	0	no	-	-	-
 listPendingCoreEditNotices	open_loops	no	0	no	-	-	-
 readEntityOpenLoops	open_loops	yes	4	no	yes	yes	serves
-readSourceState	write_misc	no	0	no	-	-	-
+readSourceState	write_misc	yes	2	no	yes	yes	serves
 readAdmissionSource	write_misc	no	0	no	-	-	-
 sharedSkillPackTablePresent	write_misc	no	0	no	-	-	-
 listSharedSkillPackRoots	write_misc	no	0	no	-	-	-

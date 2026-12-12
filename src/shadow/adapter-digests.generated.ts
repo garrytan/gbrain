@@ -23,7 +23,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/ledgers.ts", "ae60f70c0ea81fafcbea6e784e4734b32dd4b77e70c7cd1c247b1df5e4f22e63"],
 
-  ["members/pages.ts", "4c9b9372dea5bae2576a8aa6c962fa4e216b2fe3cd1a5906bf5b1e5dfd1fefc5"],
+  ["members/pages.ts", "43d46c8ad57dc5edb2f6d8f66ef4be53efff9476a2ec56fc248cc8ded66cb3f9"],
 
   ["members/part7b.ts", "6f3c478610dae3f8fa6ed105fcfecfd5de3c26e4c607d7813093bfda3c9a3133"],
 
@@ -433,7 +433,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/write-guards.ts", "bdf4f2d964ab76a5105145c9e4d3d16655f16cbf67c8071fd20d25349456de75"],
 
-  ["store-members/write-misc.ts", "67fd493e0b6617c053f7841cec1e7794865f8f8b829a90c2f9e43cfbc7c92624"],
+  ["store-members/write-misc.ts", "ac9ad789aaa18d24e59a11939ed2dd3169dad864ebe132c102069e95973e8f59"],
 
   ["store-members/write-scope.ts", "a3b1efe408218b3f447e74b20ffec06d90f8c8c4ce90f1c4f2f100e138ff7380"],
 

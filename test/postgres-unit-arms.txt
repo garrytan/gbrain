@@ -434,6 +434,7 @@ test/engine-parity/source-delete-direct.test.ts
 test/engine-parity/source-delete-people-promotion-receipts.test.ts
 test/engine-parity/source-page-count-direct.test.ts
 test/engine-parity/source-share-direct.test.ts
+test/engine-parity/source-state-direct.test.ts
 test/engine-parity/source-suggestion.test.ts
 test/engine-parity/source-verify-reads.test.ts
 test/engine-parity/source-watermarks-direct.test.ts
