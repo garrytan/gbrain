@@ -62,7 +62,13 @@ export interface OpenAITierPick {
 interface ModelCacheFile {
   version: 1;
   openai?: {
-    tiers: OpenAITierPick;
+    tiers?: OpenAITierPick;
+    /**
+     * Frontier Astra model confirmed on the account's /v1/models list, or null
+     * when discovery succeeded without listing it. Undefined in older cache
+     * files or before discovery runs.
+     */
+    frontier_astra?: string | null;
     fetched_at: string;
     /** Newest family seen on the account with NO canonical pricing row (informational). */
     newest_unpriced?: string;
@@ -244,6 +250,20 @@ export function latestOpenAITiers(tier?: ModelTier): OpenAITierPick | string | n
   return tier ? cached[tier] : cached;
 }
 
+/**
+ * Sync read of discovered OpenAI frontier Astra availability:
+ * - undefined when discovery has not recorded frontier_astra yet (fresh/offline/legacy cache)
+ * - 'openai:gpt-6.3-astra' when discovery saw gpt-6.3-astra on the account and it is priced
+ * - null when discovery succeeded on this account without listing gpt-6.3-astra
+ */
+export function latestOpenAIFrontierAstra(): string | null | undefined {
+  const openaiCache = readCacheFile()?.openai;
+  if (!openaiCache || typeof openaiCache !== 'object' || !('frontier_astra' in openaiCache)) return undefined;
+  const val = openaiCache.frontier_astra;
+  if (val === null) return null;
+  return typeof val === 'string' && canonicalLookup(val) !== undefined ? val : null;
+}
+
 /* ── refresh (async, throttled, fail-open) ────────────────────────────────── */
 
 let _refreshInFlight: Promise<void> | null = null;
@@ -293,11 +313,13 @@ function writeCacheFile(next: ModelCacheFile): void {
 function stampAttempt(fp: string): void {
   try {
     const prior = readCacheFile();
-    const keepTiers = prior?.openai && prior.openai.fingerprint === fp ? prior.openai : undefined;
+    const keepTiers = prior?.openai && typeof prior.openai === 'object' && prior.openai.fingerprint === fp ? prior.openai : undefined;
+    const priorFetchedAt = keepTiers ? Date.parse(keepTiers.fetched_at) || 0 : 0;
+    const attemptAt = new Date(Math.max(Date.now(), priorFetchedAt + 1)).toISOString();
     writeCacheFile({
       version: 1,
       ...(keepTiers ? { openai: keepTiers } : {}),
-      last_attempt_at: new Date().toISOString(),
+      last_attempt_at: attemptAt,
       last_attempt_fingerprint: fp,
     });
   } catch {
@@ -343,15 +365,24 @@ export async function refreshLatestOpenAIModels(opts: RefreshOpts = {}): Promise
   const fp = accountFingerprint(base, apiKey);
   const cacheFile = readCacheFile();
   const cached = cacheFile?.openai;
+  const cachedObj = cached && typeof cached === 'object' ? cached : undefined;
+  const hasFrontierField = !!(cachedObj && 'frontier_astra' in cachedObj);
   // TTL and backoff are per-identity: a key/endpoint switch within either
   // window must refresh immediately (the cached tiers/attempt belong to the
-  // previous account).
-  if (!opts.force && cached && cached.fingerprint === fp
-    && Date.now() - Date.parse(cached.fetched_at) < CACHE_TTL_MS) return;
+  // previous account). Pre-upgrade v1 entries without frontier_astra refresh
+  // once so Sol-only accounts do not wait up to 24h for Astra discovery.
+  if (!opts.force && cachedObj && cachedObj.fingerprint === fp && hasFrontierField
+    && Date.now() - Date.parse(cachedObj.fetched_at) < CACHE_TTL_MS) return;
   const persistedAttempt = cacheFile?.last_attempt_fingerprint === fp
     ? Date.parse(cacheFile?.last_attempt_at ?? '') || 0 : 0;
   const moduleAttempt = _lastAttemptFp === fp ? _lastAttemptAt : 0;
-  if (!opts.force && Date.now() - Math.max(moduleAttempt, persistedAttempt) < FAILURE_BACKOFF_MS) return;
+  const legacyPreUpgradeStamp = !!(
+    cachedObj && cachedObj.fingerprint === fp && !hasFrontierField
+    && persistedAttempt > 0
+    && persistedAttempt <= (Date.parse(cachedObj.fetched_at) || 0)
+  );
+  const effectivePersistedAttempt = legacyPreUpgradeStamp ? 0 : persistedAttempt;
+  if (!opts.force && Date.now() - Math.max(moduleAttempt, effectivePersistedAttempt) < FAILURE_BACKOFF_MS) return;
   // A key in the environment is not consent: `gbrain setup` recorded provider
   // use as declined for this install, so discovery never contacts the account.
   // An unreadable record fails closed (no request).
@@ -384,16 +415,22 @@ export async function refreshLatestOpenAIModels(opts: RefreshOpts = {}): Promise
           `staying on the newest PRICED family so budget caps keep working. Add the pricing row to adopt it.\n`,
         );
       }
-      if (!tiers) {
-        // In-grammar ids but none priced: stamp the attempt so offline/
-        // misconfigured shells don't re-pay the fetch on every invocation.
+      const frontierAstra = ids.includes('gpt-6.3-astra') && canonicalLookup('openai:gpt-6.3-astra') !== undefined
+        ? 'openai:gpt-6.3-astra'
+        : null;
+      if (!tiers && frontierAstra === null) {
+        // Non-empty model list with neither rankable priced chat tiers nor
+        // frontier Astra: preserve same-account prior tiers and retry on the
+        // normal failure backoff rather than overwriting the cache for 24h.
         stampAttempt(fp);
         return;
       }
+      const nextTiers = tiers ?? (cachedObj && cachedObj.fingerprint === fp ? cachedObj.tiers : undefined);
       writeCacheFile({
         version: 1,
         openai: {
-          tiers,
+          ...(nextTiers ? { tiers: nextTiers } : {}),
+          frontier_astra: frontierAstra,
           fetched_at: new Date().toISOString(),
           fingerprint: fp,
           ...(newestUnpriced ? { newest_unpriced: newestUnpriced } : {}),
