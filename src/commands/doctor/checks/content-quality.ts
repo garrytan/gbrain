@@ -16,9 +16,65 @@ import { agentFix, checkError, doctorVerify, withSkippedSegmented } from '../che
 import { scanDeadline } from '../budget.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
+import type { BrainEngine } from '../../../core/engine.ts';
+import type { ContentSanityAuditEvent } from '../../../core/audit/content-sanity-audit.ts';
 
 /** Oversized pages `oversized_pages` lists before it reports a floor. */
 const OVERSIZED_LIST_LIMIT = 100;
+
+/**
+ * Count pure PAGE_OVERSIZE_WARN audit rows whose target page is now provably
+ * settled in the live engine (deleted, or live body no longer trips
+ * oversize_warn / flag / quarantine / oversize). Fail-closed when the engine
+ * lacks snapshot reads; hard/soft/bypass events never settle here.
+ */
+async function countSettledOversizeWarns(
+  engine: BrainEngine,
+  events: ReadonlyArray<ContentSanityAuditEvent>,
+): Promise<number> {
+  if (typeof (engine as Partial<BrainEngine>).readPageSnapshot !== 'function') return 0;
+  const candidates = events.filter((ev) =>
+    ev.event_type === 'warn'
+    && !ev.bypass_active
+    && Boolean(ev.slug)
+    && ev.junk_pattern_matches.length === 0
+    && ev.literal_substring_matches.length === 0
+    && ev.reason_messages.length > 0
+    && ev.reason_messages.every((m) => m.startsWith('PAGE_OVERSIZE_WARN:')),
+  );
+  if (candidates.length === 0) return 0;
+  const [{ assessImportSanity, loadImportSanityConfig }, { materializedPage, segmentedOverCeiling }] = await Promise.all([
+    import('../../../core/import-screen.ts'),
+    import('../../../core/persistence/segmented-apply.ts'),
+  ]);
+  const sanityCfg = await loadImportSanityConfig(engine);
+  const settledByKey = new Map<string, boolean>();
+  for (const ev of candidates) {
+    const sourceId = ev.source_id || 'default';
+    const key = `${sourceId}\0${ev.slug}`;
+    if (settledByKey.has(key)) continue;
+    const snap = await engine.readPageSnapshot(ev.slug, { sourceId, includeDeleted: true });
+    if (!snap || snap.page.deleted_at !== null) {
+      settledByKey.set(key, true);
+      continue;
+    }
+    if (segmentedOverCeiling(snap.page)) {
+      settledByKey.set(key, false);
+      continue;
+    }
+    const livePage = await materializedPage(engine, snap.page);
+    const live = assessImportSanity(livePage!, sanityCfg);
+    settledByKey.set(
+      key,
+      !live.oversize && !live.shouldQuarantine && !live.shouldFlag && !live.reasons.includes('oversize_warn'),
+    );
+  }
+  let settled = 0;
+  for (const ev of candidates) {
+    if (settledByKey.get(`${ev.source_id || 'default'}\0${ev.slug}`)) settled++;
+  }
+  return settled;
+}
 
 async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
   const { args, progress } = ctx;
@@ -230,13 +286,18 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
       const hardBlocked =
         summary.by_type.hard_block + summary.by_type.reject + summary.by_type.quarantine;
       const softBlocked = summary.by_type.soft_block + summary.by_type.flag;
+      const settledWarn = (hardBlocked === 0 && softBlocked === 0 && events.length >= 10)
+        ? await countSettledOversizeWarns(engine, events)
+        : 0;
+      const activeEvents = events.length - settledWarn;
       const status: 'ok' | 'warn' | 'fail' =
         hardBlocked > 0 ? 'fail' :
-          (softBlocked > 0 || events.length >= 10) ? 'warn' : 'ok';
+          (softBlocked > 0 || activeEvents >= 10) ? 'warn' : 'ok';
+      const settledNote = settledWarn > 0 ? `; ${settledWarn} settled on live pages, ${activeEvents} active` : '';
       checks.push({
         name: 'content_sanity_audit_recent',
         status,
-        message: `${events.length} events (hard=${hardBlocked} [hard_block=${summary.by_type.hard_block} reject=${summary.by_type.reject} quarantine=${summary.by_type.quarantine}] soft=${softBlocked} [soft_block=${summary.by_type.soft_block} flag=${summary.by_type.flag}] warn=${summary.by_type.warn})${topPatterns ? ', patterns: ' + topPatterns : ''}${topSources ? ', sources: ' + topSources : ''}. (Local audit only — multi-host operators set GBRAIN_AUDIT_DIR.)`,
+        message: `${events.length} events (hard=${hardBlocked} [hard_block=${summary.by_type.hard_block} reject=${summary.by_type.reject} quarantine=${summary.by_type.quarantine}] soft=${softBlocked} [soft_block=${summary.by_type.soft_block} flag=${summary.by_type.flag}] warn=${summary.by_type.warn}${settledNote})${topPatterns ? ', patterns: ' + topPatterns : ''}${topSources ? ', sources: ' + topSources : ''}. (Local audit only — multi-host operators set GBRAIN_AUDIT_DIR.)`,
       });
     }
   } catch (err) {

@@ -445,6 +445,14 @@ export function assessContentSanity(opts: {
   // the same page (D2 parity).
   const body = opts.compiled_truth + (opts.timeline ? '\n' + opts.timeline : '');
   const bytes = opts.body_bytes ?? Buffer.byteLength(body, 'utf-8');
+  // #5822 follow-up: GBrain-managed facts/takes fences are structured tables
+  // projected by GBrain itself (including single-page member/scope/holding
+  // ledgers). Total bytes still govern bytes_block (embedding ceiling), while
+  // bytes_warn judges unmanaged body bytes outside GBrain fences.
+  const fenceBytes = body.includes('<!--- gbrain:')
+    ? Buffer.byteLength(body, 'utf-8') - Buffer.byteLength(body.replace(GBRAIN_FENCE_RE, ''), 'utf-8')
+    : 0;
+  const unmanagedBytes = Math.max(0, bytes - fenceBytes);
   const oversize = bytes > bytes_block;
 
   // Head-slice for pattern evaluation. Cost stays O(SCAN_HEAD_BYTES)
@@ -535,7 +543,7 @@ export function assessContentSanity(opts: {
   if (oversize) {
     reasons.push('oversize_block');
     reason_messages.push(`PAGE_OVERSIZED: body ${bytes} bytes exceeds ${bytes_block} byte block threshold`);
-  } else if (bytes > bytes_warn) {
+  } else if (unmanagedBytes > bytes_warn) {
     // Warn tier: bytes between bytes_warn and bytes_block. Page lands
     // normally; consumer emits stderr and (when configured) lint surfaces
     // `huge-page` rule. This row IS auditable so doctor's recent-events
