@@ -12,6 +12,8 @@ import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope,
 import { hasScope } from '../scope.ts';
 import { isNullLikeEntity } from '../facts/write-single.ts';
 import { isFactWithdrawn, planFactWithdrawal } from '../facts/withdrawal.ts';
+import { pageFactDate } from '../facts/extract-from-fence.ts';
+import { storedClaim } from '../facts/typed-claim.ts';
 import { inferFactSubject, isEntityInferenceEnabled, type InferredVia } from '../facts/subject-infer.ts';
 import { isHoldingSlug, parseFactsFence, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
@@ -296,12 +298,16 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   }
   // GST-2897 B: a member's share about another enabled member is stored private until the brain owner confirms it.
   const heldFor = p.share === true && ownPage !== null && !ownerSpeaksForItself(ctx) ? await otherMemberSubject(ctx.engine, entitySlug) : null;
-  const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}) };
+  const claim = storedClaim(p);
+  const statedFrom = p.valid_from != null ? String(p.valid_from) : claim && snapshot
+    ? pageFactDate({ slug, frontmatter: snapshot.page.frontmatter, timeZone: await ctx.engine.getConfig('brain.timezone') }) : null;
+  const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug,
+    ...(memberPage ? { page_slug: memberPage } : {}), ...(claim ? { slot: { ...claim, valid_from: statedFrom } } : {}) };
   // Fail fast on an invalid target or a withdrawn claim; the coordinator re-checks both under its locks before publishing.
   if (p.replaces !== undefined && p.replaces !== null) {
     // Fail fast on an invalid target; the coordinator re-checks it under the row lock before publishing.
     await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
-      { pageSlug: slug, remote: ctx.remote !== false, excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), slugPrefixes: authority.slugPrefixes });
+      { explicitReplaces: true, pageSlug: slug, remote: ctx.remote !== false, excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), slugPrefixes: authority.slugPrefixes });
   }
   await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), remote: ctx.remote !== false });
   if (writeThrough && binding && snapshot && fence) {

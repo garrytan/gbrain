@@ -130,14 +130,27 @@ export function claimBucket(period: string | null | undefined, validFrom: Date |
 
 /** claimBucket in SQL over a facts alias (both engines). */
 export function claimBucketSql(alias: string): string {
+  return claimBucketForTimestampSql(alias, `COALESCE(${alias}.valid_from, ${alias}.created_at)`);
+}
+
+export function claimBucketForTimestampSql(alias: string, tsExpr: string): string {
   const period = "lower(btrim(COALESCE(" + alias + ".claim_period, '')))";
-  const at = "(COALESCE(" + alias + ".valid_from, " + alias + ".created_at) AT TIME ZONE 'UTC')";
+  const at = `(${tsExpr} AT TIME ZONE 'UTC')`;
   const whens = (Object.keys(SQL_FORMAT) as Array<keyof typeof SQL_FORMAT>).map(c =>
     "WHEN " + period + " IN (" + Object.keys(CADENCE).filter(k => CADENCE[k] === c).map(k => "'" + k + "'").join(', ') + ") THEN to_char(" + at + ", '" + SQL_FORMAT[c] + "')");
   return "(CASE " + whens.join(' ') + " ELSE to_char(" + at + ", 'YYYY-MM-DD') END)";
 }
 
 interface SlotRow { claim_metric?: string | null; claim_unit?: string | null; claim_period?: string | null; valid_from: Date | string | null; created_at?: Date | string | null }
+
+export function matchingClaimOrUntypedSql(slot: SlotRow, bucket: string | null, params: unknown[]): string {
+  const metric = params.push(slot.claim_metric);
+  const unit = params.push(slot.claim_unit ?? null);
+  const period = params.push(slot.claim_period ?? null);
+  const date = bucket === null ? '' : ` AND ${claimBucketSql('facts')} = $${params.push(bucket)}::text`;
+  return ` AND (claim_metric IS NULL OR (claim_metric = $${metric}::text
+    AND claim_unit IS NOT DISTINCT FROM $${unit}::text AND claim_period IS NOT DISTINCT FROM $${period}::text${date}))`;
+}
 
 /**
  * Whether two facts state a claim for the same slot: both untyped, or the same

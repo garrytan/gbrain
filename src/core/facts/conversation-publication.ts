@@ -90,7 +90,8 @@ import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { sourceWindowKey, type SourceWindow } from '../page-body/derivations.ts';
 import { findCaptureDuplicate } from './capture-dedup.ts';
 import { normalizeSlot } from './slots.ts';
-import { unbackedEntitySql } from './withdrawal-schema.ts';
+import { unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
+import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { CONVERSATION_SLOT_SQL, valueHash } from '../chronicle/ontology.ts';
 
 export const CONVERSATION_FACTS_INTENT = 'managed_maintenance_conversation_facts';
@@ -558,10 +559,13 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   let duplicates = 0;
   for (const entry of retire || opts.scope === 'window' || segments ? kept : kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source))) {
     const { row } = entry;
-    const [prior] = row.dimension && row.value && row.entity_slug ? await tx.executeRaw<{ value_hash: string }>(`SELECT value_hash FROM facts
+    const [prior] = row.dimension && row.value && row.entity_slug && row.valid_from != null ? await tx.executeRaw<{ value_hash: string }>(`SELECT value_hash FROM facts
       WHERE source_id=$1 AND entity_slug=$2 AND dimension=$3 AND value_hash IS NOT NULL AND expired_at IS NULL AND superseded_by IS NULL AND ${CONVERSATION_SLOT_SQL}
+        AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)
+        AND visibility=ANY($6::text[]) AND NOT ${onOwnedMemoryPageSql('facts')}
         AND COALESCE(valid_from, created_at) <= $4::timestamptz ORDER BY COALESCE(valid_from, created_at) DESC, id DESC LIMIT 1`,
-      [sourceId, row.entity_slug, row.dimension, (row.valid_from ? new Date(row.valid_from) : new Date()).toISOString()]) : [];
+      [sourceId, row.entity_slug, row.dimension, new Date(row.valid_from).toISOString(), row.attributed_to ?? null,
+        row.visibility === 'world' ? ['world'] : ['world', 'private']]) : [];
     if (OUTCOME_SOURCES.has(row.source) || (prior && prior.value_hash !== valueHash(row.value!)) || !await findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null,
       visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null })) published.push(entry);
     else duplicates++;
@@ -621,6 +625,7 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
   const rowEntities = rows.map(row => row.entity_slug ? ensureWellFormed(row.entity_slug) : null);
   const rowSources = rows.map(row => row.source ?? null);
   const rowValidFrom = rows.map(row => row.valid_from ? new Date(row.valid_from).toISOString() : null);
+  const rowAttributedTo = rows.map(row => row.attributed_to ?? null);
   // #7438 / #10895: in one pass, skip facts tombstoned by fact_purges or already superseded in DB on this page
   // (matching occurrence valid_from across world <-> private visibility replays; undo clears superseded_by).
   const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_superseded: boolean }>(`SELECT n.ord,
@@ -631,10 +636,38 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
           AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
           AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
           AND f.valid_from IS NOT DISTINCT FROM n.valid_from
-          AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)) AS is_superseded
-    FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $7::timestamptz[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, valid_from, ord)
+          AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact))
+      OR EXISTS (
+        WITH RECURSIVE chain AS (
+          SELECT f.id, f.superseded_by, f.valid_from AS root_valid_from, n.visibility AS req_vis, 0 AS depth, ARRAY[f.id] AS path
+          FROM facts f
+          WHERE f.source_id=$1 AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
+            AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)
+            AND f.superseded_by IS NOT NULL AND NOT ${onOwnedMemoryPageSql('f')}
+            AND (n.visibility='private' OR f.visibility='world')
+            AND (n.attributed_to IS NULL OR f.attributed_to IS NULL OR f.attributed_to=n.attributed_to)
+          UNION ALL
+          SELECT nxt.id, nxt.superseded_by, chain.root_valid_from, chain.req_vis, chain.depth + 1, chain.path || nxt.id
+          FROM chain JOIN facts nxt ON nxt.id=chain.superseded_by
+          WHERE nxt.source_id=$1 AND NOT ${onOwnedMemoryPageSql('nxt')}
+            AND (chain.req_vis='private' OR nxt.visibility='world')
+            AND chain.depth < 32 AND NOT (nxt.id = ANY(chain.path))
+        )
+        SELECT 1 FROM chain JOIN facts t ON t.id=chain.id
+        WHERE t.superseded_by IS NULL
+          AND (n.valid_from IS NULL OR n.valid_from <= COALESCE(t.valid_from, t.created_at)
+            OR (chain.root_valid_from IS NOT NULL AND n.valid_from <= chain.root_valid_from))
+          AND ((t.expired_at IS NULL AND (t.valid_until IS NULL OR t.valid_until > now())
+              AND gbrain_fact_fingerprint(t.fact) <> gbrain_fact_fingerprint(n.fact))
+            OR (t.expired_at IS NOT NULL AND EXISTS (
+              SELECT 1 FROM fact_withdrawals w WHERE w.source_id=t.source_id AND w.visibility=t.visibility
+                AND w.fact_hash IN (gbrain_fact_fingerprint(t.fact), gbrain_fact_fingerprint_v1(t.fact))
+                AND ${withdrawalCoversRowSql('w', 't')})))
+      ) AS is_superseded
+    FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $7::timestamptz[], $8::text[])
+      WITH ORDINALITY AS n(fact, visibility, entity_slug, source, valid_from, attributed_to, ord)
     WHERE NOT ${outcomeMarkerSql('n')}`,
-  [sourceId, rowFacts, rowVis, rowEntities, rowSources, slug, rowValidFrom]);
+  [sourceId, rowFacts, rowVis, rowEntities, rowSources, slug, rowValidFrom, rowAttributedTo]);
   const purged = new Set<number>();
   const superseded = new Set<number>();
   for (const match of blocked) {
