@@ -13,8 +13,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { keylessBrainEnv } from './helpers/provider-env.ts';
@@ -164,7 +163,7 @@ describe('search projection readiness over legacy bearer HTTP MCP', () => {
   }, 30_000);
 
   async function search(query: string) {
-    const result = await client!.callTool({ name: 'search', arguments: { query, source_id: 'default' } }, undefined, { timeout: 30_000 });
+    const result = await client!.callTool({ name: 'search', arguments: { query, source_id: 'default' } }, { timeout: 30_000 });
     expect(result.isError, toolDiagnostic('search', result, [token])).not.toBe(true);
     const content = result.content as Array<{ type: string; text: string }>;
     const retrieval = (result as typeof result & { _meta?: { retrieval?: Record<string, unknown> } })._meta?.retrieval;

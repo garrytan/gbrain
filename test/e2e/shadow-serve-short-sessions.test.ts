@@ -21,8 +21,8 @@ import { appendFileSync, closeSync, existsSync, mkdtempSync, openSync, readdirSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { keylessBrainEnv } from '../helpers/provider-env.ts';

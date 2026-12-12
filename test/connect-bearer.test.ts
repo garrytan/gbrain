@@ -107,8 +107,8 @@ describe('connect bearer probe E2E (PGLite + real serve --http)', () => {
     // runServeHttp process must surface the contract for this token's tools.
     expect(serverReady).toBe(true);
     const { contractFor } = await import('./helpers/instructions-parity.ts');
-    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-    const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+    const { Client } = await import('@modelcontextprotocol/client');
+    const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
 
     const transport = new StreamableHTTPClientTransport(new URL(MCP_URL), {
       requestInit: { headers: { Authorization: `Bearer ${token}` } },

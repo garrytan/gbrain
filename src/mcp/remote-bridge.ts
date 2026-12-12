@@ -18,13 +18,13 @@
  * parent watchdog) is local serve's, from stdio-lifecycle.ts.
  */
 import { randomUUID } from 'node:crypto';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { Server, type Transport, type CallToolResult, type Tool } from '@modelcontextprotocol/server';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
+import { requestClientInfo } from './capabilities.ts';
 import type { RenderContext } from '../core/agent-output.ts';
 import { configDir, type GBrainConfig } from '../core/config.ts';
 import { suggestNearest } from '../core/levenshtein.ts';
-import { forwardRemoteToolCall, listRemoteToolDefs, RemoteMcpError, type RemoteToolDefs } from '../core/mcp-client.ts';
+import { forwardRemoteToolCall, listRemoteToolDefs, RemoteMcpError, type RemoteClientOptions, type RemoteToolDefs } from '../core/mcp-client.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import type { Operation, OperationMeta } from '../core/ops/contract.ts';
 import { isPersistenceIpcMutation } from '../core/persistence/ipc.ts';
@@ -33,7 +33,7 @@ import { hiddenToolHint, paramNotOnSurface } from './hidden-tool-hint.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, resolveMcpInstructions } from './instructions.ts';
 import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, writeBridgeTrace, type BridgeErrorContext } from './remote-bridge-errors.ts';
 import { BRIDGE_STDIO_CLIENT_NAME, COMPACT_CATALOG_CAP } from './result-rows.ts';
-import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from './stdio-lifecycle.ts';
+import { createGuardedStdioTransport, exitAfterStdoutDrains, installStdioShutdownTriggers, onStdioWireClose, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from './stdio-lifecycle.ts';
 import { allowedOpNames, clampSurface, CORE_OPS, createStdioSurfaceState, filterOpsForSurface, isToolPackName, packOps, readForceSurfaceEnv, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, TOOL_PACK_NAMES, type McpSurface } from './surface.ts';
 import { stripUrlSecrets } from '../core/url-redact.ts';
 
@@ -73,6 +73,19 @@ export function hostAtLeast(server: { name?: string; version?: string } | undefi
 }
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Aborted'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('Aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
 
 /** Start the bridge on this process's stdio. Resolves once the transport is connected; the lifecycle exits the process. */
 export async function startRemoteStdioBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions = {}): Promise<void> {
@@ -464,12 +477,12 @@ async function discoverCoreTools(
   cfg: GBrainConfig,
   forward: typeof forwardRemoteToolCall,
   missing: string[],
-  timeoutMs: number,
+  options: RemoteClientOptions,
   revealedDefs: Map<string, Tool>,
   log: (line: string) => void,
 ): Promise<boolean> {
   try {
-    const res = await forward(cfg, 'request_tools', { tools: missing }, { clientName: BRIDGE_CLIENT_NAME, timeoutMs: Math.min(timeoutMs, 15_000) });
+    const res = await forward(cfg, 'request_tools', { tools: missing }, { ...options, timeoutMs: Math.min(options.timeoutMs ?? 15_000, 15_000) });
     if (res.isError) {
       log(`${BRIDGE_LOG_PREFIX} core tool discovery returned error; keeping host-advertised tools and retrying on next tools/list`);
       return false;
@@ -502,8 +515,8 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   if (resolved.invalidEnv !== undefined) {
     log(`${BRIDGE_LOG_PREFIX} surface_env_invalid: ignoring GBRAIN_SURFACE="${resolved.invalidEnv}" (use verbs | core | starter | full); serving '${resolved.surface}' (source: ${SURFACE_SOURCE_LABEL[resolved.source]})`);
   }
-  let server: Server | null = null;
-  const notify = () => { Promise.resolve(server?.sendToolListChanged()).catch(() => { /* best-effort */ }); };
+  let activeServer: Server | null = null;
+  const notify = () => { Promise.resolve(activeServer?.sendToolListChanged()).catch(() => { /* best-effort */ }); };
   const session = createStdioSurfaceState(OPERATION_MANIFEST, {
     surface: clampSurface(resolved.surface), source: resolved.source, readOnly: false,
     onWiden: ({ from, to, added }) => { log(`${BRIDGE_LOG_PREFIX} surface_widened from=${from} to=${to} op=request_tools added=${added.length}`); notify(); },
@@ -546,18 +559,20 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       .filter(t => byName.has(t.name) && (!session.allowedOps || session.allowedOps.has(t.name)))
       .map(t => narrowCoreToolSchema(t, byName.get(t.name), session.surface));
   };
+  const bridgeAbort = new AbortController();
   let coreDiscoveryDone = false;
   let coreDiscoveryInFlight: Promise<void> | null = null;
-  const listedTools = async (defs: RemoteToolDefs): Promise<Tool[]> => {
+  const listedTools = async (defs: RemoteToolDefs, options: RemoteClientOptions): Promise<Tool[]> => {
     if (session.surface === 'core' && !coreDiscoveryDone && defs.tools.some(t => t.name === 'request_tools')) {
       const missing = [...CORE_OPS].filter(n => !defs.tools.some(t => t.name === n) && !revealedDefs.has(n));
       if (missing.length === 0) {
         coreDiscoveryDone = true;
       } else {
-        coreDiscoveryInFlight ??= discoverCoreTools(cfg, forward, missing, timeoutMs, revealedDefs, log)
+        const { signal, ...sharedOptions } = options;
+        coreDiscoveryInFlight ??= discoverCoreTools(cfg, forward, missing, { ...sharedOptions, signal: bridgeAbort.signal }, revealedDefs, log)
           .then(ok => { if (ok) coreDiscoveryDone = true; })
           .finally(() => { coreDiscoveryInFlight = null; });
-        await coreDiscoveryInFlight;
+        await awaitWithSignal(coreDiscoveryInFlight, signal);
       }
     }
     const callable = callableTools(defs);
@@ -566,18 +581,6 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     return callable.filter(t => names.has(t.name));
   };
 
-  server = new Server({ name: 'gbrain', version: VERSION, description: MCP_SERVER_DESCRIPTION },
-    { capabilities: { tools: { listChanged: true } }, instructions: resolveMcpInstructions(cfg, process.env) });
-  installInstructionsResolver(server, async () => {
-    const relay = `This MCP server is a gbrain stdio bridge: it relays every call to the remote brain at ${endpointLabel(mcpUrl)}, which decides what each call may read or write.`;
-    try {
-      const defs = await list(cfg, { clientName: BRIDGE_CLIENT_NAME, clientCapabilities: BRIDGE_CLIENT_CAPS, timeoutMs: Math.min(timeoutMs, 15_000) });
-      return `${defs.instructions ?? resolveMcpInstructions(cfg, process.env)}\n\n${relay}`;
-    } catch {
-      return `${resolveMcpInstructions(cfg, process.env)}\n\n${relay}`;
-    }
-  });
-
   let inFlight = 0;
   const writes = new Map<number, { tool: string; requestId?: string }>();
   let nextCall = 0;
@@ -585,23 +588,6 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     inFlight++;
     try { return await work(); } finally { inFlight--; }
   };
-
-  server.setRequestHandler(ListToolsRequestSchema, async () => track(async () => {
-    try {
-      return { tools: await listedTools(await list(cfg, { clientName: BRIDGE_CLIENT_NAME, clientCapabilities: BRIDGE_CLIENT_CAPS, timeoutMs })) };
-    } catch (e) {
-      if (!(e instanceof RemoteMcpError)) throw e;
-      const { error, line } = bridgeListFailure(e, errCtx);
-      log(line);
-      throw error;
-    }
-  }));
-
-  const bridgeDeps = (): BridgePackDeps => ({ cfg, session, listing, render, timeoutMs, byName, list, revealedDefs, callableTools, relay });
-  const widenSession = (args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined) =>
-    runBridgeWidenSession(args, meta, signal, bridgeDeps());
-  const enableBridgePack = (args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined) =>
-    runBridgeEnablePack(args, meta, signal, bridgeDeps());
 
   /** Rewrite a relayed request_tools answer for this session: its catalog note, and which described tools this session can call now. */
   const sessionRequestTools = (result: CallToolResult, localAreaFilter?: LocalAreaFilter, dryRun = false): CallToolResult => withBody(result, body => {
@@ -628,7 +614,8 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   });
 
   /** Forward one call and return the host's answer, or the bridge's envelope for a transport failure. */
-  const relay = async (name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined): Promise<CallToolResult> => {
+  const relay = async (name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined,
+    clientInfo: ReturnType<typeof requestClientInfo>): Promise<CallToolResult> => {
     const op = byName.get(name);
     const audience = meta?.on_behalf_of !== undefined;
     const baseArgs = isPersistenceIpcMutation(name) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
@@ -640,7 +627,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     let result: CallToolResult;
     try {
       result = await forward(cfg, name, sent, {
-        clientName: BRIDGE_CLIENT_NAME, clientCapabilities: BRIDGE_CLIENT_CAPS, timeoutMs, ...(signal ? { signal } : {}), ...(meta ? { meta } : {}),
+        clientName: BRIDGE_CLIENT_NAME, clientCapabilities: BRIDGE_CLIENT_CAPS, clientInfo, timeoutMs, ...(signal ? { signal } : {}), ...(meta ? { meta } : {}),
         ...(audience ? { admit: (host) => hostAtLeast(host, AUDIENCE_MIN_HOST_VERSION) ? null : audienceUnsupported(host?.version) } : {}),
       });
     } catch (e) {
@@ -670,46 +657,87 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     fix: { argv: ['gbrain', 'upgrade'], consent: [], actor: 'host_admin', requires_exclusive: false, why: 'The audience is enforced by the brain host; only an upgrade there adds it.' },
   }, render, { client_version: VERSION, ...(hostVersion ? { host_version: hostVersion } : {}), min_host_version: AUDIENCE_MIN_HOST_VERSION }) as CallToolResult;
 
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => track(async () => {
-    const { name, arguments: rawArgs, _meta: meta } = request.params;
-    const args = (rawArgs ?? {}) as Record<string, unknown>;
-    const op = byName.get(name);
-    try {
-      if (op?.localOnly || op?.cliOnly) {
-        return bridgeRefusal({ code: 'unknown_tool', message: `${name} is not a tool this connection can call.`, why: `${name} runs only on the brain host itself, so no remote connection reaches it.`,
-          suggestion: 'Call request_tools for the tools this connection can call.' }, render) as CallToolResult;
+  const factory = () => {
+    const server = new Server({ name: 'gbrain', version: VERSION, description: MCP_SERVER_DESCRIPTION },
+      { capabilities: { tools: { listChanged: true } }, instructions: resolveMcpInstructions(cfg, process.env) });
+    activeServer = server;
+    installInstructionsResolver(server, async ctx => {
+      const relay = `This MCP server is a gbrain stdio bridge: it relays every call to the remote brain at ${endpointLabel(mcpUrl)}, which decides what each call may read or write.`;
+      try {
+        const defs = await list(cfg, { clientName: BRIDGE_CLIENT_NAME, clientCapabilities: BRIDGE_CLIENT_CAPS,
+          clientInfo: requestClientInfo(server, ctx), signal: ctx.mcpReq.signal, timeoutMs: Math.min(timeoutMs, 15_000) });
+        return `${defs.instructions ?? resolveMcpInstructions(cfg, process.env)}\n\n${relay}`;
+      } catch {
+        return `${resolveMcpInstructions(cfg, process.env)}\n\n${relay}`;
       }
-      const canWiden = session.widenAllowed && (!session.allowedOps || session.allowedOps.has('request_tools'));
-      if (session.allowedOps && !session.allowedOps.has(name)) {
-        const hint = hiddenToolHint(op as Operation | undefined, { transport: 'stdio', remote: true, surface: session.surface, allowedOps: session.allowedOps, readOnly: false }, canWiden);
-        return bridgeRefusal({ code: 'unknown_tool', message: `${name} is not in this session's '${session.surface}' tool surface.`,
-          why: hint ? 'The bridge was started with a narrower --surface (or GBRAIN_SURFACE) than the brain host grants.' : `${name} is not a tool this connection can call.`,
-          suggestion: hint?.suggestion ?? 'Call request_tools for the tools this connection can call.', ...(hint ? { fix: hint.fix } : {}) }, render) as CallToolResult;
+    });
+
+    server.setRequestHandler('tools/list', async (_request, ctx) => track(async () => {
+      try {
+        const options = { clientName: BRIDGE_CLIENT_NAME, clientCapabilities: BRIDGE_CLIENT_CAPS,
+          clientInfo: requestClientInfo(server, ctx), signal: ctx.mcpReq.signal, timeoutMs };
+        return { tools: await listedTools(await list(cfg, options), options) };
+      } catch (e) {
+        if (!(e instanceof RemoteMcpError)) throw e;
+        const { error, line } = bridgeListFailure(e, errCtx);
+        log(line);
+        throw error;
       }
-      if (op && session.surface === 'core') {
-        const paramRefusal = paramNotOnSurface(op as Operation, args, { transport: 'stdio', surface: session.surface, ceiling: 'full', canWiden, isCallable: render.isCallable });
-        if (paramRefusal) {
-          return bridgeRefusal({ code: paramRefusal.code, message: paramRefusal.message, why: paramRefusal.why ?? paramRefusal.message, suggestion: paramRefusal.suggestion ?? '', ...(paramRefusal.fix ? { fix: paramRefusal.fix } : {}) }, render) as CallToolResult;
+    }));
+
+    server.setRequestHandler('tools/call', async (request, ctx) => track(async () => {
+      const { name, arguments: rawArgs, _meta: meta } = request.params;
+      const { signal } = ctx.mcpReq;
+      const clientInfo = requestClientInfo(server, ctx);
+      const args = (rawArgs ?? {}) as Record<string, unknown>;
+      const op = byName.get(name);
+      try {
+        if (op?.localOnly || op?.cliOnly) {
+          return bridgeRefusal({ code: 'unknown_tool', message: `${name} is not a tool this connection can call.`, why: `${name} runs only on the brain host itself, so no remote connection reaches it.`,
+            suggestion: 'Call request_tools for the tools this connection can call.' }, render) as CallToolResult;
         }
+        const canWiden = session.widenAllowed && (!session.allowedOps || session.allowedOps.has('request_tools'));
+        if (session.allowedOps && !session.allowedOps.has(name)) {
+          const hint = hiddenToolHint(op as Operation | undefined, { transport: 'stdio', remote: true, surface: session.surface, allowedOps: session.allowedOps, readOnly: false }, canWiden);
+          return bridgeRefusal({ code: 'unknown_tool', message: `${name} is not in this session's '${session.surface}' tool surface.`,
+            why: hint ? 'The bridge was started with a narrower --surface (or GBRAIN_SURFACE) than the brain host grants.' : `${name} is not a tool this connection can call.`,
+            suggestion: hint?.suggestion ?? 'Call request_tools for the tools this connection can call.', ...(hint ? { fix: hint.fix } : {}) }, render) as CallToolResult;
+        }
+        if (op && session.surface === 'core') {
+          const paramRefusal = paramNotOnSurface(op as Operation, args, { transport: 'stdio', surface: session.surface, ceiling: 'full', canWiden, isCallable: render.isCallable });
+          if (paramRefusal) {
+            return bridgeRefusal({ code: paramRefusal.code, message: paramRefusal.message, why: paramRefusal.why ?? paramRefusal.message, suggestion: paramRefusal.suggestion ?? '', ...(paramRefusal.fix ? { fix: paramRefusal.fix } : {}) }, render) as CallToolResult;
+          }
+        }
+        if (meta !== undefined && !isPlainObject(meta)) {
+          return bridgeRefusal({ code: 'invalid_params', message: 'Request-level _meta must be a JSON object, so the bridge did not relay this call.',
+            why: 'An audience or session id rides in _meta beside arguments; a call is never relayed with its narrowing dropped.',
+            suggestion: 'Send _meta as an object beside arguments, for example {"name": "query", "arguments": {...}, "_meta": {"on_behalf_of": ["alice-example"], "session_id": "s-1"}}; never put on_behalf_of inside arguments.' }, render) as CallToolResult;
+        }
+        if (name === 'request_tools') {
+          const reqNorm = normalizeBridgeRequestToolsArgs(args);
+          const bridgeDeps: BridgePackDeps = {
+            cfg, session, listing, render, timeoutMs, byName, revealedDefs, callableTools,
+            list: (config, options) => list(config, { ...options, signal, clientInfo }),
+            relay: (...params) => relay(...params, clientInfo),
+          };
+          if (reqNorm.surface !== undefined) return await runBridgeWidenSession(args, meta, signal, bridgeDeps);
+          if (reqNorm.pack !== undefined) return await runBridgeEnablePack(args, meta, signal, bridgeDeps);
+        }
+        return await relay(name, args, meta, signal, clientInfo);
+      } catch (error) {
+        if (error instanceof RemoteMcpError) return bridgeCallFailure(error, name, op, errCtx) as CallToolResult;
+        const trace = writeBridgeTrace(home, error, { stage: 'call', tool: name });
+        log(`${BRIDGE_LOG_PREFIX} code=internal_error stage=call tool=${name} diagnostic=${trace.id}${trace.path ? ` trace=${trace.path}` : ''}`);
+        return bridgeInternalFailure(name, 'call', trace, render) as CallToolResult;
       }
-      if (meta !== undefined && !isPlainObject(meta)) {
-        return bridgeRefusal({ code: 'invalid_params', message: 'Request-level _meta must be a JSON object, so the bridge did not relay this call.',
-          why: 'An audience or session id rides in _meta beside arguments; a call is never relayed with its narrowing dropped.',
-          suggestion: 'Send _meta as an object beside arguments, for example {"name": "query", "arguments": {...}, "_meta": {"on_behalf_of": ["alice-example"], "session_id": "s-1"}}; never put on_behalf_of inside arguments.' }, render) as CallToolResult;
-      }
-      if (name === 'request_tools') {
-        const reqNorm = normalizeBridgeRequestToolsArgs(args);
-        if (reqNorm.surface !== undefined) return await widenSession(args, meta as Record<string, unknown> | undefined, extra.signal);
-        if (reqNorm.pack !== undefined) return await enableBridgePack(args, meta as Record<string, unknown> | undefined, extra.signal);
-      }
-      return await relay(name, args, meta as Record<string, unknown> | undefined, extra.signal);
-    } catch (error) {
-      if (error instanceof RemoteMcpError) return bridgeCallFailure(error, name, op, errCtx) as CallToolResult;
-      const trace = writeBridgeTrace(home, error, { stage: 'call', tool: name });
-      log(`${BRIDGE_LOG_PREFIX} code=internal_error stage=call tool=${name} diagnostic=${trace.id}${trace.path ? ` trace=${trace.path}` : ''}`);
-      return bridgeInternalFailure(name, 'call', trace, render) as CallToolResult;
-    }
-  }));
+    }));
+    return server;
+  };
+
+  const guarded = opts.transport ? undefined : createGuardedStdioTransport({ stdin: deps.stdin });
+  const wire = opts.transport?.() ?? guarded!.transport;
+  const stdioHandle = serveStdio(factory, { transport: wire });
 
   let shuttingDown = false;
   let exitCode = 0;
@@ -720,15 +748,17 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     beginShutdown: (reason) => {
       if (shuttingDown) return;
       shuttingDown = true;
+      bridgeAbort.abort();
       triggers.stopWatchdog();
       if (keepAlive) clearInterval(keepAlive);
       log(`${BRIDGE_LOG_PREFIX} exit (${reason})`);
       const deadline = setTimeout(() => deps.exit(exitCode), 2_000);
       deadline.unref?.();
-      void Promise.resolve(server?.close()).catch(() => { /* best-effort */ }).finally(() => { clearTimeout(deadline); deps.exit(exitCode); });
+      guarded?.releaseEof();
+      void stdioHandle.close().catch(() => { /* best-effort */ }).finally(() => { clearTimeout(deadline); deps.exit(exitCode); });
     },
     isShuttingDown: () => shuttingDown,
-    pendingRpcs: () => inFlight,
+    pendingRpcs: () => Math.max(inFlight, guarded?.inFlightWireRequests() ?? 0),
     // A forwarded write may take the whole call timeout; the drain waits that long before it gives up on a receipt.
     eofDrainMs: opts.eofDrainMs ?? resolveEofDrainMs(timeoutMs),
     mcpStdio,
@@ -740,8 +770,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       }
     },
   });
-  server.onclose = () => triggers.drainThenShutdown('transport-close');
-  await server.connect(opts.transport ? opts.transport() : mcpStdioTransport());
+  onStdioWireClose(wire, () => { if (!shuttingDown) triggers.drainThenShutdown('transport-close'); });
 }
 
 /** Apply `edit` to a result's JSON body (content[0]); any other shape passes through unchanged. */

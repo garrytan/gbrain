@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import express, { type RequestHandler } from 'express';
-import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
-import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { requireBearerAuth, InvalidTokenError } from '@modelcontextprotocol/server-legacy/auth';
 import { withBearerScopeHint } from '../src/commands/serve-http-oauth.ts';
 
 let server: ReturnType<ReturnType<typeof express>['listen']>;

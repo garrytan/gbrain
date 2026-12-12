@@ -23,7 +23,8 @@ import {
   RemoteMcpError,
   type CallRemoteToolOptions,
 } from '../src/core/mcp-client.ts';
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { ProtocolError } from '@modelcontextprotocol/server';
+import { SdkError, SdkErrorCode } from '@modelcontextprotocol/client';
 
 const MCP_URL = 'https://brain-host.example/mcp';
 const PENDING_WRITE = { request_id: 'd7599b95-65c2-4d54-aa4e-cb5745af90cf', state: 'queued' as const, retry_after_ms: 1000 };
@@ -84,10 +85,13 @@ describe('toRemoteMcpError', () => {
 
   test('SDK RequestTimeout becomes network/timeout while the caller signal is still live', () => {
     const controller = new AbortController();
-    const out = toRemoteMcpError(new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 60_000 }), MCP_URL, controller.signal);
+    const sdkOut = toRemoteMcpError(new SdkError(SdkErrorCode.RequestTimeout, 'Request timed out', { timeout: 60_000 }), MCP_URL, controller.signal);
     expect(controller.signal.aborted).toBe(false);
-    expect(out.reason).toBe('network');
-    expect(out.detail?.kind).toBe('timeout');
+    expect(sdkOut.reason).toBe('network');
+    expect(sdkOut.detail?.kind).toBe('timeout');
+    const protoOut = toRemoteMcpError(new ProtocolError(-32001, 'Request timed out', { timeout: 60_000 }), MCP_URL, controller.signal);
+    expect(protoOut.reason).toBe('network');
+    expect(protoOut.detail?.kind).toBe('timeout');
   });
 
   test('non-Error throwable (string) becomes network/unreachable', () => {

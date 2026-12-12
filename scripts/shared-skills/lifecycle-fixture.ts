@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
@@ -143,7 +142,7 @@ export async function createLifecycleFixture(options: { root: string; size: numb
       const counters = meter.counters(); counters.tool_calls[operation] = (counters.tool_calls[operation] ?? 0) + 1;
       counters.argument_bytes_by_operation[operation] = (counters.argument_bytes_by_operation[operation] ?? 0) + Buffer.byteLength(JSON.stringify(params));
       try {
-        const result = await peer.client.callTool({ name: operation, arguments: params }, undefined, { timeout: 60_000 });
+        const result = await peer.client.callTool({ name: operation, arguments: params }, { timeout: 60_000 });
         const resultBytes = Buffer.byteLength(JSON.stringify(result));
         counters.tool_result_json_bytes += resultBytes;
         counters.result_bytes_by_operation[operation] = (counters.result_bytes_by_operation[operation] ?? 0) + resultBytes;

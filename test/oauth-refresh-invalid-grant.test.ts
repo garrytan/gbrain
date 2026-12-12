@@ -16,7 +16,7 @@ import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { hashToken } from '../src/core/utils.ts';
 import { PGLITE_SCHEMA_SQL } from '../src/core/pglite-schema.ts';
-import { InvalidGrantError, ServerError, OAuthError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidGrantError, ServerError, OAuthError } from '@modelcontextprotocol/server-legacy/auth';
 
 let db: PGlite;
 let sql: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<any>;

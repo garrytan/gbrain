@@ -25,8 +25,8 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 const SCRIPT = resolve(import.meta.dir, '../install.sh');
 const args = process.argv.slice(2);
@@ -129,9 +129,9 @@ for (let i = 0; i < runs; i++) {
     if (install.code !== 0) throw new Error(`install exited ${install.code}: ${install.stdout.trim() || install.stderr.trim().split('\n').pop()}`);
     const doc = JSON.parse(install.stdout);
     const reg = registrationFor(home, doc.path);
-    await session(home, reg, (c) => c.callTool({ name: 'remember', arguments: { fact: `The bench marker for this run is ${nonce}.`, entity: 'bench-example', provenance: 'install-to-first-value benchmark run' } }, undefined, { timeout: 60_000 }));
+    await session(home, reg, (c) => c.callTool({ name: 'remember', arguments: { fact: `The bench marker for this run is ${nonce}.`, entity: 'bench-example', provenance: 'install-to-first-value benchmark run' } }, { timeout: 60_000 }));
     const tRemember = performance.now();
-    const hit = await session(home, reg, (c) => c.callTool({ name: 'search', arguments: { query: nonce } }, undefined, { timeout: 60_000 }));
+    const hit = await session(home, reg, (c) => c.callTool({ name: 'search', arguments: { query: nonce } }, { timeout: 60_000 }));
     const tRecall = performance.now();
     if (!text(hit).includes(nonce)) throw new Error(`the recall session did not return ${nonce}: ${text(hit).slice(0, 300)}`);
     row = { ...base, via: doc.via, ok: true, install_s: (tInstall - t0) / 1000, remember_s: (tRemember - tInstall) / 1000, recall_s: (tRecall - tRemember) / 1000, total_s: (tRecall - t0) / 1000 };
@@ -148,7 +148,7 @@ for (let i = 0; i < runs; i++) {
 let concurrent: Record<string, unknown> | null = null;
 if (last && concurrency > 0) {
   const outcomes = await Promise.all(Array.from({ length: concurrency }, () =>
-    session(last!.home, last!.reg, (c) => c.callTool({ name: 'search', arguments: { query: 'bench marker' } }, undefined, { timeout: 60_000 }))
+    session(last!.home, last!.reg, (c) => c.callTool({ name: 'search', arguments: { query: 'bench marker' } }, { timeout: 60_000 }))
       .then((r) => (text(r).includes('serve_status_only') ? 'serve_status_only' : (r as { isError?: boolean }).isError ? 'error' : 'ok'))
       .catch((e) => `failed: ${e instanceof Error ? e.message : String(e)}`)));
   concurrent = { sessions: concurrency, ok: outcomes.filter((o) => o === 'ok').length, serve_status_only: outcomes.filter((o) => o === 'serve_status_only').length, other: outcomes.filter((o) => o !== 'ok' && o !== 'serve_status_only') };

@@ -5,7 +5,7 @@ import { GBrainOAuthProvider } from '../oauth-provider.ts';
 import { buildClientSetup, clientMetadata, type OAuthClientSetup } from './oauth-setup.ts';
 import { recoverCredentialDelivery } from './delivery.ts';
 import type { HarnessCredentials } from './credentials.ts';
-import { InvalidClientError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidClientError } from '@modelcontextprotocol/server-legacy/auth';
 
 // All nonsecret client/grant columns, explicitly selected for inspection. A future
 // secret-bearing schema field cannot accidentally become an API response.

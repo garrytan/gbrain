@@ -1,6 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { credentialAccessToken, type HarnessCredentials } from './credentials.ts';
 import { resultBodyText } from '../connect-probe.ts';
 import { shellQuote } from '../mcp-registration.ts';
@@ -16,7 +15,7 @@ async function createPeer(c: HarnessCredentials, signal: AbortSignal, timeout: n
   return {
     connect: () => client.connect(transport),
     call: async (name, args) => {
-      const result = await client.callTool({ name, arguments: args }, undefined, { signal, timeout });
+      const result = await client.callTool({ name, arguments: args }, { signal, timeout });
       if (result.isError) throw new Error('tool_error');
       return JSON.parse(resultBodyText(result.content));
     },

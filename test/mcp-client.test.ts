@@ -29,8 +29,8 @@ import { withEnv } from './helpers/with-env.ts';
 import { VERSION } from '../src/version.ts';
 import { pendingReceiptOf, writeErrorExitCode } from '../src/core/persistence/write-wait.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../src/core/exit-codes.ts';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { Client } from '@modelcontextprotocol/client';
+import { InvalidTokenError } from '@modelcontextprotocol/server-legacy/auth';
 
 let server: ReturnType<typeof Bun.serve>;
 let port: number;

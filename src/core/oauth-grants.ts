@@ -1,9 +1,10 @@
 /** OAuth grant lifecycle. Every grant mutation locks the same client row. */
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
-import { redirectUriMatches } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
-import type { AuthorizationParams } from '@modelcontextprotocol/sdk/server/auth/provider.js';
-import type { OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
-import { InvalidClientError, InvalidGrantError, InvalidRequestError, InvalidTargetError, ServerError, TooManyRequestsError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import type { OAuthTokens } from '@modelcontextprotocol/server';
+import {
+  redirectUriMatches, type AuthorizationParams, InvalidClientError, InvalidGrantError,
+  InvalidRequestError, InvalidTargetError, ServerError, TooManyRequestsError,
+} from '@modelcontextprotocol/server-legacy/auth';
 import type { SqlQuery } from './sql-query.ts';
 import { generateToken, hashToken } from './utils.ts';
 import { hasScope, parseScopeString } from './scope.ts';
@@ -168,6 +169,7 @@ export class OAuthGrants {
     now?: () => number;
     /** #5222: the canonical /mcp resource; unset keeps exact-match resource semantics. */
     resourceUrl?: URL;
+    issuerUrl?: URL;
   }) {}
 
   private canonicalResource(requested: URL | undefined): URL | undefined {
@@ -287,6 +289,8 @@ export class OAuthGrants {
     pending.status = 'processing'; // claim synchronously before the first await
     const redirect = new URL(pending.params.redirectUri);
     if (pending.params.state) redirect.searchParams.set('state', pending.params.state);
+    const issuer = pending.params.issuer ?? this.options.issuerUrl?.href;
+    if (issuer) redirect.searchParams.set('iss', issuer);
     if (!approve) {
       pending.status = 'denied';
       redirect.searchParams.set('error', 'access_denied');

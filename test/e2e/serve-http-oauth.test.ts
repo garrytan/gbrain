@@ -14,8 +14,8 @@
 
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { createHash } from 'crypto';
-import { auth, extractWWWAuthenticateParams, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
-import type { OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
+import { auth, extractWWWAuthenticateParams, type OAuthClientProvider } from '@modelcontextprotocol/client';
+import type { OAuthTokens } from '@modelcontextprotocol/client';
 import { getEngine, hasDatabase, setupDB, teardownDB } from './helpers.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 
@@ -594,8 +594,11 @@ describeE2E('serve-http OAuth 2.1 E2E (v0.26.1 + v0.26.2 + v0.26.3)', () => {
         headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-Forwarded-For': '192.0.2.51' },
         body: JSON.stringify({ decision: 'approve', csrf: details.csrf }) });
       expect(approval.status).toBe(200);
-      const code = new URL((await approval.json() as any).redirectUrl).searchParams.get('code')!;
-      expect(await auth(provider, { serverUrl: `${BASE}/mcp`, authorizationCode: code })).toBe('AUTHORIZED');
+      const redirect = new URL((await approval.json() as any).redirectUrl);
+      const code = redirect.searchParams.get('code')!;
+      const iss = redirect.searchParams.get('iss') ?? undefined;
+      expect(iss).toBe(new URL(BASE).href);
+      expect(await auth(provider, { serverUrl: `${BASE}/mcp`, authorizationCode: code, iss })).toBe('AUTHORIZED');
       expect(tokens!.scope).toBe(registeredScope);
       if (registeredScope !== expectedRequest) expect(tokens!.scope).not.toBe(expectedRequest);
       else expect(tokens!.scope).toBe(expectedRequest);

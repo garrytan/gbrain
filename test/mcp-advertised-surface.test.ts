@@ -9,9 +9,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { operations } from '../src/core/operations.ts';
 import { advertisedOps, filterOpsForSurface, paramCallable, parseAdvertiseFlag, resolveAdvertisedSurface } from '../src/mcp/surface.ts';
 import { VERB_NAMES } from '../src/core/verbs.ts';
@@ -41,7 +40,7 @@ async function session<T>(serveArgs: string[], fn: (client: Client, changed: () 
   const transport = new StdioClientTransport({ command: process.execPath, args: ['--no-env-file', CLI, 'serve', ...serveArgs], env: childEnv(), cwd: home, stderr: 'pipe' });
   const client = new Client({ name: 'advertised-surface', version: '1' }, { capabilities: {} });
   let changes = 0;
-  client.setNotificationHandler(ToolListChangedNotificationSchema, async () => { changes++; });
+  client.setNotificationHandler('notifications/tools/list_changed', async () => { changes++; });
   await client.connect(transport);
   try { return await fn(client, () => changes); } finally { await client.close().catch(() => {}); }
 }

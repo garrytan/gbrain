@@ -5,8 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { keylessBrainEnv } from '../helpers/provider-env.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -97,7 +96,7 @@ describe.skipIf(!url)('authenticated PostgreSQL HTTP accepted-write liveness', (
     return client;
   }
   async function call(client: Client, name: string, args: Record<string, unknown>) {
-    const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 30000 });
+    const result = await client.callTool({ name, arguments: args }, { timeout: 30000 });
     const body = JSON.parse((result.content as Array<{ text: string }>)[0].text);
     return { result, body };
   }
@@ -231,7 +230,7 @@ describe.skipIf(!url)('authenticated PostgreSQL HTTP accepted-write liveness', (
     expect(lock).not.toBeNull();
     const args = { slug: 'notes/lost-acknowledgement', source_id: source.id, content: content('Lost response fixture'), request_id: randomUUID() };
     const abort = new AbortController();
-    const reply = client.callTool({ name: 'put_page', arguments: args }, undefined, { signal: abort.signal, timeout: 30000 });
+    const reply = client.callTool({ name: 'put_page', arguments: args }, { signal: abort.signal, timeout: 30000 });
     const rejected = reply.then(() => false, () => true);
     try {
       await waitFor(async () => (await pg.engine.executeRaw('SELECT id FROM persistence_requests WHERE request_id=$1::uuid', [args.request_id])).length === 1);

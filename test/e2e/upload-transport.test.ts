@@ -17,9 +17,8 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { GBrainConfig } from '../../src/core/config.ts';
@@ -72,7 +71,7 @@ function mcpCall(client: Client, sent: number[], dropReplyOfPart?: number): Uplo
   let dropped = false;
   return async (tool, args) => {
     if (tool === 'upload_page_part') sent.push(toolCallFrameBytes(tool, args));
-    const result = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 120_000 });
+    const result = await client.callTool({ name: tool, arguments: args }, { timeout: 120_000 });
     const text = (result.content as Array<{ text: string }>)[0]!.text;
     if (result.isError) throw new Error(text);
     if (tool === 'upload_page_part' && args.part === dropReplyOfPart && !dropped) {
@@ -91,7 +90,7 @@ async function settlePending(client: Client, error: unknown): Promise<Record<str
   const requestId = detail.write_request?.request_id;
   if (detail.error !== 'write_pending' || !requestId) throw error;
   for (let i = 0; i < 120; i++) {
-    const read = await client.callTool({ name: 'get_write_request', arguments: { request_id: requestId } }, undefined, { timeout: 60_000 });
+    const read = await client.callTool({ name: 'get_write_request', arguments: { request_id: requestId } }, { timeout: 60_000 });
     const receipt = JSON.parse((read.content as Array<{ text: string }>)[0]!.text) as Record<string, unknown>;
     const state = (receipt.write_request as { state?: string } | undefined)?.state ?? receipt.state;
     if (state === 'committed') return receipt;

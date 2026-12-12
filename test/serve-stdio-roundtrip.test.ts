@@ -37,8 +37,8 @@ import { cliDiagnostic, toolDiagnostic } from './helpers/fixture-diagnostics.ts'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { VERB_NAMES } from '../src/core/verbs.ts';
 import { contractFor } from './helpers/instructions-parity.ts';
 

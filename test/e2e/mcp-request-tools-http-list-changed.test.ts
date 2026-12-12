@@ -15,9 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { keylessBrainEnv } from '../helpers/provider-env.ts';
 import { startServeHttp } from '../helpers/serve-http.ts';
 import { mintClientCredentialsToken } from '../../src/core/remote-mcp-probe.ts';
@@ -67,7 +65,7 @@ describe('GST-3791 request_tools on HTTP: persist -> tools/list_changed -> tools
       });
       const client = new Client({ name: 'gbrain-gst3791-e2e', version: '1' }, { capabilities: {} });
       let changed = 0;
-      client.setNotificationHandler(ToolListChangedNotificationSchema, async () => { changed++; });
+      client.setNotificationHandler('notifications/tools/list_changed', async () => { changed++; });
       await client.connect(transport);
       try {
         expect(client.getServerCapabilities()?.tools?.listChanged).toBe(true);
@@ -105,7 +103,7 @@ describe('GST-3791 request_tools on HTTP: persist -> tools/list_changed -> tools
       });
       const client = new Client({ name: 'gbrain-gst3791-e2e', version: '1' }, { capabilities: {} });
       let changed = 0;
-      client.setNotificationHandler(ToolListChangedNotificationSchema, async () => { changed++; });
+      client.setNotificationHandler('notifications/tools/list_changed', async () => { changed++; });
       await client.connect(transport);
       try {
         const preview = await client.callTool({ name: 'request_tools', arguments: { surface: 'full', dry_run: true } }) as { isError?: boolean; content: Array<{ text: string }> };

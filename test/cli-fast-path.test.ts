@@ -69,7 +69,7 @@ describe('import graphs', () => {
     expect(mods.filter((m) => /\/src\/core\/schema-migrations\/v\d+-/.test(m))).toEqual([]);
     expect(mods.some((m) => m.endsWith('/src/core/migrate.ts'))).toBe(false);
     expect(mods.some((m) => m.endsWith('/src/commands/migrations/index.ts'))).toBe(false);
-    expect(mods.filter((m) => m.includes('/@modelcontextprotocol/sdk/dist/esm/client/'))).toEqual([]);
+    expect(mods.filter((m) => m.includes('/@modelcontextprotocol/client/'))).toEqual([]);
   });
 });
 

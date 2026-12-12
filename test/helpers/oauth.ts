@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PGlite } from '@electric-sql/pglite';
-import type { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/shared/auth.js';
-import type { AuthorizationParams } from '@modelcontextprotocol/sdk/server/auth/provider.js';
+import type { OAuthClientInformationFull } from '@modelcontextprotocol/server';
+import type { AuthorizationParams } from '@modelcontextprotocol/server-legacy/auth';
 import type { Response } from 'express';
 import type { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import type { OAuthTransaction } from '../../src/core/oauth-grants.ts';

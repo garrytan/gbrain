@@ -22,10 +22,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { keylessBrainEnv } from './helpers/provider-env.ts';
 import { freePort, startServeHttp, type ServeHttp } from './helpers/serve-http.ts';
 
@@ -137,7 +135,7 @@ describe('status-only serve: lock contention → recovery in place (a)', () => {
     expect(body(refused).code).toBe('serve_status_only');
 
     let listChanged = false;
-    second.client.setNotificationHandler(ToolListChangedNotificationSchema, async () => { listChanged = true; });
+    second.client.setNotificationHandler('notifications/tools/list_changed', async () => { listChanged = true; });
     await owner.client.close();
     opened.shift();
 

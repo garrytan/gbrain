@@ -291,8 +291,8 @@ describe('ambient writeback — hermetic 5-step lifecycle', () => {
       }
       expect(healthy).toBe(true);
 
-      const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-      const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+      const { Client } = await import('@modelcontextprotocol/client');
+      const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
       const initWith = async (token: string): Promise<string> => {
         const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
           requestInit: { headers: { Authorization: `Bearer ${token}` } },

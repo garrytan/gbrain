@@ -11,7 +11,7 @@ import { registerClientNameLockKey } from './agent-register.ts';
 import { recoverCredentialDelivery, retainCredentialDelivery } from '../core/harness/delivery.ts';
 import { clientMetadata, selectClientFlow } from '../core/harness/oauth-setup.ts';
 import { registerScopedClient } from './auth.ts';
-import { InvalidClientError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidClientError } from '@modelcontextprotocol/server-legacy/auth';
 
 export interface ProvisionGrantInput {
   name: string; harness: string; profile?: GrantProfileId; sourceId?: string; url: string;

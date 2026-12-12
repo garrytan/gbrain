@@ -55,11 +55,13 @@ describe('#8683 CORS preflight allows X-Gbrain-Client on both HTTP transports', 
     return (response.headers.get('access-control-allow-headers') ?? '').toLowerCase().split(/\s*,\s*/);
   };
 
-  test('the OAuth serve --http mount and the legacy transport allow the same headers, X-Gbrain-Client included', async () => {
+  test('the OAuth serve --http mount and the legacy transport share base headers (X-Gbrain-Client included), and /mcp adds 2026-07-28 headers', async () => {
     const oauth = await allowed((http.address() as AddressInfo).port);
     const bearer = await allowed(legacy.port);
+    const mcpV2Headers = ['mcp-protocol-version', 'mcp-method', 'mcp-name'];
     expect(oauth).toContain(GBRAIN_CLIENT_HEADER.toLowerCase());
     expect(bearer).toContain(GBRAIN_CLIENT_HEADER.toLowerCase());
-    expect([...bearer].sort()).toEqual([...oauth].sort());
+    for (const h of mcpV2Headers) expect(oauth).toContain(h);
+    expect([...bearer].sort()).toEqual(oauth.filter(h => !mcpV2Headers.includes(h)).sort());
   });
 });

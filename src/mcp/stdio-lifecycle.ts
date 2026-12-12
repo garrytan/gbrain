@@ -14,8 +14,9 @@
  */
 import { readFileSync } from 'node:fs';
 import { spawnSync } from '../core/spawn.ts';
-import type { Readable, Writable } from 'node:stream';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { PassThrough, type Readable, type Writable } from 'node:stream';
+import { SUBSCRIPTION_ID_META_KEY } from '@modelcontextprotocol/server';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 
 /**
  * Largest JSON-RPC message the stdio server reads (the SDK default is 10 MiB,
@@ -29,6 +30,71 @@ export const MCP_STDIO_MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
 /** The stdio transport `gbrain serve` connects, sized for ceiling-size page writes. */
 export function mcpStdioTransport(stdin: Readable = process.stdin, stdout: Writable = process.stdout): StdioServerTransport {
   return new StdioServerTransport(stdin, stdout, { maxBufferSize: MCP_STDIO_MAX_MESSAGE_BYTES });
+}
+
+export function createGuardedStdioTransport({
+  maxBufferSize = MCP_STDIO_MAX_MESSAGE_BYTES,
+  stdin = process.stdin,
+  stdout = process.stdout,
+}: { maxBufferSize?: number; stdin?: NodeJS.ReadableStream; stdout?: NodeJS.WritableStream } = {}) {
+  const proxy = new PassThrough();
+  const transport = new StdioServerTransport(proxy, stdout as Writable, { maxBufferSize });
+  const pendingWireIds = new Set<string | number>();
+  const start = transport.start.bind(transport);
+  const send = transport.send.bind(transport);
+  const forwardError = (error: Error) => {
+    if (proxy.listenerCount('error')) proxy.emit('error', error);
+  };
+  let released = false;
+  transport.start = () => {
+    const deliver = transport.onmessage;
+    transport.onmessage = message => {
+      if ('method' in message && 'id' in message && message.id !== undefined) pendingWireIds.add(message.id);
+      if ('method' in message && message.method === 'notifications/cancelled') {
+        const id = message.params?.requestId;
+        if (typeof id === 'string' || typeof id === 'number') pendingWireIds.delete(id);
+      }
+      deliver?.(message);
+    };
+    const started = start();
+    const input = stdin as Readable;
+    if (!released && !input.readableEnded && !input.destroyed) {
+      stdin.on('error', forwardError);
+      stdin.pipe(proxy, { end: false });
+    }
+    return started;
+  };
+  transport.send = async message => {
+    try {
+      await send(message);
+    } finally {
+      if (('result' in message || 'error' in message) && message.id !== undefined) pendingWireIds.delete(message.id);
+      if ('method' in message && message.method === 'notifications/subscriptions/acknowledged') {
+        const id = message.params?._meta?.[SUBSCRIPTION_ID_META_KEY];
+        if (typeof id === 'string' || typeof id === 'number') pendingWireIds.delete(id);
+      }
+    }
+  };
+  return {
+    transport,
+    inFlightWireRequests: () => pendingWireIds.size,
+    releaseEof() {
+      if (released) return;
+      released = true;
+      stdin.off('error', forwardError);
+      stdin.unpipe(proxy);
+      proxy.end();
+      stdin.pause();
+    },
+  };
+}
+
+export function onStdioWireClose(wire: { onclose?: () => void }, onClose: () => void): void {
+  const sdkOnClose = wire.onclose;
+  wire.onclose = () => {
+    sdkOnClose?.();
+    onClose();
+  };
 }
 
 // How often the parent-process watchdog polls the live kernel parent PID

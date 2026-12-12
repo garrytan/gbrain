@@ -1,6 +1,6 @@
 /** Protects report-only fresh-init evidence: refusals and common-mode failures never read as passes. */
 import { describe, expect, test, spyOn } from 'bun:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { Client } from '@modelcontextprotocol/client';
 import { mkdtempSync, rmSync, statSync, readdirSync } from 'node:fs';
 import { runReport } from '../../scripts/fresh-init/runner.ts';
 import { readFileSync, existsSync } from 'node:fs';

@@ -1,6 +1,6 @@
 /** Real public CLI/MCP launcher adapted from the C1 proof; no config or store is written by hand. */
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PAGES, fixedVector } from './fixture.ts';
@@ -99,7 +99,7 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
           for (const step of steps) {
             t = Date.now();
             try {
-              const result = await client.callTool({ name: step.tool, arguments: step.args }, undefined, { timeout: 60_000 });
+              const result = await client.callTool({ name: step.tool, arguments: step.args }, { timeout: 60_000 });
               let output = JSON.stringify(result), code = result.isError ? 1 : 0;
               const initial = JSON.parse((result.content as Array<{ text?: string }>)[0].text!);
               const pendingId = pendingWriteRequestId(initial);
@@ -112,7 +112,7 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
                 let done = false;
                 if (!id) output += '\nwrite_request_missing';
                 while (id && Date.now() < deadline) {
-                  const receipt = await client.callTool({ name: step.verb === 'import' ? 'put_pages' : 'get_write_request', arguments: { request_id: id } }, undefined, { timeout: Math.max(1, deadline - Date.now()) });
+                  const receipt = await client.callTool({ name: step.verb === 'import' ? 'put_pages' : 'get_write_request', arguments: { request_id: id } }, { timeout: Math.max(1, deadline - Date.now()) });
                   if (receipt.isError) { code = 1; output = JSON.stringify(receipt); break; }
                   output = JSON.stringify(receipt);
                   const body = JSON.parse((receipt.content as Array<{ text?: string }>)[0].text!);

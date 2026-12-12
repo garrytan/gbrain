@@ -31,9 +31,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { keylessBrainEnv } from './helpers/provider-env.ts';
 
 const REPO = join(import.meta.dir, '..');
@@ -230,7 +229,7 @@ async function session(bearer: string): Promise<Client> {
 
 type Result = { content: Array<{ text: string }>; isError?: boolean; _meta?: Record<string, unknown> };
 const call = async (c: Client, name: string, args: Record<string, unknown> = {}) =>
-  await c.callTool({ name, arguments: args }, undefined, { timeout: 60_000 }) as unknown as Result;
+  await c.callTool({ name, arguments: args }, { timeout: 60_000 }) as unknown as Result;
 /** The notice channels of a result (blocks after content[0] and _meta.gbrain_notices), without the op's own body. */
 const noticesOf = (r: Result) => ({ blocks: r.content.slice(1), meta: r._meta?.gbrain_notices ?? null });
 const noticeCodes = (r: Result) => r.content.slice(1).filter(b => b.text.startsWith('[gbrain notice ')).map(b => /^\[gbrain notice (\S+)/.exec(b.text)![1]);

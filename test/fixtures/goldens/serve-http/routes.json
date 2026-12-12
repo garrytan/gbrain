@@ -34,7 +34,7 @@
     },
     {
       "handlers": [
-        "cors(corsOAuthOptions)"
+        "cors(corsMcpOptions)"
       ],
       "method": "use",
       "path": "/mcp",

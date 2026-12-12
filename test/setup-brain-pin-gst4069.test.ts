@@ -15,8 +15,8 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createEngine } from '../src/core/engine-factory.ts';
 import { readCodexTomlTable } from '../src/core/bootstrap/codex-toml.ts';
 import { runCli } from './helpers/cli-spawn.ts';
