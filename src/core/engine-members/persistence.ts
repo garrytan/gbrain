@@ -7,7 +7,7 @@ import type { FenceHoldRow } from '../engine-sql/fence-holds.ts';
 import type { WithdrawalEffectsSpec } from '../engine-sql/persistence-journal.ts';
 import type { TopologyChangeInsert } from '../engine-sql/persistence-claims.ts';
 import type { LaneHeadSpec, LaneHeadStamp, TransientCharge } from '../engine-sql/persistence-claims.ts';
-import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary } from '../engine-sql/applied-watermark-reads.ts';
+import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary, SourceMovementBinding, SourceMovementRows } from '../engine-sql/applied-watermark-reads.ts';
 import type { ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
 import type { ClaimExpiry, ClaimHeadSpec } from '../engine-sql/persistence-claims.ts';
 import type { ReceiptBudget } from '../engine-sql/persistence-housekeeping.ts';
@@ -77,6 +77,7 @@ export interface PersistenceMembers {
   readWriteWatermarkRow(sourceId: string): Promise<WriteWatermarkRow>;
   readSourceCheckoutRoot(sourceId: string, hostId: string | null): Promise<SourceCheckoutRoot | null>;
   readUnembeddedPageSummary(sourceId: string, column: string): Promise<UnembeddedPageSummary>;
+  readSourceMovementRows(binding: SourceMovementBinding): Promise<SourceMovementRows>;
   expireStaleWriteClaims(expiry: ClaimExpiry, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<void>;
   hasClaimableWrite(hostId: string, excludeRoots: string[], opts?: { priority?: boolean | null; signal?: AbortSignal }): Promise<boolean>;
   selectClaimableWrite<R = Record<string, unknown>>(spec: ClaimHeadSpec): Promise<R | null>;

@@ -274,7 +274,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readLatestVersionId', 'listPurgeVersionBodies',
   'selectClaimableLaneHead',
   'readSegmentRegions', 'countBrainLivePages', 'readLabelGuardTiers',
-  'readSourceCheckoutRoot', 'readUnembeddedPageSummary',
+  'readSourceCheckoutRoot', 'readUnembeddedPageSummary', 'readSourceMovementRows',
   'hasClaimableWrite', 'selectClaimableWrite', 'listHostConsumerRows',
   'readAdmittedWriteRequests', 'readSyncAdmissionEffects',
   'computeFactFingerprints', 'listLivePageTitles',

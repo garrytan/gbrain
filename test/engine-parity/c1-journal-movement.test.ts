@@ -6,18 +6,24 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: the movement bindings are the active sources bound to a worktree, in source id order, each with its
  *    worktree, source incarnation and the worktree's owner host (null when unowned); a source with no binding is
- *    omitted, and `sourceIds` narrows the list. A movement read for sources with no binding is empty.
- *  - Regression: on a Rust brain the binding read sent raw SQL through `executeRaw`, which the Rust engine never
- *    serves, so the movement read refused.
+ *    omitted, and `sourceIds` narrows the list. A movement read for sources with no binding is empty. Per binding, the
+ *    movement rows are the newest committed managed-sync completion under the incarnation, the count and age of
+ *    queued or running managed-sync requests, the worktree's head unfinished request (running first) and the git
+ *    hold summary's counters.
+ *  - Regression: on a Rust brain the binding read and the three per-binding reads sent raw SQL through `executeRaw`,
+ *    which the Rust engine never serves, so the movement read refused.
  *  - Why existing coverage misses it: test/sync-movement.test.ts drives the read on PGLite only, and no parity file
  *    calls it.
- *  - Seam: none. Real engines; bindings are seeded through the typed worktree claim store. Worktree ids and
+ *  - Seam: none. Real engines; bindings are seeded through the typed worktree claim store, requests through the typed
+ *    journal members and the hold summary through `insertOpCheckpointIfAbsent`. Worktree ids and
  *    incarnations differ per engine, so the case compares them by identity with the seeded values.
  *
  * Strict: a typed `engine_capability_missing` from any call fails the case, and the trailing tally pin fails when the
  * Rust arm stops comparing a case.
  */
 import { describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { MOVEMENT_HEAD_SQL, MOVEMENT_HOLD_SQL, MOVEMENT_WATERMARK_SQL } from '../../src/core/engine-sql/applied-watermark-reads.ts';
 import { SOURCE_BINDINGS_MOVEMENT_SQL } from '../../src/core/engine-sql/doctor-persistence.ts';
 import { readSourceMovement } from '../../src/core/persistence/sync-movement.ts';
 import { parityArms, rustArmTally } from './harness.ts';
@@ -28,6 +34,25 @@ import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
 
 const HOST = 'c1000000-0000-4000-8000-00000000b001';
+const WRITER = 'c1000000-0000-4000-8000-00000000b002';
+const KEYS = [`principal:local_cli:${WRITER}`, 'brain'];
+const TOKEN = 'c1000000-0000-4000-8000-00000000b003';
+const COMMITTED = 'c1000000-0000-4000-8000-00000000b0c1';
+const QUEUED = 'c1000000-0000-4000-8000-00000000b0c2';
+const RUNNING = 'c1000000-0000-4000-8000-00000000b0c3';
+const PLAIN = 'c1000000-0000-4000-8000-00000000b0c4';
+
+/** Admits one queued request on `worktreeId` for `sourceId`; returns its journal id. */
+async function admit(engine: BrainEngine, sourceId: string, incarnation: string, worktreeId: string, requestId: string, kind: string): Promise<string> {
+  await engine.lockPersistenceCounters(KEYS);
+  return (await engine.insertWriteRequest({
+    principalKind: 'local_cli', principalId: WRITER, requestId, operation: 'put', sourceId,
+    sourceIncarnation: incarnation, pageId: null, slug: `notes/${requestId}`, worktreeId, topologyGeneration: null,
+    digest: 'd'.repeat(64), intent: { kind, slug: `notes/${requestId}` }, authority: { scopes: ['write'] }, intentBytes: 100,
+    terminalReservation: 4096, targetKind: 'page', protocolVersion: 1, admitterVersion: 'parity', admitterHostId: null, counterKeys: KEYS,
+    clientRequestId: null, state: 'queued', deferredRefreshId: null,
+  })).id;
+}
 
 /** The typed refusal as a failure, not an expected stop. */
 async function strictly<T>(run: () => Promise<T>): Promise<T> {
@@ -84,6 +109,61 @@ describe('engine parity: C1 journal source movement', () => {
     });
     return answers;
   });
+
+  parityTest('the per-binding movement rows give the managed-sync watermark, the running head and the hold summary', {
+    methods: ['readSourceMovementRows'],
+    timeout: 60000,
+  }, async (engine, backend) => {
+    const worktree = await seedWorktree(engine, HOST);
+    const idle = await seedWorktree(engine, null);
+    const incarnation = await seedSource(engine, backend, 'c1mv-rows');
+    const quiet = await seedSource(engine, backend, 'c1mv-quiet');
+    await seedSourceBinding(engine, 'c1mv-rows', incarnation, worktree, 'rows');
+    await seedSourceBinding(engine, 'c1mv-quiet', quiet, idle, 'quiet');
+    // A committed managed-sync receipt, a queued one, a running one (the head) and a queued request of another kind.
+    const committed = await admit(engine, 'c1mv-rows', incarnation, worktree, COMMITTED, 'managed_sync_import');
+    await engine.stampWriteClaim(committed, TOKEN, 60_000, JSON.stringify({ phase: 'parity' }));
+    await engine.completeWriteRow({
+      id: committed, state: 'committed', outcome: { status: 'parity' }, errorCode: null, errorMessage: null, consumerVersion: 'parity',
+      consumerHostId: null, errorDetail: null, resultBytes: 0, counterKeys: KEYS, intentBytes: 100, retainedBytes: 800,
+      terminalReservation: 4096, probePurges: false,
+    });
+    await admit(engine, 'c1mv-rows', incarnation, worktree, QUEUED, 'managed_sync_import');
+    const running = await admit(engine, 'c1mv-rows', incarnation, worktree, RUNNING, 'managed_sync_delete');
+    await engine.stampWriteClaim(running, TOKEN, 60_000, JSON.stringify({ phase: 'parity', token: TOKEN }));
+    await admit(engine, 'c1mv-rows', incarnation, worktree, PLAIN, 'remember');
+    await engine.insertOpCheckpointIfAbsent('sync-hold-summary', `c1mv-rows:${incarnation}`,
+      [{ source_id: 'c1mv-rows', incarnation, count: 3, stale: 1, stalled: 1, fences: 0, concurrent: 2 }]);
+    const shape = (rows: Awaited<ReturnType<typeof engine.readSourceMovementRows>>) => ({
+      watermark: rows.watermark && {
+        last_commit_at: rows.watermark.last_commit_at !== null && rows.watermark.last_commit_at !== undefined,
+        admitted: Number(rows.watermark.admitted),
+        admitted_since: rows.watermark.admitted_since !== null && rows.watermark.admitted_since !== undefined,
+      },
+      head: rows.head && {
+        request_id: rows.head.request_id, state: rows.head.state,
+        claim_phase: typeof rows.head.claim_phase === 'string' ? JSON.parse(rows.head.claim_phase) : rows.head.claim_phase,
+        execution_token: rows.head.execution_token, claim_lapsed: rows.head.claim_lapsed, publication_started: rows.head.publication_started,
+      },
+      hold: rows.hold && {
+        count: rows.hold.count, stalled: rows.hold.stalled, fences: rows.hold.fences, concurrent: rows.hold.concurrent,
+        updated_at: rows.hold.updated_at !== null && rows.hold.updated_at !== undefined,
+      },
+    });
+    const answers = {
+      busy: shape(await strictly(() => engine.readSourceMovementRows({ source_id: 'c1mv-rows', worktree_id: worktree, source_incarnation: incarnation }))),
+      quiet: shape(await strictly(() => engine.readSourceMovementRows({ source_id: 'c1mv-quiet', worktree_id: idle, source_incarnation: quiet }))),
+    };
+    expect(answers).toEqual({
+      busy: {
+        watermark: { last_commit_at: true, admitted: 2, admitted_since: true },
+        head: { request_id: RUNNING, state: 'running', claim_phase: { phase: 'parity', token: TOKEN }, execution_token: TOKEN, claim_lapsed: false, publication_started: false },
+        hold: { count: 3, stalled: 1, fences: 0, concurrent: 2, updated_at: true },
+      },
+      quiet: { watermark: { last_commit_at: false, admitted: 0, admitted_since: false }, head: null, hold: null },
+    });
+    return answers;
+  });
 });
 
 // The binding read moved behind the engine member; its text must stay the statement sync-movement.ts ran.
@@ -93,9 +173,24 @@ test('the movement binding read is the statement sync-movement.ts ran', () => {
     JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE ($1::text[] IS NULL OR b.source_id=ANY($1::text[])) ORDER BY b.source_id`);
 });
 
+// The three per-binding statements moved behind the engine member; their text must stay the statements sync-movement.ts ran.
+test('the per-binding movement statements are the ones sync-movement.ts ran', () => {
+  expect(MOVEMENT_WATERMARK_SQL).toBe(`SELECT
+        (SELECT r.completed_at FROM persistence_requests r WHERE r.worktree_id=$1::uuid AND r.state='committed' AND r.source_incarnation=$2::uuid
+           AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' ORDER BY r.completed_at DESC LIMIT 1) AS last_commit_at,
+        (SELECT count(*) FROM persistence_requests r WHERE r.worktree_id=$1::uuid AND r.state IN ('queued','running') AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS admitted,
+        (SELECT min(r.created_at) FROM persistence_requests r WHERE r.worktree_id=$1::uuid AND r.state IN ('queued','running') AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS admitted_since`);
+  expect(MOVEMENT_HEAD_SQL).toBe(`SELECT request_id::text AS request_id, state, claim_phase, execution_token::text AS execution_token,
+        (claim_expires_at IS NOT NULL AND claim_expires_at < now()) AS claim_lapsed, publication_started
+      FROM persistence_requests WHERE worktree_id=$1::uuid AND state IN ('queued','running','recovering') ORDER BY (state <> 'running'), sequence LIMIT 1`);
+  expect(MOVEMENT_HOLD_SQL).toBe(`SELECT (completed_keys->0->>'count')::int AS count, (completed_keys->0->>'stalled')::int AS stalled,
+        (completed_keys->0->>'fences')::int AS fences, (completed_keys->0->>'concurrent')::int AS concurrent, updated_at
+      FROM op_checkpoints WHERE op='sync-hold-summary' AND completed_keys->0->>'source_id'=$1 AND completed_keys->0->>'incarnation'=$2 LIMIT 1`);
+});
+
 // Every read must run on the Rust store: a refusal fails here and in the case.
 test('the Rust arm compares every C1 journal movement case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-movement.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });

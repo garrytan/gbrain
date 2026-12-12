@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/part8.ts", "5ea3a03e4570610fb82836617f5879cc72e5747da422ad777ab047ed8e76243b"],
 
-  ["members/persistence.ts", "2e7d9724efb1485d1b16f8282ef8370604d79cfd60543b9e2ffda01f8ff893c2"],
+  ["members/persistence.ts", "a71c237cdea801c42247a1a68c67189ab362ae5c196aca45ea4538d107f2f24b"],
 
   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
 
@@ -137,7 +137,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-facts-trust.ts", "5a53c6968e9e7fe0cd5adcdc6eb97de21b5ceeddaf9358a1f30674d706ec2a6f"],
 
-  ["store-members/doctor-persistence.ts", "f5402e156f4e18c03be74862ed0457baf10c483c53696ffa075c589aeea72b2c"],
+  ["store-members/doctor-persistence.ts", "49571a4198067c9f5296d09c6fab26008de4d0e9c2dc97fbbace73008f146f87"],
 
   ["store-members/doctor-search.ts", "53b15ab862b519a0b2a0f721655bb5940987a29a726a07540416b744e3e86e3e"],
 

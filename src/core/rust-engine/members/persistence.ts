@@ -42,6 +42,7 @@ export const PERSISTENCE_MEMBERS = {
   chargeTransientInterruption: 'managed_persistence',
   readWriteWatermarkRow: 'persistence_journal',
   readSourceCheckoutRoot: 'persistence_journal',
+  readSourceMovementRows: 'persistence_journal',
   readUnembeddedPageSummary: 'persistence_journal',
   expireStaleWriteClaims: 'persistence_journal',
   hasClaimableWrite: 'persistence_journal',

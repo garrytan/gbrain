@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1476/1650
+# covered: 1477/1651
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -310,7 +310,7 @@
 # sync_routing_file_claims_direct: 7/7
 # sync_routing_notifier_direct: 6/6
 # sync_routing_job_admission_direct: 1/1
-# sync_movement_direct: 1/1
+# sync_movement_direct: 2/2
 # part7_facts_exact21: 44/44
 # part7_repair_exact21: 12/12
 # first_day_bindings: 11/11
@@ -1897,6 +1897,7 @@ holdsNotifierLease	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 releaseNotifierLease	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 listNotifierHostSourceRows	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 admitJob	sync_routing_job_admission_direct	yes	3	no	yes	yes	serves
+readSourceMovementRows	sync_movement_direct	yes	1	no	yes	yes	serves
 listSourceBindingsForMovement	sync_movement_direct	yes	1	no	yes	yes	serves
 setTakeSupersededBy	part7_facts_exact21	yes	2	no	yes	yes	serves
 lockSourceShared	part7_facts_exact21	yes	2	no	yes	yes	serves
