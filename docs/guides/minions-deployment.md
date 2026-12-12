@@ -64,7 +64,11 @@ gbrain jobs supervisor --concurrency 4 --max-rss 4096
 
 An agent seeing exit=2 can safely treat it as "one is already running";
 exit=4 as "restart me — the DB lock refresh failed"; exit=1 should page
-a human.
+a human. The supervisor pairs its PID file with a sibling kernel lock file
+(`<pidfile>.lock`) and verifies live process identity before holding or
+signaling it, so stale PID files left after a crash or reboot are cleared
+automatically even if the OS recycled that PID to another process, and
+`gbrain jobs supervisor stop` refuses to signal an unrelated process.
 
 A local configuration fault does not produce a supervisor exit code. When
 the worker finds that its installation or selected job child cannot run jobs
