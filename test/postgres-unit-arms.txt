@@ -230,6 +230,7 @@ test/engine-parity/effect-claim-stamp-direct.test.ts
 test/engine-parity/effect-settle-direct.test.ts
 test/engine-parity/embedding-noop-settle.test.ts
 test/engine-parity/entity-reads.test.ts
+test/engine-parity/eval-candidate-queries.test.ts
 test/engine-parity/exact-scan-direct.test.ts
 test/engine-parity/extract-bookkeeping.test.ts
 test/engine-parity/extract-relationship-sweep.test.ts
@@ -298,6 +299,7 @@ test/engine-parity/mcp-lifetime-direct.test.ts
 test/engine-parity/mcp-log-direct.test.ts
 test/engine-parity/meeting-pages.test.ts
 test/engine-parity/member-token-direct.test.ts
+test/engine-parity/memory-mutation-reads.test.ts
 test/engine-parity/mention-reads.test.ts
 test/engine-parity/nearest-fact-rows-direct.test.ts
 test/engine-parity/needs-rederive-pages.test.ts

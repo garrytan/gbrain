@@ -98,6 +98,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'admitJob', 'isSourceClaimed', 'listQuarantinedSlugs', 'readReasonPurgeTombstones', 'readSyncDispatchRow', 'readStoredPageHead', 'readPageDatabaseOnlyReason', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readSourceLocalPath', 'readPageFileOrigin', 'listMentionSourceIds', 'readPageStampTimes', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost',
   // Cut 8.1: the explain and by-mention rebuild reads (engine-sql/mention-reads.ts; test/engine-parity/mention-reads.test.ts) and the synthesize page reads (engine-sql/dream-cycle.ts; test/engine-parity/dream-cycle-reads.test.ts).
   'readPageRevisionForShare', 'readExplainPage', 'readExplainScanPage', 'countMentionLinksTo', 'readPageNameText', 'listFrontmatterAliasNorms', 'listRejectedDeclarationPages', 'listDreamAtomPages', 'listSynthesisPageBodies',
+  // Cut 8.2: the forget withdrawal's reads (engine-sql/memory-mutation-reads.ts; test/engine-parity/memory-mutation-reads.test.ts) and the captured-query read.
+  'readRemoteForgetTier', 'readForgetTarget', 'isFactEntityUnbacked', 'readLinkedFactCopies', 'hasHiddenFactCopy', 'ownerReachesFact', 'listEvalCandidateQueries',
   // Cut 8.1: the contextual proof's chunk members (engine-sql/projection-rebuild.ts; test/engine-parity/chunk-input-hashes.test.ts) and the by-id version prune (engine-sql/version-prune.ts; test/engine-parity/versions-prune-policy.test.ts).
   'readChunkInputHashes', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'pruneInlineVersionsById',
   // entity reads and writer state: the ignored-privacy-label notice reads, the committed page's frontmatter, the writer-admin state, and whether this role owns the schema tables.

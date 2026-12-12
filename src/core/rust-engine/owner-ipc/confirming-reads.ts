@@ -69,6 +69,9 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listOpenTwinRows', 'listPageTypePairs', 'listQualifiedSymbolNames', 'listSupportedChunkIds',
   'listSymbolLanguages', 'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage',
   'readPageIdInSource', 'readRetiredChunkVectors', 'readTextMentionPages',
+  // part8-82
+  'readRemoteForgetTier', 'readForgetTarget', 'isFactEntityUnbacked', 'readLinkedFactCopies', 'hasHiddenFactCopy', 'ownerReachesFact',
+  'listEvalCandidateQueries',
   // part8-87
   'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillFollowSources',
   'lockSharedSkillBrainId', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readSharedSkillDeliveryBatch',

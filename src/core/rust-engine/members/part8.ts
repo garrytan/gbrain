@@ -64,6 +64,14 @@ export const PART8_MEMBERS = {
   readRetiredChunkVectors: 'page_body',
   readTextMentionPages: 'pages',
   writeOpCheckpointRecord: 'persistence_journal',
+  // part8-82: memory-mutation reads and eval capture (engine-members/part8-82.ts)
+  hasHiddenFactCopy: 'facts',
+  isFactEntityUnbacked: 'facts',
+  listEvalCandidateQueries: 'eval_capture',
+  ownerReachesFact: 'facts',
+  readForgetTarget: 'facts',
+  readLinkedFactCopies: 'facts',
+  readRemoteForgetTier: 'facts',
   // part8-87: shared skills and group publish (engine-members/part8-87.ts, part56-carried-87.ts)
   acknowledgeSharedSkillDeliveryBatch: 'persistence_journal',
   countSharedSkillMembers: 'persistence_journal',

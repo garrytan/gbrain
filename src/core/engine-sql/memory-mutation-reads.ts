@@ -1,7 +1,8 @@
-import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts';
-import { factWithdrawalSubjectSql } from '../access/member-facts.ts';
+import type { FactWithdrawalClaim, FactWithdrawalClaimSpec, ForgetTargetRow, ForgetTargetSpec, LinkedFactCopiesSpec, LinkedFactCopy, OwnerReachSpec } from '../engine.ts';
+import { MEMBER_PAGE_PREFIX, factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
-import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
+import { ownerReadPolicyFragment, readPolicyFragment, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { trustedSql } from './fragment.ts';
 import type { SourceWriteRow } from '../engine.ts';
 import { sqlFragment } from './fragment.ts';
@@ -46,6 +47,80 @@ export async function readSourceWriteRow(exec: Raw, sourceId: string): Promise<S
 export async function readSourceLocalPath(exec: Raw, sourceId: string): Promise<string | null> {
   const [row] = await rows<{ local_path: string | null }>(exec, sqlFragment`SELECT local_path FROM sources WHERE id=${sourceId}`);
   return row?.local_path ?? null;
+}
+
+/**
+ * The stored trust tier of fact `factId` of `sourceId` when it is a world fact, with `remoteFloor` only when it passes
+ * the remote provenance floor (remoteProvenanceFloorSql, rendered for the caller in context); null otherwise.
+ */
+export async function readRemoteForgetTier(exec: Raw, spec: { factId: number; sourceId: string; remoteFloor: boolean }): Promise<string | null> {
+  const floor = spec.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : '';
+  const [row] = await rows<{ trust_tier: string }>(exec,
+    sqlFragment`SELECT trust_tier FROM facts WHERE id = ${spec.factId} AND source_id = ${spec.sourceId} AND visibility = 'world'${trustedSql(floor)}`);
+  return row?.trust_tier ?? null;
+}
+
+/**
+ * The fact `id` of `sourceId` a forget names, or null when the caller does not see it. With `ownPage` (a member's
+ * withdrawal on its own member page) only a private fact on that page while the live page names the member among its
+ * readers; otherwise any fact, only a world one with `worldOnly`, and with `remoteFloor` only one that passes the
+ * remote provenance floor (remoteProvenanceFloorSql, rendered for the caller in context). `lock` adds FOR UPDATE.
+ * The text is the one forget-prepare.ts ran, except that the member page's slug binds twice ($3 and $4), not once.
+ */
+export async function readForgetTarget(exec: Raw, spec: ForgetTargetSpec): Promise<ForgetTargetRow | null> {
+  const own = spec.ownPage;
+  const scope = own
+    ? sqlFragment`visibility='private' AND source_markdown_slug=${own} AND EXISTS (SELECT 1 FROM pages member_page\n      WHERE member_page.source_id=facts.source_id AND member_page.slug=${own} AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY[${`member:${own.slice(MEMBER_PAGE_PREFIX.length)}`}::text])`
+    : sqlFragment`(${spec.worldOnly}::boolean=false OR visibility='world')${trustedSql(spec.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : '')}`;
+  const [row] = await rows<ForgetTargetRow>(exec,
+    sqlFragment`SELECT id,entity_slug,source_markdown_slug,row_num,expired_at,trust_tier FROM facts\n    WHERE id=${spec.id} AND source_id=${spec.sourceId} AND ${scope}${trustedSql(spec.lock ? ' FOR UPDATE' : '')}`);
+  return row ?? null;
+}
+
+/** Whether fact `id` of `sourceId` names an unbacked entity (unbackedEntitySql: a name key with no live page). */
+export async function isFactEntityUnbacked(exec: Raw, id: number, sourceId: string): Promise<boolean> {
+  const [row] = await rows<{ unbacked: boolean }>(exec,
+    sqlFragment`SELECT ${trustedSql(unbackedEntitySql('u'))} AS unbacked FROM facts u WHERE u.id=${id} AND u.source_id=${sourceId}`);
+  return row?.unbacked === true;
+}
+
+/**
+ * The other active facts of fact `id`'s source and visibility whose claim has its fingerprint and that name another,
+ * non-null entity, by id, at most five: only world ones with `worldOnly`, and with `remoteFloor` only ones that pass the
+ * remote provenance floor (remoteProvenanceFloorSql, rendered for the caller in context).
+ */
+export async function readLinkedFactCopies(exec: Raw, spec: LinkedFactCopiesSpec): Promise<LinkedFactCopy[]> {
+  const floor = spec.remoteFloor ? ` AND ${remoteProvenanceFloorSql('l')}` : '';
+  return rows<LinkedFactCopy>(exec, sqlFragment`SELECT l.id,l.entity_slug FROM facts u
+      JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.entity_slug IS NOT NULL AND l.entity_slug IS DISTINCT FROM u.entity_slug AND l.id<>u.id
+        AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
+        AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
+      WHERE u.id=${spec.id} AND u.source_id=${spec.sourceId} AND (${spec.worldOnly}::boolean=false OR l.visibility='world')${trustedSql(floor)}
+      ORDER BY l.id LIMIT 5`);
+}
+
+/**
+ * Whether an active copy of fact `id`'s claim (same source, visibility and fingerprint; any entity when the fact names
+ * none or an unbacked one, else the same entity) fails the remote provenance floor, rendered for the caller in context.
+ */
+export async function hasHiddenFactCopy(exec: Raw, spec: { id: number; sourceId: string }): Promise<boolean> {
+  const found = await rows(exec, sqlFragment`SELECT 1 FROM facts u
+    JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.id<>u.id
+      AND (u.entity_slug IS NULL OR ${trustedSql(unbackedEntitySql('u'))} OR l.entity_slug=u.entity_slug)
+      AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
+      AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
+    WHERE u.id=${spec.id} AND u.source_id=${spec.sourceId} AND NOT (${trustedSql(remoteProvenanceFloorSql('l'))}) LIMIT 1`);
+  return found.length > 0;
+}
+
+/**
+ * Whether fact `id` of `sourceId` sits on no owned memory page and every page of its source and entity slugs passes the
+ * owner's read rule (ownerReadPolicyFragment) and read policy (readPolicyFragment) for `identity` and `satisfied`.
+ */
+export async function ownerReachesFact(exec: Raw, spec: OwnerReachSpec): Promise<boolean> {
+  const found = await rows(exec, sqlFragment`SELECT 1 FROM facts WHERE id=${spec.id} AND source_id=${spec.sourceId} AND NOT ${trustedSql(onOwnedMemoryPageSql('facts'))}
+    AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id=facts.source_id AND pp.slug IN (facts.source_markdown_slug, facts.entity_slug) AND NOT (${trustedSql(ownerReadPolicyFragment('pp', spec.identity, spec.satisfied))} AND ${trustedSql(readPolicyFragment('pp', spec.identity, true, spec.satisfied))}))`);
+  return found.length > 0;
 }
 
 export async function readFactWithdrawalClaim(exec: Raw, spec: FactWithdrawalClaimSpec): Promise<FactWithdrawalClaim | null> {

@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1329/1530
+# covered: 1332/1537
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -272,7 +272,8 @@
 # catalog: 3/3
 # raw_sql: 4/4
 # code_edges: 8/8
-# eval_capture: 5/5
+# eval_capture: 6/6
+# memory_mutation_reads: 2/6
 # large_page: 2/2
 # field_usage: 1/1
 # decide_proposals: 16/16
@@ -850,7 +851,7 @@ hasSharedSkillPack	pack_presence_direct	yes	2	no	yes	yes	serves
 resolveChainAnchorRows	chain_anchors_direct	yes	2	no	yes	yes	serves
 readRequestIndexStates	request_index_direct	yes	3	no	yes	yes	refuses:persistence_journal
 hasCoveringFactWithdrawal	withdrawal_coverage_direct	yes	2	no	yes	yes	serves
-readSourceWriteRow	source_write_row_direct	yes	2	no	yes	yes	serves
+readSourceWriteRow	source_write_row_direct	yes	3	no	yes	yes	serves
 listUnattributedFacts	unattributed_facts_direct	yes	3	no	yes	yes	serves
 listFenceRetireCandidates	fence_retire_direct	yes	2	no	yes	yes	serves
 listDerivationClaimForms	derivation_claim_forms_direct	yes	2	no	yes	yes	serves
@@ -1248,7 +1249,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	79	no	yes	yes	serves
+transaction	lifecycle	yes	81	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -1256,7 +1257,7 @@ getPage	pages	yes	106	yes	yes	yes	serves
 readPageSnapshot	pages	yes	38	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	420	yes	yes	yes	serves
+putPage	pages	yes	422	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	23	yes	yes	yes	serves
@@ -1498,9 +1499,9 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	53	yes	yes	yes	serves
-insertFacts	facts	yes	73	no	yes	yes	serves
+insertFacts	facts	yes	75	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
-expireFact	facts	yes	18	no	yes	yes	serves
+expireFact	facts	yes	19	no	yes	yes	serves
 listFactsByEntity	facts	yes	36	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	2	no	yes	yes	serves
@@ -1564,7 +1565,7 @@ readPersistenceBrainId	import_guards	yes	3	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	3	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	4	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	7	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	28	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	30	no	yes	yes	serves
 readLedgerSource	import_guards	yes	14	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	serves
 beginSnapshotRead	import_guards	no	0	no	-	-	-
@@ -1593,11 +1594,18 @@ getEdgesByChunk	code_edges	yes	2	no	yes	yes	serves
 getCodeTraversalCache	code_edges	yes	4	no	yes	yes	refuses:code_edges
 putCodeTraversalCache	code_edges	yes	4	no	yes	yes	refuses:code_edges
 clearCodeTraversalCache	code_edges	yes	2	no	yes	yes	refuses:code_edges
-logEvalCandidate	eval_capture	yes	3	no	yes	yes	serves
+logEvalCandidate	eval_capture	yes	4	no	yes	yes	serves
 listEvalCandidates	eval_capture	yes	3	no	yes	yes	serves
 deleteEvalCandidatesBefore	eval_capture	yes	1	no	yes	yes	serves
 logEvalCaptureFailure	eval_capture	yes	1	no	yes	yes	serves
 listEvalCaptureFailures	eval_capture	yes	1	no	yes	yes	serves
+listEvalCandidateQueries	eval_capture	yes	1	no	yes	yes	serves
+readRemoteForgetTier	memory_mutation_reads	yes	1	no	yes	yes	serves
+readForgetTarget	memory_mutation_reads	yes	1	no	yes	yes	serves
+isFactEntityUnbacked	memory_mutation_reads	no	0	no	-	-	-
+readLinkedFactCopies	memory_mutation_reads	no	0	no	-	-	-
+hasHiddenFactCopy	memory_mutation_reads	no	0	no	-	-	-
+ownerReachesFact	memory_mutation_reads	no	0	no	-	-	-
 readStoredBodyBytes	large_page	yes	1	no	yes	yes	refuses:raw_sql
 readPageBodySizes	large_page	yes	1	no	yes	yes	refuses:raw_sql
 readFieldUsageSamples	field_usage	yes	3	no	yes	yes	serves
@@ -1752,7 +1760,7 @@ isSourceClaimed	sync_routing_reads_direct	yes	1	no	yes	yes	serves
 listQuarantinedSlugs	sync_routing_reads_direct	yes	1	no	yes	yes	serves
 readReasonPurgeTombstones	sync_routing_reads_direct	yes	4	no	yes	yes	serves
 readSyncDispatchRow	sync_routing_reads_direct	yes	2	no	yes	yes	serves
-readSourceLocalPath	sync_routing_reads_direct	yes	1	no	yes	yes	serves
+readSourceLocalPath	sync_routing_reads_direct	yes	2	no	yes	yes	serves
 readStoredPageHead	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 readPageDatabaseOnlyReason	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 readSourceMaxPageId	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves

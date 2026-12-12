@@ -281,6 +281,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-76
   // part8-83
   'markTransactionReadOnly', 'sourceIdExists', 'entityFeatureCoverage', 'probeSlugSources',
+  // part8-82: the owner-reach read selects rows and never writes.
+  'ownerReachesFact',
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
   'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
   // The held-move planners' page and due reads: they select rows and never write.
