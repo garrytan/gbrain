@@ -74,6 +74,17 @@ describe('the Rust arm check', () => {
     }), tally())).rejects.toThrow();
   });
 
+  test('FALSE PASS 3: a refusal naming the capability of a declared member the case never called does not count as refused', async () => {
+    // The case declares the refusing member but never reaches it; the refusal it ends on cannot have come from that member.
+    const capability = rustMemberCapability(REFUSED)!;
+    const t = tally();
+    await expect(checkRustArm(rustCase({
+      opts: { methods: [SERVED, REFUSED] as never }, calls: new Set([SERVED]),
+      run: async () => { throw refusal(capability); },
+    }), t)).rejects.toThrow();
+    expect(t).toEqual({ compared: 0, refused: 0, diverged: 0 });
+  });
+
   test('a divergence row passes only when both answers are equal after its normaliser, and they still differ raw', async () => {
     const ours = [{ slug: 'b', score: 0.9 }, { slug: 'a', score: 0.1 }];
     const theirs = [{ slug: 'a', score: 3 }, { slug: 'b', score: 2 }];

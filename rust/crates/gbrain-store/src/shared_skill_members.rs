@@ -690,10 +690,10 @@ impl Store {
         })
     }
 
-    /// `listSharedSkillFollowSources(allowed, sourceIds)`: `{ id, incarnation }` of each source
+    /// `listSharedSkillEnrollableSources(allowed, sourceIds)`: `{ id, incarnation }` of each source
     /// that is not archived and is in both lists (a null list matches every source), by id in byte
     /// order, at most 65.
-    pub fn list_shared_skill_follow_sources(
+    pub fn list_shared_skill_enrollable_sources(
         &self,
         allowed: Option<&[String]>,
         source_ids: Option<&[String]>,
