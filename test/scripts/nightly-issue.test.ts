@@ -18,7 +18,7 @@ import { GET_RETRY_DELAYS_MS, inert, jsonBlock, labelNames, readJsonBlock, readZ
 import { pagedJobs } from '../../scripts/lib/ci-run.ts';
 import { FLAKE_MARKER, MR_MARKER, PUSH_ALLOWLIST, type FlakeRecord, type MasterRedState } from '../../scripts/lib/master-red.ts';
 import {
-  JSON_MARKER, parseKnownRed, resolveTarget, routeRun, validateKnownRed, watch, watchRun, type IncidentRecord, type JobInfo, type KnownRow, type RunInfo,
+  JSON_MARKER, loadWorkflowSteps, parseKnownRed, resolveTarget, routeRun, validateKnownRed, watch, watchRun, type IncidentRecord, type JobInfo, type KnownRow, type RunInfo,
 } from '../../scripts/nightly-issue.ts';
 
 const ROOT = join(import.meta.dir, '../..');
@@ -40,8 +40,14 @@ function fakeClient(opts: { run: RunInfo; jobs: { jobs: JobInfo[]; total_count: 
       }
       if (/actions\/runs\/\d+$/.test(path)) return opts.run as T;
       if (path.includes('/jobs?')) return opts.jobs as T;
-      const ann = /check-runs\/(\d+)\/annotations/.exec(path);
-      if (ann) return (opts.annotations?.[Number(ann[1])] ?? []) as T;
+      const ann = /check-runs\/(\d+)\/annotations(?:\?([^#]*))?/.exec(path);
+      if (ann) {
+        const all = opts.annotations?.[Number(ann[1])] ?? [];
+        const params = new URLSearchParams(ann[2] ?? '');
+        const perPage = Number(params.get('per_page') ?? 50);
+        const page = Number(params.get('page') ?? 1);
+        return all.slice((page - 1) * perPage, page * perPage) as T;
+      }
       if (path.includes('/runs?event=schedule&status=success')) return { workflow_runs: [{ head_sha: 'a'.repeat(40) }] } as T;
       if (path.includes('/issues?labels=')) return (opts.issues ?? []) as T;
       throw new Error(`unexpected GET ${path}`);
@@ -226,17 +232,17 @@ describe('nightly-watch incidents', () => {
     expect(res.plan.labels).toEqual(['nightly-red']);
     expect(res.plan.record!.next_step).toBe('code_fix');
 
-    // Even with zero non-generic annotations, a prefix or an expired row cannot match by step name.
+    // Even with zero non-generic annotations, a known-red row never matches by step name (expired or unexpired).
     const noAnn = fakeClient(convergenceRun([{ annotation_level: 'failure', title: '', message: 'Process completed with exit code 1.' }]));
     const noAnnRes = await watchRun({ client: noAnn.client, repo: REPO, runId: 48754180709, rows: [expiredStepRow], today: '2026-12-11', dryRun: true });
     expect(noAnnRes.assessment.state).toBe('red');
-    const expiredExact = { ...expiredStepRow, signature: 'Run the busy-agent modes (h)-(m) from the generic profile (50 ms)' };
-    const noAnnExpired = fakeClient(convergenceRun([{ annotation_level: 'failure', title: '', message: 'Process completed with exit code 1.' }]));
-    const noAnnExpiredRes = await watchRun({ client: noAnnExpired.client, repo: REPO, runId: 48754180709, rows: [expiredExact], today: '2026-12-11', dryRun: true });
-    expect(noAnnExpiredRes.assessment.state).toBe('red');
+    const unexpiredExact = { ...expiredStepRow, signature: 'Run the busy-agent modes (h)-(m) from the generic profile (50 ms)', review_by: '2099-01-01' };
+    const noAnnExact = fakeClient(convergenceRun([{ annotation_level: 'failure', title: '', message: 'Process completed with exit code 1.' }]));
+    const noAnnExactRes = await watchRun({ client: noAnnExact.client, repo: REPO, runId: 48754180709, rows: [unexpiredExact], today: '2026-12-11', dryRun: true });
+    expect(noAnnExactRes.assessment.state).toBe('red');
   });
 
-  test('matching one error annotation never swallows a second unrelated error annotation in the same job', async () => {
+  test('matching one error annotation never swallows a second unrelated error annotation (even on page 2), incomplete annotations, or a second failing step', async () => {
     const mixed = fakeClient({
       ...scaleRun('[scale] FAIL phase watchdog: vectors ran 676 s'),
       annotations: {
@@ -250,7 +256,58 @@ describe('nightly-watch incidents', () => {
     expect(mixedRes.assessment.state).toBe('red');
     expect(mixedRes.plan.labels).toEqual(['nightly-red']);
 
-    const secondRow: KnownRow = { ...scaleRow, signature: 'find_orphans: an island page is missing' };
+    // Page-2 unrelated error after 50 matching annotations on page 1 must be read and keep the run red.
+    const page2Annotations = [
+      ...Array.from({ length: 50 }, (_, i) => ({ annotation_level: 'failure', title: 'Scale phase watchdog', message: `[scale] FAIL phase watchdog: vectors ran ${676 + i} s` })),
+      { annotation_level: 'failure', title: 'Scale correctness', message: '[scale] FAIL find_orphans: an island page is missing' },
+    ];
+    const paged = fakeClient({ ...scaleRun('[scale] FAIL phase watchdog: vectors ran 676 s'), annotations: { 1: page2Annotations } });
+    const pagedRes = await watchRun({ client: paged.client, repo: REPO, runId: 1, rows: scaleRows, today: TODAY, dryRun: true });
+    expect(pagedRes.assessment.state).toBe('red');
+    expect(pagedRes.evidence.complete).toBe(true);
+
+    // Annotations hitting the pagination ceiling (incomplete) fail closed as red, never known-red.
+    const truncatedAnnotations = Array.from({ length: 550 }, (_, i) => ({
+      annotation_level: 'failure', title: 'Scale phase watchdog', message: `[scale] FAIL phase watchdog: vectors ran ${676 + i} s`,
+    }));
+    const truncated = fakeClient({ ...scaleRun('[scale] FAIL phase watchdog: vectors ran 676 s'), annotations: { 1: truncatedAnnotations } });
+    const truncatedRes = await watchRun({ client: truncated.client, repo: REPO, runId: 1, rows: scaleRows, today: TODAY, dryRun: true });
+    expect(truncatedRes.evidence.complete).toBe(false);
+    expect(truncatedRes.evidence.incompleteAnnotations).toContain(1);
+    expect(truncatedRes.assessment.state).toBe('red');
+
+    // An annotation API error (e.g. page 2 fails after page 1 matched) fails closed as red, never known-red.
+    let annCalls = 0;
+    const flakyAnnClient: GitHubClient = {
+      async request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown): Promise<T> {
+        if (/check-runs\/1\/annotations/.test(path)) {
+          annCalls++;
+          if (annCalls === 2) throw new Error('HTTP 502 Bad Gateway');
+        }
+        return paged.client.request<T>(method, path, body);
+      },
+    };
+    const flakyAnnRes = await watchRun({ client: flakyAnnClient, repo: REPO, runId: 1, rows: scaleRows, today: TODAY, dryRun: true });
+    expect(flakyAnnRes.evidence.complete).toBe(false);
+    expect(flakyAnnRes.evidence.incompleteAnnotations).toContain(1);
+    expect(flakyAnnRes.assessment.state).toBe('red');
+
+    // A second failing step without annotations cannot be masked by step 1's known-red annotation.
+    const twoSteps = fakeClient({
+      ...scaleRun('[scale] FAIL phase watchdog: vectors ran 676 s'),
+      jobs: { total_count: 2, jobs: [
+        { id: 1, name: 'scale pglite 20000', conclusion: 'failure', steps: [
+          { number: 7, name: 'Scale tier (pglite, 20000 pages, enforce)', conclusion: 'failure' },
+          { number: 8, name: 'Verify artifacts', conclusion: 'failure' },
+        ] },
+        { id: 2, name: 'scale postgres 20000', conclusion: 'success', steps: [] },
+      ] },
+    });
+    const twoStepsRes = await watchRun({ client: twoSteps.client, repo: REPO, runId: 1, rows: scaleRows, today: TODAY, dryRun: true });
+    expect(twoStepsRes.assessment.state).toBe('red');
+
+    // Multiple covering rows render every covering TODO in the table and track review_by_notified per signature.
+    const secondRow: KnownRow = { ...scaleRow, signature: 'find_orphans: an island page is missing', todo: 'PR time to green', review_by: '2026-10-25' };
     const covered = fakeClient({
       ...scaleRun('[scale] FAIL phase watchdog: vectors ran 676 s'),
       annotations: {
@@ -263,6 +320,24 @@ describe('nightly-watch incidents', () => {
     const coveredRes = await watchRun({ client: covered.client, repo: REPO, runId: 1, rows: [...scaleRows, secondRow], today: TODAY, dryRun: true });
     expect(coveredRes.assessment.state).toBe('known-red');
     expect(coveredRes.assessment.matched.map(m => m.row.signature).sort()).toEqual(['find_orphans: an island page is missing', 'phase watchdog: vectors']);
+    expect(coveredRes.plan.body).toContain('PGLite bulk-embedding cost at 20k+ chunks');
+    expect(coveredRes.plan.body).toContain('PR time to green');
+
+    const late = '2026-11-01';
+    const firstNotifiedRecord = { ...coveredRes.plan.record!, review_by_notified: ['scale pglite 20000|phase watchdog: vectors|2026-10-25'] };
+    const openSecond = fakeClient({
+      ...scaleRun('[scale] FAIL phase watchdog: vectors ran 676 s'),
+      annotations: {
+        1: [
+          { annotation_level: 'failure', title: 'Scale phase watchdog', message: '[scale] FAIL phase watchdog: vectors ran 676 s' },
+          { annotation_level: 'failure', title: 'Scale correctness', message: '[scale] FAIL find_orphans: an island page is missing' },
+        ],
+      },
+      issues: [{ ...issueWith('open', firstNotifiedRecord, ['nightly-red', 'known-red']), title: 'Nightly red: Scale tier' }],
+    });
+    const secondNotified = await watchRun({ client: openSecond.client, repo: REPO, runId: 1, rows: [...scaleRows, secondRow], today: late, dryRun: false });
+    expect(String(openSecond.calls.find(c => c.path.endsWith('/comments'))?.body?.body ?? '')).toContain('find_orphans: an island page is missing');
+    expect(secondNotified.plan.record!.review_by_notified).toContain('scale pglite 20000|find_orphans: an island page is missing|2026-10-25');
   });
 
   test('a known-skipped row (the keyless Hermes leg) keeps the run from reading green: the run is not green and the issue stays open with an owner action', async () => {
@@ -317,6 +392,9 @@ describe('.github/nightly-known-red.tsv', () => {
   );
 
   test('the committed file is valid: at most 3 rows, ISO review-by dates, each TODO present in TODOS.md, and no broad step-name known-red row', () => {
+    const loaded = loadWorkflowSteps(ROOT);
+    expect(loaded?.get('Convergence nightly')?.some(s => s.startsWith('Run the busy-agent modes'))).toBe(true);
+    expect(validateKnownRed(readFileSync(join(ROOT, '.github/nightly-known-red.tsv'), 'utf8'), todos, { workflowSteps: loaded })).toEqual([]);
     expect(validateKnownRed(readFileSync(join(ROOT, '.github/nightly-known-red.tsv'), 'utf8'), todos, { workflowSteps })).toEqual([]);
     expect(readFileSync(join(ROOT, 'docs/RELEASING.md'), 'utf8')).toContain('\n## Nightly-red issues\n');
   });
@@ -332,6 +410,17 @@ describe('.github/nightly-known-red.tsv', () => {
     });
     expect(validateKnownRed(broad, todos, { workflowSteps }).join('\n')).toContain('matches workflow step');
 
+    // A real error token that happens to appear mid-sentence in a step name is allowed (no false positive).
+    const errorToken = header + row({
+      workflow: 'Convergence nightly',
+      job: 'Busy-agent soak cell (informational) / Bun 1.4.4',
+      signature: 'busy-agent',
+      kind: 'known-red',
+      todo: 'Refresh diverged-publish child waits 0 s for the push lock',
+      review_by: '2026-12-31',
+    });
+    expect(validateKnownRed(errorToken, todos, { workflowSteps })).toEqual([]);
+
     const skipped = header + row({
       workflow: 'Heavy Tests',
       job: 'Hermes door e2e (credentialed, real binary, loud-fail)',
@@ -341,6 +430,15 @@ describe('.github/nightly-known-red.tsv', () => {
       review_by: '2026-12-31',
     });
     expect(validateKnownRed(skipped, todos, { workflowSteps })).toEqual([]);
+  });
+
+  test('parseKnownRed drops rows with malformed kind or review_by so they can never match at runtime', () => {
+    const parsedBadDate = parseKnownRed(header + row({ review_by: 'TBD' }));
+    expect(parsedBadDate.problems.length).toBe(1);
+    expect(parsedBadDate.rows).toEqual([]);
+    const parsedBadKind = parseKnownRed(header + row({ kind: 'flaky' as KnownRow['kind'] }));
+    expect(parsedBadKind.problems.length).toBe(1);
+    expect(parsedBadKind.rows).toEqual([]);
   });
 
   test('a fourth row, a bad date, an unknown kind or a missing TODO is refused with the fix', () => {

@@ -335,11 +335,17 @@ export class Brain {
     this.note(`phase 0: fault-free import in ${(this.elapsed.baseline_import_ms / 1000).toFixed(1)}s; oracle calibration problems: ${this.calibration.length}`);
   }
 
-  /** Number of in-flight asynchronous Git durability effects still queued or running for this source. */
-  async pendingGitEffects(): Promise<number> {
-    const [row] = await this.engine!.executeRaw<{ n: number }>(
-      `SELECT count(*)::int AS n FROM persistence_effects WHERE source_id=$1 AND kind='git' AND state IN ('queued','running')`, [SOURCE]);
-    return Number(row?.n ?? 0);
+  /** Atomic snapshot of open source requests and queued/running asynchronous Git durability effects still settling on the resident serve. */
+  async pendingRecoveryWork(): Promise<PendingRecoverySnapshot> {
+    const [row] = await this.engine!.executeRaw<{ open_requests: number; git_effects: number }>(
+      `SELECT
+        (SELECT count(*)::int FROM persistence_requests
+          WHERE source_id=$1 AND (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)) AS open_requests,
+        (SELECT count(*)::int FROM persistence_effects
+          WHERE source_id=$1 AND kind='git' AND state IN ('queued','running')) AS git_effects`,
+      [SOURCE],
+    );
+    return { openRequests: Number(row?.open_requests ?? 0), gitEffects: Number(row?.git_effects ?? 0) };
   }
 
   /** A fresh resident serve and at most MAX_RECOVERY_RUNS plain syncs, no operator step; a synced run that HEAD has moved past since (a queued write's Git commit landing during or after it) is followed by the next. */
@@ -353,7 +359,7 @@ export class Brain {
       this.recoveryRuns.push({ ...r, envelope });
       this.keepLog(`recovery-${run}-client.log`, `${r.out}\n${r.err}`);
       if (r.code === 0 && envelope?.outcome === 'synced') {
-        await waitForPendingGitEffects(() => this.pendingGitEffects(), { timeoutMs: Math.min(this.knobs.syncTimeoutMs, 120_000) });
+        await waitForPendingRecoveryWork(() => this.pendingRecoveryWork(), { timeoutMs: Math.min(this.knobs.syncTimeoutMs, 120_000) });
       }
       const [source] = await this.engine!.executeRaw<{ last_commit: string | null }>('SELECT last_commit FROM sources WHERE id=$1', [SOURCE]);
       const head = this.git('rev-parse', 'HEAD');
@@ -603,12 +609,20 @@ export function classifyMcpWriteResult(
   return { kind: 'refused', code: String(result.body.code ?? result.body.error ?? 'unknown') };
 }
 
-/** Waits for queued/running asynchronous Git durability effects to settle on the resident serve before checking HEAD. */
-export async function waitForPendingGitEffects(
-  readPendingCount: () => Promise<number>,
+export interface PendingRecoverySnapshot {
+  openRequests: number;
+  gitEffects: number;
+}
+
+/** Waits until no open persistence_requests or queued/running git persistence_effects remain in one database snapshot. */
+export async function waitForPendingRecoveryWork(
+  readSnapshot: () => Promise<PendingRecoverySnapshot>,
   opts: { timeoutMs?: number; pollMs?: number } = {},
 ): Promise<void> {
-  await until(async () => (await readPendingCount()) === 0, 'in-flight git effects to settle after recovery sync', opts.timeoutMs ?? 120_000, opts.pollMs ?? 250);
+  await until(async () => {
+    const s = await readSnapshot();
+    return s.openRequests === 0 && s.gitEffects === 0;
+  }, 'in-flight persistence requests and git effects to settle after recovery sync', opts.timeoutMs ?? 120_000, opts.pollMs ?? 250);
 }
 
 /** Oracle tests are named by the persistence gate's violation class (scripts/persistence/model.ts) they would report. */

@@ -5,8 +5,7 @@
 # Columns (tab-separated): workflow, job, signature, kind, todo, review_by
 #   workflow   the workflow name: (e.g. Scale tier)
 #   job        the job name exactly as GitHub shows it, matrix values expanded
-#   signature  known-red: text matching every non-generic failure annotation of the job (never a workflow step name;
-#              only an exact, unexpired step name may match when the job emitted no failure annotations)
+#   signature  known-red: text matching every non-generic failure annotation of the job (never a workflow step name)
 #              known-skipped: the name of the step that ends skipped
 #   kind       known-red | known-skipped
 #   todo       the TODOS.md entry title that owns the fix (must appear in TODOS.md)

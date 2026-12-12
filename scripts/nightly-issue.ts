@@ -30,7 +30,7 @@
  * fails with a 5xx is skipped with a ::warning:: naming its run id and
  * attempt, so one poison run never fails the whole watch.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
   commentIssue, createIssue, ensureLabel, findIssueByTitle, inert, inertBlock, jsonBlock, labelNames, readJsonBlock, redactCredentials, restClient, updateIssue,
@@ -105,8 +105,16 @@ export function parseKnownRed(text: string): { rows: KnownRow[]; problems: strin
       return;
     }
     const [workflow, job, signature, kind, todo, review_by] = cols.map(c => c.trim()) as [string, string, string, string, string, string];
-    if (kind !== 'known-red' && kind !== 'known-skipped') problems.push(`line ${i + 1}: kind must be known-red or known-skipped, got '${kind}'`);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(review_by) || Number.isNaN(Date.parse(`${review_by}T00:00:00Z`))) problems.push(`line ${i + 1}: review_by must be an ISO date (YYYY-MM-DD), got '${review_by}'`);
+    let valid = true;
+    if (kind !== 'known-red' && kind !== 'known-skipped') {
+      problems.push(`line ${i + 1}: kind must be known-red or known-skipped, got '${kind}'`);
+      valid = false;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(review_by) || Number.isNaN(Date.parse(`${review_by}T00:00:00Z`))) {
+      problems.push(`line ${i + 1}: review_by must be an ISO date (YYYY-MM-DD), got '${review_by}'`);
+      valid = false;
+    }
+    if (!valid) return;
     rows.push({ workflow, job, signature, kind: kind as KnownRow['kind'], todo, review_by });
   });
   if (rows.length > KNOWN_RED_MAX) problems.push(`${rows.length} rows; at most ${KNOWN_RED_MAX} cells may be known-red at once (fix one before adding another)`);
@@ -114,8 +122,25 @@ export function parseKnownRed(text: string): { rows: KnownRow[]; problems: strin
 }
 
 export interface ValidateKnownRedOptions {
-  /** Workflow name -> step names from .github/workflows/*.yml; rejects broad step-name known-red signatures. */
+  /** Workflow name -> step names from .github/workflows/*.yml; rejects step-name known-red signatures. */
   workflowSteps?: ReadonlyMap<string, ReadonlyArray<string>>;
+}
+
+/** Reads workflow name -> step names from .github/workflows/*.yml when present (returns undefined in sparse checkouts). */
+export function loadWorkflowSteps(repoRoot: string): Map<string, string[]> | undefined {
+  const dir = join(repoRoot, '.github/workflows');
+  if (!existsSync(dir)) return undefined;
+  const steps = new Map<string, string[]>();
+  for (const file of readdirSync(dir)) {
+    if (!file.endsWith('.yml') && !file.endsWith('.yaml')) continue;
+    try {
+      const parsed = Bun.YAML.parse(readFileSync(join(dir, file), 'utf8')) as { name?: unknown; jobs?: Record<string, { steps?: Array<{ name?: unknown }> }> } | null;
+      if (typeof parsed?.name !== 'string') continue;
+      const names = Object.values(parsed.jobs ?? {}).flatMap(j => (j?.steps ?? []).map(s => s?.name).filter((n): n is string => typeof n === 'string'));
+      steps.set(parsed.name, names);
+    } catch { /* ignore unparseable workflow files in local preview */ }
+  }
+  return steps;
 }
 
 /** Problems that make the TSV invalid; each says how to fix it. */
@@ -126,7 +151,7 @@ export function validateKnownRed(text: string, todosText: string, opts: Validate
     if (NO_KNOWN_RED_JOBS.test(row.job)) problems.push(`row '${row.job}': race-hunt failures cannot be known-red; delete the row and open a repair PR for each file the race hunt lists (docs/ci-red-runbook.md#ci-issue-labels)`);
     if (row.kind === 'known-red' && opts.workflowSteps) {
       const steps = opts.workflowSteps.get(row.workflow) ?? [];
-      const broadStep = steps.find(step => step.includes(row.signature));
+      const broadStep = steps.find(step => step === row.signature || step.startsWith(row.signature));
       if (broadStep) {
         problems.push(`row '${row.job}': known-red signature '${row.signature}' matches workflow step '${broadStep}'; match a specific failure annotation instead so unrelated failures in the step are never swallowed`);
       }
@@ -135,9 +160,18 @@ export function validateKnownRed(text: string, todosText: string, opts: Validate
   return problems.map(p => `${KNOWN_RED_FILE}: ${p}. Fix: edit the row, then run bun test --timeout=60000 test/scripts/nightly-issue.test.ts. Docs: ${DOCS}`);
 }
 
-export function assessRun(run: RunInfo, jobs: JobInfo[], annotations: Record<number, Annotation[]>, rows: KnownRow[], today: string): Assessment {
+export interface AssessOptions {
+  /** Job IDs whose check-run annotations could not be fully read; those jobs fail closed as red. */
+  incompleteAnnotations?: ReadonlySet<number> | ReadonlyArray<number>;
+}
+
+export function assessRun(run: RunInfo, jobs: JobInfo[], annotations: Record<number, Annotation[]>, rows: KnownRow[], today: string, opts: AssessOptions = {}): Assessment {
+  const incomplete = opts.incompleteAnnotations instanceof Set ? opts.incompleteAnnotations : new Set(opts.incompleteAnnotations ?? []);
+  const failingStepCounts = new Map<number, number>();
   const failures: Failure[] = jobs.filter(j => FAILING.has(j.conclusion ?? '')).map(j => {
-    const step = j.steps?.find(s => FAILING.has(s.conclusion ?? ''));
+    const failingSteps = (j.steps ?? []).filter(s => FAILING.has(s.conclusion ?? ''));
+    failingStepCounts.set(j.id, failingSteps.length);
+    const step = failingSteps[0];
     const errors = (annotations[j.id] ?? []).filter(a => a.annotation_level === 'failure' && !GENERIC_ERROR.test(a.message.trim()))
       .map(a => [a.title, a.message].filter(Boolean).join(': '));
     return { job: j.name, job_id: j.id, job_url: j.html_url, conclusion: j.conclusion!, step: step?.name ?? '(job-level)', errors, files: annotationFiles(annotations[j.id] ?? []) };
@@ -148,19 +182,15 @@ export function assessRun(run: RunInfo, jobs: JobInfo[], annotations: Record<num
   const unmatched = failures.filter(f => {
     const jobRows = mine.filter(r => r.kind === 'known-red' && r.job === f.job);
     if (!jobRows.length) return true;
-    if (f.errors.length > 0) {
-      const covering = new Set<KnownRow>();
-      for (const err of f.errors) {
-        const row = jobRows.find(r => err.includes(r.signature));
-        if (!row) return true;
-        covering.add(row);
-      }
-      for (const row of covering) matched.push({ row, failure: f });
-      return false;
+    if (incomplete.has(f.job_id) || (failingStepCounts.get(f.job_id) ?? 0) > 1 || f.errors.length === 0) return true;
+    const covering = new Set<KnownRow>();
+    for (const err of f.errors) {
+      const row = jobRows.find(r => err.includes(r.signature));
+      if (!row) return true;
+      covering.add(row);
     }
-    const row = jobRows.find(r => f.step === r.signature && r.review_by >= today);
-    if (row) matched.push({ row, failure: f });
-    return !row;
+    for (const row of covering) matched.push({ row, failure: f });
+    return false;
   });
   for (const row of mine) {
     const job = jobs.find(j => j.name === row.job);
@@ -227,8 +257,11 @@ export function renderBody(rec: IncidentRecord, assessment: Assessment, exemptio
   if (assessment.failures.length) {
     lines.push('| job | step | result | tracked |', '|---|---|---|---|');
     for (const f of assessment.failures) {
-      const row = assessment.matched.find(m => m.failure === f)?.row;
-      lines.push(`| \`${inert(f.job)}\` | \`${inert(f.step)}\` | ${inert(f.conclusion, 20)} | ${row ? `known-red (TODO: ${inert(row.todo)}, review by ${row.review_by})` : 'no'} |`);
+      const matchedRows = assessment.matched.filter(m => m.failure === f).map(m => m.row);
+      const tracked = matchedRows.length
+        ? matchedRows.map(row => `known-red (TODO: ${inert(row.todo)}, review by ${row.review_by})`).join('; ')
+        : 'no';
+      lines.push(`| \`${inert(f.job)}\` | \`${inert(f.step)}\` | ${inert(f.conclusion, 20)} | ${tracked} |`);
     }
     lines.push('');
     const files = [...new Set([...(rec.files ?? []), ...rec.failing.flatMap(f => f.files ?? [])])].sort();
@@ -297,7 +330,9 @@ export function planIncident(run: RunInfo, assessment: Assessment, existing: Iss
   const reopening = existing?.state === 'closed';
   const continuing = existing?.state === 'open' && previous;
   const notified = continuing ? previous!.review_by_notified ?? [] : [];
-  const newlyPassed = assessment.reviewPassed.filter(r => !notified.includes(`${r.job}|${r.review_by}`));
+  const reviewKey = (r: KnownRow) => `${r.job}|${r.signature}|${r.review_by}`;
+  const legacyReviewKey = (r: KnownRow) => `${r.job}|${r.review_by}`;
+  const newlyPassed = assessment.reviewPassed.filter(r => !notified.includes(reviewKey(r)) && !notified.includes(legacyReviewKey(r)));
   const record: IncidentRecord = {
     workflow: inert(run.name, 100),
     workflow_file: run.path,
@@ -319,7 +354,7 @@ export function planIncident(run: RunInfo, assessment: Assessment, existing: Iss
       ? (assessment.unmatched.every(f => OWNER_SIGNAL.test(f.errors.join(' '))) ? 'owner_action' : 'code_fix')
       : assessment.reviewPassed.length ? 'review_by_passed'
         : assessment.state === 'known-skipped' ? 'owner_action' : 'known_red_wait',
-    review_by_notified: [...notified, ...newlyPassed.map(r => `${r.job}|${r.review_by}`)],
+    review_by_notified: [...notified, ...newlyPassed.map(reviewKey)],
     ...(evidence ? { files: evidence.files, evidence: { complete: evidence.complete, problems: evidence.problems.map(p => inert(p, 300)) } } : {}),
   };
   const body = renderBody(record, assessment, evidence && today ? exemptionRows(evidence.tests, plusDays(today, EXEMPTION_DAYS)) : []).replaceAll('{repo}', repo);
@@ -337,7 +372,7 @@ export function planIncident(run: RunInfo, assessment: Assessment, existing: Iss
   const comment = changed
     ? `Failing set changed in scheduled run ${runUrl} (attempt ${run.run_attempt}); state ${record.state}. See the updated body.`
     : newlyPassed.length
-      ? `Review-by date passed for ${newlyPassed.map(r => `\`${inert(r.job)}\``).join(', ')}: fix the cell or re-justify its row with a new date.`
+      ? `Review-by date passed for ${newlyPassed.map(r => `\`${inert(r.job)}\` (\`${inert(r.signature)}\`)`).join(', ')}: fix the cell or re-justify its row with a new date.`
       : undefined;
   return { action: 'update', title, labels, body, record, issue: existing.number, comment, reason: changed ? 'failing set changed' : 'same failing set' };
 }
@@ -367,7 +402,7 @@ export async function watchRun(opts: WatchOptions): Promise<WatchResult> {
     const plan: Plan = { action: 'none', title: `Nightly red: ${inert(run.name, 100)}`, labels: [], reason: 'run or its failing lanes were cancelled (not run) and no job failed; no state change' };
     return { plan, assessment: { state: 'green', failures: [], unmatched: [], matched: [], stale: [], reviewPassed: [] }, run, evidence, flakesClosed: [] };
   }
-  const assessment = assessRun(run, evidence.jobs, evidence.annotations, opts.rows, opts.today);
+  const assessment = assessRun(run, evidence.jobs, evidence.annotations, opts.rows, opts.today, { incompleteAnnotations: evidence.incompleteAnnotations });
   const greens = await client.request<{ workflow_runs: Array<{ head_sha: string }> }>('GET',
     `repos/{repo}/actions/workflows/${run.workflow_id}/runs?event=schedule&status=success&per_page=1`).catch(() => ({ workflow_runs: [] }));
   const existing = await findIssueByTitle(client, LABEL, `Nightly red: ${inert(run.name, 100)}`);
@@ -485,7 +520,7 @@ if (import.meta.main) {
       process.exit(0);
     }
     const tsv = readFileSync(join(REPO_ROOT, KNOWN_RED_FILE), 'utf8');
-    const problems = validateKnownRed(tsv, readFileSync(join(REPO_ROOT, 'TODOS.md'), 'utf8'));
+    const problems = validateKnownRed(tsv, readFileSync(join(REPO_ROOT, 'TODOS.md'), 'utf8'), { workflowSteps: loadWorkflowSteps(REPO_ROOT) });
     for (const p of problems) console.log(`::warning::${p}`);
     const { rows } = parseKnownRed(tsv);
     const today = new Date().toISOString().slice(0, 10);
