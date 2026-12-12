@@ -639,4 +639,130 @@ describe('check-remote-flag-reads.ts', () => {
     const removed = commitAll(edited, 'remove the marker');
     expect(run(edited).out).toContain(`a scope-change marker was edited or removed in commit ${removed}`);
   });
+  // ---- round 20, carbon review: rule 7 for every class, merges, and one test per scanner bypass ----
+
+  // A row may carry a sixth column: how many of its reads sit in comments. The rest are code reads, and a row never
+  // allows more code reads than count minus that number, so a comment read cannot be swapped for a code read in any class.
+  const MIXED = '/** keyed on ctx.remote once */\nexport function mixed(ctx: { remote?: boolean }) { return ctx.remote ? 1 : 2; }\n';
+  const SWAPPED = 'export function mixed(ctx: { remote?: boolean }) { return ctx.remote ? ctx.remote : 2; }\n';
+  const mixedRow = (cls: string, comments: string = '\t1'): string => `src/core/x.ts\tmixed\t2\t${cls}\tnote${comments}\n`;
+
+  for (const cls of ['TRANSPORT', 'WRITE-TRUST']) {
+    test(`a ${cls} row cannot swap a comment read for a code read, by hand or in a commit; dropping its comment cover later fails too`, () => {
+      const root = repo({ 'src/core/x.ts': MIXED, [BASELINE]: baseline(2, mixedRow(cls), 0) });
+      const ok = run(root);
+      expect(ok.out).toContain('check-remote-flag-reads: ok');
+      expect(ok.code).toBe(0);
+      writeFileSync(join(root, 'src/core/x.ts'), SWAPPED);
+      const dirty = run(root);
+      expect(dirty.code).toBe(1);
+      expect(dirty.out).toContain('src/core/x.ts mixed reads ctx.remote in code 2 time(s), the row allows 1');
+      commitAll(root, 'swap the comment for a second code read');
+      const swapped = run(root);
+      expect(swapped.code).toBe(1);
+      expect(swapped.out).toContain('src/core/x.ts mixed reads ctx.remote in code 2 time(s), the row allows 1');
+
+      const cover = repo({ 'src/core/x.ts': MIXED, [BASELINE]: baseline(2, mixedRow(cls), 0) });
+      writeFileSync(join(cover, BASELINE), baseline(2, mixedRow(cls, ''), 0));
+      const dropped = commitAll(cover, 'drop the comment cover');
+      const d = run(cover);
+      expect(d.code).toBe(1);
+      expect(d.out).toContain(`the row src/core/x.ts mixed allows more code reads (from 1 to 2) in commit ${dropped}`);
+
+      const bad = repo({ 'src/core/x.ts': MIXED, [BASELINE]: baseline(2, mixedRow(cls, '\t5'), 0) });
+      const b = run(bad);
+      expect(b.code).toBe(1);
+      expect(b.out).toContain('comments column');
+    });
+  }
+
+  test('--prune keeps the comment column in step with the reads it lowers', () => {
+    const root = tree({ 'src/core/x.ts': 'export function mixed(ctx: { remote?: boolean }) { return ctx.remote ? 1 : 2; }\n', [BASELINE]: baseline(2, mixedRow('TRANSPORT'), 0) });
+    expect(run(root).code).toBe(1);
+    const p = run(root, ['--prune']);
+    expect(p.code).toBe(0);
+    expect(readFileSync(join(root, BASELINE), 'utf8')).toContain('src/core/x.ts\tmixed\t1\tTRANSPORT\tnote\n');
+    expect(run(root).code).toBe(0);
+  });
+
+  test('a unit with no code read must be classed COMMENT, whatever class its row has', () => {
+    const quiet = '/** keyed on ctx.remote once */\nexport function documented(ctx: { remote?: boolean }) { return 1; }\n';
+    for (const cls of ['TRANSPORT', 'WRITE-TRUST']) {
+      const root = tree({ 'src/core/x.ts': quiet, [BASELINE]: baseline(1, `src/core/x.ts\tdocumented\t1\t${cls}\tnote\t1\n`, 0) });
+      const r = run(root);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`src/core/x.ts documented is classed ${cls} but reads ctx.remote only in comments: class it COMMENT`);
+    }
+    const ok = tree({ 'src/core/x.ts': quiet, [BASELINE]: baseline(1, 'src/core/x.ts\tdocumented\t1\tCOMMENT\tprose\n', 0) });
+    expect(run(ok).code).toBe(0);
+  });
+
+  test('the repository allowlist: every row with a comment read carries its comment count, no live row sits on comments only, and sources_list is COMMENT', async () => {
+    const { scanTree } = await import('../scripts/check-remote-flag-reads.ts');
+    const reads = new Map(scanTree(REPO).map((u) => [`${u.path}\t${u.unit}`, { code: u.codeLines.length, comments: u.lines.length - u.codeLines.length }]));
+    const rows = readFileSync(join(REPO, BASELINE), 'utf8').split('\n').filter((l) => l.trim() !== '' && !l.startsWith('#')).map((l) => l.split('\t'));
+    const noCode = rows.filter((r) => r[3] !== 'COMMENT' && reads.get(`${r[0]}\t${r[1]}`)?.code === 0).map((r) => `${r[0]} ${r[1]} ${r[3]}`);
+    expect(noCode).toEqual([]);
+    const uncovered = rows.filter((r) => r[3] !== 'COMMENT' && (reads.get(`${r[0]}\t${r[1]}`)?.comments ?? 0) > 0 && Number(r[5]) !== reads.get(`${r[0]}\t${r[1]}`)!.comments).map((r) => `${r[0]} ${r[1]}`);
+    expect(uncovered).toEqual([]);
+    expect(rows.find((r) => r[0] === 'src/core/ops/sources.ts' && r[1] === 'op:sources_list')?.[3]).toBe('COMMENT');
+  });
+
+  test('the notes of the search, get_page body and valid-time rows name the read that remains, not a forward to a policy helper that no longer gets it', () => {
+    const rows = readFileSync(join(REPO, BASELINE), 'utf8').split('\n').filter((l) => /^src\/core\/ops\/(search|get-page-body|valid-time-read)\.ts\t/.test(l)).map((l) => l.split('\t'));
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.filter((r) => /preview-aware helper\/policy answer: (Forwards ctx\.remote to (resolveExcludePrivatePages|worldOnlyFacts)|heldRowsForCaller)/.test(r[4] ?? '')).map((r) => `${r[0]} ${r[1]}`)).toEqual([]);
+  });
+
+  test('a merge commit that puts back a shrunk version fails, because history is read with merges kept (--full-history -m)', () => {
+    const root = repo({ 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    const first = git(root, 'rev-parse', 'HEAD');
+    git(root, 'checkout', '-q', '-b', 'side');
+    writeFileSync(join(root, 'README.md'), 'side work\n');
+    commitAll(root, 'side work');
+    git(root, 'checkout', '-q', 'main');
+    writeFileSync(join(root, 'src/core/ops/things.ts'), OPS.replace('  handler: async (ctx: { remote?: boolean }) => (ctx?.remote ? 1 : 2),', '  handler: async () => 1,'));
+    writeFileSync(join(root, BASELINE), baseline(2, 'src/core/ops/things.ts\tgate\t2\tWRITE-TRUST\tgates a write\n'));
+    commitAll(root, 'shrink: the op no longer reads the flag');
+    expect(run(root).code).toBe(0);
+    git(root, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+    git(root, 'checkout', first, '--', 'src/core/ops/things.ts', BASELINE);
+    git(root, 'commit', '-qm', 'merge side, and put the old files back');
+    const merge = git(root, 'rev-parse', 'HEAD');
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`the ceiling rose from 2 to 3 in commit ${merge}`);
+  });
+
+  const bypasses: Array<[string, Record<string, string>, string]> = [
+    ["ctx['remote']", { 'src/core/q.ts': "export function f(ctx: any) { return ctx['remote']; }\n" }, 'src/core/q.ts:1 1 ctx.remote read(s) in f'],
+    ['a computed destructured key', { 'src/core/q.ts': "export function f(ctx: any) { const { ['remote']: r } = ctx; return r; }\n" }, 'src/core/q.ts:1 1 ctx.remote read(s) in f'],
+    ['an assignment destructuring: ({ remote } = ctx)', { 'src/core/q.ts': 'export function f(ctx: any) { let remote; ({ remote } = ctx); return remote; }\n' }, 'src/core/q.ts:1 1 ctx.remote read(s) in f'],
+    ['an assignment destructuring with a rename: ({ remote: r } = ctx)', { 'src/core/q.ts': 'export function f(ctx: any) { let r; ({ remote: r } = ctx); return r; }\n' }, 'src/core/q.ts:1 1 ctx.remote read(s) in f'],
+    ["an assignment destructuring with a computed key: ({ ['remote']: r } = ctx)", { 'src/core/q.ts': "export function f(ctx: any) { let r; ({ ['remote']: r } = ctx); return r; }\n" }, 'src/core/q.ts:1 1 ctx.remote read(s) in f'],
+    ['a reversed comparison: false === c.remote', { 'src/core/q.ts': 'export function f(c: any) { return false === c.remote; }\n' }, 'src/core/q.ts:1 1 ctx.remote read(s) in f'],
+    ['a reversed comparison with a bare name: true !== remote', { 'src/core/q.ts': 'export function f(remote: boolean) { return true !== remote; }\n' }, 'src/core/q.ts:1 1 ctx.remote read(s) in f'],
+    ['a bare isRemoteCaller passed as a callback', { 'src/core/q.ts': "import { isRemoteCaller } from './rc.ts';\nexport function f(xs: Array<() => boolean>) { return xs.filter(isRemoteCaller); }\n" }, 'src/core/q.ts:2 1 ctx.remote read(s) in f'],
+    ['a bare isRemoteCaller passed as an argument', { 'src/core/q.ts': "import { isRemoteCaller } from './rc.ts';\ndeclare function guard(a: string, p: () => boolean): void;\nexport function f() { guard('m', isRemoteCaller); }\n" }, 'src/core/q.ts:3 1 ctx.remote read(s) in f'],
+    ['an import alias of isRemoteCaller', { 'src/core/q.ts': "import { isRemoteCaller as irc } from './rc.ts';\nexport function f(ctx: unknown) { return irc(ctx); }\n" }, 'src/core/q.ts:2 1 ctx.remote read(s) in f'],
+    ['a re-export alias of isRemoteCaller used in another file', { 'src/core/q.ts': "export { isRemoteCaller as callerIsRemote } from './rc.ts';\n", 'src/core/r.ts': "import { callerIsRemote } from './q.ts';\nexport function g(ctx: unknown) { return callerIsRemote(ctx); }\n" }, 'src/core/r.ts:2 1 ctx.remote read(s) in g'],
+    ['a destructured alias of isRemoteCaller', { 'src/core/q.ts': "export async function f(ctx: unknown) { const { isRemoteCaller: q } = await import('./rc.ts'); return q(ctx); }\n" }, 'src/core/q.ts:1 2 ctx.remote read(s) in f'],
+    ['.remote on a parameter typed as an operation context', { 'src/core/q.ts': "import type { OperationContext } from './ops/contract.ts';\nexport function f(c: OperationContext) { return c.remote; }\n" }, 'src/core/q.ts:2 1 ctx.remote read(s) in f'],
+  ];
+  for (const [name, files, hit] of bypasses) {
+    test(`the scanner counts ${name}`, () => {
+      const r = run(tree({ ...files, [BASELINE]: baseline(0, '', 0) }));
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`FAIL: ${hit}`);
+    });
+  }
+
+  test('the scanner does not count a git remote object compared in reverse, a mention of the name remote in an array, or reader.remote left uncompared', () => {
+    const r = run(tree({
+      'src/core/n.ts': "declare const git: (a: string, b: string[]) => string;\nexport const probe = git('r', ['remote']);\nexport function g(remote: { sha: string }, s: string) { return s !== remote.sha; }\nexport function h(reader: { remote: boolean }) { return reader.remote; }\n",
+      [BASELINE]: baseline(0, '', 0),
+    }));
+    expect(r.out).toContain('check-remote-flag-reads: ok');
+    expect(r.code).toBe(0);
+  });
 });
