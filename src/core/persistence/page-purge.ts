@@ -66,6 +66,7 @@ import { scrubPurgedSlugs } from '../feedback/store.ts';
 import { scrubPurgedNameStores } from './purge-name-stores.ts';
 import { scrubPurgedSlugStores } from './purge-slug-stores.ts';
 import { scrubCapturedPages } from './capture-scrub.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { dropPurgedCandidates, holdOwnedByDeletedPageSql, noteKeptHoldsCte } from '../write-gate-binding.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamRows, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers,
   sourceHasBeliefEvents, type LedgerPurgeReport } from '../belief/purge.ts';
@@ -549,7 +550,7 @@ export async function readPagePurgeTombstones(engine: BrainEngine, sourceId: str
 }
 
 export async function listPagePurges(ctx: OperationContext, p: Record<string, unknown>): Promise<Record<string, unknown>> {
-  if (ctx.remote !== false) throw hostOnly('gbrain pages purges list');
+  if (ctx.remote !== false || appliesHiddenCitationPolicy(ctx)) throw hostOnly('gbrain pages purges list'); // a --as preview is refused as the member's key is
   const limit = Math.max(1, Math.min(1000, Number(p.limit ?? 100) || 100));
   const rows = await ctx.engine.listPagePurgeRows(typeof p.source_id === 'string' ? p.source_id : null, limit);
   return { purges: rows.map(r => ({ source_id: r.source_id, slug: r.slug, content_hash8: r.content_hash.slice(0, 8), request_id: r.request_id,
