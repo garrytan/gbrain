@@ -83,9 +83,9 @@ export async function openAsPreview(engine: BrainEngine, member: string | undefi
     await finishCliTeardown({ engine });
     exitCliError(e, command);
   }
-  const { withCallerAccess } = await import('../core/search/private-visibility.ts');
+  const { withCallerAccess, remotePrivacyRelaxed } = await import('../core/search/private-visibility.ts');
   const folder = await (await import('../core/access/caller.ts')).folderAccessFor(engine, identity);
-  const access = { identity, ...folder, applyRemoteReadPolicy: true, hidePrivate: !owner, owner, lineage, ownerReadsRestricted: ownerReadsRestricted && lineage, audienceKindMembers, labelledOnly, privateReadableSources: [] };
+  const access = { identity, ...folder, applyRemoteReadPolicy: true, hidePrivate: !owner && !await remotePrivacyRelaxed(engine), owner, lineage, ownerReadsRestricted: ownerReadsRestricted && lineage, audienceKindMembers, labelledOnly, privateReadableSources: [] };
   const { floorWithout, hiddenPersonalSources } = await import('../core/access/member-sources.ts');
   const live = owner ? [] : (await engine.listAllSources()).map(s => s.id).sort();
   const hidden = owner ? new Set<string>() : await hiddenPersonalSources(engine, live, memberId, false);

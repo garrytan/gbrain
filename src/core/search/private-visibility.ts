@@ -1490,7 +1490,8 @@ export async function resolveExcludePrivatePages(
   engine: BrainEngine,
   remote: boolean | undefined,
 ): Promise<boolean> {
-  if (remote === false) return currentCallerAccess().applyRemoteReadPolicy;
+  // A trusted local caller reads private pages; a `--as` preview decides as the member's key does (relaxed privacy included).
+  if (remote === false && !currentCallerAccess().applyRemoteReadPolicy) return false;
   if (!await remotePrivacyRelaxed(engine)) return true;
   const access = currentCallerAccess();
   if (access.audience?.length && access.hidePrivate) return true;
