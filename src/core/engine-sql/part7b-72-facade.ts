@@ -42,7 +42,7 @@ export class Part7b72SqlMembers {
   listOrphanedFenceHoldRows(sourceIds: readonly string[], kinds: readonly string[], filter: fenceHolds.OrphanedFenceHoldFilter = {}) { return fenceHolds.listOrphanedFenceHoldRows(this._raw72, sourceIds, kinds, filter); }
   listOrphanedFenceRows(sourceId: string) { return sql72.listOrphanedFenceRows(this._raw72, sourceId); }
   listPageAliasNames(sourceId: string, slugs: string[]) { return factsTrust.listPageAliasNames(this._raw72, sourceId, slugs); }
-  listPageStates(sourceId: string, slug: string) { return sql72.listPageStates(this._raw72, sourceId, slug); }
+  listPageStates(sourceId: string, slug: string) { return deadlineRead(this, () => refuseAborted(this.autocommitSql ?? this.engineSql), exec => sql72.listPageStates(rawOf72(exec), sourceId, slug)); }
   listRecordedFenceItemKeys(key: GenerationRowKey, itemKeys: readonly string[]) { return deadlineRead(this, () => refuseAborted(this.autocommitSql ?? this.engineSql), exec => sql72.listRecordedFenceItemKeys(rawOf72(exec), key, itemKeys)); }
   listRelinkCandidateRows(opts: { sourceId: string; afterId: number; since: Date | null; limit: number }) { return factsPurge.listRelinkCandidateRows(this._raw72, opts); }
   listRetiredFenceItems(sourceIds: readonly string[], only: { source_id: string; slug: string } | null) { return sql72.listRetiredFenceItems(this._raw72, sourceIds, only); }
