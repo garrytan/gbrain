@@ -266,3 +266,53 @@ describe('a nested transaction whose savepoint rollback failed', () => {
     }
   }, 60_000);
 });
+
+// M13 (round 23): the single-writer transaction dropped the failure of the rollback after a refused commit, and of the rollback
+// a forced disconnect sends, so their callers read the store as rolled back.
+describe('the single-writer transaction: a failed rollback after a refused commit or a forced disconnect', () => {
+  async function open(plan: { commitRefused?: Error }) {
+    const addon = await loadRustArmAddon();
+    const state = { failRollback: true, rollbacks: 0 };
+    const Real = (addon as unknown as { Brain: new (pool: unknown) => Record<string, (...args: unknown[]) => Promise<unknown>> }).Brain;
+    class FailingBrain extends Real {}
+    const proto = Real.prototype as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    Object.defineProperty(FailingBrain.prototype, 'rollbackTransaction', {
+      async value(this: Record<string, (...args: unknown[]) => Promise<unknown>>, ...args: unknown[]) {
+        state.rollbacks++;
+        await proto.rollbackTransaction!.apply(this, args);
+        if (state.failRollback) throw rollbackFailure();
+      },
+    });
+    if (plan.commitRefused) Object.defineProperty(FailingBrain.prototype, 'commitTransaction', { async value() { throw plan.commitRefused; } });
+    const engine = openRustEngine({ addon: Object.create(addon, { Brain: { value: FailingBrain } }), databasePath: mkdtempSync(join(tmpdir(), 'gbrain-rollback-failure-')) });
+    await engine.connect({ engine: 'pglite', database_path: engine.databasePath } as never);
+    return { engine, brain: engine as unknown as BrainEngine, state };
+  }
+
+  test.skipIf(!HAVE_ADDON)('a commit the store refused whose rollback failed ends the call with the rollback failure, the commit error as cause', async () => {
+    const refused = Object.assign(new Error('the commit was refused'), { code: 'invalid_argument' });
+    const { engine, brain, state } = await open({ commitRefused: refused });
+    try {
+      const { error } = await failure(() => brain.transaction(async () => 'value'));
+      expect({ rollbacks: state.rollbacks, code: (error as { code?: string }).code, cause: (error as Error).cause === refused }).toEqual({ rollbacks: 1, code: 'rust_store_unreadable', cause: true });
+    } finally {
+      state.failRollback = false;
+      await engine.disconnect();
+      removeBrainDir(engine.databasePath);
+    }
+  }, 60_000);
+
+  test.skipIf(!HAVE_ADDON)('a forced disconnect whose rollback failed ends the call with that failure, engine_closed as cause', async () => {
+    const { engine, brain, state } = await open({});
+    try {
+      const call = failure(() => brain.transaction(async () => new Promise<never>(() => undefined)));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await engine.disconnect();
+      const { error } = await call;
+      expect({ code: (error as { code?: string }).code, cause: ((error as Error).cause as { code?: string } | undefined)?.code }).toEqual({ code: 'rust_store_unreadable', cause: 'engine_closed' });
+    } finally {
+      state.failRollback = false;
+      removeBrainDir(engine.databasePath);
+    }
+  }, 60_000);
+});
