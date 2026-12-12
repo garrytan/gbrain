@@ -242,6 +242,15 @@ test('a batch admission whose COMMIT acknowledgment is lost replays its admitted
             if (sql.includes('INSERT INTO persistence_requests') || sql.includes('principal_id=$2 AND request_id=ANY($3::uuid[])')) admits = true;
             return tx.executeRaw(sql, params, opts as never);
           }) as BrainEngine['executeRaw'];
+          // Group admission reads and inserts its rows through these typed members (persistence/journal.ts admitWriteGroupInTransaction).
+          seen.readWriteRequestsByRequestIds = ((...args: Parameters<BrainEngine['readWriteRequestsByRequestIds']>) => {
+            admits = true;
+            return tx.readWriteRequestsByRequestIds(...args);
+          }) as BrainEngine['readWriteRequestsByRequestIds'];
+          seen.insertWriteRequestGroup = ((...args: Parameters<BrainEngine['insertWriteRequestGroup']>) => {
+            admits = true;
+            return tx.insertWriteRequestGroup(...args);
+          }) as BrainEngine['insertWriteRequestGroup'];
           return fn(seen);
         });
         if (admits && drops < times && ++drops) throw Object.assign(new Error('write CONNECTION_CLOSED 127.0.0.1:5432'), { code: 'CONNECTION_CLOSED' });

@@ -30,7 +30,8 @@ import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import type { Principal, WriteRequest } from '../../src/core/persistence/model.ts';
-import { submitPageBatch } from '../../src/core/persistence/page-batch.ts';
+import { admitBatch, submitPageBatch } from '../../src/core/persistence/page-batch.ts';
+import type { WriteAdmission } from '../../src/core/persistence/journal.ts';
 import { pageBatchChildRequestIds } from '../../src/core/persistence/page-batch-id.ts';
 import { initializeLocalPersistence, requestPrincipalForContext } from '../../src/core/persistence/page-mutations.ts';
 import { initGuestSource } from '../../src/core/guests/sources.ts';
@@ -44,6 +45,20 @@ const { parityTest } = parityArms(testBackends());
 
 const BATCH = 'c0000000-0000-4000-8000-0000000000c1';
 const STRANGER: Principal = { kind: 'oauth_client', id: 'c1-parity-client' };
+
+const GROUP_WRITER = 'c0000000-0000-4000-8000-0000000000a1';
+const GROUP_BATCH = 'c0000000-0000-4000-8000-0000000000b0';
+const GROUP_IDS = ['c0000000-0000-4000-8000-0000000000b1', 'c0000000-0000-4000-8000-0000000000b2', 'c0000000-0000-4000-8000-0000000000b3',
+  'c0000000-0000-4000-8000-0000000000b4'] as const;
+
+/** A local writer's put_page admission of `slug` on `default` at `incarnation`, with `over` replacing any field. */
+function groupAdmission(incarnation: string, requestId: string, slug: string, over: Partial<WriteAdmission> = {}): WriteAdmission {
+  const intent = { kind: 'put_page', slug, content: `# ${slug}\n` };
+  const principal: Principal = { kind: 'local_cli', id: GROUP_WRITER };
+  return { principal, operation: 'put_page', sourceId: 'default', sourceIncarnation: incarnation, slug, pageId: null, requestId,
+    callerIntent: intent, intent, worktreeId: null, topologyGeneration: null,
+    authority: { version: 1, principal, remote: false, scopes: ['write'], sourceId: 'default', sourceIncarnation: incarnation }, ...over } as WriteAdmission;
+}
 
 /** A local trusted CLI context on `default`. */
 function localContext(engine: BrainEngine): OperationContext {
@@ -201,10 +216,55 @@ describe('engine parity: C1 journal reads a put_pages batch makes', () => {
     expect(after.skills).toStartWith('skill_bundle_required: Knowledge writes cannot change the canonical shared skillpack.');
     return { present, before, roots, after };
   });
+  parityTest('admitBatch admits a page group once, replays it, and refuses a lifecycle id, a changed intent or a replaced source', {
+    // The graduation gate members are not declared: SQL arms call them and Rust never does (c1-journal-remember pins both sides).
+    methods: ['insertLocalWriterRow', 'readSourceMembership', 'insertTopologyChange', 'readCounterRows', 'readWriteRequestsByRequestIds',
+      'readJournalLimitRows', 'declarePersistence', 'findTopologyChanges', 'insertWriteRequestGroup'],
+  }, async engine => {
+    await engine.insertLocalWriterRow({ id: GROUP_WRITER, lane: 'cli', credentialHash: 'fixture-hash',
+      grant: { sourceIds: ['default'], operations: ['put_page'], scopes: ['read', 'write'], slugPrefixes: ['notes/'] } });
+    const source = (await engine.readSourceMembership('default'))!;
+    const ctx = localContext(engine);
+    const admission = (requestId: string, slug: string, over: Partial<WriteAdmission> = {}) => groupAdmission(source.incarnation, requestId, slug, over);
+    const group = [admission(GROUP_IDS[0], 'notes/group-0'), admission(GROUP_IDS[1], 'notes/group-1')];
+    // Every column admission writes that does not differ by construction (ids, times, the serial sequence), with the
+    // source incarnation (a fresh uuid per brain) as a placeholder.
+    const shape = (row: object) => {
+      const { id: _id, sequence: _s, created_at: _c, updated_at: _u, admitted_at: _a, ...rest } = row as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(rest).sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, v instanceof Date ? '<time>' : typeof v === 'bigint' ? Number(v)
+          : v !== null && typeof v === 'object' ? JSON.parse(JSON.stringify(v).replaceAll(source.incarnation, '<incarnation>'))
+          : v === source.incarnation ? '<incarnation>' : v]));
+    };
+    const counters = async () => (await engine.readCounterRows(['brain', `principal:local_cli:${GROUP_WRITER}`]))
+      .map(c => ({ key: c.key, outstanding: Number(c.outstanding_count), bytes: Number(c.intent_bytes), lifetime: Number(c.lifetime_ids) }))
+      .sort((a, b) => a.key.localeCompare(b.key));
+    const first = await strictly(() => admitBatch(ctx, GROUP_BATCH, group));
+    const afterFirst = await counters();
+    const replay = await strictly(() => admitBatch(ctx, GROUP_BATCH, group));
+    await engine.insertTopologyChange({ principalId: GROUP_WRITER, requestId: GROUP_IDS[2], digest: 'lifecycle-digest', operation: 'remove', sourceId: 'default',
+      sourceIncarnation: null, worktreeIds: [], state: 'committed', terminalBytes: 20, outcome: null });
+    const answers = {
+      first: first.map(shape),
+      inOrder: first[0]!.sequence < first[1]!.sequence,
+      sameRows: replay.every((row, i) => row.id === first[i]!.id && row.sequence === first[i]!.sequence),
+      afterFirst, afterReplay: await counters(),
+      lifecycle: await outcome(() => admitBatch(ctx, GROUP_BATCH, [admission(GROUP_IDS[2], 'notes/group-2')])),
+      changedIntent: await outcome(() => admitBatch(ctx, GROUP_BATCH, [admission(GROUP_IDS[0], 'notes/group-0', { callerIntent: { kind: 'put_page', slug: 'notes/group-0', content: 'other' } })])),
+      replacedSource: await outcome(() => admitBatch(ctx, GROUP_BATCH, [admission(GROUP_IDS[3], 'notes/group-3', { sourceIncarnation: 'c0000000-0000-4000-8000-0000000000c9' })])),
+      afterRefusals: await counters(),
+    };
+    expect(answers).toMatchObject({ first: [{ request_id: GROUP_IDS[0], state: 'queued', operation: 'put_page' }, { request_id: GROUP_IDS[1] }], inOrder: true, sameRows: true });
+    expect(answers.afterReplay).toEqual(answers.afterFirst);
+    expect(answers.lifecycle).toStartWith('idempotency_conflict: ');
+    expect(answers.changedIntent).toStartWith('idempotency_conflict: ');
+    expect(answers.replacedSource).toStartWith('source_changed: ');
+    return answers;
+  });
 });
 
 test('the Rust arm compares every C1 put_pages journal case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-put-pages.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
 });
