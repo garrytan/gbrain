@@ -34,6 +34,7 @@ import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-
 import { withReadDeadline } from '../../core/read-deadline.ts';
 import { withRequestSignal } from '../../core/request-signal.ts';
 import { extractIncrementalF6ForSync, isF6IncrementalEnabled, withF6SyncCommittedTracker, type ExpectedPageRevision } from '../../core/facts/f6-incremental.ts';
+import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
 
 export async function performSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult> {
   return performSyncWithRecursionFlag(engine, opts, false);
@@ -121,13 +122,19 @@ async function changedSlugs(engine: BrainEngine, sourceId: string, result: SyncR
   try {
     const pages = await engine.listPages({ sourceId, updated_after: since, includeDeleted: true, listColumnsOnly: true, sort: 'slug', limit: 1000 });
     return pages.length === 1000 ? 'all' : pages.map(p => p.slug);
-  } catch { return result.pagesAffected; }
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
+    return result.pagesAffected;
+  }
 }
 
 /** GST-2462: the database clock when a sync starts; a managed sync lists no pages, so its notice reads the pages updated since. */
 async function syncStartedAt(engine: BrainEngine, signal?: AbortSignal): Promise<string | null> {
   if (signal?.aborted) return null;
-  try { return (await engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at', undefined, signal ? { signal } : undefined))[0]?.at ?? null; } catch { return null; }
+  try { return await engine.readDatabaseClock(); } catch (error) {
+    rethrowCapabilityRefusal(error);
+    return null;
+  }
 }
 
 async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult> {
@@ -312,7 +319,9 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts): Promi
     const ghosts = reportSyncGhosts(await ghostScan);
     if (ghosts) result = { ...result, ghostPages: ghosts };
     // #6712 PR 2: holds that turned needs_human (or file_drift content decisions) since the last count, for the soak counters.
-    if (!skips.has('needs_human_sweep')) await (await import('../../core/persistence/soak-counters.ts')).sweepNeedsHumanHolds(engine, sourceId).catch(() => undefined);
+    if (!skips.has('needs_human_sweep')) await (await import('../../core/persistence/soak-counters.ts')).sweepNeedsHumanHolds(engine, sourceId).catch(error => {
+      rethrowCapabilityRefusal(error);
+    });
     return result;
   };
   // A dry run reads and previews only; it never waits for, or keeps out, a drainer.
@@ -384,7 +393,10 @@ async function replayImportedRemembers(engine: BrainEngine, sourceId: string): P
 
 /** #6712 PR 2 (L4): the source's ghost pages (live pages whose file is gone), counted and named, never deleted by sync. */
 async function countSyncGhosts(engine: BrainEngine, sourceId: string): Promise<{ sourceId: string; ghosts: SyncResult['ghostPages'] | null }> {
-  return { sourceId, ghosts: await (await import('../../core/persistence/sync-ghosts.ts')).countSyncGhosts(engine, sourceId).catch(() => null) };
+  return { sourceId, ghosts: await (await import('../../core/persistence/sync-ghosts.ts')).countSyncGhosts(engine, sourceId).catch(error => {
+    rethrowCapabilityRefusal(error);
+    return null;
+  }) };
 }
 
 /** Prints the ghost-page line of a scan and returns its report. */
