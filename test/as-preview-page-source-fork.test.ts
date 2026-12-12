@@ -121,5 +121,14 @@ for (const kind of testBackends()) {
       const seen = { as: await notice('as'), local: await notice('local') };
       expect({ as: seen.as.includes(PERSONAL), local: seen.local.includes(PERSONAL) }).toEqual({ as: false, local: true });
     }, 120_000);
+
+    test('control: the dangling-link scan of a put reads the written source only, so a target held in another member\'s personal source is listed broken for every caller, --as as for the member\'s key', async () => {
+      for (const who of WHO) await seed(PERSONAL, `notes/zqdang-hidden-${who}`);
+      const link = (who: string) => params(`notes/zqdang-src-${who}`, { content: `---\ntype: note\ntitle: Dang ${who}\n---\n\nSee [[notes/zqdang-hidden-${who}]] and [[notes/zqdang-gone-${who}]].\n` });
+      const seen = { remote: await call('remote', link('remote')), as: await call('as', link('as')), local: await call('local', link('local')) };
+      const lists = (t: string, who: string) => ({ hidden: t.includes(`zqdang-hidden-${who}`), gone: t.includes(`zqdang-gone-${who}`) });
+      expect({ remote: lists(seen.remote, 'remote'), as: lists(seen.as, 'as'), local: lists(seen.local, 'local') }).toEqual({
+        remote: { hidden: true, gone: true }, as: { hidden: true, gone: true }, local: { hidden: true, gone: true } });
+    }, 120_000);
   });
 }
