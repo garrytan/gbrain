@@ -181,3 +181,37 @@ parityTest('listProvenAttributionBatch and fillProvenAttribution fill what one c
   expect(rows.map(r => r.target_id)).toEqual([id]);
   return { rows: rows.map(r => ({ source_id: r.source_id, slug: r.slug, principal_kind: r.principal_kind, principal_id: r.principal_id, requestIsId: r.request_id === requestRow.id })), filled: filled.map(n => n === id), again, after };
 });
+
+/** The restore replay runs only against a restored PGLite or Postgres database; the Rust store keeps no restore archive, so each case ends on the typed refusal there (belief_ledger). */
+parityTest('the purge replay reads find the page an intent names, its facts, takes and tombstones (held on Rust)', {
+  methods: ['readReplayedPage', 'listFactsByFingerprint', 'listTakesByFingerprint', 'listPagesBySlugsOrIds', 'readKnownFactBeliefKey', 'hasPurgeTombstoneForRequest', 'hasCoverageBeliefEvent'],
+}, async (e, b) => {
+  await createSource(e, b, 'work');
+  await e.putPage('notes/live', note('live'), { sourceId: 'work' });
+  const hash = (await e.getPage('notes/live', { sourceId: 'work' }))!.content_hash!;
+  const page = await e.readReplayedPage({ source_id: 'work', content_hashes: [hash], lifetimes: [], slug: 'notes/live' }, false);
+  const none = await e.readReplayedPage({ source_id: 'work', content_hashes: ['nope'], lifetimes: [], slug: 'notes/live' }, false);
+  const facts = await e.listFactsByFingerprint('work', 'fp', 'world', '*');
+  const takes = await e.listTakesByFingerprint('work', 'fp', '*');
+  const pages = await e.listPagesBySlugsOrIds('work', ['notes/live', 'notes/none'], []);
+  const key = await e.readKnownFactBeliefKey('work', 'fp');
+  const tomb = await e.hasPurgeTombstoneForRequest(D[2]!);
+  const covered = await e.hasCoverageBeliefEvent('work', '00000000-0000-4000-8000-000000000000');
+  expect({ none, facts, takes, key, tomb, covered }).toEqual({ none: null, facts: [], takes: [], key: null, tomb: false, covered: false });
+  return { page: page && { slug: page.slug, source_path: page.source_path }, pages: pages.map(p => p.slug) };
+});
+
+parityTest('the restore tombstone and coverage reads list what the database holds (held on Rust)', {
+  methods: ['setWriteSources', 'listRestoreCoverageEvents', 'listFactPurgeTombstones', 'listTakePurgeTombstones', 'listPagePurgeTombstones', 'listAllSourceIncarnations'],
+}, async (e) => {
+  return e.transaction(async tx => {
+    await tx.setWriteSources(['default']);
+    const coverage = await tx.listRestoreCoverageEvents();
+    const facts = await tx.listFactPurgeTombstones();
+    const takes = await tx.listTakePurgeTombstones();
+    const pages = await tx.listPagePurgeTombstones();
+    const sources = await tx.listAllSourceIncarnations();
+    expect({ coverage, facts, takes, pages }).toEqual({ coverage: [], facts: [], takes: [], pages: [] });
+    return { sources: sources.map(s => s.id).sort() };
+  });
+});

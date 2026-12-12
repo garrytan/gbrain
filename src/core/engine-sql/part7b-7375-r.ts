@@ -4,6 +4,7 @@ import { DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, supersessionOrderSql, supersessio
 import type { RawQuery } from './executor.ts';
 import { attributionPhase, attributionProvenSql, type AttributionTable } from './part7b-7375-s.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 
 /** repair/core.ts readCursor. */
 export async function readRepairCursor(exec: RawQuery, fingerprint: string): Promise<unknown[] | null> {
@@ -176,4 +177,91 @@ export async function fillProvenAttribution(exec: RawQuery, table: AttributionTa
         WHERE t.id = c.target_id AND t.${requestCol} IS NULL AND t.${kindCol} IS NULL
        RETURNING t.id`].join(''), [[...sourceIds], first, last]);
   return updated.map(row => Number(row.id));
+}
+
+/** belief/purge-mirror.ts replayedPage: the restored page a page-scope purge intent names (a recorded content hash, or with a ledger a recorded lifetime), the named slug first. */
+export interface ReplayedPageRow { id: number; slug: string; source_path: string | null }
+export async function readReplayedPage(exec: RawQuery, intent: { source_id: string; content_hashes?: readonly string[]; lifetimes: readonly string[]; slug?: string }, ledger: boolean): Promise<ReplayedPageRow | null> {
+  const [page] = await exec.executeRaw<ReplayedPageRow>(`SELECT p.id, p.slug, p.source_path FROM pages p WHERE p.source_id = $1 AND (p.content_hash = ANY($2::text[])
+      ${ledger ? 'OR p.id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($3::uuid[]))' : 'OR $3::uuid[] IS NULL'})
+    ORDER BY (p.slug = $4) DESC, p.id LIMIT 1`, [intent.source_id, [...intent.content_hashes ?? []], [...intent.lifetimes], intent.slug]);
+  return page ? { id: Number(page.id), slug: page.slug, source_path: page.source_path } : null;
+}
+
+/** belief/purge-mirror.ts replayOne: the restore transaction's write-source scope, for the row-level write guard. */
+export async function setWriteSources(exec: RawQuery, sourceIds: readonly string[]): Promise<void> {
+  await exec.executeRaw("SELECT set_config('gbrain.write_sources', $1, true)", [JSON.stringify([...sourceIds])]);
+}
+
+export interface PurgeFactRow { id: number; fact: string; slug: string | null }
+/** belief/purge-mirror.ts replayOne, a fact-scope purge: the live facts of the source with this fingerprint and visibility, for one entity or all (`subject` '*'). */
+export async function listFactsByFingerprint(exec: RawQuery, sourceId: string, factHash: string, visibility: string, subject: string): Promise<PurgeFactRow[]> {
+  return exec.executeRaw<PurgeFactRow>(`SELECT id, fact, source_markdown_slug AS slug FROM facts WHERE source_id = $1
+      AND gbrain_fact_fingerprint(fact) = $2 AND visibility = $3 AND ($4 = '*' OR entity_slug = $4) AND NOT ${outcomeMarkerSql('facts')}`, [sourceId, factHash, visibility, subject]);
+}
+
+export interface PurgeTakeRow { id: number; claim: string; page_id: number }
+/** belief/purge-mirror.ts replayOne, a fact-scope purge: the takes of the source's pages with this claim fingerprint, for one page or all (`subject` '*'). */
+export async function listTakesByFingerprint(exec: RawQuery, sourceId: string, claimHash: string, subject: string): Promise<PurgeTakeRow[]> {
+  return exec.executeRaw<PurgeTakeRow>(`SELECT k.id, k.claim, k.page_id FROM takes k JOIN pages p ON p.id = k.page_id
+      WHERE p.source_id = $1 AND gbrain_fact_fingerprint(k.claim) = $2 AND ($3 = '*' OR p.slug = $3)`, [sourceId, claimHash, subject]);
+}
+
+export interface PurgePageRevisionRow { slug: string; page_id: number; revision: string }
+/** belief/purge-mirror.ts replayOne, a fact-scope purge: the pages of the source named by slug or by id, with their revisions. */
+export async function listPagesBySlugsOrIds(exec: RawQuery, sourceId: string, slugs: readonly string[], pageIds: readonly number[]): Promise<PurgePageRevisionRow[]> {
+  return exec.executeRaw<PurgePageRevisionRow>(`SELECT slug, id AS page_id, knowledge_revision::text AS revision FROM pages
+        WHERE source_id = $1 AND (slug = ANY($2::text[]) OR id = ANY($3::int[]))`, [sourceId, [...slugs], [...pageIds]]);
+}
+
+/** belief/purge-mirror.ts replayOne, a fact-scope purge: the newest belief event recorded for the fact fingerprint, for its subject key, slug and page lifetime. */
+export interface KnownFactBeliefKey { subject_key: string; slug: string; page_lifetime: string | null }
+export async function readKnownFactBeliefKey(exec: RawQuery, sourceId: string, claimFp: string): Promise<KnownFactBeliefKey | null> {
+  const [known] = await exec.executeRaw<KnownFactBeliefKey>(`SELECT subject_key, slug, page_lifetime::text AS page_lifetime
+    FROM belief_events WHERE source_id = $1 AND subject_kind = 'fact' AND claim_fp = $2 ORDER BY id DESC LIMIT 1`, [sourceId, claimFp]);
+  return known ?? null;
+}
+
+/** belief/purge-mirror.ts replayPurgesInRestore: whether any purge tombstone (fact, take or page) the database holds carries this request. */
+export async function hasPurgeTombstoneForRequest(exec: RawQuery, requestId: string): Promise<boolean> {
+  const [archived] = await exec.executeRaw<{ present: boolean }>(`SELECT (EXISTS (SELECT 1 FROM fact_purges WHERE request_id = $1::uuid)
+        OR EXISTS (SELECT 1 FROM take_purges WHERE request_id = $1::uuid) OR EXISTS (SELECT 1 FROM page_purges WHERE request_id = $1::uuid)) AS present`, [requestId]);
+  return archived?.present === true;
+}
+
+/** belief/purge-mirror.ts replayPurgesInRestore: whether the source incarnation has any coverage belief event. */
+export async function hasCoverageBeliefEvent(exec: RawQuery, sourceId: string, incarnation: string): Promise<boolean> {
+  const [covered] = await exec.executeRaw<{ id: number }>(`SELECT id FROM belief_events WHERE source_id = $1 AND source_incarnation = $2::uuid AND subject_kind = 'coverage'
+      LIMIT 1`, [sourceId, incarnation]);
+  return !!covered;
+}
+
+/** belief/purge-mirror.ts readRestorePurgeReplay: each source's newest `coverage.restored` event. */
+export async function listRestoreCoverageEvents(exec: RawQuery): Promise<Array<{ source_id: string; cause: unknown; recorded_at: string }>> {
+  return exec.executeRaw<{ source_id: string; cause: unknown; recorded_at: string }>(`SELECT DISTINCT ON (e.source_id) e.source_id, e.cause, e.recorded_at
+    FROM belief_events e JOIN sources s ON s.id = e.source_id AND s.incarnation = e.source_incarnation
+    WHERE e.subject_kind = 'coverage' AND e.event_type = 'coverage.restored' ORDER BY e.source_id, e.id DESC`);
+}
+
+/** belief/purge-mirror.ts purgeLinesFromDatabase: every fact tombstone that names a request. */
+export async function listFactPurgeTombstones(exec: RawQuery): Promise<Array<{ request: string; source_id: string; visibility: string; subject: string; fact_hash: string; at: string }>> {
+  return exec.executeRaw<{ request: string; source_id: string; visibility: string; subject: string; fact_hash: string; at: string }>(`SELECT
+      request_id::text AS request, source_id, visibility, subject, fact_hash, purged_at::text AS at FROM fact_purges WHERE request_id IS NOT NULL`);
+}
+
+/** belief/purge-mirror.ts purgeLinesFromDatabase: every take tombstone that names a request. */
+export async function listTakePurgeTombstones(exec: RawQuery): Promise<Array<{ request: string; source_id: string; claim_hash: string; at: string }>> {
+  return exec.executeRaw<{ request: string; source_id: string; claim_hash: string; at: string }>(`SELECT request_id::text AS request, source_id, claim_hash,
+      purged_at::text AS at FROM take_purges WHERE request_id IS NOT NULL`);
+}
+
+/** belief/purge-mirror.ts purgeLinesFromDatabase: every page tombstone that names a request. */
+export async function listPagePurgeTombstones(exec: RawQuery): Promise<Array<{ request: string; source_id: string; slug: string; content_hash: string; at: string }>> {
+  return exec.executeRaw<{ request: string; source_id: string; slug: string; content_hash: string; at: string }>(`SELECT request_id::text AS request,
+      source_id, slug, content_hash, purged_at::text AS at FROM page_purges WHERE request_id IS NOT NULL`);
+}
+
+/** belief/purge-mirror.ts purgeLinesFromDatabase: the incarnation of every source. */
+export async function listAllSourceIncarnations(exec: RawQuery): Promise<Array<{ id: string; incarnation: string }>> {
+  return exec.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources');
 }

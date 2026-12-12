@@ -1,6 +1,7 @@
 /** Part 7b (7.3 purge and 7.5 repair): the BrainEngine members of group r, the statements the repair and purge-replay callers still ran through `executeRaw`. */
 import type { RequestState, WriteRequest } from '../persistence/model.ts';
 import type { AttributionTable } from '../engine-sql/part7b-7375-s.ts';
+import type { KnownFactBeliefKey, PurgeFactRow, PurgePageRevisionRow, PurgeTakeRow, ReplayedPageRow } from '../engine-sql/part7b-7375-r.ts';
 import type { ExtractionRequestRow, LostCallerWriteRow, CommittedSlugSpan, CommittedDigestSpan, SupersessionRow } from '../engine-sql/part7b-7375-r.ts';
 
 export interface Part7b7375RepairMembers {
@@ -54,4 +55,31 @@ export interface Part7b7375RepairMembers {
   listProvenAttributionBatch(table: AttributionTable, sourceIds: readonly string[], first: number, last: number): Promise<Array<{ source_id: string; slug: string }>>;
   /** Sets the attribution of those rows from the request that proves each, only while still unset; the ids it filled, ascending as the store answers (repair attribution-backfill fillBatch; run it in the batch's transaction). */
   fillProvenAttribution(table: AttributionTable, sourceIds: readonly string[], first: number, last: number): Promise<number[]>;
+
+  /** The restored page a page-scope purge intent names (a recorded content hash, or with a ledger a recorded lifetime), the named slug first, or null (belief purge-mirror replay). */
+  readReplayedPage(intent: { source_id: string; content_hashes?: readonly string[]; lifetimes: readonly string[]; slug?: string }, ledger: boolean): Promise<ReplayedPageRow | null>;
+  /** Scopes the transaction's row-level writes to `sourceIds` (the restore replay's write guard); lasts to the end of the transaction. */
+  setWriteSources(sourceIds: readonly string[]): Promise<void>;
+  /** The live facts of the source with fingerprint `factHash` and `visibility`, for entity `subject` or every one when it is '*' (belief purge-mirror replay). */
+  listFactsByFingerprint(sourceId: string, factHash: string, visibility: string, subject: string): Promise<PurgeFactRow[]>;
+  /** The takes of the source's pages whose claim has fingerprint `claimHash`, for page `subject` or every one when it is '*' (belief purge-mirror replay). */
+  listTakesByFingerprint(sourceId: string, claimHash: string, subject: string): Promise<PurgeTakeRow[]>;
+  /** The pages of the source named by slug in `slugs` or by id in `pageIds`, with their revisions (belief purge-mirror replay). */
+  listPagesBySlugsOrIds(sourceId: string, slugs: readonly string[], pageIds: readonly number[]): Promise<PurgePageRevisionRow[]>;
+  /** The newest belief event of a fact fingerprint: its subject key, slug and page lifetime, or null (belief purge-mirror replay). */
+  readKnownFactBeliefKey(sourceId: string, claimFp: string): Promise<KnownFactBeliefKey | null>;
+  /** Whether a fact, take or page purge tombstone already carries request `requestId` (belief purge-mirror replay: the archive holds that purge). */
+  hasPurgeTombstoneForRequest(requestId: string): Promise<boolean>;
+  /** Whether the source incarnation has a coverage belief event (belief purge-mirror replay). */
+  hasCoverageBeliefEvent(sourceId: string, incarnation: string): Promise<boolean>;
+  /** Each source's newest `coverage.restored` belief event (belief readRestorePurgeReplay). */
+  listRestoreCoverageEvents(): Promise<Array<{ source_id: string; cause: unknown; recorded_at: string }>>;
+  /** Every fact purge tombstone that names a request (belief purgeLinesFromDatabase). */
+  listFactPurgeTombstones(): Promise<Array<{ request: string; source_id: string; visibility: string; subject: string; fact_hash: string; at: string }>>;
+  /** Every take purge tombstone that names a request (belief purgeLinesFromDatabase). */
+  listTakePurgeTombstones(): Promise<Array<{ request: string; source_id: string; claim_hash: string; at: string }>>;
+  /** Every page purge tombstone that names a request (belief purgeLinesFromDatabase). */
+  listPagePurgeTombstones(): Promise<Array<{ request: string; source_id: string; slug: string; content_hash: string; at: string }>>;
+  /** The incarnation of every source (belief purgeLinesFromDatabase). */
+  listAllSourceIncarnations(): Promise<Array<{ id: string; incarnation: string }>>;
 }

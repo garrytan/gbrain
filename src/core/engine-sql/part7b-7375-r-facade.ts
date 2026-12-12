@@ -29,6 +29,19 @@ export class Part7b7375RepairSqlMembers extends Part7b7375Base {
   restorePlannerNestLoop(prior: string) { return r.restorePlannerNestLoop(this._part7bSql, prior); }
   listProvenAttributionBatch(table: AttributionTable, sourceIds: readonly string[], first: number, last: number) { return r.listProvenAttributionBatch(this._part7bSql, table, sourceIds, first, last); }
   fillProvenAttribution(table: AttributionTable, sourceIds: readonly string[], first: number, last: number) { return r.fillProvenAttribution(this._part7bSql, table, sourceIds, first, last); }
+  readReplayedPage(intent: { source_id: string; content_hashes?: readonly string[]; lifetimes: readonly string[]; slug?: string }, ledger: boolean) { return r.readReplayedPage(this._part7bSql, intent, ledger); }
+  setWriteSources(sourceIds: readonly string[]) { return r.setWriteSources(this._part7bSql, sourceIds); }
+  listFactsByFingerprint(sourceId: string, factHash: string, visibility: string, subject: string) { return r.listFactsByFingerprint(this._part7bSql, sourceId, factHash, visibility, subject); }
+  listTakesByFingerprint(sourceId: string, claimHash: string, subject: string) { return r.listTakesByFingerprint(this._part7bSql, sourceId, claimHash, subject); }
+  listPagesBySlugsOrIds(sourceId: string, slugs: readonly string[], pageIds: readonly number[]) { return r.listPagesBySlugsOrIds(this._part7bSql, sourceId, slugs, pageIds); }
+  readKnownFactBeliefKey(sourceId: string, claimFp: string) { return r.readKnownFactBeliefKey(this._part7bSql, sourceId, claimFp); }
+  hasPurgeTombstoneForRequest(requestId: string) { return r.hasPurgeTombstoneForRequest(this._part7bSql, requestId); }
+  hasCoverageBeliefEvent(sourceId: string, incarnation: string) { return r.hasCoverageBeliefEvent(this._part7bSql, sourceId, incarnation); }
+  listRestoreCoverageEvents() { return r.listRestoreCoverageEvents(this._part7bSql); }
+  listFactPurgeTombstones() { return r.listFactPurgeTombstones(this._part7bSql); }
+  listTakePurgeTombstones() { return r.listTakePurgeTombstones(this._part7bSql); }
+  listPagePurgeTombstones() { return r.listPagePurgeTombstones(this._part7bSql); }
+  listAllSourceIncarnations() { return r.listAllSourceIncarnations(this._part7bSql); }
 }
 
 export interface Part7b7375RepairSqlMembers extends Pick<BrainEngine, 'executeRaw'> {}

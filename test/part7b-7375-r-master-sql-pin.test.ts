@@ -121,3 +121,59 @@ test('attribution-backfill.ts fillBatch read and update are master\'s text and b
         WHERE t.id = c.target_id AND t.write_request_id IS NULL AND t.write_principal_kind IS NULL
        RETURNING t.id`);
 });
+
+// ---- belief/purge-mirror.ts (text from `git show 509054b0be:src/core/belief/purge-mirror.ts`) ----
+test('purge-mirror.ts replay reads and the write-source scope are master\'s text and binds', async () => {
+  const { exec, calls } = recorder([[], [], [], [], [], [], [{ present: false }], [], [], [], [], [], []]);
+  await r.readReplayedPage(exec as never, { source_id: 's', content_hashes: ['h'], lifetimes: ['l'], slug: 'a/b' }, true);
+  await r.readReplayedPage(exec as never, { source_id: 's', lifetimes: [], slug: 'a/b' }, false);
+  await r.setWriteSources(exec as never, ['s']);
+  await r.listFactsByFingerprint(exec as never, 's', 'fp', 'world', '*');
+  await r.listTakesByFingerprint(exec as never, 's', 'fp', 'a/b');
+  await r.listPagesBySlugsOrIds(exec as never, 's', ['a/b'], [4]);
+  await r.readKnownFactBeliefKey(exec as never, 's', 'fp');
+  await r.hasPurgeTombstoneForRequest(exec as never, 'q');
+  await r.hasCoverageBeliefEvent(exec as never, 's', 'inc');
+  same(calls.map(c => ({ text: c.text, params: c.params as unknown[] })).filter((_, i) => i !== 3), [
+    { text: `SELECT p.id, p.slug, p.source_path FROM pages p WHERE p.source_id = $1 AND (p.content_hash = ANY($2::text[])
+      OR p.id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($3::uuid[])))
+    ORDER BY (p.slug = $4) DESC, p.id LIMIT 1`, params: ['s', ['h'], ['l'], 'a/b'] },
+    { text: `SELECT p.id, p.slug, p.source_path FROM pages p WHERE p.source_id = $1 AND (p.content_hash = ANY($2::text[])
+      OR $3::uuid[] IS NULL)
+    ORDER BY (p.slug = $4) DESC, p.id LIMIT 1`, params: ['s', [], [], 'a/b'] },
+    { text: "SELECT set_config('gbrain.write_sources', $1, true)", params: [JSON.stringify(['s'])] },
+    { text: `SELECT k.id, k.claim, k.page_id FROM takes k JOIN pages p ON p.id = k.page_id
+      WHERE p.source_id = $1 AND gbrain_fact_fingerprint(k.claim) = $2 AND ($3 = '*' OR p.slug = $3)`, params: ['s', 'fp', 'a/b'] },
+    { text: `SELECT slug, id AS page_id, knowledge_revision::text AS revision FROM pages
+        WHERE source_id = $1 AND (slug = ANY($2::text[]) OR id = ANY($3::int[]))`, params: ['s', ['a/b'], [4]] },
+    { text: `SELECT subject_key, slug, page_lifetime::text AS page_lifetime
+    FROM belief_events WHERE source_id = $1 AND subject_kind = 'fact' AND claim_fp = $2 ORDER BY id DESC LIMIT 1`, params: ['s', 'fp'] },
+    { text: `SELECT (EXISTS (SELECT 1 FROM fact_purges WHERE request_id = $1::uuid)
+        OR EXISTS (SELECT 1 FROM take_purges WHERE request_id = $1::uuid) OR EXISTS (SELECT 1 FROM page_purges WHERE request_id = $1::uuid)) AS present`, params: ['q'] },
+    { text: `SELECT id FROM belief_events WHERE source_id = $1 AND source_incarnation = $2::uuid AND subject_kind = 'coverage'
+      LIMIT 1`, params: ['s', 'inc'] },
+  ]);
+  expect(calls[3]!.text).toContain("gbrain_fact_fingerprint(fact) = $2 AND visibility = $3 AND ($4 = '*' OR entity_slug = $4) AND NOT ");
+  expect(calls[3]!.params).toEqual(['s', 'fp', 'world', '*']);
+});
+
+test('purge-mirror.ts restore-coverage and tombstone reads are master\'s text', async () => {
+  const { exec, calls } = recorder([[], [], [], [], []]);
+  await r.listRestoreCoverageEvents(exec as never);
+  await r.listFactPurgeTombstones(exec as never);
+  await r.listTakePurgeTombstones(exec as never);
+  await r.listPagePurgeTombstones(exec as never);
+  await r.listAllSourceIncarnations(exec as never);
+  same(calls.map(c => ({ text: c.text, params: (c.params ?? []) as unknown[] })), [
+    { text: `SELECT DISTINCT ON (e.source_id) e.source_id, e.cause, e.recorded_at
+    FROM belief_events e JOIN sources s ON s.id = e.source_id AND s.incarnation = e.source_incarnation
+    WHERE e.subject_kind = 'coverage' AND e.event_type = 'coverage.restored' ORDER BY e.source_id, e.id DESC`, params: [] },
+    { text: `SELECT
+      request_id::text AS request, source_id, visibility, subject, fact_hash, purged_at::text AS at FROM fact_purges WHERE request_id IS NOT NULL`, params: [] },
+    { text: `SELECT request_id::text AS request, source_id, claim_hash,
+      purged_at::text AS at FROM take_purges WHERE request_id IS NOT NULL`, params: [] },
+    { text: `SELECT request_id::text AS request,
+      source_id, slug, content_hash, purged_at::text AS at FROM page_purges WHERE request_id IS NOT NULL`, params: [] },
+    { text: 'SELECT id, incarnation::text AS incarnation FROM sources', params: [] },
+  ]);
+});

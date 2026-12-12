@@ -328,6 +328,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   disablePlannerNestLoop: 'readPlannerNestLoop',
   restorePlannerNestLoop: 'readPlannerNestLoop',
   fillProvenAttribution: 'listProvenAttributionBatch for the same table and id range',
+  setWriteSources: 'readReplayedPage',
   deleteRepairCursor: 'readRepairCursor for the same fingerprint',
   // part7b-74
   // part7b-76

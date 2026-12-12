@@ -7,6 +7,19 @@ export const PART7B_MEMBERS = {
   // part7b-71b
   // part7b-72
   // part7b-7375
+  readReplayedPage: 'belief_ledger',
+  setWriteSources: 'belief_ledger',
+  listFactsByFingerprint: 'belief_ledger',
+  listTakesByFingerprint: 'belief_ledger',
+  listPagesBySlugsOrIds: 'belief_ledger',
+  readKnownFactBeliefKey: 'belief_ledger',
+  hasPurgeTombstoneForRequest: 'belief_ledger',
+  hasCoverageBeliefEvent: 'belief_ledger',
+  listRestoreCoverageEvents: 'belief_ledger',
+  listFactPurgeTombstones: 'belief_ledger',
+  listTakePurgeTombstones: 'belief_ledger',
+  listPagePurgeTombstones: 'belief_ledger',
+  listAllSourceIncarnations: 'belief_ledger',
   readPlannerNestLoop: 'raw_sql',
   disablePlannerNestLoop: 'raw_sql',
   restorePlannerNestLoop: 'raw_sql',
