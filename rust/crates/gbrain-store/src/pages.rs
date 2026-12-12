@@ -1309,12 +1309,12 @@ pub(crate) fn put_page_in(
         let size = if prior.compiled_truth.is_null() {
             "segmented".to_string()
         } else {
-            format!("{} chars", prior.compiled_truth.chars().count())
+            format!("{} chars", prior.compiled_truth.encode_utf16().count())
         };
         return Err(StoreError::new(
             EMPTY_OVERWRITE,
             format!(
-                "putPage: refusing to overwrite non-empty page '{slug}' ({size}) with an empty body - likely a read-modify-write that read empty. Pass {{ allowEmptyOverwrite: true }} to force, or deletePage to remove it."
+                "putPage: refusing to overwrite non-empty page '{slug}' ({size}) with an empty body — likely a read-modify-write that read empty. Pass {{ allowEmptyOverwrite: true }} to force, or deletePage to remove it."
             ),
         ));
     }
