@@ -230,7 +230,7 @@ pub(crate) fn remove_page_rows(tx: &mut dyn KvWrite, page: &PageRecord) -> Resul
 /// Deletes the wanted records whose origin is in a source that is deleted. The link_queries
 /// family's `remove_source_rows` deletes these keys with the rest of `q <source> \0`; this is for
 /// a caller that removes only this family's records.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code, reason = "only tests call this today"))]
 pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Result<()> {
     let mut prefix = source_prefix(source_id);
     prefix.push(WANTED);
