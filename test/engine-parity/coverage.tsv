@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1353/1570
+# covered: 1362/1579
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -111,6 +111,8 @@
 # member_token_direct: 1/1
 # receipt_client_direct: 1/1
 # wake_reads_direct: 2/2
+# wake_crons_direct: 6/6
+# access_token_floor_job_read_direct: 3/3
 # oauth_refresh_direct: 2/2
 # oauth_authorization_direct: 1/1
 # timeline_history_direct: 1/1
@@ -553,20 +555,20 @@ countMentionLinksTo	mention_reads	yes	1	no	yes	yes	serves
 readPageNameText	mention_reads	yes	1	no	yes	yes	serves
 listFrontmatterAliasNorms	mention_reads	yes	1	no	yes	yes	serves
 listRejectedDeclarationPages	mention_reads	yes	2	no	yes	yes	serves
-openWakeWatch	wake_forget_direct	yes	3	no	yes	yes	serves
+openWakeWatch	wake_forget_direct	yes	5	no	yes	yes	serves
 hasWakeTermsAcceptance	wake_forget_direct	yes	3	no	yes	yes	serves
 recordWakeTermsAcceptance	wake_forget_direct	yes	3	no	yes	yes	serves
 forgetWakeMember	wake_forget_direct	yes	1	no	yes	yes	serves
 forgetWakeCredential	wake_forget_direct	yes	1	no	yes	yes	serves
 readAccessTokenReceiptGrant	access_credentials_direct	yes	2	no	yes	yes	serves
 revokeAccessTokensNamed	access_credentials_direct	yes	1	no	yes	yes	serves
-revokeAccessToken	access_credentials_direct	yes	6	no	yes	yes	serves
+revokeAccessToken	access_credentials_direct	yes	7	no	yes	yes	serves
 insertOauthClientGrant	access_credentials_direct	yes	1	no	yes	yes	serves
 readOauthAccessTokenRows	access_credentials_direct	yes	3	no	yes	yes	serves
 readActiveAccessTokenByHash	access_credentials_direct	yes	1	no	yes	yes	serves
 deleteExpiredOauthCredentials	access_credentials_direct	yes	1	no	yes	yes	serves
 readOauthCodeChallenge	access_credentials_direct	yes	2	no	yes	yes	serves
-insertAccessToken	access_credentials_direct	yes	6	no	yes	yes	serves
+insertAccessToken	access_credentials_direct	yes	8	no	yes	yes	serves
 upsertDerivedOriginPark	retention_purge_direct	yes	3	no	yes	yes	serves
 recordOwedPurgeRows	retention_purge_direct	yes	2	no	yes	yes	serves
 listOwedPurgeRecords	retention_purge_direct	yes	1	no	yes	yes	serves
@@ -671,7 +673,7 @@ readChatCensusRows	chat_census_direct	yes	3	no	yes	yes	serves
 logMcpRequest	mcp_log_direct	yes	1	no	yes	yes	serves
 settleWakeWatch	wake_watch_state_direct	yes	1	no	yes	yes	serves
 claimWakeWatch	wake_watch_state_direct	yes	1	no	yes	yes	serves
-endWakeWatches	wake_watch_state_direct	yes	1	no	yes	yes	serves
+endWakeWatches	wake_watch_state_direct	yes	3	no	yes	yes	serves
 settleWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
 claimWakeForgets	wake_forgets_direct	yes	4	no	yes	yes	serves
 queueWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
@@ -760,7 +762,16 @@ listVectorlessChunkIndexes	vectorless_chunks_direct	yes	2	no	yes	yes	serves
 readAccessTokenMemberGrant	member_token_direct	yes	3	no	yes	yes	serves
 readOAuthClientReceiptGrant	receipt_client_direct	yes	2	no	yes	yes	serves
 countPendingWakeForgets	wake_reads_direct	yes	3	no	yes	yes	serves
-listWakeWatches	wake_reads_direct	yes	4	no	yes	yes	serves
+listWakeWatches	wake_reads_direct	yes	5	no	yes	yes	serves
+addWakeCron	wake_crons_direct	yes	4	no	yes	yes	serves
+countWakeWatches	wake_crons_direct	yes	1	no	yes	yes	serves
+hasWakeCron	wake_crons_direct	yes	2	no	yes	yes	serves
+listWakeCrons	wake_crons_direct	yes	3	no	yes	yes	serves
+recordWakeCronRun	wake_crons_direct	yes	2	no	yes	yes	serves
+removeWakeCron	wake_crons_direct	yes	2	no	yes	yes	serves
+findActiveAccessTokens	access_token_floor_job_read_direct	yes	2	no	yes	yes	serves
+getJob	access_token_floor_job_read_direct	yes	1	no	yes	yes	serves
+setAccessTokenMinTrust	access_token_floor_job_read_direct	yes	1	no	yes	yes	serves
 deleteOauthRefreshToken	oauth_refresh_direct	yes	1	no	yes	yes	serves
 readOauthRefreshTokenForUpdate	oauth_refresh_direct	yes	2	no	yes	yes	serves
 oauthClientHoldsAuthorization	oauth_authorization_direct	yes	2	no	yes	yes	serves
@@ -1805,7 +1816,7 @@ listMentionSourceIds	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 readPageStampTimes	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 pruneSatisfiedWantedMarkers	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 recordNotifierSyncerHost	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
-admitJob	sync_routing_job_admission_direct	yes	3	no	yes	yes	serves
+admitJob	sync_routing_job_admission_direct	yes	4	no	yes	yes	serves
 setTakeSupersededBy	part7_facts_exact21	yes	1	no	yes	yes	serves
 lockSourceShared	part7_facts_exact21	yes	2	no	yes	yes	serves
 clearConversationPageFacts	part7_facts_exact21	yes	1	no	yes	yes	serves

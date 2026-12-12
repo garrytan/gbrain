@@ -19,7 +19,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/foundation.ts", "3b8c72ac04e39c36671c91760c580fbd13f41449a0227b244b2e6968c4fb8d41"],
 
-  ["members/jobs.ts", "a22b4fe270cf75b67a4990a4327c6e0e742e363aea7c20d5066db92c9f21b052"],
+  ["members/jobs.ts", "8409aa6b17f0a6329799b29f76afa20f7f9e5add6efaa6ad0b0bacd613794470"],
 
   ["members/ledgers.ts", "0c287eeb01bf46400bdaeaa5aa6697436af90c4142101b0c549618a92872b67f"],
 
@@ -197,11 +197,11 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/index.ts", "34c8dfa2dceb61673d42beeb7b771c9e51bca3213b912afbbea1a0b2252f28c4"],
 
-  ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
+  ["store-members/jobs-access-tokens.ts", "9fd27a557e528ba0a49772e1707e1a26cc5b67d5a70c6369755e5077da0602e1"],
 
   ["store-members/jobs-health.ts", "cef996824591ff1640b320957632ccba8d3a0ad6d2c0b5fa861359cf3696374a"],
 
-  ["store-members/jobs.ts", "de8fa45449e924319531e95cfb8e10cab766ba2ae14965edbd5feb65893c7dd3"],
+  ["store-members/jobs.ts", "c8de1d32f17f234929fe72007f5d71524c362b8ed398941db08da3de7d26defc"],
 
   ["store-members/keyword.ts", "a727c2bacfa5cb17afcda63dc95374c956eb8a59b2e022fed65142df65c53f6f"],
 
@@ -419,7 +419,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/volunteer-events.ts", "47ce488f5233299f9e237d53462bb4ed245c9eaf19e18b68df2eabdfbde9d7ec"],
 
-  ["store-members/wake-reads.ts", "487e99ece5b6169a012491df04d8516e170fa70ebdc41c4773c9cabc1ae7f9ef"],
+  ["store-members/wake-reads.ts", "256ce5c7edd6956943cbb397d0f86cc23681060fc20fa5ce91b9463e5f224796"],
 
   ["store-members/write-context.ts", "682d4a80986bcfce1165443eb4281904f65adad0d7adf28787998018e688775c"],
 
