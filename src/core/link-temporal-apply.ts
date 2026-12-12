@@ -16,15 +16,16 @@
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
 import type { Page } from './types.ts';
 import { executeRawJsonb } from './sql-query.ts';
-import { datedLines, deriveTemporalEvidence, narrativeRefs, rowKey, temporalEvidenceFrom, type TemporalEvidence, type TemporalInputs } from './link-temporal-evidence.ts';
+import { datedLines, deriveTemporalEvidence, narrativeRefs, rowKey, temporalEvidenceFrom, type DerivedTransition, type TemporalEvidence, type TemporalInputs } from './link-temporal-evidence.ts';
 import { refreshRelationships, type RelationshipKey } from './link-relationships.ts';
 import { temporalLinkTypes } from './link-validity.ts';
-import { inlineTransitions, inlineTransitionsFrom, rangedRelationLines, type RangedRelationLine } from './link-effective.ts';
+import { inlineTransitions, inlineTransitionsFrom, rangedRelationLines, type InlineTransition, type RangedRelationLine } from './link-effective.ts';
 import { pipelined } from './page-state/transactions.ts';
 
 type Tx = Pick<BrainEngine, 'executeRaw'>;
 
-const DERIVED_PRODUCERS = ['timeline', 'explicit', 'frontmatter', 'dream', 'inline'];
+/** The producers whose transitions an origin's derived evidence owns (manual rows are left alone). */
+export const DERIVED_PRODUCERS = ['timeline', 'explicit', 'frontmatter', 'dream', 'inline'];
 
 /** What the evidence reads from the page body, collected outside the transaction (a segmented page's body is not read here). */
 export interface TemporalBody extends TemporalInputs { ranged: RangedRelationLine[] }
@@ -54,14 +55,29 @@ export async function relationshipKeysForOrigin(tx: Tx, pageId: number): Promise
   return rows.map(r => ({ from_page_id: Number(r.from_page_id), to_page_id: Number(r.to_page_id), link_type: r.link_type }));
 }
 
-export async function applyTemporalEvidence(
-  tx: Tx,
-  page: Pick<Page, 'id' | 'slug' | 'source_id' | 'compiled_truth' | 'timeline' | 'frontmatter'>,
-  rows: readonly LinkBatchInput[],
-  keysBefore: readonly RelationshipKey[],
-  opts: { inlineRanges?: boolean; body?: TemporalBody } = {},
-): Promise<TemporalApplyResult> {
-  const pageId = Number(page.id);
+/** One owned link row whose assertion tense the evidence stamps (from/to source ids default to the page's source). */
+export interface TenseRow {
+  from_slug: string; to_slug: string; link_type: string; link_source: string;
+  from_source_id: string; to_source_id: string; tense: 'past' | null;
+}
+
+/** What one origin's temporal evidence writes, computed from its body and owned rows without a database read. */
+export interface TemporalRows {
+  tenseRows: TenseRow[];
+  /** Derived transitions to insert: the dated evidence, then the inline validity ranges. */
+  transitions: Array<DerivedTransition | InlineTransition>;
+  /** Explicit-grammar (and dream) transitions; a target that is not a live page in the source is reported unmatched. */
+  explicit: DerivedTransition[];
+  /** Their distinct target slugs, in first-seen order. */
+  explicitTargets: string[];
+  unmatched: TemporalEvidence['unmatched'];
+}
+
+type TemporalPage = Pick<Page, 'id' | 'slug' | 'source_id' | 'compiled_truth' | 'timeline' | 'frontmatter'>;
+
+/** The rows applyTemporalEvidence writes for one origin page (also sent to the Rust store, which writes the same rows). */
+export function temporalRowsFor(page: TemporalPage, rows: readonly LinkBatchInput[],
+  opts: { inlineRanges?: boolean; body?: TemporalBody } = {}): TemporalRows {
   const sourceId = page.source_id ?? 'default';
   const owned = rows.map(r => ({ from_slug: r.from_slug, to_slug: r.to_slug, link_type: r.link_type, link_source: r.link_source ?? 'markdown', origin_field: r.origin_field ?? null }));
   const frontmatter = (page.frontmatter ?? {}) as Record<string, unknown>;
@@ -71,13 +87,37 @@ export async function applyTemporalEvidence(
   const inline = !opts.inlineRanges ? { transitions: [], unmatched: [] }
     : opts.body ? inlineTransitionsFrom(page.slug, opts.body.ranged, bodyRows)
     : inlineTransitions(page.slug, `${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`, bodyRows);
-  const transitions = [...evidence.transitions, ...inline.transitions];
-
   const tenseRows = rows.filter(r => evidence.tense.has(rowKey(r))).map(r => ({
     from_slug: r.from_slug, to_slug: r.to_slug, link_type: r.link_type ?? '', link_source: r.link_source ?? 'markdown',
     from_source_id: r.from_source_id ?? sourceId, to_source_id: r.to_source_id ?? sourceId,
-    tense: evidence.tense.get(rowKey(r)) === 'past' ? 'past' : null,
+    tense: evidence.tense.get(rowKey(r)) === 'past' ? 'past' as const : null,
   }));
+  const explicit = evidence.transitions.filter(t => t.producer === 'explicit' || t.producer === 'dream');
+  return {
+    tenseRows,
+    transitions: [...evidence.transitions, ...inline.transitions],
+    explicit,
+    explicitTargets: [...new Set(explicit.map(t => t.to_slug))],
+    unmatched: [...evidence.unmatched, ...inline.unmatched],
+  };
+}
+
+/** The no_target lines of the explicit transitions whose target is not among `liveTargets`. */
+export function unmatchedTargets(explicit: readonly DerivedTransition[], liveTargets: ReadonlySet<string>): TemporalEvidence['unmatched'] {
+  return explicit.filter(t => !liveTargets.has(t.to_slug))
+    .map(t => ({ line: `${t.kind === 'start' ? 'Started' : 'Ended'} ${t.link_type} [[${t.to_slug}]]`, reason: 'no_target' as const }));
+}
+
+export async function applyTemporalEvidence(
+  tx: Tx,
+  page: TemporalPage,
+  rows: readonly LinkBatchInput[],
+  keysBefore: readonly RelationshipKey[],
+  opts: { inlineRanges?: boolean; body?: TemporalBody } = {},
+): Promise<TemporalApplyResult> {
+  const pageId = Number(page.id);
+  const sourceId = page.source_id ?? 'default';
+  const { tenseRows, transitions, explicit, explicitTargets, unmatched } = temporalRowsFor(page, rows, opts);
   // The tense update, the transition replacement, the target check and the after-read are sent together, in this order.
   const tense = tenseRows.length ? () => executeRawJsonb(tx,
       `UPDATE links l SET assertion_tense = v.tense
@@ -99,8 +139,6 @@ export async function applyTemporalEvidence(
        ON CONFLICT DO NOTHING
        RETURNING from_page_id, to_page_id, link_type`,
       [pageId, sourceId], [{ rows: transitions }]) : async () => [] as RelationshipKey[];
-  const unmatched = [...evidence.unmatched, ...inline.unmatched];
-  const explicitTargets = [...new Set(evidence.transitions.filter(t => t.producer === 'explicit' || t.producer === 'dream').map(t => t.to_slug))];
   const [, , inserted, liveTargets, keysAfter] = await pipelined(tx, [
     tense,
     () => tx.executeRaw(`DELETE FROM link_transitions WHERE origin_page_id = $1 AND producer = ANY($2::text[])`, [pageId, DERIVED_PRODUCERS]),
@@ -109,14 +147,7 @@ export async function applyTemporalEvidence(
       `SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL`, [sourceId, explicitTargets]) : Promise.resolve([]),
     () => relationshipKeysForOrigin(tx, pageId),
   ]) as [unknown, unknown, RelationshipKey[], Array<{ slug: string }>, RelationshipKey[]];
-  if (explicitTargets.length) {
-    const live = new Set(liveTargets.map(r => r.slug));
-    for (const t of evidence.transitions) {
-      if ((t.producer === 'explicit' || t.producer === 'dream') && !live.has(t.to_slug)) {
-        unmatched.push({ line: `${t.kind === 'start' ? 'Started' : 'Ended'} ${t.link_type} [[${t.to_slug}]]`, reason: 'no_target' });
-      }
-    }
-  }
+  if (explicitTargets.length) unmatched.push(...unmatchedTargets(explicit, new Set(liveTargets.map(r => r.slug))));
   const refreshed = await refreshRelationships(tx, [...keysBefore, ...keysAfter]);
   return { transitions: inserted.length, refreshed, unmatched };
 }

@@ -30,7 +30,7 @@ the origin.
 | `brain.addLink(from, to, { context?, linkType?, linkSource?, originSlug?, originField?, fromSourceId?, toSourceId?, originSourceId? }?)` | `null`. The positional arguments of `addLink` in one object. Repeating a link updates its context. `page_not_found` for a missing endpoint; `constraint_violation` for a `linkSource` outside PGLite's CHECK; a missing origin is dropped (`origin_slug` `null`, `origin_field` kept) | `addLink` |
 | `brain.addLinksBatch(links)` | inserted count; rows with a missing endpoint are skipped | `addLinksBatch` |
 | `brain.removeLink(from, to, { linkType?, linkSource?, fromSourceId?, toSourceId? }?)` | removed count. An absent filter matches every value; `null` matches nothing, as `= NULL` does | `removeLink` |
-| `brain.getLinks(slug, { sourceId?, sourceIds?, excludePrivate? }?)` / `brain.getBacklinks(...)` | `{ from_slug, from_source_id, to_slug, to_source_id, link_type, context, link_source, origin_slug, origin_source_id, origin_field }[]`; slugs match exactly | `getLinks` / `getBacklinks` |
+| `brain.getLinks(slug, { sourceId?, sourceIds?, excludePrivate?, temporal? }?)` / `brain.getBacklinks(...)` | `{ from_slug, from_source_id, to_slug, to_source_id, link_type, context, link_source, origin_slug, origin_source_id, origin_field }[]`; slugs match exactly | `getLinks` / `getBacklinks` |
 | `brain.traverseGraph(slug, depth?, { sourceId?, sourceIds?, frontierCap? }?)` | `{ slug, source_id, title, type, depth, links: [{ to_slug, link_type }] }[]`, outgoing walk, default depth 5, each page once at its shallowest depth, at most 20,000 pages | `traverseGraph` |
 | `brain.traversePaths(slug, { depth?, direction?, linkType?, sourceId?, sourceIds? }?)` | `{ from_slug, from_source_id, to_slug, to_source_id, link_type, context, depth }[]`; `direction` `out` (default), `in` or `both`; each edge once | `traversePaths` |
 | `brain.traversePathsDetailed(slug, opts?)` | `{ paths, truncated }`; at most 5,000 edges, `truncated` when more exist | `traversePathsDetailed` |
@@ -63,8 +63,11 @@ Where this engine differs from PGLite:
   stored before it reads `"unknown"` and `null`. `getTimeline` returns both columns.
 - `getLinks` and `getBacklinks` serve `excludePrivate`: the TypeScript member reads the page policy
   through `storePagePolicy`, as `getTimeline` does below, and refuses a caller whose policy differs.
-  The TypeScript members still refuse `temporal` and `page` (keyset paging of paths), so the
-  `get_links` and `get_backlinks` operations, which pass both, are not served yet. A raw
+  They serve `temporal`: the store returns each row's relationship columns (`temporal_*`, the
+  `world` rows under `excludePrivate`, else `all`) and the TypeScript member annotates them with
+  `annotateTemporalRow`, as `finishTemporal` of engine-sql/links.ts does. The TypeScript members
+  still refuse `page` (keyset paging of paths), so the `get_links` and `get_backlinks`
+  operations, which pass it, are not served yet. A raw
   `eligibility` value on `getTimeline` rejects `invalid_argument`; the TypeScript member maps it
   (below). The members accept `requireSafeChunks` and `takesHoldersAllowList` and send neither,
   as the SQL reads neither on these members.

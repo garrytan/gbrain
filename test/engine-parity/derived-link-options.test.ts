@@ -35,10 +35,19 @@ async function fixture(engine: BrainEngine, body: string) {
   return { origin, links: [link(ACME), link(WIDGET)] };
 }
 
-/** What the links read back as: plain, and under each temporal policy a caller can ask for. */
+/**
+ * What the links read back as: plain, and under each temporal policy a caller can ask for. A temporal read also shows
+ * each row's relationship annotation (status, stints, first start; the recording clock differs per arm, so only whether
+ * the relationship is retired).
+ */
 async function readBack(engine: BrainEngine) {
-  const shape = (rows: Array<{ from_slug: string; to_slug: string; link_type: string; link_source?: string | null }>) =>
-    rows.map(r => `${r.from_slug}>${r.to_slug}:${r.link_type}:${r.link_source ?? ''}`).sort();
+  type Row = { from_slug: string; to_slug: string; link_type: string; link_source?: string | null };
+  const temporalOf = (r: Row) => {
+    const a = r as Row & { status?: unknown; stints?: unknown; first_start?: unknown; retired_at?: unknown };
+    return 'status' in a ? `:${String(a.status)}:${JSON.stringify(a.stints ?? null)}:${String(a.first_start ?? null)}:${a.retired_at ? 'retired' : ''}` : '';
+  };
+  const shape = (rows: Row[]) =>
+    rows.map(r => `${r.from_slug}>${r.to_slug}:${r.link_type}:${r.link_source ?? ''}${temporalOf(r)}`).sort();
   return {
     links: shape(await engine.getLinks(ALICE)),
     live: shape(await engine.getLinks(ALICE, { temporal: { status: 'live', asOf: '2026-01-01' } })),
