@@ -7,6 +7,10 @@ export const PART7B_MEMBERS = {
   // part7b-71b
   listOversizedStaleFacts: 'implemented',
   lockFactEmbeddingConfig: 'implemented',
+  listExistingPageFacts: 'implemented',
+  listPageDateFields: 'implemented',
+  listAdmittedPageDateFields: 'implemented',
+  listReadableEntityPages: 'implemented',
   countClaimConflictPairs: 'implemented',
   countLegacyFactsPending: 'implemented',
   findBulkFactDays: 'implemented',

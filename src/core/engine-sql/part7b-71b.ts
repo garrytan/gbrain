@@ -308,3 +308,49 @@ export async function listFactsReconcileBacklog(raw: EngineRawRead): Promise<Fac
   ).catch(() => []);
   return { rows, segmented: Number(segmented?.n ?? 0) };
 }
+
+/** A fact row of a page coordinate as master's reconcile reads it (src/core/cycle/extract-facts.ts listExistingFactsForPage at 509054b0be). */
+export interface ExistingPageFactRow {
+  id: number | string; fact: string; source: string | null; row_num: number | string | null; superseded_by: number | string | null;
+  expired_at: Date | string | null; kind: string; visibility: string; notability: string; context: string | null;
+  valid_from: Date | string | null; valid_until: Date | string | null; confidence: number | string; claim_metric: string | null;
+  claim_value: number | string | null; claim_unit: string | null; claim_period: string | null; has_embedding: boolean;
+}
+export async function listExistingPageFacts(raw: EngineRawRead, sourceId: string, slug: string): Promise<ExistingPageFactRow[]> {
+  return raw<ExistingPageFactRow>(
+    `SELECT id, fact, source, row_num, superseded_by, expired_at, kind, visibility, notability, context,
+            valid_from, valid_until, confidence, claim_metric, claim_value, claim_unit, claim_period,
+            embedding IS NOT NULL AS has_embedding
+       FROM facts
+      WHERE source_id = $1
+        AND source_markdown_slug = $2
+        AND COALESCE(source, '') NOT LIKE 'cli:%'
+        AND NOT (row_num IS NULL AND expired_at IS NOT NULL)
+      ORDER BY row_num ASC, id ASC`,
+    [sourceId, slug],
+  );
+}
+
+export interface PageDateFieldRow { id: number; slug: string; frontmatter: unknown; import_filename: string | null }
+/** Master's page-date-header read (src/core/search/evidence-date.ts loadPageDateHeaders at 509054b0be): every page row of the ids, deleted ones too. */
+export async function listPageDateFields(raw: EngineRawRead, ids: readonly number[]): Promise<PageDateFieldRow[]> {
+  return raw<PageDateFieldRow>('SELECT id, slug, frontmatter, import_filename FROM pages WHERE id = ANY($1::int[])', [ids]);
+}
+
+export interface AdmittedPageDateFieldRow { source_id: string; slug: string; frontmatter: unknown; import_filename: string | null }
+/** Master's fact-observation page read (evidence-date.ts factObservationDates at 509054b0be): the named pages the scope's live read policy admits. */
+export async function listAdmittedPageDateFields(raw: EngineRawRead, refs: ReadonlyArray<{ source_id: string; slug: string }>, scope: PageReadScope | undefined): Promise<AdmittedPageDateFieldRow[]> {
+  const params: unknown[] = [refs.map(r => r.source_id), refs.map(r => r.slug)];
+  const policy = pageReadFilter('p', scope, params, true);
+  return raw<AdmittedPageDateFieldRow>(
+    `SELECT p.source_id, p.slug, p.frontmatter, p.import_filename FROM pages p
+     JOIN unnest($1::text[], $2::text[]) AS w(source_id, slug) ON p.source_id = w.source_id AND p.slug = w.slug WHERE ${policy}`, params);
+}
+
+export interface ReadableEntityPageRow { slug: string; source_id: string }
+/** Master's entity-page read (src/core/search/facts-arm.ts readableEntityPages at 509054b0be): the live pages of any source with these slugs that the scope's read policy admits. */
+export async function listReadableEntityPages(raw: EngineRawRead, slugs: readonly string[], scope: PageReadScope | undefined): Promise<ReadableEntityPageRow[]> {
+  const params: unknown[] = [slugs];
+  const filter = pageReadFilter('p', scope, params, true);
+  return raw<ReadableEntityPageRow>(`SELECT p.slug, p.source_id FROM pages p WHERE p.slug = ANY($1::text[]) AND ${filter}`, params);
+}

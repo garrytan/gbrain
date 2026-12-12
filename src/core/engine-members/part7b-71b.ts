@@ -40,6 +40,14 @@ export interface Part7b71bMembers {
   listReadablePageSlugs(sourceId: string, slugs: readonly string[], scope: PageReadScope, limit: number): Promise<string[]>;
   /** The stale, embeddable facts for `model` and `dims` longer than `maxTokens` bytes (id order, at most 10,000; `sourceId` narrows). */
   listOversizedStaleFacts(opts: { sourceId?: string; model: string; dims: number; maxTokens: number }): Promise<Cycle.OversizedStaleFactRow[]>;
+  /** The fence-owned and unfenced fact rows of a page that the reconcile compares (no `cli:` row, no struck row without a row number); by row number then id. */
+  listExistingPageFacts(sourceId: string, slug: string): Promise<Cycle.ExistingPageFactRow[]>;
+  /** `{ id, slug, frontmatter, import_filename }` of each page row the ids name (soft-deleted ones too). */
+  listPageDateFields(ids: readonly number[]): Promise<Cycle.PageDateFieldRow[]>;
+  /** `{ source_id, slug, frontmatter, import_filename }` of each named page the scope's live read policy admits. */
+  listAdmittedPageDateFields(refs: ReadonlyArray<{ source_id: string; slug: string }>, scope: PageReadScope | undefined): Promise<Cycle.AdmittedPageDateFieldRow[]>;
+  /** `{ slug, source_id }` of the live pages of any source with one of `slugs` that the scope's read policy admits. */
+  listReadableEntityPages(slugs: readonly string[], scope: PageReadScope | undefined): Promise<Cycle.ReadableEntityPageRow[]>;
   /** Share-locks the embedding model, dimensions and switch rows until the transaction ends (the fact backfill's install). */
   lockFactEmbeddingConfig(): Promise<void>;
 }

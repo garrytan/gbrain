@@ -53,6 +53,10 @@ export class Part7b71bSqlMembers {
   listFactHoldingRefs(ids: readonly number[]) { return cycle.listFactHoldingRefs(this._part7b71bRaw, ids); }
   readFactWrittenDates(ids: readonly number[]) { return cycle.readFactWrittenDates(this._part7b71bRaw, ids); }
   listReadablePageSlugs(sourceId: string, slugs: readonly string[], scope: PageReadScope, limit: number) { return cycle.listReadablePageSlugs(this._part7b71bRaw, sourceId, slugs, scope, limit); }
+  listExistingPageFacts(sourceId: string, slug: string) { return cycle.listExistingPageFacts(this._part7b71bRaw, sourceId, slug); }
+  listPageDateFields(ids: readonly number[]) { return cycle.listPageDateFields(this._part7b71bRaw, ids); }
+  listAdmittedPageDateFields(refs: ReadonlyArray<{ source_id: string; slug: string }>, scope: PageReadScope | undefined) { return cycle.listAdmittedPageDateFields(this._part7b71bRaw, refs, scope); }
+  listReadableEntityPages(slugs: readonly string[], scope: PageReadScope | undefined) { return cycle.listReadableEntityPages(this._part7b71bRaw, slugs, scope); }
   listOversizedStaleFacts(opts: { sourceId?: string; model: string; dims: number; maxTokens: number }) { return cycle.listOversizedStaleFacts(this._part7b71bRaw, opts); }
   lockFactEmbeddingConfig() { return cycle.lockFactEmbeddingConfig(this._part7b71bRaw); }
 }

@@ -1,4 +1,5 @@
 /** Part 7b (7.1 cycle, held, recall and other fact reads): the Rust store adapters for the members in engine-members/part7b-71b.ts. */
+import type { PageReadScope } from '../../types.ts';
 import type { Part7b71bMembers } from '../../engine-members/part7b-71b.ts';
 import { privateFactFilterForCaller, privatePagesFilterFragment, remoteReadFloorSql } from '../../search/private-visibility.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
@@ -114,6 +115,37 @@ export const listReadablePageSlugs: Member<'listReadablePageSlugs'> = async (bra
   await refuseUnmodelledLineage(brain, member, excludePrivate ?? undefined);
   const wire = { excludePrivate, minTrust: scope.minTrust || null, suppressFlagged: scope.suppressFlagged === true };
   return call(member, sourceId, () => brain.listReadablePageSlugs({ sourceId, slugs: [...slugs], scope: wire, limit }));
+};
+const EXISTING_FACT_DATES = ['expired_at', 'valid_from', 'valid_until'] as const;
+export const listExistingPageFacts: Member<'listExistingPageFacts'> = async (brain, sourceId, slug) =>
+  dated(await call('listExistingPageFacts', sourceId, () => brain.listFactsForPage({ sourceId, slug })), EXISTING_FACT_DATES);
+/** `id = ANY($1::int[])` refuses a value outside int4 with a database error; the store answers only ids it can name, so a caller's out-of-range id is refused here. */
+export const listPageDateFields: Member<'listPageDateFields'> = async (brain, ids) => {
+  if (!ids.every(id => Number.isInteger(id) && id >= -2147483648 && id <= 2147483647)) refuseMember('listPageDateFields', 'a page id outside the integer range');
+  return call('listPageDateFields', undefined, () => brain.readPageDateFieldsByIds([...ids]));
+};
+/** The page read scope the store applies for `pageReadFilter(.., live = true)`: its sources (the list wins over the single id), the privacy policy, the trust floor and flag suppression. */
+async function pageScopeWire(brain: Parameters<typeof storePagePolicy>[0], member: string, scope: PageReadScope | undefined) {
+  const excludePrivate = (await storePagePolicy(brain, member, scope?.excludePrivate, { callerReaders: true })) ?? null;
+  await refuseUnmodelledLineage(brain, member, excludePrivate ?? undefined);
+  const listed = scope?.sourceIds?.length ? scope.sourceIds : null;
+  return { sourceIds: listed, sourceId: listed ? null : scope?.sourceId || null, excludePrivate, minTrust: scope?.minTrust || null, suppressFlagged: scope?.suppressFlagged === true };
+}
+export const listAdmittedPageDateFields: Member<'listAdmittedPageDateFields'> = async (brain, refs, scope) => {
+  const member = 'listAdmittedPageDateFields';
+  const wire = await pageScopeWire(brain, member, scope);
+  return call(member, undefined, () => brain.readAdmittedPageDateFields(refs.map(r => ({ source_id: r.source_id, slug: r.slug })), wire));
+};
+/** Two store reads (the live pages of any source with the slugs, then the scope's admission of them): the SQL is one statement over the same two filters. */
+export const listReadableEntityPages: Member<'listReadableEntityPages'> = async (brain, slugs, scope) => {
+  const member = 'listReadableEntityPages';
+  const wire = await pageScopeWire(brain, member, scope);
+  return call(member, undefined, async () => {
+    const live = (await brain.listPageRefsForSlugs({ slugs: [...slugs] })) as Array<{ slug: string; source_id: string }>;
+    if (live.length === 0) return [];
+    const admitted = (await brain.readAdmittedPageRefs(live.map(r => ({ source_id: r.source_id, slug: r.slug })), wire)) as Array<{ slug: string; source_id: string }>;
+    return admitted.map(r => ({ slug: r.slug, source_id: r.source_id }));
+  });
 };
 export const listOversizedStaleFacts: Member<'listOversizedStaleFacts'> = (brain, opts) =>
   call('listOversizedStaleFacts', opts.sourceId, () => brain.listOversizedStaleFacts({

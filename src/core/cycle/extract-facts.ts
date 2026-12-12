@@ -372,18 +372,7 @@ async function listExistingFactsForPage(
   slug: string,
   sourceId: string,
 ): Promise<ExistingPageFact[]> {
-  return engine.executeRaw<ExistingPageFact>(
-    `SELECT id, fact, source, row_num, superseded_by, expired_at, kind, visibility, notability, context,
-            valid_from, valid_until, confidence, claim_metric, claim_value, claim_unit, claim_period,
-            embedding IS NOT NULL AS has_embedding
-       FROM facts
-      WHERE source_id = $1
-        AND source_markdown_slug = $2
-        AND COALESCE(source, '') NOT LIKE 'cli:%'
-        AND NOT (row_num IS NULL AND expired_at IS NOT NULL)
-      ORDER BY row_num ASC, id ASC`,
-    [sourceId, slug],
-  );
+  return engine.listExistingPageFacts(sourceId, slug);
 }
 
 /** The page a reconcile plans from: its body as strings, or a segmented page whose fences are read from its segments. */

@@ -22,7 +22,6 @@ import type { PageReadScope, SearchResult } from '../types.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { admitted, collectFactCandidates, FACTS_ARM_COSINE_MIN, factRecency, laterRetractions, queryTerms, scoreFactCandidates, type FactCandidate as PoolCandidate, type FactPoolScope } from './fact-relevance.ts';
 import { readSlotHistory, slotWindows } from './slot-history.ts';
-import { pageReadFilter } from './read-policy-sql.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { enforceTokenBudget, resultTokens } from './token-budget.ts';
 import { configFlagOn, factDateHeader, factObservationDates } from './evidence-date.ts';
@@ -292,9 +291,7 @@ async function stampSupersededClaims(engine: BrainEngine, results: SearchResult[
 async function readableEntityPages(engine: BrainEngine, facts: FactCandidate[], scope: PageReadScope | undefined): Promise<Set<string>> {
   const slugs = [...new Set(facts.flatMap(f => f.entity_slug ? [f.entity_slug] : []))];
   if (!slugs.length) return new Set();
-  const params: unknown[] = [slugs];
-  const filter = pageReadFilter('p', scope, params, true);
-  const rows = await engine.executeRaw<{ slug: string; source_id: string }>(`SELECT p.slug, p.source_id FROM pages p WHERE p.slug = ANY($1::text[]) AND ${filter}`, params);
+  const rows = await engine.listReadableEntityPages(slugs, scope);
   return new Set(rows.map(r => `${r.source_id}\u0000${r.slug}`));
 }
 

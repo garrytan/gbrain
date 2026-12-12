@@ -24,6 +24,7 @@ const MEMBERS = [
   'listHeldMoveRows', 'listStruckHeldRows', 'readHeldRowVisibility', 'readHeldConfigValue', 'readHeldPageLocation', 'readHeldVersionsEdited',
   'listClaimConflictPairs', 'countClaimConflictPairs', 'listUnarchivedSourceRows', 'listAllUnarchivedSourceIds', 'readLiveFactEntityPage',
   'listContestedProposalPairs', 'listFactSourcePages', 'listTypedClaimFactsAtPages', 'listFactHoldingRefs', 'readFactWrittenDates', 'listReadablePageSlugs',
+  'listExistingPageFacts', 'listPageDateFields', 'listAdmittedPageDateFields', 'listReadableEntityPages',
 ] as const;
 const MEMBER_SET: ReadonlySet<string> = new Set(MEMBERS);
 const onlyMember = process.env.P7B71B_ONLY_MEMBER as typeof MEMBERS[number] | undefined;
@@ -891,5 +892,96 @@ parityTest('listReadablePageSlugs keeps the live pages the read scope admits in 
     all: ['people/a', 'people/b', 'people/secret'], capped: 1, zeroLimit: [], scopeSourcesIgnored: ['people/a', 'people/b', 'people/secret'], otherSource: ['people/c'],
     excludePrivate: ['people/a', 'people/b'], lowFloor: ['people/a', 'people/b'], highFloor: [], suppressFlagged: ['people/a', 'people/b'], noSlugs: [],
   });
+  return out;
+}));
+
+// ---------------------------------------------------------------------------------------------------------------------
+// command-closure reads: reconcile's page rows, the evidence page dates, the entity pages of a fact recall
+// ---------------------------------------------------------------------------------------------------------------------
+
+parityTest('listExistingPageFacts lists a page\'s fact rows by row number then id, without a cli row or a struck row that has no row number', { methods: ['listExistingPageFacts', 'expireFact', 'insertFacts'] }, tracked(async (e) => {
+  await e.putPage('people/a', note('A', {}, 'person'));
+  await e.putPage('people/b', note('B', {}, 'person'));
+  const [r2, r1, struck] = await fenced(e, [
+    { fact: 'second row', row_num: 2, source_markdown_slug: 'people/a', entity_slug: 'people/a', visibility: 'private', source: 'fence', claim_metric: 'arr', claim_value: 12, claim_unit: 'usd', claim_period: 'annual', context: 'ctx' },
+    { fact: 'first row', row_num: 1, source_markdown_slug: 'people/a', entity_slug: 'people/a', visibility: 'world', source: 'fence' },
+    { fact: 'struck row', row_num: 3, source_markdown_slug: 'people/a', entity_slug: 'people/a', visibility: 'world', source: 'fence' },
+  ]);
+  const [cli] = await fenced(e, [{ fact: 'cli row', row_num: 4, source_markdown_slug: 'people/a', entity_slug: 'people/a', source: 'cli:extract-conversation-facts:terminal' }]);
+  await fenced(e, [{ fact: 'other page', row_num: 1, source_markdown_slug: 'people/b', entity_slug: 'people/b', source: 'fence' }]);
+  const [loose, looseGone] = await fenced(e, [
+    { fact: 'unnumbered live', row_num: null, source_markdown_slug: 'people/a', entity_slug: 'people/a', source: 'mcp:remember' },
+    { fact: 'unnumbered struck', row_num: null, source_markdown_slug: 'people/a', entity_slug: 'people/a', source: 'mcp:remember' },
+  ]);
+  expect(await e.expireFact(struck!)).toBe(true);
+  expect(await e.expireFact(looseGone!)).toBe(true);
+  const name = namer({ r2: r2!, r1: r1!, struck: struck!, cli: cli!, loose: loose!, looseGone: looseGone! });
+  const rows = await e.listExistingPageFacts(SRC, 'people/a');
+  const view = rows.map(r => ({ id: name(r.id), row_num: r.row_num == null ? null : Number(r.row_num), fact: r.fact, expired: r.expired_at != null, visibility: r.visibility, has_embedding: r.has_embedding,
+    metric: r.claim_metric, value: r.claim_value == null ? null : Number(r.claim_value), unit: r.claim_unit, period: r.claim_period, context: r.context, kind: r.kind, validFrom: r.valid_from != null, confidence: Number(r.confidence) }));
+  const out = { view, other: (await e.listExistingPageFacts(SRC, 'people/b')).length, none: await e.listExistingPageFacts(SRC, 'people/missing') };
+  expect(view.map(r => r.id)).toEqual(['r1', 'r2', 'struck', 'loose']);
+  expect(view.find(r => r.id === 'struck')?.expired).toBe(true);
+  expect(view.find(r => r.id === 'r2')).toMatchObject({ metric: 'arr', value: 12, unit: 'usd', period: 'annual', context: 'ctx', visibility: 'private' });
+  expect(out.other).toBe(1);
+  expect(out.none).toEqual([]);
+  return out;
+}));
+
+parityTest('listPageDateFields reads the frontmatter and import filename of each named page, a deleted page too', { methods: ['listPageDateFields', 'softDeletePage'] }, tracked(async (e) => {
+  const a = await e.putPage('notes/a', note('A', { date: '2026-02-03' }));
+  const b = await e.putPage('notes/b', note('B'));
+  const gone = await e.putPage('notes/gone', note('Gone', { when: 'x' }));
+  await e.softDeletePage('notes/gone');
+  const rows = await e.listPageDateFields([a.id, b.id, gone.id, 2147483647, 999999]);
+  const byId = new Map(rows.map(r => [r.id, r]));
+  const out = { slugs: sorted(rows.map(r => r.slug)), a: byId.get(a.id)?.frontmatter, gone: byId.get(gone.id)?.frontmatter, filename: byId.get(a.id)?.import_filename ?? null, none: await e.listPageDateFields([]) };
+  expect(out.slugs).toEqual(['notes/a', 'notes/b', 'notes/gone']);
+  expect(out.a).toMatchObject({ date: '2026-02-03' });
+  expect(out.none).toEqual([]);
+  return out;
+}));
+
+parityTest('listAdmittedPageDateFields keeps the named live pages the scope admits, and answers a ref listed twice twice', { methods: ['listAdmittedPageDateFields', 'softDeletePage'] }, tracked(async (e, b) => {
+  await createSource(e, b, 'other');
+  await e.putPage('notes/a', note('A', { date: '2026-02-03' }));
+  await e.putPage('notes/secret', note('Secret', { visibility: 'private' }));
+  await e.putPage('notes/gone', note('Gone'));
+  await e.putPage('notes/c', note('C', { date: '2026-03-04' }), { sourceId: 'other' });
+  await e.softDeletePage('notes/gone');
+  const refs = [{ source_id: SRC, slug: 'notes/a' }, { source_id: SRC, slug: 'notes/secret' }, { source_id: SRC, slug: 'notes/gone' }, { source_id: 'other', slug: 'notes/c' }, { source_id: SRC, slug: 'notes/missing' }, { source_id: SRC, slug: 'notes/a' }];
+  const view = async (scope: Parameters<typeof e.listAdmittedPageDateFields>[1]) => (await e.listAdmittedPageDateFields(refs, scope)).map(r => `${r.source_id}:${r.slug}`).sort();
+  const out = {
+    open: await view(undefined), source: await view({ sourceId: 'other' }), listed: await view({ sourceIds: [SRC], sourceId: 'other' }), emptyList: await view({ sourceIds: [], sourceId: 'other' }),
+    excludePrivate: await view({ excludePrivate: true }), floor: await view({ minTrust: 'user_confirmed' }), lowFloor: await view({ minTrust: 'external_untrusted' }), noRefs: await e.listAdmittedPageDateFields([], undefined),
+    fields: (await e.listAdmittedPageDateFields([{ source_id: 'other', slug: 'notes/c' }], undefined)).map(r => r.frontmatter),
+  };
+  expect(out.open).toEqual(['default:notes/a', 'default:notes/a', 'default:notes/secret', 'other:notes/c']);
+  expect(out.source).toEqual(['other:notes/c']);
+  expect(out.listed).toEqual(['default:notes/a', 'default:notes/a', 'default:notes/secret']);
+  expect(out.emptyList).toEqual(['other:notes/c']);
+  expect(out.excludePrivate).toEqual(['default:notes/a', 'default:notes/a', 'other:notes/c']);
+  expect(out.noRefs).toEqual([]);
+  return out;
+}));
+
+parityTest('listReadableEntityPages lists the live pages of any source with the slugs that the scope admits', { methods: ['listReadableEntityPages', 'softDeletePage'] }, tracked(async (e, b) => {
+  await createSource(e, b, 'other');
+  await e.putPage('people/a', note('A', {}, 'person'));
+  await e.putPage('people/a', note('A2', {}, 'person'), { sourceId: 'other' });
+  await e.putPage('people/secret', note('Secret', { visibility: 'private' }, 'person'));
+  await e.putPage('people/gone', note('Gone', {}, 'person'));
+  await e.softDeletePage('people/gone');
+  const slugs = ['people/a', 'people/secret', 'people/gone', 'people/missing'];
+  const view = async (scope: Parameters<typeof e.listReadableEntityPages>[1]) => (await e.listReadableEntityPages(slugs, scope)).map(r => `${r.source_id}:${r.slug}`).sort();
+  const out = {
+    open: await view(undefined), source: await view({ sourceId: 'other' }), listed: await view({ sourceIds: ['other'], sourceId: SRC }),
+    excludePrivate: await view({ excludePrivate: true }), highFloor: await view({ minTrust: 'user_confirmed' }), none: await e.listReadableEntityPages([], undefined),
+  };
+  expect(out.open).toEqual(['default:people/a', 'default:people/secret', 'other:people/a']);
+  expect(out.source).toEqual(['other:people/a']);
+  expect(out.listed).toEqual(['other:people/a']);
+  expect(out.excludePrivate).toEqual(['default:people/a', 'other:people/a']);
+  expect(out.none).toEqual([]);
   return out;
 }));
