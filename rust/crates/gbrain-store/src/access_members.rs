@@ -608,6 +608,67 @@ impl Store {
             .map(|m| m.id)
             .collect())
     }
+
+    /// `hasLabelledOnlyMember()`: whether any member row carries the labelled-only grant, disabled and removed
+    /// members included (`SELECT 1 FROM access_members WHERE labelled_only LIMIT 1`). A failed read is thrown; the
+    /// caller counts it as yes.
+    pub fn has_labelled_only_member(&self) -> Result<bool> {
+        let read = self.read()?;
+        any_labelled_only(&*read)
+    }
+
+    /// `readAudiencePrincipals(memberIds, groupIds)`: `{ members: [{ id, groups }], groups }`, the members of
+    /// `memberIds` that are enabled and not removed (each with its group ids in byte order) and the ids of
+    /// `groupIds` that name an existing group. The SQL (`AUDIENCE_MEMBERS_SQL`, `AUDIENCE_GROUPS_SQL`) sets no row
+    /// order; the store answers each list in byte order of its ids, and the caller reads both as a set (`members`
+    /// into a map, `groups` into a set). An empty list reads nothing.
+    pub fn read_audience_principals(
+        &self,
+        member_ids: &[String],
+        group_ids: &[String],
+    ) -> Result<Value> {
+        let read = self.read()?;
+        let mut members: Vec<Value> = Vec::new();
+        if !member_ids.is_empty() {
+            let wanted: BTreeSet<&str> = member_ids.iter().map(String::as_str).collect();
+            let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for (group, member) in all_group_members(&*read)? {
+                groups.entry(member).or_default().push(group);
+            }
+            for m in all_members(&*read)? {
+                if !wanted.contains(m.id.as_str())
+                    || m.disabled_at_us.is_some()
+                    || m.tombstoned_at_us.is_some()
+                {
+                    continue;
+                }
+                let mut g = groups.remove(&m.id).unwrap_or_default();
+                g.sort();
+                members.push(json!({ "id": m.id, "groups": g }));
+            }
+        }
+        let groups = if group_ids.is_empty() {
+            Vec::new()
+        } else {
+            let wanted: BTreeSet<&str> = group_ids.iter().map(String::as_str).collect();
+            let mut found: Vec<String> = Vec::new();
+            scan_prefix(
+                &*read,
+                &[keys::ACCESS_MEMBERS, GROUP],
+                false,
+                &mut |k, _| {
+                    let id = String::from_utf8_lossy(&k[2..]).into_owned();
+                    if wanted.contains(id.as_str()) && !found.contains(&id) {
+                        found.push(id);
+                    }
+                    true
+                },
+            )?;
+            found.sort();
+            found
+        };
+        Ok(json!({ "members": members, "groups": groups }))
+    }
 }
 
 #[cfg(test)]
@@ -637,6 +698,61 @@ mod tests {
                 )
             })
             .unwrap();
+    }
+
+    #[test]
+    fn read_live_member_refuses_a_tombstoned_member_that_was_never_disabled() {
+        let store = store();
+        // A row only an older store or a direct write makes: tombstoned, never disabled. The tombstone API
+        // stamps `disabled_at_us` too, so this record is planted under the member key directly, and the
+        // tombstone check must refuse it on its own (jobs/credential_binding.rs `read_live_member`).
+        store
+            .write(|tx| {
+                put_json(
+                    tx,
+                    &member_key("legacy-gone"),
+                    &MemberRecord {
+                        id: "legacy-gone".into(),
+                        display_name: None,
+                        email: None,
+                        kind: "person".into(),
+                        labelled_only: false,
+                        disabled_at_us: None,
+                        tombstoned_at_us: Some(123),
+                        created_at_us: 1,
+                        updated_at_us: 1,
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            store.read_live_member("member", "legacy-gone").unwrap(),
+            None
+        );
+        // The same row without the tombstone reads as live, so the test tells the two apart.
+        store
+            .write(|tx| {
+                put_json(
+                    tx,
+                    &member_key("legacy-live"),
+                    &MemberRecord {
+                        id: "legacy-live".into(),
+                        display_name: None,
+                        email: None,
+                        kind: "person".into(),
+                        labelled_only: false,
+                        disabled_at_us: None,
+                        tombstoned_at_us: None,
+                        created_at_us: 1,
+                        updated_at_us: 1,
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            store.read_live_member("member", "legacy-live").unwrap(),
+            Some(json!({ "id": "legacy-live", "groups": [] }))
+        );
     }
 
     #[test]

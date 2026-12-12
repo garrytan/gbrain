@@ -292,7 +292,6 @@ const refusal = async (run: () => Promise<unknown>): Promise<Refusal> => {
 /** The members that refuse `excludePrivate`, each as the call that carries it. */
 const EXCLUDE_PRIVATE_CALLS: Array<[string, (e: BrainEngine) => Promise<unknown>]> = [
   ['searchKeywordChunks', (e) => e.searchKeywordChunks(Q, { excludePrivate: true })],
-  ['searchKeywordPages', (e) => e.searchKeywordPages(Q, { excludePrivate: true }, WINDOW)],
   ['getChunkPage', (e) => e.getChunkPage('notes/open', { fromIndex: 0, limit: 5, excludePrivate: true })],
   ['getChunkWindows', (e) => e.getChunkWindows([{ page_id: 1, from_index: 0, to_index: 1, priority: 0 }], { chunkSources: ['compiled_truth'], maxRows: 10, excludePrivate: true } as never)],
   ['countChunklessPagesWithContent', (e) => e.countChunklessPagesWithContent({ excludePrivate: true } as never)],
@@ -302,7 +301,7 @@ const EXCLUDE_PRIVATE_CALLS: Array<[string, (e: BrainEngine) => Promise<unknown>
 describe('the Rust arm answers or refuses each private-page case the way this file says', () => {
   // A parity case counts a typed refusal as a pass, so this test reads the Rust arm's own engine: it says which member is served
   // (and what it returns, hard-coded from PGLite's answer above) and which refuses, with the code and the option named.
-  test('searchKeyword, searchTitles and countKeywordPages serve excludePrivate and return exactly what PGLite leaves visible; the other members refuse it', async () => {
+  test('searchKeyword, searchTitles, countKeywordPages and searchKeywordPages serve excludePrivate and return exactly what PGLite leaves visible; the other members refuse it', async () => {
     const rust = arms().find((arm) => arm.backend === 'rust');
     if (!rust) return;
     const engine = rust.engine;
@@ -313,6 +312,8 @@ describe('the Rust arm answers or refuses each private-page case the way this fi
     expect(titles).toEqual(VISIBLE);
     const count = await inBrainScope('rust', () => engine.countKeywordPages(Q, { excludePrivate: true }));
     expect(count).toBe(VISIBLE.length);
+    const pages = await inBrainScope('rust', async () => keys(await engine.searchKeywordPages(Q, { excludePrivate: true }, WINDOW)));
+    expect(pages).toEqual(VISIBLE);
     for (const [member, call] of EXCLUDE_PRIVATE_CALLS) {
       const got = await inBrainScope('rust', () => refusal(() => call(engine)));
       expect({ member, code: got.code, message: got.message })
@@ -369,8 +370,10 @@ describe('a member refuses an option it does not handle before it reads the stor
     ['searchKeywordChunks', [Q, { type: 'note' }], 'type'],
     ['searchKeywordChunks', [Q, { excludePrivate: true }], 'excludePrivate'],
     ['countKeywordPages', [Q, { notAnOption: true }], 'notAnOption'],
-    ['searchKeywordPages', [Q, { excludePrivate: true }, WINDOW], 'excludePrivate'],
     ['searchKeywordPages', [Q, { notAnOption: true }, WINDOW], 'notAnOption'],
+    // The option check refuses before the caller tiers resolve: an excludePrivate read with an unsupported option
+    // reads no store record (not even the seed id the record tier needs).
+    ['searchKeywordPages', [Q, { excludePrivate: true, notAnOption: true }, WINDOW], 'notAnOption'],
     ['searchTitles', [Q, { notAnOption: true }], 'notAnOption'],
     ['getChunkPage', ['notes/open', { fromIndex: 0, limit: 5, excludePrivate: true }], 'excludePrivate'],
     ['getChunkPage', ['notes/open', { fromIndex: 0, limit: 5, requireSafeChunks: true }], 'requireSafeChunks'],

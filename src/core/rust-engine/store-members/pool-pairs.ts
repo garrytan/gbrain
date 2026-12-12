@@ -1,3 +1,4 @@
+import type { StoreBrain } from '../store.ts';
 import {withDates} from '../store-codec.ts';
 const FACT_DATES=['valid_from','valid_until','expired_at','consolidated_at','embedded_at','created_at'] as const;
 const withVector=(row:Row):Row=>Array.isArray(row.embedding)?{...row,embedding:new Float32Array(row.embedding as number[])}:row;
@@ -9,11 +10,11 @@ import {refuseUnmodelledLineage,storePrivacyPolicy} from './private-provenance.t
 import {refuseMember,storeCall,type StoreMember} from './common.ts';
 type Member<K extends keyof BrainEngine>=BrainEngine[K] extends (...args:infer A)=>Promise<infer R>?StoreMember<A,R>:never;
 type Row=Record<string,unknown>;
-function poolArgs(member: string, scope: FactPoolScope, filters: FactPoolFilters | undefined): Row {
+async function poolArgs(brain: StoreBrain, member: string, scope: FactPoolScope, filters: FactPoolFilters | undefined): Promise<Row> {
   // A world-only pool is widened per row for the caller's member page and private-facts grant, as the fact lists are.
   if(scope.worldOnly)refuseMember(member,'world-only policy not yet ported in this slice');const widen=undefined;
   const grep = filters?.grep?.trim();
-  const excludePrivate = storePrivacyPolicy(member, scope.excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true });
+  const excludePrivate = await storePrivacyPolicy(brain, member, scope.excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true });
   return {
     sourceIds: [...new Set(Array.isArray(scope.sourceIds) ? scope.sourceIds : [scope.sourceId ?? 'default'])],
     worldOnly: scope.worldOnly,
@@ -34,14 +35,14 @@ export const readFactsEmbeddingColumn: Member<'readFactsEmbeddingColumn'> = asyn
 
 export const listPoolUnbackedKeys: Member<'listPoolUnbackedKeys'> = async (brain, scope, keys, limit) => {
   const member = 'listPoolUnbackedKeys';
-  const pool = poolArgs(member, scope, undefined);
+  const pool = await poolArgs(brain, member, scope, undefined);
   await refuseUnmodelledLineage(brain, member, pool.excludePrivate as never);
   return storeCall({ member }, () => brain.listPoolUnbackedKeys({ pool, keys: [...keys], limit }));
 };
 
 export const listPoolEntityPairs: Member<'listPoolEntityPairs'> = async (brain, scope, filters) => {
   const member = 'listPoolEntityPairs';
-  const pool = poolArgs(member, scope, filters);
+  const pool = await poolArgs(brain, member, scope, filters);
   await refuseUnmodelledLineage(brain, member, pool.excludePrivate as never);
   return storeCall({ member }, () => brain.listPoolEntityPairs({ pool }));
 };
@@ -49,7 +50,7 @@ export const listPoolEntityPairs: Member<'listPoolEntityPairs'> = async (brain, 
 export const listPooledFactRows: Member<'listPooledFactRows'> = async (brain, scope, filters, ids) => {
   const member = 'listPooledFactRows';
   if (!ids.every(Number.isSafeInteger)) refuseMember(member, 'a fact id that is not an integer');
-  const pool = poolArgs(member, scope, filters);
+  const pool = await poolArgs(brain, member, scope, filters);
   await refuseUnmodelledLineage(brain, member, pool.excludePrivate as never);
   const found: Row[] = await storeCall({ member }, () => brain.listPooledFactRows({ pool, ids: [...ids] }));
   return found.map(row => withDates(withVector(row), FACT_DATES)) as never;
@@ -59,7 +60,7 @@ const POOL_DATES=['valid_from','valid_until','created_at'] as const;
 const rows=<T>(list:Row[]):T[]=>list.map(row=>withDates(row,POOL_DATES)) as unknown as T[];
 export const listCallOffCueFacts: Member<'listCallOffCueFacts'> = async (brain, scope, pairs) => {
   const member = 'listCallOffCueFacts';
-  const pool = poolArgs(member, scope, undefined);
+  const pool = await poolArgs(brain, member, scope, undefined);
   await refuseUnmodelledLineage(brain, member, pool.excludePrivate as never);
   const found: Row[] = await storeCall({ member }, () => brain.listCallOffCueFacts({
     pool,

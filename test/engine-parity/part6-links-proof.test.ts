@@ -17,7 +17,7 @@ import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { parityArms, resetArm } from './harness.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
-import { seedInto } from '../helpers/shadow-seed-fixture.ts';
+import { markComparisonOnlyEngine, seedInto } from '../helpers/shadow-seed-fixture.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { loadRustArmAddon, rustArmRequested } from './rust-arm.ts';
 
@@ -290,6 +290,7 @@ for (const backend of testBackends()) describe(`Part 6a lineage closure [${backe
         const { storePath } = await seedInto(primary, addon, dir, backend);
         rust = openRustEngine({ addon, databasePath: storePath });
         await rust.connect({ engine: 'pglite', database_path: storePath } as never);
+        markComparisonOnlyEngine(rust);
       }
       seeds.set(mark, { dir, primary, rust, close, id: page.id });
     }

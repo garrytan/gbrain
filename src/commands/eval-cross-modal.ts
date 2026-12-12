@@ -22,13 +22,16 @@ import { tmpdir } from 'os';
 import { createHash } from 'crypto';
 
 import { gbrainPath, loadConfig } from '../core/config.ts';
-import { configureGateway, getChatFallbackChain, getChatModel, isAvailable } from '../core/ai/gateway.ts';
+import { configureGateway, discoverBeforeOpenAICall, getChatFallbackChain, getChatModel, isAvailable } from '../core/ai/gateway.ts';
+import { getGatewayModelSource } from '../core/ai/gateway-model-sources.ts';
+import { latestOpenAIFrontierAstra } from '../core/ai/openai-latest.ts';
 import { getRecipe } from '../core/ai/recipes/index.ts';
 import { PROVIDER_TIER_DEFAULTS } from '../core/model-config.ts';
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 import { runWithLimit } from '../core/worker-pool.ts';
 import { resolveCycleDefault, cycleDefaultSuffix } from '../core/eval/cycle-default.ts';
 import {
+  CROSS_MODAL_OPENAI_FRONTIER_MODEL,
   DEFAULT_DIMENSIONS,
   DEFAULT_SLOTS,
   estimateCost,
@@ -354,8 +357,11 @@ export function substituteUnavailableDefaultSlots(
       if (fam) availableFamilies.add(fam);
     }
   }
+  const discoveredOpenAIFrontier = latestOpenAIFrontierAstra();
   for (const entry of PROVIDER_TIER_DEFAULTS) {
-    const deep = entry.tiers('deep');
+    const deep = entry.provider === 'openai'
+      ? (discoveredOpenAIFrontier === null ? entry.tiers('deep') : (discoveredOpenAIFrontier ?? CROSS_MODAL_OPENAI_FRONTIER_MODEL))
+      : entry.tiers('deep');
     if (isAvailable('chat', deep)) {
       providerDeepDefaults.push(deep);
       const fam = providerFamily(deep);
@@ -365,12 +371,21 @@ export function substituteUnavailableDefaultSlots(
     if (isAvailable('chat', reasoning)) providerReasoningDefaults.push(reasoning);
   }
   const hasMultiKeyedProviders = availableFamilies.size >= 2;
+  const chatIsImplicitTierDefault = getGatewayModelSource('chat', fallback)?.source === 'tier_default';
 
   const pickSubstitute = (): { model: string; viaConfigured: boolean } => {
     // 1. Prefer an available model from a provider family not yet on the panel
     //    so multi-provider installs (e.g. OpenAI + Anthropic) keep distinct
     //    judges instead of duplicating the configured chat model across slots.
-    for (const candidate of [fallback!, ...fallbackChain, ...providerDeepDefaults]) {
+    //    When the gateway chat model is an implicit tier_default (not a user
+    //    pin), prefer the provider's frontier substitute before falling back to
+    //    the implicit chat default so unpinned multi-provider installs (e.g.
+    //    Google + OpenAI + DeepSeek) select Astra over Sol.
+    const unrepresentedCandidates =
+      hasMultiKeyedProviders && chatIsImplicitTierDefault
+        ? [...fallbackChain, ...providerDeepDefaults, fallback!]
+        : [fallback!, ...fallbackChain, ...providerDeepDefaults];
+    for (const candidate of unrepresentedCandidates) {
       const p = providerFamily(candidate);
       if (p && !usedProviders.has(p) && !usedModelKeys.has(canonicalModelKey(candidate))) {
         return { model: candidate, viaConfigured: candidate === fallback };
@@ -406,6 +421,25 @@ export function substituteUnavailableDefaultSlots(
     );
     return { ...s, model: chosen.model };
   });
+}
+
+async function resolveAvailableDefaultSlots(
+  slots: SlotConfig[],
+  explicit: Record<string, string | undefined>,
+  log?: (line: string) => void,
+): Promise<SlotConfig[]> {
+  const pending: string[] = [];
+  const firstPass = substituteUnavailableDefaultSlots(slots, explicit, line => { pending.push(line); });
+  const autoOpenAI = firstPass.find(
+    (s, i) => !explicit[s.id] && slots[i]?.model !== s.model && splitProviderModelId(s.model).provider === 'openai',
+  );
+  if (autoOpenAI) {
+    await discoverBeforeOpenAICall(autoOpenAI.model);
+    return substituteUnavailableDefaultSlots(slots, explicit, log);
+  }
+  const emit = log ?? (line => { process.stderr.write(line); });
+  for (const line of pending) emit(line);
+  return firstPass;
 }
 
 /**
@@ -526,7 +560,7 @@ export async function runEvalCrossModal(args: string[], opts: RunCrossModalOpts 
   }
   // #4636: swap unusable frontier defaults for the configured chat model
   // (before the cost estimate so the banner prices what actually runs).
-  slots = substituteUnavailableDefaultSlots(slots, {
+  slots = await resolveAvailableDefaultSlots(slots, {
     A: parsed.slotAModel ?? pins.A, B: parsed.slotBModel ?? pins.B, C: parsed.slotCModel ?? pins.C,
   });
 
@@ -936,7 +970,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
       return 1;
     }
     // #4636: swap unusable frontier defaults for the configured chat model.
-    slots = substituteUnavailableDefaultSlots(slots, {
+    slots = await resolveAvailableDefaultSlots(slots, {
       A: parsed.slotAModel ?? pins.A, B: parsed.slotBModel ?? pins.B, C: parsed.slotCModel ?? pins.C,
     });
   }

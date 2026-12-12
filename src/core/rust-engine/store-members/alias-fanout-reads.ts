@@ -10,7 +10,7 @@ export const findPagesByTitles: StoreMember<
 > = async (brain, titleNorms, sourceIds, types, opts) => {
   const o = takeOptions('findPagesByTitles', opts, ['excludePrivate']);
   if (!titleNorms.length || !sourceIds.length || !types.length) return [];
-  const excludePrivate = storePagePolicy('findPagesByTitles', o.excludePrivate, { callerReaders: true });
+  const excludePrivate = await storePagePolicy(brain, 'findPagesByTitles', o.excludePrivate, { callerReaders: true });
   await refuseUnmodelledLineage(brain, 'findPagesByTitles', excludePrivate);
   return storeCall({ member: 'findPagesByTitles' }, () => brain.findPagesByTitles({
     title_norms: [...titleNorms], source_ids: [...sourceIds], types: [...types], exclude_private: excludePrivate ?? null,

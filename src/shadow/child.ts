@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { withCallerAccess, withSchemaVersion, type CallerAccess } from '../core/search/private-visibility.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.ts';
+import { markComparisonOnlyEngine } from '../core/rust-engine/store-members/private-provenance.ts';
 import type { RustAddon } from '../core/rust-engine/addon-loader.ts';
 import { loadRustEngineAddonOffline, type RustEngineAddonLoaderFn } from './addon.ts';
 import { RERUN_DEADLINE_MS } from './checks.ts';
@@ -256,6 +257,12 @@ async function openRustStore(
       throw Object.assign(new Error('opening the Rust store timed out'), { code: 'open_timeout' });
     }
     await connecting;
+    // The child's answers are comparison records, never answers a user sees: stamp the read engine comparison-only
+    // (private-provenance.ts) so the seeded-copy gate exempts its replays — a callerless excludePrivate replay on a
+    // seeded copy of a restricted brain must compare, not error. Only the shadow runner sets the stamp: this child,
+    // the write-compare child (write-compare-child.ts) and the shadow seed fixtures (test/helpers). No caller record,
+    // owner-IPC route or remote route can name it, set it, or forward it; a test double without a store is skipped.
+      markComparisonOnlyEngine(engine);
     if (!guard.same()) { // a reseed replaced the seed while this child opened: what it opened belongs to no seed it knows
       await engine.disconnect().catch(() => {});
       throw Object.assign(new Error('the seed changed while the store opened'), { code: 'seed_changed' });

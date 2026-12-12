@@ -72,7 +72,7 @@ import { isQueueQuotaExceededError } from '../minions/admission.ts';
 import { waitForCompletionRenewing, TimeoutError } from '../minions/wait-for-completion.ts';
 import type { MinionJobInput, SubagentHandlerData } from '../minions/types.ts';
 import { resolveMaxOutputTokens } from '../minions/handlers/subagent.ts';
-import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
+import { BudgetMeter, buildBatchSubmitEstimate, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
 import { runSubagentsInline, runDrainRenewalTick, percentile, INLINE_LOCK_MS } from './inline-drain.ts';
 import { buildManifestContext, buildLinkManifest, type ManifestContext } from './link-manifest.ts';
 import { resolveCycleDate, utcDate } from './cycle-date.ts';
@@ -897,14 +897,13 @@ async function runPhaseSynthesizeInner(
         summaryDate,
         config.attributionRules, config.dateGrounding,
       ));
-      // One check for the whole chunk set: a transcript never half-submits.
+      // One atomic check for the whole chunk set, priced per request so aggregate tokens never trigger long_prompt.
       const callsPerChild = config.mode === 'agentic' ? config.maxTurns : 1;
-      const spend = synthMeter.check({
-        modelId: subagentModel,
-        estimatedInputTokens: callsPerChild * prompts.reduce((n, p) => n + Math.ceil(p.length / 4), 0),
-        maxOutputTokens: callsPerChild * chunks.length * childMaxOutputTokens,
-        label: `synthesize:${basename(t.filePath)}`,
-      });
+      const spend = synthMeter.check(buildBatchSubmitEstimate(
+        subagentModel,
+        prompts.map(p => ({ estimatedInputTokens: Math.ceil(p.length / 4), maxOutputTokens: childMaxOutputTokens, calls: callsPerChild })),
+        `synthesize:${basename(t.filePath)}`,
+      ));
       if (!spend.allowed) {
         const alone = overBudgetAloneReason(spend, t.basename);
         if (alone) skipReports.push({ filePath: t.filePath, reason: alone }); else { process.stderr.write(`[dream] synthesize budget: ${spend.reason}; deferring ${basename(t.filePath)} and the rest of this run\n`); budgetExhaustedDeferrals.push(basename(t.filePath)); }

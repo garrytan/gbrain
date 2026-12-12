@@ -9,6 +9,9 @@
 import { parseGlobalFlags } from './cli-options.ts';
 import { installSignalHandlers } from './process-cleanup.ts';
 
+/** Captured eagerly at CLI startup before PGLite opens; on Linux Bun 1.4.4 process.ppid calls live getppid(). */
+export const PROCESS_LAUNCH_PPID = process.ppid;
+
 export function isHttpServeInvocation(argv: string[] = process.argv.slice(2)): boolean {
   let rest: string[];
   try {
