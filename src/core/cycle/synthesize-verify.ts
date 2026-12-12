@@ -190,9 +190,8 @@ export function emptyQuoteVerifyStats(): QuoteVerifyStats {
  * used by the triage-rescue segment check and, at prompt-build time, by
  * buildTriageMapBlock's quote filter via the mapless `normForGrounding`).
  *
- * Folds: whitespace runs → single space, curly quotes/apostrophes → straight,
- * unicode dashes → '-', fullwidth ASCII & Japanese stops/commas/middle-dot,
- * case → lower; markdown inline markup (`*`, backticks, `~~`) is skipped (`foldSkipSet`). `map[i]` = index in the ORIGINAL string
+ * Folds: whitespace, curly quotes, dashes, fullwidth ASCII & Japanese stops/commas/middle-dot,
+ * case → lower; inline markup (`*`, backticks, `~~`) skipped (`foldSkipSet`). `map[i]` = index in the ORIGINAL string
  * of the character that produced `norm[i]`, so any match in normalized space
  * maps back to a VERBATIM original slice (outside-voice amendment: without
  * the map, "replace with verbatim span" would not be verbatim).
@@ -240,7 +239,8 @@ function foldForGrounding(s: string, withMap: boolean, tolerant = false, markup 
     else if (ch === '‘' || ch === '’' || ch === 'ʼ') ch = "'";
     else if (ch === '“' || ch === '”') ch = '"';
     else if (ch === '–' || ch === '—' || ch === '−') ch = '-';
-    else if ((ch === '。' || ch === '｡' || ch === '、' || ch === '､') && !(out.length > 0 && /[0-9]/.test(out[out.length - 1]!) && /[0-9\uff10-\uff19]/.test(s[idx] ?? ''))) ch = ch === '。' || ch === '｡' ? '.' : ',';
+    else if (ch === '。' || ch === '｡') ch = '.';
+    else if (ch === '、' || ch === '､') ch = ',';
     else if (ch === '･') ch = '・';
     // #4706: models render '…' as three dots; every emitted unit maps to its original index.
     else if (ch === '…') ch = '...';
@@ -570,9 +570,10 @@ function canonNumber(n: number): string {
  * "March 14th". Keys: plain values ("250000"), percents ("5%"), ISO dates
  * ("date:2026-03-14") and month-day pairs ("md:3-14").
  */
+const numericNorm = (text: string): string => normForGrounding(text.replace(/[。｡、､]/g, ' '));
 export function numericFacts(text: string): Set<string> {
   const out = new Set<string>();
-  const s = normForGrounding(text);
+  const s = numericNorm(text);
   for (const m of s.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(k|mm|m|bn|b|thousand|million|billion)?(?![a-z])/g)) {
     const base = Number.parseFloat(m[1].replace(/,/g, ''));
     if (!Number.isFinite(base)) continue;
@@ -633,7 +634,7 @@ export function groundSource(path: string, content: string, opts: { tolerant?: b
     turns,
     numbers: withRelativeDateKeys(numericFacts(`${content}\n${name}`), content, anchor),
     numbersBySpeaker: statedBySpeaker(content, turns, t => withRelativeDateKeys(numericFacts(t), t, anchor)),
-    nameNorm: normForGrounding(name), speakers: speakerMentionPatterns(turns), anchorDate: anchor,
+    nameNorm: numericNorm(name), speakers: speakerMentionPatterns(turns), anchorDate: anchor,
     ...(opts.tolerant ? { tolerant: true } : {}),
   };
 }
@@ -912,7 +913,7 @@ export function unsupportedNumericClaims(text: string, sources: GroundedSource[]
   return numericClaims(text)
     .filter(({ keys }) => !keys.some(k => exemptNumericKeys?.has(k)))
     .filter(({ claim, keys }) => !sources.some(src =>
-      keys.some(k => src.numbers.has(k)) || src.norm.includes(claim) || src.nameNorm.includes(claim)))
+      keys.some(k => src.numbers.has(k)) || (/[。｡、､]/.test(src.content) ? numericNorm(src.content) : src.norm).includes(claim) || src.nameNorm.includes(claim)))
     .map(({ raw }) => raw);
 }
 
