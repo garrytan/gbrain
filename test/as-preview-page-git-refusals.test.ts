@@ -95,4 +95,24 @@ for (const backend of testBackends()) describe(`--as page write refusals about t
     expect(stored.map(r => r.error_message)).toHaveLength(3);
     expect(new Set(stored.map(r => r.error_message)).size).toBe(1);
   }, { databaseUrl, setup }), 240_000);
+  test('a replayed failed write is not told which build its owner ran on, for --as, as for the member\'s key', () => managedBrain(async ({ engine, root }) => {
+    expect(root.length).toBeGreaterThan(0);
+    const bob = await members(engine);
+    await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+    const params = (who: string) => ({ slug: `lfs/zqbuild-${who}`, content: page(`Build ${who}`), request_id: requestIds[who], wait_ms: 30_000 });
+    const requestIds: Record<string, string> = { remote: randomUUID(), as: randomUUID(), local: randomUUID() };
+    const run = (who: string) => who === 'remote' ? dispatchToolCall(engine, 'put_page', params(who), { remote: true, transport: 'http', auth: bob, sourceId: 'default' })
+      : who === 'as' ? asCliCallDetail(engine, MEMBER, 'put_page', params(who)) : dispatchToolCall(engine, 'put_page', params(who), { remote: false, sourceId: 'default' });
+    __resetPrivateVisibilityCacheForTests();
+    for (const who of ['remote', 'as', 'local']) await run(who);
+    for (const who of ['remote', 'as', 'local']) {
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol', '2', true)");
+        await tx.executeRaw(`UPDATE persistence_requests SET error_detail = jsonb_set(COALESCE(error_detail, '{}'::jsonb), '{attempt}', '{"consumer_version":"0.0.1-old"}'::jsonb) WHERE request_id=$1::uuid`, [requestIds[who]]);
+      });
+    }
+    const seen = { remote: asText(await run('remote')), as: asText(await run('as')), local: asText(await run('local')) };
+    const names = (t: string) => t.includes('0.0.1-old');
+    expect({ remote: names(seen.remote), as: names(seen.as), local: names(seen.local) }).toEqual({ remote: false, as: false, local: true });
+  }, { databaseUrl, setup }), 240_000);
 });
