@@ -4,6 +4,7 @@ import { hiddenSourceSlugs } from '../timeline-source-blocks.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { WriteRequest } from './model.ts';
 import { remoteTargetHidden, storedWriterCannotRead } from './page-visibility.ts';
+import { boundMemberId, hiddenPersonalSources } from '../access/member-sources.ts';
 
 /**
  * Who a stored page write's reply is judged for. A write keeps the trust of the caller that submitted it (a local
@@ -60,3 +61,13 @@ export async function replyCannotRead(engine: BrainEngine, row: WriteRequest, at
 
 /** Whether a stored write's reply leaves out private pages: a preview's recorded reading of its member's key, else the writer's own. */
 export const replyExcludesPrivate = (row: WriteRequest): boolean => isPreviewReply(row) ? row.intent?.[PRIVATE_KEY] !== false : row.authority.excludePrivate ?? row.authority.remote === true;
+
+/**
+ * The sources among `sources` the current `--as` preview's member cannot read: every personal source bound to someone else
+ * (all of them for a member that cannot be resolved). A write op's preview keeps the trusted local source scope, so a
+ * reply that names a source asks this first. Nothing is hidden from the owner.
+ */
+export async function previewHiddenSources(engine: BrainEngine, sources: readonly string[]): Promise<ReadonlySet<string>> {
+  const access = currentCallerAccess();
+  return access.owner ? new Set() : hiddenPersonalSources(engine, sources, boundMemberId(access.identity) ?? '', false);
+}

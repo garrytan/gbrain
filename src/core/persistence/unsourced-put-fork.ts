@@ -29,6 +29,9 @@ import { parseSourceConfig } from '../sources-load.ts';
 import { formatSoleNonDefaultFlip, resolveRegisteredLocalPathSource } from '../source-resolver.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter } from './identity.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
+import { remoteTargetHidden } from './page-visibility.ts';
+import { previewHiddenSources } from './page-reply-policy.ts';
 
 /**
  * True when `p` is a put from the trusted local CLI where nothing named or implied a source (no flag, env, dotfile or
@@ -54,12 +57,12 @@ export async function sourceNamedByCheckout(engine: BrainEngine, operation: stri
 
 /** The one other source in `readable` holding a live page at `slug` while `target` holds no row for it; null otherwise. */
 export async function forkedFromSource(engine: BrainEngine, target: string, slug: string,
-  opts: { targetHasRow?: boolean; readable?: (sourceId: string) => boolean } = {}): Promise<string | null> {
+  opts: { targetHasRow?: boolean; readable?: (sourceId: string) => boolean | Promise<boolean> } = {}): Promise<string | null> {
   const hasRow = opts.targetHasRow ?? !!(await engine.readPageSnapshot(slug, { sourceId: target, includeDeleted: true }));
   if (hasRow) return null;
   const holders: string[] = [];
   for (const source of await engine.listAllSources()) {
-    if (source.id === target || opts.readable?.(source.id) === false) continue;
+    if (source.id === target || await opts.readable?.(source.id) === false) continue;
     if (await engine.readPageSnapshot(slug, { sourceId: source.id })) holders.push(source.id);
   }
   return holders.length === 1 ? holders[0]! : null;
@@ -107,7 +110,10 @@ export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, targe
   const grant = hasCapability(ctx.engine, 'persistence_journal') ? await localGrant(ctx.engine) : null;
   const covers = (sourceId: string) => grant === null || grant.sourceIds.includes('*') || grant.sourceIds.includes(sourceId);
   if (!covers(target) || (admitted === undefined && grant?.slugPrefixes?.length)) return; // the write authority answers these
-  const holder = await forkedFromSource(ctx.engine, target, slug, { targetHasRow: admitted?.targetHasRow, readable: covers });
+  // A --as preview names only a holder its member reads: not another member's personal source, and the page itself not hidden from it.
+  const hidden = appliesHiddenCitationPolicy(ctx) ? await previewHiddenSources(ctx.engine, await ctx.engine.listSourceIds()) : null;
+  const readable = async (sourceId: string) => covers(sourceId) && (hidden === null || (!hidden.has(sourceId) && !await remoteTargetHidden(ctx.engine, true, sourceId, slug)));
+  const holder = await forkedFromSource(ctx.engine, target, slug, { targetHasRow: admitted?.targetHasRow, readable });
   if (holder !== null) throw unsourcedForkRefusal(slug, holder, target, p.force === true);
 }
 
@@ -132,8 +138,9 @@ export async function noteSuppressedSourceFlip(ctx: OperationContext, target: st
   if (!isUnsourcedLocalPut(ctx, p) || target !== 'default' || ctx.cliOpts?.quiet === true) return; // --quiet silences the notice
   try {
     if (await ctx.engine.getConfig('sources.default')) return; // config picked 'default', not the #3070 flip
+    const hidden = appliesHiddenCitationPolicy(ctx) ? await previewHiddenSources(ctx.engine, await ctx.engine.listSourceIds()) : null; // a --as preview names no source its member cannot read
     const others = (await ctx.engine.listAllSources({ localPathOnly: true }))
-      .filter(s => s.id !== 'default' && parseSourceConfig(s.config).role !== 'storage_manifest');
+      .filter(s => s.id !== 'default' && parseSourceConfig(s.config).role !== 'storage_manifest' && (hidden === null || !hidden.has(s.id)));
     if (others.length !== 1 || (parseSourceConfig(others[0]!.config) as { federated?: unknown }).federated !== true) return;
     const flip = formatSoleNonDefaultFlip(others[0]!.id);
     if (flip !== null) console.error(flip);
