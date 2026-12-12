@@ -12,4 +12,5 @@ export const PART7B_DOCTOR_FACT_MEMBERS: readonly string[] = [
   'listFileTombstones', 'readLastFinishedJobAt',
   'listFactsReconcileBacklog', 'listOversizedStaleFacts', 'countUnfencedFactGroups', 'listUnfencedFactRows',
   'findBulkFactDays', 'listHeldHomeRows', 'listOrphanedFenceRows', 'listFenceRowClaims', 'listHeldFenceFactRows', 'listOrphanedFenceHoldRows', 'readFenceHoldFiles',
+  'listFenceHoldRows', 'listPageTruths', 'readFactsEmbeddingColumn',
 ];

@@ -5,7 +5,7 @@
  * while its table is locked, marks the scope expired and leaves no backend waiting on the lock. PGLite has one connection
  * and no cancellation: it refuses a member called after the deadline and otherwise returns what the unbounded call returns.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import postgres from '#postgres';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -45,6 +45,14 @@ const CASES: Array<{ member: string; table: string; call: (engine: BrainEngine) 
   { member: 'listHeldFenceFactRows', table: 'facts', call: (e) => e.listHeldFenceFactRows('default', 'people/a') },
   { member: 'listOrphanedFenceHoldRows', table: 'derived_generations', call: (e) => e.listOrphanedFenceHoldRows(['default'], ['facts_fence']) },
   { member: 'readFenceHoldFiles', table: 'pages', call: (e) => e.readFenceHoldFiles(['default'], ['people/a']) },
+  { member: 'listFenceHoldRows', table: 'derived_generations', call: (e) => e.listFenceHoldRows(['default'], ['facts_fence'], 'page:people/a') },
+  { member: 'listAtomFenceCandidates', table: 'pages', call: (e) => e.listAtomFenceCandidates(['default'], { atomId: null, afterId: 0, limit: 10 }) },
+  { member: 'listPageTruths', table: 'pages', call: (e) => e.listPageTruths([1]) },
+];
+
+/** Members whose statement reads only the catalog, which a table lock does not hold: the test checks that the statement itself carries the doctor deadline. */
+const CATALOG_CASES: Array<{ member: string; call: (engine: BrainEngine) => Promise<unknown> }> = [
+  { member: 'readFactsEmbeddingColumn', call: (e) => e.readFactsEmbeddingColumn() },
 ];
 
 async function lockTable(url: string, table: string, holdMs: number): Promise<{ release: () => Promise<void> }> {
@@ -81,7 +89,7 @@ for (const kind of testBackends()) {
     const scopeFor = (deadlineMs: number): StatementDeadline => ({ startedAt: Date.now(), deadlineAt: Date.now() + deadlineMs, expired: false });
 
     if (kind === 'pglite') {
-      for (const { member, call } of CASES) {
+      for (const { member, call } of [...CASES, ...CATALOG_CASES]) {
         test(`${member}: PGLite runs it unchanged inside the deadline and refuses it after`, async () => {
           const bound = deadlineBoundEngine(engine);
           const plain = await call(engine);
@@ -111,6 +119,20 @@ for (const kind of testBackends()) {
             await lock.release();
           }
         }, 30_000);
+      }
+      for (const { member, call } of CATALOG_CASES) {
+        test(`${member} sends its statement with the doctor deadline`, async () => {
+          const bound = deadlineBoundEngine(engine);
+          const spy = spyOn(engine, 'executeRaw');
+          try {
+            const scope = scopeFor(5_000);
+            await withStatementDeadline(scope, async () => call(bound));
+            const carried = spy.mock.calls.filter((args) => (args[2] as { deadlineAt?: number } | undefined)?.deadlineAt === scope.deadlineAt);
+            expect(carried.length, `${member} sent no statement under the doctor deadline`).toBeGreaterThan(0);
+          } finally {
+            spy.mockRestore();
+          }
+        });
       }
     }
   });

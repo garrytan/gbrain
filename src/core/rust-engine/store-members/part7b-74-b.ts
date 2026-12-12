@@ -10,10 +10,12 @@ import type { Part7b74BMembers } from '../../engine-members/part7b-74-b.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { labelsOf } from './label-line.ts';
+import { checkPgIntegerList, pgBigintList } from './pg-integer.ts';
 
 type Member<K extends keyof Part7b74BMembers> = Part7b74BMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 const guarded = async <T>(fn: () => Promise<T>): Promise<T> => { throwIfRequestAborted(); return fn(); };
-const wholeIds = (member: string, ids: readonly number[] | null) => { for (const id of ids ?? []) if (!Number.isSafeInteger(id)) refuseMember(member, 'a fact id that is not an integer'); };
+/** A fact id binds as `bigint` and a fence row number as `int`: each reads as Postgres reads its digits, so a valid id past 2^53 passes and any other fails as the cast does. */
+const wholeIds = (ids: readonly number[] | null): bigint[] | null => (ids === null ? null : pgBigintList(ids));
 const labelsFor = (member: string, labelLine: string): string[] => labelsOf(labelLine) ?? refuseMember(member, 'a label line other than literal labels between the fixed head and tail');
 
 /** The store counts up to `LIMIT cap + 1` rows and this member caps the count, as the SQL does. The context pattern must be `%text%` with no `%`, `_` or `\`. */
@@ -49,35 +51,35 @@ export const hasActiveAuditMarker: Member<'hasActiveAuditMarker'> = (brain, sour
   guarded(() => storeCall({ member: 'hasActiveAuditMarker' }, () => brain.hasActiveAuditMarker({ sourceId, slug, sources: [...sources] })));
 
 export const listRedactedFactCandidates: Member<'listRedactedFactCandidates'> = (brain, sourceIds, ids) => guarded(async () => {
-  wholeIds('listRedactedFactCandidates', ids);
+  const wire = wholeIds(ids);
   const rows: Awaited<ReturnType<Part7b74BMembers['listRedactedFactCandidates']>> = await storeCall({ member: 'listRedactedFactCandidates' },
-    () => brain.listRedactedFactCandidates({ sourceIds: [...sourceIds], ids: ids === null ? null : [...ids] }));
+    () => brain.listRedactedFactCandidates({ sourceIds: [...sourceIds], ids: wire }));
   return rows.map(row => ({ ...row, id: Number(row.id), row_num: row.row_num == null ? null : Number(row.row_num) }));
 });
 
 export const restoreRedactedFactTexts: Member<'restoreRedactedFactTexts'> = (brain, sourceId, restores, marker) => guarded(async () => {
-  wholeIds('restoreRedactedFactTexts', restores.map(r => r.id));
+  const wire = pgBigintList(restores.map(r => r.id));
   const ids: number[] = await storeCall({ member: 'restoreRedactedFactTexts' }, () => brain.restoreRedactedFactTexts({ sourceId,
-    restores: restores.map(r => ({ id: r.id, from_text: r.from_text, to_text: r.to_text, visibility: r.visibility, entity_slug: r.entity_slug,
+    restores: restores.map((r, i) => ({ id: wire[i]!, from_text: r.from_text, to_text: r.to_text, visibility: r.visibility, entity_slug: r.entity_slug,
       source_markdown_slug: r.source_markdown_slug, row_num: r.row_num })), marker }));
   return ids.map(Number);
 });
 
 export const listProjectedFenceRows: Member<'listProjectedFenceRows'> = (brain, sourceId, slug, rowNums, texts) => guarded(async () => {
-  wholeIds('listProjectedFenceRows', rowNums);
+  checkPgIntegerList('int4', rowNums);
   const rows: number[] = await storeCall({ member: 'listProjectedFenceRows', slug, sourceId },
     () => brain.listProjectedFenceRows({ sourceId, slug, rowNums: [...rowNums], texts: [...texts] }));
   return rows.map(Number);
 });
 
 export const listUnexpiredFactIds: Member<'listUnexpiredFactIds'> = (brain, ids) => guarded(async () => {
-  wholeIds('listUnexpiredFactIds', ids);
-  const rows: number[] = await storeCall({ member: 'listUnexpiredFactIds' }, () => brain.listUnexpiredFactIds({ ids: [...ids] }));
+  const wire = pgBigintList(ids);
+  const rows: number[] = await storeCall({ member: 'listUnexpiredFactIds' }, () => brain.listUnexpiredFactIds({ ids: wire }));
   return rows.map(Number);
 });
 
 export const lockFactRows: Member<'lockFactRows'> = (brain, sourceId, ids) => guarded(async () => {
-  wholeIds('lockFactRows', ids);
+  pgBigintList(ids);
   // The round trip takes the write path, so a closed store fails and a read-only transaction refuses it as SELECT ... FOR UPDATE does.
   await storeCall({ member: 'lockFactRows', sourceId }, () => brain.pingStoreWith([sourceId], true)).catch((error: unknown) => {
     // Postgres names the statement, not the member: `SELECT FOR UPDATE`.
@@ -87,8 +89,8 @@ export const lockFactRows: Member<'lockFactRows'> = (brain, sourceId, ids) => gu
 });
 
 export const expireFactWithNote: Member<'expireFactWithNote'> = (brain, sourceId, id, note) => guarded(async () => {
-  wholeIds('expireFactWithNote', [id]);
-  return storeCall({ member: 'expireFactWithNote', sourceId }, () => brain.expireFactWithNote({ sourceId, id, note }));
+  const [wire] = pgBigintList([id]);
+  return storeCall({ member: 'expireFactWithNote', sourceId }, () => brain.expireFactWithNote({ sourceId, id: wire!, note }));
 });
 
 export const expirePageFactsBySource: Member<'expirePageFactsBySource'> = (brain, sourceId, slug, sources) => guarded(async () => {
