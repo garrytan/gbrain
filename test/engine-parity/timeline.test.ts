@@ -26,6 +26,7 @@ import { withWriteAttribution } from '../../src/core/persistence/context.ts';
 import type { WriteAttribution } from '../../src/core/persistence/attribution.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { isInputRefusal } from './input-refusal.ts';
 import { CALLER_ENTITIES, CALLER_PROVENANCE, OPEN_PAGE, putCallerPages, readAsCallers } from './fact-callers.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
@@ -40,6 +41,59 @@ const chronicle = (rows: ChronicleTimelineRow[]) => rows.map((r) => pick(r, CHRO
 
 async function putPlain(engine: BrainEngine, slug: string, opts?: { sourceId?: string }) {
   return engine.putPage(slug, { type: 'note', title: slug, compiled_truth: `${slug} body`, timeline: '' }, opts);
+}
+
+/**
+ * What one date text does to `addTimelineEntry` and `readNewestTimelineEntryId`, which both cast it with `::date`: the
+ * day the entry took, or the SQLSTATE the cast gave (22007 not a date, 22008 out of range, 22021 a NUL byte).
+ * The Rust store has one refusal code (`invalid_argument`), so on that arm the same three kinds are told by message.
+ */
+type DateKind = 'written' | '22007' | '22008' | '22021';
+type DateCase = { text: string; kind: DateKind; day?: string; driver?: 'unchanged' };
+const KIND_MESSAGE: Record<Exclude<DateKind, 'written'>, RegExp> = {
+  '22007': /invalid input syntax for type date/,
+  '22008': /out of range/,
+  '22021': /NUL/,
+};
+
+/**
+ * Runs each text and returns the outcome of the ones the Postgres engine sends to the server unchanged (`driver`):
+ * postgres.js serializes a `${text}::date` parameter through JS `new Date()`, so on that arm a NUL byte, a text past
+ * 128 characters, a leap second, a microsecond that rounds up, 24:00:00 (it stores the next day) and a day past the month
+ * end do not reach the cast. The others are held to the cast's own answer on PGLite (the real Postgres parser) and the Rust store, here, kind and day
+ * included; the Postgres arm is not asked about them, and its answer is not pinned.
+ */
+async function castDates(engine: BrainEngine, backend: string, slug: string, cases: readonly DateCase[]) {
+  await putPlain(engine, slug);
+  const compared: Record<string, string> = {};
+  const day = (d: unknown) => (d instanceof Date ? d.toISOString() : String(d)).slice(0, 10);
+  const answers = new Map<string, { add: string; read: string }>();
+  for (const [i, c] of cases.entries()) {
+    const run = async (call: () => Promise<unknown>) => {
+      try {
+        await call();
+        return 'written';
+      } catch (error) {
+        if (!isInputRefusal(error)) throw error;
+        const e = error as { code?: string; message: string };
+        if (backend === 'pglite') expect({ text: c.text, code: e.code }).toEqual({ text: c.text, code: c.kind });
+        if (backend === 'rust' && c.kind !== 'written') expect({ text: c.text, message: KIND_MESSAGE[c.kind].test(e.message) }).toEqual({ text: c.text, message: true });
+        return 'refused';
+      }
+    };
+    const add = await run(() => engine.addTimelineEntry(slug, { date: c.text, summary: `text ${i}` }));
+    const read = await run(() => engine.readNewestTimelineEntryId('default', slug, c.text, 'nothing'));
+    answers.set(`text ${i}`, { add, read });
+    const want = c.kind === 'written' ? 'written' : 'refused';
+    if (backend !== 'postgres') expect({ text: c.text, add, read }).toEqual({ text: c.text, add: want, read: want });
+    if (c.driver === 'unchanged') compared[JSON.stringify(c.text)] = `${add} ${read}`;
+  }
+  const stored = new Map((await engine.getTimeline(slug)).map((e) => [e.summary, day(e.date)]));
+  for (const [i, c] of cases.entries()) {
+    if (backend !== 'postgres') expect({ text: c.text, day: stored.get(`text ${i}`) }).toEqual({ text: c.text, day: c.kind === 'written' ? c.day : undefined });
+    if (c.driver === 'unchanged') compared[JSON.stringify(c.text)] += ` ${stored.get(`text ${i}`) ?? 'none'}`;
+  }
+  return compared;
 }
 
 /** An event page the chronicle reads order by its effective_date. */
@@ -132,6 +186,114 @@ describe('engine parity: timeline entries', () => {
       expect(outcomes[JSON.stringify('2026-07-06 12:00  +05:30')]).toBe('written');
       return { outcomes, entries };
     },
+  );
+
+  parityTest(
+    'addTimelineEntry rounds fractional seconds to microseconds first, ties to even, then bounds the time of day as the ::date cast does',
+    { methods: ['addTimelineEntry', 'readNewestTimelineEntryId', 'getTimeline', 'putPage'] },
+    async (engine, backend) => {
+      const D = '2026-07-01';
+      return castDates(engine, backend, 'people/fraction', [
+        // The time of day may not pass 24:00:00 exactly: 23:59:60.5 would, 12:00:60.5 and 23:58:60.5 do not.
+        { text: '2026-07-01 23:59:60.5', kind: '22008', driver: 'unchanged' },
+        // 24:00:00 holds only when the fraction rounds to zero (microseconds, ties to even: .0000005 is zero).
+        // Not compared with the Postgres arm: postgres.js sends it through JS `new Date()`, which stores 2026-07-02.
+        { text: '2026-07-01 24:00:00.0000004', kind: 'written', day: D },
+        { text: '2026-07-02 24:00:00.0000005', kind: 'written', day: '2026-07-02' },
+        { text: '2026-07-03 24:00:00.0000006', kind: '22008' },
+        { text: '2026-07-04 24:00:00.0000015', kind: '22008' },
+        { text: '2026-07-05 24:00:00.9999996', kind: '22008' },
+        { text: '2026-07-06T24:00:00.0000004Z', kind: 'written', day: '2026-07-06' },
+        { text: '2026-07-07 24:00:00.0000005 +05:30', kind: 'written', day: '2026-07-07' },
+        { text: '2026-07-08 24:00:00.0000000000000000000001', kind: 'written', day: '2026-07-08' },
+        // 23:59:60 reads, 60.0000005 ties to 60.000000 and reads, 60.0000006 rounds to 60.000001 and does not.
+        { text: '2026-07-09 23:59:60', kind: 'written', day: '2026-07-09' },
+        { text: '2026-07-10 23:59:60.0000004', kind: 'written', day: '2026-07-10' },
+        { text: '2026-07-11 23:59:60.0000005', kind: 'written', day: '2026-07-11' },
+        { text: '2026-07-12 23:59:60.0000006', kind: '22008' },
+        { text: '2026-07-13 23:59:60.9999996', kind: '22008' },
+        { text: '2026-07-14 12:00:60.5 +05:30', kind: 'written', day: '2026-07-14' },
+        { text: '2026-07-18 23:58:60.5', kind: 'written', day: '2026-07-18' },
+        { text: '2026-07-19 23:59:60.5 -05', kind: '22008' },
+        { text: '2026-07-20 24:00:00.5', kind: '22008' },
+        { text: '2026-07-21 24:00:60', kind: '22008' },
+        // A fraction that rounds up to a whole second is still second 59.
+        { text: '2026-07-15 23:59:59.9999996', kind: 'written', day: '2026-07-15' },
+        { text: '2026-07-16 12:00:00.5555555', kind: 'written', day: '2026-07-16' },
+        { text: '2026-07-17 12:00:00.', kind: 'written', day: '2026-07-17' },
+      ]);
+    },
+  );
+
+  parityTest(
+    'addTimelineEntry refuses a date text past the cast\'s 128 character field buffer as not a date, however it is padded',
+    { methods: ['addTimelineEntry', 'readNewestTimelineEntryId', 'getTimeline', 'putPage'] },
+    async (engine, backend) => {
+      const zeros = (n: number) => '0'.repeat(n);
+      // The buffer holds the text without its whitespace, plus one separator per field after the first (the cast's
+      // MAXDATELEN is 128): the date, the T, the time and the zone are each a field.
+      const cases: DateCase[] = [
+        { text: `2026-07-01 12:00:00.${zeros(108)}`, kind: 'written', day: '2026-07-01' },
+        { text: `2026-07-02 12:00:00.${zeros(109)}`, kind: '22007' },
+        { text: `2026-07-03T12:00:00.${zeros(106)}`, kind: 'written', day: '2026-07-03' },
+        { text: `2026-07-04T12:00:00.${zeros(107)}`, kind: '22007' },
+        { text: `2026-07-05 12:00:00.${zeros(101)} +05:30`, kind: 'written', day: '2026-07-05' },
+        { text: `2026-07-06 12:00:00.${zeros(102)} +05:30`, kind: '22007' },
+        { text: `2026-07-07 12:00:00.${zeros(106)}Z`, kind: 'written', day: '2026-07-07' },
+        { text: `2026-07-08 12:00:00.${zeros(107)}Z`, kind: '22007' },
+        { text: `2026-07-09T12:00:00.${zeros(100)} -0530`, kind: 'written', day: '2026-07-09' },
+        { text: `2026-07-10T12:00:00.${zeros(101)} -0530`, kind: '22007' },
+        // Whitespace is not in the buffer, so padding never makes a text too long, and never short.
+        { text: `   2026-07-11 \t  12:00:00.${zeros(108)}    `, kind: 'written', day: '2026-07-11' },
+        { text: `   2026-07-12 \t  12:00:00.${zeros(109)}    `, kind: '22007' },
+        { text: `2026/07/13 12:00:00.${zeros(108)}`, kind: 'written', day: '2026-07-13' },
+        { text: `2026/07/14 12:00:00.${zeros(109)}`, kind: '22007' },
+        { text: `2026-07-15 12:${zeros(115)}`, kind: '22007' },
+        { text: `2026-07-16 12:00:00.${zeros(300)}`, kind: '22007' },
+        // A text too long to read is not a date, ahead of any range it would fail.
+        { text: `2026-02-30 25:00:00.${zeros(109)}`, kind: '22007' },
+      ];
+      return castDates(engine, backend, 'people/long', cases);
+    },
+  );
+
+  parityTest(
+    'addTimelineEntry and readNewestTimelineEntryId refuse a date text with a NUL byte as text Postgres cannot hold, ahead of the date it would be',
+    { methods: ['addTimelineEntry', 'readNewestTimelineEntryId', 'getTimeline', 'putPage'] },
+    async (engine, backend) => castDates(engine, backend, 'people/nul', [
+      { text: '2026-07-01\0', kind: '22021' },
+      { text: '2026-07-02 12:00\0', kind: '22021' },
+      { text: '\x002026-07-03', kind: '22021' },
+      { text: '2026-07-04 12:00:00Z\0', kind: '22021' },
+      { text: 'not a date\0', kind: '22021' },
+      { text: '2026-02-30\0', kind: '22021' },
+      { text: '2026-07-05', kind: 'written', day: '2026-07-05' },
+    ]),
+  );
+
+  parityTest(
+    'addTimelineEntry reads a month or day of one digit as the ::date cast does, and keeps every other refusal of a padded date',
+    { methods: ['addTimelineEntry', 'readNewestTimelineEntryId', 'getTimeline', 'putPage'] },
+    async (engine, backend) => castDates(engine, backend, 'people/unpadded', [
+      { text: '2026-7-1', kind: 'written', day: '2026-07-01', driver: 'unchanged' },
+      { text: '2026-8-02', kind: 'written', day: '2026-08-02', driver: 'unchanged' },
+      { text: '2026-09-3', kind: 'written', day: '2026-09-03', driver: 'unchanged' },
+      { text: '2026/10/4', kind: 'written', day: '2026-10-04', driver: 'unchanged' },
+      { text: '2026-11-5 12:00', kind: 'written', day: '2026-11-05', driver: 'unchanged' },
+      { text: ' 2026-12-6T12:00:00Z ', kind: 'written', day: '2026-12-06' },
+      { text: '2028-2-29', kind: 'written', day: '2028-02-29' },
+      { text: '2026-1-7 24:00:00.0000004', kind: 'written', day: '2026-01-07' },
+      { text: '2026-0-1', kind: '22008', driver: 'unchanged' },
+      { text: '2026-13-1', kind: '22008', driver: 'unchanged' },
+      { text: '2026-1-0', kind: '22008', driver: 'unchanged' },
+      { text: '2026-2-30', kind: '22008' },
+      { text: '2026-1-8 25:00', kind: '22008' },
+      { text: '2026-7-1x', kind: '22007', driver: 'unchanged' },
+      { text: '2026-7-', kind: '22007' },
+      { text: '2026-7/1', kind: '22007' },
+      { text: '2026-007-01', kind: '22007' },
+      { text: '2026--1', kind: '22007' },
+    ]),
   );
 
   parityTest(

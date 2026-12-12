@@ -158,7 +158,7 @@ disconnect	lifecycle	yes	3	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	4	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	460	no	yes	yes	serves
+transaction	lifecycle	yes	462	no	yes	yes	serves
 transactionDirect	lifecycle	yes	30	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -179,7 +179,7 @@ getPage	pages	yes	432	yes	yes	yes	serves
 readPageSnapshot	pages	yes	178	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	24	no	yes	yes	serves
-putPage	pages	yes	1931	yes	yes	yes	serves
+putPage	pages	yes	1937	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -519,9 +519,9 @@ listMaterializedMarkerPages	timeline	yes	3	no	yes	yes	serves
 rewriteTimelineRow	timeline	yes	2	no	yes	yes	serves
 listDateBulletPages	timeline	yes	2	no	yes	yes	serves
 listConnectorFencePages	timeline	yes	2	no	yes	yes	serves
-addTimelineEntry	timeline	yes	106	yes	yes	yes	serves
+addTimelineEntry	timeline	yes	112	yes	yes	yes	serves
 addTimelineEntriesBatch	timeline	yes	4	no	yes	yes	serves
-getTimeline	timeline	yes	58	yes	yes	yes	serves
+getTimeline	timeline	yes	64	yes	yes	yes	serves
 getTimelineForDate	timeline	yes	11	no	yes	yes	serves
 getSince	timeline	yes	14	no	yes	yes	serves
 getOnThisDay	timeline	yes	9	no	yes	yes	serves
@@ -530,7 +530,7 @@ upsertEventProjection	timeline	yes	28	no	yes	yes	serves
 removeTimelineRows	timeline	yes	3	no	yes	yes	serves
 updateTimelineDetails	timeline	yes	2	no	yes	yes	serves
 insertCanonicalTimelineRows	timeline	yes	3	no	yes	yes	serves
-readNewestTimelineEntryId	timeline	yes	1	no	yes	yes	serves
+readNewestTimelineEntryId	timeline	yes	5	no	yes	yes	serves
 listEventProjectionRows	timeline	yes	3	no	yes	yes	serves
 readEventProjectionId	timeline	yes	1	no	yes	yes	serves
 deleteEventProjections	timeline	yes	3	no	yes	yes	serves
@@ -855,8 +855,8 @@ readPersistenceBrainId	import_guards	yes	34	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	17	no	yes	yes	serves
 listLocalWriters	import_guards	yes	5	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	18	no	yes	yes	serves
-readTransactionSettings	import_guards	yes	25	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	135	no	yes	yes	serves
+readTransactionSettings	import_guards	yes	26	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	136	no	yes	yes	serves
 beginSnapshotRead	import_guards	yes	4	no	yes	yes	serves
 readCurrentWriteTrust	import_guards	yes	1	no	yes	yes	serves
 setWriteContext	import_guards	yes	4	no	yes	yes	serves
@@ -898,7 +898,7 @@ writeDrainLeaseHolder	persistence_journal	yes	2	no	yes	yes	serves
 refreshDrainLeaseHolder	persistence_journal	no	0	no	-	-	-
 releaseDrainLeaseHolder	persistence_journal	yes	2	no	yes	yes	serves
 readChronicleBackfillBatch	persistence_journal	yes	2	no	yes	yes	serves
-declarePersistence	persistence_journal	yes	49	no	yes	yes	serves
+declarePersistence	persistence_journal	yes	50	no	yes	yes	serves
 requireSynchronousCommit	persistence_journal	yes	1	no	yes	yes	serves
 readJournalLimitRows	persistence_journal	yes	2	no	yes	yes	serves
 readHeldPageRows	persistence_journal	yes	3	no	yes	yes	serves

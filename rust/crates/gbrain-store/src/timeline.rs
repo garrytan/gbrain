@@ -909,6 +909,202 @@ mod tests {
         }
     }
 
+    /// The kind of refusal `parse_date` gave: `syntax` (`invalid input syntax for type date`, SQLSTATE
+    /// 22007) or `range` (`date/time field value out of range`, 22008).
+    fn refusal(text: &str) -> &'static str {
+        let error = parse_date(text).unwrap_err();
+        assert_eq!(error.code, INVALID_ARGUMENT, "{text:?}");
+        if error.message.contains("invalid input syntax for type date") {
+            "syntax"
+        } else if error.message.contains("out of range") {
+            "range"
+        } else {
+            panic!("{text:?}: {}", error.message)
+        }
+    }
+
+    /// The cast rounds the fraction to microseconds first (a double times a million, ties to even,
+    /// so `.0000005` is zero and `.0000015` is two), then holds the time of day to 24:00:00 exactly:
+    /// 23:59:60 reads, 23:59:60.5 does not, 12:00:60.5 does, 24:00:00.0000004 reads, and
+    /// 24:00:00.0000006 does not. Every text here was run against Postgres 17.
+    #[test]
+    fn parse_date_rounds_the_fraction_to_microseconds_and_bounds_the_time_of_day_at_24_hours() {
+        for text in [
+            "2026-07-01 24:00:00.0000004",
+            "2026-07-01 24:00:00.0000005",
+            "2026-07-01T24:00:00.0000004Z",
+            "2026-07-01 24:00:00.0000005 +05:30",
+            "2026-07-01 24:00:00.0000000000000000000001",
+            "2026-07-01 23:59:60",
+            "2026-07-01 23:59:60.0",
+            "2026-07-01 23:59:60.0000004",
+            "2026-07-01 23:59:60.0000005",
+            "2026-07-01 23:58:60.5",
+            "2026-07-01 12:00:60.5 +05:30",
+            "2026-07-01 12:59:60.9999996",
+            "2026-07-01 23:59:59.9999996",
+            "2026-07-01 23:59:59.9999995",
+            "2026-07-01 12:00:00.5555555",
+            "2026-07-01 12:00:00.",
+        ] {
+            assert_eq!(parse_date(text).unwrap(), "2026-07-01", "{text:?}");
+        }
+        for text in [
+            "2026-07-01 23:59:60.5",
+            "2026-07-01 23:59:60.5 -05",
+            "2026-07-01 23:59:60.0000006",
+            "2026-07-01 23:59:60.9999996",
+            "2026-07-01 24:00:00.5",
+            "2026-07-01 24:00:00.0000006",
+            "2026-07-01 24:00:00.0000015",
+            "2026-07-01 24:00:00.9999996",
+            "2026-07-01 24:00:60",
+            "2026-07-01 24:01:00",
+            "2026-07-01 12:00:61",
+        ] {
+            assert_eq!(refusal(text), "range", "{text:?}");
+        }
+    }
+
+    /// The cast reads a text through a 129-byte field buffer: the text without its whitespace plus
+    /// one separator per field after the first (the date, a `T`, the time, a zone) must fit 128
+    /// bytes, or it is not a date (`22007`) ahead of any range it would also fail. Whitespace is
+    /// never in the buffer. Boundaries run against Postgres 17.
+    #[test]
+    fn parse_date_refuses_a_text_past_the_cast_field_buffer_as_not_a_date() {
+        let zeros = |n: usize| "0".repeat(n);
+        for text in [
+            format!("2026-07-01 12:00:00.{}", zeros(108)),
+            format!("2026-07-01T12:00:00.{}", zeros(106)),
+            format!("2026-07-01 12:00:00.{} +05:30", zeros(101)),
+            format!("2026-07-01 12:00:00.{}Z", zeros(106)),
+            format!("2026-07-01T12:00:00.{} -0530", zeros(100)),
+            format!("   2026-07-01 \t  12:00:00.{}    ", zeros(108)),
+            format!("2026/07/01 12:00:00.{}", zeros(108)),
+            format!("2026-7-1 12:00:00.{}", zeros(110)),
+        ] {
+            assert_eq!(parse_date(&text).unwrap(), "2026-07-01", "{} bytes", text.len());
+        }
+        for text in [
+            format!("2026-07-01 12:00:00.{}", zeros(109)),
+            format!("2026-07-01T12:00:00.{}", zeros(107)),
+            format!("2026-07-01 12:00:00.{} +05:30", zeros(102)),
+            format!("2026-07-01 12:00:00.{}Z", zeros(107)),
+            format!("2026-07-01T12:00:00.{} -0530", zeros(101)),
+            format!("   2026-07-01 \t  12:00:00.{}    ", zeros(109)),
+            format!("2026/07/01 12:00:00.{}", zeros(109)),
+            format!("2026-7-1 12:00:00.{}", zeros(111)),
+            format!("2026-07-01 12:{}", zeros(115)),
+            format!("2026-07-01 12:00:00.{}", zeros(300)),
+            format!("2026-02-30 25:00:00.{}", zeros(109)),
+        ] {
+            assert_eq!(refusal(&text), "syntax", "{} bytes", text.len());
+        }
+    }
+
+    /// A month or day of one digit reads as the cast reads it. Postgres reads more shapes than this
+    /// (`2026-07-001`, a day of three digits, and a year of three or five digits); those stay
+    /// refused here (stricter, never another day): the known date limits, with the zone limits.
+    #[test]
+    fn parse_date_reads_a_month_or_day_of_one_digit() {
+        for (text, day) in [
+            ("2026-7-1", "2026-07-01"),
+            ("2026-7-01", "2026-07-01"),
+            ("2026-07-1", "2026-07-01"),
+            ("2026/7/1", "2026-07-01"),
+            ("2026/10/4", "2026-10-04"),
+            ("  2026-9-3  ", "2026-09-03"),
+            ("2026-7-1 12:00", "2026-07-01"),
+            ("2026-7-1T12:00:00Z", "2026-07-01"),
+            ("2026-7-1\t12:00:00.5 +5", "2026-07-01"),
+            ("2026-7-1 24:00:00.0000004", "2026-07-01"),
+            ("2028-2-29", "2028-02-29"),
+        ] {
+            assert_eq!(parse_date(text).unwrap(), day, "{text:?}");
+        }
+        for text in [
+            "2026-0-1",
+            "2026-13-1",
+            "2026-1-0",
+            "2026-2-30",
+            "2026-2-29",
+            "2026-1-1 25:00",
+            "2026-7-1 23:59:60.5",
+            "0000-7-1",
+        ] {
+            assert_eq!(refusal(text), "range", "{text:?}");
+        }
+        for text in [
+            "2026-7-",
+            "2026-7",
+            "2026--1",
+            "2026-7-1x",
+            "2026-7-1 gibberish",
+            "2026-7/1",
+            "2026/7-1",
+            "2026-007-01",
+            "2026-123-1",
+            "2026-7-123",
+        ] {
+            assert_eq!(refusal(text), "syntax", "{text:?}");
+        }
+    }
+
+    /// Date shapes Postgres reads that this engine does not read yet, so it refuses them (stricter,
+    /// never a different day): a day of three digits (`2026-07-001`), a year of three or five digits
+    /// (`999-7-1`, `12026-7-1`), and the other limits named with the zone shapes above.
+    #[test]
+    fn parse_date_refuses_the_date_shapes_it_does_not_read_yet() {
+        for text in ["2026-07-001", "999-7-1", "12026-7-1", "026-7-1"] {
+            assert_eq!(refusal(text), "syntax", "{text:?}");
+        }
+    }
+
+    /// A NUL byte in the date refuses as text Postgres cannot hold (`22021`) from both entry points
+    /// that cast one date, ahead of the date it would be, as the batch add refuses it.
+    #[test]
+    fn a_date_with_a_nul_byte_refuses_as_text_postgres_cannot_hold() {
+        let store = crate::test_support::store();
+        page(&store, "a");
+        for date in [
+            "2026-07-01\0",
+            "2026-07-01 12:00\0",
+            "\02026-07-01",
+            "not a date\0",
+            "2026-02-30\0",
+        ] {
+            let input = TimelineInput {
+                date: Some(date.into()),
+                source: None,
+                summary: Some("one".into()),
+                detail: None,
+            };
+            let added = store
+                .add_timeline_entry("a", &input, &AddTimelineOptions::default())
+                .unwrap_err();
+            let read = store
+                .read_newest_timeline_entry_id(DEFAULT_SOURCE, "a", date, "one")
+                .unwrap_err();
+            let batch = store
+                .add_timeline_entries_batch(&[TimelineBatchInput {
+                    slug: Some("a".into()),
+                    date: Some(date.into()),
+                    summary: Some("one".into()),
+                    ..TimelineBatchInput::default()
+                }])
+                .unwrap_err();
+            for error in [added, read, batch] {
+                assert_eq!(error.code, INVALID_ARGUMENT, "{date:?}");
+                assert!(
+                    error.message.contains("date must not contain a NUL byte"),
+                    "{date:?}: {}",
+                    error.message
+                );
+            }
+        }
+        assert!(entries(&store, "a").is_empty());
+    }
+
     fn entry(id: u64, page_id: u64, date: &str, summary: &str, at: i64) -> TimelineRecord {
         TimelineRecord {
             id,
