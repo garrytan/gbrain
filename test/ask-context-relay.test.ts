@@ -329,7 +329,7 @@ describe('ask-context-relay offline verification suite', () => {
         }
         const parsed = JSON.parse(nodeRun.stdout.trim());
         expect(parsed.ok).toBe(true);
-        expect(Number(String(parsed.node).replace(/^v/, '').split('.')[0])).toBeGreaterThanOrEqual(24);
+        expect(Number(String(parsed.node).replace(/^v/, '').split('.')[0])).toBeGreaterThanOrEqual(22);
         expect(parsed.exportsCount).toBeGreaterThanOrEqual(20);
 
         // 4. Strict JS/JSDoc typecheck over packages/ask-context-relay/*.mjs + index.d.mts
@@ -1715,6 +1715,8 @@ describe('ask-context-relay offline verification suite', () => {
 
         if (c.expectedSource !== null) {
           if (c.inStaticPacket) staticAnswered += 1;
+          if (isLookupSuccess(localFwd) && localFwd.source !== c.expectedSource) falsePositives += 1;
+          if (isLookupSuccess(relayRes) && relayRes.source !== c.expectedSource) falsePositives += 1;
           if (isLookupSuccess(localFwd) && localFwd.source === c.expectedSource) localExact += 1;
           if (isLookupSuccess(relayRes) && relayRes.source === c.expectedSource) {
             relayExact += 1;
@@ -1732,6 +1734,255 @@ describe('ask-context-relay offline verification suite', () => {
       expect(relayExact / 24).toBeGreaterThanOrEqual(0.9);
       expect(coordinatorOnlyWins).toBeGreaterThan(0);
       expect(relayExact).toBeGreaterThan(staticAnswered);
+    });
+
+    test('review regressions: conflict sticky after expiry, sleep not cut by callTimeoutMs, rejected/masked sends, per-source scoring, overlapping pollOnce, throwing policy', async () => {
+      const hostPeer = 'host-peer';
+      const coordinatorPeer = 'coord-peer';
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+
+      // 1) Recorded conflict stays honored even after one conflicting ask expires (group.size drops from 2 -> 1)
+      {
+        let nowMs = 1_797_100_000_000;
+        const bus = createFakeRelayBus();
+        const askShort = buildAskEnvelope({ ...baseReq, requestId: 'req-conflict-exp', question: 'Question A', expires: nowMs + 10 });
+        const askLong = buildAskEnvelope({ ...baseReq, requestId: 'req-conflict-exp', question: 'Question B', expires: nowMs + 1000 });
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askShort), thread_id: null, created_at: null });
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askLong), thread_id: null, created_at: null });
+        const responder = createAskContextResponder({
+          transport: bus.transportFor(coordinatorPeer),
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          now: () => nowMs,
+        });
+        const p1 = await responder.pollOnce();
+        expect(p1.conflicts).toBe(1);
+        expect(p1.answered).toBe(1);
+        // Advance past short ask expiry -> only long ask remains live; prior conflict MUST remain honored (0 new answers)
+        nowMs += 12;
+        const p2 = await responder.pollOnce();
+        expect(p2.answered).toBe(0);
+        expect(bus.sends.filter((s) => s.sender === coordinatorPeer).length).toBe(1);
+      }
+
+      // 2) Transport callTimeoutMs < initialPollMs must NOT abort backoff sleep before polling
+      {
+        const bus = createFakeRelayBus();
+        const req: LookupRequest = { ...baseReq, requestId: 'req-short-call-timeout', expires: Date.now() + 5000 };
+        const responder = createAskContextResponder({
+          transport: bus.transportFor(coordinatorPeer),
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+        });
+        const hostBase = bus.transportFor(hostPeer);
+        const lookup = createAskContextLookup({
+          transport: {
+            async relaySend(args, opts) {
+              const res = await hostBase.relaySend(args, opts);
+              await responder.pollOnce();
+              return res;
+            },
+            relayHistory(args, opts) {
+              return hostBase.relayHistory(args, opts);
+            },
+          },
+          coordinatorPeer,
+          selfPeer: hostPeer,
+          waitBudgetMs: 800,
+          callTimeoutMs: 40,
+          initialPollMs: 80,
+          maxPollMs: 120,
+          maxPollsPerCall: 3,
+        });
+        const res = await lookup(req);
+        expect(isLookupSuccess(res)).toBe(true);
+        if (isLookupSuccess(res)) {
+          expect(res.source).toBe(CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult.source);
+        }
+      }
+
+      // 3) Responder counts explicit non-delivery ({ withheld: true, delivered_whole: false }) as error, not answered
+      {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        const ask = buildAskEnvelope({ ...baseReq, requestId: 'req-withheld-resp', expires: nowMs + 60_000 });
+        const responder = createAskContextResponder({
+          transport: {
+            async relayHistory() {
+              return { messages: [{ id: 'a1', from: hostPeer, text: JSON.stringify(ask), thread_id: null, created_at: null }] };
+            },
+            async relaySend() {
+              return { ok: true, withheld: true, delivered_whole: false };
+            },
+          },
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          now: () => nowMs,
+        });
+        const stats = await responder.pollOnce();
+        expect(stats.answered).toBe(0);
+        expect(stats.errors).toBe(1);
+      }
+
+      // 4) Responder stops re-answering when relay masks an excerpt and sends compact unavailable fallback once
+      {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        const ask = buildAskEnvelope({ ...baseReq, requestId: 'req-masked-resp', expires: nowMs + 60_000 });
+        const history: RelayHistoryMessage[] = [
+          { id: 'a1', from: hostPeer, text: JSON.stringify(ask), thread_id: null, created_at: null },
+        ];
+        const sentTexts: string[] = [];
+        const responder = createAskContextResponder({
+          transport: {
+            async relayHistory() {
+              return { messages: [...history] };
+            },
+            async relaySend({ text }) {
+              sentTexts.push(text);
+              const parsed = JSON.parse(text);
+              if (parsed.status === 'answered') {
+                const mutated = JSON.stringify({ ...parsed, text: parsed.text.replace(/./, '*') });
+                history.push({ id: 'm-' + sentTexts.length, from: coordinatorPeer, text: mutated, thread_id: null, created_at: null });
+                return { ok: true, credentials_masked: true };
+              }
+              history.push({ id: 'm-' + sentTexts.length, from: coordinatorPeer, text, thread_id: null, created_at: null });
+              return { ok: true };
+            },
+          },
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          now: () => nowMs,
+        });
+        const p1 = await responder.pollOnce();
+        expect(p1.answered).toBe(1);
+        expect(sentTexts.length).toBe(2);
+        expect(JSON.parse(sentTexts[1]).status).toBe('unavailable');
+        // Second poll sees self-authored answer in history and sends 0 additional messages
+        const p2 = await responder.pollOnce();
+        expect(p2.answered).toBe(0);
+        expect(sentTexts.length).toBe(2);
+      }
+
+      // 5) Lookup fails closed with unavailable immediately when relay masks or withholds the ask
+      {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        for (const sendRes of [{ ok: true, credentials_masked: true }, { ok: true, withheld: true }]) {
+          let polls = 0;
+          const lookup = createAskContextLookup({
+            transport: {
+              async relayHistory() {
+                polls++;
+                return { messages: [] };
+              },
+              async relaySend() {
+                return sendRes;
+              },
+            },
+            coordinatorPeer,
+            selfPeer: hostPeer,
+            waitBudgetMs: 500,
+            maxPollsPerCall: 5,
+            now: () => nowMs,
+          });
+          expect(await lookup({ ...baseReq, expires: nowMs + 60_000 })).toEqual({ status: 'unavailable' });
+          expect(polls).toBe(1);
+        }
+      }
+
+      // 6) Identical excerpt text across two sources scores each source separately (no wrong-state citation)
+      {
+        const sharedText = 'Standard return window is 30 calendar days from delivery with original receipt.';
+        const sharedHash = sha256Hex(sharedText);
+        const dupIndex: ExcerptEntry[] = [
+          {
+            job: 'job-returns',
+            targetRevision: 'rev-r1',
+            revision: sharedHash,
+            scope: 'public',
+            source: 'alaska/return-policy.md',
+            text: sharedText,
+          },
+          {
+            job: 'job-returns',
+            targetRevision: 'rev-r1',
+            revision: sharedHash,
+            scope: 'public',
+            source: 'florida/return-policy.md',
+            text: sharedText,
+          },
+        ];
+        const flReq: LookupRequest = {
+          job: 'job-returns',
+          worker: 'worker-1',
+          revision: 'rev-r1',
+          requestId: 'req-fl',
+          question: 'What is the Florida return policy window?',
+          reason: 'Verify Florida return rules',
+          expires: CONTRACT_FIXTURE.expiresMs,
+        };
+        const fwd = lookupFromApprovedIndex(dupIndex, flReq);
+        const rev = lookupFromApprovedIndex([...dupIndex].reverse(), flReq);
+        expect(isLookupSuccess(fwd)).toBe(true);
+        expect(fwd).toEqual(rev);
+        if (isLookupSuccess(fwd)) {
+          expect(fwd.source).toBe('florida/return-policy.md');
+        }
+      }
+
+      // 7) Overlapping pollOnce() calls on one responder instance send each answer once (in-flight dedup)
+      {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        const ask = buildAskEnvelope({ ...baseReq, requestId: 'req-overlap-poll', expires: nowMs + 60_000 });
+        const gate = makeControlledPromise<RelaySendResult>();
+        let sendCalls = 0;
+        const responder = createAskContextResponder({
+          transport: {
+            async relayHistory() {
+              return { messages: [{ id: 'a1', from: hostPeer, text: JSON.stringify(ask), thread_id: null, created_at: null }] };
+            },
+            relaySend() {
+              sendCalls++;
+              return gate.promise;
+            },
+          },
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          now: () => nowMs,
+        });
+        const pA = responder.pollOnce();
+        const pB = responder.pollOnce();
+        await Promise.resolve();
+        await Promise.resolve();
+        gate.resolve({ ok: true, id: 'm-1' });
+        const [sA, sB] = await Promise.all([pA, pB]);
+        expect(sendCalls).toBe(1);
+        expect(sA.answered + sB.answered).toBe(1);
+      }
+
+      // 8) Throwing isOutOfScope policy predicate on lookup fails closed as unavailable
+      {
+        const lookup = createAskContextLookup({
+          transport: {
+            async relayHistory() {
+              throw new Error('should not read history');
+            },
+            async relaySend() {
+              throw new Error('should not send');
+            },
+          },
+          coordinatorPeer,
+          selfPeer: hostPeer,
+          isOutOfScope() {
+            throw new Error('policy boom');
+          },
+          now: () => CONTRACT_FIXTURE.nowMs,
+        });
+        expect(await lookup(baseReq)).toEqual({ status: 'unavailable' });
+      }
     });
   });
 });

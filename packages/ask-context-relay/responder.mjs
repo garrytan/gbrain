@@ -1,6 +1,6 @@
 import { relayForPair } from './lookup.mjs';
 import {
-  buildAnswerEnvelope, parseWireEnvelope, serializeWireEnvelope,
+  ID_RE, buildAnswerEnvelope, parseWireEnvelope, serializeWireEnvelope,
   validateLookupRequest, validateLookupSuccess, verifiedAnswer, verifiedAsk,
 } from './wire.mjs';
 
@@ -35,14 +35,12 @@ function verifiedCandidates(index, target) {
   for (const entry of index) {
     const excerpt = verifyExcerptEntry(entry, target);
     if (!excerpt) continue;
-    const key = JSON.stringify([excerpt.text, excerpt.revision]);
+    const key = JSON.stringify([excerpt.source, excerpt.text, excerpt.revision]);
     let candidate = unique.get(key);
     if (!candidate) {
-      candidate = { excerpt, terms: new Set(tokens(excerpt.text)) };
+      candidate = { excerpt, terms: new Set([...tokens(excerpt.text), ...tokens(excerpt.source)]) };
       unique.set(key, candidate);
     }
-    if (excerpt.source < candidate.excerpt.source) candidate.excerpt = excerpt;
-    for (const term of tokens(excerpt.source)) candidate.terms.add(term);
     if (Array.isArray(entry.keywords)) {
       for (const word of entry.keywords) {
         if (typeof word === 'string') for (const term of tokens(word)) candidate.terms.add(term);
@@ -70,7 +68,8 @@ export function lookupFromApprovedIndex(index, req, opts) {
     const idf = 1 + Math.log((1 + candidates.length) / (1 + count));
     return { term, coverage, score: weight * idf };
   });
-  const ranked = [];
+  /** @type {Map<string, { excerpt: LookupSuccess, score: number }>} */
+  const byContent = new Map();
   for (const { excerpt, terms } of candidates) {
     let matched = 0, coveredWeight = 0, score = 0;
     for (const weight of weights) {
@@ -79,9 +78,15 @@ export function lookupFromApprovedIndex(index, req, opts) {
       coveredWeight += weight.coverage;
       score += weight.score;
     }
-    if (matched >= Math.min(2, query.length) && coveredWeight / totalWeight >= 0.4) ranked.push({ excerpt, score });
+    if (matched >= Math.min(2, query.length) && coveredWeight / totalWeight >= 0.4) {
+      const contentKey = JSON.stringify([excerpt.text, excerpt.revision]);
+      const prev = byContent.get(contentKey);
+      if (!prev || score > prev.score || (score === prev.score && excerpt.source < prev.excerpt.source)) {
+        byContent.set(contentKey, { excerpt, score });
+      }
+    }
   }
-  const [top, next] = ranked.sort((a, b) => b.score - a.score);
+  const [top, next] = [...byContent.values()].sort((a, b) => b.score - a.score || compare(a.excerpt.source, b.excerpt.source));
   if (!top || (next && next.score >= top.score * 0.95)) return { status: 'unavailable' };
   return top.excerpt;
 }
@@ -116,11 +121,18 @@ function collectAsks(messages, opts, now, stats) {
     const env = parseWireEnvelope(msg.text);
     if (!env) continue;
     const key = JSON.stringify([env.job, env.worker, env.targetRevision, env.requestId]);
-    if (msg.from === opts.selfPeer) {
+    if (msg.from === opts.selfPeer && env.kind === 'answer') {
       const prior = verifiedAnswer(env);
-      if (prior) {
+      const hasCorrelators = typeof env.job === 'string' && ID_RE.test(env.job)
+        && typeof env.worker === 'string' && ID_RE.test(env.worker)
+        && typeof env.targetRevision === 'string' && ID_RE.test(env.targetRevision)
+        && typeof env.requestId === 'string' && ID_RE.test(env.requestId)
+        && typeof env.askDigest === 'string' && env.askDigest.length > 0;
+      if (prior || hasCorrelators) {
         answered.add(JSON.stringify([key, env.askDigest]));
-        if ('status' in prior && prior.status === 'conflict') conflictAnswered.add(key);
+        if ((prior && 'status' in prior && prior.status === 'conflict') || env.status === 'conflict') {
+          conflictAnswered.add(key);
+        }
       }
     }
     if (msg.from !== opts.hostPeer || env.kind !== 'ask') continue;
@@ -136,11 +148,16 @@ function collectAsks(messages, opts, now, stats) {
   /** @type {WorkItem[]} */
   const work = [];
   for (const [key, group] of groups.entries()) {
-    if (group.size > 1 && conflictAnswered.has(key)) continue;
+    if (conflictAnswered.has(key)) continue;
     const item = [...group.values()].sort(byUrgency).find(item => !answered.has(JSON.stringify([item.key, item.ask.askDigest])));
     if (item) work.push({ ...item, conflict: group.size > 1 });
   }
   return work.sort(byUrgency);
+}
+
+/** @param {import('./index.mjs').RelaySendResult | undefined} sent */
+function isSendRejected(sent) {
+  return Boolean(sent && (sent.ok === false || sent.withheld === true || sent.delivered_whole === false));
 }
 
 /** @param {AskContextResponderOptions} opts @param {WorkItem} item @returns {AnswerOutcome} */
@@ -158,6 +175,8 @@ export function createAskContextResponder(opts) {
   if (typeof opts.selfPeer !== 'string' || !opts.selfPeer || opts.selfPeer === opts.hostPeer) {
     throw new TypeError('Expected a distinct responder peer');
   }
+  /** @type {Set<string>} */
+  const inFlight = new Set();
   return {
     async pollOnce({ signal } = {}) {
       const stats = { seen: 0, answered: 0, skipped: 0, conflicts: 0, errors: 0 };
@@ -176,11 +195,16 @@ export function createAskContextResponder(opts) {
         if (attempts >= limit || signal?.aborted) break;
         const { req, ask } = item;
         if (relay.now() >= req.expires) continue;
+        const flightKey = JSON.stringify([item.key, ask.askDigest]);
+        if (inFlight.has(flightKey)) continue;
+        inFlight.add(flightKey);
         try {
           const outcome = answerFor(opts, item);
           let wire = serializeWireEnvelope(buildAnswerEnvelope(ask, outcome), opts.maxWireChars);
+          let isExcerpt = 'text' in outcome;
           if (!wire.ok) {
             wire = serializeWireEnvelope(buildAnswerEnvelope(ask, { status: 'unavailable' }), opts.maxWireChars);
+            isExcerpt = false;
             if (!wire.ok) {
               stats.errors++;
               continue;
@@ -189,11 +213,32 @@ export function createAskContextResponder(opts) {
           if (signal?.aborted || relay.now() >= req.expires) continue;
           attempts++;
           if (item.conflict) stats.conflicts++;
-          await relay.send(wire.text, signal, req.expires);
+          const sent = await relay.send(wire.text, signal, req.expires);
           if (signal?.aborted || relay.now() >= req.expires) continue;
+          if (sent?.credentials_masked === true && isExcerpt) {
+            const fallback = serializeWireEnvelope(buildAnswerEnvelope(ask, { status: 'unavailable' }), opts.maxWireChars);
+            if (!fallback.ok) {
+              stats.errors++;
+              continue;
+            }
+            const fallbackSent = await relay.send(fallback.text, signal, req.expires);
+            if (signal?.aborted || relay.now() >= req.expires) continue;
+            if (isSendRejected(fallbackSent)) {
+              stats.errors++;
+              continue;
+            }
+            stats.answered++;
+            continue;
+          }
+          if (isSendRejected(sent)) {
+            stats.errors++;
+            continue;
+          }
           stats.answered++;
         } catch {
           stats.errors++;
+        } finally {
+          inFlight.delete(flightKey);
         }
       }
       stats.skipped = stats.seen - stats.answered - stats.errors;

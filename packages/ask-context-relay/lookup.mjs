@@ -133,7 +133,11 @@ export function createAskContextLookup(opts) {
     /** @param {LookupResult} result */
     const finish = result => active() ? result : pending;
     if (!active()) return pending;
-    if (opts.isOutOfScope?.(req) === true) return finish({ status: 'out_of_scope' });
+    try {
+      if (opts.isOutOfScope?.(req) === true) return finish({ status: 'out_of_scope' });
+    } catch {
+      return finish({ status: 'unavailable' });
+    }
     const ask = buildAskEnvelope(req);
     const match = { ...ask, trustedPeer: opts.coordinatorPeer, expectedAskDigest: ask.askDigest };
     try {
@@ -147,7 +151,17 @@ export function createAskContextLookup(opts) {
         if (!wire.ok) return finish({ status: 'unavailable' });
         if (!active()) return pending;
         try {
-          await relay.send(wire.text, signal, deadline);
+          const sent = await relay.send(wire.text, signal, deadline);
+          if (!active()) return pending;
+          if (sent && (sent.credentials_masked === true || sent.withheld === true)) {
+            return finish({ status: 'unavailable' });
+          }
+          if (sent && (sent.ok === false || sent.delivered_whole === false)) {
+            const snapshot = await relay.history(signal, deadline);
+            if (!active()) return pending;
+            const reconciled = reduceAnswerMessages(snapshot, match);
+            if (reconciled) return finish(reconciled);
+          }
         } catch {
           if (!active()) return pending;
           const snapshot = await relay.history(signal, deadline);
@@ -161,7 +175,7 @@ export function createAskContextLookup(opts) {
       let delay = Math.min(initialPollMs, maxPollMs);
       for (let poll = 0; poll < maxPollsPerCall && active(); poll++) {
         const remaining = deadline - relay.now();
-        await boundedCall(Math.min(remaining, callTimeoutMs), signal, s => sleep(Math.min(delay, remaining), s));
+        await boundedCall(remaining, signal, s => sleep(Math.min(delay, remaining), s));
         if (!active()) return pending;
         const snapshot = await relay.history(signal, deadline);
         if (!active()) return pending;
