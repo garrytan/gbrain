@@ -89,7 +89,7 @@ function localValues(id: ts.Identifier): { key: ts.Node; values: ts.Expression[]
   // Only an expression that can evaluate to a promise (a call, a name, a member, an array of them, either branch of a
   // choice) is followed; a settled value (`await x`, a chain on one, a comparison, a literal, a function) is not.
   const holdsPromise = (e: ts.Expression): boolean => {
-    const v = ts.skipParentheses(e);
+    const v = unparen(e);
     if (ts.isConditionalExpression(v)) return holdsPromise(v.whenTrue) || holdsPromise(v.whenFalse);
     if (ts.isBinaryExpression(v)) {
       return [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(v.operatorToken.kind)
@@ -100,7 +100,7 @@ function localValues(id: ts.Identifier): { key: ts.Node; values: ts.Expression[]
     if (!ts.isCallExpression(v) && !ts.isNewExpression(v) && !ts.isIdentifier(v) && !ts.isPropertyAccessExpression(v) && !ts.isElementAccessExpression(v)) return false;
     // A chain on an awaited value (`(await x).filter(..)`) is already settled: its failure was the await's.
     let root: ts.Expression = v;
-    while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = ts.skipParentheses(root.expression);
+    while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = unparen(root.expression);
     return !ts.isAwaitExpression(root);
   };
   const values: ts.Expression[] = [];
@@ -112,6 +112,12 @@ function localValues(id: ts.Identifier): { key: ts.Node; values: ts.Expression[]
   };
   visit(local.scope);
   return { key: local.decl, values };
+}
+
+/** `e` without its enclosing parentheses. */
+function unparen(e: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  return e;
 }
 
 /**
@@ -131,7 +137,7 @@ function guardsFlowingRawSqlCall(node: ts.Node): boolean {
   const followed = new Set<ts.Node>();
   // `p.catch(fn)` on a held promise stays uncounted, as the header says: a receiver chain that starts at a name is not followed.
   let chainRoot: ts.Node = node;
-  while (ts.isCallExpression(chainRoot) || ts.isPropertyAccessExpression(chainRoot) || ts.isElementAccessExpression(chainRoot)) chainRoot = ts.skipParentheses(chainRoot.expression);
+  while (ts.isCallExpression(chainRoot) || ts.isPropertyAccessExpression(chainRoot) || ts.isElementAccessExpression(chainRoot)) chainRoot = unparen(chainRoot.expression);
   const followLocals = !ts.isIdentifier(chainRoot);
   // `flows`: the value of `n` reaches the catch (awaited, returned, or the `.catch` receiver).
   const visit = (n: ts.Node, flows: boolean, inCallback: boolean): void => {
