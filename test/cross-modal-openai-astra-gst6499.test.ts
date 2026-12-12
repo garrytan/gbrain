@@ -776,18 +776,151 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       ]);
 
       // Second refresh on the SAME account: Astra-only (tiers is null, frontier_astra is present).
+      // Prior same-account tiers stay intact while frontier_astra switches to Astra.
+      const priorTiers = latestOpenAITiers();
       await refreshLatestOpenAIModels({
         env: { OPENAI_API_KEY: 'stub-key' },
         fetchImpl: fetchModelsReturning(['gpt-6.3-astra']),
         force: true,
       });
       expect(latestOpenAIFrontierAstra()).toBe('openai:gpt-6.3-astra');
-      expect(latestOpenAITiers()).toBeNull();
+      expect(latestOpenAITiers()).toEqual(priorTiers);
       expect(substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT).map(s => s.model)).toEqual([
         'google:gemini-4-neon',
         'anthropic:claude-opus-5-5',
         'openai:gpt-6.3-astra',
       ]);
+
+      // Different account returning Astra-only must NOT inherit the previous account's tiers.
+      await refreshLatestOpenAIModels({
+        env: { OPENAI_API_KEY: 'stub-key-astra-only-account' },
+        fetchImpl: fetchModelsReturning(['gpt-6.3-astra']),
+        force: true,
+      });
+      expect(latestOpenAIFrontierAstra()).toBe('openai:gpt-6.3-astra');
+      expect(latestOpenAITiers()).toBeNull();
+    });
+  });
+
+  test('Pass 3 R51 fix (outside-voice#2): pre-upgrade v1 cache without frontier_astra refreshes once, preserves opt-out and failure backoff, and distinguishes recorded null', async () => {
+    const { createHash } = await import('node:crypto');
+    const { mkdirSync } = await import('node:fs');
+    const apiKey = 'stub-upgrade-key';
+    const fp = createHash('sha256').update(`https://api.openai.com/v1|${apiKey}`).digest('hex').slice(0, 16);
+    const cacheFile = join(homeDir, '.gbrain', 'model-cache.json');
+    const nowIso = new Date().toISOString();
+    const writeLegacyCache = () => {
+      mkdirSync(join(homeDir, '.gbrain'), { recursive: true });
+      writeFileSync(
+        cacheFile,
+        JSON.stringify({
+          version: 1,
+          openai: {
+            tiers: {
+              utility: 'openai:gpt-6-luna',
+              reasoning: 'openai:gpt-6.2-sol',
+              deep: 'openai:gpt-6.2-sol',
+              subagent: 'openai:gpt-6.2-sol',
+            },
+            fetched_at: nowIso,
+            fingerprint: fp,
+          },
+          last_attempt_at: nowIso,
+          last_attempt_fingerprint: fp,
+        }),
+      );
+      _resetOpenAILatestForTests();
+    };
+
+    // 1. Legacy v1 cache (fresh TTL, no frontier_astra) on a Sol-only account must refresh once (no force!) and record null.
+    await withEnv({ GBRAIN_HOME: homeDir, GBRAIN_MODEL_DISCOVERY: undefined }, async () => {
+      writeLegacyCache();
+      expect(latestOpenAIFrontierAstra()).toBeUndefined();
+      let calls = 0;
+      const solOnlyFetch = (async () => {
+        calls++;
+        return new Response(JSON.stringify({ data: [{ id: 'gpt-6.2-sol' }, { id: 'gpt-6-luna' }] }), { status: 200 });
+      }) as unknown as typeof fetch;
+
+      await refreshLatestOpenAIModels({ env: { OPENAI_API_KEY: apiKey }, fetchImpl: solOnlyFetch });
+      expect(calls).toBe(1);
+      expect(latestOpenAIFrontierAstra()).toBeNull();
+
+      // Recorded null now hits the normal 24h TTL shortcut (no second fetch).
+      await refreshLatestOpenAIModels({ env: { OPENAI_API_KEY: apiKey }, fetchImpl: solOnlyFetch });
+      expect(calls).toBe(1);
+
+      // Panel resolves to Sol without labeling fallback as Astra.
+      configureGateway({ env: { ...THREE_PROVIDER_ENV, OPENAI_API_KEY: apiKey } });
+      const lines: string[] = [];
+      expect(
+        substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT, line => lines.push(line)).map(s => s.model),
+      ).toEqual(['google:gemini-4-neon', 'anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol']);
+      expect(lines.join('')).toContain('openai:gpt-6.2-sol');
+      expect(lines.join('')).not.toContain('gpt-6.3-astra');
+    });
+
+    // 2. Failed upgrade refresh honors normal 10m failure backoff even across process restarts.
+    await withEnv({ GBRAIN_HOME: homeDir, GBRAIN_MODEL_DISCOVERY: undefined }, async () => {
+      writeLegacyCache();
+      let failCalls = 0;
+      const offlineFetch = (async () => {
+        failCalls++;
+        throw new Error('offline');
+      }) as unknown as typeof fetch;
+
+      await refreshLatestOpenAIModels({ env: { OPENAI_API_KEY: apiKey }, fetchImpl: offlineFetch });
+      expect(failCalls).toBe(1);
+      // Fresh process simulation (module state cleared; persisted backoff stamp must suppress retry).
+      _resetOpenAILatestForTests();
+      await refreshLatestOpenAIModels({ env: { OPENAI_API_KEY: apiKey }, fetchImpl: offlineFetch });
+      expect(failCalls).toBe(1);
+      // Prior same-account tiers survive the failed refresh.
+      expect(latestOpenAITiers('deep')).toBe('openai:gpt-6.2-sol');
+    });
+
+    // 3. Discovery opt-out (GBRAIN_MODEL_DISCOVERY=off) is still honored on legacy caches.
+    await withEnv({ GBRAIN_HOME: homeDir, GBRAIN_MODEL_DISCOVERY: 'off' }, async () => {
+      writeLegacyCache();
+      let optOutCalls = 0;
+      const counting = (async () => {
+        optOutCalls++;
+        return new Response(JSON.stringify({ data: [{ id: 'gpt-6.2-sol' }] }), { status: 200 });
+      }) as unknown as typeof fetch;
+      await refreshLatestOpenAIModels({ env: { OPENAI_API_KEY: apiKey }, fetchImpl: counting });
+      expect(optOutCalls).toBe(0);
+    });
+  });
+
+  test('Pass 3 R51 fix (outside-voice#3): embedding-only or unpriced /v1/models keeps prior same-account tiers via stampAttempt instead of wiping them for 24h', async () => {
+    await withEnv({ GBRAIN_HOME: homeDir, GBRAIN_MODEL_DISCOVERY: undefined }, async () => {
+      const apiKey = 'stub-partial-key';
+      // Prime a working same-account discovery cache (gpt-5.6 tiers, Sol-era account).
+      await refreshLatestOpenAIModels({
+        env: { OPENAI_API_KEY: apiKey },
+        fetchImpl: fetchModelsReturning(['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']),
+        force: true,
+      });
+      expect(latestOpenAITiers('deep')).toBe('openai:gpt-5.6-sol');
+      expect(latestOpenAIFrontierAstra()).toBeNull();
+
+      // Partial / embedding-only refresh with neither rankable chat tiers nor gpt-6.3-astra:
+      // must keep prior same-account tiers and record attempt backoff (not wipe openai.tiers).
+      await refreshLatestOpenAIModels({
+        env: { OPENAI_API_KEY: apiKey },
+        fetchImpl: fetchModelsReturning(['text-embedding-3-small', 'text-embedding-3-large']),
+        force: true,
+      });
+      expect(latestOpenAITiers('deep')).toBe('openai:gpt-5.6-sol');
+      expect(latestOpenAIFrontierAstra()).toBeNull();
+
+      // Different account returning only embeddings must NOT inherit the previous account's tiers.
+      await refreshLatestOpenAIModels({
+        env: { OPENAI_API_KEY: 'stub-different-embed-only-key' },
+        fetchImpl: fetchModelsReturning(['text-embedding-3-small']),
+        force: true,
+      });
+      expect(latestOpenAITiers()).toBeNull();
     });
   });
 });
