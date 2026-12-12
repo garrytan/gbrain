@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1461/1638
+# covered: 1467/1644
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -155,6 +155,7 @@
 # rekey_losers_direct: 1/1
 # ontology_writes_direct: 3/3
 # sibling_reads_direct: 3/3
+# entity_resolver_reads: 6/6
 # access_diagnostics_direct: 3/3
 # search_telemetry_direct: 2/2
 # retrieval_feedback_direct: 3/3
@@ -643,7 +644,7 @@ probeTargetRows	c1a_page_delivery	yes	2	no	yes	yes	serves
 readWindowChunk	c1a_page_delivery	yes	1	no	yes	yes	serves
 countPageChunks	c1a_page_delivery	yes	1	no	yes	yes	serves
 readStoredSlugSpellings	c1a_page_delivery	yes	2	no	yes	yes	serves
-readRetirementHop	c1a_page_delivery	yes	4	no	yes	yes	serves
+readRetirementHop	c1a_page_delivery	yes	5	no	yes	yes	serves
 countPendingProjectionPages	c1a_readiness	yes	2	no	yes	yes	serves
 projectionRebuildProgress	c1a_readiness	yes	1	no	yes	yes	serves
 readProjectionReadinessGeneration	c1a_readiness	yes	1	no	yes	yes	serves
@@ -920,7 +921,13 @@ repointSupersededToKept	ontology_writes_direct	yes	2	no	yes	yes	serves
 clearOntologySlots	ontology_writes_direct	yes	2	no	yes	yes	serves
 readSiblingGroupRows	sibling_reads_direct	yes	2	no	yes	yes	serves
 readIdentitySiblingCandidates	sibling_reads_direct	yes	2	no	yes	yes	serves
-findExactSlug	sibling_reads_direct	yes	4	no	yes	yes	serves
+findExactSlug	sibling_reads_direct	yes	5	no	yes	yes	serves
+findExactBasenameCandidates	entity_resolver_reads	yes	2	no	yes	yes	serves
+readLiveSlugs	entity_resolver_reads	yes	2	no	yes	yes	serves
+readPrefixCandidates	entity_resolver_reads	yes	2	no	yes	yes	serves
+readPrefixDirs	entity_resolver_reads	yes	2	no	yes	yes	serves
+readPrefixTitleMatches	entity_resolver_reads	yes	2	no	yes	yes	serves
+findFuzzyEntityCandidates	entity_resolver_reads	yes	2	no	yes	yes	serves
 readFeedbackStatus	access_diagnostics_direct	yes	1	no	yes	yes	serves
 listAccessMemberRows	access_diagnostics_direct	yes	1	no	yes	yes	serves
 isAccessStateUnreadable	access_diagnostics_direct	yes	1	no	yes	yes	serves
@@ -1662,7 +1669,7 @@ updateSlug	sync_aliases	yes	26	no	yes	yes	serves
 rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	1	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
-resolveAliases	sync_aliases	yes	12	no	yes	yes	serves
+resolveAliases	sync_aliases	yes	13	no	yes	yes	serves
 setPageAliases	sync_aliases	yes	15	no	yes	yes	serves
 replaceDerivedAliases	sync_aliases	yes	10	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
