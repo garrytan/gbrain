@@ -4,7 +4,7 @@
  * (a refusal caught earlier excusing an unrelated failure, and a divergence row excusing any thrown error) now fail.
  */
 import { describe, expect, test } from 'bun:test';
-import { checkRustArm, recordingEngine, type RustCase, type RustTally } from './engine-parity/harness.ts';
+import { CASE_RAISED, checkRustArm, recordingEngine, type RustCase, type RustTally } from './engine-parity/harness.ts';
 import { DIVERGENCE_NORMALIZERS, readDivergences, rustMemberCapability, rustRefusal } from './engine-parity/rust-arm.ts';
 
 // A member the store serves, and one it does not (its capability is what a refusal must name). The refused member is
@@ -125,6 +125,19 @@ describe('the Rust arm check', () => {
       const t = tally();
       await checkRustArm(rustCase({ opts: { methods: [SERVED] as never, declines: [listed] }, calls, refusals, run }), t);
       expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
+    });
+
+    test('a refusal the case threw itself, or a member of a store the call handed out refused, must be listed too', async () => {
+      const own_ = rustMemberCapability(SERVED)!;
+      const thrown = Object.assign(refusal(own_), { detail: `member=a stop the case marks (why) capability=${own_} outcome=none written=nothing` });
+      await expect(checkRustArm(declined(undefined, thrown), tally())).rejects.toThrow('declines');
+      const t = tally();
+      await checkRustArm(declined([{ member: CASE_RAISED, option: 'a stop the case marks (why)' }], thrown), t);
+      expect(t).toEqual({ compared: 0, refused: 1, diverged: 0 });
+      const subStore = refusal(own_, 'nextScanSlug');
+      await expect(checkRustArm(declined(undefined, subStore), tally())).rejects.toThrow('declines');
+      await checkRustArm(declined([{ member: 'nextScanSlug', option: '(none)' }], subStore), t);
+      expect(t.refused).toBe(2);
     });
 
     test('a served member that raised the refusal is not excused by an unserved member the case also called', async () => {

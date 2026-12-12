@@ -84,17 +84,17 @@ export interface ParityCaseOpts {
    */
   requires?: EngineCapability;
   /**
-   * The options or inputs of a SERVED member that the Rust store declines, which this case reaches: on Rust the case must
-   * end on the typed refusal of exactly this option of this member (`option` is the text in the refusal's parentheses,
-   * `(option listColumnsOnly)` giving `listColumnsOnly`, or `(none)` for a refusal of the member itself). A served
-   * member's own capability excuses nothing else, and an entry the case no longer raises fails.
+   * The options or inputs of a SERVED member (or of a member of a store it hands out) that the Rust store declines, which
+   * this case reaches: on Rust the case must end on the typed refusal of exactly this option of this member (`option` is
+   * the text in the refusal's parentheses, `(option listColumnsOnly)` giving `listColumnsOnly`, or `(none)` for a refusal
+   * of the member itself). A served member's own capability excuses nothing else, and an entry the case no longer raises fails.
    */
   declines?: readonly Decline[];
   timeout?: number;
 }
 
 /** One option or input a served member declines on the Rust arm. */
-export interface Decline { member: EngineMethod; option: string }
+export interface Decline { member: string; option: string }
 
 export type ParityScenario<T> = (engine: BrainEngine, backend: ParityBackend, ctx: ParityContext) => Promise<T>;
 
@@ -331,6 +331,9 @@ export async function restrictFolder(engine: BrainEngine, backend: ParityBackend
   }
 }
 
+/** The `declines` member of a typed refusal that the case threw itself, because no engine call raised it. */
+export const CASE_RAISED = 'the case itself';
+
 /** The member call that raised each typed refusal, for refusals whose own text names no member. */
 const raisedBy = new WeakMap<object, string>();
 
@@ -339,7 +342,9 @@ function sourceOf(error: unknown): RefusalSource | null {
   const named = refusalSource(error);
   if (named !== null && named.member !== '') return named;
   const call = typeof error === 'object' && error !== null ? raisedBy.get(error) : undefined;
-  return call === undefined ? null : { member: call, option: named?.option ?? '(none)' };
+  if (call !== undefined) return { member: call, option: named?.option ?? '(none)' };
+  // A refusal no engine call raised, which the case threw itself to mark a stop it cannot reach: it must be listed under this name.
+  return named === null ? null : { member: CASE_RAISED, option: named.option };
 }
 
 /** Wrap an engine so every direct method call on the handle is recorded. */
@@ -565,7 +570,8 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   const caught = c.refusals.filter(refusedBy).length;
   // A listed decline must still be raised: an entry the case no longer reaches is stale.
   const declines = c.opts.declines ?? [];
-  const raised = (d: Decline) => c.refusals.some((r) => { const from = sourceOf(r); return from?.member === d.member && from.option === d.option; });
+  const ended = 'error' in outcome ? [outcome.error] : [];
+  const raised = (d: Decline) => [...c.refusals, ...ended].some((r) => { const from = sourceOf(r); return from?.member === d.member && from.option === d.option; });
   const stale = declines.filter((d) => !raised(d));
   const staleError = () => new Error(`[rust] "${c.name}" lists ${stale.map((d) => `${d.member} (${d.option})`).join(', ')} in \`declines\`, but the case no longer raises that refusal; remove the entry`);
 
@@ -575,7 +581,8 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
     // A refusal of any other member is excused by the capability of a member the case called that Rust does not serve,
     // or by the `requires` it declared.
     const from = sourceOf(outcome.error);
-    const servedMember = from !== null && rustMemberCapability(from.member) !== null && rustRefusal(from.member) === null;
+    // A member the Rust store does not serve may refuse; whatever else refused (a served member, or a member of a store it handed out) must be listed.
+    const servedMember = from !== null && rustRefusal(from.member) === null;
     const unserved = new Set(reached.filter((m) => rustRefusal(m) !== null).map((m) => rustMemberCapability(m)).filter((x): x is string => x !== null));
     if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) unserved.add(c.opts.requires);
     const listed = from !== null && declines.some((d) => d.member === from.member && d.option === from.option);
