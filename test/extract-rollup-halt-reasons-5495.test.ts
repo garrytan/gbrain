@@ -196,6 +196,13 @@ test('extract_atoms records a credentials abort as provider_auth; an extract_fac
     },
     // The guest-source read moved off executeRaw onto the typed listGuestSourceIds; the raw stub answered it with no rows.
     async listGuestSourceIds() { return []; },
+    // The legacy-pending count moved off executeRaw onto the typed countLegacyFactsPending; the raw stub answered it with the one row `{ n: '3' }`, so the typed stub does too.
+    async countLegacyFactsPending() { return [{ n: '3' }]; },
+    // The other cycle reads this run makes were raw statements the stub answered with no rows; their typed members answer none too.
+    async listOntologyObservationSlugs() { return []; },
+    async listDeletedPageSlugsWithActiveFacts() { return []; },
+    async listHeldMoveRows() { return []; },
+    async listStruckHeldRows() { return []; },
     async getAllSlugs() { return []; }, async getPage() { return null; },
     async deleteFactsForPage() { return { deleted: 0 }; }, async insertFacts() { return { inserted: 0, ids: [], warnings: [], deleted: 0 }; },
     async transaction<T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> { return fn(stub); },
