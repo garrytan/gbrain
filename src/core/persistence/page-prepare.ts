@@ -1,5 +1,5 @@
 import { hiddenSourceSlugs } from '../timeline-source-blocks.ts';
-import { storedWriterCannotRead } from './page-visibility.ts';
+import { previewReadsHeldRows, replyCannotRead, replyReadsAsMember } from './page-reply-policy.ts';
 import { preservePageHiddenContent } from './preserve-page-hidden-content.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
@@ -1485,11 +1485,10 @@ async function editLockedPage(engine: BrainEngine, row: WriteRequest, snapshot: 
     `Page ${row.slug} does not exist in source ${row.source_id} or is deleted, so the edit changed nothing. If it is soft-deleted, restore it with restore_page; otherwise write it whole with put_page.`,
     pageFix(row.source_id, row.slug));
   // GST-2891: an enforced member's edit (keep_hidden_rows) read the page as a remote caller does, so its diff shows that view.
-  const remoteView = row.authority.remote || row.intent?.keep_hidden_rows === true;
-  const omitRows = row.intent?.keep_hidden_rows !== true && await storedWriterReadsHeld(engine, row.authority) ? undefined
+  const remoteView = replyReadsAsMember(row) || row.intent?.keep_hidden_rows === true;
+  const omitRows = row.intent?.keep_hidden_rows !== true && (previewReadsHeldRows(row) || await storedWriterReadsHeld(engine, row.authority)) ? undefined
     : (await loadFenceChunkOverlay(engine, { sourceId: row.source_id, slug: row.slug, ...fenceBody(snapshot.page) }, { hideHeld: true }))?.held;
-  const hiddenSources = remoteView ? await hiddenSourceSlugs(engine, row.source_id, Object.values(fenceBody(snapshot.page)),
-    at => storedWriterCannotRead(engine, row.authority, row.source_id, at, row.authority.ownerReads ?? !!row.authority.ownerWrite)) : undefined;
+  const hiddenSources = remoteView ? await hiddenSourceSlugs(engine, row.source_id, Object.values(fenceBody(snapshot.page)), at => replyCannotRead(engine, row, at)) : undefined;
   const target = parseEditTarget(row.intent);
   return target.kind === 'edits'
     ? applyPageEdits(snapshot.page, snapshot.tags, remoteView, target.edits, target.within, omitRows, undefined, hiddenSources)
