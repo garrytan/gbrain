@@ -282,7 +282,7 @@ export async function graduationFenceStatus(engine: BrainEngine): Promise<FenceS
   const rows = await engine.executeRaw<{ relname: string; tgenabled: string | null }>(
     `SELECT c.relname, t.tgenabled::text AS tgenabled FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
      LEFT JOIN pg_trigger t ON t.tgrelid = c.oid AND t.tgname = '${GRADUATION_FENCE_TRIGGER}'
-     WHERE n.nspname = current_schema() AND c.relkind IN ('r','p') AND NOT c.relispartition ORDER BY c.relname COLLATE "C"`);
+     WHERE n.nspname = current_schema() AND c.relkind IN ('r','p') ORDER BY c.relname COLLATE "C"`);
   const unfenced = rows.filter(r => r.tgenabled !== 'A').map(r => r.relname);
   return { tables: rows.length, fenced: rows.length - unfenced.length, unfenced };
 }

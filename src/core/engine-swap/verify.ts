@@ -14,6 +14,7 @@ import type { ProbeRecord } from '../../shadow/follow-status.ts';
 import { hasFingerprintFunctions, probeOnPrimary } from '../../shadow/fingerprints.ts';
 import type { ReadSource } from '../../shadow/read-pool.ts';
 import { Reconciler } from '../../shadow/reconcile.ts';
+import { primaryTables } from '../../shadow/seed-gaps.ts';
 import { relationRead } from '../../shadow/seed.ts';
 import type { SwapRecord } from '../../commands/engine-swap-world/record.ts';
 import { gapSummary, recountSeedGaps, seedPlanDigest } from './seed-gap-recheck.ts';
@@ -118,6 +119,27 @@ export interface VerifyDeps {
   seedPlanDigest?: string;
 }
 
+/**
+ * The full-relation digests of every planned relation the primary has, compared with the Rust store's. The primary's
+ * relations are its logical tables (an ordinary table or a partitioned parent, never a leaf: the parent's digest covers
+ * its leaves' rows, as the seed reads them), the same inventory the seed's gap count uses (shadow/seed-gaps.ts). A
+ * planned relation an older primary lacks is skipped.
+ */
+export async function compareRelationDigests(d: Pick<VerifyDeps, 'reads' | 'rpc'>, plan: SeedPlan): Promise<NonNullable<SwapRecord['verify']>['digests']> {
+  const tables = new Set(await d.reads.read(async (_, query) => primaryTables(query)));
+  const digests: NonNullable<SwapRecord['verify']>['digests'] = [];
+  for (const rp of plan.relations) {
+    if (!tables.has(rp.relation)) continue;
+    const ours = await primaryRelationDigest(d.reads, rp.relation, rp.key);
+    const theirs = await d.rpc<SeedIntervalDigest>('relationDigest', { relation: rp.relation, lo: null, hi: null }, 120_000);
+    digests.push({ relation: rp.relation, rows: ours.rows, primary: ours.digest, rust: theirs.digest });
+    if (theirs.rows !== ours.rows || theirs.digest !== ours.digest) {
+      throw new SwapVerifyError('digest_mismatch', `${rp.relation}: ${ours.rows} row(s) on the primary, ${theirs.rows} in the Rust store, and the digests differ`);
+    }
+  }
+  return digests;
+}
+
 /** Runs state 3. Throws `SwapVerifyError` when the engines cannot be shown equal; the fence stays either way. */
 export async function verifyEngines(d: VerifyDeps): Promise<NonNullable<SwapRecord['verify']>> {
   const plan = await d.rpc<SeedPlan>('seedPlan', {}, 30_000);
@@ -145,17 +167,7 @@ export async function verifyEngines(d: VerifyDeps): Promise<NonNullable<SwapReco
   const checked = await d.rpc<Array<{ ok: boolean }>>('allocatorCheck', { primaryMax: floors }, 60_000);
   if (!checked.every(c => c.ok)) throw new SwapVerifyError('verification_incomplete', 'the allocator check did not pass');
   const probe: 'pass' | 'fail' | 'not_run' = await checkFingerprints(d.reads, d.rpc);
-  const tables = new Set(await d.reads.read(async (_, query) => (await query(`SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind = 'r'`)).map(r => String(r.name))));
-  const digests: NonNullable<SwapRecord['verify']>['digests'] = [];
-  for (const rp of plan.relations) {
-    if (!tables.has(rp.relation)) continue;
-    const ours = await primaryRelationDigest(d.reads, rp.relation, rp.key);
-    const theirs = await d.rpc<SeedIntervalDigest>('relationDigest', { relation: rp.relation, lo: null, hi: null }, 120_000);
-    digests.push({ relation: rp.relation, rows: ours.rows, primary: ours.digest, rust: theirs.digest });
-    if (theirs.rows !== ours.rows || theirs.digest !== ours.digest) {
-      throw new SwapVerifyError('digest_mismatch', `${rp.relation}: ${ours.rows} row(s) on the primary, ${theirs.rows} in the Rust store, and the digests differ`);
-    }
-  }
+  const digests = await compareRelationDigests(d, plan);
   return {
     passes: [first, second].map(p => ({ id: p.id, repaired_rows: p.repaired_rows, error: p.error ?? null })),
     digests,
