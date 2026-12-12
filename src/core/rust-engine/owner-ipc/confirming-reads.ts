@@ -897,6 +897,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   moveFactClaimDates: 'operator inspection required',
   detachFenceRowFacts: 'operator inspection required',
   recordNotifierSyncerHost: 'readNotifierStatusRows for that source',
+  claimNotifierLease: 'nothing: a claim that already won is renewed by the same owner with the same fence, so running it again takes no other lease',
   pruneSatisfiedWantedMarkers: 'readNotifierStatusRows for that source',
   advanceEffectRow: 'readRequestEffects for that request',
   retryEffectRow: 'readRequestEffects for that request',

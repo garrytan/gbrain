@@ -103,4 +103,6 @@ export interface Part5FacadeMembers {
   pruneSatisfiedWantedMarkers(sourceIds: string[]): Promise<void>;
   /** Records the host that advanced a classic source's last_commit; writes nothing when it did not change or the source does not exist. */
   recordNotifierSyncerHost(sourceId: string, hostId: string): Promise<void>;
+  /** Claims or renews the host's notifier lease: the fencing token when the caller owns it, else the current holder. */
+  claimNotifierLease(l: import('../engine-sql/notifier.ts').NotifierLeaseClaimInput): Promise<import('../engine-sql/notifier.ts').NotifierLeaseClaim>;
 }

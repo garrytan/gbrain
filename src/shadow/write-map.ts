@@ -596,7 +596,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'writeSyncPassRow',
   'writerReleaseStore',
 
-  'acquirePeoplePromotionLease', 'admitJob', 'advanceEffectRow', 'insertPeoplePromotionReceipt', 'parkEffectRow', 'patchPeoplePromotionReceipt', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost', 'releasePeoplePromotionLease', 'requeueEffectRow', 'retryBusyEffectRow', 'retryEffectRow', 'settleNoopEmbeddingRows',
+  'acquirePeoplePromotionLease', 'admitJob', 'advanceEffectRow', 'claimNotifierLease', 'insertPeoplePromotionReceipt', 'parkEffectRow', 'patchPeoplePromotionReceipt', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost', 'releasePeoplePromotionLease', 'requeueEffectRow', 'retryBusyEffectRow', 'retryEffectRow', 'settleNoopEmbeddingRows',
 ]);
 
 export function memberKind(name: string): MemberKind {

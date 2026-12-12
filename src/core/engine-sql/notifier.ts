@@ -94,6 +94,37 @@ export async function readNotifierStatusRows(exec: LegacyUnscopedRead, sourceIds
   return rows.map(toNotifierStatusRow);
 }
 
+/** The host's lease row as a lost claim sees it. */
+export interface NotifierLeaseHolder { owner_id: string; fence: number; resident_kind: string; pid: number | null; expires_at: string; live: boolean }
+
+/** `claimNotifierLease(l)`: the resident's host, owner token, kind, pid and lease length in milliseconds. */
+export interface NotifierLeaseClaimInput { hostId: string; ownerId: string; kind: string; pid: number; leaseMs: number }
+
+/** The fencing token when the caller owns the lease, else the current holder (null when the row went away). */
+export type NotifierLeaseClaim = { owner: true; fence: number } | { owner: false; holder: NotifierLeaseHolder | null };
+
+/** Claims or renews the host's notifier lease: the fencing token when this resident owns it, else the current holder. */
+export async function claimNotifierLease(exec: RawExec, l: NotifierLeaseClaimInput): Promise<NotifierLeaseClaim> {
+  const [won] = await exec.executeRaw<{ fence: unknown }>(
+    `INSERT INTO sync_notifier_leases (host_id, owner_id, fence, resident_kind, pid, renewed_at, expires_at)
+     VALUES ($1, $2, 1, $3, $4, now(), now() + $5::int * interval '1 millisecond')
+     ON CONFLICT (host_id) DO UPDATE SET owner_id = EXCLUDED.owner_id, resident_kind = EXCLUDED.resident_kind, pid = EXCLUDED.pid,
+       fence = sync_notifier_leases.fence + CASE WHEN sync_notifier_leases.owner_id = EXCLUDED.owner_id THEN 0 ELSE 1 END,
+       renewed_at = now(), expires_at = EXCLUDED.expires_at
+     WHERE sync_notifier_leases.owner_id = EXCLUDED.owner_id OR sync_notifier_leases.expires_at <= now()
+     RETURNING fence`, [l.hostId, l.ownerId, l.kind, l.pid, Math.max(1, Math.round(l.leaseMs))]);
+  if (won) return { owner: true, fence: num(won.fence) };
+  return { owner: false, holder: await readNotifierLease(exec, l.hostId) };
+}
+
+/** The host's lease row, or null when it has none. */
+export async function readNotifierLease(exec: RawExec, hostId: string): Promise<NotifierLeaseHolder | null> {
+  const [row] = await exec.executeRaw<Record<string, unknown>>(
+    'SELECT owner_id, fence, resident_kind, pid, expires_at, expires_at > now() AS live FROM sync_notifier_leases WHERE host_id = $1', [hostId]);
+  return row ? { owner_id: String(row.owner_id), fence: num(row.fence), resident_kind: String(row.resident_kind),
+    pid: optNum(row.pid), expires_at: iso(row.expires_at)!, live: row.live === true || row.live === 't' } : null;
+}
+
 /** Records the host that advanced a classic source's last_commit; writes nothing when it did not change or the source does not exist. */
 export async function recordNotifierSyncerHost(exec: RawExec, sourceId: string, hostId: string): Promise<void> {
   await exec.executeRaw(
