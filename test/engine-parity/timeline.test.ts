@@ -84,6 +84,15 @@ async function castDates(engine: BrainEngine, backend: string, slug: string, cas
     const add = await run(() => engine.addTimelineEntry(slug, { date: c.text, summary: `text ${i}` }));
     const read = await run(() => engine.readNewestTimelineEntryId('default', slug, c.text, 'nothing'));
     answers.set(`text ${i}`, { add, read });
+    // A lookup of the entry that was just written, with its real summary: the same text must find it (the cast reads the lookup's
+    // date as it read the write's), so a regression that makes a noncanonical date accepted but never found is caught. The probe above
+    // asks for an absent summary and so can only tell accepted from refused.
+    if (add === 'written' && read === 'written') {
+      const id = await engine.readNewestTimelineEntryId('default', slug, c.text, `text ${i}`);
+      expect({ text: c.text, found: typeof id === 'number' && Number.isInteger(id) && id > 0 }).toEqual({ text: c.text, found: true });
+      // The absent summary still finds nothing.
+      expect({ text: c.text, absent: await engine.readNewestTimelineEntryId('default', slug, c.text, 'nothing') }).toEqual({ text: c.text, absent: null });
+    }
     const want = c.kind === 'written' ? 'written' : 'refused';
     if (backend !== 'postgres') expect({ text: c.text, add, read }).toEqual({ text: c.text, add: want, read: want });
     if (c.driver === 'unchanged') compared[JSON.stringify(c.text)] = `${add} ${read}`;
