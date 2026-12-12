@@ -530,6 +530,58 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
   }, 180_000);
 
+  // Soft deletes across the swap and back, against the real Rust store (the failback unit tests use a PGLite stand-in for it).
+  const failbackDepsOf = (w: World): Parameters<typeof planFailback>[0] => ({
+    primary: w.primary, rust: w.rig.rust, recordPath: w.deps.recordPath, brainKey: 'pglite-test', runDir: join(w.home, '.gbrain', 'engine-swap', 'pglite-test'),
+    writers: async () => null,
+    prober: async () => ({ effective_engine: 'pglite', database_path: w.dbPath, ok: true }),
+  });
+  const gone = { sourceId: 'default', includeDeleted: true };
+
+  test('a page soft-deleted on the primary before the swap is held by the Rust store as a soft delete', async () => {
+    const w = await open({}, async primary => {
+      await primary.putPage('notes/late-example', { type: 'note', title: 'Late', compiled_truth: 'Removed before the swap.', timeline: '' });
+      await primary.softDeletePage('notes/late-example', { sourceId: 'default' });
+    });
+    const before = (await w.primary.getPage('notes/late-example', gone))!.deleted_at;
+    expect(before).toBeTruthy();
+    const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
+    expect(done.state).toBe('succeeded');
+    expect(await w.rig.rust.getAllSlugs({ sourceId: 'default' })).toContain('notes/late-example');
+    const row = await w.rig.rust.getPage('notes/late-example', gone);
+    expect(row).not.toBeNull();
+    expect(new Date(row!.deleted_at as never).getTime()).toBe(new Date(before as never).getTime());
+    expect(await w.rig.rust.getPage('notes/late-example', { sourceId: 'default' })).toBeNull();
+  }, 180_000);
+
+  test('swap, soft-delete on the Rust engine, failback: the old primary holds the row with deleted_at and restore_page works; a page that exists on Rust only as a soft delete is carried', async () => {
+    const w = await open({}, async primary => { await primary.putPage('notes/late-example', { type: 'note', title: 'Late', compiled_truth: 'Removed on the Rust engine.', timeline: '' }); });
+    const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
+    expect(done.state).toBe('succeeded');
+    const rust = w.rig.rust;
+    await rust.softDeletePage('notes/late-example', { sourceId: 'default' });
+    await rust.putPage('notes/made-then-deleted', { type: 'note', title: 'Made then deleted', compiled_truth: 'Made and removed on the Rust engine.', timeline: '' });
+    await rust.softDeletePage('notes/made-then-deleted', { sourceId: 'default' });
+    const stamp = (await rust.getPage('notes/late-example', gone))!.deleted_at;
+    const stampNew = (await rust.getPage('notes/made-then-deleted', gone))!.deleted_at;
+    expect(stamp).toBeTruthy();
+    expect(stampNew).toBeTruthy();
+    expect(await w.primary.getPage('notes/made-then-deleted', gone)).toBeNull();
+    const failback = failbackDepsOf(w);
+    const plan = await inHome(w, () => planFailback(failback));
+    const back = await inHome(w, () => runFailback(failback, plan.plan_hash));
+    expect(back.failback!.state).toBe('succeeded');
+    expect((await verifyFailback(rust, w.primary)).mismatches).toEqual([]);
+    for (const [slug, at] of [['notes/late-example', stamp], ['notes/made-then-deleted', stampNew]] as const) {
+      const row = await w.primary.getPage(slug, gone);
+      expect(row).not.toBeNull();
+      expect(new Date(row!.deleted_at as never).getTime()).toBe(new Date(at as never).getTime());
+      expect(await w.primary.getPage(slug, { sourceId: 'default' })).toBeNull();
+      expect(await w.primary.restorePage(slug, { sourceId: 'default' })).toBe(true);
+      expect(await w.primary.getPage(slug, { sourceId: 'default' })).not.toBeNull();
+    }
+  }, 180_000);
+
   // Waiting on the Rust engine serving managed storage (master holds managed_persistence back, store-capabilities.ts): the donor's
   // managed-swap refusals (switch off, seed plan without the managed-mode tables, resume at fenced or verified, legacy fenced
   // records) only apply once it does. The plan's own managed refusal (`unserved`) stays covered by test/engine-swap-managed-storage.test.ts.
