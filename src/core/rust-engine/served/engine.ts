@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import type { BrainEngine, TransactionOptions } from '../../engine.ts';
 import type { EngineConfig } from '../../types.ts';
 import { opError } from '../../ops/contract.ts';
+import { transactionAborted } from '../../postgres-engine/transaction-abort.ts';
 import { installOwnerClient, missingOnRustOwner } from '../owner-ipc/client.ts';
 import { innermostNestedChild, insideNestedCallback, refusedNestedCall, runInNestedCallback, type NestedScope } from '../nested-callback.ts';
 import { NESTED_OPENING_MEMBERS } from '../clone-calls.ts';
@@ -200,7 +201,8 @@ const rollbackFailures = new WeakSet<object>();
 async function runTransactionOnce<T>(engine: object, connection: ServedConnection, fn: (tx: BrainEngine) => Promise<T>,
   opts: TransactionOptions | undefined, parent?: string, parentHeld: HeldPageKeys | null = null,
   rerun?: { rerunOf?: string; begun: { begun?: string } }): Promise<T> {
-  if (opts?.signal?.aborted) throw opError('cancelled', 'The transaction was cancelled before it began; nothing was written.', 'Retry the transaction.', { detail: 'member=transaction via=served' });
+  // As PGLite and Postgres end it (postgres-engine/transaction-abort.ts): an AbortError, before anything begins.
+  if (opts?.signal?.aborted) throw transactionAborted(opts.signal);
   // As PGLite and Postgres refuse it (page-state/transactions.ts `openNested`): a nested transaction opened through an
   // enclosing handle from inside a nested callback would be held by the server until that nested transaction ends, which
   // waits for this callback (a deadlock); routed to the innermost one instead, its keys would be recorded on this handle.
@@ -222,6 +224,16 @@ async function runTransactionOnce<T>(engine: object, connection: ServedConnectio
       if (!rolledBackLost(rollback)) { const failure = rollbackFailure(rollback, error); if (failure && typeof failure === 'object') rollbackFailures.add(failure); throw failure; }
     }
     throw error;
+  }
+  // An abort while the callback ran rolls the transaction back, as Postgres does: nothing commits after a cancel. A rollback
+  // the server could not finish rides on the abort as its cause (an AbortError is never run again).
+  if (opts?.signal?.aborted) {
+    if (scope) scope.ended = scope.rolledBack = true;
+    let failure: unknown;
+    try { await connection.txn('rollback', { txn: ref }); } catch (rollback) {
+      if (!rolledBackLost(rollback)) failure = rollbackFailure(rollback, undefined);
+    }
+    throw transactionAborted(opts.signal, failure);
   }
   if (scope) scope.ended = true;
   const committedAt = await connection.txn('commit', { txn: ref });
