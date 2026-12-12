@@ -361,7 +361,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pg-integer.ts", "be5be17578e0a05c539bf3e831b13addef194b5702c3af069c5b9461f516a38e"],
 
-  ["store-members/pool-pairs.ts", "d268467581c5d604b57ca33dc91b7b981cc9f0b8aa6fe71c5004ef6ef156de3c"],
+  ["store-members/pool-pairs.ts", "960b50d395db7d09042241872c51d6403a846fd5b6d4a4aba47f3c97d68a2db9"],
 
   ["store-members/private-provenance.ts", "bb0f90db42b130e353f6dfa5743a78e182721fa64438dc8f0742c21e8897d1bd"],
 

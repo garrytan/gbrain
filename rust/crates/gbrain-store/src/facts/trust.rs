@@ -384,7 +384,12 @@ impl Store {
         Ok(ranked
             .iter()
             .take(limit)
-            .map(|(_, _, row)| pool_row(row, similarity(row, &target)))
+            .map(|(_, _, row)| {
+                // The relevance arms also select the slot's `value` (a slot reader closes slots on it).
+                let mut out = pool_row(row, similarity(row, &target));
+                out["value"] = json!(row.value);
+                out
+            })
             .collect())
     }
 
