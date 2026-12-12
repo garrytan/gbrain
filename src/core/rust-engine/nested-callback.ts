@@ -21,8 +21,12 @@ export function insideNestedCallback(parent: unknown): boolean {
   return insideNested.getStore()?.some((entry) => entry.parent === parent) ?? false;
 }
 
-/** The innermost nested transaction's ref the running code is inside the callback of, when it is inside one opened on `parent`. */
+/**
+ * The innermost nested transaction the running code is inside the callback of on `parent`'s own chain (parent, its nested
+ * child, that child's nested child ...), walked outermost first; another engine's or transaction's entries do not count.
+ */
 export function innermostNestedChild(parent: unknown): unknown {
-  const store = insideNested.getStore();
-  return store?.some((entry) => entry.parent === parent) ? store[0]!.child : undefined;
+  let cur = parent;
+  for (const entry of [...(insideNested.getStore() ?? [])].reverse()) if (entry.parent === cur && entry.child !== undefined) cur = entry.child;
+  return cur === parent ? undefined : cur;
 }
