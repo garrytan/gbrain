@@ -201,6 +201,7 @@
     "check:engine-sql-dynamic": "bun scripts/check-engine-sql-dynamic.ts",
     "check:migration-projection": "bun scripts/check-migration-projection.ts",
     "check:remote-privacy-reads": "bun scripts/check-remote-privacy-reads.ts",
+    "check:remote-flag-reads": "bun scripts/check-remote-flag-reads.ts",
     "check:engine-sql-brands": "bun scripts/check-engine-sql-brands.ts",
     "check:sync-run-state": "bun scripts/check-sync-run-state.ts",
     "check:schema-migrations": "bash scripts/check-schema-migrations-fresh.sh",

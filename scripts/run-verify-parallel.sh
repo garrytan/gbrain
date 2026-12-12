@@ -244,6 +244,9 @@ CHECKS=(
   "check:migration-projection"
   # GBRA-218: the remote-privacy relaxations are read only in private-visibility.ts.
   "check:remote-privacy-reads"
+  # A local `--as <member>` preview runs handlers with ctx.remote === false, so ctx.remote reads in
+  # src/core/ops and verbs only shrink; baseline scripts/remote-flag-reads-baseline.tsv.
+  "check:remote-flag-reads"
   # EO4 (refactor wave 1): RLS read brands stay unforgeable; brand factories
   # importable only from their allowlists (never src/core/ops/**).
   "check:engine-sql-brands"

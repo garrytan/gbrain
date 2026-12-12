@@ -342,6 +342,32 @@ change; rows are keyed by metric, so rules never share counts.
 a page body as one string has a row in `scripts/page-body-readers-baseline.tsv`
 naming what it must become; rows only shrink. Rules: the script's header.
 
+### Remote flag reads
+
+`bun run check:remote-flag-reads` (in verify, next to
+`check:remote-privacy-reads`): every `ctx.remote` / `ctx?.remote` occurrence,
+in code and in comments, under `src/core/ops/`, `src/core/verbs.ts` and
+`src/core/verbs/`, counted per (file, enclosing function or op name), has a row
+in `scripts/remote-flag-reads-baseline.tsv` (`path`, unit, count, class, note;
+byte-sorted, no line numbers). A local `gbrain <op> --as <member>` preview runs
+handlers with `ctx.remote === false`, so a read-visibility decision keyed on
+`ctx.remote` leaks to the preview; visibility is decided with
+`appliesHiddenCitationPolicy(ctx)`, `worldOnlyFacts(...)` or
+`readerSourceScope(ctx)`. Classes: `WRITE-TRUST`, `TRANSPORT`, and `OPEN` (a
+read-visibility row still to be converted). The list only shrinks:
+
+- a unit with more reads than its row, or no row, fails (new read);
+- a row above the unit's current count fails as stale (`--prune` lowers it);
+- the rows may not sum above the pinned `# ceiling: N` in the file header, and
+  the ceiling may not sit above the sum, so adding a row cannot pass.
+
+`--write` regenerates the file from the tree (surviving keys keep class and
+note, new keys are `OPEN` with note `TODO`) and refuses when the new total is
+above the ceiling. `--raise-ceiling` overrides that refusal; reviewers must
+reject any change that raises the ceiling or a count. Other spellings
+(`opts.remote`, a destructured `remote`) are not counted. Rules and unit
+naming: the script's header.
+
 ### Engine-sql dynamic SQL
 
 `scripts/check-engine-sql-dynamic.ts` (`bun run check:engine-sql-dynamic`, in
