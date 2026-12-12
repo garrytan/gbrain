@@ -29,9 +29,9 @@ import { storedWriteSlug } from '../persistence/legacy-slug-put.ts';
 import { spellingKeys } from '../slug-spelling-key.ts';
 import type { Page } from '../types.ts';
 import { opError, type Operation } from './contract.ts';
-import { federatedSearchScope, parseSourceIdParam, sourceScopeOpts } from './context.ts';
+import { federatedSearchScope, parseSourceIdParam, readerExcludePrivate, sourceScopeOpts } from './context.ts';
 import { readFix } from './op-fix.ts';
-import { isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { isPrivatePageForCaller } from '../search/private-visibility.ts';
 import { inspectSlugLineAnchor } from '../line-anchors.ts';
 
 export const SLUG_PARAMS: Readonly<Record<string, readonly string[]>> = {
@@ -225,7 +225,7 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
   const order = distinct([raw, lowered, normalized]);
   try {
     const scope = readScope(ctx, op, params);
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const excludePrivate = await readerExcludePrivate(ctx);
     if (PREFIX_READS.has(op)) {
       const held: string[] = [];
       for (const slugPrefix of order) {

@@ -18,7 +18,7 @@
  */
 import type { Operation, OperationContext } from './contract.ts';
 import { invalidParam } from './op-fix.ts';
-import { assertExplicitSourceLive, federatedSearchScope, parseSourceIdParam } from './context.ts';
+import { assertExplicitSourceLive, federatedSearchScope, parseSourceIdParam, readerExcludePrivate } from './context.ts';
 import { foldNonDecomposingLatin } from '../latin-fold.ts';
 import { normalizeAlias, normalizeAliasList } from '../search/alias-normalize.ts';
 import { slugify } from '../entities/resolve.ts';
@@ -147,8 +147,8 @@ const whois: Operation = {
     const resolution = params.types
       ? { status: 'explicit' as const, filter: { types: params.types, per_source: [] } }
       : await resolveEntityTypes(ctx.engine, sourceIds);
-    const { resolveExcludePrivatePages, appliesHiddenCitationPolicy } = await import('../search/private-visibility.ts');
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const { appliesHiddenCitationPolicy } = await import('../search/private-visibility.ts');
+    const excludePrivate = await readerExcludePrivate(ctx);
     const rows = await ctx.engine.listExactIdentityCandidates({
       probes: probesFor(params.raw, params.query),
       sourceIds,

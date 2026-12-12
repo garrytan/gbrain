@@ -206,7 +206,7 @@ const known_names: Operation = {
     const granted = ctx.auth?.allowedSources;
     // A remote default read with no deliberate source grant (a local stdio connection, a legacy token) covers only the
     // sources it may read by default; a pin adds the sources its binding admits for explicit reads.
-    const ambient = ctx.remote !== false && sourceIdParam === ALL_SOURCES && granted === undefined && (ctx.auth === undefined || ctx.auth.hasSourceGrant === false);
+    const ambient = appliesHiddenCitationPolicy(ctx) && sourceIdParam === ALL_SOURCES && granted === undefined && (ctx.auth === undefined || ctx.auth.hasSourceGrant === false);
     const binding = ambient ? ctx.explicitReadBinding : undefined;
     const scope = binding ? { sourceIds: [...new Set([binding.sourceId, ...binding.sourceIds])].sort(codePointCompare) }
       : requested.sourceId === undefined && requested.sourceIds === undefined && granted !== undefined && granted.length > 0 ? { sourceIds: granted } : requested;
@@ -216,7 +216,7 @@ const known_names: Operation = {
       : (await ctx.engine.listAllSources()).map(r => r.id).sort(codePointCompare));
     const scopeKey = scope.sourceIds ? [...scope.sourceIds].sort(codePointCompare) : scope.sourceId !== undefined ? [scope.sourceId] : ['*'];
     const eligibility = await resolveReadEligibility(ctx);
-    const policy = { ...(ctx.remote === false && !ctx.applyRemoteReadPolicy ? {} : await readPolicyOpts(ctx, scope)),
+    const policy = { ...(appliesHiddenCitationPolicy(ctx) ? await readPolicyOpts(ctx, scope) : {}),
       ...(eligibility.floor ? { minTrust: eligibility.floor } : {}), ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) };
     // A source outside that default read that holds pages this caller could read might hold anyone, so the read refuses
     // rather than answer for part of the brain. Pages the caller cannot read never count, so the refusal reveals nothing hidden.
@@ -247,7 +247,7 @@ const known_names: Operation = {
     const people = canonicalPeople(rows);
     // An unscoped remote connection whose readable sources hold nothing while other sources hold pages gets the
     // existing sources_not_readable refusal, never an empty list that reads as "no one to hide".
-    if (people.length === 0 && ctx.remote !== false) await assertUnscopedReadReachesPages('known_names', p, ctx);
+    if (people.length === 0 && appliesHiddenCitationPolicy(ctx)) await assertUnscopedReadReachesPages('known_names', p, ctx);
     const digest = knownNamesDigest(brainScope, people);
     const head = { schema: KNOWN_NAMES_SCHEMA, brain_scope: brainScope, digest, total_people: people.length };
 

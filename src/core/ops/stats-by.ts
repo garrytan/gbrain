@@ -18,6 +18,7 @@ import { loadActivePackBestEffort } from '../schema-pack/best-effort.ts';
 import { resolveDateBoundary } from '../search/date-bounds.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { readPolicyOpts } from './context.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { invalidParam } from './op-fix.ts';
 
 export const STATS_BY_PARAMS: Record<string, ParamDef> = {
@@ -62,7 +63,7 @@ export async function statsBy(
 
 /** The read policy page counts apply: none for a trusted local caller, else the caller's `readPolicyOpts` policy. */
 async function countReadPolicy(ctx: OperationContext, scope: { sourceId?: string; sourceIds?: string[] }): Promise<UntrustedReadPolicy | undefined> {
-  const policy = ctx.remote === false && !ctx.applyRemoteReadPolicy ? undefined : await readPolicyOpts(ctx, scope);
+  const policy = appliesHiddenCitationPolicy(ctx) ? await readPolicyOpts(ctx, scope) : undefined;
   return policy && { excludePrivate: policy.excludePrivate, minTrust: policy.minTrust, suppressFlagged: policy.suppressFlagged };
 }
 
