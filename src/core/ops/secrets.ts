@@ -11,6 +11,7 @@
  */
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import type { Occurrence } from '../secret-store/store.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 
 /** The read that shows a place's field to this caller: the op and its params, by the field's store. */
 function readOf(o: Occurrence & { slug: string }): [string, Record<string, unknown>] {
@@ -77,7 +78,8 @@ const reveal_secret: Operation = {
     const { entryRow, markerOf, occurrencesOf, reveal } = await import('../secret-store/store.ts');
     let actor = 'local-cli';
     let places: Occurrence[] | null = null;
-    if (ctx.remote !== false) {
+    // A `--as <member>` preview is held to the member's grant and readable places too (it has no auth, so it fails closed).
+    if (appliesHiddenCitationPolicy(ctx)) {
       const allowed = ctx.auth?.allowedOperations;
       if (!Array.isArray(allowed) || !allowed.includes('reveal_secret')) {
         throw opError('secret_reveal_forbidden', 'This connection is not allowed to read originals from the secret store.',
