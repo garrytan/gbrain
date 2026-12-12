@@ -811,7 +811,8 @@ its floor from `latest-stable`, `stable`, and the target distribution branch's
 published version (`codex-plugin` or `$TEMPLATE_REPO:main`), so a missing or
 rolled-back `latest-stable` tag still cannot let an older repair overwrite newer
 distribution branches. Same-version retries and newer releases can proceed; API
-errors or unreadable versions fail closed. GitHub Actions re-runs (including
+errors, unreadable versions, or a commit-subject vs manifest/stamp mismatch on a
+destination branch fail closed (repair the branch head before retrying). GitHub Actions re-runs (including
 failed-jobs-only re-runs) execute the workflow revision from the original
 release commit, so releases cut before this guard landed still run the older
 unconditional pushes and must be repaired with an asset-only `gh release upload`

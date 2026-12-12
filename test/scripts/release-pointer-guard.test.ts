@@ -230,6 +230,23 @@ function buildGhStub(): string {
     "    process.stdout.write(JSON.stringify({ sha: commitMatch[1], parents: c.firstParent ? [{ sha: c.firstParent }] : [] }) + '\\n');",
     "    process.exit(0);",
     "  }",
+    "  const destFileMatch = /^repos\\/([^/]+\\/[^/]+)\\/contents\\/(\\.codex-plugin\\/plugin\\.json|README\\.md)\\?ref=([0-9a-f]{40})$/.exec(endpoint);",
+    "  if (destFileMatch) {",
+    "    const repoName = destFileMatch[1]!;",
+    "    const filePath = destFileMatch[2]!;",
+    "    const sha = destFileMatch[3]!;",
+    "    if (repoName === '" + SYNTH_TEMPLATE_REPO + "' && filePath === 'README.md' && sha === '7777777777777777777777777777777777777777' && state.remoteRefs.templateMain) {",
+    "      const body = '# template\\n<!-- gbrain-template-stamp: ' + state.remoteRefs.templateMain.version + ' -->\\n';",
+    "      process.stdout.write(JSON.stringify({ encoding: 'base64', content: Buffer.from(body).toString('base64') }) + '\\n');",
+    "      process.exit(0);",
+    "    }",
+    "    if (repoName === '" + SYNTH_REPO + "' && filePath === '.codex-plugin/plugin.json' && sha === '8888888888888888888888888888888888888888' && state.remoteRefs.codexPlugin) {",
+    "      const body = JSON.stringify({ version: state.remoteRefs.codexPlugin.version }) + '\\n';",
+    "      process.stdout.write(JSON.stringify({ encoding: 'base64', content: Buffer.from(body).toString('base64') }) + '\\n');",
+    "      process.exit(0);",
+    "    }",
+    "    fail('gh: Not Found (HTTP 404)', 1);",
+    "  }",
     "  const contentsMatch = /^repos\\/[^/]+\\/[^/]+\\/contents\\/VERSION\\?ref=([0-9a-f]{40})$/.exec(endpoint);",
     "  if (contentsMatch) {",
     "    const c = state.commits[contentsMatch[1]!];",
@@ -1206,6 +1223,29 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
       label: SYNTH_TEMPLATE_REPO + ':main',
     });
     await expect(destUnparseable.resolveDestinationVersion!()).rejects.toThrow('Cannot read published gbrain version');
+
+    // Conflicting commit subject vs published manifest/stamp fails closed for BOTH destinations
+    const destConflictPlugin = apiDeps(client({}), {
+      client: client({
+        'repos/{repo}/git/ref/heads/codex-plugin': { ref: 'refs/heads/codex-plugin', object: { type: 'commit', sha: DEST_SHA } },
+        ['repos/{repo}/git/commits/' + DEST_SHA]: { message: 'gbrain v' + VER_C + ' codex/claude plugin dist' },
+        ['repos/{repo}/contents/.codex-plugin/plugin.json?ref=' + DEST_SHA]: { encoding: 'base64', content: Buffer.from(JSON.stringify({ version: VER_B })).toString('base64') },
+      }),
+      branch: 'codex-plugin',
+      label: 'codex-plugin',
+    });
+    await expect(destConflictPlugin.resolveDestinationVersion!()).rejects.toThrow('Conflicting versions');
+
+    const destConflictTemplate = apiDeps(client({}), {
+      client: client({
+        'repos/{repo}/git/ref/heads/main': { ref: 'refs/heads/main', object: { type: 'commit', sha: DEST_SHA } },
+        ['repos/{repo}/git/commits/' + DEST_SHA]: { message: 'gbrain v' + VER_C + ' template (tree deadbeef)' },
+        ['repos/{repo}/contents/README.md?ref=' + DEST_SHA]: { encoding: 'base64', content: Buffer.from('# tpl\n<!-- gbrain-template-stamp: ' + VER_B + ' -->\n').toString('base64') },
+      }),
+      branch: 'main',
+      label: SYNTH_TEMPLATE_REPO + ':main',
+    });
+    await expect(destConflictTemplate.resolveDestinationVersion!()).rejects.toThrow('Conflicting versions');
 
     // withRateLimitRetry retries secondary-rate-limit 403s and never retries permission 403s
     let rlCalls = 0;

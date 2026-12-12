@@ -186,28 +186,31 @@ export function apiDeps(client: GitHubClient, dest?: DestinationBranchTarget): P
       }
       const commit = await dest.client.request<{ message?: string }>('GET', `repos/{repo}/git/commits/${object.sha}`);
       const fromCommit = typeof commit?.message === 'string' ? parseDestinationCommitVersion(commit.message) : null;
-      if (fromCommit) return { ref: `branch:${dest.label}`, version: fromCommit };
 
-      const fallbackPath = dest.branch === 'codex-plugin' ? '.codex-plugin/plugin.json' : 'README.md';
-      let file: ContentResponse;
+      const manifestPath = dest.branch === 'codex-plugin' ? '.codex-plugin/plugin.json' : 'README.md';
+      let fromFile: string | null = null;
+      let file: ContentResponse | null = null;
       try {
-        file = await dest.client.request<ContentResponse>('GET', `repos/{repo}/contents/${fallbackPath}?ref=${object.sha}`);
+        file = await dest.client.request<ContentResponse>('GET', `repos/{repo}/contents/${manifestPath}?ref=${object.sha}`);
       } catch (error) {
-        if ((error as { status?: number })?.status === 404) {
-          throw new Error(`Cannot read published gbrain version from ${dest.label} at ${object.sha}`);
+        if ((error as { status?: number })?.status !== 404) throw error;
+      }
+      if (file) {
+        const text = decodeBase64File(file, `${manifestPath} at ${dest.label}@${object.sha}`);
+        if (dest.branch === 'codex-plugin') {
+          const parsed = JSON.parse(text) as { version?: unknown };
+          fromFile = typeof parsed?.version === 'string' ? parsed.version.trim() : null;
+        } else {
+          fromFile = TEMPLATE_STAMP.exec(text)?.[1] ?? null;
         }
-        throw error;
+        if (fromFile) requireVersion(fromFile);
       }
-      const text = decodeBase64File(file, `${fallbackPath} at ${dest.label}@${object.sha}`);
-      let version: string | null = null;
-      if (dest.branch === 'codex-plugin') {
-        const parsed = JSON.parse(text) as { version?: unknown };
-        version = typeof parsed?.version === 'string' ? parsed.version.trim() : null;
-      } else {
-        version = TEMPLATE_STAMP.exec(text)?.[1] ?? null;
+
+      if (fromCommit && fromFile && compareReleaseVersions(fromCommit, fromFile) !== 0) {
+        throw new Error(`Conflicting versions on ${dest.label} at ${object.sha}: commit subject ${fromCommit} vs ${manifestPath} ${fromFile}`);
       }
+      const version = fromFile ?? fromCommit;
       if (!version) throw new Error(`Cannot read published gbrain version from ${dest.label} at ${object.sha}`);
-      requireVersion(version);
       return { ref: `branch:${dest.label}`, version };
     };
   }
@@ -281,7 +284,10 @@ if (import.meta.main) {
     if (output) appendFileSync(output, `advance=${verdict.kind === 'advance'}\nmode=${mode}\ncurrent_version=${verdict.floorVersion ?? ''}\ncurrent_ref=${verdict.floorRef ?? ''}\n`);
     console.log(line);
   } catch (error) {
-    console.log(`::error::Cannot advance ${pointer} for ${version}: ${inert(error instanceof Error ? error.message : error)}. If release assets are already published, retry failed jobs only (gh run rerun <run-id> --failed). Docs: docs/RELEASING.md#the-latest-stable-tag`);
+    const recovery = pointer === 'latest-stable'
+      ? 'If release assets are already published, verify the live floor and advance latest-stable manually per docs/RELEASING.md#the-latest-stable-tag (gh run rerun --failed repeats the full release job).'
+      : 'Retry failed jobs only (gh run rerun <run-id> --failed) after verifying the live floor per docs/RELEASING.md#the-latest-stable-tag.';
+    console.log(`::error::Cannot advance ${pointer} for ${version}: ${inert(error instanceof Error ? error.message : error)}. ${recovery}`);
     if (output) appendFileSync(output, 'advance=false\n');
     process.exit(1);
   }
