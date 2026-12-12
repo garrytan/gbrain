@@ -18,7 +18,8 @@ import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
 import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
-import { keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
+import { convertedLocalConfig, keptEngineConfig, reportKeptRustBrain, requestsEmbeddingUpgrade } from './init-existing-engine.ts';
+import { printKeylessContinueNotice, printNoEmbeddingProviderHint, type KeylessEngine } from './init-keyless-notice.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
@@ -88,7 +89,7 @@ async function runInitBranches(args: string[]) {
   if (isRust && (isPGLite || isSupabase || isMcpOnly || isMigrateOnly || manualUrl || args.includes('--prefer-postgres'))) failInitFlag('--rust cannot be combined with another engine or init mode.', jsonOutput);
   if (isRust && (contentRootIndex !== -1 || args.includes('--git') || args.includes('--no-git'))) failInitFlag('--rust does not support managed content options.', jsonOutput);
   if (isRust && fileState.kind === 'present' && !isForce) {
-    if (fileState.config.engine === 'rust') return reportKeptRustBrain(fileState.config, jsonOutput);
+    if (fileState.config.engine === 'rust') return reportKeptRustBrain(fileState.config, jsonOutput, args);
     failInitFlag('--rust requires a fresh brain or --force.', jsonOutput);
   }
   // Multi-topology v1: thin-client init. Skips local engine entirely; writes
@@ -120,7 +121,7 @@ async function runInitBranches(args: string[]) {
   // An existing rust/pglite config is the engine when no engine flag says otherwise: a Rust brain is reported
   // and left unchanged (the store is never opened here); --non-interactive routing for a kept local config is split out.
   const kept = keptEngineConfig(fileState, isPGLite || isRust || isSupabase || !!manualUrl || args.includes('--prefer-postgres'));
-  if (kept?.engine === 'rust') return reportKeptRustBrain(kept, jsonOutput);
+  if (kept?.engine === 'rust') return reportKeptRustBrain(kept, jsonOutput, args);
   // v0.14: AI provider selection.
   // --embedding-model PROVIDER:MODEL (verbose) or --model PROVIDER (shorthand, picks recipe default)
   const embModelIdx = args.indexOf('--embedding-model');
@@ -142,8 +143,9 @@ async function runInitBranches(args: string[]) {
     chat: chatModelIdx !== -1 ? args[chatModelIdx + 1] : null,
     noEmbedding,
     nonInteractive: isNonInteractive,
+    ...(isRust ? { engine: 'rust' as const } : {}),
   });
-  if (isRust) return (await import('./init-rust.ts')).initRust({ jsonOutput, customPath, aiOpts, apiKey, schemaPack, skipEmbedCheck });
+  if (isRust) return (await import('./init-rust.ts')).initRust({ jsonOutput, customPath, aiOpts, apiKey, schemaPack, skipEmbedCheck, searchMode: searchModeChoice, surface: registrationSurface, embeddingRequested: requestsEmbeddingUpgrade(args) });
   // db-availability loop (5a): Postgres-first ladder for agent-harness
   // installs. Explicit opt-in flag — the zero-config `gbrain init` default
   // stays PGLite (owner decision; the preference lives in the plugin lane).
@@ -321,6 +323,7 @@ interface ResolveAIOptionsArgs {
   chat: string | null;           // --chat-model
   noEmbedding: boolean;          // --no-embedding (D9)
   nonInteractive: boolean;       // --non-interactive (forces D3 fail-loud, no picker)
+  engine?: KeylessEngine;        // the engine the notices name (default pglite)
 }
 
 export interface ResolvedAIOptions {
@@ -509,7 +512,7 @@ async function resolveAIOptions(opts: ResolveAIOptionsArgs): Promise<ResolvedAIO
   // best-effort (gateway falls back gracefully at call time, D10).
 
   if (!out.noEmbedding && !out.embedding_model) {
-    await resolveEmbeddingByEnv(out, nonInteractive);
+    await resolveEmbeddingByEnv(out, nonInteractive, opts.engine ?? 'pglite');
   }
   if (!out.expansion_model) {
     await resolveExpansionByEnv(out);
@@ -608,32 +611,6 @@ export async function findEnvKeyTypos(
   return out;
 }
 
-/** Emit the "no embedding provider" message + paste-ready setup. Keyless
- *  continue leads (it always works); key setup follows for the upgrade. */
-function printNoEmbeddingProviderHint(typos: Array<{ userSet: string; suggested: string }>): void {
-  console.error('\nNo embedding provider configured.');
-  console.error('Continue without one (keyless — keyword search + memory your agent writes):');
-  console.error('  gbrain init --pglite --no-embedding');
-  console.error('  (enable semantic search later by re-running with a key:');
-  console.error('   gbrain init --force --pglite --embedding-model <id>)');
-  console.error('');
-  console.error('Or set a key to upgrade capabilities:');
-  console.error('  export VOYAGE_API_KEY=pa-…        # semantic search (voyage:voyage-4, 1024d) — default');
-  console.error('  export OPENAI_API_KEY=sk-…        # semantic search (1536d) + automatic fact extraction');
-  console.error('  export ANTHROPIC_API_KEY=sk-ant-… # automatic fact extraction (no embeddings API)');
-  console.error('Then re-run: gbrain init --pglite');
-  console.error('');
-  console.error('Or pick explicitly:');
-  console.error('  gbrain init --pglite --embedding-model voyage:voyage-4');
-  // D13: surface near-miss env vars (e.g. OPENAPI_API_KEY → OPENAI_API_KEY).
-  if (typos.length > 0) {
-    console.error('');
-    for (const t of typos) {
-      console.error(`Note: detected ${t.userSet}; did you mean ${t.suggested}?`);
-    }
-  }
-}
-
 async function writeNewInstallRerankerDefault(
   engine: { getConfig(key: string): Promise<string | null>; setConfig(key: string, value: string): Promise<void> },
   resolvedModel: string | undefined,
@@ -680,23 +657,7 @@ async function writeNewInstallRerankerDefault(
   }
 }
 
-/** Loud keyless-continue notice for the no-keys default path. The upgrade
- *  command is `init --force` re-init, NOT `config set embedding_model` — that
- *  key is a schema-sizing file-plane field that `gbrain config set` refuses
- *  (it would be a silent no-op), so pointing users there is a dead end. */
-function printKeylessContinueNotice(): void {
-  console.error(
-    'No provider keys detected — continuing in keyless mode:\n' +
-    '  keyword search + memory your agent writes down itself. Everything works.\n' +
-    '  One optional key upgrades capabilities — OpenAI: semantic search + automatic\n' +
-    '  fact extraction; Voyage: semantic search; Anthropic: fact extraction.\n' +
-    '  Fact extraction activates as soon as the key is set (no re-init); semantic\n' +
-    '  search needs a re-run:\n' +
-    '  `gbrain init --force --pglite --embedding-model <id>` (re-imports via `gbrain sync`).',
-  );
-}
-
-async function resolveEmbeddingByEnv(out: ResolvedAIOptions, nonInteractive: boolean): Promise<void> {
+async function resolveEmbeddingByEnv(out: ResolvedAIOptions, nonInteractive: boolean, engine: KeylessEngine): Promise<void> {
   // v0.46.3: provider readiness folds FILE-PLANE keys too (docs explicitly
   // permit `voyage_api_key` etc. in ~/.gbrain/config.json) — env still wins
   // via buildGatewayConfig's spread order. Without this, a non-interactive
@@ -755,11 +716,11 @@ async function resolveEmbeddingByEnv(out: ResolvedAIOptions, nonInteractive: boo
   if (ready.length === 0) {
     const typos = await findEnvKeyTypos();
     if (typos.length > 0) {
-      printNoEmbeddingProviderHint(typos);
+      printNoEmbeddingProviderHint(engine, typos);
       process.exit(1);
     }
     if (!isTTY) {
-      printKeylessContinueNotice();
+      printKeylessContinueNotice(engine);
       out.noEmbedding = out.implicitKeyless = true;
       return;
     }
@@ -768,7 +729,7 @@ async function resolveEmbeddingByEnv(out: ResolvedAIOptions, nonInteractive: boo
     const { pickProvider } = await import('./init-provider-picker.ts');
     const picked = await pickProvider({ touchpoint: 'embedding', env: effectiveEnv, isTTY: true });
     if (!picked) {
-      printKeylessContinueNotice();
+      printKeylessContinueNotice(engine);
       out.noEmbedding = out.implicitKeyless = true;
       return;
     }
@@ -807,7 +768,7 @@ async function resolveEmbeddingByEnv(out: ResolvedAIOptions, nonInteractive: boo
     // option (and returns null on it). Honor that instead of aborting: a user
     // with multiple keys who deliberately chose keyless gets keyless, matching
     // the zero-key path. (Ctrl-D / EOF / invalid also land here → keyless.)
-    printKeylessContinueNotice();
+    printKeylessContinueNotice(engine);
     out.noEmbedding = true;
     return;
   }
@@ -1226,8 +1187,7 @@ export async function initPGLite(opts: {
     await writeNewInstallRerankerDefault(engine, resolvedModel);
 
     const existingFile = loadConfigFileOnly() ?? ({} as GBrainConfig);
-    const config: GBrainConfig = {
-      ...existingFile,
+    const config: GBrainConfig = convertedLocalConfig(existingFile, {
       engine: 'pglite',
       database_path: dbPath,
       ...(opts.apiKey ? { openai_api_key: opts.apiKey } : {}),
@@ -1242,9 +1202,7 @@ export async function initPGLite(opts: {
       // time. Existing config.schema_pack survives (...existingFile spread)
       // unless explicitly overridden by --schema-pack on re-init.
       ...(opts.schemaPack ? { schema_pack: opts.schemaPack } : {}),
-    };
-    delete config.remote_mcp;
-    delete config.database_url;
+    });
     // v0.46.3: leaving deferred-setup mode — a resolved (model, dims) tuple must
     // also CLEAR a stale embedding_disabled sentinel inherited via the
     // ...existingFile spread, or the documented recovery command
@@ -1332,7 +1290,7 @@ export async function initPGLite(opts: {
   }
 }
 
-const INIT_EMBEDDING_HINT = 'Pick an embedding model whose dimensions match (`gbrain init --help`), or pass --no-embedding for a keyless brain.';
+export const INIT_EMBEDDING_HINT = 'Pick an embedding model whose dimensions match (`gbrain init --help`), or pass --no-embedding for a keyless brain.';
 
 let registrationSurface: McpSurface | undefined;
 let searchModeChoice: import('./init-mode-picker.ts').SearchModeChoice = {};
