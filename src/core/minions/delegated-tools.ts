@@ -3,7 +3,7 @@ import type { GBrainConfig } from '../config.ts';
 import type { ToolDef, SubagentHandlerData } from './types.ts';
 import { buildBrainTools } from './tools/brain-allowlist.ts';
 import { effectiveDelegation, DelegationDeniedError, type DelegationSnapshot } from './delegated-policy.ts';
-import { BackgroundChatRefusedError, intersectBackgroundChatScope } from '../background-chat-policy.ts';
+import { BackgroundChatRefusedError, checkBackgroundChatSources } from '../background-chat-policy.ts';
 import { NO_SOURCES } from '../source-id.ts';
 import { currentSubagentBackgroundChat } from './handlers/subagent-background-chat.ts';
 
@@ -27,7 +27,7 @@ export function guardDelegatedTools(engine: BrainEngine, config: GBrainConfig, s
     let readSources = effective.readSources;
     let sourceId = effective.sourceId;
     if (bg?.enforced) {
-      const scoped = await intersectBackgroundChatScope(engine, effective.readSources);
+      const scoped = await checkBackgroundChatSources(engine, effective.readSources);
       if (scoped.withheld.length > 0 && scoped.permitted.length === 0) {
         const first = scoped.withheld[0]!;
         throw new BackgroundChatRefusedError(first.reason, scoped.withheld.map(w => w.sourceId), first.error);

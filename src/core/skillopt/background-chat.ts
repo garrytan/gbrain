@@ -8,7 +8,6 @@ import {
   BackgroundChatRefusedError,
   checkBackgroundChatSource,
   checkBackgroundChatSources,
-  intersectBackgroundChatScope,
   withBackgroundChatPreflight,
   type BackgroundChatSourceRef,
 } from '../background-chat-policy.ts';
@@ -182,7 +181,7 @@ export async function constrainSkillOptToolCall(
     if (Array.isArray(nextParams[listKey])) {
       const raw = (nextParams[listKey] as unknown[]).filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
       if (raw.length > 0) {
-        const scoped = await intersectBackgroundChatScope(engine, raw);
+        const scoped = await checkBackgroundChatSources(engine, raw);
         if (scoped.permitted.length === 0) {
           const first = scoped.withheld[0];
           throw new BackgroundChatRefusedError(
@@ -199,7 +198,7 @@ export async function constrainSkillOptToolCall(
 
   // Delegated/remote context: intersect existing auth.allowedSources without widening.
   if (baseCtx.auth?.allowedSources !== undefined) {
-    const scoped = await intersectBackgroundChatScope(engine, baseCtx.auth.allowedSources);
+    const scoped = await checkBackgroundChatSources(engine, baseCtx.auth.allowedSources);
     const permitted = scoped.permitted;
     if (permitted.length === 0) {
       const first = scoped.withheld[0];

@@ -1,0 +1,588 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends, type TestBackend } from './helpers/test-backends.ts';
+import {
+  BackgroundChatRefusedError,
+  backgroundChatPermittedSql,
+  checkBackgroundChatSource,
+  checkBackgroundChatSources,
+  intersectBackgroundChatScope,
+  listPermittedBackgroundChatSources,
+  withBackgroundChatPreflight,
+} from '../src/core/background-chat-policy.ts';
+import { registerGuardrailProvider, unregisterGuardrailProvider, type GuardrailInput } from '../src/core/guardrails.ts';
+import { importCodeFile, importFromContent } from '../src/core/import-file.ts';
+import { runSourceScopedImageOcr } from '../src/core/import-background-chat.ts';
+import { embedStaleImages } from '../src/core/embed-stale-images.ts';
+import { extractIncrementalF6ForSync } from '../src/core/facts/f6-incremental.ts';
+import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
+import { JobDeferredError } from '../src/core/minions/errors.ts';
+import { conflictSweepTail } from '../src/core/ai/decide/sweep.ts';
+import { sourceAtomPolicySkip, SOURCE_ATOM_OPT_OUT_SQL } from '../src/core/cycle/source-atom-policy.ts';
+import { callJudgment } from '../src/core/content-repair/llm.ts';
+import { dailyLedger, FENCE_REPAIR_LEDGER } from '../src/core/budget/daily-ledger.ts';
+import { attemptStore } from '../src/core/fence-repair/attempts.ts';
+import { makeSubagentHandler } from '../src/core/minions/handlers/subagent.ts';
+import { invokeSubagentLegacyTurn } from '../src/core/minions/handlers/subagent-background-chat.ts';
+import { guardDelegatedTools } from '../src/core/minions/delegated-tools.ts';
+import { runSkillOptWithBackgroundChat } from '../src/core/skillopt/background-chat.ts';
+import { buildWriteCaptureRegistry } from '../src/core/skillopt/write-capture.ts';
+import { __setChatTransportForTests, chat } from '../src/core/ai/gateway.ts';
+import { runPhaseGradeTakes } from '../src/core/cycle/grade-takes.ts';
+import { ALL_SOURCES } from '../src/core/source-id.ts';
+import { withRemoteCaller } from '../src/core/remote-caller.ts';
+import type { MinionJobContext, ToolDef } from '../src/core/minions/types.ts';
+
+const MARKER_A = 'MARKER_A_ALLOWED_SYNTHETIC';
+const MARKER_B = 'MARKER_B_WITHHELD_SYNTHETIC';
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2m0AAAAASUVORK5CYII=',
+  'base64',
+);
+
+async function seedSource(
+  engine: BrainEngine,
+  id: string,
+  config: Record<string, unknown>,
+  opts: { localPath?: string; archived?: boolean } = {},
+): Promise<string> {
+  await engine.executeRaw(
+    `INSERT INTO sources (id, name, local_path, config, archived)
+     VALUES ($1, $2, $3, $4::jsonb, $5)
+     ON CONFLICT (id) DO UPDATE
+       SET local_path = EXCLUDED.local_path,
+           config = EXCLUDED.config,
+           archived = EXCLUDED.archived`,
+    [id, id, opts.localPath ?? null, config, opts.archived ?? false],
+  );
+  const rows = await engine.executeRaw<{ incarnation: string }>(
+    `SELECT incarnation::text AS incarnation FROM sources WHERE id = $1`,
+    [id],
+  );
+  return rows[0]!.incarnation;
+}
+
+function makeJobCtx(id: number, data: Record<string, unknown>): MinionJobContext {
+  return {
+    id,
+    name: 'subagent',
+    data,
+    attempt: 1,
+    maxAttempts: 3,
+    queue: 'default',
+    signal: new AbortController().signal,
+    shutdownSignal: new AbortController().signal,
+    heartbeat: async () => {},
+    updateProgress: async () => {},
+    updateTokens: async () => {},
+    log: () => {},
+  } as unknown as MinionJobContext;
+}
+
+for (const backend of testBackends() as TestBackend[]) {
+  describe(`background_chat PR 1 integration (${backend})`, () => {
+    let engine: BrainEngine;
+    let closePostgres: (() => Promise<void>) | undefined;
+    let tmpDir: string;
+
+    beforeAll(async () => {
+      tmpDir = mkdtempSync(join(tmpdir(), `gbrain-bgchat-${backend}-`));
+      if (backend === 'postgres') {
+        const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+        engine = pg.engine;
+        closePostgres = pg.close;
+      } else {
+        const pgLite = new PGLiteEngine();
+        await pgLite.connect({});
+        await pgLite.initSchema();
+        engine = pgLite;
+      }
+    }, 180_000);
+
+    afterAll(async () => {
+      if (closePostgres) await closePostgres();
+      else await engine.disconnect();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }, 60_000);
+
+    beforeEach(async () => {
+      if (backend === 'pglite') {
+        await resetPgliteState(engine as PGLiteEngine);
+      } else {
+        await engine.executeRaw(`TRUNCATE pages, content_chunks, sources, minion_jobs, subagent_messages, subagent_tool_executions, budget_ledger, budget_reservations, config RESTART IDENTITY CASCADE`);
+        await engine.executeRaw(`INSERT INTO sources (id, name, config, archived) VALUES ('default', 'default', '{}'::jsonb, false) ON CONFLICT DO NOTHING`);
+      }
+      await seedSource(engine, 'source-a', { background_chat: true });
+      await seedSource(engine, 'source-b', { background_chat: false });
+      await seedSource(engine, 'source-c', {});
+    });
+
+    test('SQL predicate and typed policy checks match across PGLite and Postgres (including invalid JSONB shapes)', async () => {
+      await engine.executeRaw(
+        `INSERT INTO sources (id, name, config, archived) VALUES ('source-invalid', 'source-invalid', '{"background_chat":"false"}'::jsonb, false)
+         ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config, archived = false`,
+      );
+      await seedSource(engine, 'source-archived', {}, { archived: true });
+
+      const sqlRows = await engine.executeRaw<{ id: string }>(
+        `SELECT s.id FROM sources s WHERE ${backgroundChatPermittedSql('s.id')} ORDER BY s.id`,
+      );
+      expect(sqlRows.map(r => r.id)).toEqual(['default', 'source-a', 'source-c']);
+
+      const permitted = await listPermittedBackgroundChatSources(engine);
+      expect(permitted.ok).toBe(true);
+      if (permitted.ok) {
+        expect(permitted.sourceIds.sort()).toEqual(['default', 'source-a', 'source-c']);
+        expect(permitted.excluded.find(w => w.sourceId === 'source-b')?.reason).toBe('background_chat_off');
+        expect(permitted.excluded.find(w => w.sourceId === 'source-invalid')?.reason).toBe('invalid_source_config');
+      }
+
+      const archivedCheck = await checkBackgroundChatSource(engine, 'source-archived');
+      expect(archivedCheck.permitted).toBe(false);
+      if (!archivedCheck.permitted) expect(archivedCheck.reason).toBe('source_archived');
+
+      // Legacy extract_atoms: false continues narrowing extract_atoms even when background_chat is on.
+      await seedSource(engine, 'source-legacy-atoms', { background_chat: true, extract_atoms: false });
+      const skipB = await sourceAtomPolicySkip(engine, 'source-b');
+      const skipLegacy = await sourceAtomPolicySkip(engine, 'source-legacy-atoms');
+      expect(skipB?.details.reason).toBe('source_background_chat_off');
+      expect(skipLegacy?.details.reason).toBe('source_extract_atoms_off');
+      const atomSqlRows = await engine.executeRaw<{ id: string }>(
+        `SELECT s.id FROM sources s WHERE 1=1 ${SOURCE_ATOM_OPT_OUT_SQL.replace(/p\.source_id/g, 's.id')} ORDER BY s.id`,
+      );
+      expect(atomSqlRows.map(r => r.id)).not.toContain('source-b');
+      expect(atomSqlRows.map(r => r.id)).not.toContain('source-legacy-atoms');
+      expect(atomSqlRows.map(r => r.id)).toContain('source-a');
+    });
+
+    test('import-file guardrails skip opted-out source-b while running on source-a and persisting both pages', async () => {
+      const seen: GuardrailInput[] = [];
+      const providerId = 'test-bgchat-guardrail';
+      registerGuardrailProvider({
+        id: providerId,
+        classify(input) {
+          seen.push(input);
+          return { ok: true };
+        },
+      });
+      try {
+        const resA = await importFromContent(
+          engine,
+          'notes/a-doc',
+          `---\ntype: note\ntitle: Doc A\n---\n# Doc A\n\n${MARKER_A}\n`,
+          { sourceId: 'source-a', noEmbed: true },
+        );
+        const resB = await importFromContent(
+          engine,
+          'notes/b-doc',
+          `---\ntype: note\ntitle: Doc B\n---\n# Doc B\n\n${MARKER_B}\n`,
+          { sourceId: 'source-b', noEmbed: true },
+        );
+        expect(resA.status).toBe('imported');
+        expect(resB.status).toBe('imported');
+
+        const codeA = await importCodeFile(engine, 'src/a.ts', `export const markerA = "${MARKER_A}";\n`, { sourceId: 'source-a', noEmbed: true });
+        const codeB = await importCodeFile(engine, 'src/b.ts', `export const markerB = "${MARKER_B}";\n`, { sourceId: 'source-b', noEmbed: true });
+        expect(codeA.status).toBe('imported');
+        expect(codeB.status).toBe('imported');
+
+        // Both source-b pages persisted normally into DB!
+        expect(await engine.getPage('notes/b-doc', { sourceId: 'source-b' })).not.toBeNull();
+        expect(await engine.getPage(codeB.slug, { sourceId: 'source-b' })).not.toBeNull();
+
+        // Guardrail received source-a payloads and ZERO source-b payloads!
+        expect(seen.some(e => e.hook === 'file_storage.markdown' && e.content.includes(MARKER_A))).toBe(true);
+        expect(seen.some(e => e.hook === 'file_storage.code' && e.content.includes(MARKER_A))).toBe(true);
+        expect(seen.some(e => e.content.includes(MARKER_B) || e.metadata?.source_id === 'source-b')).toBe(false);
+      } finally {
+        unregisterGuardrailProvider(providerId);
+      }
+    });
+
+    test('image OCR and embedStaleImages SQL skip OCR on source-b while preserving visual vector rebuilds', async () => {
+      const prevOcr = process.env.GBRAIN_EMBEDDING_IMAGE_OCR;
+      process.env.GBRAIN_EMBEDDING_IMAGE_OCR = 'true';
+      let providerCalls = 0;
+      try {
+        const resB = await runSourceScopedImageOcr(engine, 'source-b', async () => {
+          providerCalls++;
+          return 'should not run';
+        });
+        expect(resB).toEqual({ skippedByPolicy: true });
+        expect(providerCalls).toBe(0);
+
+        const resA = await runSourceScopedImageOcr(engine, 'source-a', async () => {
+          providerCalls++;
+          return 'ocr text a';
+        });
+        expect(resA).toEqual({ skippedByPolicy: false, text: 'ocr text a' });
+        expect(providerCalls).toBe(1);
+
+        // Seed sealed image pages: both have visual vectors, neither has OCR text.
+        // Plus one vectorless image on source-b (must STILL be selected for visual embedding!).
+        const imgRoot = join(tmpDir, `imgs-${Date.now()}`);
+        mkdirSync(imgRoot, { recursive: true });
+        writeFileSync(join(imgRoot, 'a.png'), PNG_1X1);
+        writeFileSync(join(imgRoot, 'b-vec.png'), PNG_1X1);
+        writeFileSync(join(imgRoot, 'b-novec.png'), PNG_1X1);
+        await seedSource(engine, 'source-a', { background_chat: true }, { localPath: imgRoot });
+        await seedSource(engine, 'source-b', { background_chat: false }, { localPath: imgRoot });
+
+        const vecLiteral = `[${Array(1024).fill(0.01).join(',')}]`;
+        const rev = '01987654-3210-7000-8000-000000000099';
+        const seedImg = async (sourceId: string, slug: string, withVisual: boolean) => {
+          const [p] = await engine.executeRaw<{ id: number }>(
+            `INSERT INTO pages (source_id, slug, type, page_kind, title, compiled_truth, timeline, frontmatter, content_hash, source_path, chunker_version, knowledge_revision, text_projection_revision)
+             VALUES ($1, $2, 'image', 'image', $2, '', '', '{}'::jsonb, $3, $2, 4, $4::uuid, $4::uuid) RETURNING id`,
+            [sourceId, slug, `hash-${sourceId}-${slug}`, rev],
+          );
+          await engine.executeRaw(
+            withVisual
+              ? `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, modality, embedding_image) VALUES ($1, 0, $2, 'image_asset', 'image', $3::vector)`
+              : `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, modality) VALUES ($1, 0, $2, 'image_asset', 'image')`,
+            withVisual ? [p!.id, slug, vecLiteral] : [p!.id, slug],
+          );
+        };
+        await seedImg('source-a', 'a.png', true);
+        await seedImg('source-b', 'b-vec.png', true);
+        await seedImg('source-b', 'b-novec.png', false);
+
+        const dryA = await embedStaleImages(engine, { sourceId: 'source-a', dryRun: true });
+        const dryB = await embedStaleImages(engine, { sourceId: 'source-b', dryRun: true });
+        // source-a image missing OCR IS a candidate; source-b image with visual vector is NOT a candidate;
+        // source-b image missing its visual vector STILL IS a candidate (embeddings stay intact!).
+        expect(dryA.candidates).toBe(1);
+        expect(dryB.candidates).toBe(1);
+      } finally {
+        if (prevOcr === undefined) delete process.env.GBRAIN_EMBEDDING_IMAGE_OCR;
+        else process.env.GBRAIN_EMBEDDING_IMAGE_OCR = prevOcr;
+      }
+    });
+
+    test('f6-incremental, facts-absorb, and extract_facts conflictSweepTail skip source-b with zero LLM calls and defer invalid_source_config', async () => {
+      let chatCalls = 0;
+      __setChatTransportForTests(async () => {
+        chatCalls++;
+        return { text: '{}', stopReason: 'end', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0 }, model: 'test-model' };
+      });
+      const prevF6 = process.env.GBRAIN_F6;
+      process.env.GBRAIN_F6 = '1';
+      try {
+        await importFromContent(
+          engine,
+          'notes/f6-b',
+          `---\ntype: note\ntitle: F6 B\n---\n# F6 B\n\n${MARKER_B}\n`,
+          { sourceId: 'source-b', noEmbed: true },
+        );
+
+        const f6Res = await extractIncrementalF6ForSync(engine, { pagesAffected: ['notes/f6-b'], sourceId: 'source-b' });
+        expect(f6Res.ran).toBe(false);
+        expect(f6Res.skipped).toContain('background_chat');
+        expect(chatCalls).toBe(0);
+
+        const absorb = makeFactsAbsorbHandler(engine);
+        const absorbSkip = await absorb(makeJobCtx(101, { slug: 'notes/f6-b', sourceId: 'source-b' })) as Record<string, unknown>;
+        expect(absorbSkip.skipped).toBe('source_background_chat_off');
+        expect(chatCalls).toBe(0);
+
+        await engine.executeRaw(
+          `INSERT INTO sources (id, name, config, archived) VALUES ('source-bad', 'source-bad', '{"background_chat":123}'::jsonb, false)
+           ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config`,
+        );
+        await expect(absorb(makeJobCtx(102, { slug: 'notes/bad', sourceId: 'source-bad' }))).rejects.toBeInstanceOf(JobDeferredError);
+
+        await engine.setConfig('decide.slots.conflict.mode', 'on');
+        const sweepB = await conflictSweepTail(engine, 'source-b') as { skipped?: string; source_id?: string } | undefined;
+        expect(sweepB?.skipped).toBe('background_chat_off');
+        expect(sweepB?.source_id).toBe('source-b');
+        expect(chatCalls).toBe(0);
+      } finally {
+        __setChatTransportForTests(null);
+        if (prevF6 === undefined) delete process.env.GBRAIN_F6;
+        else process.env.GBRAIN_F6 = prevF6;
+      }
+    });
+
+    test('content-repair callJudgment settles $0 and leaves memo clean on unattended policy refusal', async () => {
+      let chatCalls = 0;
+      __setChatTransportForTests(async () => {
+        chatCalls++;
+        return { text: '{"action":"needs_human","why":"ambiguous"}', stopReason: 'end', usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_write_tokens: 0 }, model: 'anthropic:claude-sonnet-5-5' };
+      });
+      try {
+        const incB = await seedSource(engine, 'source-b', { background_chat: false });
+        const ledger = dailyLedger(engine, FENCE_REPAIR_LEDGER);
+        const store = attemptStore(engine);
+        const input = {
+          held: { slug: 'notes/conflict-b', path: 'notes/conflict-b.md', type: 'note', frontmatter: { slug: 'notes/target-b' }, headings: ['Conflict B'], head_lines: [MARKER_B], mentions: [] },
+          named: { slug: 'notes/target-b', path: 'notes/target-b.md', type: 'note', frontmatter: {}, headings: ['Target B'], head_lines: ['Target body'], mentions: [] },
+          declaredSlug: 'notes/target-b',
+        } as never;
+        const outcome = await callJudgment(engine, 'anthropic:claude-sonnet-5-5', input, {
+          sourceId: 'source-b',
+          incarnation: incB,
+          path: 'notes/conflict-b.md',
+          memo: { heldSha256: 'sha-held', namedSha256: 'sha-named', heldPageId: null, namedPageId: null },
+          capSource: 'default',
+          perPageUsd: 0.25,
+          perDayUsd: 5.0,
+          timeoutMs: 10_000,
+          ledger,
+          store,
+          unattended: true,
+        });
+        expect(outcome.ok).toBe(false);
+        if (!outcome.ok) expect(outcome.reason).toBe('source_background_chat_off');
+        expect(chatCalls).toBe(0);
+        const day = await ledger.readDay();
+        expect(day.committedUsd).toBe(0);
+        expect(day.reservedUsd).toBe(0);
+
+        // Flip source-b back ON: because policy refusal marked the attempt transient (not rejected),
+        // the next call proceeds cleanly without memo poisoning!
+        await seedSource(engine, 'source-b', { background_chat: true });
+        const afterFlip = await callJudgment(engine, 'anthropic:claude-sonnet-5-5', input, {
+          sourceId: 'source-b',
+          incarnation: incB,
+          path: 'notes/conflict-b.md',
+          memo: { heldSha256: 'sha-held', namedSha256: 'sha-named', heldPageId: null, namedPageId: null },
+          capSource: 'default',
+          perPageUsd: 0.25,
+          perDayUsd: 5.0,
+          timeoutMs: 10_000,
+          ledger,
+          store,
+          unattended: true,
+        });
+        expect(chatCalls).toBe(1);
+        expect(afterFlip.ok || (!afterFlip.ok && !afterFlip.memoHit)).toBe(true);
+      } finally {
+        __setChatTransportForTests(null);
+      }
+    });
+
+    test('subagent confinement: Turn-0 skip with require_writes exemption, explicit_interactive bypass, replay provenance, delegated intersection, and bounded retry preflight', async () => {
+      let sdkCalls = 0;
+      const fakeClient = {
+        async create() {
+          sdkCalls++;
+          return {
+            id: 'msg_1',
+            type: 'message',
+            role: 'assistant',
+            model: 'claude-sonnet-5-5',
+            content: [{ type: 'text', text: 'done' }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 10, output_tokens: 5 },
+          } as never;
+        },
+      };
+      const handler = makeSubagentHandler({ engine, client: fakeClient as never, toolRegistry: [] });
+
+      // 1. Autonomous subagent on opted-out source-b with require_writes: true -> clean skip, zero LLM calls, no UnrecoverableError!
+      const [job1] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO minion_jobs (submission_authority, name, status, data, queue, priority, created_at)
+         VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'active', '{}'::jsonb, 'default', 0, now()) RETURNING id`,
+      );
+      const resB = await handler(makeJobCtx(job1!.id, {
+        prompt: `Synthesize ${MARKER_B}`,
+        source_id: 'source-b',
+        require_writes: true,
+      })) as Record<string, unknown>;
+      expect(resB.stop_reason).toBe('source_background_chat_off');
+      expect(resB.skipped).toBe('background_chat_off');
+      expect(sdkCalls).toBe(0);
+
+      // 2. Explicit interactive subagent on source-b is allowed (explicitly out of scope).
+      const [job2] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO minion_jobs (submission_authority, name, status, data, queue, priority, created_at)
+         VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'active', '{}'::jsonb, 'default', 0, now()) RETURNING id`,
+      );
+      const resInteractive = await handler(makeJobCtx(job2!.id, {
+        prompt: 'Interactive request',
+        source_id: 'source-b',
+        explicit_interactive: true,
+      })) as Record<string, unknown>;
+      expect(resInteractive.stop_reason).toBe('end_turn');
+      expect(sdkCalls).toBe(1);
+
+      // 3. Crash-replay provenance: job started on source-a, persisted a completed tool output referencing source-b,
+      //    and source-b is now opted out -> replay stops with source_background_chat_off and zero new LLM calls!
+      const [job3] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO minion_jobs (submission_authority, name, status, data, queue, priority, created_at)
+         VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'active', '{}'::jsonb, 'default', 0, now()) RETURNING id`,
+      );
+      await engine.executeRaw(
+        `INSERT INTO subagent_tool_executions (job_id, message_idx, tool_use_id, tool_name, input, status, output, schema_version, ordinal)
+         VALUES ($1, 1, 'toolu_1', 'brain_get_page', '{"slug":"notes/b"}'::jsonb, 'complete', '{"source_id":"source-b","body":"secret"}'::jsonb, 2, 0)`,
+        [job3!.id],
+      );
+      const resReplay = await handler(makeJobCtx(job3!.id, {
+        prompt: 'Continue synthesis',
+        source_id: 'source-a',
+      })) as Record<string, unknown>;
+      expect(resReplay.stop_reason).toBe('source_background_chat_off');
+      expect(sdkCalls).toBe(1); // unchanged!
+
+      // 4. Delegated scope intersection never widens (3 sources: source-a granted+on, source-b granted+off, source-c NOT granted+on).
+      const scoped = await checkBackgroundChatSources(engine, ['source-a', 'source-b']);
+      expect(scoped.permitted).toEqual(['source-a']);
+      expect(scoped.withheld.map(w => w.sourceId)).toEqual(['source-b']);
+      expect(scoped.permitted).not.toContain('source-c');
+      const syncIntersect = intersectBackgroundChatScope({ sourceIds: ['source-a', 'source-b'] }, ['source-a', 'source-c']);
+      expect(syncIntersect).toEqual({ empty: false, sourceIds: ['source-a'] });
+
+      // 5. Bounded retry in invokeSubagentLegacyTurn re-runs send-time preflight before retry on transient 429!
+      let retryAttempts = 0;
+      const flakyClient = {
+        async create() {
+          retryAttempts++;
+          if (retryAttempts === 1) {
+            await seedSource(engine, 'source-a', { background_chat: false });
+            const err = new Error('rate limited') as Error & { status: number };
+            err.status = 429;
+            throw err;
+          }
+          throw new Error('should never reach attempt 2 after mid-flight opt-out');
+        },
+      };
+      await expect(
+        withBackgroundChatPreflight(engine, ['source-a'], () =>
+          invokeSubagentLegacyTurn(
+            flakyClient,
+            { model: 'claude-sonnet-5-5', max_tokens: 128, messages: [{ role: 'user', content: 'hi' }] },
+            'anthropic:claude-sonnet-5-5',
+            128,
+            new AbortController().signal,
+          ),
+        ),
+      ).rejects.toBeInstanceOf(BackgroundChatRefusedError);
+      expect(retryAttempts).toBe(1);
+    });
+
+    test('SkillOpt confinement: heldOutPath in opted-out checkout refuses at Turn-0 while bundled zero-tool run succeeds, and write-capture respects policy', async () => {
+      const sourceBDir = join(tmpDir, `src-b-repo-${Date.now()}`);
+      const bundledDir = join(tmpDir, `bundled-skills-${Date.now()}`);
+      mkdirSync(sourceBDir, { recursive: true });
+      mkdirSync(bundledDir, { recursive: true });
+      await seedSource(engine, 'source-b', { background_chat: false }, { localPath: sourceBDir });
+
+      const heldOutInB = join(sourceBDir, 'heldout.jsonl');
+      const skillInBundled = join(bundledDir, 'SKILL.md');
+      const benchInBundled = join(bundledDir, 'bench.jsonl');
+      writeFileSync(heldOutInB, '{"task_id":"t1","task":"test"}\n');
+      writeFileSync(skillInBundled, '# Bundled Skill\n');
+      writeFileSync(benchInBundled, '{"task_id":"b1","task":"test"}\n');
+
+      // Turn-0 refusal when heldOutPath sits inside opted-out source-b checkout!
+      let ranLoop = false;
+      await expect(
+        runSkillOptWithBackgroundChat(
+          { engine, skillName: 'test-skill', skillsDir: bundledDir, enforceBackgroundChat: true } as never,
+          { skillFile: skillInBundled, benchmarkPath: benchInBundled, heldOutPath: heldOutInB },
+          async () => { ranLoop = true; return 'bad'; },
+        ),
+      ).rejects.toBeInstanceOf(BackgroundChatRefusedError);
+      expect(ranLoop).toBe(false);
+
+      // Bundled zero-tool benchmark outside any brain checkout succeeds cleanly!
+      let chatFired = false;
+      __setChatTransportForTests(async () => {
+        chatFired = true;
+        return { text: 'ok', stopReason: 'end', usage: { input_tokens: 5, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 }, model: 'test-model' };
+      });
+      try {
+        const bundledResult = await runSkillOptWithBackgroundChat(
+          { engine, skillName: 'test-skill', skillsDir: bundledDir, enforceBackgroundChat: true } as never,
+          { skillFile: skillInBundled, benchmarkPath: benchInBundled },
+          async () => {
+            await chat({ model: 'anthropic:claude-sonnet-5-5', messages: [{ role: 'user', content: 'bundled eval' }], purpose: 'skillopt' });
+            return 'ok';
+          },
+        );
+        expect(bundledResult).toBe('ok');
+        expect(chatFired).toBe(true);
+      } finally {
+        __setChatTransportForTests(null);
+      }
+
+      // buildWriteCaptureRegistry refuses opted-out source-b reads under enforceBackgroundChat!
+      const registry = buildWriteCaptureRegistry(engine, {
+        operationContext: {
+          engine,
+          config: {} as never,
+          logger: { info() {}, warn() {}, error() {}, debug() {} } as never,
+          dryRun: false,
+          remote: true,
+          sourceId: 'source-b',
+        },
+        enforceBackgroundChat: true,
+      });
+      const searchHandler = registry.handlers.get('brain_search');
+      expect(searchHandler).toBeDefined();
+      await expect(searchHandler!.execute({ query: MARKER_B }, new AbortController().signal)).rejects.toBeInstanceOf(BackgroundChatRefusedError);
+    });
+
+    test('grade_takes source isolation and remote=true enforcement hold across PGLite and Postgres', async () => {
+      const pageA = await engine.putPage('notes/shared-take', { type: 'note', title: 'Shared A', compiled_truth: MARKER_A }, { sourceId: 'source-a' });
+      const pageB = await engine.putPage('notes/shared-take', { type: 'note', title: 'Shared B', compiled_truth: MARKER_B }, { sourceId: 'source-b' });
+      await engine.addTakesBatch([
+        { page_id: pageA.id, row_num: 1, kind: 'bet', holder: 'world', claim: `Claim ${MARKER_A}`, weight: 0.7, since_date: '2019-01-01' },
+        { page_id: pageB.id, row_num: 1, kind: 'bet', holder: 'world', claim: `Claim ${MARKER_B}`, weight: 0.7, since_date: '2019-01-01' },
+      ]);
+      const seenClaims: string[] = [];
+      // Fail-closed remote=true without auth grades nothing.
+      const remoteRes = await runPhaseGradeTakes(
+        { engine, sourceId: ALL_SOURCES, config: {} as never, logger: { info() {}, warn() {}, error() {} }, remote: true, dryRun: false },
+        {
+          model: 'anthropic:claude-sonnet-4-6',
+          evidenceRetriever: async () => '',
+          judge: async ({ take }) => {
+            seenClaims.push(take.claim);
+            return { verdict: 'correct', reasoning: 'ok', confidence: 0.8 };
+          },
+        },
+      );
+      expect(remoteRes.details?.takes_scanned ?? 0).toBe(0);
+      expect(seenClaims).toHaveLength(0);
+
+      // Cycle-mode global grading isolates colliding slugs and skips opted-out source-b.
+      const res = await runPhaseGradeTakes(
+        { engine, sourceId: ALL_SOURCES, config: {} as never, logger: { info() {}, warn() {}, error() {} }, remote: false, dryRun: false },
+        {
+          model: 'anthropic:claude-sonnet-4-6',
+          evidenceRetriever: async () => '',
+          judge: async ({ take }) => {
+            seenClaims.push(take.claim);
+            return { verdict: 'correct', reasoning: 'ok', confidence: 0.8 };
+          },
+        },
+      );
+      expect(res.details?.takes_scanned).toBe(1);
+      expect(seenClaims.join('\n')).toContain(MARKER_A);
+      expect(seenClaims.join('\n')).not.toContain(MARKER_B);
+
+      // remote_write: true on facts-absorb and remote=true on subagent still refuse opted-out source-b.
+      const absorb = makeFactsAbsorbHandler(engine);
+      const remoteAbsorb = await absorb(makeJobCtx(201, { slug: 'notes/shared-take', sourceId: 'source-b', remote_write: true })) as Record<string, unknown>;
+      expect(remoteAbsorb.skipped).toBe('source_background_chat_off');
+      const [remoteJob] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO minion_jobs (submission_authority, name, status, data, queue, priority, created_at)
+         VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'active', '{}'::jsonb, 'default', 0, now()) RETURNING id`,
+      );
+      const subagentHandler = makeSubagentHandler({ engine, client: { messages: { create: async () => { throw new Error('must not call LLM'); } } } as never, toolRegistry: [] });
+      const remoteSub = await withRemoteCaller(true, () => subagentHandler(makeJobCtx(remoteJob!.id, {
+        prompt: 'remote background subagent',
+        source_id: 'source-b',
+        require_writes: true,
+      }))) as Record<string, unknown>;
+      expect(remoteSub.stop_reason).toBe('source_background_chat_off');
+    });
+  });
+}
