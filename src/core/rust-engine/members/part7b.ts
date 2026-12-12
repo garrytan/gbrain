@@ -4,6 +4,35 @@ import type { MemberClass } from '../members.ts';
 
 export const PART7B_MEMBERS = {
   // part7b-71a
+  countActiveConversationFacts: 'implemented',
+  countConversationFactsOutsideWindows: 'implemented',
+  countConversationPagesToExtract: 'implemented',
+  countConversationWindowFacts: 'implemented',
+  countEmbeddedFactsAmong: 'implemented',
+  countPageConversationFacts: 'implemented',
+  findOntologyTwin: 'implemented',
+  findSameClaimFenceRow: 'implemented',
+  findSpentConversationRequest: 'implemented',
+  listClearedRelinkedFacts: 'implemented',
+  listConversationBatchRequests: 'implemented',
+  listConversationRelinkPages: 'implemented',
+  listEntityHintPages: 'implemented',
+  listHeldFactSlots: 'implemented',
+  listMergedEntityAliases: 'implemented',
+  listPurgeTombstoneMatches: 'implemented',
+  listUnbackedConversationRows: 'implemented',
+  listUnlinkedConversationRows: 'implemented',
+  readConversationSlotValueHash: 'implemented',
+  readPrincipalCounters: 'implemented',
+  readRelinkSource: 'implemented',
+  readStoredConversationEntry: 'implemented',
+  readNewestConversationFactId: 'implemented',
+  readReextractOutcomeRow: 'implemented',
+  readFactContext: 'implemented',
+  factRelinkAttemptsTableExists: 'implemented',
+  upsertFactRelinkAttempt: 'implemented',
+  listFactRelinkOutcomes: 'implemented',
+  deleteFactRelinkMemos: 'implemented',
   // part7b-71b
   // part7b-72
   // part7b-7375

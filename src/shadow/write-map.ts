@@ -317,6 +317,7 @@ export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema'
  */
 export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-71a
+  'upsertFactRelinkAttempt', 'deleteFactRelinkMemos',
   // part7b-71b
   // part7b-72
   // part7b-7375

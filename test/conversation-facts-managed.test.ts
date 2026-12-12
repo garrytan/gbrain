@@ -543,9 +543,11 @@ for (const backend of testBackends()) {
 
 test('a lost insert fails the replacement instead of committing a partial batch', async () => {
   const tx = {
-    // The page's prior batch clears through the typed member (two rows retired); the remaining raw reads find no rows.
+    // The page's prior batch clears through the typed member (two rows retired); the typed reads find no rows.
     clearConversationPageFacts: async () => 2,
-    executeRaw: async () => [{ n: null }],
+    listClearedRelinkedFacts: async () => [],
+    listPurgeTombstoneMatches: async () => [],
+    maxConversationRowNum: async () => null,
     insertFacts: async () => ({ inserted: 1, ids: [1], warnings: [], deleted: 0 }),
   } as unknown as BrainEngine;
   const error = await replaceConversationFacts(tx, 'default', SLUG, [

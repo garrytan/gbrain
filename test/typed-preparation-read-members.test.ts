@@ -53,6 +53,9 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   // Part 6b: the member rows the labelled-only caller test reads (access/labelled-only.ts), one bounded by-id read
   // per wanted member id, never the whole-table aggregate the raw statement once was.
   readAccessMembers: (e) => e.readAccessMembers({ id: 'alice-example' }),
+  // Part 7b (71a): the relink preparer's classify reads, raw statements on master that ended at the claim clock's deadline.
+  findSameClaimFenceRow: (e) => e.findSameClaimFenceRow('default', 'people/a', 'a claim', 'cli:test'),
+  findOntologyTwin: (e) => e.findOntologyTwin('default', 'people/a', 7),
 };
 
 test('labelledOnlyFor reads only the wanted member ids, one bounded by-id statement each', async () => {
