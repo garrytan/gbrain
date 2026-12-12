@@ -32,6 +32,7 @@ const CASES: Array<{ member: string; table: string; call: (engine: BrainEngine) 
   { member: 'listCommittedDigestSpans', table: 'persistence_requests', call: (e) => e.listCommittedDigestSpans(['default'], ['notes/x'], ['d1']) },
   { member: 'listRequestStatesByIds', table: 'persistence_requests', call: (e) => e.listRequestStatesByIds(['00000000-0000-0000-0000-000000000001']) },
   { member: 'listFileTombstones', table: 'pages', call: (e) => e.listFileTombstones('default', { before: null, limit: 10 }) },
+  { member: 'readLastFinishedJobAt', table: 'minion_jobs', call: (e) => e.readLastFinishedJobAt('autopilot-global-maintenance') },
 ];
 
 async function lockTable(url: string, table: string, holdMs: number): Promise<{ release: () => Promise<void> }> {
