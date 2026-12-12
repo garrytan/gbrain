@@ -38,3 +38,18 @@ test('the phantom migration drop moves the canonical slug through the same membe
   expect(await dropPhantomMigrationDuplicates(tx, 'default', 'people/canon', 'people/phantom')).toBe(1);
   expect(calls[0]).toEqual(['listRekeyLosers', ['default', { where: 'f.source_markdown_slug = $3 AND f.expired_at IS NULL', entity: '$2::text', sms: '$2::text', params: ['people/canon', 'people/phantom'] }]]);
 });
+
+/**
+ * The typed rekey read accepts a closed list of `where` spellings. Every dropRekeyDuplicates caller's literal must be on it, or the
+ * command throws "rekey move is not one of the supported shapes" once the drop runs through the member (owner relink passed
+ * `f.id=ANY($2::bigint[])` without spaces and failed every owner move).
+ */
+test('every dropRekeyDuplicates caller passes a where spelling the typed rekey read accepts', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { REKEY_WHERE_SHAPES } = await import('../src/core/engine-sql/ontology-repair.ts');
+  const callers = ['src/core/facts/conversation-relink.ts', 'src/core/facts/owner-relink.ts', 'src/core/page-state/rename-alias.ts', 'src/core/persistence/twin-merge.ts',
+    'src/core/repair/facts-rehome.ts', 'src/core/facts/ontology-rekey.ts'];
+  const literals = callers.flatMap(file => [...readFileSync(file, 'utf8').matchAll(/where: '([^']+)'/g)].map(m => ({ file, where: m[1]! })));
+  expect(literals.length).toBeGreaterThanOrEqual(6);
+  for (const { file, where } of literals) expect(REKEY_WHERE_SHAPES, `${file}: ${where}`).toContain(where);
+});
