@@ -944,4 +944,68 @@ describe('check-remote-flag-reads.ts', () => {
     expect(l.code).toBe(1);
     expect(l.out).toContain(`${SCRIPT}:1 SCANNER_VERSION decreased from 2 to 1 in the working tree`);
   });
+
+  // Gemini round 8 G2: a commit that deleted or renamed the script handed the next step a scanner version of 0, so restoring
+  // the script at the same version with a marker passed as a widening. The script is never deleted or renamed, and the
+  // version a step starts from is the highest the script ever declared up to the previous baseline version.
+  const touchBaseline = (root: string): void => {
+    writeFileSync(join(root, BASELINE), readFileSync(join(root, BASELINE), 'utf8').replace('# test baseline', '# test baseline (touched)'));
+  };
+  const restoredWithMarker = (root: string): string => {
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    writeFileSync(join(root, SCRIPT), stub(2));
+    writeFileSync(join(root, 'src/core/persistence-w.ts'), CORE);
+    writeFileSync(join(root, BASELINE), withMarkers(baseline(4, RAISED_ROWS, 3), MARKER));
+    return commitAll(root, 'restore the script at the same version and add a marker');
+  };
+
+  test('G2: deleting the script in one commit and restoring it at the same version with a marker in the next fails', () => {
+    const root = repo({ [SCRIPT]: stub(2), 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    expect(run(root).code).toBe(0);
+    git(root, 'rm', '-q', SCRIPT);
+    touchBaseline(root);
+    const deleted = commitAll(root, 'delete the script, touch the baseline');
+    const y = restoredWithMarker(root);
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`${SCRIPT}:1 commit ${deleted} deleted or renamed ${SCRIPT}`);
+    expect(r.out).toContain(`the scope-change marker added in commit ${y} needs the scanner to be widened in the same commit: it names scanner=2, and ${SCRIPT} was already at SCANNER_VERSION 2 before it`);
+  });
+
+  test('G2: renaming the script with git mv in one commit and restoring it with a marker in the next fails', () => {
+    const root = repo({ [SCRIPT]: stub(2), 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    git(root, 'mv', SCRIPT, 'scripts/check-remote-flag-reads-old.ts');
+    touchBaseline(root);
+    const renamed = commitAll(root, 'rename the script, touch the baseline');
+    git(root, 'rm', '-q', 'scripts/check-remote-flag-reads-old.ts');
+    const y = restoredWithMarker(root);
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`${SCRIPT}:1 commit ${renamed} deleted or renamed ${SCRIPT}`);
+    expect(r.out).toContain(`the scope-change marker added in commit ${y} needs the scanner to be widened in the same commit: it names scanner=2, and ${SCRIPT} was already at SCANNER_VERSION 2 before it`);
+  });
+
+  test('G2: a script restored in a commit that leaves the baseline alone still starts the next marker step at its highest version', () => {
+    const root = repo({ [SCRIPT]: stub(2), 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    git(root, 'rm', '-q', SCRIPT);
+    touchBaseline(root);
+    commitAll(root, 'delete the script, touch the baseline');
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    writeFileSync(join(root, SCRIPT), stub(2));
+    commitAll(root, 'restore the script, baseline untouched');
+    writeFileSync(join(root, 'src/core/persistence-w.ts'), CORE);
+    writeFileSync(join(root, BASELINE), withMarkers(baseline(4, RAISED_ROWS, 3), MARKER));
+    const y = commitAll(root, 'add a marker, scanner unchanged');
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`the scope-change marker added in commit ${y} needs the scanner to be widened in the same commit: it names scanner=2, and ${SCRIPT} was already at SCANNER_VERSION 2 before it`);
+  });
+
+  test('G2: the working tree may not delete the script either', () => {
+    const root = repo({ [SCRIPT]: stub(2), 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    rmSync(join(root, SCRIPT));
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`${SCRIPT}:1 the working tree deleted or renamed ${SCRIPT}`);
+  });
 });
