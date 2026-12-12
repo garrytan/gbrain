@@ -438,7 +438,8 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     // GBRA-574 B2/G4 and F: a slot value's window ends at read time, from the rows the caller may read under every key of its entity (slot-history.ts).
     const ends = await slotWindows(engine, scope, readScope, shown, history?.keys ?? null)
       .catch(err => { rethrowCapabilityRefusal(err); historyUnavailable ||= history !== null; return new Map<number, Date>(); });
-    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope).catch(() => new Set<string>());
+    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope)
+      .catch(err => { rethrowCapabilityRefusal(err); return new Set<string>(); });
     const fromQuoted = await factsFromQuotedPages(engine, [...shown, ...retracting].map(c => Number(c.id)));
     const asked = policy.dated ? questionDate(query) : null;
     const lookup: ContestedLookup = {};

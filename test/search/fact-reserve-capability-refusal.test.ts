@@ -4,7 +4,8 @@
  * does for a read it does not model) must stop the search that needs it: the block's own fail-open catches
  * used to turn the refusal into an empty window map and then into the unchanged results, so a search on that
  * engine looked healthy and was wrong. Any other read failure still falls open, and an engine that serves the
- * read (PGLite, Postgres) answers exactly as before.
+ * read (PGLite, Postgres) answers exactly as before. The block's entity-page read (`listReadableEntityPages`) follows
+ * the same rule.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
@@ -72,6 +73,18 @@ for (const backend of testBackends()) {
 
     test('any other lookup error still returns the dated facts', async () => {
       const rows = await block(rejecting(engine, 'listReadablePageSlugs', () => new Error('transient read failure')));
+      expect(rows.length).toBe(2);
+    });
+
+    // The entity-page read that names a fact's page (`listReadableEntityPages`) follows the same rule: a refusal used to
+    // become an empty set, so the facts came back without their page and the search looked healthy.
+    test('a refused entity-page read rejects with the refusal', async () => {
+      await expect(block(rejecting(engine, 'listReadableEntityPages', () => capabilityMissing('pages', 'listReadableEntityPages'))))
+        .rejects.toMatchObject({ code: 'engine_capability_missing' });
+    });
+
+    test('any other entity-page read error still returns the dated facts', async () => {
+      const rows = await block(rejecting(engine, 'listReadableEntityPages', () => new Error('transient read failure')));
       expect(rows.length).toBe(2);
     });
   });
