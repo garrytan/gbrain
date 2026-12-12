@@ -151,6 +151,12 @@ async function settle(step: Promise<unknown>): Promise<void> {
   await step.catch(() => undefined); // silent-read-ok: cleanup of an ended attempt, not a read
 }
 
+/**
+ * The failure of the rollback `endOptimisticTransactions` sent for an attempt it ended. The attempt's call ends with it
+ * once its callback settles, whatever the callback did (rollback-failure.ts): its caller must not read it as rolled back.
+ */
+const forcedRollbackFailures = new WeakMap<RustTransactionScope, unknown>();
+
 /** Rolls the attempt back for an abort; the rollback's failure, if any, rides on the abort as its cause (rollback-failure.ts). */
 async function rollbackFailed(brain: StoreBrain): Promise<unknown> {
   try { await brain.rollbackTransaction(); } catch (rollback) { return rollbackFailure(rollback, undefined); }
@@ -417,6 +423,8 @@ async function runAttempt<T>(
       throwIfFailedAtEnd(scope);
     } catch (error) {
       scope.live = false;
+      // A forced disconnect already rolled this attempt back (and closed its handle); its failure, if any, ends the call.
+      if (forcedRollbackFailures.has(scope)) throw rollbackFailure(forcedRollbackFailures.get(scope), error);
       // A store failure is never a conflict to run again, even when the transaction was doomed before it.
       // A rollback-only read is never run again: its conflict is its answer.
       const conflicted = !only && (isConflict(error) || (!scope.ended && !isStoreFailure(error)
@@ -428,7 +436,10 @@ async function runAttempt<T>(
       throw error;
     }
     scope.live = false;
-    if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
+    if (scope.ended) {
+      const closed = mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
+      throw forcedRollbackFailures.has(scope) ? rollbackFailure(forcedRollbackFailures.get(scope), closed) : closed;
+    }
     // An abort while the callback ran rolls the attempt back, as Postgres does: nothing commits after a cancel.
     if (signal?.aborted) {
       throw transactionAborted(signal, await rollbackFailed(brain));
@@ -441,7 +452,9 @@ async function runAttempt<T>(
       // The position it committed at, kept on its scope (`lastCommitPosition` on the transaction's engine).
       scope.committedAt = await brain.commitTransaction() as CommitPosition;
     } catch (error) {
-      await settle(brain.rollbackTransaction());
+      // A rollback that fails ends the call with that failure, the commit's refusal as its cause, and is never run again
+      // (rollback-failure.ts). After a refused commit the store has usually ended the transaction: the rollback is a no-op.
+      try { await brain.rollbackTransaction(); } catch (rollback) { throw rollbackFailure(rollback, error); }
       if (isConflict(error)) return { kind: 'conflict', error };
       throw mapStoreError(error, { member: 'transaction' });
     }
@@ -475,7 +488,8 @@ export async function endOptimisticTransactions(state: OptimisticTransactions, w
   // An ended attempt leaves the open list now, even if its callback never settles: a later connect starts with none,
   // and its disconnect does not wait for an attempt of the store that closed.
   for (const scope of scopes) { scope.ended = true; scope.live = false; state.open.delete(scope); }
-  await Promise.all(scopes.map((scope) => settle(scope.brain.rollbackTransaction())));
+  // A rollback that fails is kept for the attempt's call, which ends with it (`forcedRollbackFailures`).
+  await Promise.all(scopes.map((scope) => scope.brain.rollbackTransaction().catch((rollback: unknown) => { forcedRollbackFailures.set(scope, rollback); })));
   await Promise.all(scopes.map((scope) => settle(scope.brain.close())));
 }
 
