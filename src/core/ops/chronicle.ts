@@ -137,7 +137,7 @@ const chronicle_since: Operation = {
   },
   handler: async (ctx, p) => {
     return remoteTimeline(ctx, await ctx.engine.getSince(String(p.date), {
-      kind: typeof p.kind !== 'string' ? undefined : ctx.remote === false ? p.kind : unquoteAnyTranscriptText(p.kind),
+      kind: typeof p.kind !== 'string' ? undefined : appliesHiddenCitationPolicy(ctx) ? unquoteAnyTranscriptText(p.kind) : p.kind,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
       ...await readPolicyOpts(ctx),
       ...await sourceMentionPolicy(ctx),
@@ -209,7 +209,7 @@ const ontology_get: Operation = {
       asof: typeof p.asof === 'string' ? p.asof : undefined,
       minConfidence: typeof p.min_confidence === 'number' ? p.min_confidence : undefined,
       includeQuarantined: p.include_quarantined === true,
-      visibility: worldOnlyFacts(ctx.remote) ? ['world' as const] : undefined,
+      visibility: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)) ? ['world' as const] : undefined,
       excludeDiary: appliesHiddenCitationPolicy(ctx),
       ...await readPolicyOpts(ctx),
     };
@@ -251,9 +251,11 @@ const ontology_propose: Operation = {
     let visibility = await resolveVisibilityParam(ctx.engine, p.visibility);
     // GBRA-431: a remote caller writes an observation only onto an entity page it can read (a hidden page answers as
     // put_page's create on it does), and the observation is never wider than that page, as remember and extract_facts.
-    if (ctx.remote !== false) {
+    // A --as preview gets the same hidden-page refusal as the member's key (its reply names the merge); only a remote
+    // writer's stored visibility is tightened, the local operator's write keeps its own.
+    if (appliesHiddenCitationPolicy(ctx)) {
       await requireWritablePage(ctx, entitySlug, 'ontology_propose', 'page', true);
-      const page = await ctx.engine.getPage(entitySlug, { sourceId: ctx.sourceId ?? 'default' });
+      const page = ctx.remote !== false ? await ctx.engine.getPage(entitySlug, { sourceId: ctx.sourceId ?? 'default' }) : null;
       if (page) {
         const { tightenToPage } = await import('../facts/visibility.ts');
         visibility = tightenToPage(visibility, await withFolderRestricted(ctx.engine, page));
@@ -308,7 +310,7 @@ const ontology_dimensions: Operation = {
   handler: async (ctx) => {
     const policy = await readPolicyOpts(ctx);
     const caller = currentCallerAccess();
-    const asRemote = ctx.remote !== false || caller.applyRemoteReadPolicy;
+    const asRemote = appliesHiddenCitationPolicy(ctx);
     if (!asRemote && !policy.excludePrivate) {
       return ctx.engine.discoverOntologyDimensions(sourceScopeOpts(ctx));
     }
@@ -328,7 +330,7 @@ const ontology_dimensions: Operation = {
       where.push(`source_id = $${params.length}`);
     }
     if (policy.excludePrivate) where.push(privateFactFilterForReader('facts'));
-    if (ctx.remote !== false || (caller.applyRemoteReadPolicy && !caller.owner)) {
+    if (asRemote) {
       where.push(
         `NOT starts_with(COALESCE(source_markdown_slug, ''), '${DIARY_PREFIX}')`,
         `NOT starts_with(COALESCE(entity_slug, ''), '${DIARY_PREFIX}')`,
@@ -371,7 +373,7 @@ const ontology_conflicts: Operation = {
   handler: async (ctx, p) => {
     const conflicts = await ctx.engine.findOntologyConflicts({
       minConfidence: typeof p.min_confidence === 'number' ? p.min_confidence : undefined,
-      visibility: worldOnlyFacts(ctx.remote) ? ['world'] : undefined,
+      visibility: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)) ? ['world'] : undefined,
       excludeDiary: appliesHiddenCitationPolicy(ctx),
       ...await readPolicyOpts(ctx),
     });
