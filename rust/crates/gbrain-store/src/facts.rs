@@ -1388,6 +1388,41 @@ pub struct TrajectoryQuery {
     pub limit: f64,
     /// `excludePrivate`: the private-provenance policy (`facts/privacy.rs`).
     pub exclude_private: Option<PrivacyPolicy>,
+    /// `excludeProfile`: leave out `profile.<facet>` claims before the limit applies, as the SQL read does.
+    pub exclude_profile: bool,
+}
+
+/// `facetOfMetric(metric) !== null` (src/core/profile/facets.ts), the SQL pattern's twin: a `profile.<facet>` claim metric,
+/// the facet from the fixed list (or `size.<item>`), compared as JavaScript trims and lowercases it. Any other label
+/// that merely starts with `profile.` is an ordinary metric.
+fn is_profile_metric(metric: &str) -> bool {
+    const FACETS: [&str; 9] = [
+        "brand",
+        "diet",
+        "allergy",
+        "style",
+        "constraint",
+        "schedule",
+        "household",
+        "instruction",
+        "other",
+    ];
+    let lower = crate::scope::js_trim(metric).to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("profile.") else {
+        return false;
+    };
+    let label = crate::scope::js_trim(rest);
+    let mut parts = label.split('.');
+    let head = parts.next().unwrap_or_default();
+    let item: Vec<&str> = parts.collect();
+    if head == "size" {
+        // ITEM_RE: `^[a-z0-9][a-z0-9_-]{0,31}$`.
+        return matches!(item.as_slice(), [i]
+            if (1..=32).contains(&i.len())
+                && i.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                && i.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'));
+    }
+    item.is_empty() && FACETS.contains(&head)
 }
 
 fn time_arg(op: &str, what: &str, text: &str) -> Result<i64> {
@@ -2260,6 +2295,8 @@ impl Store {
                     || q.metric
                         .as_ref()
                         .is_some_and(|m| row.claim_metric.as_ref() != Some(m))
+                    || (q.exclude_profile
+                        && row.claim_metric.as_deref().is_some_and(is_profile_metric))
                     || (kind == "metric" && row.claim_metric.is_none())
                     || (kind == "event" && row.event_type.is_none())
                     || since.is_some_and(|s| row.at_us() < s)

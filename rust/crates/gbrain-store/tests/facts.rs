@@ -437,6 +437,40 @@ fn trajectory_is_chronological_and_world_only_for_remote_callers() {
 }
 
 #[test]
+fn trajectory_skips_profile_claims_before_the_limit() {
+    let b = brain("facts-trajectory-profile");
+    let put = |text: &str, metric: &str, when: &str| {
+        insert(
+            &b,
+            json!({ "fact": text, "source": "s", "entity_slug": "people/pat", "visibility": "world",
+            "valid_from": format!("{when}T00:00:00.000Z"), "claim_metric": metric, "claim_value": 1.0 }),
+        );
+    };
+    put("size without an item", "profile.size", "2025-11-01");
+    put("not a facet", "profile.bogus", "2025-12-01");
+    put("mrr", "mrr", "2026-01-01");
+    for i in 0..600 {
+        let metric = ["profile.diet", " Profile.Size.Shoe ", "profile. allergy"][i % 3];
+        put(&format!("profile {i}"), metric, "2026-06-01");
+    }
+    let q = |profile: bool, limit: u32| {
+        args::<TrajectoryQuery>(json!({ "sourceIds": ["default"], "entitySlug": "people/pat",
+            "worldOnly": true, "kind": "all", "limit": limit, "excludeProfile": profile }))
+    };
+    let texts = |rows: Vec<Value>| {
+        rows.iter()
+            .map(|r| r["text"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(b.find_trajectory(&q(true, 1)).unwrap()), ["mrr"]);
+    assert_eq!(
+        texts(b.find_trajectory(&q(true, 100)).unwrap()),
+        ["size without an item", "not a facet", "mrr"]
+    );
+    assert_eq!(b.find_trajectory(&q(false, 1000)).unwrap().len(), 603);
+}
+
+#[test]
 fn migrate_to_canonical_moves_active_rows_past_the_canonical_fence() {
     let b = brain("facts-migrate");
     batch(
