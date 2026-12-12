@@ -5,6 +5,8 @@ export interface LastSeenOpts extends PageReadScope {
   asof?: string;
   /** As ChronicleTimelineOpts.hideSourceMentions: a hidden source mention never consumes the newest-row selection. */
   hideSourceMentions?: 'read' | 'access';
+  /** As TimelineOpts.sourceMentionFloor. */
+  sourceMentionFloor?: import('./trust/tier.ts').TrustTier;
 }
 
 export interface LastSeenResult {

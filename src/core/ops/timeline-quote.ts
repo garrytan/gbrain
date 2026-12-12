@@ -1,6 +1,9 @@
 import { citationCandidatePresent, filterSourceBlocks, remoteHiddenSource, streamCitationSources } from '../timeline-source-blocks.ts';
 import { citationSourceHidden } from '../persistence/citation-source.ts';
 import { remoteReadPolicyPart } from '../persistence/page-visibility.ts';
+import { resolveReadEligibility } from '../eligibility/policy.ts';
+import { currentCallerAccess } from '../search/private-visibility.ts';
+import type { TrustTier } from '../trust/tier.ts';
 import type { OperationContext } from './contract.ts';
 import { hasUnambiguousTranscriptLine, isOperatorMeetingRef } from '../search/operator-meetings.ts';
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
@@ -14,15 +17,18 @@ import type { SegmentedDocument } from '../page-window/segmented.ts';
  * `source` is quoted with it (#8384). GST-4961: a verified operator-authored meeting's entries are quoted by their tier alone.
  */
 /**
- * The page-policy part getTimeline's `hideSourceMentions` applies for this caller (the part remoteTargetHidden reads),
- * or none for a trusted local read. quoteTimelineRows still re-checks every source row (the whole get_page answer).
+ * The page-policy part getTimeline's `hideSourceMentions` applies for this caller (the part remoteTargetHidden reads)
+ * and the caller's trust floor (`sourceMentionFloor`), or none for a trusted local read. With them the conjunct gives
+ * citationSourceHidden's whole answer before the limit; quoteTimelineRows still re-checks every source row.
  */
-export async function sourceMentionPolicy(ctx: Pick<OperationContext, 'engine' | 'remote' | 'applyRemoteReadPolicy'>): Promise<{ hideSourceMentions?: 'read' | 'access' }> {
+export async function sourceMentionPolicy(ctx: Pick<OperationContext, 'engine' | 'remote' | 'applyRemoteReadPolicy'>): Promise<{ hideSourceMentions?: 'read' | 'access'; sourceMentionFloor?: TrustTier }> {
   if (ctx.remote === false && ctx.applyRemoteReadPolicy !== true) return {};
   // Only engines that apply the WHERE-clause conjunct get the option; any other engine (a third kind
   // included) answers through quoteTimelineRows' row-by-row fallback instead.
   if (!ctx.engine?.capabilities?.has('timeline_source_mentions')) return {};
-  return { hideSourceMentions: await remoteReadPolicyPart(ctx.engine) };
+  // The floor citationSourceHidden applies, so the conjunct and the row re-check decide every source alike.
+  const { floor } = await resolveReadEligibility({ engine: ctx.engine, auth: { minTrust: currentCallerAccess().minTrust } });
+  return { hideSourceMentions: await remoteReadPolicyPart(ctx.engine), ...(floor ? { sourceMentionFloor: floor } : {}) };
 }
 
 export async function quoteTimelineRows<T extends { page_id: number; summary: string; detail?: string | null; source?: string | null; trust_tier: string | null }>(
@@ -41,9 +47,10 @@ export async function quoteTimelineRows<T extends { page_id: number; summary: st
       if (!row.source) { visible.push(row); continue; }
       const sourceId = sourceByPage.get(row.page_id);
       if (sourceId === undefined) continue;
-      const source = await ctx.engine.resolveSlugWithAlias(row.source, sourceId);
-      const key = `${sourceId}\u0000${source}`;
-      if (!hidden.has(key)) hidden.set(key, await citationSourceHidden(ctx.engine, sourceId, source));
+      const key = `${sourceId}\u0000${row.source}`;
+      if (!hidden.has(key)) {
+        hidden.set(key, await remoteHiddenSource(ctx.engine, sourceId, row.source));
+      }
       if (!hidden.get(key)) visible.push(row);
     }
     rows = visible;

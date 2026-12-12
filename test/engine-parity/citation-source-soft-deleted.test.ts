@@ -3,12 +3,12 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: citationSourceHidden (persistence/citation-source.ts) reads the named page with
- *    getPage(slug, { sourceId, includeDeleted: true }), then readPageHiddenFromCaller, so a soft-deleted private page
- *    hides from a remote non-reader under a bare slug and under a path slug. A soft-deleted page the caller may read,
- *    and a source that names no page, answer by shape: a path hides, a bare word shows. A Life Chronicle label is
- *    judged by its event page. Postgres and the Rust arm equal PGLite, byte for byte.
- *  - Regression: getPage ran without includeDeleted, so a soft-deleted private page under a bare slug read as
- *    missing and the bare-word rule showed it.
+ *    getPage(slug, { sourceId, includeDeleted: true }), then readPageHiddenFromCaller. A bare word as written (no '/')
+ *    never hides, so a private or quarantined root-level page answers as a missing name does. A path shows only when
+ *    it names a live page the caller may read: a soft-deleted or missing path hides. A Life Chronicle label is
+ *    judged by its event page's slug. Postgres and the Rust arm equal PGLite, byte for byte.
+ *  - Regression: a bare word naming a private page hid where a missing one showed, so a remote writer could tell
+ *    whether the private page exists.
  *  - Why existing coverage misses it: page-guards-direct.test.ts checks the page guard alone, and the MCP tests in
  *    test/hidden-citation-soft-deleted.test.ts run PGLite and Postgres only.
  *  - Seam: none. Real engines with no caller bound, which reads as a remote caller who is not a page reader (the same
@@ -53,7 +53,7 @@ async function scenario(engine: BrainEngine) {
   return { rows, hidden };
 }
 
-parityTest('a soft-deleted private page hides its citations under bare and path slugs: every arm equals PGLite',
+parityTest('a soft-deleted private page hides its path citations and bare words show: every arm equals PGLite',
   { methods: ['getPage', 'readPageHiddenFromCaller', 'softDeletePage'], timeout: 120_000 }, async (engine: BrainEngine) => {
     let value: Awaited<ReturnType<typeof scenario>>;
     try { value = await scenario(engine); } catch (error) { throw new Error(`the citation-source read did not serve: ${(error as Error).message}`); }
@@ -66,15 +66,15 @@ parityTest('a soft-deleted private page hides its citations under bare and path 
       { slug: 'notes/live-public', read: 'notes/live-public', deleted: false, live: true, guardHidden: false },
     ]);
     expect(value.hidden).toEqual({
-      'handbook': true,
+      'handbook': false,
       'notes/handbook-private': true,
       'guide': false,
       'notes/guide-public': true,
-      'livebare': true,
+      'livebare': false,
       'notes/live-public': false,
       'meeting': false,
       'notes/never-written': true,
-      'life-chronicle:event:handbook': true,
+      'life-chronicle:event:handbook': false,
       'life-chronicle:event:guide': false,
     });
     return value;
@@ -92,16 +92,16 @@ async function quarantineScenario(engine: BrainEngine) {
   return hidden;
 }
 
-parityTest('a soft-deleted quarantined page hides its citations under bare and path slugs: every arm equals PGLite',
+parityTest('a quarantined page hides its path citations and bare words show: every arm equals PGLite',
   { methods: ['getPage', 'softDeletePage'], timeout: 120_000 }, async (engine: BrainEngine) => {
     let value: Record<string, boolean>;
     try { value = await quarantineScenario(engine); } catch (error) { throw new Error(`the citation-source read did not serve: ${(error as Error).message}`); }
     expect(value).toEqual({
-      'quarroot': true,
+      'quarroot': false,
       'notes/quar-path': true,
-      'quarlive': true,
+      'quarlive': false,
       'notes/quar-live': true,
-      'life-chronicle:event:quarroot': true,
+      'life-chronicle:event:quarroot': false,
     });
     return value;
   });

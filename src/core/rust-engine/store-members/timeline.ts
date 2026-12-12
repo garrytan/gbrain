@@ -35,7 +35,7 @@ export const addTimelineEntriesBatch: StoreMember<[entries: TimelineBatchInput[]
  * the timeline SQL, so they change nothing here either. The top-level `minTrust` and `suppressFlagged` still refuse.
  */
 async function timelineOptions(brain: StoreBrain, opts: TimelineOpts | undefined): Promise<Record<string, unknown>> {
-  const scope = takeOptions('getTimeline', opts, ['limit', 'after', 'before', 'sourceId', 'sourceIds'],
+  const scope = takeOptions('getTimeline', opts, ['limit', 'after', 'before', 'sourceId', 'sourceIds', 'sourceMentionFloor'],
     ['excludePrivate', 'eligibility', 'requireSafeChunks', 'takesHoldersAllowList', 'hideSourceMentions']);
   const excludePrivate = await storePagePolicy(brain, 'getTimeline', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
   const eligibility = opts?.eligibility;

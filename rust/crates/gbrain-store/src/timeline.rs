@@ -128,6 +128,8 @@ pub struct TimelineOptions {
     pub before: Option<String>,
     /// The page policy that an entry's free-text source mention must pass before LIMIT.
     pub hide_source_mentions: Option<PrivacyPolicy>,
+    /// `sourceMentionFloor`: the caller's trust floor a cited page must meet for its mention to stay visible.
+    pub source_mention_floor: Option<String>,
     /// `excludePrivate`: the page policy (`facts/privacy.rs` `page_hidden`) the TypeScript member
     /// reads from the rendered SQL; null reads every row.
     pub exclude_private: Option<PrivacyPolicy>,
@@ -143,18 +145,24 @@ pub struct TimelineOptions {
     pub eligibility: Option<Value>,
 }
 
-/// The free-text source mention conjunct of `sourceMentionVisibleSql`: resolve one slug alias
-/// in the entry's depth-page source, then drop only when the named page exists and the policy
-/// hides it. Missing pages and empty sources remain visible, exactly as the SQL `NOT EXISTS` does.
-/// The alias resolution and the page policy live in `facts::privacy` (the domain that owns them),
-/// so this delegate keeps timeline inside its own domain (store-boundaries).
+/// The free-text source mention conjunct of `sourceMentionVisibleSql`. The alias resolution and
+/// the page policy live in `facts::privacy` (the domain that owns them), so this delegate keeps
+/// timeline inside its own domain (store-boundaries).
 pub(crate) fn source_mention_visible(
     read: &dyn KvRead,
     source_id: &str,
     source: &str,
-    policy: Option<&PrivacyPolicy>,
+    check: crate::facts::SourceMentionCheck<'_>,
 ) -> Result<bool> {
-    crate::facts::source_mention_visible(read, source_id, source, policy)
+    crate::facts::source_mention_visible(read, source_id, source, check)
+}
+
+/// The check of `hideSourceMentions` and `sourceMentionFloor` (`facts::privacy`).
+pub(crate) fn source_mention_check<'a>(
+    policy: Option<&'a PrivacyPolicy>,
+    floor: Option<&str>,
+) -> Result<crate::facts::SourceMentionCheck<'a>> {
+    crate::facts::source_mention_check(policy, floor)
 }
 
 fn days_in_month(year: u32, month: u32) -> u32 {
@@ -658,6 +666,10 @@ impl Store {
         let after = bound(&options.after)?;
         let before = bound(&options.before)?;
         let trust = TrustPolicy::parse(options.min_trust.as_deref(), options.suppress_flagged)?;
+        let mentions = source_mention_check(
+            options.hide_source_mentions.as_ref(),
+            options.source_mention_floor.as_deref(),
+        )?;
         let read = self.read()?;
         let mut rows = Vec::new();
         for source in scope_sources(&*read, &options.source_id, &options.source_ids)? {
@@ -667,12 +679,7 @@ impl Store {
             {
                 let keep = |row: &TimelineRecord| -> Result<bool> {
                     if !trust.admits(&*read, "timeline_entries", row.id, row.trust.tier())?
-                        || !source_mention_visible(
-                            &*read,
-                            &page.source_id,
-                            &row.source,
-                            options.hide_source_mentions.as_ref(),
-                        )?
+                        || !source_mention_visible(&*read, &page.source_id, &row.source, mentions)?
                         || crate::generations::timeline_hidden_by_rederive(
                             &*read,
                             row.id,

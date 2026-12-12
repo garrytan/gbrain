@@ -36,7 +36,7 @@ import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { isPrivatePageForCaller, storedFactsShown, withCallerAccess, worldOnlyFacts } from '../search/private-visibility.ts';
 import { scanCitations, unitSources } from '../timeline-source-blocks.ts';
-import { citationSourceHidden } from '../persistence/citation-source.ts';
+import { writtenSourceHidden } from '../persistence/citation-source.ts';
 import type { RoomCitesCheck } from '../access/page-items.ts';
 import { remoteReadStrips } from '../remote-body.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
@@ -543,7 +543,7 @@ export function bodyCitesHiddenFor(ctx: OperationContext, page: Pick<Page, 'sour
     if (sources.size === 0) return false;
     return withCallerAccess(access, async () => {
       for (const source of sources) {
-        if (await citationSourceHidden(ctx.engine, page.source_id, await ctx.engine.resolveSlugWithAlias(source, page.source_id))) return true;
+        if (await writtenSourceHidden(ctx.engine, page.source_id, source)) return true;
       }
       return false;
     });

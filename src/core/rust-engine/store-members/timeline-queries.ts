@@ -16,7 +16,7 @@ import { storeSourceMentionPolicy } from './private-provenance.ts';
 // engines apply a privacy filter for it, so it refuses.
 const UNREAD_SCOPE = ['requireSafeChunks', 'minTrust', 'suppressFlagged'] as const;
 // getTimelineForDate ignores `kind` and getSince ignores `week` on PGLite; the store ignores them the same way.
-const CHRONICLE = ['week', 'kind', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions'] as const;
+const CHRONICLE = ['week', 'kind', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions', 'sourceMentionFloor'] as const;
 
 async function chronicleOptions(brain: StoreBrain, member: string, opts: ChronicleTimelineOpts | undefined): Promise<Record<string, unknown>> {
   const options = takeOptions(member, opts, CHRONICLE, UNREAD_SCOPE);
@@ -37,13 +37,13 @@ export const getSince: StoreMember<[date: string, opts?: ChronicleTimelineOpts],
 };
 
 export const getOnThisDay: StoreMember<[opts?: ChronicleTimelineOpts & { date?: string; limit?: number }], ChronicleTimelineRow[]> = async (brain, opts) => {
-  const options = takeOptions('getOnThisDay', opts, ['date', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions'], UNREAD_SCOPE);
+  const options = takeOptions('getOnThisDay', opts, ['date', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions', 'sourceMentionFloor'], UNREAD_SCOPE);
   if (opts?.hideSourceMentions) options.hideSourceMentions = await storeSourceMentionPolicy(brain, 'getOnThisDay', opts.hideSourceMentions);
   return storeCall({ member: 'getOnThisDay' }, () => brain.getOnThisDay(options));
 };
 
 export const getLastSeen: StoreMember<[entitySlug: string, opts?: LastSeenOpts], LastSeenResult> = async (brain, entitySlug, opts) => {
-  const options = takeOptions('getLastSeen', opts, ['asof', 'sourceId', 'sourceIds', 'hideSourceMentions'], UNREAD_SCOPE);
+  const options = takeOptions('getLastSeen', opts, ['asof', 'sourceId', 'sourceIds', 'hideSourceMentions', 'sourceMentionFloor'], UNREAD_SCOPE);
   if (opts?.hideSourceMentions) options.hideSourceMentions = await storeSourceMentionPolicy(brain, 'getLastSeen', opts.hideSourceMentions);
   const row: { last_date: string | null; last_event_slug: string | null } =
     await storeCall({ member: 'getLastSeen', slug: entitySlug }, () => brain.getLastSeen(entitySlug, options));

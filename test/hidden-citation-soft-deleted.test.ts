@@ -1,15 +1,15 @@
 /**
  * A private page soft-deleted inside its restore window still hides the timeline entries and citation lines that name
- * it, under a bare-word slug and under a path slug, and a trusted local read keeps every stored source label byte for
- * byte.
+ * it under a path slug, a bare-word source shows as on master whether or not a page carries that name, and a trusted
+ * local read keeps every stored source label byte for byte.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: citationSourceHidden (persistence/citation-source.ts) reads the named page with includeDeleted, so a
- *    soft-deleted page row answers get_page's member-access and privacy check before the slug-shape rule. A remote
- *    caller who cannot read the private page gets neither the entry nor the citation line; a soft-deleted page the
- *    caller may read, and a bare word that names no page, still answer by shape.
- *  - Regression: getPage ran without includeDeleted, so a soft-deleted private page under a bare slug read as missing,
- *    and a missing bare word shows: get_timeline and get_page handed its entry and citation text to a remote non-reader.
+ *  - Contract: citationSourceHidden (persistence/citation-source.ts) never hides a bare word as written (no '/'), so a
+ *    private root-level page and a missing name answer alike. A path is shown only when it names a live page the
+ *    caller may read: a soft-deleted path hides from every remote caller, a reader of the page included.
+ *  - Regression: getPage ran without includeDeleted, so a soft-deleted private page under a path slug read as missing
+ *    by the old rule; and a bare word naming a private page hid where a missing one showed, which told a remote writer
+ *    whether that private page exists.
  *  - Why existing coverage misses it: test/hidden-citation-timeline.test.ts seeds live pages only, and
  *    test/engine-parity/page-guards-direct.test.ts calls the page guard directly, not the citation predicate.
  *  - Seam: none. Real engines through MCP dispatch, PGLite and Postgres; the Rust arm runs
@@ -78,20 +78,20 @@ for (const kind of testBackends()) {
   }, 180_000);
   afterAll(async () => { await close(); });
 
-  test(`get_timeline hides entries whose source is a soft-deleted private page, bare and path slugs, from a non-reader (${kind})`, async () => {
+  test(`get_timeline hides a path-slug entry naming a soft-deleted private page from a non-reader; bare words show as on master (${kind})`, async () => {
     const out = await call(engine, unlisted, 'get_timeline', { slug: ENTITY });
     expect(out.error).toBe(false);
-    expect(summaries(out.text)).toEqual(['public-bare-entry', 'meeting-entry', 'free-text-entry']);
+    expect(summaries(out.text)).toEqual(['canary-bare-private-entry', 'public-bare-entry', 'meeting-entry', 'free-text-entry', 'chronicle-entry']);
   }, 180_000);
 
-  test(`get_page hides citation lines naming a soft-deleted private page, bare and path slugs, from a non-reader (${kind})`, async () => {
+  test(`get_page hides a path-slug citation line naming a soft-deleted private page from a non-reader; bare words show as on master (${kind})`, async () => {
     const out = await call(engine, unlisted, 'get_page', { slug: ENTITY });
     expect(out.error).toBe(false);
     expect({ bare: out.text.includes('canary-bare-private-cite'), path: out.text.includes('canary-path-private-cite'), public: out.text.includes('public-bare-cite') })
-      .toEqual({ bare: false, path: false, public: true });
+      .toEqual({ bare: true, path: false, public: true });
   }, 180_000);
 
-  test(`a member who may read the soft-deleted page gets the bare entry by its shape; the path entry still hides (${kind})`, async () => {
+  test(`a member who may read the soft-deleted page gets the bare entry as on master; the path entry still hides (${kind})`, async () => {
     const out = await call(engine, reader, 'get_timeline', { slug: ENTITY });
     expect(out.error).toBe(false);
     expect(summaries(out.text)).toEqual(['canary-bare-private-entry', 'public-bare-entry', 'meeting-entry', 'free-text-entry', 'chronicle-entry']);

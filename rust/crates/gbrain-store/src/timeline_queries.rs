@@ -47,7 +47,8 @@ use crate::sources::DEFAULT_SOURCE;
 use crate::takes::{int4, not_null};
 use crate::timeline::{
     TimelineReceipt, TimelineRecord, TimelineTrust, insert_entry, next_entry_id, parse_date,
-    put_entry, read_entry, recompute_latest, remove_entry, source_mention_visible,
+    put_entry, read_entry, recompute_latest, remove_entry, source_mention_check,
+    source_mention_visible,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -222,6 +223,8 @@ pub struct ChronicleOptions {
     pub source_ids: Option<Vec<String>>,
     /// The page policy an entry's free-text source mention must pass before LIMIT.
     pub hide_source_mentions: Option<PrivacyPolicy>,
+    /// `sourceMentionFloor`: the caller's trust floor a cited page must meet for its mention to stay visible.
+    pub source_mention_floor: Option<String>,
     /// `excludePrivate`: the page policy (`facts/privacy.rs` `page_hidden`); null reads every row.
     pub exclude_private: Option<PrivacyPolicy>,
 }
@@ -236,6 +239,8 @@ pub struct OnThisDayOptions {
     pub source_ids: Option<Vec<String>>,
     /// The page policy an entry's free-text source mention must pass before LIMIT.
     pub hide_source_mentions: Option<PrivacyPolicy>,
+    /// `sourceMentionFloor`: the caller's trust floor a cited page must meet for its mention to stay visible.
+    pub source_mention_floor: Option<String>,
     /// `excludePrivate`, as in [`ChronicleOptions`].
     pub exclude_private: Option<PrivacyPolicy>,
 }
@@ -249,6 +254,8 @@ pub struct LastSeenOptions {
     pub source_ids: Option<Vec<String>>,
     /// The page policy an entry's free-text source mention must pass before the newest-row selection.
     pub hide_source_mentions: Option<PrivacyPolicy>,
+    /// `sourceMentionFloor`: the caller's trust floor a cited page must meet for its mention to stay visible.
+    pub source_mention_floor: Option<String>,
     /// `excludePrivate`, as in [`ChronicleOptions`].
     pub exclude_private: Option<PrivacyPolicy>,
 }
@@ -430,7 +437,7 @@ fn joined_entries(
     read: &dyn KvRead,
     scope: &Option<BTreeSet<String>>,
     policy: &Option<PrivacyPolicy>,
-    source_mention_policy: Option<&PrivacyPolicy>,
+    source_mentions: crate::facts::SourceMentionCheck<'_>,
     keep: &dyn Fn(&TimelineRecord) -> bool,
 ) -> Result<Vec<Joined>> {
     let mut entries = Vec::new();
@@ -464,12 +471,7 @@ fn joined_entries(
             continue;
         };
         if !in_scope(scope, &depth)
-            || !source_mention_visible(
-                read,
-                &depth.source_id,
-                &entry.source,
-                source_mention_policy,
-            )?
+            || !source_mention_visible(read, &depth.source_id, &entry.source, source_mentions)?
             || crate::generations::timeline_hidden_by_rederive(
                 read,
                 entry.id,
@@ -557,7 +559,10 @@ impl Store {
             &*read,
             &scope,
             &options.exclude_private,
-            options.hide_source_mentions.as_ref(),
+            source_mention_check(
+                options.hide_source_mentions.as_ref(),
+                options.source_mention_floor.as_deref(),
+            )?,
             &|e| e.date.as_str() >= lower.as_str() && e.date.as_str() <= upper.as_str(),
         )?;
         Ok(by_instant(rows, limit))
@@ -574,7 +579,10 @@ impl Store {
             &*read,
             &scope,
             &options.exclude_private,
-            options.hide_source_mentions.as_ref(),
+            source_mention_check(
+                options.hide_source_mentions.as_ref(),
+                options.source_mention_floor.as_deref(),
+            )?,
             &|e| e.date.as_str() >= day.as_str(),
         )?;
         if let Some(kind) = options.kind.as_deref().filter(|k| !k.is_empty()) {
@@ -600,7 +608,10 @@ impl Store {
             &*read,
             &scope,
             &options.exclude_private,
-            options.hide_source_mentions.as_ref(),
+            source_mention_check(
+                options.hide_source_mentions.as_ref(),
+                options.source_mention_floor.as_deref(),
+            )?,
             &|e| e.date[4..] == month_day[..] && e.date.as_str() < target.as_str(),
         )?;
         // ORDER BY te.date DESC, te.id ASC.
@@ -624,7 +635,10 @@ impl Store {
             &*read,
             &scope,
             &options.exclude_private,
-            options.hide_source_mentions.as_ref(),
+            source_mention_check(
+                options.hide_source_mentions.as_ref(),
+                options.source_mention_floor.as_deref(),
+            )?,
             &|e| e.date.as_str() <= through.as_str(),
         )?;
         // ORDER BY te.date DESC, COALESCE(ep.effective_date, te.date) DESC, te.id DESC LIMIT 1.

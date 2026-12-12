@@ -1,14 +1,13 @@
 /**
- * A quarantined page soft-deleted inside its restore window keeps hiding the citation lines and timeline entries that
- * name it, root-level slug (no '/') and path slug alike.
+ * A quarantined page, live or soft-deleted inside its restore window, keeps hiding the citation lines and timeline
+ * entries that name it by a path slug; a root-level name (no '/') shows as on master, as a missing name does.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: citationSourceHidden (persistence/citation-source.ts) runs the quarantine check on the page row before
- *    the soft-deleted shape rule, so a quarantined page hides from a remote reader live and soft-deleted, under any
- *    slug shape. The ruled c1-scope-2 cases (a soft-deleted private page hides, a missing bare word shows) stay in
- *    test/hidden-citation-soft-deleted.test.ts.
- *  - Regression: the soft-deleted branch returned the slug-shape answer ahead of the quarantine check, so deleting a
- *    quarantined root-level page made get_page and get_timeline show its quotation through the live parent.
+ *  - Contract: citationSourceHidden (persistence/citation-source.ts) never hides a bare word as written, and shows a
+ *    path only when it names a live page the caller may read that is not quarantined. The soft-deleted private cases
+ *    stay in test/hidden-citation-soft-deleted.test.ts.
+ *  - Regression: the soft-deleted branch returned the slug-shape answer ahead of the quarantine check; and a
+ *    quarantined root-level page hid where a missing name showed, which told a remote writer whether it exists.
  *  - Why existing coverage misses it: test/hidden-citation-soft-deleted.test.ts soft-deletes private and public pages
  *    only, never a quarantined one.
  *  - Seam: none. Real engines through MCP dispatch, PGLite and Postgres; the Rust arm runs
@@ -31,7 +30,8 @@ const CITE_ROOT = 'canary-root-quarantine-cite', CITE_PATH = 'canary-path-quaran
 const ENTRY_ROOT = 'canary-root-quarantine-entry', ENTRY_PATH = 'canary-path-quarantine-entry';
 const QUARANTINE = { quarantine: { reason: 'junk', detail: 'fixture', assessed_at: '2026-12-01T00:00:00.000Z' } };
 const BODY = ['# Entity', '', `- **2026-11-01** | ${ROOT} — ${CITE_ROOT}`, `- **2026-11-02** | ${PATH} — ${CITE_PATH}`, ''].join('\n');
-const ALL_HIDDEN = { pageRoot: false, pagePath: false, timelineRoot: false, timelinePath: false };
+/** The path source hides; the root-level name shows, as on master. */
+const PATH_HIDDEN = { pageRoot: true, pagePath: false, timelineRoot: true, timelinePath: false };
 type Auth = { token: string; principal: { kind: 'legacy_token'; id: string }; member: { id: string; groups: string[] }; scopes: string[]; sourceId: string; allowedSources: string[] };
 
 async function call(engine: BrainEngine, auth: Auth | null, name: string, params: Record<string, unknown>) {
@@ -64,16 +64,16 @@ for (const kind of testBackends()) {
   afterAll(async () => { await close(); });
 
   // The two tests share the fixture and run in order: live first, then the same pages soft-deleted.
-  test(`while the quarantined pages are live, a remote reader gets neither citation nor entry (${kind})`, async () => {
-    expect(await seen()).toEqual(ALL_HIDDEN);
+  test(`while the quarantined pages are live, a remote reader gets neither the path citation nor its entry (${kind})`, async () => {
+    expect(await seen()).toEqual(PATH_HIDDEN);
     // Sanity: a trusted local read has all four.
     const page = (await call(engine, null, 'get_page', { slug: ENTITY })).text;
     const tl = (await call(engine, null, 'get_timeline', { slug: ENTITY })).text;
     expect([CITE_ROOT, CITE_PATH].every(s => page.includes(s)) && [ENTRY_ROOT, ENTRY_PATH].every(s => tl.includes(s))).toBe(true);
   }, 180_000);
 
-  test(`after soft-deleting the quarantined pages (restore window), root-level and path sources stay hidden (${kind})`, async () => {
+  test(`after soft-deleting the quarantined pages (restore window), the path source stays hidden and the root-level name shows (${kind})`, async () => {
     for (const slug of [ROOT, PATH]) expect(await engine.softDeletePage(slug, { sourceId: 'default' })).toEqual({ slug });
-    expect(await seen()).toEqual(ALL_HIDDEN);
+    expect(await seen()).toEqual(PATH_HIDDEN);
   }, 180_000);
 }

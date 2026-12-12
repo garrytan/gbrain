@@ -11,6 +11,11 @@
  * whole-page replace and a streamed replace. Each answer is compared whole: isError, code, message, body, advisories
  * and notices. Only values that differ between any two runs by nature (timestamps, generated ids, durations) are
  * masked; the mask names them.
+ *
+ * Both slug shapes run: a path (`notes/...`) and a bare root-level word with no '/'. A missing path hides like an
+ * unreadable page, so both brains hide the path citation. A bare word is never hidden (master's behaviour), so both
+ * brains show it, whether or not a private root-level page has that name. The Life Chronicle reads and the timeline
+ * read cover the source-mention filter.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
@@ -27,14 +32,17 @@ import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/privat
 const OWNER = 'owner-example';
 const WRITER = 'writer-example';
 const HOST = 'notes/cite-existence-host';
-const CITED = 'notes/cite-existence-cited-p';
-const DECOY = 'notes/cite-existence-decoy-p';
+/** The cited slug and its same-length stand-in, per slug shape. */
+const SHAPES = [
+  { label: '', cited: 'notes/cite-existence-cited-p', decoy: 'notes/cite-existence-decoy-p', shown: false },
+  { label: ', bare root-level word', cited: 'cite-existence-cited-p', decoy: 'cite-existence-decoy-p', shown: true },
+] as const;
 const NOTE = 'written by the writer';
 const BODY = '# Cite existence\n\npublic alpha\n\n## Details\n\nsection one\n\npublic beta';
 const PUT_HOST = 'notes/cite-existence-put';
 const STREAM_HOST = 'notes/cite-existence-streamed';
-const inlineCited = (how: string) => `# Cite existence ${how}\n\npublic gamma, saved by ${how}. [Source: ${CITED}]\n\npublic delta`;
-const bullet = (day: string, text = NOTE) => `- **2026-02-${day}** | ${CITED} — ${text}`;
+const inlineOf = (cited: string, how: string) => `# Cite existence ${how}\n\npublic gamma, saved by ${how}. [Source: ${cited}]\n\npublic delta`;
+const bulletOf = (cited: string, day: string, text = NOTE) => `- **2026-02-${day}** | ${cited} — ${text}`;
 
 type Auth = { token: string; principal: { kind: 'legacy_token'; id: string }; member: { id: string; groups: string[] }; scopes: string[]; sourceId: string; allowedSources: string[] };
 type Seen = { step: string; isError: boolean; text: string };
@@ -73,7 +81,9 @@ async function seed(engine: BrainEngine, privateSlug: string): Promise<Auth> {
 }
 
 /** The writer's whole session: every save that names CITED and every read-back, with fixed request ids. */
-async function observe(engine: BrainEngine, auth: Auth, ids: string[]): Promise<Seen[]> {
+async function observe(engine: BrainEngine, auth: Auth, ids: string[], CITED: string): Promise<Seen[]> {
+  const bullet = (day: string, text = NOTE) => bulletOf(CITED, day, text);
+  const inlineCited = (how: string) => inlineOf(CITED, how);
   const seen: Seen[] = [];
   const run = async (step: string, name: string, params: Record<string, unknown>) => {
     const out = await dispatchToolCall(engine, name, params, { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
@@ -93,6 +103,11 @@ async function observe(engine: BrainEngine, auth: Auth, ids: string[]): Promise<
   await run('read back, timeline', 'get_timeline', { slug: HOST });
   await run('read back, links', 'get_links', { slug: HOST });
   await run('read back, backlinks of the cited slug', 'get_backlinks', { slug: CITED });
+  await run('read back, chronicle day', 'chronicle_day', { date: '2026-02-01' });
+  await run('read back, chronicle week', 'chronicle_day', { date: '2026-02-01', week: true });
+  await run('read back, chronicle since', 'chronicle_since', { date: '2026-01-01' });
+  await run('read back, chronicle on this day', 'chronicle_on_this_day', { date: '2027-02-01' });
+  await run('read back, chronicle last seen', 'chronicle_last_seen', { entity: HOST, asof: '2026-03-01' });
   await run('edit precheck on the cited line', 'edit_page', { slug: HOST, expected_revision: await revision('read before the precheck'), request_id: ids[1],
     edits: [{ old_text: bullet('01'), new_text: bullet('01', `${NOTE} again`) }] });
   await run('append cites the slug again', 'append_page', { slug: HOST, text: bullet('02'), region: 'truth', expected_revision: await revision('read before the append'), request_id: ids[2], wait_ms: 30_000 });
@@ -121,11 +136,13 @@ async function observe(engine: BrainEngine, auth: Auth, ids: string[]): Promise<
   await run('final backlinks of the cited slug', 'get_backlinks', { slug: CITED });
   await run('final read back, full', 'get_page', { slug: HOST, include_content: true });
   await run('final read back, body none', 'get_page', { slug: HOST, body: 'none' });
+  await run('final read back, timeline', 'get_timeline', { slug: HOST });
+  await run('final chronicle since', 'chronicle_since', { date: '2026-01-01' });
   return seen;
 }
 
-for (const kind of testBackends()) {
-  describe(`citing a page the writer cannot read shows nothing about whether it exists (${kind})`, () => {
+for (const kind of testBackends()) for (const { label, cited: CITED, decoy: DECOY, shown } of SHAPES) {
+  describe(`citing a page the writer cannot read shows nothing about whether it exists (${kind}${label})`, () => {
     let exists: { engine: BrainEngine; close: () => Promise<void> };
     let missing: { engine: BrainEngine; close: () => Promise<void> };
     let existsAuth: Auth;
@@ -153,13 +170,15 @@ for (const kind of testBackends()) {
       for (const [b, a] of [[exists, existsAuth], [missing, missingAuth]] as const) {
         await dispatchToolCall(b.engine, 'get_page', { slug: HOST }, { remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
       }
-      const seenExists = await observe(exists.engine, existsAuth, ids);
+      const seenExists = await observe(exists.engine, existsAuth, ids, CITED);
       __resetPrivateVisibilityCacheForTests();
-      const seenMissing = await observe(missing.engine, missingAuth, ids);
+      const seenMissing = await observe(missing.engine, missingAuth, ids, CITED);
       expect(seenExists.map(s => s.step)).toContain('edit adds the citation');
       // The writer's own first save of the citation succeeds in both brains.
       expect(seenExists.find(s => s.step === 'edit adds the citation')?.isError).toBe(false);
       expect(seenMissing).toEqual(seenExists);
+      // A path citation hides in both brains; a bare word shows in both, as on master.
+      expect(seenExists.find(s => s.step === 'final read back, full')?.text.includes(`${CITED} — ${NOTE}`)).toBe(shown);
     }, 300_000);
   });
 }

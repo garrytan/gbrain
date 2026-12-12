@@ -32,7 +32,7 @@ import { isSegmentedPage, fenceBody, withoutBody } from '../page-body/page-shape
 import { stageBatchBytes } from '../page-body/limits.ts';
 import { readEntryState } from '../page-body/entry-state.ts';
 import { hiddenBefore, openSegmentedBody, projectedLayout, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
-import { citationSourceHidden } from './citation-source.ts';
+import { writtenSourceHidden } from './citation-source.ts';
 import { storedWriterCallerAccess, storedWriterReadsHeld } from './page-visibility.ts';
 import { pageFix, pageRefusal } from './page-refusal.ts';
 import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
@@ -378,7 +378,7 @@ export async function hiddenEditSources(engine: BrainEngine, sourceId: string, p
   if (sources.size === 0) return sources;
   const hidden = new Set<string>();
   for (const source of sources) {
-    if (await citationSourceHidden(engine, sourceId, await engine.resolveSlugWithAlias(source, sourceId))) hidden.add(source);
+    if (await writtenSourceHidden(engine, sourceId, source)) hidden.add(source);
   }
   return hidden;
 }

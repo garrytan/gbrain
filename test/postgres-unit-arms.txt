@@ -385,6 +385,7 @@ test/engine-parity/source-checkpoint-reads-direct.test.ts
 test/engine-parity/source-creation-holds-direct.test.ts
 test/engine-parity/source-delete-direct.test.ts
 test/engine-parity/source-delete-people-promotion-receipts.test.ts
+test/engine-parity/source-mention-existence.test.ts
 test/engine-parity/source-page-count-direct.test.ts
 test/engine-parity/source-share-direct.test.ts
 test/engine-parity/source-suggestion.test.ts

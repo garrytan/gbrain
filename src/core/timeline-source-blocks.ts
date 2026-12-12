@@ -4,7 +4,7 @@ import { findTimelineSourceDelimiter, TIMELINE_HEADING_RE } from './link-extract
 import { protectedRegions } from './fence-scan.ts';
 import { StringDecoder } from 'node:string_decoder';
 import { initialRegionScan, newLineSplit, protectedRegionScan, type LinePosition, type RegionScanState, type RegionTrack } from './page-body/region-scan.ts';
-import { citationSourceHidden, type CitationSourceEngine } from './persistence/citation-source.ts';
+import { writtenSourceHidden, type CitationSourceEngine } from './persistence/citation-source.ts';
 import { PROTECTED_PAIRS } from './remote-body.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
 import { fenceAfter, fenceMarker } from './citation-fence.ts';
@@ -315,7 +315,7 @@ export async function streamCitationSources(read: (bytes: number) => Promise<Uin
 
 /** The save and read paths ask the same question: is this citation source hidden from the current remote caller? */
 export async function remoteHiddenSource(engine: CitationSourceEngine & Pick<BrainEngine, 'resolveSlugWithAlias'>, sourceId: string, slug: string): Promise<boolean> {
-  return citationSourceHidden(engine, sourceId, await engine.resolveSlugWithAlias(slug, sourceId));
+  return writtenSourceHidden(engine, sourceId, slug);
 }
 
 /** The citation-block filter as the context surfaces use it: drop hidden source blocks from one stored body. */
