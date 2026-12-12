@@ -52,12 +52,15 @@ const TAKES_IGNORED = [
 ] as const;
 
 /**
- * The largest offset plus candidate window a source-scoped search is answered at: 2^31 / 50. The SQL engines walk the
- * index for a scoped search too, and set `hnsw.max_scan_tuples` to `(offset + max(limit * 5, 100)) * overfetch` as an
- * int4, with an overfetch of up to 50 for a small scope. Whether a given scoped search walks, and its overfetch, depend
- * on the scope's share of the stored pages (planner statistics and an asynchronous count), which the store does not
- * estimate. So past this sum the SQL engines refuse in some states and answer an empty page in others; this engine
- * refuses in all of them rather than pick one. Up to it every statement holds the offset and all engines agree.
+ * The largest offset plus candidate window a source-scoped search is answered at, in either direction: 2^31 / 50. The
+ * SQL engines walk the index for a scoped search too, and set `hnsw.max_scan_tuples` to
+ * `(offset + max(limit * 5, 100)) * overfetch` as an int4, with an overfetch of up to 50 for a small scope. Whether a
+ * given scoped search walks, and its overfetch, depend on the scope's share of the stored pages (planner statistics and
+ * an asynchronous count), which the store does not estimate. So past this sum the SQL engines refuse in some states and
+ * answer an empty page in others, and a window below its negative gets a different refusal text by state (`LIMIT must not
+ * be negative`, `integer out of range`, or a bigint text); this engine refuses all of them by name rather than pick one.
+ * Up to the limit, from -42,949,672 to 42,949,672, every statement holds the window and all engines agree: a negative
+ * window gets `LIMIT must not be negative` from each.
  */
 const SCOPED_WINDOW_LIMIT = 42_949_672;
 
@@ -139,13 +142,17 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     exclude_private: policy ?? null,
     vector_legacy_guard: o.vectorLegacyGuard === true,
   };
-  // A scoped search past the limit is refused by name, never answered with an empty page the SQL engines may not give.
-  // Only the index walk sets the int4 scan limit. The legacy guard and a column with no HNSW index turn it off, so
-  // those statements bind bigint parameters and hold the offset on every engine. A type filter or a `where` does not: a
-  // scoped search with one still walks for some scopes.
+  // A scoped search past the limit, either way, is refused by name, never answered with an empty page the SQL engines may
+  // not give or with a refusal text that only some scope states share. Only the index walk sets the int4 scan limit. The
+  // legacy guard and a column with no HNSW index turn it off, so those statements bind bigint parameters and hold the
+  // offset on every engine. A type filter or a `where` does not: a scoped search with one still walks for some scopes.
   const walkable = !(o.vectorLegacyGuard || !indexed);
-  if (walkable && options.source_ids && Number(o.offset || 0) + Math.max(limit * 5, 100) > SCOPED_WINDOW_LIMIT) {
-    refuseMember('searchVector', `source-scoped offset plus candidate window above ${SCOPED_WINDOW_LIMIT.toLocaleString('en-US')} (2^31 / 50); the SQL engines refuse or return no rows there depending on the scope's share of pages`);
+  const window = Number(o.offset || 0) + Math.max(limit * 5, 100);
+  if (walkable && options.source_ids && (window > SCOPED_WINDOW_LIMIT || window < -SCOPED_WINDOW_LIMIT)) {
+    const limitText = SCOPED_WINDOW_LIMIT.toLocaleString('en-US');
+    refuseMember('searchVector', window > 0
+      ? `source-scoped offset plus candidate window above ${limitText} (2^31 / 50); the SQL engines refuse or return no rows there depending on the scope's share of pages`
+      : `source-scoped offset plus candidate window below -${limitText} (2^31 / 50); the SQL engines refuse there with a text that depends on the scope's share of pages`);
   }
   const query = Array.from(embedding);
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchVector' }, () => brain.searchVector(query, options));
