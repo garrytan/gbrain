@@ -27,8 +27,8 @@ import { surfaceFileSource } from './helpers/source-surface.ts';
 
 /**
  * Synthetic engine satisfying the slice of BrainEngine these helpers
- * touch: `kind` discriminator + `executeRaw<T>(sql, params?)`. Tests
- * pre-program responses keyed on substring matches in the SQL.
+ * touch: `kind` discriminator + `readFactsEmbeddingColumn()`. Tests
+ * pre-program the column as Postgres's format_type would print it.
  */
 function makeStubEngine(opts: {
   kind: 'postgres' | 'pglite';
@@ -37,16 +37,13 @@ function makeStubEngine(opts: {
 }): BrainEngine {
   const exists = opts.factsExists ?? false;
   const formatted = opts.factsFormatted ?? null;
+  // readFactsEmbeddingColumn answers the type name and the declared width (atttypmod, -1 when undeclared).
+  const match = formatted?.match(/^(\w+)(?:\((\d+)\))?$/);
   const eng = {
     kind: opts.kind,
-    async executeRaw<T>(sql: string): Promise<T[]> {
-      if (sql.includes('information_schema.columns') && sql.includes("'facts'")) {
-        return [{ exists }] as unknown as T[];
-      }
-      if (sql.includes('format_type') && sql.includes("'facts'")) {
-        return [{ formatted }] as unknown as T[];
-      }
-      return [] as T[];
+    async readFactsEmbeddingColumn() {
+      if (!exists) return null;
+      return { type: match?.[1] ?? 'unknown', dims: match?.[2] ? Number(match[2]) : -1 };
     },
   };
   return eng as unknown as BrainEngine;
@@ -85,7 +82,7 @@ describe('readFactsEmbeddingDim', () => {
     expect(r.columnType).toBe('vector');
   });
 
-  test('returns null columnType when format_type returns null', async () => {
+  test('returns null columnType when the column declares no vector width', async () => {
     const eng = makeStubEngine({
       kind: 'postgres',
       factsExists: true,

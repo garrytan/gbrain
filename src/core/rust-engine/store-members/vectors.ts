@@ -9,6 +9,7 @@
  * index.ts spreads the whole module into STORE_MEMBERS, so every export is served.
  */
 import { clampSearchLimit } from '../../engine.ts';
+import { TrustFloorError } from '../../engine-errors.ts';
 import type { TakeHit } from '../../engine.ts';
 import type { ReadEligibility } from '../../eligibility/policy.ts';
 import { normalizeEngineColumn } from '../../search/embedding-column.ts';
@@ -24,13 +25,15 @@ import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.t
 const VECTOR_FILTERS = [
   'limit', 'offset', 'type', 'types', 'exclude_slugs', 'exclude_slug_prefixes', 'include_slug_prefixes', 'detail',
   'language', 'symbolKind', 'sourceId', 'sourceIds', 'source_boosts', 'embeddingColumn', 'requireSafeChunks', 'excludePrivate',
+  'minTrust', 'suppressFlagged',
 ] as const;
 
 /**
  * Keys the vector statement never reads, or reads only to steer its HNSW candidate pool (`vectorLegacyGuard`,
  * `hnswIterativeScan`, `onVectorPoolMeta`), which an exact scan does not have. A date bound's `*Inclusive` flag does
- * nothing without the bound. `where`, `afterDate`, `beforeDate`, `minTrust` and `suppressFlagged` are absent: the store
- * applies none of them, so a set one refuses. `excludePrivate` is served as the page policy (private-provenance.ts).
+ * nothing without the bound. `where`, `afterDate` and `beforeDate` are absent: this member sends none of them, so a set
+ * one refuses. `excludePrivate` is served as the page policy (private-provenance.ts); `minTrust` and `suppressFlagged`
+ * are served as `pageEligibleSql`'s trust floor and flagged-page filter.
  */
 const VECTOR_IGNORED = [
   'onVectorPoolMeta', 'vectorLegacyGuard', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
@@ -88,6 +91,8 @@ function refuseUnapplied(opts: SearchOpts): SearchOpts {
 
 export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOpts], SearchResult[]> = async (brain, embedding, opts = {}) => {
   const o = takeOptions('searchVector', refuseUnapplied(opts), VECTOR_FILTERS, VECTOR_IGNORED) as SearchOpts;
+  // A floor that is not text names no trust tier: refuse it as the store refuses an unknown name, before the napi decode.
+  if (o.minTrust && typeof o.minTrust !== 'string') throw new TrustFloorError(o.minTrust);
   const model = guardModel(o.embeddingColumn);
   // The store keeps one vector column, `embedding`; a brain whose config routes vectors to another column is refused
   // as the embedding members refuse it, not answered from the wrong space.
@@ -119,6 +124,10 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     source_factors: sourceFactors(o.source_boosts ?? resolveBoostMap(), o.detail),
     require_safe_chunks: requiresSafeChunks(o),
     exclude_private: policy ?? null,
+    // `pageEligibleSql`'s floor: a truthy `minTrust` (an empty one adds no clause); the store refuses a name that is no tier.
+    min_trust: o.minTrust || null,
+    // `pageEligibleSql`'s `activationSuppressedSql`: only a truthy `suppressFlagged` adds it.
+    suppress_flagged: Boolean(o.suppressFlagged),
   };
   const query = Array.from(embedding);
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchVector' }, () => brain.searchVector(query, options));

@@ -238,6 +238,8 @@ export const IGNORED_MEMBERS: ReadonlySet<string> = new Set([
   'connect', 'connectForRestore', 'connectWithHeldLock', 'disconnect', 'reconnect', 'initSchema', 'registerBeforeDisconnect',
   // Registers a pool checkout listener (PostgresEngine only; the persistence consumer's gauge): no statement at all.
   'onCheckout',
+  // part8-82: runs its callback between the two typed pause members, which the write map classifies on their own.
+  'withManagedPersistencePaused',
   'closeRetainingLock', 'holdsDatastoreLock', 'batchRetry', 'applyTransactionSettings', 'disablePlannerNestLoop', 'restorePlannerNestLoop', 'setWriteSources', 'factRelinkAttemptsTableExists', 'applyForwardReferenceBootstrap',
   'lockPageKeys', 'lockRegisteredSourceIds', 'keywordBoundedRead', 'rewriteLinks', 'matchTakeRows',
   // Locks.
@@ -293,6 +295,10 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-76
   // part8-83
   'markTransactionReadOnly', 'sourceIdExists', 'entityFeatureCoverage', 'probeSlugSources',
+  // part8-82: the owner-reach read selects rows and never writes.
+  'ownerReachesFact',
+  // part8-82: the evals' harness catalog scan and the relational recall arm's seed read select rows and never write.
+  'scanTextColumns', 'filterPageIdsByFrontmatter',
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
   'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
   // The held-move planners' page and due reads: they select rows and never write.
@@ -351,6 +357,8 @@ export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema'
  * changed, as for any member outside the map. The set is exact (test/shadow-follow-producer.test.ts).
  */
 export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // part8-82: the evals' harness pause and restore write the brain row's enabled flag.
+  'pauseManagedPersistence', 'restoreManagedPersistence',
   // Cut 8.1 extraction writes: no relation plan yet, so they invalidate like the rest of the list.
   'commitPageExtraction', 'clearPageExtractionState', 'writePageExtractionReceipt', 'upsertExtractRollupDay',
   // part7b-71a

@@ -20,11 +20,24 @@ const { dispatchToolCall } = await import('../src/mcp/dispatch.ts');
 const engine = {
   getConfig: async () => null,
   countKeywordPages: async () => 0,
-  resolveCaseSensitiveAliases: async () => [],
-  // The freshness notice reads coverage through a typed member (it was a raw read these stubs answered with no rows): none recorded.
-  hasNotifierCoverage: async () => false,
-  readPageTrustRows: async () => [], // the result labels' trust read is a typed member too (no rows: unrecorded)
   executeRaw: async (sql: string) => sql.includes('AS pending') ? [{ pending: false }] : [],
+  // No pages and no saved facts in this fake brain: the typed trust and saved-facts reads find nothing.
+  readPageTrustRows: async () => [],
+  readRowTrustRows: async () => [],
+  matchSavedFacts: async () => [],
+  // Alias fan-out reads titles and aliases through typed members; this fake brain has no pages, so each finds nothing.
+  findPagesByTitles: async () => [],
+  resolveAliases: async () => new Map(),
+  resolveCaseSensitiveAliases: async () => [],
+  readPageTitle: async () => null,
+  readPageAliasRows: async () => [],
+  // Readiness and coverage read through typed members: no generation (never cached), nothing pending, no held pages.
+  readProjectionReadinessGeneration: async () => null,
+  readProjectionReadiness: async () => ({ pending: false }),
+  countEmbeddingHeldPages: async () => null,
+  // The unscoped-read refusal guard runs before empty search rendering. This populated fake brain has no hidden source
+  // to report, so the guard must complete without changing vector-incompleteness metadata.
+  readSourcesNotReadable: async () => false,
 } as unknown as BrainEngine;
 
 describe('HTTP MCP dispatch preserves bounded-vector incompleteness', () => {

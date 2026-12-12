@@ -33,6 +33,7 @@ import { addDays, findTimeMentions, type DayRange } from '../temporal-grammar.ts
 import { withDecideContested, type ContestedLookup } from '../facts/contested-claims.ts';
 import type { Contested } from '../eligibility/labels.ts';
 import { filterExcludedRows, matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export { queryTerms } from './fact-relevance.ts';
 
@@ -564,7 +565,8 @@ export async function applyFactSourcePages(engine: BrainEngine, query: string, r
     if (!filteredAdded.length) return results;
     const rowCap = Math.max(results.length, (await opts.rowCap?.().catch(() => 0)) ?? 0);
     return [...results.slice(0, at), ...filteredAdded, ...results.slice(at)].slice(0, rowCap);
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return results;
   }
 }

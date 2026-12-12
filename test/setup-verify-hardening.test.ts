@@ -559,6 +559,9 @@ describe('gbrain setup verify hardening (R147 review blockers)', () => {
     const interrupted = withMethods({
       executeRaw: async (sql: string, params?: unknown[]) =>
         sql.startsWith('DELETE FROM pages ') ? [] : eng.executeRaw(sql, params),
+      // The conditional probe delete (`DELETE FROM pages ... RETURNING id`) is the deletePage ifUnchanged member now; it deletes nothing here too.
+      deletePage: async (slug: string, opts?: Parameters<PGLiteEngine['deletePage']>[1]) =>
+        opts?.ifUnchanged ? undefined : eng.deletePage(slug, opts),
       getLinks: async (...args: any[]) => {
         for (const slug of slugs) files.set(slug, readFileSync(probeFile(slug), 'utf8'));
         return (eng.getLinks as (...a: any[]) => unknown)(...args);
