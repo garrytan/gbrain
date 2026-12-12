@@ -1231,7 +1231,6 @@ src/core/op-checkpoint.ts#purgeStaleCheckpoints	capability_refusal_swallowed	1
 src/core/ops/backlinks-paged.ts#withLinkPageStatus	promise_catch_empty	1
 src/core/ops/chronicle.ts#chronicle_backfill.handler	catch_empty	1
 src/core/ops/facts.ts#context_pack.handler	promise_catch_empty	2
-src/core/ops/facts.ts#withProvenance	capability_refusal_swallowed	1
 src/core/ops/facts.ts#withProvenance	promise_catch_empty	1
 src/core/ops/get-page-body.ts#inlineBodyBytes	catch_empty	1
 src/core/ops/get-page-projection.ts#pageTrustForRead	promise_catch_empty	1	audit contract-10, pages-13: a failed trust lookup becomes unknown/unrecorded, or "not found" under a trust floor

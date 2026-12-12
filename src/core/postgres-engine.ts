@@ -177,7 +177,7 @@ import { VECTOR_SETTING_DEFAULTS, vectorAttemptFlags, vectorScanSettings } from 
 import { guardSearchStatistics } from './search/projection-statistics.ts';
 import {
   vectorCastSuffix,
-  resolveActiveEmbeddingColumnFromEngine, rawConfigReader,
+  resolveActiveEmbeddingColumnFromEngine,
   resolveWriteColumnFromConfigRows,
   quoteIdentifier,
   COLUMN_NAME_REGEX,
@@ -2173,12 +2173,12 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async invalidateStaleSignatureEmbeddings(opts: { signature: string; sourceId?: string; includeNullSignature?: boolean }): Promise<number> {
-    const column = (await resolveActiveEmbeddingColumnFromEngine(rawConfigReader(this))).name; // a write member: no read route
+    const column = (await resolveActiveEmbeddingColumnFromEngine({ executeRaw: this.executeRaw.bind(this) })).name; // write member: config via executeRaw, no read route
     return chunksImpl.invalidateStaleSignatureEmbeddings(fn => this.transaction(fn), column, opts);
   }
 
   async invalidateContentDriftEmbeddings(opts?: { sourceId?: string }): Promise<number> {
-    const column = (await resolveActiveEmbeddingColumnFromEngine(rawConfigReader(this))).name; // a write member: no read route
+    const column = (await resolveActiveEmbeddingColumnFromEngine({ executeRaw: this.executeRaw.bind(this) })).name; // write member: config via executeRaw, no read route
     return chunksImpl.invalidateContentDriftEmbeddings(fn => this.transaction(fn), column, opts);
   }
 

@@ -595,7 +595,6 @@ src/core/ops/attribution.ts	execute_raw	8
 src/core/ops/backlinks-paged.ts	execute_raw	3
 src/core/ops/chronicle.ts	execute_raw	1
 src/core/ops/context.ts	execute_raw	1
-src/core/ops/facts.ts	execute_raw	1
 src/core/ops/get-page-projection.ts	execute_raw	1
 src/core/ops/jobs.ts	execute_raw	4
 src/core/ops/known-as-of.ts	execute_raw	3
