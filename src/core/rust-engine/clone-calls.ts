@@ -38,12 +38,13 @@ interface Clone {
 }
 
 /**
- * Members that keep their own order on a clone: nested transactions, page-key locks, transaction settings, and the
+ * Members that keep their own order on a clone: nested transactions, page-key locks, transaction settings and the
+ * persistence declaration (which reads only, and from inside a nested callback must not wait for that callback), and the
  * derived-link writes that run their body in a nested transaction (store-members/link-queries.ts `atomically`). The
  * savepoint those writes open orders them; counted as a running write here, each would wait for itself.
  */
 const OWN_ORDER: ReadonlySet<string> = new Set([
-  'transaction', 'transactionDirect', 'lockPageKeys', 'applyTransactionSettings', 'readTransactionSettings',
+  'transaction', 'transactionDirect', 'lockPageKeys', 'applyTransactionSettings', 'readTransactionSettings', 'declarePersistence',
   'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'removeLinksByPagesAndSource',
 ]);
 
@@ -52,7 +53,7 @@ const OWN_ORDER: ReadonlySet<string> = new Set([
  * statement sent on the one connection of PGLite and Postgres does: otherwise a settings call or a page lock the parent
  * makes then would land inside the nested transaction's savepoint and be lost, or restored, when it rolls back.
  */
-const HELD_WHILE_NESTED: ReadonlySet<string> = new Set(['lockPageKeys', 'applyTransactionSettings', 'readTransactionSettings']);
+const HELD_WHILE_NESTED: ReadonlySet<string> = new Set(['lockPageKeys', 'applyTransactionSettings', 'readTransactionSettings', 'declarePersistence']);
 
 export function newCloneCalls(): CloneCalls {
   return { pending: 0, running: 0, waiters: [] };

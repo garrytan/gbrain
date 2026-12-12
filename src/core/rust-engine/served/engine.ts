@@ -122,7 +122,7 @@ function transactionHandle(engine: object, connection: ServedConnection, ref: st
             recordHeldPageKeys(held, (Array.isArray(args[0]) ? args[0] : []) as PageKey[]);
             return value;
           }
-        : member === 'applyTransactionSettings' || member === 'readTransactionSettings'
+        : member === 'applyTransactionSettings' || member === 'readTransactionSettings' || member === 'declarePersistence'
           // From inside a nested callback the call runs inside that nested transaction, as on one connection; the server holds a call made on the enclosing one.
           ? (...args: unknown[]) => connection.request('call', member, args, { txn: String(innermostNestedChild(ref) ?? ref) })
         : STORE_RETURNING_MEMBERS.has(member)
