@@ -17,7 +17,8 @@
  * runs them.
  *
  * Not counted: a `.then(ok, onError)` second argument, a named `.catch(handler)` and a promise held in a
- * variable before `.catch` (the scanner builds only try/catch and inline `.catch(fn)` sites).
+ * variable before `.catch` (the scanner builds only try/catch and inline `.catch(fn)` sites). A promise held in a
+ * local and awaited or returned inside a guarded block does count (`guardsFlowingRawSqlCall`).
  */
 import ts from 'typescript';
 
@@ -50,17 +51,88 @@ const RETHROW_HELPERS: ReadonlySet<string> = new Set(['rethrowCapabilityRefusal'
 export const ENGINE_IMPLEMENTATION_PATH =
   /(^|\/)src\/core\/(engine-sql|pglite-engine|postgres-engine|schema-migrations|rust-engine)\/|(^|\/)src\/core\/(pglite|postgres)-engine\.ts$|(^|\/)src\/core\/migrate\.ts$|\.generated\.ts$/;
 
+const isPropertyName = (n: ts.Identifier): boolean =>
+  (ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) || (ts.isPropertyAssignment(n.parent) && n.parent.name === n);
+
+/** A local binding: where `name` is declared and the scope it lives in. */
+interface LocalDeclaration { decl: ts.Node; scope: ts.Node }
+
+function declaredIn(scope: ts.Node, name: string): ts.Node | undefined {
+  const inList = (list: ts.VariableDeclarationList): ts.Node | undefined =>
+    list.declarations.find(d => ts.isIdentifier(d.name) && d.name.text === name);
+  if (ts.isFunctionLike(scope)) return scope.parameters.find(p => ts.isIdentifier(p.name) && p.name.text === name);
+  if (ts.isCatchClause(scope)) return scope.variableDeclaration && ts.isIdentifier(scope.variableDeclaration.name) && scope.variableDeclaration.name.text === name ? scope.variableDeclaration : undefined;
+  if ((ts.isForStatement(scope) || ts.isForOfStatement(scope) || ts.isForInStatement(scope)) && scope.initializer && ts.isVariableDeclarationList(scope.initializer)) return inList(scope.initializer);
+  if (ts.isBlock(scope) || ts.isSourceFile(scope) || ts.isModuleBlock(scope) || ts.isCaseClause(scope) || ts.isDefaultClause(scope)) {
+    for (const st of scope.statements) if (ts.isVariableStatement(st)) { const found = inList(st.declarationList); if (found) return found; }
+  }
+  return undefined;
+}
+
+/** The nearest enclosing scope that declares the identifier's name (block, loop head, catch, parameters); none for an import or a global. */
+function resolveLocal(id: ts.Identifier): LocalDeclaration | undefined {
+  for (let scope: ts.Node | undefined = id.parent; scope; scope = scope.parent) {
+    const decl = declaredIn(scope, id.text);
+    if (decl) return { decl, scope };
+  }
+  return undefined;
+}
+
+/**
+ * Every promise-valued expression a local name holds where `id` uses it: the initializer of its declaration and each
+ * `name = value` that assigns the same declaration (a block-scoped name of the same spelling elsewhere is another
+ * binding). Only a value that can be a promise is followed: an awaited value (or a chain on one), a literal, a comparison, a function value, a destructuring and a compound assignment give none.
+ */
+function localValues(id: ts.Identifier): { key: ts.Node; values: ts.Expression[] } | undefined {
+  const local = resolveLocal(id);
+  if (!local) return undefined;
+  // Only an expression that can evaluate to a promise (a call, a name, a member, an array of them, either branch of a
+  // choice) is followed; a settled value (`await x`, a chain on one, a comparison, a literal, a function) is not.
+  const holdsPromise = (e: ts.Expression): boolean => {
+    const v = ts.skipParentheses(e);
+    if (ts.isConditionalExpression(v)) return holdsPromise(v.whenTrue) || holdsPromise(v.whenFalse);
+    if (ts.isBinaryExpression(v)) {
+      return [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(v.operatorToken.kind)
+        && (holdsPromise(v.left) || holdsPromise(v.right));
+    }
+    if (ts.isAsExpression(v) || ts.isNonNullExpression(v) || ts.isSatisfiesExpression(v)) return holdsPromise(v.expression);
+    if (ts.isArrayLiteralExpression(v)) return true;
+    if (!ts.isCallExpression(v) && !ts.isNewExpression(v) && !ts.isIdentifier(v) && !ts.isPropertyAccessExpression(v) && !ts.isElementAccessExpression(v)) return false;
+    // A chain on an awaited value (`(await x).filter(..)`) is already settled: its failure was the await's.
+    let root: ts.Expression = v;
+    while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = ts.skipParentheses(root.expression);
+    return !ts.isAwaitExpression(root);
+  };
+  const values: ts.Expression[] = [];
+  if (ts.isVariableDeclaration(local.decl) && local.decl.initializer && holdsPromise(local.decl.initializer)) values.push(local.decl.initializer);
+  const visit = (n: ts.Node): void => {
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left) && n.left.text === id.text
+      && resolveLocal(n.left)?.decl === local.decl && holdsPromise(n.right)) values.push(n.right);
+    ts.forEachChild(n, visit);
+  };
+  visit(local.scope);
+  return { key: local.decl, values };
+}
+
 /**
  * Whether a failure of a raw-SQL engine call inside `node` reaches its catch. A call in the guarded
  * code itself counts. A call inside a callback counts when the callback hands back the call's promise
  * (an expression body, a `return`, or an `await` in its body) and the call that receives the callback
  * is itself awaited or returned, for example `await engine.transaction(tx => Promise.all(ids.map(id =>
  * tx.executeRaw(q, [id]))))`. A callback whose promise nothing awaits (`schedule(() => e.executeRaw(q))`
- * as a statement) runs elsewhere and does not count. `node` is a try block, or the receiver of
- * `.catch(fn)`, whose promise the handler catches.
+ * as a statement) runs elsewhere and does not count. A promise held in a local (`const p = engine.transaction(..)`,
+ * or `p = ..` later) counts where the local is awaited or returned: the name is followed to every value the
+ * name's own declaration gives it (a block-scoped name of the same spelling elsewhere, and a property of that name,
+ * are not the local). `node` is a try block, or the
+ * receiver of `.catch(fn)`, whose promise the handler catches.
  */
 function guardsFlowingRawSqlCall(node: ts.Node): boolean {
   let found = false;
+  const followed = new Set<ts.Node>();
+  // `p.catch(fn)` on a held promise stays uncounted, as the header says: a receiver chain that starts at a name is not followed.
+  let chainRoot: ts.Node = node;
+  while (ts.isCallExpression(chainRoot) || ts.isPropertyAccessExpression(chainRoot) || ts.isElementAccessExpression(chainRoot)) chainRoot = ts.skipParentheses(chainRoot.expression);
+  const followLocals = !ts.isIdentifier(chainRoot);
   // `flows`: the value of `n` reaches the catch (awaited, returned, or the `.catch` receiver).
   const visit = (n: ts.Node, flows: boolean, inCallback: boolean): void => {
     if (found) return;
@@ -75,6 +147,14 @@ function guardsFlowingRawSqlCall(node: ts.Node): boolean {
       && (!inCallback || flows)) {
       found = true;
       return;
+    }
+    if (flows && followLocals && ts.isIdentifier(n) && !isPropertyName(n)) {
+      const local = localValues(n);
+      if (local && !followed.has(local.key)) {
+        followed.add(local.key);
+        for (const value of local.values) visit(value, true, false);
+        if (found) return;
+      }
     }
     // A statement starts a new value; await and return hand a value to the enclosing promise; other
     // expressions (call arguments, arrays, `.then` chains, parentheses) pass on whether theirs flows.

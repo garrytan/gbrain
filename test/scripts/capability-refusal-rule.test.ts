@@ -106,6 +106,39 @@ describe('capability-refusal rule', () => {
     for (const text of swallowed) expect({ text, n: flagged(text) }).toEqual({ text, n: 1 });
   });
 
+  test('flags a transaction promise held in a local and awaited later, the binding followed through a reassignment', () => {
+    const swallowed = [
+      `async function f(e) { try { const p = e.transaction(async tx => { await tx.executeRaw('x'); }); await p; } catch { return []; } }`,
+      `async function f(e) { try { const p = e.transaction(tx => tx.executeRaw('x')); log(); return await p; } catch { return []; } }`,
+      `async function f(e) { try { let p = Promise.resolve(); p = e.transaction(async tx => { await tx.executeRaw('x'); }); await p; } catch { return []; } }`,
+      `async function f(e) { const p = e.transaction(async tx => { await tx.executeRaw('x'); }); try { await p; } catch { return []; } }`,
+      `async function f(e) { try { const p = e.transaction(tx => tx.executeRaw('x')); await Promise.all([p, other()]); } catch { return []; } }`,
+      `async function f(e) { try { const p = e.transaction(tx => tx.executeRaw('x')); const q = p; await q; } catch { return []; } }`,
+      `async function f(e) { return await (async () => { const p = e.transaction(tx => tx.executeRaw('x')); return p; })().catch(() => []); }`,
+    ];
+    for (const text of swallowed) expect({ text, n: flagged(text) }).toEqual({ text, n: 1 });
+  });
+
+  test('passes a held transaction promise nothing awaits, one that rethrows the refusal, and a binding of another name', () => {
+    const fine = [
+      // Detached work: the promise is never awaited, so the try never sees its failure.
+      `async function f(e) { try { const p = e.transaction(async tx => { await tx.executeRaw('x'); }); schedule(p); } catch { return []; } }`,
+      `async function f(e) { try { const p = e.transaction(async tx => { await tx.executeRaw('x'); }); void p; } catch { return []; } }`,
+      // An awaited name with no transaction behind it.
+      `async function f(e) { try { const p = e.getPage('a'); const q = e.transaction(async tx => { await tx.executeRaw('x'); }); await p; } catch { return []; } }`,
+      // The explicit rethrow control.
+      `async function f(e) { try { const p = e.transaction(async tx => { await tx.executeRaw('x'); }); await p; } catch (err) { rethrowCapabilityRefusal(err); return []; } }`,
+      // A name another block declares, a settled (awaited) value, and a promise a `.catch` receiver names are not a held transaction awaited in the try.
+      `async function f(e) { { const p = e.transaction(async tx => { await tx.executeRaw('x'); }); void p; } try { const p = other(); await p; } catch { return []; } }`,
+      `async function f(e) { const rows = await e.executeRaw('x'); try { return rows.map(f); } catch { return []; } }`,
+      `async function f(e) { const n = (await e.executeRaw('x')).length; try { return use(n); } catch { return []; } }`,
+      `async function f(e) { const p = e.executeRaw('x'); p.catch(() => []); }`,
+      // A property that shares the name is not the binding.
+      `async function f(e) { try { const p = e.transaction(async tx => { await tx.executeRaw('x'); }); await o.p; } catch { return []; } }`,
+    ];
+    for (const text of fine) expect({ text, n: flagged(text) }).toEqual({ text, n: 0 });
+  });
+
   test('ignores engine implementation files, which Rust never runs', () => {
     const text = `async function f(e) { try { await e.executeRaw('x'); } catch { return []; } }`;
     expect(flagged(text, 'src/core/pglite-engine.ts')).toBe(0);
