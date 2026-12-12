@@ -562,10 +562,14 @@ gbrain sources writer transfer accept default --brain host --self-transfer \
 directory deleted and recreated at its recorded path (a restore from backup, a
 container rebuilt without its volume, a Migration Assistant copy) keeps its
 path but not its inode and birth time, so every verb refused
-`recovery_required`, self-transfer included. Two deliberate exits exist, and
-neither relaxes anything else:
+`recovery_required`, self-transfer included. The recovery depends on which
+ownership records remain:
 
-- *Same path, new directory:* add `--confirm-relocated-root` to both
+- *Removed source, fresh clone at the same path:* the worktree can still be
+  reserved even though it has no source to transfer. Use a non-overlapping
+  path or review a brain-wide switch to classic mode. See
+  [unbound recreated root](../guides/write-refusals.md#unbound-recreated-root).
+- *Bound source, same path, new directory:* add `--confirm-relocated-root` to both
   self-transfer phases. It waives only the inode and birth-time comparison, and
   only when the token, brain id, worktree id, root and coordination path of the
   stamp and the **outside-root reservation** all agree; a copied in-root stamp
