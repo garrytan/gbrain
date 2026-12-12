@@ -20,6 +20,8 @@ export { WATCHDOG_SUSPECT_MARK } from './watchdog-attribution.ts';
 import { decideCoalesce } from './idempotency-coalesce.ts';
 import type { AdmitJobPolicy, AdmitJobSpec, CoalesceAuditEvent } from '../engine-sql/jobs.ts';
 import * as jobsAdmission from '../engine-sql/jobs.ts';
+import { interruptBackfills, REMOVED_BACKFILL_SPEND } from '../engine-sql/embed-backfill-spend.ts';
+import { keepRemovedBackfillSpend } from '../embed-backfill-spend.ts';
 import { withSubmitterLabel } from './job-insight.ts';
 import { adoptSpendAuthorization, legacyDefaultClaimSetSql, legacyDefaultClaimParams, type SpendAuthorization } from './spend-authorization.ts';
 import { validateAttachment } from './attachments.ts';
@@ -76,6 +78,7 @@ export interface TrustedSubmitOpts {
   delegatedClientId?: string;
   /** Consent-gated CLI producers only: the user's spend authorization (spend-authorization.ts). */
   spendAuthorization?: SpendAuthorization;
+  admitInTransaction?: typeof jobsAdmission.admitJobInTransaction;
 }
 
 const MIGRATION_VERSION = 7;
@@ -329,7 +332,7 @@ export class MinionQueue {
     const hasMaxStalled = opts?.max_stalled !== undefined && opts.max_stalled !== null;
     const d = data as Record<string, unknown> | undefined;
     const queueName = opts?.queue ?? 'default';
-    const admitted = await jobsAdmission.admitJobInTransaction(this.engine, {
+    const admitted = await (trusted?.admitInTransaction ?? jobsAdmission.admitJobInTransaction)(this.engine, {
       insert: {
         name: jobName,
         queue: queueName,
@@ -385,7 +388,6 @@ export class MinionQueue {
       decide: (tx, row) => decideCoalesce(tx, row, authority),
       parentAuthorityKind: raw => parseSubmissionAuthority(raw)?.kind ?? null,
     });
-    // Master opened this transaction in the queue; engine-sql/jobs.ts admitJobInTransaction keeps it there (the Rust store's native admitJob member takes over inside it when raw SQL refuses).
     const result = rowToMinionJob(admitted.row);
     if (admitted.coalesced) result.coalesced = true;
     const coalesceAudit: CoalesceAuditEvent | null = admitted.audit;
@@ -460,11 +462,12 @@ export class MinionQueue {
 
   /** Remove a job. Only terminal statuses can be removed. */
   async removeJob(id: number): Promise<boolean> {
-    const rows = await this.engine.executeRaw<Record<string, unknown>>(
-      `DELETE FROM minion_jobs WHERE id = $1 AND status IN ('completed', 'dead', 'cancelled', 'failed') RETURNING id`,
-      [id]
-    );
-    return rows.length > 0;
+    return this.engine.transaction(async tx => {
+      const [row] = await tx.executeRaw<{ backfill: Record<string, unknown> | null }>(
+        `DELETE FROM minion_jobs WHERE id = $1 AND status IN ('completed', 'dead', 'cancelled', 'failed') RETURNING ${REMOVED_BACKFILL_SPEND}`, [id]);
+      if (row?.backfill) await keepRemovedBackfillSpend(tx, [row.backfill]);
+      return !!row;
+    });
   }
 
   /**
@@ -792,7 +795,7 @@ export class MinionQueue {
         [ids, opts?.reason ?? null, rootStatuses, ...(owner ? jobOwnerParams(owner) : [])]
       );
       if (rows.length === 0) return [];
-
+      await interruptBackfills(tx, rows);
       // v0.15: emit child_done(outcome='cancelled') for every cancelled row
       // that had a parent. Without this, an aggregator waiting for N
       // child_done messages hangs forever when a child is cancelled (codex
@@ -936,6 +939,7 @@ export class MinionQueue {
       if (!prior) return null;
       await authorizeJobExecution(tx, rowToMinionJob(prior));
       if (!await admitDelegatedRetry(tx, id)) return null;
+      if (prior.status === 'failed' || prior.status === 'dead') await interruptBackfills(tx, [prior]);
       const rows = await tx.executeRaw<Record<string, unknown>>(
         `UPDATE minion_jobs SET status = 'waiting', error_text = NULL,
           lock_token = NULL, lock_until = NULL, delay_until = NULL,
@@ -959,21 +963,18 @@ export class MinionQueue {
     // Silent-ignoring a safety flag on a delete path is data loss.
     if (opts?.dryRun) {
       const rows = await this.engine.executeRaw<{ count: string }>(
-        `SELECT count(*)::text as count FROM minion_jobs
-         WHERE status = ANY($1) AND updated_at < $2`,
-        [statuses, olderThan.toISOString()]
-      );
+        `SELECT count(*)::text as count FROM minion_jobs WHERE status = ANY($1) AND updated_at < $2`, [statuses, olderThan.toISOString()]);
       return parseInt(rows[0]?.count ?? '0', 10);
     }
 
     // A completed dream synthesis child is the record that its transcript was
     // synthesized. Archive the key before the row goes, or the next cycle
     // pays to synthesize the transcript again.
-    const rows = await this.engine.executeRaw<{ count: string }>(
-      `WITH pruned AS (
+    return this.engine.transaction(async tx => {
+      const [row] = await tx.executeRaw<{ count: number; backfills: Record<string, unknown>[] | null }>(`WITH pruned AS (
          DELETE FROM minion_jobs
          WHERE status = ANY($1) AND updated_at < $2
-         RETURNING name, status, data, idempotency_key, finished_at
+         RETURNING name, status, data, idempotency_key, finished_at, ${REMOVED_BACKFILL_SPEND}
        ), archived AS (
          INSERT INTO dream_synthesis_completions (source_id, idempotency_key, completed_at)
          SELECT COALESCE(NULLIF(data->>'source_id', ''), 'default'), idempotency_key, COALESCE(finished_at, now())
@@ -981,10 +982,10 @@ export class MinionQueue {
           WHERE name = 'subagent' AND status = 'completed' AND idempotency_key LIKE 'dream:synth%'
          ON CONFLICT DO NOTHING
        )
-       SELECT count(*)::text as count FROM pruned`,
-      [statuses, olderThan.toISOString()]
-    );
-    return parseInt(rows[0]?.count ?? '0', 10);
+       SELECT count(*)::int AS count, jsonb_agg(backfill) FILTER (WHERE backfill IS NOT NULL) AS backfills FROM pruned`, [statuses, olderThan.toISOString()]);
+      await keepRemovedBackfillSpend(tx, row.backfills ?? []);
+      return row.count;
+    });
   }
 
   /** Get job statistics. */
@@ -1326,6 +1327,7 @@ export class MinionQueue {
     outcome: ChildOutcome,
     errorText: string,
   ): Promise<void> {
+    await interruptBackfills(tx, rows);
     const parentIds = new Set<number>();
     for (const r of rows) {
       const parentJobId = r.parent_job_id as number | null;
@@ -1479,7 +1481,7 @@ export class MinionQueue {
         [result ?? null, id, lockToken]
       );
       if (rows.length === 0) return null;
-
+      await interruptBackfills(tx, rows);
       const completed = rowToMinionJob(rows[0]);
 
       if (completed.parent_job_id) {
@@ -1536,10 +1538,8 @@ export class MinionQueue {
       // The child_done we just inserted lives in the *parent's* inbox row,
       // so it survives the child cascade-delete.
       if (completed.remove_on_complete) {
-        await tx.executeRaw(
-          `DELETE FROM minion_jobs WHERE id = $1`,
-          [completed.id]
-        );
+        await keepRemovedBackfillSpend(tx, rows);
+        await tx.executeRaw(`DELETE FROM minion_jobs WHERE id = $1`, [completed.id]);
       }
 
       return completed;
@@ -1597,7 +1597,7 @@ export class MinionQueue {
         [newStatus, errorText, errorText, backoffMs ?? 0, id, lockToken, result ?? null]
       );
       if (rows.length === 0) return null;
-
+      await interruptBackfills(tx, rows);
       const failed = rowToMinionJob(rows[0]);
       const terminal = newStatus === 'failed' || newStatus === 'dead';
 
@@ -1673,10 +1673,8 @@ export class MinionQueue {
 
       // remove_on_fail cleanup AFTER parent hook.
       if (terminal && failed.remove_on_fail) {
-        await tx.executeRaw(
-          `DELETE FROM minion_jobs WHERE id = $1`,
-          [failed.id]
-        );
+        await keepRemovedBackfillSpend(tx, rows);
+        await tx.executeRaw(`DELETE FROM minion_jobs WHERE id = $1`, [failed.id]);
       }
 
       return failed;
@@ -1945,6 +1943,7 @@ export class MinionQueue {
       // THE FIX: stall-death now notifies + unblocks parents like every
       // other terminal kill. Outcome 'dead' (not 'timeout') so consumers can
       // distinguish "died via max-stall" from "timed out during run".
+      await interruptBackfills(tx, [...coRunners.requeued, ...requeuedRows]);
       await this.killJobs(tx, deadRows, 'dead', 'max stalled count exceeded');
       return { requeued: [...coRunners.requeued, ...requeuedRows].map(rowToMinionJob), dead: deadRows.map(rowToMinionJob) };
     }).then(async (result) => {

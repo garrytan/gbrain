@@ -4,6 +4,9 @@
  * handleCliOnly switch (refactor wave 1, W4 cli); the record lives in
  * src/cli/command-table.ts.
  */
+import { formatUsdAmount } from '../../core/budget/format-usd.ts';
+import { writeCliError } from '../cli-error.ts';
+import { type EmbedBackfillPlan } from '../../core/embed-consent.ts';
 import { jsonRequested, setCliExitVerdict, writeStdoutFinal } from '../../core/cli-force-exit.ts';
 import { getCliOptions, lastBackgroundJob } from '../../core/cli-options.ts';
 import { BUDGET_STOP_EXIT_CODE } from '../../core/exit-codes.ts';
@@ -22,6 +25,8 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
     (await import('../../commands/embed-slug-args.ts')).embedSlugTarget(args);
   }
   // A4: an explicit backfill is paid work; consent first, on the probe-only engine (startup: 'observational').
+  // Hydrate read-only DB-plane config (models + multimodal/OCR flags) before quoting on host brains (mounts keep the host gateway untouched).
+  await ctx.hydrateDbPlaneConfig?.(engine);
   const consent = await authorizeEmbed(engine, args);
   if (!consent) return;
   await ctx.completeStartup?.(engine);
@@ -39,6 +44,7 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
   // remaining_stale + resume_command and exits 11; --background names its job).
   if (jsonRequested(args)) {
     const job = lastBackgroundJob();
+    if (embedResult && args.includes('--dry-run') && consent.plan) Object.assign(embedResult, { est_usd: consent.plan.est_usd, work: consent.plan.work });
     await writeStdoutFinal(`${JSON.stringify(embedResult ?? { status: 'backgrounded', ...(job !== null ? { job_id: job } : {}) }, null, 2)}\n`);
   }
   if (embedResult && 'reason' in embedResult && embedResult.reason === 'cost_cap') {
@@ -57,31 +63,45 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
  * `--dry-run` and `--help` spend nothing.
  * Consent flags (read by requireConsent): --yes, --max-usd, --max-cost.
  */
-async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ authorization: Authorization | null } | null> {
+async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ authorization: Authorization | null; plan?: EmbedBackfillPlan } | null> {
   const end = args.indexOf('--');
   const opts = end >= 0 ? args.slice(0, end) : args;
-  if (opts.includes('--dry-run') || opts.includes('--help') || opts.includes('-h')) return { authorization: null };
-  const { requireEmbedBackfillConsent } = await import('../../core/embed-consent.ts');
+  const { requireEmbedBackfillConsent, planEmbedBackfill, previewCap } = await import('../../core/embed-consent.ts');
   const { isConsentRefusal, printConsentRefusal } = await import('../../core/consent.ts');
   const sourceAt = opts.indexOf('--source');
   const estimable = opts.includes('--stale') || opts.includes('--all');
   const argv = ['gbrain', 'embed', ...args.filter(a => a !== '--yes')];
   try {
+    const queuedTextOnly = opts.includes('--background') && engine.capabilities.has('minion_queue') && !engine.capabilities.has('single_owner');
+    const scope = {
+      all: opts.includes('--all'), sourceId: sourceAt >= 0 ? opts[sourceAt + 1] : undefined,
+      unestimated: !estimable || opts.includes('--slugs') || opts.includes('--facts'),
+      images: opts.includes('--images'), noImages: opts.includes('--no-images') || queuedTextOnly,
+    };
+    const plan = await planEmbedBackfill(engine, scope);
+    if (opts.includes('--dry-run')) {
+      if (estimable && !scope.unestimated && !jsonRequested(args)) {
+        console.log(`[dry-run] ${plan.work}; ${plan.est_usd === null ? 'cost unknown' : formatUsdAmount(plan.est_usd)}, ${previewCap(args, plan.est_usd)}`);
+      }
+      return { authorization: null, plan };
+    }
+    const previewArgv = [
+      ...argv.filter(a => a !== '--background'),
+      ...(queuedTextOnly && !opts.includes('--images') && !opts.includes('--no-images') ? ['--no-images'] : []),
+      '--dry-run',
+    ];
     const authorization = await requireEmbedBackfillConsent(engine, {
-      command: 'embed',
-      argv,
-      ...(estimable && !opts.includes('--images') && !opts.includes('--facts') ? { preview_argv: [...argv.filter(a => a !== '--background'), '--dry-run'] } : {}),
-      args,
-      scope: {
-        all: opts.includes('--all'),
-        ...(sourceAt >= 0 && opts[sourceAt + 1] ? { sourceId: opts[sourceAt + 1] } : {}),
-        unestimated: !estimable || opts.includes('--slugs') || opts.includes('--facts') || opts.includes('--images'),
-        ...(opts.includes('--images') ? { images: true } : {}),
-      },
+      command: 'embed', argv, args, scope, plan,
+      ...(estimable && !opts.includes('--facts') ? { preview_argv: previewArgv } : {}),
     });
-    return { authorization };
+    return { authorization, plan };
   } catch (e) {
     if (isConsentRefusal(e)) { setCliExitVerdict(printConsentRefusal(e, { json: jsonRequested(args) })); return null; }
+    if ((e as { code?: string })?.code === 'cost_cap_exceeded') {
+      writeCliError(e, 'embed', { json: jsonRequested(args) });
+      setCliExitVerdict(1);
+      return null;
+    }
     throw e;
   }
 }
@@ -96,7 +116,9 @@ const EMBED_USAGE = [
   '  --max-usd N (or --slugs <slug> --source <id> --max-usd N) approves them, one source at a time: N is both the run\'s cap and the extra per-page allowance it',
   '  saves, so use the printed N (a ceiling, not the estimate). A run stopped early keeps what it embedded; the rest stays held. --yes never',
   '  approves a held page; --max-usd N does, on local providers too.',
+  '  --no-images skips the automatic stale image and OCR sweep. --images runs only the image sweep, in the foreground.',
   '  It calls the configured embedding provider, which bills per token: without a terminal it stops with exit 3 and the consent payload',
   '  unless --yes (cap: the estimate x1.5), --max-usd N, spend.posture=tokenmax or a per-run preapproval covers it. Pass those only after',
-  '  the user agrees. --dry-run previews with no provider calls. Local providers that bill nothing (ollama, llama-server, lmstudio) need no approval.',
+  '  the user agrees. --dry-run previews with no provider calls. Local text providers need no approval when no paid image or OCR work is in scope.',
+  '  A projected cost over the cap exits 1 without running. A resumable mid-run budget stop exits 11.',
 ].join('\n');

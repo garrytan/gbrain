@@ -64,6 +64,7 @@ import { holdPageEmbedding } from '../page-embedding-budget.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { ParsedSession, TranscriptFormat } from './types.ts';
 import { transcriptFullId } from './types.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import {
@@ -309,10 +310,7 @@ async function effectiveSource(engine: BrainEngine, sourceId?: string): Promise<
   return { sourceId: privacy.shared && existing?.local_path ? configured + '-owner' : configured, privacy };
 }
 
-/** One message's identity across readers and runs: role, timestamp and text, before redaction. */
-export function archiveMessageId(m: { role: string; timestamp: string; text: string }): string {
-  return createHash('sha256').update(m.role + '\u0000' + m.timestamp + '\u0000' + m.text).digest('hex').slice(0, 16);
-}
+export { archiveMessageId };
 
 const daySignature = (ids: Iterable<string>) => sha256([...new Set(ids)].sort().join(','));
 
@@ -1022,8 +1020,15 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         ...(readableBy ? { readable_by: readableBy } : {}),
       });
       const allowMutableRewrite = conv.harness === 'gemini-cli' && (conv.session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse === true;
-      const lost = !allowMutableRewrite && (before?.ids ? before.ids.some(id => !ids.includes(id)) : (before?.messages ?? 0) > slice.messages.length);
-      if (before?.hash && lost && !forceRedactedRewrite) { Object.assign(outcome, { status: 'kept', message: 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept' }); continue; }
+      const filteredIds = conv.session.filteredMessageIds?.length ? new Set(conv.session.filteredMessageIds) : null;
+      const lost = !allowMutableRewrite && (before?.ids ? before.ids.some(id => !ids.includes(id) && !filteredIds?.has(id)) : (before?.messages ?? 0) > slice.messages.length);
+      if (before?.hash && lost && !forceRedactedRewrite) {
+        Object.assign(outcome, {
+          status: 'kept',
+          message: 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept',
+        });
+        continue;
+      }
       if (dryRun) { outcome.status = 'planned'; continue; }
       if (pendingStillActive && before?.pending?.hash === contentHash) { outcome.status = 'accepted'; continue; }
       if (before?.hash === contentHash && !before.held && await pageExists(engine, sourceId, rendered.baseSlug)) {

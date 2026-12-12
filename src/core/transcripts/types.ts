@@ -84,6 +84,8 @@ export interface ParsedSession {
   messages: TranscriptMessage[];
   /** Optional read-only sidecar coding signals extracted by harness adapters for archive-day Session Takeaway headers. */
   codingSignals?: TranscriptCodingSignal[];
+  /** Archive message IDs of recognized synthetic notices still present in the source store that the adapter filtered out. */
+  filteredMessageIds?: string[];
 }
 
 /**
