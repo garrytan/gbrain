@@ -1,9 +1,9 @@
 /** Part 7b (7.3 purge, 7.5 repair; group r): the SQL each member runs, moved verbatim from its caller at master 509054b0be. */
 import type { RequestState, WriteRequest } from '../persistence/model.ts';
-import { DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL, supersessionOrderSql, supersessionSql } from '../persistence/terminal-classify.ts';
 import type { RawQuery } from './executor.ts';
 import { attributionPhase, attributionProvenSql, type AttributionTable } from './part7b-7375-s.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { DRIFT_REFUSAL, GUARD_REFUSAL, SUPERSESSION, SUPERSESSION_ORDER } from './part7b-7375-text.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 
 /** repair/core.ts readCursor. */
@@ -63,9 +63,6 @@ export async function readFactsAbsorbRun(exec: RawQuery, key: string): Promise<{
   return run ?? null;
 }
 
-const GUARD_REFUSAL = GUARD_REFUSAL_SQL('r');
-const DRIFT_REFUSAL = DRIFT_REFUSAL_SQL('r');
-
 /** repair/failed-writes.ts lostCallerWrites, the uncompacted refusals. */
 export async function listLostCallerWrites(exec: RawQuery, sourceIds: readonly string[], replayable: readonly string[]): Promise<LostCallerWriteRow[]> {
   const { text, params } = renderFragment(sqlFragment`SELECT r.id::text, r.request_id::text, r.source_id, r.slug, r.operation, r.digest, r.sequence::text,
@@ -74,7 +71,7 @@ export async function listLostCallerWrites(exec: RawQuery, sourceIds: readonly s
         (r.operation='put_page' AND jsonb_typeof(r.intent->'expected_revision')='string' AND r.intent->>'expected_revision' IS DISTINCT FROM
           (SELECT p.knowledge_revision::text FROM pages p WHERE p.source_id=r.source_id AND p.slug=r.slug AND p.deleted_at IS NULL)) AS stale_revision
       FROM persistence_requests r
-      WHERE r.source_id = ANY(${[...sourceIds]}::text[]) AND NOT r.compacted AND r.intent IS NOT NULL AND (${trustedSql(GUARD_REFUSAL)} OR ${trustedSql(DRIFT_REFUSAL)}) AND r.operation = ANY(${[...replayable]}::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind')
+      WHERE r.source_id = ANY(${[...sourceIds]}::text[]) AND NOT r.compacted AND r.intent IS NOT NULL AND (${GUARD_REFUSAL} OR ${DRIFT_REFUSAL}) AND r.operation = ANY(${[...replayable]}::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind')
       ORDER BY r.sequence`);
   return exec.executeRaw<LostCallerWriteRow>(text, params);
 }
@@ -82,7 +79,7 @@ export async function listLostCallerWrites(exec: RawQuery, sourceIds: readonly s
 /** repair/failed-writes.ts lostCallerWrites, the compacted refusals. */
 export async function countCompactedCallerRefusals(exec: RawQuery, sourceIds: readonly string[], operations: readonly string[]): Promise<number> {
   const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS count FROM persistence_requests r
-      WHERE r.source_id = ANY(${[...sourceIds]}::text[]) AND r.compacted AND (${trustedSql(GUARD_REFUSAL)} OR ${trustedSql(DRIFT_REFUSAL)}) AND r.operation = ANY(${[...operations]}::text[])`);
+      WHERE r.source_id = ANY(${[...sourceIds]}::text[]) AND r.compacted AND (${GUARD_REFUSAL} OR ${DRIFT_REFUSAL}) AND r.operation = ANY(${[...operations]}::text[])`);
   const [row] = await exec.executeRaw<{ count: number }>(text, params);
   return Number(row?.count ?? 0);
 }
@@ -136,7 +133,7 @@ export async function readPageUpdatedAfter(exec: RawQuery, sourceId: string, slu
 /** repair/failed-writes.ts verdicts, the first later request that proves a write superseded. */
 export async function listSupersedingRequests(exec: RawQuery, ids: readonly string[]): Promise<SupersessionRow[]> {
   const { text, params } = renderFragment(sqlFragment`SELECT r.id::text, c.state, c.operation, c.same_intent FROM persistence_requests r CROSS JOIN LATERAL (SELECT c.state, c.operation, c.digest=r.digest AS same_intent
-        FROM persistence_requests c WHERE ${trustedSql(supersessionSql('r', 'c'))} ORDER BY ${trustedSql(supersessionOrderSql('r', 'c'))} LIMIT 1) c WHERE r.id = ANY(${[...ids]}::uuid[])`);
+        FROM persistence_requests c WHERE ${SUPERSESSION} ORDER BY ${SUPERSESSION_ORDER} LIMIT 1) c WHERE r.id = ANY(${[...ids]}::uuid[])`);
   return exec.executeRaw<SupersessionRow>(text, params);
 }
 

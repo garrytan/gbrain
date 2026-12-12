@@ -44,8 +44,6 @@ const EXEMPT_FILES: Record<string, string> = {
 };
 
 const CONSTANT_ALLOWLIST: Record<string, string> = {
-  P7B_WITHDRAWN_SQL: 'src/core/engine-sql/part7b-7375-p.ts: a module constant built once from isWithdrawnFactSql over the module-constant subject SQL and literal fingerprint aliases; no values',
-  P7B_NOT_WITHDRAWN_SQL: 'src/core/engine-sql/part7b-7375-p.ts: a module constant built once from notWithdrawnFactSql over the module-constant subject SQL and literal fingerprint aliases; no values',
   SPELLING_KEY_SQL: 'src/core/slug-spelling-key.ts: fixed normalization expression built only from ASCII alphabet constants; no request values',
   SCAN_KEY_SQL: 'src/core/slug-spelling-key.ts: fixed regexp_replace of SPELLING_KEY_SQL; no request values',
   ENRICH_ORDER_SQL: 'src/core/types.ts: ORDER BY text keyed by the EnrichCandidatesOpts order union (whitelisted enum)',
@@ -68,8 +66,6 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
 };
 
 const VETTED_BUILDERS: Record<string, string> = {
-  supersessionSql: 'src/core/persistence/terminal-classify.ts: constant supersession predicate over two code-provided request aliases and the constant PAGE_REMOVAL_OPERATIONS list; no values',
-  supersessionOrderSql: 'src/core/persistence/terminal-classify.ts: constant ORDER BY list over two code-provided request aliases; no values',
   callerAccessAllowedSql: 'src/core/search/private-visibility.ts: mandatory member-access predicate used by privatePagesFilterForCaller; identities and rules follow the same validated and escaped construction',
   privacyLabelKeySql: 'src/core/search/ignored-privacy-labels.ts: constant has-a-privacy-label-key predicate (code-constant PRIVACY_LABEL_KEYS) over a caller alias; no values',
   ignoredPrivacyLabelSql: 'src/core/search/ignored-privacy-labels.ts: constant ignored-privacy-label predicate (code-constant keys and type names) over a caller alias; no values',
@@ -162,10 +158,6 @@ const VETTED_BUILDERS: Record<string, string> = {
   quarantinedProvenanceFilterFragment: 'src/core/quarantine.ts: constant fact-provenance quarantine predicate over a caller alias; no values',
   withdrawalCoversFactSql: 'src/core/access/member-facts.ts: constant withdrawal-covers-fact predicate over caller withdrawal and fact aliases; no values',
   contextHeadSql: 'src/core/facts/gone-page-facts.ts: constant head-of-context expression over a caller facts alias; no values',
-  factFingerprintsLateralSql: 'src/core/facts/withdrawal-join-sql.ts: constant LATERAL fingerprint join over caller fact and fingerprint aliases; no values',
-  syncDeleteOrigin: 'src/core/persistence/sync-delete-tombstones.ts: constant managed-sync-tombstone predicate over a caller page alias; no values',
-  GUARD_REFUSAL_SQL: 'src/core/persistence/terminal-classify.ts: constant writer-guard refusal predicate over a caller request alias; no values',
-  DRIFT_REFUSAL_SQL: 'src/core/persistence/terminal-classify.ts: constant source_changed refusal predicate over a caller request alias; no values',
   factsFtsDocument: 'src/core/fts-language.ts: constant facts full-text document expression over a caller alias; the language passes VALID_CONFIG_NAME or falls back to the default',
   getFtsLanguage: 'src/core/fts-language.ts: the brain full-text config name; passes VALID_CONFIG_NAME ([a-z][a-z0-9_]*) or falls back to the default',
   grantedPrivateFactSql: 'src/core/access/member-facts.ts: private-facts grant predicate over a caller alias; granted source ids passed isValidSourceId, so they embed as literals',

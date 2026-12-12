@@ -1,8 +1,8 @@
 /** Part 7b (7.5 page scans): the SQL each member runs, moved from its caller at master 509054b0be. */
 import type { WriteAuthority } from '../persistence/model.ts';
 import type { RawQuery } from './executor.ts';
-import { DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL } from '../persistence/terminal-classify.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { DRIFT_REFUSAL, GUARD_REFUSAL } from './part7b-7375-text.ts';
 
 /** Live pages of one source recording the same origin, ids ascending. */
 export interface OriginTwinGroupRow { source_path: string; ids: number[]; paths: string[] }
@@ -136,8 +136,6 @@ export async function countUnfilledAttribution(exec: RawQuery, table: Attributio
   return Number(row?.n ?? 0);
 }
 
-const GUARD_REFUSAL = GUARD_REFUSAL_SQL('r');
-const DRIFT_REFUSAL = DRIFT_REFUSAL_SQL('r');
 /** #7602: a managed fact request refused because its entity page moved. */
 const factsMovedRefusal = (messages: readonly string[]) => sqlFragment`(r.operation='extract_facts' AND r.state='conflict' AND r.error_code='revision_conflict'
   AND r.error_message = ANY(${[...messages]}::text[]))`;
@@ -158,7 +156,7 @@ export async function listFailedWriteRequests(exec: RawQuery, sourceIds: readonl
       CASE WHEN r.operation = ANY(${[...replayable]}::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind') THEN NULL
         ELSE r.operation || COALESCE(':' || (r.intent->>'kind'), '') END AS producer
     FROM persistence_requests r
-    WHERE r.source_id = ANY(${[...sourceIds]}::text[]) AND NOT r.compacted AND r.intent IS NOT NULL AND (${trustedSql(GUARD_REFUSAL)} OR ${trustedSql(DRIFT_REFUSAL)}${factsMovedMessages ? sqlFragment` OR ${factsMovedRefusal(factsMovedMessages)}` : sqlFragment``})
+    WHERE r.source_id = ANY(${[...sourceIds]}::text[]) AND NOT r.compacted AND r.intent IS NOT NULL AND (${GUARD_REFUSAL} OR ${DRIFT_REFUSAL}${factsMovedMessages ? sqlFragment` OR ${factsMovedRefusal(factsMovedMessages)}` : sqlFragment``})
       ${id ? sqlFragment`AND r.id=${id}::uuid` : sqlFragment``}
     ORDER BY r.sequence`);
   const rows = await exec.executeRaw<FailedWriteRow>(text, params);
