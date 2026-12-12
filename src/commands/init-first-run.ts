@@ -23,7 +23,7 @@ import { cliRenderContext, renderNotice, shellQuote, type Decision, type Notice 
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
-import { configReadiness, embeddingEnablement, harnessWiringEntry } from '../core/readiness.ts';
+import { configReadiness, embeddingEnablement, harnessWiringEntry, RUST_EMBEDDING_UPGRADE_UNAVAILABLE } from '../core/readiness.ts';
 import type { SearchMode } from '../core/search/mode.ts';
 import { costMatrixSentence, OPENAI_COST_MATRIX_MODELS } from '../core/search/mode-advice.ts';
 import type { McpSurface } from '../mcp/surface.ts';
@@ -305,6 +305,7 @@ export function setupFirstRunNotices(
  */
 export function deferredEmbeddingHint(cfg: GBrainConfig): string {
   const enable = embeddingEnablement(cfg);
+  if (cfg.engine === 'rust') return `  --no-embedding: deferred setup — ${RUST_EMBEDDING_UPGRADE_UNAVAILABLE[0].toLowerCase()}${RUST_EMBEDDING_UPGRADE_UNAVAILABLE.slice(1)} (setting embedding_model through \`gbrain config set\` is refused by design)`;
   const step = enable.argv ? shellQuote(enable.argv) : 'gbrain doctor --only embeddings --json';
   return `  --no-embedding: deferred setup — enable later with \`${step}\` (setting embedding_model through \`gbrain config set\` is refused by design)`;
 }

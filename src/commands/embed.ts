@@ -908,10 +908,11 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
   // result surface — do not invent one here).
   const keylessConfig = loadConfig();
   if (isKeylessStaleRefusal(args, keylessConfig?.embedding_disabled)) {
-    const enable = (await import('../core/readiness.ts')).embeddingEnablement(keylessConfig!).argv ?? ['gbrain', 'init', '--force', '--embedding-model', '<provider:model>'];
+    const enableFix = (await import('../core/readiness.ts')).embeddingEnablement(keylessConfig!);
+    const turnOn = enableFix.argv ? (await import('../core/agent-output.ts')).shellQuote(enableFix.argv) : enableFix.why;
     process.stderr.write('[embed] Embeddings are disabled on this brain (keyless install), so there are no vectors to compute. Keyword search covers every chunked page; '
       + 'pages an older version skipped for size become keyword-searchable with gbrain reindex --oversized (free). '
-      + `Turn on semantic search (pages and facts are kept): ${(await import('../core/agent-output.ts')).shellQuote(enable)}\n`);
+      + `Turn on semantic search (pages and facts are kept): ${turnOn}\n`);
     return {
       embedded: 0, skipped: 0, would_embed: 0, total_chunks: 0,
       pages_processed: 0, failures: 0, failure_samples: [], dryRun: false,

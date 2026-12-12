@@ -200,6 +200,19 @@ function datastoreLabel(cfg: GBrainConfig): string {
 
 const KEPT = 'Pages, facts and keyword search are kept; existing chunks and facts are queued for vectors, which `gbrain embed --stale` (or the next maintenance cycle) fills.';
 
+/** The refusal text for turning embeddings on in an existing Rust brain (init, doctor and the deferred-setup line share it). */
+export const RUST_EMBEDDING_UPGRADE_UNAVAILABLE = 'Embedding upgrade on a Rust brain is not available yet';
+
+/** A Rust brain has no in-place embedding upgrade: `init --force` leaves it unchanged, so no command is named. */
+function rustEnablement(): Action {
+  return {
+    consent: [], actor: 'user', requires_exclusive: false,
+    why: `${RUST_EMBEDDING_UPGRADE_UNAVAILABLE}: there is no command that turns embeddings on for an existing Rust brain, so search stays keyword-only. Pages, facts and keyword search keep working.`,
+    user_message: 'Semantic search cannot be turned on for a Rust brain yet; keyword search keeps working.',
+    docs: ENABLEMENT_DOCS,
+  };
+}
+
 function readyEnablement(cfg: GBrainConfig, choice: EmbeddingChoice, width: number): Action {
   const model = `${choice.recipe.id}:${choice.model}`;
   const label = providerLabel(choice.recipe);
@@ -251,6 +264,7 @@ function preferredChoice(cfg: GBrainConfig, width: number): EmbeddingChoice | nu
  * (or the migration preview when none can); nothing is rebuilt.
  */
 export function embeddingEnablement(cfg: GBrainConfig): Action {
+  if (cfg.engine === 'rust') return rustEnablement();
   const env = mergedProviderEnv(cfg);
   const width = cfg.embedding_dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS;
   const preferred = preferredChoice(cfg, width);
