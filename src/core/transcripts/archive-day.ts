@@ -16,12 +16,16 @@
  */
 
 import { createHash } from 'node:crypto';
+import type { BrainEngine } from '../engine.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { inlineRegions } from '../page-body/tail-digest.ts';
+import { readSegmentedBody } from '../page-body/ingest.ts';
 import { slugifySegment } from '../sync.ts';
-import type { TranscriptFormat, TranscriptMessage } from './types.ts';
+import type { ParsedSession, TranscriptFormat, TranscriptMessage } from './types.ts';
 import { transcriptFullId, transcriptSlugId } from './types.ts';
-import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
+import { renderPartContent, renderSessionParts, scanOnlyTurns, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
-import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
+import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { scrubArchiveTurn, type AgentNoiseScrubberMode } from './agent-noise-scrubber.ts';
 import { filterSignalsForDay, formatSessionTakeaway } from './session-takeaway.ts';
@@ -267,11 +271,37 @@ export function archiveProjectionKey(scrubberMode: AgentNoiseScrubberMode): stri
   return 'v' + ARCHIVE_PROJECTION_VERSION + ':' + scrubberMode;
 }
 
+/**
+ * Collect one-way non-plaintext digests of filtered message IDs and scan-only turn texts
+ * so appending only a filtered synthetic notice invalidates closed-day backfill prefiltering
+ * without ever retaining or serializing plaintext notice text.
+ */
+export function collectScanContextDigests(session: ParsedSession, out: Set<string>): void {
+  for (const id of session.filteredMessageIds ?? []) out.add('f:' + id);
+  for (const texts of scanOnlyTurns(session)?.values() ?? []) {
+    for (const text of texts) {
+      out.add('s:' + createHash('sha256').update(text).digest('hex'));
+    }
+  }
+}
+
+export function finalizeScanContextSig(digests: ReadonlySet<string>): string | undefined {
+  if (digests.size === 0) return undefined;
+  return createHash('sha256').update([...digests].sort().join(',')).digest('hex');
+}
+
+export function sessionScanContextSig(session: ParsedSession): string | undefined {
+  const digests = new Set<string>();
+  collectScanContextDigests(session, digests);
+  return finalizeScanContextSig(digests);
+}
+
 export function closedSessionSignature(
   days: readonly string[],
   dayIds: Record<string, string[]> | undefined,
   _today: string,
   daySigFn: (ids: string[]) => string,
+  scanContextSig?: string,
 ): string | undefined {
   if (!dayIds || days.length === 0) return undefined;
   const sorted = [...days].sort();
@@ -281,6 +311,7 @@ export function closedSessionSignature(
     if (!ids) return undefined;
     parts.push(d + ':' + daySigFn(ids));
   }
+  if (scanContextSig) parts.push('ctx:' + scanContextSig);
   return createHash('sha256').update(parts.join('|')).digest('hex');
 }
 
@@ -293,13 +324,14 @@ export function canPrefilterBackfillDay(opts: {
   sig: string | undefined;
   sessionSig: string | undefined;
   hasChangedClosedDay: boolean;
+  hasScanContext?: boolean;
   redactionVersion: string;
 }): boolean {
-  const { reproject, projectionKey, done, day, today, sig, sessionSig, hasChangedClosedDay, redactionVersion } = opts;
+  const { reproject, projectionKey, done, day, today, sig, sessionSig, hasChangedClosedDay, hasScanContext, redactionVersion } = opts;
   if (!done || (!done.hash && !done.noise) || done.held || !done.complete || day >= today || !sig) return false;
   if (done.source !== sig || done.redaction !== redactionVersion) return false;
   if (done.session_source !== undefined && sessionSig && done.session_source !== sessionSig) return false;
-  if (done.session_source === undefined && hasChangedClosedDay) return false;
+  if (done.session_source === undefined && (hasChangedClosedDay || hasScanContext)) return false;
   if (reproject && done.projection_key !== projectionKey) return false;
   return true;
 }
@@ -316,27 +348,170 @@ function parseProjectionScrubberMode(projectionKey: string | undefined): AgentNo
   return m ? (m[1] as AgentNoiseScrubberMode) : null;
 }
 
+const REDACTED_TOKEN_SPLIT_RE = /(<REDACTED:[A-Za-z0-9_.-]+>)/g;
+
 /**
- * R12: when an existing archived page scrubs to all-noise, never retain stale unredacted bytes
- * if redaction rules changed or current redaction (including cross-day echoes) alters the day.
+ * Re-redact already-stored archive markdown/metadata text against the current
+ * session echo dictionary, transcript rules, and user patterns while preserving
+ * existing `<REDACTED:...>` markers verbatim.
  */
-export function maybeRewriteRedactedAllNoiseDay(
-  before: { hash?: string; redaction?: string; projection_key?: string } | undefined,
+export function redactStoredArchiveText(
+  text: string,
+  echoValues: EchoDictionary | undefined,
+  patterns: readonly ImportRedactionPattern[],
+): string {
+  const segments = text.split(REDACTED_TOKEN_SPLIT_RE);
+  let changed = false;
+  for (let i = 0; i < segments.length; i += 2) {
+    const seg = segments[i]!;
+    if (!seg) continue;
+    const plan = planRedaction(sanitizeForJsonb(seg), {
+      ...TRANSCRIPT_LANE_SCAN_OPTS,
+      ...(echoValues?.size ? { echoValues } : {}),
+    });
+    let next = applyRedaction(plan);
+    for (const { regex } of patterns) next = next.replace(regex, '<REDACTED:user-pattern>');
+    if (next !== seg) {
+      segments[i] = next;
+      changed = true;
+    }
+  }
+  return changed ? segments.join('') : text;
+}
+
+/**
+ * Plain (unscrubbed) fallback render for an existing day that scrubbed to all-noise
+ * when no human turns were lost and the stored page actually held unredacted bytes.
+ */
+export function renderPlainAllNoiseFallback(
+  before: { hash?: string; projection_key?: string } | undefined,
   dayInput: ArchiveDayInput,
-  redactionVersion: string,
 ): { rendered: ArchiveDayRender; contentHash: string; omitTakeaway: boolean } | null {
   if (!before?.hash) return null;
   const omitTakeaway = parseProjectionScrubberMode(before.projection_key) === null;
   const plain = renderArchiveDay({ ...dayInput, scrubberMode: 'off', omitTakeaway });
   if (plain.allNoise || plain.parts.length === 0) return null;
   const plainHash = createHash('sha256').update(plain.parts.map(p => p.content).join('\u0000')).digest('hex');
-  const plainHasRedactions =
-    Object.values(plain.redactions ?? {}).some(n => n > 0) ||
-    plain.parts.some(p => p.body.includes('<REDACTED:'));
-  if (plainHash !== before.hash && (before.redaction !== redactionVersion || plainHasRedactions)) {
-    return { rendered: plain, contentHash: plainHash, omitTakeaway };
+  return { rendered: plain, contentHash: plainHash, omitTakeaway };
+}
+
+async function readStoredTruthBody(engine: BrainEngine, sourceId: string, page: { id: number } & Parameters<typeof isSegmentedPage>[0]): Promise<string> {
+  if (isSegmentedPage(page)) {
+    const chunks: string[] = [];
+    const dec = new TextDecoder();
+    for await (const seg of readSegmentedBody(engine, page.id, sourceId)) {
+      if (seg.region === 'truth') chunks.push(dec.decode(seg.bytes, { stream: true }));
+    }
+    chunks.push(dec.decode());
+    return chunks.join('');
   }
-  return null;
+  return (await inlineRegions(engine, page.id)).truth;
+}
+
+/**
+ * Inspect the existing archived page part(s) for `before` against current session
+ * `echoValues` and redaction rules. Returns null when zero stored bytes change
+ * (preserving compacted/human history without rewriting); returns re-redacted
+ * parts in place when stored pages actually hold unredacted secret bytes.
+ */
+export async function reRedactStoredDayParts(opts: {
+  engine: BrainEngine;
+  sourceId: string;
+  before: { slug?: string; parts?: number };
+  harness: TranscriptFormat;
+  conversationKey: string;
+  day: string;
+  echoValues: EchoDictionary | undefined;
+  patterns: readonly ImportRedactionPattern[];
+}): Promise<{ parts: RenderedPart[]; contentHash: string; redactions: number } | null> {
+  const { engine, sourceId, before, harness, conversationKey, day, echoValues, patterns } = opts;
+  if (!before.slug) return null;
+  const partCount = Math.max(1, before.parts ?? 1);
+  const parts: RenderedPart[] = [];
+  let changed = false;
+  let totalRedactions = 0;
+  for (let i = 0; i < partCount; i++) {
+    const partNum = i + 1;
+    const slug = partNum === 1 ? before.slug : before.slug + '-p' + partNum;
+    const page = await engine.getPage(slug, { sourceId });
+    if (!page) return null;
+    const body = await readStoredTruthBody(engine, sourceId, page);
+    const nextBody = redactStoredArchiveText(body, echoValues, patterns);
+    const fm = { ...(page.frontmatter ?? {}) } as Record<string, unknown>;
+    const rawTitle = typeof fm.title === 'string' ? fm.title : undefined;
+    const nextTitle = rawTitle !== undefined ? redactStoredArchiveText(rawTitle, echoValues, patterns) : undefined;
+    const taRaw = fm.transcript_archive && typeof fm.transcript_archive === 'object'
+      ? { ...(fm.transcript_archive as Record<string, unknown>) }
+      : undefined;
+    const rawCron = typeof taRaw?.cron_job === 'string' ? taRaw.cron_job : undefined;
+    const nextCron = rawCron !== undefined ? redactStoredArchiveText(rawCron, echoValues, patterns) : undefined;
+    if (nextBody !== body || nextTitle !== rawTitle || nextCron !== rawCron) changed = true;
+    if (nextTitle !== undefined) fm.title = nextTitle;
+    const partCounts = redactionCounts([], nextCron ? nextBody + '\n' + nextCron : nextBody);
+    totalRedactions += Object.values(partCounts).reduce((a, b) => a + b, 0);
+    if (taRaw) {
+      if (nextCron !== undefined) taRaw.cron_job = nextCron;
+      taRaw.redactions = partCounts;
+      fm.transcript_archive = taRaw;
+    }
+    const frontmatterId = typeof fm.id === 'string' ? fm.id : archiveDayId(harness, conversationKey, day, partNum);
+    parts.push({ slug, part: partNum, frontmatterId, frontmatter: fm, body: nextBody, content: renderPartContent(fm, nextBody) });
+  }
+  if (!changed) return null;
+  return { parts, contentHash: createHash('sha256').update(parts.map(p => p.content).join('\u0000')).digest('hex'), redactions: totalRedactions };
+}
+
+export interface ScanWorkInput {
+  harness: TranscriptFormat;
+  conversationKey: string;
+  days: string[];
+  dayIds?: Record<string, string[]>;
+  scanContextSig?: string;
+}
+
+export function collectArchiveWorkItems<E extends ScanWorkInput, L extends { hash?: string; noise?: true; held?: unknown; complete?: boolean; source?: string; redaction?: string; session_source?: string; projection_key?: string }>(opts: {
+  scanned: E[];
+  mode: 'run' | 'backfill';
+  reproject?: boolean;
+  from: string;
+  to: string;
+  today: string;
+  projectionKey: string;
+  redactionVersion: string;
+  ledger: Map<string, L>;
+  covered: (harness: string, day: string) => boolean;
+  daySignature: (ids: Iterable<string>) => string;
+  onLegacySkipped: (harness: TranscriptFormat, hash: string, day: string) => void;
+  onUnchanged: () => void;
+}): { items: Array<{ entry: E; hash: string; days: string[]; sessionSig?: string }>; allDays: Set<string> } {
+  const { scanned, mode, reproject, from, to, today, projectionKey, redactionVersion, ledger, covered, daySignature, onLegacySkipped, onUnchanged } = opts;
+  const items: Array<{ entry: E; hash: string; days: string[]; sessionSig?: string }> = [];
+  const allDays = new Set<string>();
+  for (const entry of scanned) {
+    const hash = transcriptFullId(entry.conversationKey);
+    const sessionSig = closedSessionSignature(entry.days, entry.dayIds, today, daySignature, entry.scanContextSig);
+    const hasChangedClosedDay = mode === 'backfill' && entry.days.some(d => {
+      const s = entry.dayIds?.[d] ? daySignature(entry.dayIds[d]!) : undefined;
+      const prev = ledger.get(entry.harness + '.' + hash + '.' + d);
+      return !s || !prev || prev.source !== s;
+    });
+    const live: string[] = [];
+    for (const day of entry.days.filter(d => d >= from && d <= to)) {
+      if (covered(entry.harness, day)) {
+        onLegacySkipped(entry.harness, hash, day);
+        continue;
+      }
+      const done = ledger.get(entry.harness + '.' + hash + '.' + day);
+      const sig = entry.dayIds?.[day] ? daySignature(entry.dayIds[day]!) : undefined;
+      if (mode === 'backfill' && canPrefilterBackfillDay({
+        reproject, projectionKey, done, day, today, sig, sessionSig, hasChangedClosedDay, hasScanContext: Boolean(entry.scanContextSig), redactionVersion,
+      })) { onUnchanged(); continue; }
+      live.push(day);
+      allDays.add(day);
+    }
+    if (live.length) items.push({ entry, hash, days: live, sessionSig });
+  }
+  return { items, allDays };
 }
 
 export function maybeKeepPlainArchiveDay(

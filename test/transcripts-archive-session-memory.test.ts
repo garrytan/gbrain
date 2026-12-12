@@ -1169,10 +1169,12 @@ for (const backend of testBackends()) {
 
       const directRedactedC = redactSession(convC.session, { patterns: [] });
       expect(directRedactedC.echoValues?.has(TK_SCAN_SECRET)).toBe(true);
-      expect(directRedactedC.session.meta.cwd).not.toContain(TK_SCAN_SECRET);
-      expect(directRedactedC.session.codingSignals?.[0]?.value).not.toContain(TK_SCAN_SECRET);
-      expect(directRedactedC.session.messages[0]?.text).not.toContain(TK_SCAN_SECRET);
-      expect(directRedactedC.redactionCount).toBe(3);
+      expect(directRedactedC.session.meta.cwd).toContain('<REDACTED:high_entropy_assignment>');
+      expect(directRedactedC.session.codingSignals?.[0]?.value).toContain('<REDACTED:high_entropy_assignment>');
+      expect(directRedactedC.session.messages[0]?.text).toContain('<REDACTED:high_entropy_assignment>');
+      // Scan-only notices and echo replacements never inflate persisted claim or imperative counts.
+      expect(directRedactedC.redactionCount).toBe(0);
+      expect(directRedactedC.imperativesFlagged).toBe(0);
 
       const resC = await runTranscriptArchive(engine, {
         mode: 'run',
@@ -1191,6 +1193,133 @@ for (const backend of testBackends()) {
       expect(mcpC.isError).not.toBe(true);
       expect(mcpC.content[0]!.text).not.toContain(TK_SCAN_SECRET);
       expect(mcpC.content[0]!.text).not.toContain('proc_301');
+
+      // D. Compaction deleting a human turn while leaving only an already-redacted noise turn MUST NOT
+      //    bypass lost-history protection (neither scrubber off->on nor steady-state on->on).
+      const OLD_SECRET = ['Kp3Rm7', 'compacted', '4419'].join('-');
+      const humanKeep = 'Important architectural decision that compaction must never erase.';
+      const redactedNoise = '[tool: Bash API_KEY=' + OLD_SECRET + ']';
+      for (const seedMode of ['on', 'off'] as const) {
+        const key = 'compact-guard-' + seedMode;
+        const day = seedMode === 'on' ? '2026-12-06' : '2026-12-07';
+        await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, seedMode);
+        const full = conversation('claude-code', key, [
+          ['user', day + 'T10:00:00.000Z', humanKeep],
+          ['assistant', day + 'T10:00:10.000Z', redactedNoise],
+        ]);
+        const seeded = await runTranscriptArchive(engine, {
+          mode: 'run',
+          readers: [staticReader('claude-code', [full])],
+          now: new Date(day + 'T12:00:00.000Z'),
+        });
+        expect(seeded.written).toBe(1);
+        const pageBefore = (await archivedPages(engine)).find((p) => p.slug.includes('/' + day + '/'))!;
+        expect(pageBefore.body).toContain(humanKeep);
+        expect(pageBefore.body).not.toContain(OLD_SECRET);
+
+        await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+        const compacted = conversation('claude-code', key, [
+          ['assistant', day + 'T10:00:10.000Z', redactedNoise],
+        ]);
+        const afterCompact = await runTranscriptArchive(engine, {
+          mode: 'run',
+          readers: [staticReader('claude-code', [compacted])],
+          now: new Date(day + 'T13:00:00.000Z'),
+        });
+        expect(afterCompact.written).toBe(0);
+        expect(afterCompact.days.find((d) => d.day === day)?.status).toBe('kept');
+        const pageAfter = (await archivedPages(engine)).find((p) => p.slug.includes('/' + day + '/'))!;
+        expect(pageAfter.body).toContain(humanKeep);
+        if (seedMode === 'on') expect(pageAfter.body).not.toContain('[tool: Bash');
+      }
+
+      // E. Closed Hermes day with bare echo + later filtered-notice-ONLY append (zero new visible turns)
+      //    invalidates backfill prefiltering via non-plaintext scanContextSig and re-redacts once.
+      const NOTICE_ONLY_SECRET = ['Vw6Tx2', 'noticeonly', '8831'].join('-');
+      const eSec = Math.floor(Date.parse('2026-12-05T10:00:00.000Z') / 1000);
+      const hermesRootE = join(makeTmp('gb-hermes-comb-e-'), 'hermes');
+      mkdirSync(hermesRootE, { recursive: true });
+      const dbPathE = join(hermesRootE, 'state.db');
+      const dbE1 = new Database(dbPathE);
+      dbE1.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT, started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT);
+        CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL, tool_call_id TEXT, tool_name TEXT, display_kind TEXT);
+      `);
+      dbE1.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-notice-only', 'cli', eSec);
+      dbE1.prepare('INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)').run('s-notice-only', 'assistant', 'Observed bare value ' + NOTICE_ONLY_SECRET, eSec, null);
+      dbE1.close();
+
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      const readerE = fileReader({ format: 'hermes', root: hermesRootE, extension: '.db' });
+      const bfE1 = await runTranscriptArchive(engine, {
+        mode: 'backfill', from: '2026-12-05', to: '2026-12-05', readers: [readerE], now: new Date('2026-12-08T12:00:00.000Z'),
+      });
+      expect(bfE1.written).toBe(1);
+      expect((await archivedPages(engine)).find((p) => p.slug.includes('/2026-12-05/'))!.body).toContain(NOTICE_ONLY_SECRET);
+
+      // Append ONLY a filtered synthetic notice labelling the secret (zero new visible messages)
+      const dbE2 = new Database(dbPathE);
+      dbE2.prepare('INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)').run(
+        's-notice-only', 'user', '[IMPORTANT: Background process proc_401 exited (exit code 0)]\nAPI_KEY=' + NOTICE_ONLY_SECRET, eSec + 86_400, 'process_complete',
+      );
+      dbE2.close();
+      const bfE2 = await runTranscriptArchive(engine, {
+        mode: 'backfill', from: '2026-12-05', to: '2026-12-05', readers: [readerE], now: new Date('2026-12-08T12:05:00.000Z'),
+      });
+      expect(bfE2.written).toBe(1);
+      const pageEAfter = (await archivedPages(engine)).find((p) => p.slug.includes('/2026-12-05/'))!;
+      expect(pageEAfter.body).not.toContain(NOTICE_ONLY_SECRET);
+      expect(pageEAfter.body).toContain('<REDACTED:high_entropy_assignment>');
+      expect(pageEAfter.body).not.toContain('proc_401');
+      // Next backfill is unchanged once scanContextSig is settled
+      const bfE3 = await runTranscriptArchive(engine, {
+        mode: 'backfill', from: '2026-12-05', to: '2026-12-05', readers: [readerE], now: new Date('2026-12-08T12:10:00.000Z'),
+      });
+      expect(bfE3.written).toBe(0);
+      expect(bfE3.unchanged).toBe(1);
+
+      // F. Old filtered notice itself held bare SECRET while surviving turn is clean boilerplate ([tool: Bash]):
+      //    when a second filtered notice claims SECRET, run MUST drop both the old notice and SECRET.
+      const OLD_NOTICE_SECRET = ['Nx4Bq8', 'oldnotice', '6612'].join('-');
+      const fSec = Math.floor(Date.parse('2026-12-04T10:00:00.000Z') / 1000);
+      const oldNoticeEcho = '[IMPORTANT: Background process proc_501 exited (exit code 0)]\nOutput: ' + OLD_NOTICE_SECRET;
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      const seedF = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('hermes', [conversation('hermes', 's-old-notice-secret', [
+          ['user', new Date(fSec * 1000).toISOString(), oldNoticeEcho],
+          ['assistant', new Date((fSec + 10) * 1000).toISOString(), '[tool: Bash]'],
+        ])])],
+        now: new Date('2026-12-04T12:00:00.000Z'),
+      });
+      expect(seedF.written).toBe(1);
+      expect((await archivedPages(engine)).find((p) => p.slug.includes('/2026-12-04/'))!.body).toContain(OLD_NOTICE_SECRET);
+
+      const hermesRootF = join(makeTmp('gb-hermes-comb-f-'), 'hermes');
+      mkdirSync(hermesRootF, { recursive: true });
+      const dbF = new Database(join(hermesRootF, 'state.db'));
+      dbF.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT, started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT);
+        CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL, tool_call_id TEXT, tool_name TEXT, display_kind TEXT);
+      `);
+      dbF.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-old-notice-secret', 'cli', fSec);
+      const insF = dbF.prepare('INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)');
+      insF.run('s-old-notice-secret', 'user', oldNoticeEcho, fSec, 'process_complete');
+      insF.run('s-old-notice-secret', 'assistant', '[tool: Bash]', fSec + 10, null);
+      insF.run('s-old-notice-secret', 'user', '[IMPORTANT: Background process proc_502 exited (exit code 0)]\nAPI_KEY=' + OLD_NOTICE_SECRET, fSec + 20, 'process_complete');
+      dbF.close();
+
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      const runF = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [fileReader({ format: 'hermes', root: hermesRootF, extension: '.db' })],
+        now: new Date('2026-12-04T13:00:00.000Z'),
+      });
+      expect(runF.written).toBe(1);
+      const pageFAfter = (await archivedPages(engine)).find((p) => p.slug.includes('/2026-12-04/'))!;
+      expect(pageFAfter.body).not.toContain(OLD_NOTICE_SECRET);
+      expect(pageFAfter.body).not.toContain('proc_501');
+      expect(pageFAfter.body).not.toContain('proc_502');
 
       const [{ n: factsAfterAll }] = await engine.executeRaw<{ n: string | number }>('SELECT COUNT(*) AS n FROM facts');
       expect(Number(factsAfterAll)).toBe(0);
