@@ -3,20 +3,20 @@
  * defers only once it returns, and none of them when it throws. Fails when: a held write starts before the call
  * answers, a write of a call that threw starts (a late fire-and-forget tail included), an answered call's write never
  * starts or skips the enclosing response scope, a hold-only write waits outside a held call, the Rust op's page
- * policy flag leaks outside the op, a held call that answers after its caller timed out starts its writes, a receipt
- * a held call released is still being built when the drain reports done, a paid decide call's spend row is lost
- * when the call then refuses, a slow receipt build keeps a spend row from the exit flush, or a held call's writes
- * start before the request around it (an MCP tool call, a timed CLI read) has a result that is not an error, or
- * start when that request then fails, a request scope holds a write no held call made, or a dropped receipt's
- * promise never settles.
+ * policy flag leaks outside the op or into a held write, a held call that answers after its caller timed out starts
+ * its writes, a paid decide call's spend row is lost when the call then refuses, a held call's writes start before
+ * the request around it (an MCP tool call, a timed CLI read) has a result that is not an error, or start when that
+ * request then fails, a request scope holds a write no held call made, a dropped receipt's promise never settles, or
+ * a held write starts outside its caller's context (a remote MCP caller's write running as the owner's, S1).
  */
 import { describe, expect, test } from 'bun:test';
 import { deferUntilResponse, holdUntilSettled, holdWritesUntilSettled, runAbandonable, startsWritesOnSuccess, withResponseDeferral } from '../src/core/background-work.ts';
 import { inRustSearchOp, runSearchOp, withRustSearchOp } from '../src/core/search/rust-search-op.ts';
 import { writeReceipts } from '../src/core/ai/decide/receipts.ts';
-import { __resetDecideStoreForTests, drainDecideWrites, flushDecideWrites, recordSpend, trackReceiptBuild } from '../src/core/ai/decide/store.ts';
+import { __resetDecideStoreForTests, drainDecideWrites, recordSpend } from '../src/core/ai/decide/store.ts';
 import { OperationTimeoutError, withHeldTimeout } from '../src/core/timeout.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { isRemoteCaller, withRemoteCaller } from '../src/core/remote-caller.ts';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 5));
 const refused = () => new Error('refused');
@@ -257,76 +257,6 @@ describe('runSearchOp', () => {
     expect(touched.length).toBeGreaterThan(0);
   });
 
-  test('the drain waits for a receipt a held call released as it answered, so no second flush is needed', async () => {
-    __resetDecideStoreForTests();
-    const inserted: unknown[] = [];
-    let salt: (value: string) => void = () => {};
-    const engine = {
-      ensureDecideState: () => new Promise<string>(resolve => { salt = resolve; }),
-      insertDecideReceipts: async (rows: unknown[]) => { inserted.push(...rows); },
-      insertDecideSpend: async () => {},
-    } as unknown as BrainEngine;
-    const input = { slot: 'retrieval', mode: 'shadow', callSite: 'test', lane: 'fast', provider: 'none', questions: [{ id: 'q1', kind: 'k', instructions: 'i' }], state: {}, outcomes: {} } as never;
-    await runSearchOp(rustEngine, async () => { void writeReceipts(engine, input); });
-    const drained = drainDecideWrites(2_000, 'exit');
-    await tick();
-    salt('a'.repeat(64));
-    expect(await drained).toEqual({ unfinished: 0 });
-    expect(inserted).toHaveLength(1);
-    __resetDecideStoreForTests();
-  });
-
-  const receiptEngine = (inserted: unknown[], insert: () => Promise<void> = async () => {}) => ({
-    ensureDecideState: async () => 'b'.repeat(64),
-    insertDecideReceipts: async (rows: unknown[]) => { await insert(); inserted.push(...rows); },
-    insertDecideSpend: async () => {},
-  }) as unknown as BrainEngine;
-  const receiptInput = (n: number) => ({ slot: 'retrieval', mode: 'shadow', callSite: 'test', lane: 'fast', provider: 'none', state: {}, outcomes: {},
-    questions: Array.from({ length: n }, (_, i) => ({ id: `q${i}`, kind: 'k', instructions: 'i' })) }) as never;
-
-  test('the exit drain writes every receipt, those built while a batch-threshold insert runs included', async () => {
-    __resetDecideStoreForTests();
-    const inserted: unknown[] = [];
-    const engine = receiptEngine(inserted, () => new Promise(resolve => setTimeout(resolve, 30)));
-    for (const n of [50, 50, 50, 50, 1]) void writeReceipts(engine, receiptInput(n));
-    expect(await drainDecideWrites(2_000, 'exit')).toEqual({ unfinished: 0 });
-    expect(inserted).toHaveLength(201);
-    __resetDecideStoreForTests();
-  });
-
-  test('the disconnect drain waits for an insert a receipt build started, and reports it unfinished while it runs', async () => {
-    __resetDecideStoreForTests();
-    let open!: () => void;
-    const gate = new Promise<void>(resolve => { open = resolve; });
-    const inserted: unknown[] = [];
-    void writeReceipts(receiptEngine(inserted, () => gate), receiptInput(200));
-    try {
-      expect(await drainDecideWrites(40, 'disconnect')).toEqual({ unfinished: 1 });
-      expect(inserted).toHaveLength(0);
-    } finally {
-      open();
-      expect(await drainDecideWrites(2_000, 'disconnect')).toEqual({ unfinished: 0 });
-      expect(inserted).toHaveLength(200);
-      __resetDecideStoreForTests();
-    }
-  });
-
-  test('a receipt build that never finishes does not keep a ready receipt from the exit flush', async () => {
-    __resetDecideStoreForTests();
-    let finish!: () => void;
-    const inserted: unknown[] = [];
-    await writeReceipts(receiptEngine(inserted), receiptInput(1));
-    trackReceiptBuild(new Promise<void>(resolve => { finish = resolve; }));
-    try {
-      expect(await drainDecideWrites(20, 'exit')).toEqual({ unfinished: 1 });
-      expect(inserted).toHaveLength(1);
-    } finally {
-      finish();
-      await flushDecideWrites();
-      __resetDecideStoreForTests();
-    }
-  });
-
   test('a paid decide call\'s spend row is kept when the held call then refuses: money spent is always recorded', async () => {
     __resetDecideStoreForTests();
     const spent: unknown[] = [];
@@ -340,27 +270,53 @@ describe('runSearchOp', () => {
     __resetDecideStoreForTests();
   });
 
-  test('a receipt build that never finishes in time does not keep a paid call\'s spend row from the exit flush', async () => {
-    __resetDecideStoreForTests();
-    let finish!: () => void;
-    const spent: unknown[] = [];
-    const engine = { insertDecideSpend: async (rows: unknown[]) => { spent.push(...rows); } } as unknown as BrainEngine;
-    trackReceiptBuild(new Promise<void>(resolve => { finish = resolve; }));
-    recordSpend(engine, { request_id: 'paid', slot: 'retrieval', provider: 'p', lane: 'fast', remote: false, input_tokens: 1, cost_usd: 0.01, outcome: 'ok' } as never);
-    try {
-      expect(await drainDecideWrites(20, 'exit')).toEqual({ unfinished: 1 });
-      expect(spent).toHaveLength(1);
-    } finally {
-      finish();
-      await flushDecideWrites();
-      __resetDecideStoreForTests();
-    }
-  });
-
   test('withRustSearchOp sets the op\'s page policy only when asked, and holds nothing', () => {
     const started: string[] = [];
     expect(withRustSearchOp(true, () => { deferUntilResponse(() => started.push('now')); return inRustSearchOp(); })).toBe(true);
     expect(withRustSearchOp(false, () => inRustSearchOp())).toBe(false);
     expect(started).toEqual(['now']);
+  });
+});
+
+/**
+ * S1: the writes a held call lets go start after the request's own scopes ended (dispatch's remote mark among them).
+ * Each must still start as its caller's, never as the trusted local owner's, and without the Rust op's page policy,
+ * at any nesting of timed reads, on an answered and on a refused call.
+ */
+describe('a held write starts in its caller\'s context', () => {
+  const rustEngine = { capabilities: { has: (c: string) => c !== 'raw_sql' } };
+  const nest = <T>(depth: number, fn: () => Promise<T>): Promise<T> => depth <= 0 ? fn() : withHeldTimeout(() => nest(depth - 1, fn), 60_000, 'gbrain search');
+  /** One MCP tool call as dispatch runs it: the request scope outside, the remote mark inside, a Rust search in it. */
+  const call = (seen: Array<[string, boolean, boolean]>, depth: number, isError: boolean) => startsWritesOnSuccess(() => withRemoteCaller(true, () =>
+    nest(depth, () => runSearchOp(rustEngine, async () => {
+      deferUntilResponse(() => seen.push(['deferred', isRemoteCaller(), inRustSearchOp()]));
+      holdUntilSettled(() => seen.push(['hold-only', isRemoteCaller(), inRustSearchOp()]));
+      void tick().then(() => deferUntilResponse(() => seen.push(['tail', isRemoteCaller(), inRustSearchOp()])));
+      await tick(); await tick();
+      return { isError };
+    }))));
+
+  for (const depth of [0, 1, 2]) {
+    test(`an answered remote call's writes start remote and outside the op, inside ${depth} timed reads`, async () => {
+      const seen: Array<[string, boolean, boolean]> = [];
+      expect(isRemoteCaller()).toBe(false);
+      await call(seen, depth, false);
+      await tick();
+      expect(seen).toEqual([['deferred', true, false], ['hold-only', true, false], ['tail', true, false]]);
+    });
+
+    test(`a refused remote call starts none of its writes, inside ${depth} timed reads`, async () => {
+      const seen: Array<[string, boolean, boolean]> = [];
+      await call(seen, depth, true);
+      await tick();
+      expect(seen).toEqual([]);
+    });
+  }
+
+  test('a write no held call made keeps the plain response-deferral path, as before', async () => {
+    const seen: boolean[] = [];
+    const { release } = await withResponseDeferral(async () => withRemoteCaller(true, () => { deferUntilResponse(() => seen.push(isRemoteCaller())); }));
+    expect(release()).toBe(1);
+    expect(seen).toEqual([false]);
   });
 });

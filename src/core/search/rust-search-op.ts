@@ -30,6 +30,6 @@ export function withRustSearchOp<T>(searchOp: boolean, fn: () => T): T {
 /** Runs a `search` or `query` handler: on the Rust engine with the earlier page policy and its writes held. */
 export function runSearchOp<T>(engine: object, run: () => Promise<T>): Promise<T> {
   if (!lacksRawSql(engine)) return run();
-  // The held writes start outside the op, so none of them reads with its page policy.
-  return holdWritesUntilSettled(() => rustSearchOp.run(true, run));
+  // Each held write starts in its caller's own context (a remote caller's stays remote) without the op's page policy.
+  return holdWritesUntilSettled(() => rustSearchOp.run(true, run), [rustSearchOp as AsyncLocalStorage<unknown>]);
 }

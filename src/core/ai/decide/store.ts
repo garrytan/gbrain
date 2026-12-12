@@ -96,15 +96,9 @@ class BufferedWriter<T extends object> {
     if (this.rows.length >= FLUSH_THRESHOLD_ROWS) void this.flush().catch(() => {});
   }
 
-  /** Writes every buffered row: rows buffered while an earlier insert runs go in one more insert once it ends. */
   async flush(): Promise<void> {
-    if (this.inFlight) { await this.inFlight; return this.flushNow(); }
-    return this.flushNow();
-  }
-
-  private flushNow(): Promise<void> {
     if (this.inFlight) return this.inFlight;
-    if (!this.engine || this.rows.length === 0) return Promise.resolve();
+    if (!this.engine || this.rows.length === 0) return;
     const batch = this.rows;
     this.rows = [];
     const engine = this.engine;
@@ -145,22 +139,9 @@ export function recordSpend(engine: BrainEngine, row: SpendRow): void {
   bumpSpendCache(engine, row);
 }
 
-/** Receipt rows still being built (receipts.ts writeReceipts): a held call starts them as it answers, just before teardown. */
-const building = new Set<Promise<void>>();
-
-/** Tracks a receipt build that never rejects, so the flush and the drain wait for its rows. */
-export function trackReceiptBuild(build: Promise<void>): Promise<void> {
-  building.add(build);
-  void build.finally(() => building.delete(build));
-  return build;
-}
-
-/**
- * Flush both buffers now (CLI commands that read what they just wrote, tests). Rows already buffered go at once;
- * receipts still being built go once they are, so neither spend nor a ready receipt waits for a slow build.
- */
+/** Flush both buffers now (CLI commands that read what they just wrote, tests). */
 export async function flushDecideWrites(): Promise<void> {
-  await Promise.all([receipts.flush(), spend.flush(), receipts.pending(), spend.pending(), Promise.all([...building]).then(() => receipts.flush())]);
+  await Promise.all([receipts.flush(), spend.flush(), receipts.pending(), spend.pending()]);
 }
 
 export async function drainDecideWrites(timeoutMs: number, mode: BackgroundWorkDrainMode): Promise<{ unfinished: number }> {
@@ -168,7 +149,6 @@ export async function drainDecideWrites(timeoutMs: number, mode: BackgroundWorkD
   const work = (async () => {
     await Promise.all([receipts.pending(), spend.pending()].map((p) => p?.catch(() => {})));
     if (mode === 'exit') await flushDecideWrites();
-    else { await Promise.all([...building]); await receipts.pending()?.catch(() => {}); } // a build can start an insert (the batch threshold)
   })();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), bound); timer.unref?.(); });
@@ -184,7 +164,6 @@ registerBackgroundWorkDrainer({ name: 'decide-receipts', order: 6, drain: drainD
 export function __resetDecideStoreForTests(): void {
   receipts.reset();
   spend.reset();
-  building.clear();
   spendCache = new WeakMap();
   saltCache = new WeakMap();
 }

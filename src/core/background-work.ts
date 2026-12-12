@@ -63,7 +63,13 @@ export type BackgroundWorkDrainMode = 'exit' | 'disconnect';
  * Outside a scope (a cold CLI, which drains them before exit), they start at
  * once, as before. node:async_hooks is a builtin, so this module stays a leaf.
  */
-interface Deferral { released: boolean; queue: Array<() => void>; hold?: { parent: Deferral | null; failed: boolean }; request?: true }
+interface Deferral {
+  released: boolean;
+  queue: Array<() => void>;
+  /** A held call (holdWritesUntilSettled) or a request (runAbandonable); `clear`: the stores its writes run without. */
+  hold?: { parent: Deferral | null; failed: boolean; clear?: readonly AsyncLocalStorage<unknown>[] };
+  request?: true;
+}
 const responseDeferral = new AsyncLocalStorage<Deferral | null>();
 
 /** Start `start` after the enclosing request's response, or now when no request defers (or its response already went). */
@@ -80,7 +86,11 @@ function deferInto(scope: Deferral | null, start: () => void, holdOnly: boolean,
   for (let s = scope; s; s = s.hold?.parent ?? null) {
     if (s.request && !held) continue; // a request scope keeps only the writes its held calls let go
     if (s.hold?.failed) { dropped([start]); return; }
-    if (!s.released && (s.hold || !holdOnly)) { s.queue.push(start); return; }
+    if (!s.released && (s.hold || !holdOnly)) {
+      // Only a held call's write is bound to its caller; any other keeps the plain response-deferral path it had.
+      s.queue.push(held || (s.hold && !s.request) ? boundToCaller(start, scope) : start);
+      return;
+    }
     if (s.hold) held = true; // a released held call or accepted request hands its writes up as held ones
   }
   start();
@@ -88,6 +98,27 @@ function deferInto(scope: Deferral | null, start: () => void, holdOnly: boolean,
 
 const HOLD_ONLY = new WeakSet<() => void>();
 const ON_DROP = new WeakMap<() => void, () => void>();
+const BOUND = new WeakSet<() => void>();
+
+/**
+ * A held call's `start`, bound to the async context it was deferred in: the caller's remote mark, caller access, verified writer and
+ * job authority stay its own when it starts later, after the request's scopes ended (a remote MCP caller's write must
+ * never run as the owner's). The stores the held calls on the way name in `clear` (the Rust search op's page policy)
+ * are cleared for it. Bound once, where it is first queued; its hold-only and drop marks carry over.
+ */
+function boundToCaller(start: () => void, scope: Deferral | null): () => void {
+  if (BOUND.has(start)) return start;
+  const clear: AsyncLocalStorage<unknown>[] = [];
+  for (let s = scope; s; s = s.hold?.parent ?? null) clear.push(...(s.hold?.clear ?? []));
+  const run = clear.reduce<() => void>((inner, store) => () => store.exit(inner), start);
+  const inContext = AsyncLocalStorage.snapshot();
+  const entry = () => inContext(run);
+  BOUND.add(entry);
+  if (HOLD_ONLY.has(start)) HOLD_ONLY.add(entry);
+  const onDrop = ON_DROP.get(start);
+  if (onDrop) ON_DROP.set(entry, onDrop);
+  return entry;
+}
 
 /** Tells each dropped hold-only write's owner (holdUntilSettled `onDrop`) that it will never start. */
 function dropped(entries: Array<() => void>): void {
@@ -147,9 +178,9 @@ export async function startsWritesOnSuccess<T extends { isError?: boolean }>(fn:
  * deferred; inside a request (runAbandonable) they wait for its result too. A write that starts at once (decide spend
  * rows) is not held.
  */
-export async function holdWritesUntilSettled<T>(fn: () => Promise<T>): Promise<T> {
+export async function holdWritesUntilSettled<T>(fn: () => Promise<T>, clear: readonly AsyncLocalStorage<unknown>[] = []): Promise<T> {
   const parent = responseDeferral.getStore() ?? null;
-  const scope: Deferral = { released: false, queue: [], hold: { parent, failed: false } };
+  const scope: Deferral = { released: false, queue: [], hold: { parent, failed: false, clear } };
   let value: T;
   try {
     value = await responseDeferral.run(scope, fn);
