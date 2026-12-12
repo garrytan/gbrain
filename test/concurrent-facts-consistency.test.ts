@@ -405,14 +405,25 @@ for (const backend of testBackends()) {
     }, 120_000);
   }
 
-  test(`${backend}: a competing supersession cannot steal the winner's audit link`, async () => {
+  test(`${backend}: a competing supersession or failed expiry cannot steal or plant the audit link`, async () => {
     await withFence(async (db, peer, file, [id, second, third]) => {
-      const link = async () => (await db.executeRaw('SELECT superseded_by::int AS replacement FROM facts WHERE id=$1', [id]))[0];
-      await afterFactRead(db, async () => {
-        await expireSuperseded(peer, id, second);
-        expect(await link()).toEqual({ replacement: second });
+      const link = async (factId = id) => (await db.executeRaw('SELECT superseded_by::int AS replacement, expired_at IS NOT NULL AS expired FROM facts WHERE id=$1', [factId]))[0];
+      const failing = new Proxy(db, {
+        get(target, prop) {
+          if (prop === 'executeRaw') return async () => { throw new Error('simulated transient expiry failure'); };
+          const value = Reflect.get(target, prop);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      expect(await expireSuperseded(failing, id, third)).toBe(false);
+      expect(await link()).toEqual({ replacement: null, expired: false });
+      const loserOutcome = await afterFactRead(db, async () => {
+        expect(await expireSuperseded(peer, id, second)).toBe(true);
+        expect(await link()).toEqual({ replacement: second, expired: true });
       }, actor => expireSuperseded(actor, id, third));
-      expect(await link()).toEqual({ replacement: second });
+      expect(loserOutcome).toBe(false);
+      expect(await expireSuperseded(failing, id, third)).toBe(false);
+      expect(await link()).toEqual({ replacement: second, expired: true });
       expectStrike(readFileSync(file, 'utf8'));
       await expectExpiry(db);
     });

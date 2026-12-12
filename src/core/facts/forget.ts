@@ -145,7 +145,7 @@ export async function forgetFactInFence(
      * again and no other page is invalidated.
      */
     /** `validUntil`: where supersede-interval.ts's rule ends the row; absent (no replacement date) it ends at its own earlier end or now. */
-    supersededBy?: { rowNum: number | null; validUntil?: Date };
+    supersededBy?: { rowNum: number | null; validUntil?: Date; factId?: number };
     /**
      * Retirement, not withdrawal: the source item the fact was extracted from
      * changed or was deleted upstream. Expires and strikes the row with
@@ -186,7 +186,10 @@ export async function forgetFactInFence(
       const updated = await tx.executeRaw(`UPDATE facts SET valid_until = COALESCE($2::timestamptz, GREATEST(valid_from, LEAST(COALESCE(valid_until, now()), now()))), expired_at = now()
         WHERE id = $1 AND source_id = $3 AND ($4::boolean = false OR visibility = 'world') AND expired_at IS NULL RETURNING id`,
       [factId, supersession?.validUntil?.toISOString() ?? null, opts.sourceId ?? row.source_id, opts.worldOnly === true]);
-      if (updated.length) return 'expired';
+      if (updated.length) {
+        if (supersession?.factId !== undefined) await tx.linkSupersededFact(factId, supersession.factId);
+        return 'expired';
+      }
       const [current] = await readFact(tx);
       return !current || !inScope(current) ? 'not_found' : 'already_expired';
     });
