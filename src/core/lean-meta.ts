@@ -17,6 +17,8 @@ import { RANKING_ONLY_DEGRADED_STAGES, type DegradedStage } from './types.ts';
 
 export interface LeanMetaContext {
   remote?: boolean;
+  /** A local `--as <member>` preview: it reads as that member's remote key (lean by default) though `remote` stays false. */
+  applyRemoteReadPolicy?: boolean;
   thinClient?: boolean;
   includeMeta?: boolean;
 }
@@ -47,8 +49,8 @@ export function hotMemoryOnIn(params: unknown): boolean {
 /**
  * Resolve whether this call returns full verbose metadata and card/delivery
  * diagnostics. Explicit per-call `include_meta` / `_meta.include_meta` wins;
- * then `ctx.includeMeta`; then local CLI (`remote: false`) and gbrain's thin
- * client (`thinClient: true`) default to full; remote MCP callers default to lean.
+ * then `ctx.includeMeta`; then a trusted local CLI read (`remote: false`, not a --as preview) and gbrain's thin
+ * client (`thinClient: true`) default to full; remote MCP callers and --as previews default to lean.
  */
 export function includeFullMeta(ctx: LeanMetaContext, params?: Record<string, unknown>): boolean {
   if (params?.include_meta === true) return true;
@@ -57,7 +59,7 @@ export function includeFullMeta(ctx: LeanMetaContext, params?: Record<string, un
   if (inMeta !== undefined) return inMeta;
   if (ctx.includeMeta === true) return true;
   if (ctx.includeMeta === false) return false;
-  if (ctx.remote === false) return true;
+  if (ctx.remote === false && ctx.applyRemoteReadPolicy !== true) return true;
   if (ctx.thinClient === true) return true;
   return false;
 }
@@ -291,12 +293,12 @@ export function resolveDispatchMetaMode(
   opts: LeanMetaContext & { hotMemoryOff?: boolean; hotMemoryOn?: boolean },
   params: Record<string, unknown> | undefined,
 ): { fullMeta: boolean; wantHotMemory: boolean } {
-  const fullMeta = includeFullMeta({ remote: opts.remote ?? true, thinClient: opts.thinClient, includeMeta: opts.includeMeta }, params);
+  const fullMeta = includeFullMeta({ remote: opts.remote ?? true, applyRemoteReadPolicy: opts.applyRemoteReadPolicy, thinClient: opts.thinClient, includeMeta: opts.includeMeta }, params);
   const hotOff = opts.hotMemoryOff === true || (params as { _meta?: { hot_memory?: unknown } } | undefined)?._meta?.hot_memory === 'off';
   const argOptOut = params?.include_meta === false || includeMetaIn(params) === false;
   const harnessHotOn = opts.hotMemoryOn === true
     || opts.includeMeta === true
-    || (opts.includeMeta !== false && !argOptOut && (opts.remote === false || opts.thinClient === true));
+    || (opts.includeMeta !== false && !argOptOut && ((opts.remote === false && opts.applyRemoteReadPolicy !== true) || opts.thinClient === true));
   return { fullMeta, wantHotMemory: !hotOff && harnessHotOn };
 }
 
