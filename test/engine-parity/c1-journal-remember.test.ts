@@ -1,7 +1,8 @@
 /**
  * C1 journal parity: the journal reads a `remember` write makes before it admits (persistence/journal.ts
- * `getWriteRequest`, the replay lookup, and `assertPageRequestIdentity`, the lifecycle id check) and the admission
- * itself (`admitWrite`: limits, declaration, source lock, graduation and schema gates, request row), on every arm
+ * `getWriteRequest`, the replay lookup, and `assertPageRequestIdentity`, the lifecycle id check), the admission
+ * itself (`admitWrite`: limits, declaration, source lock, graduation and schema gates, request row), and the write
+ * wait's progress poll (`getWriteRequestProgress`, which `remember` and `put_pages` wait on), on every arm
  * (PGLite always; Postgres with DATABASE_URL; Rust through test/engine-parity/harness.ts).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
@@ -10,12 +11,15 @@
  *    request id that a topology change already used. `admitWrite` admits once, replays the same row, charges the
  *    counters once, and refuses a lifecycle id, a changed intent and a replaced source without charging them; the
  *    request row it writes and the counters match on every arm. `readJournalLimitRows` returns the limit config rows,
- *    then the largest segmented page body in bytes. The graduation gate is the one fork: it refuses on a PGLite or
+ *    then the largest segmented page body in bytes. `getWriteRequestProgress` returns the same nine progress columns
+ *    of a queued request, and null for an unknown id. The graduation gate is the one fork: it refuses on a PGLite or
  *    Postgres graduation target in progress, and a Rust brain (which cannot hold a custody record) never reaches it.
  *  - Regression: on a Rust brain these helpers sent raw SQL through `executeRaw`, which the Rust engine never serves,
- *    so `gbrain remember` (CLI and MCP) stopped before it admitted anything.
+ *    so `gbrain remember` (CLI and MCP) stopped before it admitted anything. The progress poll did the same once a
+ *    write was admitted, so the wait polled a refusal until its deadline.
  *  - Why existing coverage misses it: the member parity files cover `readWriteRequest` and `readTopologyChange`
- *    themselves, not the journal helpers that a write calls, and those helpers still sent their own statements.
+ *    themselves (persistence.test.ts covers `readWriteRequestProgress`), not the journal helpers that a write calls,
+ *    and those helpers still sent their own statements.
  *  - Seam: none. Real engines; the helpers run as a write calls them. Generated ids, sequences and times are left out.
  *
  * Strict: a typed `engine_capability_missing` from any call fails the case, and the trailing tally pin fails when the
@@ -23,7 +27,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { admitWrite, assertPageRequestIdentity, getWriteRequest, type WriteAdmission } from '../../src/core/persistence/journal.ts';
+import { admitWrite, assertPageRequestIdentity, getWriteRequest, getWriteRequestProgress, type WriteAdmission } from '../../src/core/persistence/journal.ts';
 import type { Principal } from '../../src/core/persistence/model.ts';
 import { submitRememberMutation } from '../../src/core/persistence/memory-mutations.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
@@ -41,6 +45,7 @@ const OTHER = 'a0000000-0000-4000-8000-0000000000a2';
 const KEYS = [`principal:local_cli:${WRITER}`, 'brain'];
 const ADMITTED = 'b0000000-0000-4000-8000-0000000000b1';
 const LIFECYCLE = 'b0000000-0000-4000-8000-0000000000b2';
+const PROGRESS = 'b0000000-0000-4000-8000-0000000000b3';
 const UNKNOWN = 'b0000000-0000-4000-8000-0000000000bf';
 const GRANT = { sourceIds: ['default'], operations: ['remember'], scopes: ['read', 'write'], slugPrefixes: ['people/'] };
 const local = (id: string): Principal => ({ kind: 'local_cli', id });
@@ -119,6 +124,24 @@ describe('engine parity: C1 journal reads before a remember admits', () => {
     };
     expect(answers).toMatchObject({ before: 'ok', otherWriter: 'ok', otherId: 'ok', remoteCaller: 'ok' });
     expect(answers.used).toStartWith('idempotency_conflict: ');
+    return answers;
+  });
+
+  parityTest('getWriteRequestProgress, the write wait\'s poll, returns a queued request\'s progress columns and null for an unknown id', {
+    methods: ['readWriteRequestProgress', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest'],
+  }, async engine => {
+    await admit(engine, PROGRESS);
+    const id = (await strictly(() => getWriteRequest(engine, local(WRITER), PROGRESS)))!.id;
+    const row = await strictly(() => getWriteRequestProgress(engine, id));
+    const answers = {
+      queued: row && { columns: Object.keys(row).sort(), state: row.state, errorCode: row.error_code ?? null, errorMessage: row.error_message ?? null,
+        outcome: row.outcome ?? null, blocked: row.blocked_reason ?? null, deferredRefresh: row.deferred_refresh_id ?? null,
+        deferredImport: row.deferred_import_from ?? null, completed: row.completed_at != null, updated: row.updated_at != null },
+      unknown: await strictly(() => getWriteRequestProgress(engine, UNKNOWN)),
+    };
+    expect(answers.queued).toMatchObject({ state: 'queued', errorCode: null, completed: false });
+    expect(answers.queued?.columns).toEqual(['blocked_reason', 'completed_at', 'deferred_import_from', 'deferred_refresh_id', 'error_code', 'error_message', 'outcome', 'state', 'updated_at']);
+    expect(answers.unknown).toBeNull();
     return answers;
   });
   parityTest('readJournalLimitRows reads the limit keys, then the largest page stored in segments', {
@@ -250,5 +273,5 @@ test('admitWrite runs the graduation gate on PGLite and Postgres and never reach
 test('the Rust arm compares every C1 journal read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-remember.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 0, diverged: 0 });
 });
