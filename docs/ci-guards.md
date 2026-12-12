@@ -345,28 +345,39 @@ naming what it must become; rows only shrink. Rules: the script's header.
 ### Remote flag reads
 
 `bun run check:remote-flag-reads` (in verify, next to
-`check:remote-privacy-reads`): every `ctx.remote` / `ctx?.remote` occurrence,
-in code and in comments, under `src/core/ops/`, `src/core/verbs.ts` and
-`src/core/verbs/`, counted per (file, enclosing function or op name), has a row
-in `scripts/remote-flag-reads-baseline.tsv` (`path`, unit, count, class, note;
-byte-sorted, no line numbers). A local `gbrain <op> --as <member>` preview runs
-handlers with `ctx.remote === false`, so a read-visibility decision keyed on
-`ctx.remote` leaks to the preview; visibility is decided with
-`appliesHiddenCitationPolicy(ctx)`, `worldOnlyFacts(...)` or
-`readerSourceScope(ctx)`. Classes: `WRITE-TRUST`, `TRANSPORT`, and `OPEN` (a
-read-visibility row still to be converted). The list only shrinks:
+`check:remote-privacy-reads`): every caller-flag read in `src/` and `plugins/`,
+in code and in comments, has a row in `scripts/remote-flag-reads-baseline.tsv`
+(`path`, unit, count, class, note; byte-sorted, no line numbers). A read is
+`ctx.remote`, `ctx?.remote`, `opts.remote`, a compared `remote ===` /
+`remote !==`, a destructured `{ remote }` binding, or `isRemoteCaller(`,
+counted per (file, enclosing function or op name). A local
+`gbrain <op> --as <member>` preview runs handlers with `ctx.remote === false`,
+so a read-visibility decision keyed on the caller flag leaks to the preview;
+visibility is decided with `appliesHiddenCitationPolicy(ctx)`,
+`readsAsRemoteCaller()`, `worldOnlyFacts(...)`, `resolveExcludePrivatePages`,
+`readerSourceScope(ctx)` or `federatedSearchScope(ctx)`. Classes:
+`WRITE-TRUST`, `TRANSPORT` and `COMMENT` (every read of the unit sits in a
+comment); every row carries a one-line reason. A row classed `OPEN`, or with an
+empty, `TODO` or `GUESS` note, fails. The list only shrinks:
 
 - a unit with more reads than its row, or no row, fails (new read);
 - a row above the unit's current count fails as stale (`--prune` lowers it);
 - the rows may not sum above the pinned `# ceiling: N` in the file header, and
-  the ceiling may not sit above the sum, so adding a row cannot pass.
+  the ceiling may not sit above the sum, so adding a row cannot pass;
+- `# ceiling-ops: M` pins the rows under `src/core/ops/` and `src/core/verbs`
+  the same way, on its own;
+- in a git checkout, a commit (or the working tree) that raises either ceiling,
+  adds a row or raises a row's count fails, except the one commit named by
+  `# scope-change: <sha>` (the scope widening), which may raise the whole
+  ceiling and add rows but never `ceiling-ops`.
 
-`--write` regenerates the file from the tree (surviving keys keep class and
-note, new keys are `OPEN` with note `TODO`) and refuses when the new total is
-above the ceiling. `--raise-ceiling` overrides that refusal; reviewers must
-reject any change that raises the ceiling or a count. Other spellings
-(`opts.remote`, a destructured `remote`) are not counted. Rules and unit
-naming: the script's header.
+`--prune` only shrinks: it lowers counts and drops rows, and refuses (file
+untouched) when the tree has a read the file does not allow, when the kept rows
+sum above a ceiling, or when the result would still fail. `--write` only
+creates the file where none exists, with every row `OPEN`/`TODO`, which fails
+until each row is classed; on an existing file it refuses and leaves the file
+untouched. There is no flag that raises a ceiling (`--raise-ceiling` is gone);
+any other flag fails. Rules and unit naming: the script's header.
 
 ### Engine-sql dynamic SQL
 

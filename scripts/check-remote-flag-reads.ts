@@ -12,14 +12,22 @@
  * scripts/remote-flag-reads-baseline.tsv names each one and the list only
  * shrinks.
  *
- * Scope: every `.ts` file under src/core/ops/, plus src/core/verbs.ts and every
- * `.ts` file under src/core/verbs/ (`.d.ts` excluded).
+ * Scope: every `.ts` file under src/ (src/core, src/cli, src/mcp, src/commands
+ * and the rest) and under plugins/ (`.d.ts` excluded), so a new read anywhere in
+ * the source fails, not only in an op.
  *
- * What counts: every textual occurrence of `ctx.remote` or `ctx?.remote`
- * (regex `\bctx\??\.remote\b`), in code AND in comments and doc comments: a
- * comment that still says "keyed on ctx.remote" counts, so prose goes away with
- * the read it describes. Other spellings (`opts.remote`, `reader.remote`, a
- * destructured `const { remote } = ctx`, `ctx['remote']`) are not counted.
+ * What counts, in code AND in comments and doc comments (a comment that still
+ * says "keyed on ctx.remote" counts, so prose goes away with the read it
+ * describes), one count per `remote` token:
+ *   - `ctx.remote`, `ctx?.remote`, `opts.remote`, `opts?.remote`
+ *     (regex `\b(?:ctx|opts)\??\.remote\b`);
+ *   - any compared `remote` (`x.remote === ...`, `remote !== ...`; regex
+ *     `\bremote\s*[!=]==`);
+ *   - `isRemoteCaller(` (its calls and its definition);
+ *   - a destructured `remote` binding in code (`const { remote } = ctx`,
+ *     `({ remote }: OperationContext) =>`, `{ remote: r }`), found with the
+ *     TypeScript compiler API.
+ * `ctx['remote']` and an uncompared `reader.remote` are not counted.
  *
  * Keying: an occurrence belongs to its enclosing unit, named by the TypeScript
  * compiler API: an operation object (an object literal with a string `name` and
@@ -31,10 +39,15 @@
  *
  * Baseline: scripts/remote-flag-reads-baseline.tsv, rows
  * `path<TAB>unit<TAB>count<TAB>class<TAB>note`, byte-sorted by path then unit,
- * under a header line `# ceiling: N`. Classes: WRITE-TRUST (the read gates a
+ * under the header lines `# ceiling: N` (every row) and `# ceiling-ops: M` (the
+ * rows under src/core/ops/, src/core/verbs.ts and src/core/verbs/, the scope the
+ * ratchet had before it covered all of src), and at most one
+ * `# scope-change: <40-hex sha>` line. Classes: WRITE-TRUST (the read gates a
  * write, so a preview may not widen it), TRANSPORT (the read is about the
- * transport: stdio versus HTTP, a recorded `remote` field), OPEN (a
- * read-visibility row still to be converted to the helpers above).
+ * transport: stdio versus HTTP, a recorded `remote` field, or a policy helper
+ * choosing the credential grant ladder), COMMENT (every read of the unit sits
+ * in a comment). OPEN (a read-visibility read still to be converted to the
+ * helpers above) is only what the create path writes; the check fails it.
  *
  * Rules (every violation is reported, then one exit):
  *   1. a unit with more reads than its row (or no row)    -> FAIL (new read)
@@ -43,37 +56,57 @@
  *   4. the ceiling is above the rows' sum                 -> FAIL (stale; lower it)
  *   5. a duplicate, malformed, unsorted or unknown-class row, or a missing
  *      or malformed ceiling                               -> FAIL
+ *   6. rules 3 and 4 again for the ops and verbs rows against `ceiling-ops`,
+ *      so that subtotal cannot grow while the whole total stays under its
+ *      ceiling                                            -> FAIL
+ *   7. a COMMENT row whose unit reads the flag in code   -> FAIL
+ *   8. history: in a git checkout, a commit that raised either ceiling over
+ *      its first parent's (an old file with no ceiling-ops counts its ceiling
+ *      as the ops ceiling), added a row or raised a row's count, or a working
+ *      tree that does any of that over HEAD's file, fails unless that commit is
+ *      the one named by `# scope-change:` (the commit that widened the scope to
+ *      all of src; it may raise the whole ceiling and add rows, never
+ *      ceiling-ops). Deleting the file and re-creating it is a rise like any
+ *      other.                                             -> FAIL
+ *   9. a row with an empty note, the note TODO or GUESS, or
+ *      the class OPEN                                     -> FAIL
  *
- * Modes:
- *   --prune            rewrite the file with the current (lower) counts and a
- *                      ceiling equal to the new total; drops rows with no
- *                      reads; never raises a count and never adds a row.
- *   --write            regenerate the whole file from the tree, keeping class
- *                      and note where the key survives; a new key is written
- *                      as OPEN with note TODO. The ceiling becomes the new
- *                      total, and --write REFUSES (exit 1) when that total is
- *                      above the existing ceiling. For the lead to run at the
- *                      end of a conversion wave, then review the diff.
- *   --raise-ceiling    with --write only: lets the ceiling go up. Reviewers
- *                      must reject any change that raises the ceiling or adds
- *                      to a row's count; the flag is not a way to land a read.
- *                      Creating the file the first time needs no flag.
+ * Modes (the only flags; any other flag fails, and no flag raises a ceiling):
+ *   --prune            shrink the file: lower counts to the current reads and
+ *                      drop rows with no reads; the ceilings become the new
+ *                      sums. It REFUSES (exit 1, file untouched) when the tree
+ *                      has a read the file does not allow, when the kept rows
+ *                      sum above either ceiling, or when the shrunk file would
+ *                      still fail the check.
+ *   --write            the create path, only where no file exists (the one
+ *                      scope-change commit): every unit becomes a row classed
+ *                      OPEN with note TODO, which rule 9 fails until a person
+ *                      classes each row; rule 8 fails the created file where
+ *                      its ceilings or rows rise over the last committed ones.
+ *                      Where the file exists it refuses to overwrite it.
  *
  * Seam: GBRAIN_GUARD_ROOT (fixture tree root; baseline read from
  * <root>/scripts/remote-flag-reads-baseline.tsv).
  */
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import ts from 'typescript';
 
 const ROOT = process.env.GBRAIN_GUARD_ROOT ?? join(import.meta.dir, '..');
 export const BASELINE_REL = 'scripts/remote-flag-reads-baseline.tsv';
 const ANCHOR = 'docs/ci-guards.md#remote-flag-reads';
-export const CLASSES = new Set(['WRITE-TRUST', 'TRANSPORT', 'OPEN']);
-const READ = /\bctx\??\.remote\b/g;
+export const CLASSES = new Set(['WRITE-TRUST', 'TRANSPORT', 'COMMENT', 'OPEN']);
+const OPS_SCOPE = (path: string): boolean => path.startsWith('src/core/ops/') || path === 'src/core/verbs.ts' || path.startsWith('src/core/verbs/');
+/** Text patterns; each counts the position of its `remote` token (or of `isRemoteCaller`), so one token is one read. */
+const READS: Array<{ re: RegExp; at: (m: RegExpMatchArray) => number }> = [
+  { re: /\b(?:ctx|opts)\??\.remote\b/g, at: (m) => (m.index ?? 0) + m[0].length - 'remote'.length },
+  { re: /\bremote(?=\s*[!=]==)/g, at: (m) => m.index ?? 0 },
+  { re: /\bisRemoteCaller\(/g, at: (m) => m.index ?? 0 },
+];
 const FIX = 'decide read visibility with appliesHiddenCitationPolicy(ctx), worldOnlyFacts(...) or readerSourceScope(ctx), never with ctx.remote (a local `--as <member>` preview runs with ctx.remote === false)';
 
-export interface UnitReads { path: string; unit: string; count: number; lines: number[] }
+export interface UnitReads { path: string; unit: string; count: number; lines: number[]; codeLines: number[] }
 
 // ---- scan -------------------------------------------------------------------
 
@@ -147,29 +180,57 @@ export function unitsOf(sf: ts.SourceFile): Unit[] {
   return units;
 }
 
+const isJsDoc = (n: ts.Node): boolean => n.kind >= ts.SyntaxKind.FirstJSDocNode && n.kind <= ts.SyntaxKind.LastJSDocNode;
+
+/** Whether `pos` sits in a comment: in a token's leading trivia, or inside a JSDoc node. */
+export function inComment(sf: ts.SourceFile, pos: number): boolean {
+  let node: ts.Node = sf;
+  for (;;) {
+    if (isJsDoc(node)) return true;
+    const child = node.getChildren(sf).find((c) => c.getFullStart() <= pos && pos < c.end);
+    if (!child) return node !== sf && pos < node.getStart(sf);
+    if (!isJsDoc(child) && pos < child.getStart(sf)) return true;
+    node = child;
+  }
+}
+
+/** The `remote` name of each destructured binding (`const { remote } = ctx`, `({ remote }: Ctx) =>`, `{ remote: r }`). */
+function destructuredRemote(sf: ts.SourceFile): number[] {
+  const out: number[] = [];
+  const visit = (n: ts.Node): void => {
+    if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) {
+      const key = n.propertyName ?? n.name;
+      if ((ts.isIdentifier(key) || ts.isStringLiteral(key)) && key.text === 'remote') out.push(key.getStart(sf));
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
 export function scanSource(path: string, text: string): UnitReads[] {
-  const matches = [...text.matchAll(READ)];
-  if (!matches.length) return [];
+  if (!/remote|RemoteCaller/.test(text)) return [];
   const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const positions = new Set<number>();
+  for (const { re, at } of READS) for (const m of text.matchAll(re)) positions.add(at(m));
+  if (/\bremote\b/.test(text)) for (const pos of destructuredRemote(sf)) positions.add(pos);
+  if (!positions.size) return [];
   const units = unitsOf(sf).sort((a, b) => (a.end - a.start) - (b.end - b.start));
   const out = new Map<string, UnitReads>();
-  for (const m of matches) {
-    const pos = m.index ?? 0;
+  for (const pos of [...positions].sort((a, b) => a - b)) {
     const unit = units.find((u) => u.start <= pos && pos < u.end)?.name ?? '<module>';
     const line = sf.getLineAndCharacterOfPosition(pos).line + 1;
-    const hit = out.get(unit) ?? { path, unit, count: 0, lines: [] };
+    const hit = out.get(unit) ?? { path, unit, count: 0, lines: [], codeLines: [] };
     hit.count++;
     hit.lines.push(line);
+    if (!inComment(sf, pos)) hit.codeLines.push(line);
     out.set(unit, hit);
   }
   return [...out.values()];
 }
 
 function scopeFiles(root: string): string[] {
-  const files = tsFiles(join(root, 'src/core/ops'));
-  if (existsSync(join(root, 'src/core/verbs.ts'))) files.push(join(root, 'src/core/verbs.ts'));
-  files.push(...tsFiles(join(root, 'src/core/verbs')));
-  return files;
+  return [...tsFiles(join(root, 'src')), ...tsFiles(join(root, 'plugins'))];
 }
 
 export function scanTree(root: string): UnitReads[] {
@@ -179,7 +240,12 @@ export function scanTree(root: string): UnitReads[] {
 // ---- baseline ---------------------------------------------------------------
 
 export interface Row { lineNo: number; raw: string; path: string; unit: string; count: number; cls: string; note: string; problem: string | null }
-export interface Baseline { ceiling: number | null; ceilingProblem: string | null; rows: Row[] }
+export interface Baseline {
+  ceiling: number | null; ceilingProblem: string | null;
+  ceilingOps: number | null; ceilingOpsProblem: string | null;
+  scopeChange: string | null; scopeChangeProblem: string | null;
+  rows: Row[];
+}
 
 const byteCompare = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const keyOf = (path: string, unit: string): string => `${path}\t${unit}`;
@@ -187,6 +253,10 @@ const keyOf = (path: string, unit: string): string => `${path}\t${unit}`;
 export function parseBaseline(text: string): Baseline {
   let ceiling: number | null = null;
   let ceilingProblem: string | null = "missing the header line '# ceiling: <N>'";
+  let ceilingOps: number | null = null;
+  let ceilingOpsProblem: string | null = "missing the header line '# ceiling-ops: <N>'";
+  let scopeChange: string | null = null;
+  let scopeChangeProblem: string | null = null;
   const rows: Row[] = [];
   text.split('\n').forEach((raw, i) => {
     if (raw.trim() === '') return;
@@ -195,6 +265,17 @@ export function parseBaseline(text: string): Baseline {
       if (m) {
         if (/^\d+$/.test(m[1]) && ceiling === null) { ceiling = Number(m[1]); ceilingProblem = null; }
         else ceilingProblem = ceiling === null ? `ceiling '${m[1]}' is not a non-negative integer` : 'more than one ceiling line';
+      }
+      const o = /^#\s*ceiling-ops:\s*(\S*)\s*$/.exec(raw);
+      if (o) {
+        if (/^\d+$/.test(o[1]) && ceilingOps === null) { ceilingOps = Number(o[1]); ceilingOpsProblem = null; }
+        else ceilingOpsProblem = ceilingOps === null ? `ceiling-ops '${o[1]}' is not a non-negative integer` : 'more than one ceiling-ops line';
+      }
+      const sc = /^#\s*scope-change:\s*(\S*)\s*$/.exec(raw);
+      if (sc) {
+        if (scopeChange !== null || scopeChangeProblem) scopeChangeProblem = 'more than one scope-change line (one entry only)';
+        else if (/^[0-9a-f]{40}$/.test(sc[1])) scopeChange = sc[1];
+        else scopeChangeProblem = `scope-change '${sc[1]}' is not a full 40-hex commit sha`;
       }
       return;
     }
@@ -205,20 +286,24 @@ export function parseBaseline(text: string): Baseline {
       : null;
     rows.push({ lineNo: i + 1, raw, path, unit, count: Number(count) || 0, cls, note, problem });
   });
-  return { ceiling, ceilingProblem, rows };
+  return { ceiling, ceilingProblem, ceilingOps, ceilingOpsProblem, scopeChange, scopeChangeProblem, rows };
 }
 
-export function renderBaseline(ceiling: number, rows: Array<{ path: string; unit: string; count: number; cls: string; note: string }>): string {
+export function renderBaseline(ceiling: number, rows: Array<{ path: string; unit: string; count: number; cls: string; note: string }>, scopeChange: string | null = null): string {
   const sorted = [...rows].sort((a, b) => byteCompare(keyOf(a.path, a.unit), keyOf(b.path, b.unit)));
+  const ops = rows.filter((r) => OPS_SCOPE(r.path)).reduce((s, r) => s + r.count, 0);
   return [
     '# Remote flag read ratchet baseline (docs/ci-guards.md#remote-flag-reads).',
     '# Enforced by scripts/check-remote-flag-reads.ts via `bun run check:remote-flag-reads` (in verify).',
-    '# Counts every `ctx.remote` / `ctx?.remote` occurrence, code and comments, per (path, enclosing unit).',
+    '# Counts every caller-flag read in src/ and plugins/ (`ctx.remote`, `ctx?.remote`, `opts.remote`, a compared `remote ===`/`!==`, a destructured `{ remote }`, `isRemoteCaller(`), code and comments, per (path, enclosing unit).',
     '# Rows: path<TAB>unit<TAB>count<TAB>class<TAB>note, byte-sorted by path then unit.',
-    '#   class  WRITE-TRUST | TRANSPORT | OPEN (an open read-visibility row, to be converted; see the script header)',
+    '#   class  WRITE-TRUST | TRANSPORT | COMMENT | OPEN (an open read-visibility row, to be converted; see the script header); every row names its reason',
     '# The list only shrinks: the rows may not sum above the ceiling, and the ceiling may only be lowered.',
-    '# Never raise the ceiling or a count; reviewers reject any change that does.',
+    '# ceiling-ops pins the rows under src/core/ops/ and src/core/verbs the same way, on its own.',
+    '# Never raise a ceiling or a count or add a row; the check fails any commit that does, except the one scope-change commit.',
+    ...(scopeChange ? [`# scope-change: ${scopeChange}`] : []),
     `# ceiling: ${ceiling}`,
+    `# ceiling-ops: ${ops}`,
     ...sorted.map((r) => [r.path, r.unit, r.count, r.cls, r.note].join('\t')),
     '',
   ].join('\n');
@@ -226,7 +311,65 @@ export function renderBaseline(ceiling: number, rows: Array<{ path: string; unit
 
 // ---- evaluation -------------------------------------------------------------
 
-export interface Evaluation { violations: string[]; total: number; baseline: Baseline; hits: UnitReads[] }
+export interface Evaluation { violations: string[]; total: number; opsTotal: number; baseline: Baseline; hits: UnitReads[] }
+
+// ---- history ----------------------------------------------------------------
+
+function git(root: string, args: string[]): string | null {
+  const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return r.status === 0 ? r.stdout : null;
+}
+
+/** The two ceilings of a file; an old file with no ceiling-ops pinned only the ops and verbs scope, so its ceiling is that one too. */
+function ceilingsOf(text: string): { all: number; ops: number } {
+  const b = parseBaseline(text);
+  const all = b.ceiling ?? Number.POSITIVE_INFINITY;
+  return { all, ops: b.ceilingOps ?? (/^#\s*ceiling-ops:/m.test(text) ? Number.POSITIVE_INFINITY : all) };
+}
+
+/** Rows of a file that are new or counted higher than in the file before it. */
+function rowRises(before: string, after: string, where: string): string[] {
+  const was = new Map(parseBaseline(before).rows.filter((r) => !r.problem).map((r) => [keyOf(r.path, r.unit), r.count]));
+  const out: string[] = [];
+  for (const r of parseBaseline(after).rows) {
+    if (r.problem) continue;
+    const prior = was.get(keyOf(r.path, r.unit));
+    if (prior === undefined) out.push(`FAIL: ${BASELINE_REL}:${r.lineNo} a new row ${r.path} ${r.unit} (${r.count}) appeared in ${where}\n      Fix:  the allowlist never gains a key; convert the read instead: ${FIX}`);
+    else if (r.count > prior) out.push(`FAIL: ${BASELINE_REL}:${r.lineNo} the row ${r.path} ${r.unit} rose from ${prior} to ${r.count} in ${where}\n      Fix:  a row only goes down; convert the read instead: ${FIX}`);
+  }
+  return out;
+}
+
+function rises(before: string, after: string, where: string): string[] {
+  const a = ceilingsOf(before);
+  const b = ceilingsOf(after);
+  const out: string[] = rowRises(before, after, where);
+  if (b.all > a.all) out.push(`FAIL: ${BASELINE_REL}:1 the ceiling rose from ${a.all} to ${b.all} in ${where}\n      Fix:  a ceiling only goes down; only the commit named by '# scope-change:' may raise it`);
+  if (b.ops > a.ops) out.push(`FAIL: ${BASELINE_REL}:1 the ceiling-ops rose from ${a.ops} to ${b.ops} in ${where}\n      Fix:  ceiling-ops only goes down; no commit may raise it`);
+  return out;
+}
+
+/**
+ * Rule 8. Walks every commit that touched the allowlist (first parent as the
+ * before) and the working tree against HEAD. Outside a git checkout whose top
+ * level is the guarded root (a fixture tree), there is no history to check.
+ */
+export function historyViolations(root: string, baseline: Baseline, text: string): string[] {
+  const top = git(root, ['rev-parse', '--show-toplevel'])?.trim();
+  if (!top || realpathSync(top) !== realpathSync(root)) return [];
+  const out: string[] = [];
+  const head = git(root, ['show', `HEAD:${BASELINE_REL}`]);
+  if (head !== null && head !== text) out.push(...rises(head, text, 'the working tree'));
+  for (const sha of (git(root, ['log', '--format=%H', '--', BASELINE_REL]) ?? '').split('\n').filter(Boolean)) {
+    const after = git(root, ['show', `${sha}:${BASELINE_REL}`]);
+    const before = git(root, ['show', `${sha}^:${BASELINE_REL}`]);
+    if (after === null || before === null) continue;
+    const found = rises(before, after, `commit ${sha}`);
+    // The one named scope change may raise the whole ceiling and add rows (the scope grew); never ceiling-ops.
+    out.push(...(sha === baseline.scopeChange ? found.filter((v) => v.includes('ceiling-ops rose')) : found));
+  }
+  return out;
+}
 
 export function evaluate(root: string, baselineText: string | null): Evaluation {
   const baseline = parseBaseline(baselineText ?? '');
@@ -234,10 +377,15 @@ export function evaluate(root: string, baselineText: string | null): Evaluation 
   const violations: string[] = [];
   const listed = new Map<string, Row>();
   let total = 0;
+  let opsTotal = 0;
   let prev: string | null = null;
 
   if (baselineText === null) violations.push(`FAIL: ${BASELINE_REL}:1 baseline file missing\n      Fix:  git checkout ${BASELINE_REL}`);
-  else if (baseline.ceilingProblem) violations.push(`FAIL: ${BASELINE_REL}:1 ${baseline.ceilingProblem}\n      Fix:  the header carries '# ceiling: <N>', the pinned sum of the rows`);
+  else {
+    if (baseline.ceilingProblem) violations.push(`FAIL: ${BASELINE_REL}:1 ${baseline.ceilingProblem}\n      Fix:  the header carries '# ceiling: <N>', the pinned sum of the rows`);
+    if (baseline.ceilingOpsProblem) violations.push(`FAIL: ${BASELINE_REL}:1 ${baseline.ceilingOpsProblem}\n      Fix:  the header carries '# ceiling-ops: <N>', the pinned sum of the src/core/ops and src/core/verbs rows`);
+    if (baseline.scopeChangeProblem) violations.push(`FAIL: ${BASELINE_REL}:1 ${baseline.scopeChangeProblem}\n      Fix:  name only the one commit that widened the ratchet's scope`);
+  }
 
   for (const row of baseline.rows) {
     const where = `${BASELINE_REL}:${row.lineNo}`;
@@ -254,8 +402,15 @@ export function evaluate(root: string, baselineText: string | null): Evaluation 
       violations.push(`FAIL: ${where} row '${key.replace(/\t/g, ' ')}' is out of byte order\n      Fix:  sort the rows by path then unit (or: bun scripts/check-remote-flag-reads.ts --prune)`);
     }
     prev = key;
+    if (['', 'TODO', 'GUESS'].includes(row.note.trim())) {
+      violations.push(`FAIL: ${where} row '${key.replace(/\t/g, ' ')}' has no reason (note '${row.note}')\n      Fix:  give the row a one-line reason for its class, or convert the read`);
+    }
+    if (row.cls === 'OPEN') {
+      violations.push(`FAIL: ${where} row '${key.replace(/\t/g, ' ')}' is OPEN: an open read-visibility read\n      Fix:  ${FIX}; or, where the read gates a write, is about the transport or sits in a comment, class it WRITE-TRUST, TRANSPORT or COMMENT with its reason`);
+    }
     listed.set(key, row);
     total += row.count;
+    if (OPS_SCOPE(row.path)) opsTotal += row.count;
   }
 
   const found = new Map(hits.map((h) => [keyOf(h.path, h.unit), h]));
@@ -265,6 +420,9 @@ export function evaluate(root: string, baselineText: string | null): Evaluation 
       violations.push(`FAIL: ${BASELINE_REL}:${row.lineNo} stale row: ${row.path} ${row.unit} no longer reads ctx.remote\n      Fix:  delete this row; the allowlist only shrinks (or: bun scripts/check-remote-flag-reads.ts --prune)`);
     } else if (hit.count < row.count) {
       violations.push(`FAIL: ${hit.path}:${hit.lines[0]} stale row: ${hit.unit} reads ctx.remote ${hit.count} time(s), the allowlist says ${row.count}\n      Fix:  lower the row to ${hit.count} and the ceiling with it (or: bun scripts/check-remote-flag-reads.ts --prune)`);
+    }
+    if (hit && row.cls === 'COMMENT' && hit.codeLines.length) {
+      violations.push(`FAIL: ${BASELINE_REL}:${row.lineNo} ${row.path} ${row.unit} is classed COMMENT but reads ctx.remote in code (lines ${hit.codeLines.join(', ')})\n      Fix:  class the row by its code read (WRITE-TRUST or TRANSPORT) with a reason, or convert the read`);
     }
   }
   for (const hit of hits) {
@@ -280,74 +438,97 @@ export function evaluate(root: string, baselineText: string | null): Evaluation 
       violations.push(`FAIL: ${BASELINE_REL}:1 stale ceiling: the rows sum to ${total}, the ceiling is ${baseline.ceiling}\n      Fix:  lower '# ceiling:' to ${total} (or: bun scripts/check-remote-flag-reads.ts --prune)`);
     }
   }
-  return { violations, total, baseline, hits };
+  if (baseline.ceilingOps !== null) {
+    if (opsTotal > baseline.ceilingOps) {
+      violations.push(`FAIL: ${BASELINE_REL}:1 the ops and verbs allowlist grew: its rows sum to ${opsTotal}, the ceiling-ops is ${baseline.ceilingOps}\n      Fix:  remove the added rows or counts under src/core/ops and src/core/verbs; ceiling-ops is pinned and never raised. ${FIX}`);
+    } else if (opsTotal < baseline.ceilingOps && !baseline.rows.some((r) => r.problem)) {
+      violations.push(`FAIL: ${BASELINE_REL}:1 stale ceiling-ops: the ops and verbs rows sum to ${opsTotal}, the ceiling-ops is ${baseline.ceilingOps}\n      Fix:  lower '# ceiling-ops:' to ${opsTotal} (or: bun scripts/check-remote-flag-reads.ts --prune)`);
+    }
+  }
+  if (baselineText !== null) violations.push(...historyViolations(root, baseline, baselineText));
+  return { violations, total, opsTotal, baseline, hits };
 }
 
 // ---- modes ------------------------------------------------------------------
 
-/** Lower counts, drop rows with no reads, set the ceiling to the new total. Never raises a count or adds a row. */
-export function prunedBaseline(ev: Evaluation): string {
+type Kept = { path: string; unit: string; count: number; cls: string; note: string };
+
+/**
+ * The shrunk file (--prune, and --write on an existing file): lower counts and
+ * drop rows with no reads. Throws, so nothing is written, when the tree has a
+ * read the allowlist does not allow (a new key or a higher count), when the
+ * kept rows sum above either ceiling, or when the shrunk file does not pass the
+ * check. Never raises a count, adds a row or raises a ceiling.
+ */
+export function shrunkBaseline(root: string, existing: string): string {
+  const ev = evaluate(root, existing);
+  const old = ev.baseline;
+  const rows = new Map(old.rows.filter((r) => !r.problem).map((r) => [keyOf(r.path, r.unit), r]));
+  const treeTotal = ev.hits.reduce((s, h) => s + h.count, 0);
+  if (old.ceiling !== null && treeTotal > old.ceiling) {
+    throw new Error(`refusing to write: the tree reads ctx.remote ${treeTotal} time(s), above the ceiling ${old.ceiling}. Convert reads to appliesHiddenCitationPolicy(ctx) instead.`);
+  }
+  const grown = ev.hits.filter((h) => h.count > (rows.get(keyOf(h.path, h.unit))?.count ?? 0));
+  if (grown.length) {
+    throw new Error(`refusing to write: ${grown.map((h) => `${h.path} ${h.unit} reads ctx.remote ${h.count} time(s), the allowlist allows ${rows.get(keyOf(h.path, h.unit))?.count ?? 0}`).join('; ')}. --write and --prune only remove or lower rows. Convert reads to appliesHiddenCitationPolicy(ctx) instead.`);
+  }
   const found = new Map(ev.hits.map((h) => [keyOf(h.path, h.unit), h.count]));
-  const seen = new Set<string>();
-  const kept: Array<{ path: string; unit: string; count: number; cls: string; note: string }> = [];
-  for (const row of ev.baseline.rows) {
-    const key = keyOf(row.path, row.unit);
-    if (row.problem || seen.has(key)) continue;
-    seen.add(key);
-    const count = Math.min(row.count, found.get(key) ?? 0);
+  const kept: Kept[] = [];
+  for (const row of rows.values()) {
+    const count = Math.min(row.count, found.get(keyOf(row.path, row.unit)) ?? 0);
     if (count > 0) kept.push({ path: row.path, unit: row.unit, count, cls: row.cls, note: row.note });
   }
-  return renderBaseline(kept.reduce((s, r) => s + r.count, 0), kept);
+  const total = kept.reduce((s, r) => s + r.count, 0);
+  const ops = kept.filter((r) => OPS_SCOPE(r.path)).reduce((s, r) => s + r.count, 0);
+  if (old.ceiling === null || total > old.ceiling) {
+    throw new Error(`refusing to write: the kept rows sum to ${total}, above the ceiling ${old.ceiling ?? '(missing)'}. A shrink never raises the ceiling.`);
+  }
+  if (old.ceilingOps === null || ops > old.ceilingOps) {
+    throw new Error(`refusing to write: the kept src/core/ops and src/core/verbs rows sum to ${ops}, above the ceiling-ops ${old.ceilingOps ?? '(missing)'}. A shrink never raises ceiling-ops.`);
+  }
+  const text = renderBaseline(total, kept, old.scopeChange);
+  const after = evaluate(root, text).violations;
+  if (after.length) throw new Error(`refusing to write: the shrunk allowlist would still fail:\n${after.join('\n')}`);
+  return text;
 }
 
-/** The file regenerated from the tree. Throws when the total is above the existing ceiling and `raise` is false. */
-export function writtenBaseline(root: string, existing: string | null, raise: boolean): string {
-  const old = parseBaseline(existing ?? '');
-  const prior = new Map(old.rows.filter((r) => !r.problem).map((r) => [keyOf(r.path, r.unit), r]));
-  const rows = scanTree(root).map((h) => {
-    const was = prior.get(keyOf(h.path, h.unit));
-    return { path: h.path, unit: h.unit, count: h.count, cls: was?.cls ?? 'OPEN', note: was?.note ?? 'TODO' };
-  });
-  const total = rows.reduce((s, r) => s + r.count, 0);
-  if (old.ceiling !== null && total > old.ceiling && !raise) {
-    throw new Error(`refusing to write: the tree reads ctx.remote ${total} time(s), above the ceiling ${old.ceiling}. Convert reads to appliesHiddenCitationPolicy(ctx) instead; --raise-ceiling is for the first write only and reviewers reject it.`);
-  }
-  return renderBaseline(total, rows);
+/** The create path: a new file from the tree, only where none exists. New keys are OPEN with note TODO, which the check fails until each row is classed. */
+export function createdBaseline(root: string): string {
+  const rows = scanTree(root).map((h) => ({ path: h.path, unit: h.unit, count: h.count, cls: 'OPEN', note: 'TODO' }));
+  return renderBaseline(rows.reduce((s, r) => s + r.count, 0), rows);
 }
+
+const FLAGS = new Set(['--write', '--prune']);
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  const baselinePath = join(ROOT, BASELINE_REL);
-  const text = existsSync(baselinePath) ? readFileSync(baselinePath, 'utf8') : null;
-  if (args.includes('--raise-ceiling') && !args.includes('--write')) {
-    console.error('check-remote-flag-reads: --raise-ceiling only goes with --write');
+  const unknown = args.filter((a) => !FLAGS.has(a));
+  if (unknown.length) {
+    console.error(`check-remote-flag-reads: unknown flag '${unknown[0]}' (the only flags are --write and --prune; no flag raises a ceiling)`);
     process.exit(1);
   }
-  if (args.includes('--write')) {
+  const baselinePath = join(ROOT, BASELINE_REL);
+  const text = existsSync(baselinePath) ? readFileSync(baselinePath, 'utf8') : null;
+  if (args.length) {
+    if (text === null && args.includes('--prune')) {
+      console.error(`FAIL: ${BASELINE_REL}:1 baseline file missing; create it with --write`);
+      process.exit(1);
+    }
     try {
-      writeFileSync(baselinePath, writtenBaseline(ROOT, text, args.includes('--raise-ceiling')));
+      if (text !== null && args.includes('--write')) {
+        throw new Error(`refusing to overwrite ${BASELINE_REL}: --write only creates the allowlist where none exists (the one scope-change commit). Shrink an existing one with --prune; convert reads to appliesHiddenCitationPolicy(ctx) instead.`);
+      }
+      const written = text === null ? createdBaseline(ROOT) : shrunkBaseline(ROOT, text);
+      mkdirSync(dirname(baselinePath), { recursive: true });
+      writeFileSync(baselinePath, written);
     } catch (e) {
       console.error(`check-remote-flag-reads: ${(e as Error).message}`);
       process.exit(1);
     }
-    console.log(`check-remote-flag-reads: wrote ${BASELINE_REL}`);
+    console.log(`check-remote-flag-reads: ${text === null ? 'created' : 'shrank'} ${BASELINE_REL}`);
     process.exit(0);
   }
   const ev = evaluate(ROOT, text);
-  if (args.includes('--prune')) {
-    if (text === null) {
-      console.error(`FAIL: ${BASELINE_REL}:1 baseline file missing; create it with --write`);
-      process.exit(1);
-    }
-    writeFileSync(baselinePath, prunedBaseline(ev));
-    const after = evaluate(ROOT, readFileSync(baselinePath, 'utf8'));
-    console.log(`check-remote-flag-reads: pruned ${BASELINE_REL}`);
-    if (after.violations.length) {
-      for (const v of after.violations) console.error(v);
-      process.exit(1);
-    }
-    process.exit(0);
-  }
   if (ev.violations.length) {
     for (const v of ev.violations) console.error(v);
     console.error('Why:  a local `gbrain <op> --as <member>` preview runs handlers with ctx.remote === false, so a read-visibility decision keyed on ctx.remote leaks to the preview. The allowlist only shrinks.');
@@ -355,5 +536,5 @@ if (import.meta.main) {
     console.error(`check-remote-flag-reads: ${ev.violations.length} violation(s)`);
     process.exit(1);
   }
-  console.log(`check-remote-flag-reads: ok (${ev.baseline.rows.length} rows, ${ev.total} reads, ceiling ${ev.baseline.ceiling})`);
+  console.log(`check-remote-flag-reads: ok (${ev.baseline.rows.length} rows, ${ev.total} reads, ceiling ${ev.baseline.ceiling}); ops and verbs ${ev.opsTotal} reads, ceiling-ops ${ev.baseline.ceilingOps}`);
 }
