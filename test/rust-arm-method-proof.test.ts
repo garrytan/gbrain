@@ -20,8 +20,11 @@ const A = 'getPage';
 const B = 'putPage';
 const RAW = 'executeRaw';
 
-function refusal(capability: string): Error {
-  return Object.assign(new Error(`refused: ${capability}`), { code: 'engine_capability_missing', reason: capability });
+function refusal(capability: string, member?: string): Error {
+  return Object.assign(new Error(`refused: ${capability}`), {
+    code: 'engine_capability_missing', reason: capability,
+    ...(member === undefined ? {} : { detail: `member=${member} capability=${capability} outcome=none written=nothing` }),
+  });
 }
 
 function freshTally(): RustTally { return { compared: 0, refused: 0, diverged: 0, cases: [] }; }
@@ -33,7 +36,7 @@ async function runCase(f: Fixture, tally: RustTally): Promise<void> {
   const c: RustCase<string> = {
     name: f.name, opts: { methods: f.methods as never, requires: f.requires }, calls: new Set(f.calls), refusals: [],
     reference: { backend: 'pglite', value: 'ok' }, divergence: undefined,
-    run: async () => { if (f.refuses) throw refusal(rustMemberCapability(RAW)!); return 'ok'; },
+    run: async () => { if (f.refuses) throw refusal(rustMemberCapability(RAW)!, RAW); return 'ok'; },
   };
   await checkRustArm(c, tally);
 }
@@ -92,10 +95,10 @@ describe('the members the Rust arm proves', () => {
     expect(methodsWithoutProof(tally.cases!)).toEqual([]);
   });
 
-  test('(c) a documented unsupported option the case reached is enough on its own for the members it called', async () => {
+  test('(c) a refusal raised by another member is not proof for the served member the case called before it', async () => {
     const tally = freshTally();
     await runCase({ name: 'unsupported option', methods: [A, RAW], calls: [A, RAW], requires: 'raw_sql', refuses: true }, tally);
-    expect(methodsWithoutProof(tally.cases!)).toEqual([]);
+    expect(methodsWithoutProof(tally.cases!)).toEqual([A]);
   });
 
   test('the documented option does not excuse a member the case declared but never called', async () => {

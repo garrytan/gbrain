@@ -12,21 +12,25 @@
 import { describe, expect, test } from 'bun:test';
 import { checkRustArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
 import { methodProof, type CaseRecord } from './engine-parity/method-proof.ts';
-import { rustMemberCapability } from './engine-parity/rust-arm.ts';
+import { rustMemberCapability, rustRefusal } from './engine-parity/rust-arm.ts';
 
 // Two members the store serves, and one it never serves.
 const A = 'getPage';
 const B = 'putPage';
 const RAW = 'executeRaw';
 
-const refusal = (capability: string): Error => Object.assign(new Error(`refused: ${capability}`), { code: 'engine_capability_missing', reason: capability });
+/** The typed refusal as the Rust engine raises it: the member and capability sit in `detail` (src/core/rust-engine/errors.ts). */
+const refusal = (capability: string, member?: string, what?: string): Error => Object.assign(new Error(`refused: ${capability}`), {
+  code: 'engine_capability_missing', reason: capability,
+  ...(member === undefined ? {} : { detail: `member=${member}${what ? ` (${what})` : ''} capability=${capability} outcome=none written=nothing` }),
+});
 const freshTally = (): RustTally => ({ compared: 0, refused: 0, diverged: 0, cases: [] });
 
 async function runCase(name: string, methods: string[], calls: string[], refuses: boolean, tally: RustTally): Promise<void> {
   const c: RustCase<string> = {
     name, opts: { methods: methods as never }, calls: new Set(calls), refusals: [],
     reference: { backend: 'pglite', value: 'ok' }, divergence: undefined,
-    run: async () => { if (refuses) throw refusal(rustMemberCapability(RAW)!); return 'ok'; },
+    run: async () => { if (refuses) throw refusal(rustMemberCapability(RAW)!, RAW); return 'ok'; },
   };
   await checkRustArm(c, tally);
 }
@@ -54,12 +58,43 @@ describe('which served members the Rust arm credits', () => {
     expect(proof.unproven).toEqual([A]);
   });
 
-  test('NEGATIVE: a member called in a case that ended on a typed refusal is refused, never credited', async () => {
+  test('NEGATIVE: a served member called in a case that another member refused gets no credit and no refusal', async () => {
     const tally = freshTally();
     await runCase('read then raw sql', [A, RAW], [A, RAW], true, tally);
     const proof = methodProof(tally.cases!);
     expect(proof.credited).toEqual([]);
-    expect(proof.refused).toEqual([A]);
+    expect(proof.refused).toEqual([]);
+    expect(proof.unproven).toEqual([A]);
+  });
+
+  test('NEGATIVE: releaseCycleLock is served; a case that only refuses at readCycleLocks (the same capability) proves nothing', async () => {
+    // test/engine-parity/cycle-locks.test.ts "release deletes the row only for the holder": the release calls come first, then
+    // `holderOf` reads the locks, which the Rust engine refuses. Both members belong to the minion_queue capability, so the
+    // capability alone cannot tell the served member from the one that refused.
+    expect(rustRefusal('releaseCycleLock')).toBeNull();
+    expect(rustRefusal('readCycleLocks')).toBe('minion_queue');
+    const tally = freshTally();
+    await checkRustArm({
+      name: 'release', opts: { methods: ['acquireCycleLock', 'releaseCycleLock', 'readCycleLocks'] as never },
+      calls: new Set(['acquireCycleLock', 'releaseCycleLock', 'readCycleLocks']), refusals: [],
+      reference: { backend: 'pglite', value: 'ok' }, divergence: undefined,
+      run: async () => { throw refusal('minion_queue', 'readCycleLocks'); },
+    } satisfies RustCase<string>, tally);
+    const proof = methodProof(tally.cases!);
+    expect(proof.credited).toEqual([]);
+    expect(proof.refused).toEqual([]);
+    expect(proof.unproven).toEqual(['acquireCycleLock', 'releaseCycleLock']);
+  });
+
+  test('a served member that itself refused one listed option is refused, never credited', async () => {
+    const tally = freshTally();
+    await checkRustArm({
+      name: 'declined option', opts: { methods: [A] as never, declines: [{ member: A, option: 'filter' }] } as never,
+      calls: new Set([A]), refusals: [refusal(rustMemberCapability(A)!, A, 'option filter')],
+      reference: { backend: 'pglite', value: 'ok' }, divergence: undefined,
+      run: async () => { throw refusal(rustMemberCapability(A)!, A, 'option filter'); },
+    } satisfies RustCase<string>, tally);
+    expect(methodProof(tally.cases!)).toEqual({ credited: [], refused: [A], unproven: [] });
   });
 
   test('NEGATIVE: a refusal that no capability names excuses nothing', () => {
