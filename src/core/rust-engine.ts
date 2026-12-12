@@ -1045,7 +1045,9 @@ export class RustEngine implements BrainEngine {
       try {
         scope.committedAt = await brain.commitTransaction() as CommitPosition;
       } catch (error) {
-        await brain.rollbackTransaction().catch(() => undefined);
+        // A rollback that fails ends the call with that failure, the commit's refusal as its cause (rollback-failure.ts); a
+        // transaction `disconnect` ended was rolled back there already.
+        await brain.rollbackTransaction().catch((rollback: unknown) => { if (this._writer?.scope === scope) throw rollbackFailure(rollback, error); });
         throw mapStoreError(error, { member: 'transaction' });
       }
       return value;
@@ -1077,12 +1079,15 @@ export class RustEngine implements BrainEngine {
    */
   private async _forceEnd(open: OpenWriter): Promise<void> {
     open.scope.ended = true;
-    await open.scope.brain.rollbackTransaction().catch(() => undefined);
+    // A rollback that fails ends the call with that failure, `engine_closed` as its cause (rollback-failure.ts).
+    let rollbackFailed: { error: unknown } | undefined;
+    await open.scope.brain.rollbackTransaction().catch((error: unknown) => { rollbackFailed = { error }; });
     await open.scope.brain.close().catch(() => undefined);
     // The callback may never return, so the gate is freed here: the writes that wait on it settle, and a reconnected
     // engine starts with no writer. `ended` keeps the old callback from doing any more work in the closed transaction.
     open.release();
-    open.forceEnd(mapStoreError({ code: 'store_closed' }, { member: 'transaction' }));
+    const closed = mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
+    open.forceEnd(rollbackFailed ? rollbackFailure((rollbackFailed as { error: unknown }).error, closed) : closed);
   }
 
   /** Writes and transactions waiting for the open transaction: this process's own, and the owner socket's queued ones. */
