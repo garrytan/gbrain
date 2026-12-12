@@ -383,12 +383,12 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
-  // Cut 8.1 extraction writes. The rollup day upsert adds to one (kind, source, day) row; no read returns that one row,
-  // so the confirming read is the 7-day sum of the kind.
+  // Cut 8.1 extraction writes. The rollup day upsert adds to one (kind, source, day) row and no read returns that one
+  // row (the 7-day sum cannot show whether this call's increment landed), so a lost response needs operator inspection.
   commitPageExtraction: 'readPageExtractionReceipt for that page',
   clearPageExtractionState: 'readPageExtractionReceipt for that page',
   writePageExtractionReceipt: 'readPageExtractionReceipt for that page',
-  upsertExtractRollupDay: 'readExtractKindRollup7d for that kind (the sum over 7 days; no read returns the one day row)',
+  upsertExtractRollupDay: 'operator inspection required',
   // part7b-71a
   upsertFactRelinkAttempt: 'listFactRelinkOutcomes for that source and fact id',
   deleteFactRelinkMemos: 'nothing: a second delete finds no memo left, so running it again repeats no write',
@@ -408,7 +408,8 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   // part7b-74-c2
   // part7b-76
   // part8-83
-  advanceSourcePurgeEpoch: 'readSourcePurgeEpoch for that source id',
+  // The epoch moves by one a call, so its value cannot show whether this call's increment landed (and the read is refused on Rust).
+  advanceSourcePurgeEpoch: 'operator inspection required',
   claimFilePage: 'getFile for that path',
   insertReasonPurgeTombstones: 'readReasonPurgeTombstones for that source and each commit/path pair',
   registerFileRow: 'getFile for that path',
@@ -942,6 +943,8 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt',
   'acquirePeoplePromotionLease', 'releasePeoplePromotionLease',
   'settleNoopEmbeddingRows', 'lockNoopEmbeddingWindow',
+  // Additive writes: a rerun after an unseen commit adds twice, and the read that shows the value cannot tell whose increment it is.
+  'advanceSourcePurgeEpoch', 'upsertExtractRollupDay',
 ]);
 
 /**
@@ -955,6 +958,8 @@ const OWNER_IPC_OPERATOR_HELD_READS: Readonly<Record<string, readonly string[]>>
   acquirePeoplePromotionLease: ['readPeoplePromotionReceipt'],
   releasePeoplePromotionLease: ['readPeoplePromotionReceipt'],
   settleNoopEmbeddingRows: ['readNoopEmbeddingCandidates'],
+  advanceSourcePurgeEpoch: ['readSourcePurgeEpoch'],
+  upsertExtractRollupDay: ['readExtractKindRollup7d'],
 };
 
 /**
