@@ -2,13 +2,19 @@
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type { FactAttribution } from '../engine.ts';
 import type { FactPreimage } from '../generations/adapters/fact-rows.ts';
-import { withdrawalCoversFactSql } from '../access/member-facts.ts';
-import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
+import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
 /** The source prefix of conversation-extractor facts. */
 export const EXTRACTOR_FACTS_SOURCE_PREFIX = 'cli:extract-conversation-facts';
 export { PART7B_74_A2_DOCTOR_MEMBERS } from './part7b-74-a2-doctor-members.ts';
-const INSTANT = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+/** The withdrawal builders' text for the aliases the unwithdrawn read uses, spelled out so the statement splices no builder call (test/part7b-74-a2-master-sql-pin.test.ts asserts each equals the builder's output). */
+export const LATERAL_FINGERPRINTS_SQL = `CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp`;
+export const IS_WITHDRAWN_BY_COVERAGE_SQL = `(EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility AND (CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN w.subject = f.source_markdown_slug
+    ELSE (w.subject = '*' OR w.subject = COALESCE(f.entity_slug, '*') OR (COALESCE(strpos(f.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = f.source_id AND unbacked_page.slug = f.entity_slug AND unbacked_page.deleted_at IS NULL), false) AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND w.subject = f.source_markdown_slug)) END) AND w.fact_hash = fp.fp) OR EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility AND (CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN w.subject = f.source_markdown_slug
+    ELSE (w.subject = '*' OR w.subject = COALESCE(f.entity_slug, '*') OR (COALESCE(strpos(f.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = f.source_id AND unbacked_page.slug = f.entity_slug AND unbacked_page.deleted_at IS NULL), false) AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND w.subject = f.source_markdown_slug)) END) AND w.fact_hash = fp.fp_v1))`;
+const send = <R>(raw: EngineRawRead, fragment: SqlFragment) => { const { text, params } = renderFragment(fragment); return raw<R>(text, params); };
 
 // duplicate-facts (src/core/repair/duplicate-facts.ts findDuplicateFacts)
 export interface DuplicateFactRow {
@@ -44,16 +50,16 @@ export interface ExtractorFactRow {
 
 /** Expired fenceless extractor facts of these sources (or of one page) with their page, withdrawal, duplicate, fence and receipt evidence, in (source, page, id) order. */
 export function listExtractorFactsForClassification(raw: EngineRawRead, sourceIds: string[], slug: string | null): Promise<ExtractorFactRow[]> {
-  return raw<ExtractorFactRow>(`
+  return send<ExtractorFactRow>(raw, sqlFragment`
     WITH cand AS MATERIALIZED (
       SELECT f.id, f.source_id, f.source_markdown_slug AS slug, f.fact, f.visibility, f.entity_slug, f.expired_at AS expired,
              f.superseded_by IS NOT NULL AS superseded, gbrain_fact_fingerprint(f.fact) AS fingerprint,
              gbrain_fact_fingerprint_v1(f.fact) AS fingerprint_v1
         FROM facts f
-       WHERE f.source_id=ANY($1::text[]) AND f.source LIKE '${EXTRACTOR_FACTS_SOURCE_PREFIX}%'
+       WHERE f.source_id=ANY(${sourceIds}::text[]) AND f.source LIKE 'cli:extract-conversation-facts%'
          AND f.expired_at IS NOT NULL AND f.row_num IS NULL AND f.source_markdown_slug IS NOT NULL
          AND COALESCE(f.context, '') NOT LIKE '%retired: conversation-labels%'
-         AND ($2::text IS NULL OR f.source_markdown_slug=$2::text)
+         AND (${slug}::text IS NULL OR f.source_markdown_slug=${slug}::text)
     ), receipts AS (
       SELECT DISTINCT ON (r.source_id, r.slug, r.completed_at) r.source_id, r.slug, r.completed_at,
              r.request_id::text AS request_id, r.consumer_version
@@ -65,10 +71,10 @@ export function listExtractorFactsForClassification(raw: EngineRawRead, sourceId
     ), fenced AS (
       SELECT DISTINCT g.source_id, g.source_markdown_slug AS slug FROM facts g
         JOIN (SELECT DISTINCT source_id, slug FROM cand) k ON k.source_id=g.source_id AND k.slug=g.source_markdown_slug
-       WHERE COALESCE(g.source,'') NOT LIKE '${EXTRACTOR_FACTS_SOURCE_PREFIX}%'
+       WHERE COALESCE(g.source,'') NOT LIKE 'cli:extract-conversation-facts%'
     )
     SELECT c.id, c.source_id, c.slug, c.fact, c.visibility, c.entity_slug, c.superseded, c.fingerprint,
-           ${INSTANT('c.expired')} AS expired_at,
+           to_char(c.expired AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expired_at,
            p.id AS page_id, p.deleted_at IS NOT NULL AS page_deleted,
            (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=c.source_id AND w.visibility=c.visibility
              AND w.fact_hash=c.fingerprint AND (w.subject='*' OR w.subject=c.entity_slug))
@@ -83,7 +89,7 @@ export function listExtractorFactsForClassification(raw: EngineRawRead, sourceId
       LEFT JOIN pages p ON p.source_id=c.source_id AND p.slug=c.slug
       LEFT JOIN receipts r ON r.source_id=c.source_id AND r.slug=c.slug AND r.completed_at=c.expired
       LEFT JOIN fenced ON fenced.source_id=c.source_id AND fenced.slug=c.slug
-     ORDER BY c.source_id, c.slug, c.id`, [sourceIds, slug]);
+     ORDER BY c.source_id, c.slug, c.id`);
 }
 
 /** The live page at the slug, its body (null for a segmented page) and the largest fact row number it holds. */
@@ -127,29 +133,29 @@ export interface UnwithdrawnFactRow {
 
 /** Facts a facts-fence generation (`fenceKind`) retired that no withdrawal covers, in (source, page, id) order. */
 export function listUnwithdrawnFacts(raw: EngineRawRead, sourceIds: string[], slug: string | null, fenceKind: string): Promise<UnwithdrawnFactRow[]> {
-  return raw<UnwithdrawnFactRow>(`
+  return send<UnwithdrawnFactRow>(raw, sqlFragment`
     WITH retired AS (
       SELECT DISTINCT ON ((i.preimage->>'id')::bigint) (i.preimage->>'id')::bigint AS fact_id, g.id AS generation_id, g.generation, g.source_id,
-             substr(g.owner_key, 6) AS slug, ${INSTANT('g.created_at')} AS retired_at, i.preimage
+             substr(g.owner_key, 6) AS slug, to_char(g.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS retired_at, i.preimage
         FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id
-       WHERE g.kind = $3 AND g.source_id = ANY($1::text[]) AND g.state <> 'held' AND i.action = 'retired' AND left(g.owner_key, 5) = 'page:'
+       WHERE g.kind = ${fenceKind} AND g.source_id = ANY(${sourceIds}::text[]) AND g.state <> 'held' AND i.action = 'retired' AND left(g.owner_key, 5) = 'page:'
          AND jsonb_typeof(i.preimage) = 'object' AND i.preimage ? 'id' AND i.preimage->>'expired_at' IS NULL AND i.preimage->>'row_num' IS NOT NULL
-         AND ($2::text IS NULL OR g.owner_key = 'page:' || $2::text)
+         AND (${slug}::text IS NULL OR g.owner_key = 'page:' || ${slug}::text)
        ORDER BY (i.preimage->>'id')::bigint, g.id DESC
     )
     SELECT f.id, r.source_id, r.slug, f.fact, f.visibility, f.entity_slug, f.attributed_to, f.superseded_by IS NOT NULL AS superseded, r.generation_id, r.generation,
-           r.retired_at, ${INSTANT('f.expired_at')} AS expired_at, r.preimage, fp.fp AS fingerprint,
+           r.retired_at, to_char(f.expired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expired_at, r.preimage, fp.fp AS fingerprint,
            p.id AS page_id, p.deleted_at IS NOT NULL AS page_deleted, p.version_history_gap_at IS NOT NULL AS history_gap,
-           ${isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })} AS withdrawn,
+           ${trustedSql(IS_WITHDRAWN_BY_COVERAGE_SQL)} AS withdrawn,
            EXISTS (SELECT 1 FROM facts a WHERE a.source_id = f.source_id AND a.source_markdown_slug = r.slug
              AND a.expired_at IS NULL AND (a.valid_until IS NULL OR a.valid_until > now())
              AND gbrain_fact_fingerprint(a.fact) = fp.fp AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug
              AND (a.attributed_to IS NULL OR f.attributed_to IS NULL OR a.attributed_to = f.attributed_to)) AS active_duplicate
       FROM retired r
       JOIN facts f ON f.id = r.fact_id AND f.source_id = r.source_id
-      ${factFingerprintsLateralSql('f', 'fp')}
+      ${trustedSql(LATERAL_FINGERPRINTS_SQL)}
       LEFT JOIN pages p ON p.source_id = r.source_id AND p.slug = r.slug
      WHERE f.expired_at IS NOT NULL AND f.row_num IS NULL AND f.fact = r.preimage->>'fact' AND f.visibility = r.preimage->>'visibility'
-       AND COALESCE(f.source, '') NOT LIKE '${EXTRACTOR_FACTS_SOURCE_PREFIX}%'
-     ORDER BY r.source_id, r.slug, f.id`, [sourceIds, slug, fenceKind]);
+       AND COALESCE(f.source, '') NOT LIKE 'cli:extract-conversation-facts%'
+     ORDER BY r.source_id, r.slug, f.id`);
 }

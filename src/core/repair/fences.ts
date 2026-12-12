@@ -38,6 +38,7 @@
  * result adds `repaired`, `remaining` by reason, `scan` and `verification`;
  * a run whose every model proposal is rejected reports 0 repaired.
  */
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
@@ -553,7 +554,8 @@ async function reportFences(ctx: OperationContext, scope: RepairScope, result: R
     // An --expect apply replays the approved set only; re-check the selection for what the preview listed as held.
     if (opts.expect) for (const [reason, count] of Object.entries(await heldInScope(ctx.engine, scope, opts, result))) remaining[reason] = (remaining[reason] ?? 0) + count;
   } else if (result.affected) remaining.pending_repair = result.affected;
-  const oldest = await ctx.engine.readOldestSyncHoldAt('invalid_fence', scope.source_ids).catch(() => null);
+  const { held_at: oldest } = await ctx.engine.readOldestSyncHoldAt('invalid_fence', scope.source_ids).then(held_at => ({ held_at }))
+    .catch(error => { rethrowCapabilityRefusal(error); return { held_at: null }; });
   const llmRepairs = repairedByTier.llm;
   const spent = typeof result.cost.llm_usd === 'number' ? result.cost.llm_usd : 0;
   const verification: FenceRepairVerification = { candidates: result.affected + Object.values(result.residuals).reduce((a, b) => a + b, 0) - (result.residuals.already_clean ?? 0),

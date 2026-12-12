@@ -3,8 +3,10 @@
  * master 509054b0be (src/core/repair/conversation-labels.ts, redacted-facts.ts, extractor-facts.ts): the label and
  * redacted-fact statements were captured by running master's own functions against a recording engine, the rest copied
  * from master's source. None is generated from the helpers under test.
+ * Where a helper renders its binds through renderFragment (statements whose text changed only in `$n` numbering, or master's `source IN ($n, $m)` becoming `source = ANY($n::text[])` under the engine-sql guard), the comparison inlines each bound value first (test/helpers/part7b-74-same-statements.ts), as area 7375 did.
  */
 import { expect, test } from 'bun:test';
+import { sameStatements } from './helpers/part7b-74-same-statements.ts';
 import * as repair from '../src/core/engine-sql/part7b-74-b.ts';
 
 type Call = { via: 'executeRaw' | 'query'; text: string; params: unknown[] };
@@ -26,7 +28,7 @@ const args = { segmentSource: SEGMENT, labelLine: LABEL_LINE, terminalSource: TE
 test('listLabelFactCandidates keeps its master statement and bind vector', async () => {
   const { exec, calls } = recorder();
   await repair.listLabelFactCandidates(exec, ['s1', 's2'], 'notes/a', args);
-  expect(calls).toEqual([{ via: 'executeRaw', text: `
+  sameStatements(calls, [{ via: 'executeRaw', text: `
     SELECT f.id, f.source_id, f.source_markdown_slug AS slug, f.fact, f.context, f.entity_slug, f.visibility,
            f.superseded_by IS NOT NULL AS superseded,
            (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility AND (w.subject='*' OR w.subject=f.entity_slug) AND w.fact_hash = fp.fp) OR EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility AND (w.subject='*' OR w.subject=f.entity_slug) AND w.fact_hash = fp.fp_v1)) AS withdrawn,
@@ -45,13 +47,14 @@ test('listLabelFactCandidates keeps its master statement and bind vector', async
 test('listLabelFactCandidates binds a null slug as null', async () => {
   const { exec, calls } = recorder();
   await repair.listLabelFactCandidates(exec, ['s1'], null, args);
-  expect(calls[0]!.params).toEqual([['s1'], null, TERMINAL, NON_EXTRACTABLE, SEGMENT, LABEL_LINE]);
+  // Master bound $2 (the slug) once and used it twice; the fragment binds it at each use, still as null.
+  expect(calls[0]!.params).toEqual([[TERMINAL, NON_EXTRACTABLE], ['s1'], SEGMENT, null, null, LABEL_LINE, LABEL_LINE]);
 });
 
 test('countLabelFacts keeps its master statement and bind vector', async () => {
   const { exec, calls } = recorder();
   await repair.countLabelFacts(exec, ['s1'], 7, { ...args, contextLike: '%segment 1970-01-01%' });
-  expect(calls).toEqual([{ via: 'executeRaw', text: `SELECT f.id FROM facts f
+  sameStatements(calls, [{ via: 'executeRaw', text: `SELECT f.id FROM facts f
       JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL
       CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp
      WHERE f.source_id=ANY($1::text[]) AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source=$2 AND f.expired_at IS NULL
@@ -67,7 +70,7 @@ test('countLabelFacts keeps its master statement and bind vector', async () => {
 test('listSegmentedLabelPages keeps its master statement and bind vector', async () => {
   const { exec, calls } = recorder();
   await repair.listSegmentedLabelPages(exec, ['s1'], args);
-  expect(calls).toEqual([{ via: 'executeRaw', text: `SELECT p.source_id, p.slug, count(*)::int AS n
+  sameStatements(calls, [{ via: 'executeRaw', text: `SELECT p.source_id, p.slug, count(*)::int AS n
         FROM facts f JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL
        WHERE f.source_id=ANY($1::text[]) AND f.source=$2 AND f.expired_at IS NULL AND p.body_storage='segmented'
          AND NOT EXISTS (SELECT 1 FROM facts o WHERE o.source_id=f.source_id AND o.source_markdown_slug=f.source_markdown_slug
@@ -78,7 +81,7 @@ test('listSegmentedLabelPages keeps its master statement and bind vector', async
 test('hasActiveAuditMarker keeps its master statement and bind vector', async () => {
   const { exec, calls } = recorder([[{ '?column?': 1 }]]);
   expect(await repair.hasActiveAuditMarker(exec, 's1', 'notes/a', [TERMINAL, 'cli:extract-conversation-facts:terminal'])).toBe(true);
-  expect(calls).toEqual([{ via: 'executeRaw', text: `SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND source IN ($3,$4) AND expired_at IS NULL LIMIT 1`, params: ['s1', 'notes/a', TERMINAL, 'cli:extract-conversation-facts:terminal'] }]);
+  sameStatements(calls, [{ via: 'executeRaw', text: `SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND source IN ($3,$4) AND expired_at IS NULL LIMIT 1`, params: ['s1', 'notes/a', TERMINAL, 'cli:extract-conversation-facts:terminal'] }]);
 });
 
 test('listRedactedFactCandidates keeps its master statement and bind vector', async () => {
@@ -136,7 +139,7 @@ test('expirePageFactsBySource keeps both master statements (two sources, then on
   const { exec, calls } = recorder();
   expect(await repair.expirePageFactsBySource(exec, 's1', 'notes/a', [TERMINAL, 'legacy'])).toBe(3);
   expect(await repair.expirePageFactsBySource(exec, 's1', 'notes/a', [NON_EXTRACTABLE])).toBe(3);
-  expect(calls).toEqual([
+  sameStatements(calls, [
     { via: 'query', text: `UPDATE facts SET expired_at=now() WHERE source_id=$1 AND source_markdown_slug=$2 AND source IN ($3,$4) AND expired_at IS NULL`, params: ['s1', 'notes/a', TERMINAL, 'legacy'] },
     { via: 'query', text: `UPDATE facts SET expired_at=now() WHERE source_id=$1 AND source_markdown_slug=$2 AND source=$3 AND expired_at IS NULL`, params: ['s1', 'notes/a', NON_EXTRACTABLE] },
   ]);
@@ -148,4 +151,12 @@ test('readMaxFactRowNum keeps its master statement and bind vector', async () =>
   expect(await repair.readMaxFactRowNum(exec, 's1', 'notes/a')).toBeNull();
   expect(await repair.readMaxFactRowNum(exec, 's1', 'notes/a')).toBeNull();
   expect(calls[0]).toEqual({ via: 'executeRaw', text: `SELECT max(row_num) AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2`, params: ['s1', 'notes/a'] });
+});
+
+test('the spelled-out withdrawal SQL equals the builders master called', async () => {
+  const { factFingerprintsLateralSql, isWithdrawnFactSql, notWithdrawnFactSql } = await import('../src/core/facts/withdrawal-join-sql.ts');
+  const subjectSql = "(w.subject='*' OR w.subject=f.entity_slug)";
+  expect(repair.LATERAL_FINGERPRINTS_SQL).toBe(factFingerprintsLateralSql('f', 'fp'));
+  expect(repair.IS_WITHDRAWN_SQL).toBe(isWithdrawnFactSql({ subjectSql, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' }));
+  expect(repair.NOT_WITHDRAWN_DISTINCT_SQL).toBe(notWithdrawnFactSql({ subjectSql, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' }));
 });

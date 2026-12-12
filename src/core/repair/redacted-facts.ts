@@ -216,12 +216,12 @@ function previewCommand(scope: RepairScope, all: string[]): string {
 }
 
 async function activeSources(engine: BrainEngine): Promise<string[]> {
-  return (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(row => row.id);
+  return (await engine.listActiveSourceConfigs()).map(row => row.id);
 }
 
 async function hashParts(engine: BrainEngine, scope: RepairScope, facts: RedactedFactCandidate[]) {
-  const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1').catch(() => []);
-  return ['redacted-facts-v1', brain?.brain_id ?? 'host', scope.source_ids, facts.map(f => [f.id, f.class, f.reason, f.fact_hash, f.restored, f.route])];
+  const brainId = await engine.readPersistenceBrainId().catch(() => null);
+  return ['redacted-facts-v1', brainId ?? 'host', scope.source_ids, facts.map(f => [f.id, f.class, f.reason, f.fact_hash, f.restored, f.route])];
 }
 
 function pageItem(page: RedactedFactsPage, hash: string, index: number, last: boolean): PageItem {
