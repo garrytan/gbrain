@@ -1,0 +1,35 @@
+diff --git a/src/core/ops/valid-time-read.ts b/src/core/ops/valid-time-read.ts
+index ebeae60a38..eabe153a69 100644
+--- a/src/core/ops/valid-time-read.ts
++++ b/src/core/ops/valid-time-read.ts
+@@ -21,7 +21,7 @@ import { pageTrustForRead, readQuarantined } from './get-page-projection.ts';
+ import { admitsTrust, type TrustTier } from '../trust/tier.ts';
+ import { isCalendarDate } from '../link-validity.ts';
+ import { VALID_TIME_CURRENT_ORD, type ValidTimeIdentityRow } from '../engine-sql/trust-tier-reads.ts';
+-import { ownerFenceView, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
++import { appliesHiddenCitationPolicy, ownerFenceView, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+ import { readsFencesAsStored } from './reader-body.ts';
+ import { fenceTranscriptText, isQuotedPageType, neutralizeToolCalls, quotesStored } from '../search/transcript-quote.ts';
+ import { quotedPageMeta } from './get-page-projection.ts';
+@@ -314,17 +314,17 @@ export async function getPageAsOf(ctx: OperationContext, p: Record<string, unkno
+   let view: Record<string, unknown> | 'gone' | null = null;
+   const requested = typeof p.max_bytes === 'number' && Number.isSafeInteger(p.max_bytes) && p.max_bytes > 0 ? p.max_bytes : pin?.maxBytes ?? DEFAULT_WINDOW_BYTES;
+   // GST-4961: an edition verified as the operator's own meeting notes is quoted by tier alone; replaced_because belongs to the unverified successor (its own type and tier, matching get_versions).
+-  const own = ctx.remote !== false && loaded.edition.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: identity.id }, loaded.edition, row.tier, { historical: row.version_id !== null, ...(row.version_id !== null ? { writeOrigin: loaded.edition.writeOrigin } : {}) });
+-  const quotes = (tier: string | null, type: string | null = loaded.edition.type, exempt = own) => ctx.remote !== false && quotesStored(type, tier, exempt);
++  const own = appliesHiddenCitationPolicy(ctx) && loaded.edition.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: identity.id }, loaded.edition, row.tier, { historical: row.version_id !== null, ...(row.version_id !== null ? { writeOrigin: loaded.edition.writeOrigin } : {}) });
++  const quotes = (tier: string | null, type: string | null = loaded.edition.type, exempt = own) => appliesHiddenCitationPolicy(ctx) && quotesStored(type, tier, exempt);
+   if (!read.pinGone && quarantined?.body_omitted !== true) view = await editionView(ctx, identity, loaded.edition, asOf, pin ? pin.offset : null, ctx.remote === false ? requested : Math.min(requested, MAX_WINDOW_BYTES), quotes(row.tier));
+   if (read.pinGone || view === 'gone') { history = 'incomplete'; uncertain = true; why = 'edition_pruned'; view = null; }
+   const reason = (s: string | null, tier: string | null, type: string | null, exempt: boolean) => {
+-    if (s === null || ctx.remote === false) return s;
++    if (s === null || !appliesHiddenCitationPolicy(ctx)) return s;
+     const clean = sanitizeRemoteBody(s);
+     return quotes(tier, type, exempt) && clean ? fenceTranscriptText(clean, identity.slug) : clean;
+   };
+   const chosen = row.chosen;
+-  const successor = chosen && ctx.remote !== false && row.reason !== null && row.version_id !== null
++  const successor = chosen && appliesHiddenCitationPolicy(ctx) && row.reason !== null && row.version_id !== null
+     ? (await ctx.engine.listVersionReasonWriters([row.version_id]))[0] : undefined;
+   const validTime = {
+     as_of: asOf, status: verdict.status,

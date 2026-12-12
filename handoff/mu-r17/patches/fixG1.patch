@@ -1,0 +1,44 @@
+diff --git a/src/core/ops/facts.ts b/src/core/ops/facts.ts
+index 57f5fa0073..33da0c7946 100644
+--- a/src/core/ops/facts.ts
++++ b/src/core/ops/facts.ts
+@@ -940,7 +940,7 @@ const context_pack: Operation = {
+         ...(c.references_unavailable ? { references_unavailable: c.references_unavailable } : {}),
+       })),
+       open_threads,
+-      facts: (ctx.remote === false ? (() => { const byId = new Map(rawFacts.map((r) => [r.id, r])); return facts.map((f) => byId.get(f.id) ?? f); })() : facts).map((f) => ({
++      facts: (!(await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx) ? (() => { const byId = new Map(rawFacts.map((r) => [r.id, r])); return facts.map((f) => byId.get(f.id) ?? f); })() : facts).map((f) => ({
+         fact: f.fact,
+         kind: f.kind,
+         entity_slug: f.entity_slug,
+@@ -1268,7 +1268,7 @@ const delta: Operation = {
+       protocol_version: MEMORY_VERBS_VERSION,
+       since: effectiveSince,
+       pages,
+-      facts: (ctx.remote === false ? rawFacts.slice(0, facts.length) : facts).map((f) => ({
++      facts: (!(await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx) ? rawFacts.slice(0, facts.length) : facts).map((f) => ({
+         id: f.id,
+         fact: f.fact,
+         kind: f.kind,
+diff --git a/src/core/ops/qm-memory.ts b/src/core/ops/qm-memory.ts
+index c720b0c882..43df6c6e70 100644
+--- a/src/core/ops/qm-memory.ts
++++ b/src/core/ops/qm-memory.ts
+@@ -23,7 +23,7 @@ import { federatedSearchScope, parseSourceIdParam } from './context.ts';
+ import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
+ import type { FactRow } from '../engine.ts';
+ import { resolveReadEligibility } from '../eligibility/policy.ts';
+-import { currentCallerAccess, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
++import { appliesHiddenCitationPolicy, currentCallerAccess, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
+ import { currentReadMode, scopeReadAccess } from '../access/scope-read.ts';
+ import { callerMember, memberPageSlug, ownMemberFactIds, SCOPE_PAGE_SLUG } from '../access/member-facts.ts';
+ import { markedScopeSources, sourceNotAttested, withoutScopeSources } from '../access/attest-sources.ts';
+@@ -153,7 +153,7 @@ async function recallSources(ctx: OperationContext, p: Record<string, unknown>):
+ }
+ 
+ async function recallFacts(ctx: OperationContext, query: string, maxChars: number, sources: string[], asScope: boolean): Promise<{ facts: RecallFact[]; truncated: boolean; text: string }> {
+-  const remote = ctx.remote !== false;
++  const remote = appliesHiddenCitationPolicy(ctx); // a --as preview ranks and redacts as the member's remote key does
+   const read: ReadPolicy = { excludePrivate: asScope && remote ? true : await resolveExcludePrivatePages(ctx.engine, ctx.remote), eligibility: await resolveReadEligibility(ctx, {}) };
+   const own = asScope || !sources.length ? [] : await ownRecentFacts(ctx, sources, read);
+   const { rankFactsByQuestion } = await import('../facts/question-recall.ts');

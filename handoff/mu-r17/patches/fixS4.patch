@@ -1,0 +1,13 @@
+diff --git a/src/core/ops/facts.ts b/src/core/ops/facts.ts
+index 759c333800..57f5fa0073 100644
+--- a/src/core/ops/facts.ts
++++ b/src/core/ops/facts.ts
+@@ -648,7 +648,7 @@ const recall: Operation = {
+         provenance: r.source, ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}), ...(r.quoted ? { quoted: r.quoted } : {}), ...recallClaimColumns(r),
+         ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}), ...(r.collapsed_count ? { collapsed_count: r.collapsed_count } : {}),
+         ...(ranking ? { relevance: ranking.relevance.get(r.id), ...(ranking.weighting ? { rank_score: ranking.weighting.rank.get(r.id), confidence_factor: ranking.weighting.factor.get(r.id) } : {}) } : {}),
+-      })), f => f.id), { excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged }, () => { observedUnavailable = true; }), { remote: ctx.remote !== false, excludePrivate, eligibility }, contested),
++      })), f => f.id), { excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged }, () => { observedUnavailable = true; }), { remote: appliesHiddenCitationPolicy(ctx), excludePrivate, eligibility }, contested),
+       total: packedFacts.length,
+       facts_order: ranking ? 'relevance' : 'newest',
+       ...(quoted.withheld || factsWithheld ? { facts_degraded: { reason: 'saved_facts_withheld' } } : ranking?.degraded || contested.degraded || observedUnavailable

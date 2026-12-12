@@ -1,0 +1,13 @@
+diff --git b/src/core/ops/get-page-body.ts a/src/core/ops/get-page-body.ts
+index fe179597aa..7307883f7d 100644
+--- b/src/core/ops/get-page-body.ts
++++ a/src/core/ops/get-page-body.ts
+@@ -363,7 +363,7 @@ export async function assertFullReadFits(ctx: OperationContext, page: Pick<Page,
+  */
+ export async function segmentedFullReadError(ctx: OperationContext, page: Page, req: BodyRequest, pin: BodyPin): Promise<OperationError> {
+   let total = pageBodyBytes(page);
+-  if (ctx.remote !== false) {
++  if (appliesHiddenCitationPolicy(ctx)) { // a --as preview is told the member's projection size too
+     const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin, hideHeld: worldOnlyFacts(ctx.remote) });
+     total = (await segmentedReadDocument(ctx.engine, body)).total;
+     await confirmBodyPin(ctx.engine, body);

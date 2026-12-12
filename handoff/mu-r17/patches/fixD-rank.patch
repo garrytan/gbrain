@@ -1,0 +1,39 @@
+diff --git a/src/core/ops/graph-rank.ts b/src/core/ops/graph-rank.ts
+index e865b2644b..5230f31cb6 100644
+--- a/src/core/ops/graph-rank.ts
++++ b/src/core/ops/graph-rank.ts
+@@ -18,6 +18,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+ import { NON_RANKING_LINK_TYPES } from '../link-ranking-policy.ts';
+ import { type RankDirection, type RankEntityRow } from '../engine-sql/graph-rank.ts';
+ import type { EntityTypeFilter } from '../schema-pack/entity-types.ts';
++import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
+ 
+ export const RANK_ENTITIES_DEFAULT_LIMIT = 20;
+ export const RANK_ENTITIES_MAX_LIMIT = 100;
+@@ -107,7 +108,7 @@ function parseFolded(value: unknown): Array<{ slug: string; reason: string }> {
+ async function readCoverage(ctx: OperationContext, sourceIds: string[] | undefined, includeMentions: boolean, excludePrivate: boolean): Promise<Coverage> {
+   const targets: Array<string | undefined> = sourceIds ?? [undefined];
+   if (targets.length > COVERAGE_SOURCE_CAP) return { state: 'unread', reason: 'too_many_sources' };
+-  if (ctx.remote !== false) return readRemoteCoverage(ctx, sourceIds, includeMentions, excludePrivate);
++  if (appliesHiddenCitationPolicy(ctx)) return readRemoteCoverage(ctx, sourceIds, includeMentions, excludePrivate);
+   const { readExtractionLag } = await import('../extraction-lag.ts');
+   const sum = { total: 0, actionable: 0, attendance_blocked: 0, held: 0, mention_due: null as number | null };
+   try {
+@@ -159,7 +160,7 @@ async function attachDuplicates(ctx: OperationContext, rows: RankedEntity[], fil
+     const duplicates = await readPossibleDuplicates(ctx.engine, row.source_id, { slug: row.slug, title: row.title, type: row.type, frontmatter: null }, {
+       selectColumns: 'slug, title, type, frontmatter',
+       entityTypes: new Set(typesFor(filter, row.source_id)),
+-      omitQuarantined: ctx.remote !== false,
++      omitQuarantined: appliesHiddenCitationPolicy(ctx),
+       privatePredicate: excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '',
+       retirementPrivacy: excludePrivate ? 'caller' : 'none',
+     });
+@@ -203,7 +204,7 @@ const rank_entities: Operation = {
+       includeMentions: params.includeMentions,
+       limit: params.limit,
+       foldedCap: RANK_ENTITIES_FOLDED_CAP,
+-      ...(ctx.remote !== false ? { remote: { excludePrivate } } : {}),
++      ...(appliesHiddenCitationPolicy(ctx) ? { remote: { excludePrivate } } : {}),
+     };
+     let raw: RankEntityRow[];
+     try {

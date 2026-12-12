@@ -1,0 +1,13 @@
+diff --git a/src/core/verbs/entity-card.ts b/src/core/verbs/entity-card.ts
+index f06580a8a5..1b3b4eaf1c 100644
+--- a/src/core/verbs/entity-card.ts
++++ b/src/core/verbs/entity-card.ts
+@@ -720,7 +720,7 @@ async function assembleCard(
+     // (summaries derive from private mail, often another source), so a
+     // world-only card never reads them; open_loops serves remote callers
+     // inside their grant.
+-    const loopRows = remote ? [] : await engine.readEntityOpenLoops(pageSlug, sourceId, OPEN_THREADS_CAP);
++    const loopRows = remote || readerRemote ? [] : await engine.readEntityOpenLoops(pageSlug, sourceId, OPEN_THREADS_CAP);
+     for (const l of loopRows) {
+       if (l.fact_id !== null) loopFactIds.add(Number(l.fact_id));
+       const direction: EntityOpenThread['direction'] =

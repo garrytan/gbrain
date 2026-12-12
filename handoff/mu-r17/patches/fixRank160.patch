@@ -1,0 +1,13 @@
+diff --git b/src/core/ops/graph-rank.ts a/src/core/ops/graph-rank.ts
+index 803e8d454d..5230f31cb6 100644
+--- b/src/core/ops/graph-rank.ts
++++ a/src/core/ops/graph-rank.ts
+@@ -160,7 +160,7 @@ async function attachDuplicates(ctx: OperationContext, rows: RankedEntity[], fil
+     const duplicates = await readPossibleDuplicates(ctx.engine, row.source_id, { slug: row.slug, title: row.title, type: row.type, frontmatter: null }, {
+       selectColumns: 'slug, title, type, frontmatter',
+       entityTypes: new Set(typesFor(filter, row.source_id)),
+-      omitQuarantined: ctx.remote !== false,
++      omitQuarantined: appliesHiddenCitationPolicy(ctx),
+       privatePredicate: excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '',
+       retirementPrivacy: excludePrivate ? 'caller' : 'none',
+     });

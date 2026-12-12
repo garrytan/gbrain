@@ -1,0 +1,19 @@
+commit ad94638c225bb4400df3d74402c30ddb5b464d81
+Author: Vorflux AI <249966464+vorflux[bot]@users.noreply.github.com>
+Date:   Fri Dec 11 20:43:55 2026 +0000
+
+    A --as preview of a whole segmented page is told the member's projection size
+
+diff --git a/src/core/ops/get-page-body.ts b/src/core/ops/get-page-body.ts
+index dd0c5a691a..910329373e 100644
+--- a/src/core/ops/get-page-body.ts
++++ b/src/core/ops/get-page-body.ts
+@@ -363,7 +363,7 @@ export async function assertFullReadFits(ctx: OperationContext, page: Pick<Page,
+  */
+ export async function segmentedFullReadError(ctx: OperationContext, page: Page, req: BodyRequest, pin: BodyPin): Promise<OperationError> {
+   let total = pageBodyBytes(page);
+-  if (ctx.remote !== false) {
++  if (appliesHiddenCitationPolicy(ctx)) { // a --as preview is told the member's projection size too
+     const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin, hideHeld: worldOnlyFacts(ctx.remote) });
+     total = (await segmentedReadDocument(ctx.engine, body)).total;
+     await confirmBodyPin(ctx.engine, body);

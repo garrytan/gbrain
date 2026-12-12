@@ -1,0 +1,63 @@
+commit c2aacfcf1c63742f557932ec19b763af9f4c804f
+Author: Vorflux AI <249966464+vorflux[bot]@users.noreply.github.com>
+Date:   Fri Dec 11 20:43:29 2026 +0000
+
+    A --as preview of page history reads version bodies, reasons and segmented sizes as the member's key does
+
+diff --git a/src/core/ops/admin.ts b/src/core/ops/admin.ts
+index 50bc9dbd90..a1aa5bc398 100644
+--- a/src/core/ops/admin.ts
++++ b/src/core/ops/admin.ts
+@@ -9,6 +9,7 @@ import { fenceTranscriptText, quotesStored } from '../search/transcript-quote.ts
+ import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
+ import { historyQuarantine } from './get-page-projection.ts';
+ import { withoutHiddenSourceBullets } from './timeline-quote.ts';
++import { readsFencesAsStored } from './reader-body.ts';
+ /**
+  * Admin operation cluster — pure move from operations.ts (v0.46.x tranche 2).
+  * Op consts stay module-private; `adminOperations` below lists them in
+@@ -299,7 +300,7 @@ const get_versions: Operation = {
+     const versions = canReadWriteAttribution(ctx) ? await attributeVersions(ctx.engine, plain) : plain;
+     // Wave B: a segmented version's body is never returned whole; body_ref names its size (no read serves an older segmented body yet, #7800).
+     const out = [];
+-    const snapshotRows = ctx.remote === false || versions.length === 0 ? [] : await ctx.engine.listVersionTrustTiers(versions.map(v => Number(v.id)), { writeOrigin: true });
++    const snapshotRows = readsFencesAsStored(ctx) || versions.length === 0 ? [] : await ctx.engine.listVersionTrustTiers(versions.map(v => Number(v.id)), { writeOrigin: true });
+     const snapshotTiers = new Map<number, unknown>(snapshotRows.map(r => [r.id, r.trust_tier] as const));
+     const versionOrigins = new Map<number, unknown>(snapshotRows.map(r => [r.id, r.write_origin] as const));
+     const reason = await remoteReasons(ctx, String(p.slug), versions);
+@@ -319,16 +320,7 @@ const get_versions: Operation = {
+         out.push({ ...rest, ...reason(v), ...('body_unreadable' in sized ? {} : { body_ref: { version_id: v.id, total_bytes: 'total_bytes' in sized ? sized.total_bytes : pageBodyBytes(v) } }) });
+         continue;
+       }
+-      if (!appliesHiddenCitationPolicy(ctx)) { out.push(v); continue; }
+-      if (ctx.remote === false) {
+-        // A local --as preview keeps the operator fences (as get_page does) but drops the bullets the member cannot follow;
+-        // a version whose source is unknown cannot be checked, so its body is withheld (fail closed).
+-        const sourceId = lives.get(Number(v.page_id))?.source_id ?? (ctx.sourceId === ALL_SOURCES ? undefined : ctx.sourceId);
+-        if (sourceId === undefined) { const { compiled_truth: _b, timeline: _t, ...rest } = v; out.push({ ...rest, body_unreadable: true }); continue; }
+-        out.push({ ...v, compiled_truth: await withoutHiddenSourceBullets(ctx, sourceId, v.compiled_truth),
+-          ...(typeof v.timeline === 'string' ? { timeline: await withoutHiddenSourceBullets(ctx, sourceId, v.timeline) } : {}) });
+-        continue;
+-      }
++      if (readsFencesAsStored(ctx)) { out.push(v); continue; } // a --as preview reads the member's stripped version below
+       // #8042: a third-party page's version reaches an untrusted reader quoted, as get_page's current body does;
+       // GST-687: so does one whose snapshot tier is below the owner's (a version with no snapshot reads as unknown).
+       // GST-4961: a version verified as the operator's own meeting notes (its stored text, its own write_origin, and the live page's trust) is quoted by tier alone.
+@@ -367,7 +359,7 @@ const get_versions: Operation = {
+ async function remoteReasons(ctx: OperationContext, slug: string, versions: ReadonlyArray<{ id: number; replaced_because?: string | null }>):
+   Promise<(v: { id: number; replaced_because?: string | null }) => { replaced_because?: string }> {
+   const ids = versions.filter(v => typeof v.replaced_because === 'string').map(v => Number(v.id));
+-  if (ctx.remote === false || ids.length === 0) return () => ({});
++  if (readsFencesAsStored(ctx) || ids.length === 0) return () => ({});
+   const writers = new Map((await ctx.engine.listVersionReasonWriters(ids)).map(r => [r.id, r] as const));
+   return v => {
+     if (typeof v.replaced_because !== 'string') return {};
+@@ -385,7 +377,7 @@ async function remoteReasons(ctx: OperationContext, slug: string, versions: Read
+  */
+ async function remoteVersionSize<V extends { page_id: number; body_storage?: string; body_generation?: number; body_bytes?: number }>(ctx: OperationContext, v: V):
+   Promise<V | Omit<V, 'body_bytes'> & ({ total_bytes: number } | { body_unreadable: true })> {
+-  if (ctx.remote === false || v.body_storage !== 'segmented') return v;
++  if (readsFencesAsStored(ctx) || v.body_storage !== 'segmented') return v;
+   const { body_bytes: _stored, ...rest } = v;
+   try {
+     const body = await openSegmentedBody(ctx.engine, { pageId: v.page_id, generation: v.body_generation, hideHeld: worldOnlyFacts(ctx.remote) });

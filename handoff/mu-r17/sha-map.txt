@@ -1,0 +1,60 @@
+6610e05016 2ca0fc054e Test that a --as preview of a page read gets no takes fence or private facts row (red)
+12814b2bdd 12caa06f91 A --as preview of get_page, fetch, check_claims and dated page reads strips privacy fences as the member's key does
+aa2bd04e52 f7d438372f Test that a --as preview of page history gets no takes fence or private facts row (red)
+46c860749b 37e0f0b31e Test that a --as preview of a segmented page states the member's size, not the stored size (red)
+c2aacfcf1c 56a835e0e6 A --as preview of page history reads version bodies, reasons and segmented sizes as the member's key does
+ad94638c22 8b4ab49d14 A --as preview of a whole segmented page is told the member's projection size
+0f0b68c97e b1f0cb6a16 Test that a --as preview of a dated read cannot tell a hidden literal #line= page from an absent one (red)
+78e7c8f7c6 27c7c1299d A --as preview of a dated read of a page the member cannot read is refused as page not found, not with that page's coverage
+c792678d44 80dace2376 Test that a --as preview of assemble_evidence gets no held facts row (red)
+2bcdb7c88a fcbff0241c A --as preview of assemble_evidence drops facts rows held from the member, as the member's key does
+5ff4d96af4 e98fda8481 Run the check_claims --as fence test on PGLite and Postgres only, since the Rust engine declines its page list
+1fdce4c519 71c8b0593e Test that explain_target on a returned page keeps no keyword arm a hidden bullet made, for a remote member and a --as preview (red)
+222462591b 421fdf5c49 explain_target on a returned page tells a remote member or a --as preview no arm a hidden bullet could have made
+4549b20e4b 7eb41417d3 Run the new --as preview and explain_target tests in the Postgres and served Rust lanes, and pin their Rust counts
+66f38aaa60 7b7a09b3e3 Pin the segmented size test's Rust count: its two cases stop on the raw-SQL refusal of the segmented reader
+8c0bd4f2bb 8de8544fc9 Test that a --as preview of think and synthesize gets no hidden citation bullet or held take (red)
+c66148ddd6 db09b3bd40 A --as preview of think and synthesize no longer shows a citation bullet of a page the member cannot read, or a take held by someone other than the world
+5c94c55faa e94c174cbb Test that a --as preview of query runs no think escalation (red)
+1037de1622 566a42f5fe A --as preview of query no longer runs the think escalation as the trusted operator
+5cde374a20 798056f8e4 Test that a --as preview of search and recall of a named entity gets no private saved fact or hidden-page title fact (red)
+4c0000a67e fd5c167d91 A --as preview of search and of recall by entity no longer shows private saved facts of the entity or facts saved under a hidden page's title
+c247b26157 4f7e78cb9e Test that a --as preview of an entity card lists no open loop thread, as a remote member gets none (red)
+eb0d31b8d6 0e889a7811 Test that a --as preview of the context_pack pull brief carries no open loop item, as a remote member gets none (red)
+0cad8c01e5 7eccf13ebb A --as preview of an entity card no longer lists the open loop threads a remote member never gets
+38087f135f 953012c8df A --as preview of the context_pack pull brief no longer carries the open loops a remote member never gets
+59953123a3 ea3911d2a4 Test that a --as preview of recall names no private fact as a contested counterpart (red)
+afe06d8ce6 bbddc85f48 A --as preview of recall no longer names a private fact as the contested counterpart of a readable fact
+b0e675657d 26dd424fd4 Test that a --as preview of memory_recall, context_pack and delta gets no private fact and no secret value (red)
+3e55c0949a 81ee2ad054 A --as preview of memory_recall, context_pack and delta gets only the member's facts, with secret values redacted as the member's key gets them
+05fb81534f 4061a59235 Test that a --as preview of page, tag, chunk, exact-search and entity reads gets the quoted or omitted form a member gets (red)
+e2949b470f 8f6c305612 Test that a --as preview of get_page gets no file: source address, as a member gets (red)
+ee01147861 e35245a2bb A --as preview of get_page, fetch, get_tags, get_chunks, search_exact and entity now gets pages quoted, summarized or omitted as the member's key does
+c3e0f84a5a e00cd66f8b Test that a --as preview of a dated page read gets the edition and its reason quoted, as a member gets (red)
+b75364313a 0f7641745c Test: a --as preview of a recorded-time read must quote text and leave out editions as the member's key does
+65b9a9776e e66e7250a6 A --as preview of a recorded-time read now picks the source, the readable editions and the quoting as the member's key does
+1800c4217f b09ca6b526 A --as preview of a dated page read now quotes the edition and its reason as the member's key does
+b1479f93ec da259a72ab Test that a --as preview of a member's takes gets no holder their key does not read (red)
+3ac33fbf0c 65765e2c89 A --as preview of a member's takes no longer shows a holder their key does not read
+dfcd5dd6ce b29014911e Test that a --as preview of a whois lookup gets no private page (red)
+c1fc9a0eba 13b2e9b71d A --as preview of a whois lookup no longer shows a private page
+84bb20980e 6ddf591e98 Test that a --as preview of a non-owner member gets no pinned question (red)
+5fb07a44d8 2914e892c8 A --as preview of a non-owner member no longer shows a pinned question
+7d4b6d6561 2b670d13b2 Test that a --as preview of a member's sources lists no source another member owns (red)
+92c9b75a17 aa00007c2a A --as preview of a member's sources no longer lists a source another member owns
+6d29e611cb 75b81b0852 Test that a --as preview of a member's links shows no edge into a source another member owns (red)
+20257c0ad7 26e981c5a7 A --as preview of a member's links no longer shows an edge into a source another member owns
+c29b78f38d 04c1b336ad Test that a --as preview of a member's identity groups lists no member in a source another member owns (red)
+d020d0e910 a3344ce7f4 A --as preview of a member's identity groups no longer lists a member in a source another member owns
+6963d5cb01 5e45cb5c6e Test that a --as preview of a member's orphans counts no link from a source another member owns (red)
+3164284907 19737c8c4e A --as preview of a member's orphans no longer counts a link from a source another member owns
+0cf679a0a3 b99c4109f1 Test that a --as preview of ranked entities states coverage as a remote member gets it (red)
+62eea933f4 65ab7191b3 A --as preview of ranked entities no longer ranks a private page or counts a private page in coverage
+e1c21440f4 bb0964c553 Pin that a --as preview of a graph walk reaches no node in a source another member owns
+df72fc7ef4 40f7a163bf Drop internal review labels from code comments (comment-only)
+90cbc230f1 261a0976bf Drop the remaining private name from code comments (comment-only)
+a48c70cb39 83305a5252 Run this round's new --as preview tests in the Postgres and served Rust lanes, and pin their Rust counts
+a7f8b8760b fd956116ad Test that a --as preview of ranked entities lists no quarantined duplicate stub (red)
+5be2b588f5 7afb87764c Run the --as rank duplicates test in the Postgres lane
+799e9337c1 e8a1822d2c Pin that a --as preview of get_page around_chunk_id reads the chunk without a held facts row
+1883f24c56 1878d56532 Open the engines of three --as preview tests in beforeAll and close them in afterAll, as the test isolation check requires

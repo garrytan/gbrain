@@ -1,0 +1,41 @@
+diff --git a/src/core/search/explain-target-hidden.ts b/src/core/search/explain-target-hidden.ts
+index 2322df69a2..617129a766 100644
+--- a/src/core/search/explain-target-hidden.ts
++++ b/src/core/search/explain-target-hidden.ts
+@@ -10,10 +10,12 @@ import { hiddenCutTrace, type TargetTrace } from './explain-target.ts';
+  * slice: a hit only a hidden bullet made can be lost there (limit, dedup, rerank, token budget) before the hidden-citation
+  * filter ever sees it, so the trace would read as held where an absent word reads as not retrieved. The page's own chunks
+  * run through that filter: any chunk it drops or rewrites means the trace cannot be told from a hidden match, so it is
+- * cut. A page whose chunks pass whole keeps its trace. Fails closed: a read that throws counts as held.
++ * cut. A returned page is checked too: its public chunk can come back while a hidden bullet in another chunk made an arm
++ * hit that dedup or the limit dropped. A page whose chunks pass whole keeps its trace. Fails closed: a read that throws
++ * counts as held.
+  */
+ async function targetHeldByHiddenText(ctx: OperationContext, p: Record<string, unknown>, trace: TargetTrace, results: readonly SearchResult[]): Promise<boolean> {
+-  if (results.some(r => trace.matches(r)) || !trace.observations.some(o => o.present)) return false;
++  if (!trace.observations.some(o => o.present)) return false;
+   try {
+     const chunks = await ctx.engine.getChunks(trace.target.slug, { ...(trace.target.sourceId ? { sourceId: trace.target.sourceId } : {}), requireSafeChunks: appliesHiddenCitationPolicy(ctx) });
+     const rows = chunks.map(c => ({ slug: trace.target.slug, page_id: c.page_id, title: '', type: 'note', chunk_text: c.chunk_text, chunk_source: c.chunk_source, chunk_id: c.id, chunk_index: c.chunk_index, score: 0, stale: false, keyword_hit: true }) as SearchResult);
+diff --git a/src/core/search/explain-target.ts b/src/core/search/explain-target.ts
+index 215d119263..b4d3cb3cee 100644
+--- a/src/core/search/explain-target.ts
++++ b/src/core/search/explain-target.ts
+@@ -70,13 +70,14 @@ export class TargetTrace {
+ /**
+  * The trace a remote reader may read once the hidden-citation filter cut rows from the call. The arms and stages
+  * were observed before that filter, so a page a hidden bullet matched would show a rank (or a stage that lost it) where an
+- * absent word shows none. A target among the rows the reader gets keeps which stages held it without their ranks; any
+- * other target reads as held by no arm and no stage, as for a word nothing matched.
++ * absent word shows none. A target among the rows the reader gets keeps which post-arm stages held it, without ranks and
++ * without arms (an arm hit can come from a hidden bullet alone); any other target reads as held by no arm and no stage,
++ * as for a word nothing matched.
+  */
+ export function hiddenCutTrace(trace: TargetTrace, returned: readonly SearchResult[]): TargetTrace {
+   const seen = returned.some(r => trace.matches(r));
+   const out = new TargetTrace(trace.target);
+-  for (const o of trace.observations) out.observations.push({ stage: o.stage, present: seen && o.present });
++  for (const o of trace.observations) out.observations.push({ stage: o.stage, present: seen && o.present && !o.stage.startsWith('arm:') });
+   return out;
+ }
+ 

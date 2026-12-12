@@ -1,0 +1,28 @@
+diff --git a/src/core/ops/sources.ts b/src/core/ops/sources.ts
+index 491d18be18..f692d73f1a 100644
+--- a/src/core/ops/sources.ts
++++ b/src/core/ops/sources.ts
+@@ -10,8 +10,9 @@ import type { Operation, OperationContext } from './contract.ts';
+ import { authTransport, opError } from './contract.ts';
+ import { hostFix, hostOnlyError, paramUse } from './op-fix.ts';
+ import { isValidSourceId } from '../source-id.ts';
+-import { assertSourceInCallerScope, assertSourceInCallerWriteScope, readPolicyOpts, sourceScopeOpts } from './context.ts';
++import { assertSourceInCallerScope, assertSourceInCallerWriteScope, federatedSearchScope, readPolicyOpts, sourceScopeOpts } from './context.ts';
+ import { resolveAuthCapabilities, resolveGrantDiagnosis } from '../harness/capabilities.ts';
++import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
+ 
+ // --- v0.28: whoami + sources management ---
+ 
+@@ -252,8 +253,10 @@ const sources_list: Operation = {
+     // the read-op surface — federated grant > scalar bound source >
+     // fail-closed '__all__' (the sentinel passes through as a literal that
+     // matches no real source id, so it yields an empty listing rather than
+-    // the whole registry). Trusted local CLI keeps the full operator view.
+-    const scope = ctx.remote === false ? {} : sourceScopeOpts(ctx);
++    // the whole registry). Trusted local CLI keeps the full operator view; a
++    // local `--as <member>` preview lists what that member's key lists.
++    const asPreview = ctx.remote === false && appliesHiddenCitationPolicy(ctx);
++    const scope = ctx.remote === false ? (asPreview ? federatedSearchScope(ctx) : {}) : sourceScopeOpts(ctx);
+     const allowedSourceIds =
+       scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : undefined);
+     return {
