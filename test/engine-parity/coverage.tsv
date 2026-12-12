@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
+# typed stop: readPurgeReplaySchema, a store name that resolves to a relation the store does not model (a system catalog relation, a three-part name, a relation only one SQL engine has): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
 # covered: 1219/1458
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
@@ -434,7 +434,7 @@ listWithdrawalSlugs	part7b_7375_purge	yes	1	no	yes	yes	serves
 countPurgedPageFacts	part7b_7375_purge	yes	1	no	yes	yes	serves
 listPurgedPageFactCandidates	part7b_7375_purge	yes	1	no	yes	yes	serves
 listVersionsByChangeReason	part7b_7375_purge	yes	1	no	yes	yes	serves
-readPurgeReplaySchema	part7b_7375_purge	yes	5	no	yes	yes	serves
+readPurgeReplaySchema	part7b_7375_purge	yes	9	no	yes	yes	serves
 listActivePositionedFactIds	part7b_7375_purge	yes	1	no	yes	yes	serves
 listExpiredArchivedSources	part7b_7375_purge	yes	1	no	yes	yes	serves
 listUnverifiedArchivedSourceIds	part7b_7375_purge	yes	1	no	yes	yes	serves

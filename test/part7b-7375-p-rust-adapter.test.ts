@@ -52,8 +52,11 @@ test('valid arguments reach the store in its wire shape and its answers read as 
   expect(calls[9]!.args).toEqual(['w', { before: null, limit: 5 }]);
 });
 
-test('the replay schema is answered without the store: every listed store and optional table is present', async () => {
+test('the replay schema is answered by the store only for its liveness check: every optional table is present, and a listed store is kept as to_regclass keeps it', async () => {
   const { brain, calls } = recording();
   expect(await run.readPurgeReplaySchema!(brain, ['pages', 'facts'])).toEqual({ stores: ['pages', 'facts'], changeReason: true, persistenceBrain: true, derivationInputs: true, beliefEvents: true });
-  expect(calls).toEqual([]);
+  expect(calls).toEqual([{ method: 'pingStoreWith', args: [['pages', 'facts'], false] }]);
+  expect((await run.readPurgeReplaySchema!(brain, ['PUBLIC.pages', 'no_such_table', '"facts"', ' pages_pkey ', '"PAGES"']) as { stores: string[] }).stores).toEqual(['PUBLIC.pages', '"facts"', ' pages_pkey ']);
+  expect(await refused(() => run.readPurgeReplaySchema!(brain, ['pages', 'pg_catalog.pg_class']))).toBe('engine_capability_missing');
+  expect(await refused(() => run.readPurgeReplaySchema!(brain, ['a.b.c.d']))).toBe('42601');
 });

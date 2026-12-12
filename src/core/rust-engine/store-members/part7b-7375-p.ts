@@ -7,8 +7,8 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { FileTombstone, PurgedCandidateRow, SourceDeleteImpact, VersionReasonRow } from '../../engine-members/part7b-7375-p.ts';
-import { GRADUATION_INVENTORY } from '../../persistence/graduation-inventory.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { resolveRegclassName } from './regclass-names.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -44,28 +44,32 @@ export const listVersionsByChangeReason: Member<'listVersionsByChangeReason'> = 
   return rows.map(row => ({ id: Number(row.id), slug: row.slug, source_path: row.source_path ?? null, reason: row.reason }));
 };
 
-/** The tables and views both SQL engines' live schema has (the graduation inventory, pinned to the live catalog). */
-let liveRelations: ReadonlySet<string> | null = null;
-const sharedRelations = (): ReadonlySet<string> =>
-  liveRelations ??= new Set(GRADUATION_INVENTORY.entries.filter(e => e.engines.pglite && e.engines.postgres).map(e => e.relation));
-
 /**
  * The store always has the live schema, so every probed table and column is present (as connect-gate.ts answers
- * `hasPersistenceTable`), and a listed store is kept, in the order given and with its spelling, when it names a table or
- * view of that schema as `to_regclass` resolves it: an unquoted identifier in any case, bare or `public.`-qualified. The
- * SQL probe resolves every other name against the whole catalog (indexes, sequences, partitions, other schemas, quoted
- * spellings, a table only one SQL engine has), which the store does not model, so such a name refuses.
+ * `hasPersistenceTable`), and a listed store is kept, in the order and spelling given, when `to_regclass` would find it
+ * (regclass-names.ts reads the name as Postgres does: quoting, case folding, a `public.` qualifier, spaces, repeats).
+ * A name that is no relation is dropped, and a name Postgres rejects raises the error it raises. A name that resolves to
+ * a relation the store does not model (a system catalog relation, a three-part name, a relation only one SQL engine
+ * has) refuses, naming it.
  */
 export const readPurgeReplaySchema: Member<'readPurgeReplaySchema'> = async (brain, stores) => {
   const member = 'readPurgeReplaySchema';
   await storeCall({ member }, () => brain.pingStoreWith([...stores], false));
+  const kept: string[] = [];
+  let unmodelled: string | null = null;
   for (const store of stores) {
-    const bare = store.startsWith('public.') ? store.slice('public.'.length) : store;
-    if (!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(bare) || !sharedRelations().has(bare.toLowerCase())) {
-      refuseMember(member, `a store name the live schema does not resolve to one of its tables or views: ${JSON.stringify(store)}`);
+    const outcome = resolveRegclassName(store);
+    if (outcome.kind === 'found') kept.push(store);
+    else if (outcome.kind === 'error') throw Object.assign(new Error(outcome.message), { code: outcome.code });
+    else if (outcome.kind === 'unmodelled') {
+      unmodelled ??= store;
+      if (outcome.mayError) break;
     }
   }
-  return { stores: [...stores], changeReason: true, persistenceBrain: true, derivationInputs: true, beliefEvents: true };
+  if (unmodelled !== null) {
+    refuseMember(member, `a store name this engine cannot resolve as Postgres does (a system catalog relation, a three-part name, or a relation only one SQL engine has): ${JSON.stringify(unmodelled)}`);
+  }
+  return { stores: kept, changeReason: true, persistenceBrain: true, derivationInputs: true, beliefEvents: true };
 };
 
 export const listActivePositionedFactIds: Member<'listActivePositionedFactIds'> = async (brain, ids) => {

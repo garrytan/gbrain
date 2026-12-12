@@ -205,25 +205,125 @@ parityTest('readPurgeReplaySchema resolves each store name as to_regclass does: 
   return { schema, sweep };
 }));
 
-/** A name the SQL probe resolves against the whole catalog (indexes, sequences, other schemas) or that one SQL engine lacks: the SQL engines answer it, the Rust engine refuses it rather than guess. */
-for (const [label, names, sqlStores] of [
-  ['a name that is no relation', ['pages', 'no_such_table', 'facts'], { pglite: ['pages', 'facts'], postgres: ['pages', 'facts'] }],
-  ['a public-qualified name that is no relation', ['public.no_such_table'], { pglite: [], postgres: [] }],
-  ['a quoted name', ['"pages"'], { pglite: ['"pages"'], postgres: ['"pages"'] }],
-  ['a name qualified by another schema', ['pg_catalog.pg_class'], { pglite: ['pg_catalog.pg_class'], postgres: ['pg_catalog.pg_class'] }],
-  ['an index name', ['pages_pkey'], { pglite: ['pages_pkey'], postgres: ['pages_pkey'] }],
-  ['a table only one SQL engine has', ['planner_stats_state'], { pglite: ['planner_stats_state'], postgres: [] }],
-] as const) {
-  parityTest(`readPurgeReplaySchema answers ${label} on the SQL engines and the Rust engine refuses it`, {
+/** The typed refusal of a store name this engine cannot resolve as Postgres does: it says so and quotes the name. */
+function expectNamedRefusal(refusal: unknown, name: string): void {
+  expect(refusal).toMatchObject({ code: 'engine_capability_missing' });
+  expect((refusal as Error).message).toContain('readPurgeReplaySchema (a store name this engine cannot resolve as Postgres does');
+  expect((refusal as Error).message).toContain(`: ${JSON.stringify(name)}`);
+}
+
+/** What a probe over `names` gives: the kept stores, or the `{ code, message }` of the error the SQL probe raises. */
+async function probe(e: BrainEngine, names: readonly string[]): Promise<{ stores: string[] } | { code: unknown; message: string }> {
+  try { return { stores: (await e.readPurgeReplaySchema(names)).stores }; }
+  catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw error;
+    return { code: (error as { code?: unknown }).code, message: (error as Error).message };
+  }
+}
+
+/** An index whose name is exactly 63 bytes, the longest a name can be. */
+const LONG_INDEX = 'shared_skill_delivery_batches_installation_id_epoch_sequenc_key';
+
+/** Every name here is answered the same on PGLite, Postgres and the Rust engine: the kept names in the order and spelling given, or the same error. */
+for (const [label, names, stores] of [
+  ['a name that is no relation, among known ones', ['pages', 'no_such_table', 'facts'], ['pages', 'facts']],
+  ['a public-qualified name that is no relation', ['public.no_such_table'], []],
+  ['a name qualified by a schema the brain does not have', ['nosuch.pages', 'pages'], ['pages']],
+  ['a quoted name', ['"pages"'], ['"pages"']],
+  ['a quoted name that differs in case from the table', ['"PAGES"', '"Pages"', 'pages'], ['pages']],
+  ['quoted schema and table, and a quoted schema that differs in case', ['"public"."pages"', '"PUBLIC".pages', '"public.pages"'], ['"public"."pages"']],
+  ['the schema in capitals', ['PUBLIC.pages', 'Public.PAGES', 'public.Facts'], ['PUBLIC.pages', 'Public.PAGES', 'public.Facts']],
+  ['names padded with spaces, tabs, newlines, carriage returns and form feeds', [' pages', 'pages ', '\tpages\n', '\r\fpages\f\r', ' public . pages ', '"pages" ', ' "pages"'],
+    [' pages', 'pages ', '\tpages\n', '\r\fpages\f\r', ' public . pages ', '"pages" ', ' "pages"']],
+  ['names with a space inside, or a non-breaking space', ['p ages', '\u00a0pages', 'pages\u00a0', '"pages" x', 'pages x', 'pages\u000bx'], []],
+  ['text that is not a name: empty, blank, a lone quote, a missing end quote, a trailing dot, doubled dots, a quote-doubled name', ['', ' ', '1bad', '9pages', '"', '"pages', 'pages"', 'public.', '.pages', 'public..pages', '""', '"p""ages"', 'pages(', 'pages,', 'pages;', 'pages[]', 'pages.x'], []],
+  ['a name that repeats and is not in sorted order', ['facts', 'pages', 'facts', 'PAGES', 'pages'], ['facts', 'pages', 'facts', 'PAGES', 'pages']],
+  ['an index and a sequence of the live schema, bare and public-qualified', ['pages_pkey', 'public.pages_id_seq', 'PAGES_PKEY', 'no_such_pages_pkey'], ['pages_pkey', 'public.pages_id_seq', 'PAGES_PKEY']],
+  ['a name past 63 bytes, which Postgres cuts to 63 bytes before it looks it up', ['pages' + 'x'.repeat(80), 'x'.repeat(70), `${LONG_INDEX}ZZZZ`, `"${LONG_INDEX}extra"`], [`${LONG_INDEX}ZZZZ`, `"${LONG_INDEX}extra"`]],
+  ['a system catalog name that is not in the public schema', ['public.pg_class', 'public.pg_no_such_relation_at_all'], []],
+] as ReadonlyArray<readonly [string, readonly string[], readonly string[]]>) {
+  parityTest(`readPurgeReplaySchema keeps the stores to_regclass finds, as Postgres reads the name: ${label}`, {
     methods: ['readPurgeReplaySchema'],
-  }, async (e, backend) => {
-    if (backend === 'rust') {
-      const refusal = await e.readPurgeReplaySchema(names).then(() => null, (error: unknown) => error);
-      expect(refusal).toMatchObject({ code: 'engine_capability_missing' });
-      expect((refusal as Error).message).toContain('readPurgeReplaySchema (a store name');
+  }, async (e, backend) => strict(backend, 'readPurgeReplaySchema', async () => {
+    const got = await probe(e, names);
+    expect(got).toEqual({ stores: [...stores] });
+    return got;
+  }));
+}
+
+/** A name Postgres rejects, not just fails to find: both SQL engines raise the same error, so the Rust engine raises it too. */
+for (const [label, names, error] of [
+  ['four dotted parts', ['pages', 'a.b.c.d', 'x'], { code: '42601', message: 'improper relation name (too many dotted names): a.b.c.d' }],
+  ['five dotted parts, quoted and spaced', ['"a" . "b.c" . d . e . f'], { code: '42601', message: 'improper relation name (too many dotted names): a.b.c.d.e.f' }],
+  ['the first of two bad names', ['a.b.c.d', 'w.x.y.z'], { code: '42601', message: 'improper relation name (too many dotted names): a.b.c.d' }],
+  ['a part of 64 bytes or more, cut to 63 bytes at a whole character: a part of 62 bytes and a two-byte letter keeps 62', ['a.b.c.' + 'x'.repeat(62) + '\u00e9'], { code: '42601', message: `improper relation name (too many dotted names): a.b.c.${'x'.repeat(62)}` }],
+  ['a part of 63 bytes ending in a two-byte letter is kept whole', ['a.b.c.' + 'x'.repeat(61) + '\u00e9'], { code: '42601', message: `improper relation name (too many dotted names): a.b.c.${'x'.repeat(61)}\u00e9` }],
+  ['a quoted part of 70 letters, cut to 63, and an unquoted one folded to lower case before it is cut', ['"' + 'Q'.repeat(70) + '".b.c.' + 'D'.repeat(70)], { code: '42601', message: `improper relation name (too many dotted names): ${'Q'.repeat(63)}.b.c.${'d'.repeat(63)}` }],
+  ['a NUL byte, which wins over a bad name before it', ['a.b.c.d', 'pa\u0000ges'], { code: '22021', message: 'invalid byte sequence for encoding "UTF8": 0x00' }],
+] as ReadonlyArray<readonly [string, readonly string[], { code: string; message: string }]>) {
+  parityTest(`readPurgeReplaySchema raises the error to_regclass raises: ${label}`, {
+    methods: ['readPurgeReplaySchema'],
+  }, async (e, backend) => strict(backend, 'readPurgeReplaySchema', async () => {
+    const got = await probe(e, names);
+    expect(got).toEqual(error);
+    return got;
+  }));
+}
+
+/** The store holds no rows for these tables, but the SQL schema has them, so the probe keeps them on every arm (relationExists, which asks whether the store holds the table, refuses them: relation-probe-direct.test.ts). */
+parityTest('readPurgeReplaySchema keeps a table the store holds no rows for, as the SQL schema has it', {
+  methods: ['readPurgeReplaySchema'],
+}, async (e, backend) => strict(backend, 'readPurgeReplaySchema', async () => {
+  const { STORE_ABSENT_PROBE_TABLES, RECEIPT_ABSENT_SLUG_STORES } = await import('../../src/core/rust-engine/store-members/purge-absent-stores.ts');
+  const unstored = [...STORE_ABSENT_PROBE_TABLES, ...RECEIPT_ABSENT_SLUG_STORES].sort();
+  const schema = await e.readPurgeReplaySchema([...unstored, ...unstored.map(n => `public.${n.toUpperCase()}`)]);
+  expect(schema.stores).toEqual([...unstored, ...unstored.map(n => `public.${n.toUpperCase()}`)]);
+  return schema;
+}));
+
+/**
+ * Names that resolve to a relation the Rust engine does not model: a system catalog relation (its set changes with the
+ * Postgres version), a three-part name (whether it resolves or errors depends on the database name), and a relation
+ * only one of the two SQL engines has. PGLite and Postgres answer them; the Rust engine refuses each one by name and
+ * does not guess. Each case is pinned to the typed refusal that names the input, on the Rust arm only because the
+ * SQL arms never refuse.
+ */
+const NOT_MODELLED = [
+  ['a system catalog relation named by its schema', ['pg_catalog.pg_class']],
+  ['a system catalog relation in capitals', ['PG_CATALOG.PG_CLASS']],
+  ['a quoted system catalog relation', ['"pg_class"']],
+  ['a system catalog name with no schema', ['pg_class']],
+  ['a name that starts like a system catalog relation and may or may not exist', ['pg_no_such_relation_at_all']],
+  ['a relation of the information schema', ['information_schema.tables']],
+  ['a three-part name', ['a.b.c']],
+] as ReadonlyArray<readonly [string, readonly string[]]>;
+for (const [label, names] of NOT_MODELLED) {
+  parityTest(`readPurgeReplaySchema answers ${label} on the SQL engines and the Rust engine refuses it by name`, {
+    methods: ['readPurgeReplaySchema'],
+  }, async (e) => {
+    try { return await probe(e, ['pages', ...names]); }
+    catch (refusal) {
+      expectNamedRefusal(refusal, names[0]!);
       throw refusal;
     }
-    expect((await e.readPurgeReplaySchema(names)).stores).toEqual([...sqlStores[backend]]);
+  });
+}
+
+/** PGLite and Postgres differ on these two inputs themselves, so each SQL engine is checked against its own answer and the Rust engine refuses them by name. */
+for (const [label, names, sqlStores] of [
+  ['a table only one SQL engine has', ['planner_stats_state'], { pglite: ['planner_stats_state'], postgres: [] }],
+  ['an index only one SQL engine has', ['file_migration_ledger_pkey'], { pglite: [], postgres: ['file_migration_ledger_pkey'] }],
+  ['a vertical tab, which the Postgres 17 inside PGLite reads as a space and Postgres 16 does not', ['\u000bpages'], { pglite: ['\u000bpages'], postgres: [] }],
+] as const) {
+  parityTest(`readPurgeReplaySchema answers ${label} differently per SQL engine and the Rust engine refuses it by name`, {
+    methods: ['readPurgeReplaySchema'],
+  }, async (e, backend) => {
+    const refusal = await e.readPurgeReplaySchema(names).then(() => null, (error: unknown) => error);
+    if (refusal !== null) {
+      expectNamedRefusal(refusal, names[0]!);
+      throw refusal;
+    }
+    expect((await e.readPurgeReplaySchema(names)).stores).toEqual([...(sqlStores as Record<string, readonly string[]>)[backend]!]);
     return true;
   });
 }
