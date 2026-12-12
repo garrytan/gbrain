@@ -23,6 +23,8 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { computeTrajectoryStats } from '../../src/core/trajectory.ts';
 import { computeFounderScorecard } from '../../src/commands/founder-scorecard.ts';
 import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
+import { parseFactsFence, renderFactsTable, type ParsedFact } from '../../src/core/facts-fence.ts';
+import { extractFactsFromFenceText } from '../../src/core/facts/extract-from-fence.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -617,6 +619,44 @@ describe('engine parity: facts', () => {
         history: sorted(history, (h) => h.fact), sup, warningCount: first.warnings.length, againInserted: again.inserted,
         wiped: wiped.deleted, none: none.deleted,
       };
+    },
+  );
+
+  parityTest(
+    'insertFacts warnings spell a huge superseded-by row number as JavaScript prints it, from the fence parser to the result',
+    { methods: ['insertFacts', 'listFactsByEntity', 'listSupersessions', 'deleteFactsForPage'] },
+    async (engine) => {
+      const slug = 'people/pat-example';
+      // The fence parser reads `superseded by #<digits>` with parseInt and no ceiling: these digit strings become the doubles
+      // 1e21 (JavaScript prints `1e+21`), 123456789012345680000 (the exact value is ...683968) and 1e20 (the last plain whole number).
+      const refs = ['1000000000000000000000', '123456789012345680000', '100000000000000000000'];
+      const parsed = parseFactsFence(renderFactsTable(refs.map((digits, i): ParsedFact => ({
+        rowNum: 3 + i, claim: `Pat huge ref ${i}`, kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium',
+        active: false, context: `superseded by #${digits}`,
+      })))).facts;
+      expect(parsed.map((f) => f.supersededBy)).toEqual([1e21, 123456789012345680000, 1e20]);
+      const rows = extractFactsFromFenceText(parsed, slug, SRC, { nowOverride: new Date('2026-07-01T00:00:00Z') });
+      expect(rows.every((r) => r.expired_at instanceof Date)).toBe(true);
+
+      const first = await engine.insertFacts(rows, { source_id: SRC });
+      const absent = 'names a row absent from the fence — leaving superseded_by NULL';
+      const expected = [
+        `${slug} row 3: "superseded by #1e+21" ${absent}`,
+        `${slug} row 4: "superseded by #123456789012345680000" ${absent}`,
+        `${slug} row 5: "superseded by #100000000000000000000" ${absent}`,
+      ];
+      expect(first.warnings).toEqual(expected);
+      // The same coordinates again are skipped, and a skipped row warns about nothing.
+      const again = await engine.insertFacts(rows, { source_id: SRC });
+      expect(again.inserted).toBe(0);
+      expect(again.warnings).toEqual([]);
+
+      const history = await engine.listFactsByEntity(SRC, slug, { activeOnly: false });
+      const sup = await engine.listSupersessions(SRC);
+      expect(sup).toEqual([]);
+      expect(history.every((r) => r.superseded_by === null && r.expired_at instanceof Date)).toBe(true);
+      await engine.deleteFactsForPage(slug, SRC);
+      return { warnings: first.warnings, inserted: first.inserted, againInserted: again.inserted, againWarnings: again.warnings, linked: history.map((r) => r.superseded_by), expired: history.map((r) => r.expired_at instanceof Date) };
     },
   );
 
