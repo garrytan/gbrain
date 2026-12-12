@@ -1198,6 +1198,23 @@ fn parse_date(text: &str, what: &str) -> Result<i64> {
 }
 
 /// `assertPageRevision`: the page (deleted or not) must be at the revision the caller expects.
+/// A `listPages` time bound as Postgres reads `$1::text::timestamptz`: a date, or a time with `T` or a space, with `Z` or an
+/// offset (`+05:30`, `-0800`, `+02`). What it cannot read is refused with the datetime-input code 22007, which the
+/// operation layer answers as `invalid_params`.
+fn parse_list_bound(text: &str) -> Result<i64> {
+    let full = if text.len() == 10 {
+        format!("{text}T00:00:00Z")
+    } else {
+        text.to_string()
+    };
+    crate::persistence::projection_queue::parse_timestamptz(&full, "listPages bound").map_err(|_| {
+        StoreError::new(
+            "22007",
+            format!("invalid input syntax for type timestamp with time zone: \"{text}\""),
+        )
+    })
+}
+
 fn assert_revision(existing: Option<&PageRecord>, options: &PutPageOptions) -> Result<()> {
     if let Some(Some(revision)) = &options.expected_revision
         && !crate::env::is_uuid(revision)
@@ -1728,6 +1745,19 @@ impl Store {
             let _ = self.write(|tx| next_id(tx, NEXT_PAGE_ID).map(|_| ()));
         }
     }
+        // Postgres refuses NUL in text before it reads the value.
+        if let Some(k) = &filters.updated_after_keyset {
+            crate::links::no_nul(
+                "listPages",
+                &[
+                    ("updatedAfterKeyset.updatedAt", &k.updated_at),
+                    ("updatedAfterKeyset.slug", &k.slug),
+                ],
+            )?;
+        }
+        if let Some(d) = &filters.updated_after {
+            crate::links::no_nul("listPages", &[("updated_after", d)])?;
+        }
 
     /// `listPages(filters)`. Sorted by `updated_at` with no type, tag or slug filter it walks the
     /// updated-order lookup (`keyed_index.rs`); otherwise it scans every page.
@@ -1735,14 +1765,14 @@ impl Store {
         let limit = filters.limit.filter(|l| *l > 0).unwrap_or(100);
         let offset = filters.offset.unwrap_or(0);
         let after = match &filters.updated_after_keyset {
-            Some(k) => Some((
-                parse_date(&k.updated_at, "updatedAfterKeyset.updatedAt")?,
-                Some(k.slug.clone()),
-            )),
+            Some(k) => Some((parse_list_bound(&k.updated_at)?, Some(k.slug.clone()))),
             None => filters
+        // An empty type or tag filter filters nothing, as the SQL engines' `if (filters.type)` reads it.
+        let page_type = filters.page_type.as_ref().filter(|t| !t.is_empty());
+        let tag = filters.tag.as_ref().filter(|t| !t.is_empty());
                 .updated_after
                 .as_deref()
-                .map(|d| parse_date(d, "updated_after"))
+                .map(parse_list_bound)
                 .transpose()?
                 .map(|t| (t, None)),
         };
@@ -1762,8 +1792,8 @@ impl Store {
         let read = self.read()?;
         let matches = |p: &PageRecord| -> Result<bool> {
             Ok((filters.include_deleted || p.deleted_at_us.is_none())
-                && filters.page_type.as_ref().is_none_or(|t| &p.page_type == t)
-                && filters.tag.as_ref().is_none_or(|t| p.tags.contains(t))
+                && page_type.is_none_or(|t| &p.page_type == t)
+                && tag.is_none_or(|t| p.tags.contains(t))
                 && sources
                     .as_ref()
                     .is_none_or(|s| s.contains(p.source_id.as_str()))
@@ -1803,8 +1833,8 @@ impl Store {
         // comparison tests check it against this member's own scan, sort and slice below.
         if by_updated
             && !crate::keyed_index::full_scan()
-            && filters.page_type.is_none()
-            && filters.tag.is_none()
+            && page_type.is_none()
+            && tag.is_none()
             && filters.slug_prefix.is_none()
             && excluded.is_empty()
             && filters.slug_after.is_none()
