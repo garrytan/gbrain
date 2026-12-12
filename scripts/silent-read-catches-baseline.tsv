@@ -81,7 +81,6 @@ src/commands/doctor/checks/access-lineage.ts#audienceMembers	capability_refusal_
 src/commands/doctor/checks/access-lineage.ts#rawOnlyRules	capability_refusal_swallowed	1
 src/commands/doctor/checks/access-pages-read-by-nobody.ts#verdict	capability_refusal_swallowed	1
 src/commands/doctor/checks/agent-session-facts.ts#agentSessionFactsCheck	capability_refusal_swallowed	1
-src/commands/doctor/checks/atom-fence-rows.ts#atomFenceRowsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/atom-retirements.ts#atomRetirementsRestorableCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/attest-read-access.ts#attestReadVerdict	capability_refusal_swallowed	1
 src/commands/doctor/checks/behavior-changes.ts#checkBehaviorChanges	catch_empty	1
@@ -259,7 +258,6 @@ src/commands/doctor/checks/projection-readiness.ts#checkProjectionReadiness	prom
 src/commands/doctor/checks/projection-readiness.ts#runProjectionResident	catch_empty	1
 src/commands/doctor/checks/provenance-stamp-drift.ts#runProvenanceStampDrift	capability_refusal_swallowed	1
 src/commands/doctor/checks/purge-mirror.ts#checkPurgeMirror	capability_refusal_swallowed	1
-src/commands/doctor/checks/purged-page-facts.ts#purgedPageFactsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/queue-assets.ts#runImageAssets	capability_refusal_swallowed	1
 src/commands/doctor/checks/queue-assets.ts#runImageAssets	catch_empty	2
 src/commands/doctor/checks/queue-assets.ts#runQueueHealth	capability_refusal_swallowed	1
@@ -304,7 +302,6 @@ src/commands/doctor/checks/transcript-secrets.ts#transcriptSecretExposureCheck	c
 src/commands/doctor/checks/trust-release-unpreviewed.ts#runTrustReleaseUnpreviewed	capability_refusal_swallowed	1
 src/commands/doctor/checks/trust-sources-unclaimed.ts#runTrustSourcesUnclaimed	capability_refusal_swallowed	1
 src/commands/doctor/checks/unbound-source.ts#checkUnboundSource	capability_refusal_swallowed	1
-src/commands/doctor/checks/uncommitted-sync-deletions.ts#runUncommittedSyncDeletions	capability_refusal_swallowed	1
 src/commands/doctor/checks/unindexed-files.ts#runUnindexedFiles	capability_refusal_swallowed	1
 src/commands/doctor/checks/unwithdrawn-facts.ts#unwithdrawnFactsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/upgrade-health.ts#checkSelfUpgradeHealth	catch_empty	1
@@ -966,8 +963,6 @@ src/core/cycle/transcript-discovery.ts#listTextFiles>walk	catch_empty	1
 src/core/db-lock.ts#buildTenantLockId	capability_refusal_swallowed	1
 src/core/db-repair-receipts.ts#readReceipts	catch_empty	1
 src/core/db.ts#endPoolBounded	promise_catch_empty	1
-src/core/destructive-guard.ts#assessDestructiveImpact	capability_refusal_swallowed	1
-src/core/destructive-guard.ts#clientsReferencingSource	capability_refusal_swallowed	2
 src/core/destructive-guard.ts#purgeExpiredSources	catch_empty	1
 src/core/disk-walk.ts#walkBrainRepo>recurse	catch_empty	1
 src/core/doctor-remote.ts#runUpgradeDriftCheck	catch_empty	1
@@ -1630,7 +1625,6 @@ src/core/repair/captured-facts.ts#codexSessionIds>walk	catch_empty	1
 src/core/repair/captured-facts.ts#harnessSessionIds	catch_empty	1
 src/core/repair/captured-facts.ts#plan	promise_catch_empty	1
 src/core/repair/captured-facts.ts#plan>emptyHash	promise_catch_empty	1
-src/core/repair/core.ts#resolveRepairScope	capability_refusal_swallowed	1
 src/core/repair/core.ts#resolveRepairScope	promise_catch_empty	1
 src/core/repair/failed-writes.ts#previewTimeoutRefusal	promise_catch_empty	1
 src/core/repair/fences.ts#settings	promise_catch_empty	1

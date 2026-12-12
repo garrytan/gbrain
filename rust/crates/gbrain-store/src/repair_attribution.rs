@@ -13,12 +13,14 @@
 use crate::Store;
 use crate::cli_reads::pg_text::fm_text;
 use crate::error::{Result, StoreError};
-use crate::facts::{read_fact, source_rows};
+use crate::facts::{read_fact, source_rows, store_fact_attribution};
 use crate::journal::RequestRecord;
 use crate::kv::KvRead;
-use crate::pages::all_pages;
+use crate::pages::{PageRecord, all_pages, read_page_by_id};
 use crate::persistence::all_requests;
 use crate::trust::tier_reads::all_versions;
+use crate::write_receipt::ActorColumns;
+use crate::{keys, put_json};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,12 +86,39 @@ fn checked_table(table: &str) -> Result<&str> {
     }
 }
 
-/// Each `table` row of the scope with no attribution, with how many committed requests prove it.
-fn unfilled_rows(
-    read: &dyn KvRead,
-    table: &str,
-    source_ids: &[String],
-) -> Result<Vec<(u64, usize)>> {
+/// A committed request that proves a row: its journal id, principal and (for a fact) the request's source and slug.
+#[derive(Clone)]
+struct Proof {
+    request: String,
+    kind: String,
+    principal: String,
+    source_id: String,
+    slug: String,
+}
+
+impl Proof {
+    fn of(r: &RequestRecord) -> Self {
+        Self {
+            request: r.id.clone(),
+            kind: r.principal_kind.clone(),
+            principal: r.principal_id.clone(),
+            source_id: r.source_id.clone(),
+            slug: r.slug.clone(),
+        }
+    }
+}
+
+/// One `table` row of the scope with no attribution: its id, the source and slug a proof names it under, and the
+/// committed requests that prove it.
+struct Entry {
+    id: u64,
+    source_id: String,
+    slug: String,
+    proofs: Vec<Proof>,
+}
+
+/// Each `table` row of the scope with no attribution, with the committed requests that prove it.
+fn unfilled_entries(read: &dyn KvRead, table: &str, source_ids: &[String]) -> Result<Vec<Entry>> {
     let scope: BTreeSet<&str> = source_ids.iter().map(String::as_str).collect();
     let committed: Vec<RequestRecord> = all_requests(read)?
         .into_iter()
@@ -97,42 +126,53 @@ fn unfilled_rows(
         .collect();
     let mut out = Vec::new();
     if table == "facts" {
-        let mut proofs: BTreeMap<(String, u64), usize> = BTreeMap::new();
+        let mut proofs: BTreeMap<(String, u64), Vec<Proof>> = BTreeMap::new();
         for r in &committed {
             if r.operation == "remember"
                 && status_in(r, &FACT_STATUSES)
                 && let Some(id) = fact_id(r)
             {
-                *proofs.entry((r.source_id.clone(), id)).or_default() += 1;
+                proofs
+                    .entry((r.source_id.clone(), id))
+                    .or_default()
+                    .push(Proof::of(r));
             }
         }
         for source in &scope {
             for f in source_rows(read, source)? {
                 if f.receipt.write_request_id.is_none() && f.receipt.write_principal_kind.is_none()
                 {
-                    let n = proofs
+                    let proofs = proofs
                         .get(&(f.source_id.clone(), f.id))
-                        .copied()
-                        .unwrap_or(0);
-                    out.push((f.id, n));
+                        .cloned()
+                        .unwrap_or_default();
+                    out.push(Entry {
+                        id: f.id,
+                        source_id: f.source_id.clone(),
+                        slug: String::new(),
+                        proofs,
+                    });
                 }
             }
         }
         return Ok(out);
     }
-    let mut proofs: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut proofs: BTreeMap<(String, String), Vec<&RequestRecord>> = BTreeMap::new();
     for r in &committed {
         if let Some(revision) = outcome_text(r, "revision")
             && mutated_page(read, r)?
         {
-            *proofs.entry((r.source_id.clone(), revision)).or_default() += 1;
+            proofs
+                .entry((r.source_id.clone(), revision))
+                .or_default()
+                .push(r);
         }
     }
-    let proven = |source: &str, revision: &str| {
+    let proven = |source: &str, revision: &str| -> Vec<Proof> {
         proofs
             .get(&(source.to_string(), revision.to_string()))
-            .copied()
-            .unwrap_or(0)
+            .map(|rs| rs.iter().map(|r| Proof::of(r)).collect())
+            .unwrap_or_default()
     };
     let pages = all_pages(read)?;
     if table == "pages" {
@@ -142,26 +182,68 @@ fn unfilled_rows(
         {
             let receipt = &p.revision_receipt;
             if receipt.request_id.is_none() && receipt.principal_kind.is_none() {
-                out.push((p.id, proven(&p.source_id, &p.knowledge_revision)));
+                out.push(Entry {
+                    id: p.id,
+                    source_id: p.source_id.clone(),
+                    slug: p.slug.clone(),
+                    proofs: proven(&p.source_id, &p.knowledge_revision),
+                });
             }
         }
         return Ok(out);
     }
-    let page_source: BTreeMap<u64, &str> = pages
+    let page_of: BTreeMap<u64, &PageRecord> = pages
         .iter()
         .filter(|p| scope.contains(p.source_id.as_str()))
-        .map(|p| (p.id, p.source_id.as_str()))
+        .map(|p| (p.id, p))
         .collect();
     for v in all_versions(read)? {
-        let Some(source) = page_source.get(&v.page_id) else {
+        let Some(page) = page_of.get(&v.page_id) else {
             continue;
         };
         let written = &v.receipt.written;
         if written.request_id.is_none() && written.principal_kind.is_none() {
-            out.push((v.id, proven(source, &v.knowledge_revision)));
+            out.push(Entry {
+                id: v.id,
+                source_id: page.source_id.clone(),
+                slug: page.slug.clone(),
+                proofs: proven(&page.source_id, &v.knowledge_revision),
+            });
         }
     }
     Ok(out)
+}
+
+/// Each unfilled `table` row of the scope with how many committed requests prove it.
+fn unfilled_rows(
+    read: &dyn KvRead,
+    table: &str,
+    source_ids: &[String],
+) -> Result<Vec<(u64, usize)>> {
+    Ok(unfilled_entries(read, table, source_ids)?
+        .into_iter()
+        .map(|e| (e.id, e.proofs.len()))
+        .collect())
+}
+
+/// The unfilled rows of ids `first` to `last` that exactly one committed request proves, by id, each with the proof.
+fn proven_in_range(
+    read: &dyn KvRead,
+    table: &str,
+    source_ids: &[String],
+    first: i64,
+    last: i64,
+) -> Result<Vec<(Entry, Proof)>> {
+    let mut rows: Vec<(Entry, Proof)> = unfilled_entries(read, table, source_ids)?
+        .into_iter()
+        .filter(|e| i64::try_from(e.id).is_ok_and(|id| first <= id && id <= last))
+        .filter_map(|mut e| match e.proofs.len() {
+            1 => e.proofs.pop().map(|proof| (e, proof)),
+            _ => None,
+        })
+        .collect();
+    rows.sort_by_key(|(e, _)| e.id);
+    Ok(rows)
 }
 
 impl Store {
@@ -189,5 +271,90 @@ impl Store {
         let table = checked_table(table)?;
         let read = self.read()?;
         Ok(json!(unfilled_rows(&*read, table, source_ids)?.len()))
+    }
+
+    /// `listProvenAttributionBatch(table, sourceIds, first, last)`: `{ source_id, slug }` of each unfilled `table` row of
+    /// ids `first` to `last` that exactly one committed request proves, by row id. A fact is named by the request's
+    /// source and slug, a page or version row by its page's.
+    pub fn list_proven_attribution_batch(
+        &self,
+        table: &str,
+        source_ids: &[String],
+        first: i64,
+        last: i64,
+    ) -> Result<Value> {
+        let table = checked_table(table)?;
+        let read = self.read()?;
+        let rows = proven_in_range(&*read, table, source_ids, first, last)?;
+        Ok(Value::Array(
+            rows.into_iter()
+                .map(|(e, proof)| {
+                    if table == "facts" {
+                        json!({ "source_id": proof.source_id, "slug": proof.slug })
+                    } else {
+                        json!({ "source_id": e.source_id, "slug": e.slug })
+                    }
+                })
+                .collect(),
+        ))
+    }
+
+    /// `fillProvenAttribution(table, sourceIds, first, last)`: sets the attribution of each row
+    /// [`Store::list_proven_attribution_batch`] names from the request that proves it, only while it is still unset;
+    /// the ids filled, ascending. Nothing else on the row changes.
+    pub fn fill_proven_attribution(
+        &self,
+        table: &str,
+        source_ids: &[String],
+        first: i64,
+        last: i64,
+    ) -> Result<Value> {
+        let table = checked_table(table)?;
+        self.write(|tx| {
+            let rows = proven_in_range(&*tx, table, source_ids, first, last)?;
+            let mut filled = Vec::new();
+            for (entry, proof) in rows {
+                let actor = ActorColumns {
+                    request_id: Some(proof.request),
+                    principal_kind: Some(proof.kind),
+                    principal_id: Some(proof.principal),
+                };
+                let stored = match table {
+                    "pages" => match read_page_by_id(&*tx, entry.id)? {
+                        Some(mut page) => {
+                            page.revision_receipt = actor;
+                            put_json(tx, &keys::page(&page.source_id, &page.slug), &page)?;
+                            true
+                        }
+                        None => false,
+                    },
+                    "page_versions" => match all_versions(&*tx)?
+                        .into_iter()
+                        .find(|v| v.id == entry.id)
+                    {
+                        Some(mut version) => {
+                            version.receipt.written = actor;
+                            put_json(tx, &keys::version(version.page_id, version.id), &version)?;
+                            true
+                        }
+                        None => false,
+                    },
+                    _ => match read_fact(&*tx, entry.id)? {
+                        Some(mut fact) => {
+                            fact.receipt.write_request_id = actor.request_id;
+                            fact.receipt.write_principal_kind = actor.principal_kind;
+                            fact.receipt.write_principal_id = actor.principal_id;
+                            store_fact_attribution(tx, &fact)?;
+                            true
+                        }
+                        None => false,
+                    },
+                };
+                if stored {
+                    filled.push(entry.id);
+                }
+            }
+            Ok(json!(filled))
+        })
     }
 }

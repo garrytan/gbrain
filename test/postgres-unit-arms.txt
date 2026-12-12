@@ -331,6 +331,11 @@ test/engine-parity/part7b-71a.test.ts
 test/engine-parity/part7b-71b.test.ts
 test/engine-parity/part7b-72-a.test.ts
 test/engine-parity/part7b-72-b.test.ts
+test/engine-parity/part7b-7375-f.test.ts
+test/engine-parity/part7b-7375-p.test.ts
+test/engine-parity/part7b-7375-r.test.ts
+test/engine-parity/part7b-7375-s.test.ts
+test/engine-parity/part7b-7375-t.test.ts
 test/engine-parity/part7b-74-a1.test.ts
 test/engine-parity/part7b-74-a2.test.ts
 test/engine-parity/part7b-74-b.test.ts
@@ -821,6 +826,9 @@ test/pages-source-created-idx-7379.test.ts
 test/pages-status-7179.test.ts
 test/parallel-projection-drain-9192.test.ts
 test/part6-source-lock-invariant.test.ts
+test/part7b-7375-f-bounded-scan.test.ts
+test/part7b-7375-s-bounded-count.test.ts
+test/part7b-7375-s-sql-scans.test.ts
 test/part7b-74-a2-doctor-deadline.test.ts
 test/pathological/a-36-facts-batch-partial-refusal.test.ts
 test/pathological/a-42-atom-dot-led-slug.test.ts
