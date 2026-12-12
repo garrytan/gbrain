@@ -3,12 +3,13 @@ import { opError, type OperationContext } from '../ops/contract.ts';
 import { readFix, scopeDeniedError } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { policyFix } from './fixes.ts';
-import { sourceScopeOpts } from '../ops/context.ts';
+import { readerSourceIds, sourceScopeOpts } from '../ops/context.ts';
 import { hasScope } from '../scope.ts';
 import { boundMemberNotLive } from '../access/caller.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, currentCallerAccess } from '../search/private-visibility.ts';
+import { PREVIEW_READER_PRINCIPAL, previewReadsSkills } from './read-policy.ts';
 import { currentVerifiedLocalWriter } from '../persistence/identity.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
@@ -40,6 +41,10 @@ export function skillPrincipal(ctx: OperationContext): string {
   throw opError('permission_denied', 'A verified principal is required for shared skills.',
     'Connect through an authenticated MCP client (OAuth client or access token), or use the gbrain CLI on the brain host; shared skills apply per-principal grants, so anonymous connections are refused.');
 }
+/** The principal a catalog read matches audiences against: a --as preview reads as a bare reader, everything else as its own principal. */
+export function skillReadPrincipal(ctx: OperationContext): string {
+  return previewReadsSkills(ctx) ? PREVIEW_READER_PRINCIPAL : skillPrincipal(ctx);
+}
 function intersect(original: string[], live: string[]): string[] { return original.filter(v => live.includes(v)); }
 
 async function remoteCallerSpeaksAsLiveOwner(
@@ -57,15 +62,21 @@ async function remoteCallerSpeaksAsLiveOwner(
   return liveOwner !== null && liveOwner.id === owner;
 }
 
+/** A --as preview of the brain owner (no actor, no audience narrowing, no slug fence) reads owner-only sources as the owner's key does. */
+function previewSpeaksAsOwner(ctx: OperationContext): boolean {
+  const access = currentCallerAccess();
+  return access.owner && !access.actor && access.audience === null && ctx.viaSubagent !== true && ctx.allowedSlugPrefixes == null;
+}
+
 async function filterOwnerOnlySkillSources(
   ctx: OperationContext,
   sourceIds: string[] | null,
   callerMemberId: string | null,
   slugFenced: boolean,
 ): Promise<string[] | null> {
-  if (ctx.remote === false) return sourceIds;
+  if (!appliesHiddenCitationPolicy(ctx)) return sourceIds;
   if (sourceIds !== null && sourceIds.length === 0) return sourceIds;
-  if (await remoteCallerSpeaksAsLiveOwner(ctx, callerMemberId, slugFenced)) return sourceIds;
+  if (previewReadsSkills(ctx) ? previewSpeaksAsOwner(ctx) : await remoteCallerSpeaksAsLiveOwner(ctx, callerMemberId, slugFenced)) return sourceIds;
   // The typed routing read (id, archived, config) carries the owner-only test, so a Rust brain answers it too.
   const rows = (await ctx.engine.listSourceRoutingRows()).filter(r => !r.archived)
     .map(r => ({ id: r.id, owner_only: isOwnerOnlySourceConfig(r.config) }));
@@ -76,6 +87,11 @@ async function filterOwnerOnlySkillSources(
 }
 
 export async function authorizeSkillRead(ctx: OperationContext, operation: string): Promise<OperationContext> {
+  if (previewReadsSkills(ctx)) {
+    // A --as preview carries no credential: it reads the member's floor, minus the owner-only sources a non-owner never reads.
+    const ids = (await filterOwnerOnlySkillSources(ctx, readerSourceIds(ctx) ?? [], null, false)) ?? [];
+    return { ...ctx, sourceId: ids[0] ?? '__denied__', ...(ids.length > 1 ? { localFederatedSourceIds: ids } : {}) };
+  }
   if (ctx.remote === false) return ctx;
   const auth = ctx.auth;
   const verified = currentVerifiedLocalWriter();
@@ -272,8 +288,18 @@ export async function setSharedSkillPolicy(ctx: OperationContext, sourceId: stri
   });
 }
 
+/** The read-side capability check: a --as preview cannot know the member key's skill_publisher grant, so it is refused as a key without one is. */
+export function assertSkillReadCapability(ctx: OperationContext, capability: 'skill_editor' | 'skill_publisher', operation: string): void {
+  if (previewReadsSkills(ctx)) {
+    throw scopeDeniedError({ op: operation, required: [capability, capability === 'skill_publisher' ? 'admin' : 'write'], auth: undefined,
+      transport: 'http', legacy_error: 'permission_denied',
+      message: `This operation requires explicit ${capability} authority and an operation grant.` });
+  }
+  assertSkillCapability(ctx, capability, operation);
+}
+
 export async function getSharedSkillPolicy(ctx: OperationContext, sourceId: string) {
-  assertSkillCapability(ctx, 'skill_publisher', 'get_skill_policy');
+  assertSkillReadCapability(ctx, 'skill_publisher', 'get_skill_policy');
   const active = await authorizeSkillRead(ctx, 'get_skill_policy');
   const scope = sourceScopeOpts(active);
   if (scope.sourceIds ? !scope.sourceIds.includes(sourceId) : scope.sourceId && scope.sourceId !== sourceId) {

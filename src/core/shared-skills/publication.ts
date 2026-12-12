@@ -8,6 +8,7 @@ import { hostFix, readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { catalogFix, policyFix, skillHeadFix } from './fixes.ts';
 import { enforceClientSlugFence, enforceSubagentSlugFence } from '../ops/context.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { authorizeStoredRequest, authorizeWrite, submissionAuthority } from '../persistence/authority.ts';
 import { admitWrite, admitWriteInTransaction, assertReplayIntent, completeWrite, getWriteRequest, intentDigest, type WriteAdmission } from '../persistence/journal.ts';
 import { initializeLocalPersistence, pageMutationSource, requestPrincipalForContext } from '../persistence/page-mutations.ts';
@@ -375,8 +376,8 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
   const replacement = new Map(proposals.flatMap(p => p.files).filter(f => f.path.startsWith('skills/conventions/')).map(f => [f.path, f]));
   const rebuiltDependents = current.filter(head => dependents.includes(head.name) && !head.deleted)
     .map(head => ({ name: head.name, metadata: head.metadata, files: reachableAfterReplacement(head.name, head.files, replacement) }));
-  refuseDependentWidening(sourceId, rebuiltDependents, current, ctx.remote === false);
-  await refuseHiddenExposure(ctx.engine, sourceId, source.incarnation, packId, inventory, proposals, rebuiltDependents, current, policy.policy.audiences, ctx.remote === false);
+  refuseDependentWidening(sourceId, rebuiltDependents, current, !appliesHiddenCitationPolicy(ctx));
+  await refuseHiddenExposure(ctx.engine, sourceId, source.incarnation, packId, inventory, proposals, rebuiltDependents, current, policy.policy.audiences, !appliesHiddenCitationPolicy(ctx));
   const manifestBytes = canonicalRead(root, 'skillpack.json');
   if (!pack && manifestBytes && (!adoption || adoption.mode === 'proposal')) {
     throw opError('approval_required', 'An unadopted skillpack already exists on disk. A trusted host must adopt its complete reviewed inventory before individual skill publication.',
@@ -434,7 +435,7 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
   const rebuiltPaths = new Map(rebuiltDependents.map(entry => [entry.name, entry.files.map(file => file.path)]));
   refuseNewCaseCollisions(sourceId, inventoryPaths, ['skillpack.json', ...Object.keys(extraFiles), ...allProposedFiles.map(file => file.path),
     ...inventory.filter(entry => !proposals.some(p => p.name === entry.name))
-      .flatMap(entry => rebuiltPaths.get(entry.name) ?? entry.files.map(file => file.path))], ctx.remote === false);
+      .flatMap(entry => rebuiltPaths.get(entry.name) ?? entry.files.map(file => file.path))], !appliesHiddenCitationPolicy(ctx));
   const touched = new Set([...allProposedFiles.map(f => f.path), ...current.filter(r => affected.some(p => p.name === r.name)).flatMap(r => r.files.map(f => f.path)), ...Object.keys(extraFiles)]);
   for (const [path, expectedHash] of Object.entries(adoption?.expected_hashes ?? {})) {
     if (path !== 'skillpack.json') skillPath(path);

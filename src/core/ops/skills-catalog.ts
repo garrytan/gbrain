@@ -9,9 +9,10 @@
 import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { hostFix, invalidParam } from './op-fix.ts';
-import { readerSourceScope, sourceScopeOpts } from './context.ts';
+import { federatedSearchScope, readerSourceScope, sourceScopeOpts } from './context.ts';
 import { sortSourcesById, sourceRecordsRawConfig } from '../source-rows.ts';
 import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
+import { previewReadsSkills, skillReadTransport } from '../shared-skills/read-policy.ts';
 import {
   LIST_SKILLS_DESCRIPTION,
   GET_SKILL_DESCRIPTION,
@@ -280,7 +281,7 @@ const advisor: Operation = {
     if (appliesHiddenCitationPolicy(ctx)) {
       // F7: on by default for the owner's stdio pipe; opt-in over HTTP.
       const { readPublishGate } = await import('../../mcp/publish-gates.ts');
-      const enabled = await readPublishGate(ctx.engine, ctx.config, 'mcp.publish_advisor', ctx.remote === false ? 'http' : ctx.transport); // a --as member reads over HTTP
+      const enabled = await readPublishGate(ctx.engine, ctx.config, 'mcp.publish_advisor', skillReadTransport(ctx)); // a --as member reads over HTTP
       if (!enabled) {
         // Same k=v detail grammar as assertPublishEnabled (WP1): honest
         // catalogs hide this op at list time; the throw is the backstop.
@@ -301,7 +302,8 @@ const advisor: Operation = {
     // Over MCP there is no agent workspace on the server side: remote=true makes
     // runAdvisor drop workspace-dependent collectors (A1). The op never writes
     // history or nag state — it is strictly read-only.
-    const scope = readerSourceScope(ctx);
+    // The trusted local caller and a remote grant keep their own scope; only a --as preview reads the member's floor.
+    const scope = previewReadsSkills(ctx) ? federatedSearchScope(ctx) : sourceScopeOpts(ctx);
     const allowedSources = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : undefined);
     const report = await runAdvisor({
       engine: ctx.engine,

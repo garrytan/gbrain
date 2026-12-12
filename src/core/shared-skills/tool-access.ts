@@ -3,11 +3,18 @@ import { enforceBoundClientOpAllowList } from '../ops/context.ts';
 import { operationScopesAllowed } from '../scope.ts';
 import { currentVerifiedLocalWriter } from '../persistence/identity.ts';
 import { allowedOpNames, grantedCompatOpsForAuth } from '../../mcp/surface.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
+import { previewOpCallable, previewReadsSkills, skillReadTransport } from './read-policy.ts';
 import { disabledOpsForPublishGates } from '../../mcp/publish-gates.ts';
 
 export async function sharedSkillToolAccess(ctx: OperationContext): Promise<string[]> {
   const { operations } = await import('../operations.ts');
-  if (ctx.remote === false) return operations.map(op => op.name).sort();
+  if (!appliesHiddenCitationPolicy(ctx)) return operations.map(op => op.name).sort();
+  if (previewReadsSkills(ctx)) {
+    // A --as preview holds no credential, so it lists what a read-scope key on the full surface with no operation grant can call.
+    const gated = await disabledOpsForPublishGates(ctx.engine, ctx.config, { transport: skillReadTransport(ctx) });
+    return operations.filter(op => previewOpCallable(op, gated)).map(op => op.name).sort();
+  }
   const scopes = ctx.auth?.scopes ?? currentVerifiedLocalWriter()?.grant.scopes ?? [];
   const grant = ctx.auth?.allowedOperations ?? currentVerifiedLocalWriter()?.grant.operations;
   const effectiveSurface = ctx.auth?.effectiveSurface ?? ctx.stdioSurface?.surface ?? 'full';

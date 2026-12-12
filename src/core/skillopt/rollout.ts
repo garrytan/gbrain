@@ -27,6 +27,7 @@ import type { BrainEngine } from '../engine.ts';
 import { SKILLOPT_PURPOSE, type BenchmarkTask, type Trajectory } from './types.ts';
 import { sharedSkillToolAccess } from '../shared-skills/tool-access.ts';
 import { authorizeSkillRead } from '../shared-skills/policy.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { parseSkillFrontmatter } from '../skill-frontmatter.ts';
 
 /** An op a rollout may call: it exists, is not mutating and is not local-only. */
@@ -227,7 +228,7 @@ function buildReadOnlyToolRegistry(ctx: OperationContext, offered: ReadonlySet<s
       execute: async (input: unknown) => {
         let active = ctx;
         try {
-          if (original?.remote !== false && original) active = await authorizeSkillRead(original, op.name);
+          if (original && appliesHiddenCitationPolicy(original)) active = await authorizeSkillRead(original, op.name);
           const params = normalizeOptionalParams(op, (input as Record<string, unknown>) ?? {});
           const failure = findInvalidParam(op, params);
           if (failure) throw schemaInvalidParams(op, failure, { remote: true }, params);

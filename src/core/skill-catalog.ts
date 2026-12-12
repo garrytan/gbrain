@@ -57,6 +57,8 @@ import { operationScopesAllowed } from './scope.ts';
 import { currentVerifiedLocalWriter } from './persistence/identity.ts';
 import { disabledOpsForPublishGates } from '../mcp/publish-gates.ts';
 import { filterOpsForSurface } from '../mcp/surface.ts';
+import { appliesHiddenCitationPolicy } from './search/private-visibility.ts';
+import { previewOpCallable, previewReadsSkills, skillReadTransport } from './shared-skills/read-policy.ts';
 import { operations, OperationError, opAllowedForBoundClient, type Operation, type OperationContext } from './operations.ts';
 import {
   SKILL_CATALOG_INSTRUCTIONS,
@@ -213,9 +215,9 @@ export function resolveSkillsDir(
   }
 
   const det =
-    ctx.remote === false ? autoDetectSkillsDirReadOnly() : autoDetectSkillsDir();
+    appliesHiddenCitationPolicy(ctx) ? autoDetectSkillsDir() : autoDetectSkillsDirReadOnly();
   if (!det.dir || !det.source) {
-    const hint = ctx.remote === false ? AUTO_DETECT_HINT_READ_ONLY : AUTO_DETECT_HINT;
+    const hint = appliesHiddenCitationPolicy(ctx) ? AUTO_DETECT_HINT : AUTO_DETECT_HINT_READ_ONLY;
     throw new OperationError(
       'storage_error',
       'No skills directory found on the server host.',
@@ -314,7 +316,8 @@ export function confineManifestPath(skillsDir: string, entry: ManifestEntry): st
 
 /** Can THIS caller call THIS op on THIS server? Local owns everything. */
 function opCallableByCaller(op: Operation, ctx: OperationContext, gateDisabled?: ReadonlySet<string>): boolean {
-  if (ctx.remote === false) return true; // local CLI — OS is the trust boundary
+  if (!appliesHiddenCitationPolicy(ctx)) return true; // local CLI — OS is the trust boundary
+  if (previewReadsSkills(ctx)) return previewOpCallable(op, gateDisabled); // a --as preview: the member key's floor
   if (op.localOnly) return false; // not reachable over a remote transport
   if (!opAllowedForBoundClient(ctx.auth, op)) return false;
   if (filterOpsForSurface([op], ctx.auth?.effectiveSurface ?? ctx.surfaceCeiling ?? 'full').length === 0) return false;
@@ -357,7 +360,9 @@ function availableBrainTools(ctx: OperationContext, gateDisabled?: ReadonlySet<s
 }
 
 export async function readSkillToolGates(ctx: OperationContext): Promise<ReadonlySet<string> | undefined> {
-  return ctx.remote === false ? undefined : disabledOpsForPublishGates(ctx.engine, ctx.config);
+  return appliesHiddenCitationPolicy(ctx)
+    ? disabledOpsForPublishGates(ctx.engine, ctx.config, previewReadsSkills(ctx) ? { transport: skillReadTransport(ctx) } : undefined)
+    : undefined;
 }
 
 function resolveSkillTools(
@@ -610,7 +615,7 @@ export function getSkillDetail(
  * drive both branches without an engine.
  */
 export function assertPublishEnabled(ctx: OperationContext, publishSkills: boolean): void {
-  if (ctx.remote === false) return;
+  if (!appliesHiddenCitationPolicy(ctx)) return;
   if (publishSkills) return;
   // Caller-facing wording + machine-readable detail (WP1). The k=v `detail`
   // grammar (`config_key=<key>`) is THE machine-parseable denial format —

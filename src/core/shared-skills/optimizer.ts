@@ -19,6 +19,7 @@ import { assessSkillSafetyDiff, describeSafetyFindings } from '../skillopt/safet
 import type { SkillOptOpts } from '../skillopt/types.ts';
 import type { RunSkillOptResult } from '../skillopt/orchestrator.ts';
 import { assertLegacySkillFilesystemWrite } from '../skillpack/writer-guard.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { getSharedSkill, getSharedSkillAsset } from './catalog.ts';
 import { normalizeSkillFiles, skillName, skillPath } from './manifest.ts';
 import { SHARED_SKILL_LIMITS, type StoredSkillRevision } from './model.ts';
@@ -185,7 +186,7 @@ export async function optimizeSharedSkill(opts: SkillOptOpts, run: (opts: SkillO
       willMutate: mutate, heldOutCount: heldOutPath ? loadHeldOut(heldOutPath).length : 0, skillName: opts.skillName });
     const result = await run({ ...opts, operationContext: ctx, sharedSkill: undefined, skillsDir: join(root, 'skills'), benchmarkPath, heldOutPath, noMutate: true });
     const response: RunSkillOptResult = { ...result, mutatedSkillFile: false, sharedOptimization: { proposal_id: proposalId },
-      ...(ctx.remote !== false ? { proposedPath: undefined } : {}) };
+      ...(appliesHiddenCitationPolicy(ctx) ? { proposedPath: undefined } : {}) };
     if (opts.dryRun || !mutate || result.outcome !== 'accepted' || result.finalText === skill.body) return response;
     lintCandidate(skill.body, result.finalText);
     const safety = assessSkillSafetyDiff(skill.body, result.finalText);
