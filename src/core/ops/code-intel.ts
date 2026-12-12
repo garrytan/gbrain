@@ -13,6 +13,7 @@ import { opError, type OperationError } from './contract.ts';
 import { routeCodeIntelScope, readPolicyOpts } from './context.ts';
 import { hostOnlyError } from './op-fix.ts';
 import { isValidSourceId } from '../source-id.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import type { WalkResult } from '../code-intel/recursive-walk.ts';
 import {
   CODE_CALLERS_DESCRIPTION,
@@ -131,7 +132,7 @@ const code_def: Operation = {
   scope: 'read',
   handler: async (ctx, p) => {
     const { findCodeDef } = await import('../../commands/code-def.ts');
-    const policy = await readPolicyOpts(ctx, ctx.remote === false ? {} : undefined);
+    const policy = await readPolicyOpts(ctx, !appliesHiddenCitationPolicy(ctx) ? {} : undefined);
     const defs = await findCodeDef(ctx.engine, p.symbol as string, {
       ...policy,
       limit: (p.limit as number) ?? 20,
@@ -158,7 +159,7 @@ const code_refs: Operation = {
   scope: 'read',
   handler: async (ctx, p) => {
     const { findCodeRefs } = await import('../../commands/code-refs.ts');
-    const policy = await readPolicyOpts(ctx, ctx.remote === false ? {} : undefined);
+    const policy = await readPolicyOpts(ctx, !appliesHiddenCitationPolicy(ctx) ? {} : undefined);
     const refs = await findCodeRefs(ctx.engine, p.symbol as string, {
       ...policy,
       limit: (p.limit as number) ?? 50,
@@ -346,7 +347,7 @@ export const codeIntelOperations: Operation[] = [
     localOnly: true,
     description: `${op.description} Temporarily available only to trusted local CLI callers; agent-facing code reads are suspended.`,
     handler: async (ctx, params) => {
-      if (ctx.remote !== false) throw codeReadRefusal(ctx, op, params);
+      if (appliesHiddenCitationPolicy(ctx)) throw codeReadRefusal(ctx, op, params);
       return op.handler(ctx, params);
     },
   })),
