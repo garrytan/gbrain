@@ -5,6 +5,13 @@
  * own key never reads. It now narrows to the member's floor (the federated sources the preview keeps).
  * Controls: the member's remote key (grant: team) packs no `default` core page; the trusted local caller packs both.
  * The personal source binding is written with SQL, so this covers the PGLite and Postgres arms.
+ *
+ * Two more repros of the same narrowing. (a) A remote caller with no source list (a floor token with its source grant omitted,
+ * or a stdio server bound to a member) has no grant to narrow by, yet its floor read already moved its source off a personal
+ * source bound to someone else, so the core block packed that member's `default` core page; it now drops it, as the preview
+ * does. (b) With `default` shared (nobody's personal source) and the caller's source set outside the floor
+ * (GBRAIN_SOURCE, a .gbrain-source file, or a source that is not federated), a --as preview of the member or of the owner
+ * dropped `default`'s core page where the remote key and the trusted local caller keep it; it now keeps it.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -22,6 +29,11 @@ import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { asCliCall, asText } from './helpers/as-cli.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const OWNER = 'owner-example';
 const MEMBER = 'bob-example';
@@ -77,5 +89,67 @@ for (const kind of testBackends()) {
         local: { defaultCore: true, teamCore: false },
       });
     }, 60_000);
+
+    const text2 = (out: unknown) => asText(out);
+    const floorToken = async (name: string, member: string): Promise<Caller> => {
+      const minted = await mintLegacyToken(engine, { name, scopes: ['read'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
+      return { token: '', clientId: name, principal: { kind: 'legacy_token', id: minted.id }, member: { id: member, groups: [] }, sourceId: 'default', scopes: ['read'], readsUnscoped: false, createdAt: Math.floor(Date.now() / 1000) + 60 } as unknown as Caller;
+    };
+    const floor = { sourceId: 'default', localFederatedSourceIds: ['default', TEAM] };
+    const remoteFloor = (auth: Caller) => dispatchToolCall(engine, 'context_pack', { ...params }, { remote: true, transport: 'http', auth, ...floor, takesHoldersAllowList: ['world'] } as never);
+    const stdio = (member: string) => dispatchToolCall(engine, 'context_pack', { ...params }, { remote: true, transport: 'stdio', stdioMember: member, ...floor, takesHoldersAllowList: ['world'] } as never);
+
+    test('(a) a remote caller with no source list, and a stdio server bound to the member, pack no core page of a source another member owns', async () => {
+      const seen = {
+        floorToken: view(text2(await remoteFloor(await floorToken('pack-core-floor', MEMBER)))),
+        stdioMember: view(text2(await stdio(MEMBER))),
+        stdioOwner: view(text2(await stdio(OWNER))),
+        local: view(text2(await dispatchToolCall(engine, 'context_pack', { ...params }, { remote: false, ...floor }))),
+      };
+      expect(seen).toEqual({
+        floorToken: { defaultCore: false, teamCore: true },
+        stdioMember: { defaultCore: false, teamCore: true },
+        stdioOwner: { defaultCore: true, teamCore: false },
+        local: { defaultCore: true, teamCore: false },
+      });
+    }, 60_000);
+
+    describe('(b) default shared, the caller\'s source set outside the floor', () => {
+      const dirs: string[] = [];
+      afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+      const pick: Array<[string, () => Promise<void>, () => Promise<void>, Record<string, string | undefined>, string?]> = [
+        ['GBRAIN_SOURCE', async () => {}, async () => {}, { GBRAIN_SOURCE: TEAM }],
+        ['.gbrain-source', async () => {}, async () => {}, { GBRAIN_SOURCE: undefined }, 'dotfile'],
+        ['a source that is not federated', async () => { await engine.executeRaw(`UPDATE sources SET config = '{"federated": false}'::jsonb WHERE id = $1`, [TEAM]); },
+          async () => { await engine.executeRaw(`UPDATE sources SET config = '{"federated": true}'::jsonb WHERE id = $1`, [TEAM]); }, { GBRAIN_SOURCE: TEAM }],
+      ];
+      for (const [label, arrange, restore, env, dotfile] of pick) {
+        test(`${label}: --as <member> and --as <owner> keep default's core page, as the remote key and the local CLI do`, async () => {
+          await engine.executeRaw(`DELETE FROM access_member_sources WHERE source_id = 'default'`);
+          __resetPrivateVisibilityCacheForTests();
+          const cwd = process.cwd();
+          let dir: string | undefined;
+          try {
+            await arrange();
+            if (dotfile) { dir = mkdtempSync(join(tmpdir(), 'gbrain-core-dot-')); dirs.push(dir); writeFileSync(join(dir, '.gbrain-source'), `${TEAM}\n`); process.chdir(dir); }
+            const as = (member: string) => withEnv(env, async () => view(text2(await asCliCall(engine, member, 'context_pack', { ...params }))));
+            const seen = {
+              asMember: await as(MEMBER),
+              asOwner: await as(OWNER),
+              remote: view(text2(await dispatchToolCall(engine, 'context_pack', { ...params }, { remote: true, transport: 'http', auth: await floorToken(`pack-core-b-${label}`, MEMBER), sourceId: TEAM, takesHoldersAllowList: ['world'] } as never))),
+              local: view(text2(await dispatchToolCall(engine, 'context_pack', { ...params }, { remote: false, sourceId: TEAM }))),
+            };
+            const both = { defaultCore: true, teamCore: true };
+            expect(seen).toEqual({ asMember: both, asOwner: both, remote: both, local: both });
+          } finally {
+            process.chdir(cwd);
+            await restore();
+            await bindMemberSource(engine, OTHER, 'default');
+            __resetPrivateVisibilityCacheForTests();
+          }
+        }, 60_000);
+      }
+    });
   });
 }
