@@ -10,6 +10,29 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.838.0] - 2026-12-12
+
+**Safe local-only checkout identity rebind on rebuilt containers and worktrees (`gbrain sync --rebind-checkout` and automatic rebind for read-only code sources).**
+
+**Eliminate the PGLite `pglite_busy` teardown race between an exiting stdio `gbrain serve` MCP server and post-session `gbrain transcripts archive run`.**
+
+- Fix a Postgres 16 planner flip in `projectionRebuildProgress` that switched per-job page probes onto `idx_pages_slug_trgm` after autovacuum cleared the GIN pending list, keeping search readiness checks on `pages_source_slug_key`.
+
+**Return relevant pages in context packs on code and topic brains, quiet noisy setup notices, and keep local repo excludes out of tracked .gitignore.**
+
+### Fixed
+- Managed `gbrain sync` from the trusted local CLI now automatically rebinds physical checkout ownership markers for persisted read-only `strategy: code` indexing sources when a container or worktree rebuild recreates the directory at the exact registered `local_path` with effective Git durability disabled, zero prior file or Git writes on that worktree, and verified `last_commit` ancestry.
+- Added explicit local-only `gbrain sync --rebind-checkout` for writable managed sources to re-stamp a recreated checkout at the same registered path after verifying worktree ownership, zero pending persistence requests or unsettled Git and withdrawal-mirror effects, pinned `HEAD` ancestry of every authored commit and source bookmark, and bounded streaming SHA-256 parity of uncommitted local file writes while failing closed on unverifiable multi-page, withdrawal-mirror, skill-bundle, or settled-failed local writes.
+- Remote, MCP, and non-CLI daemon sync callers (`sync_brain` with `remote !== false` or non-CLI drain holders such as `mcp` and `cycle`) never trigger automatic checkout rebind and are refused when `--rebind-checkout` is requested.
+
+- Unified stdio `gbrain serve` shutdown in `src/commands/serve.ts` and `src/mcp/server.ts` so `stdin` EOF drains in-flight RPCs, cancels the startup and idle maintenance sweeps, stops resident tickers in parallel, closes IPC sockets, and disconnects PGLite cleanly under one deadline instead of racing duplicate shutdown listeners or stacking a second stdout drain when the cleanup deadline fires.
+- Registered stdio `gbrain serve` as a `SIGTERM`/`SIGHUP`/`SIGPIPE` owner with `process-cleanup` so termination signals flush and release the PGLite kernel lock instead of exiting `143` mid-disconnect, added eager launch-PPID capture for boot-time parent death, and tightened the Linux parent-PID watchdog to 1s using `/proc/self/stat` (keeping 5s on the `ps` fallback).
+- Added an owner-verified `.gbrain-lock/closing` hint giving PGLite opens up to 6s while a server is actively closing (failing fast against a live non-closing server) plus bounded retry in `transcripts archive run` (`GBRAIN_SERVE_TEARDOWN_WAIT_MS`, default 15s) so post-session archiving waits cleanly for an exiting or orphaned `gbrain serve` while preserving lock mutual exclusion.
+
+- Fall back to scoped title, keyword, and matching source lookups when `context_pack` receives repository or topic names without an exact entity page, preserving private-page, quarantine, trust-floor, and safe-chunk checks.
+- Stop attaching stale-chunk and missing-takes onboarding notices to `context_pack` calls, and honor truthy `GBRAIN_NO_ONBOARD_NUDGE` values (`1`, `true`, `yes`, `on`) plus `GBRAIN_NON_INTERACTIVE=1` on stdio MCP sessions.
+- Record `.gbrain-source` in Git's local `info/exclude` file during `gbrain sources attach` across repositories, subdirectories, and linked worktrees instead of modifying tracked `.gitignore`, while skipping paths already ignored by `.gitignore`.
+
 ## [0.60.837.0] - 2026-12-11
 
 **Upgraded the offline skill resolver package to @gskills/core 1.1.1.**
