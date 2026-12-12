@@ -1,5 +1,4 @@
 import { hiddenSourceSlugs } from '../timeline-source-blocks.ts';
-import { previewReadsHeldRows, replyCannotRead, replyReadsAsMember } from './page-reply-policy.ts';
 import { preservePageHiddenContent } from './preserve-page-hidden-content.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
@@ -25,22 +24,22 @@ import { assertLargePageReplacement } from './large-page-guard.ts';
 import { applyInference } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
-import { committedBlob, committedPendingImport, headBlob, pendingImportRefusal, SYNC_HELD } from './pending-import.ts';
+import { committedBlob, committedPendingImport, headBlob, pendingImportRefusal } from './pending-import.ts';
 import { sourceCanonicalGit } from './git-door.ts';
 import { assertLfsTarget, ignoredTarget, isNeverFiledDerivedPage, isPrivacyClass, renderedPageForClass, strictPageClass } from './git-declared.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { isOpPageSlug } from '../ops/context.ts';
-import { shellQuote, type Action } from '../agent-output.ts';
+import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { contentRefusalError, PAGE_OVER_LIMIT_SUGGESTION, TAG_TOO_LONG_SUGGESTION, type ContentRefusal } from '../import-screen.ts';
 import { tagLengthHold } from '../tag-limit.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
 import { assertPageRevision, type PageSnapshot } from '../page-state/types.ts';
-import { GIT_HOLD_OP, gitHoldFingerprint, gitHoldFix, readGitHold } from './sync-holds.ts';
 import { clearDeletedPageHolds } from './sync-hold-delete.ts';
-import { hostOperatorFix, recordRoute } from './held-reads.ts';
-import { heldFileMessage, PAGE_CHANGED_DURING_PREPARATION_MESSAGE, sourceCheckoutMissingRefusal } from './verb-errors.ts';
+import { heldFileRefusal } from './held-file-refusal.ts';
+import { isPreviewReply, previewReadsHeldRows, replyCannotRead, replyReadsAsMember } from './page-reply-policy.ts';
+import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE, sourceCheckoutMissingRefusal } from './verb-errors.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { recordedPathFromFileUri, scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import { engineMutationPrecondition, parseMutationPrecondition } from './preconditions.ts';
@@ -485,7 +484,7 @@ async function segmentedFileMatches(engine: BrainEngine, slug: string, bytes: By
   return !!prefix?.length && await matches({ prefix, skip }, true) === true;
 }
 export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'worktree_id' | 'slug'> & Partial<Pick<WriteRequest, 'sequence' | 'source_incarnation' | 'intent'>> & { id?: string | number; operation?: string }, snapshot: PageSnapshot | null,
-  content: string | Uint8Array | StreamedFileContent | null, hostId?: string, options: { allowMissing?: boolean; deleting?: boolean; capture?: { path: string; hash: string }; activePack?: ParseOpts['activePack']; remote?: boolean;
+  content: string | Uint8Array | StreamedFileContent | null, hostId?: string, options: { allowMissing?: boolean; deleting?: boolean; capture?: { path: string; hash: string }; activePack?: ParseOpts['activePack']; remote?: boolean; redact?: boolean;
     /** #6368: a tombstone purge whose file matches these sync.exclude globs (relative to the source root) owns no file. */
     excludeTombstone?: { patterns: string[]; onExcluded: (path: string) => void };
     /** #7130: a new page's put_page/capture whose file target .gitignore excludes publishes database-only instead. */
@@ -501,6 +500,7 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     /** GST-5715 (Loop 3 #5): true when this publication touches companion pages in addition to row.slug (disables single-page fast-import). */
     multiPageTargets?: boolean } = {}): Promise<PreparedMutation['file']> {
   if (!row.worktree_id) return undefined;
+  options = { ...options, redact: options.remote === true || isPreviewReply(row) };
   // An in-memory canonical file over the 25 MiB push-scan cap is refused (only a page over the 24 MiB single-string
   // ceiling renders one). That page's file is streamed instead (restore_page of a page whose body was not read back,
   // large-file.ts), and the push gate scans a staged file over the cap in bounded windows (workspace-push.ts).
@@ -546,7 +546,7 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
       if (!existsSync(path) && await headBlob(root, path) === null) return undefined;
       content = null;
       options = { ...options, deleting: true };
-    } else await assertLfsTarget(engine, row, root, path, options.remote === true);
+    } else await assertLfsTarget(engine, row, root, path, options.redact === true);
   }
   // GST-2519: the live file check (liveFileDrift: no content) of a strict page declared git_ignored, whose path Git still
   // ignores, finds no file target, as its publication does; a page whose ignore rule is gone is still checked for its file.
@@ -649,7 +649,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (landed) return { path, root, content, expectedBeforeHash: beforeHash() };
     const expectedHeadPin = matches && before ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock }) : undefined;
     if (!matches && !staleCache) {
-      const held = await heldFileRefusal(engine, row, root, path, 'drift', options.remote === true);
+      const held = await heldFileRefusal(engine, row, root, path, 'drift', options.redact === true);
       if (held) throw held;
       // #6394: a page that never recorded its file reconciles against the file at its slug path only when adopted explicitly.
       const adopt = !snapshot.page.source_path && !snapshot.page.source_uri ? ['--adopt-slug-path'] : [];
@@ -683,45 +683,11 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     return { path, root, content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
-    throw await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true)
+    throw await heldFileRefusal(engine, row, root, path, 'occupied', options.redact === true)
       ?? new OperationError('source_changed', 'An unindexed file already occupies the canonical page path.', 'Import the file before replacing it.');
   }
   const newFileHeadPin = !before && content !== null && row.worktree_id ? await assertNewFileHeadFence(engine, { row, binding, root, path, clock: options.clock }) : undefined;
   return { path, root, content, expectedBeforeHash: before ? beforeHash() : null, ...(newFileHeadPin ? { expectedHeadPin: newFileHeadPin } : {}) };
-}
-
-/**
- * #5988: a drift or occupied-path refusal whose file sync holds names the hold
- * instead of reconciliation: the page stays read-only for put_page until the
- * file is repaired. Two point reads, only when the refusal already fires.
- */
-async function heldFileRefusal(engine: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'slug'>, root: string, path: string,
-  kind: 'drift' | 'occupied', remote: boolean): Promise<OperationError | null> {
-  const incarnation = await (await engine.refreshStore()).sourceIncarnation(row.source_id);
-  const source = incarnation === null ? null : { incarnation };
-  const hold = source ? await readGitHold(engine, row.source_id, source.incarnation, relative(root, path).split(sep).join('/')) : null;
-  if (!hold) return null;
-  const effect = kind === 'drift' ? `page ${row.slug} keeps its last good revision and` : `page ${row.slug} does not exist yet and its path`;
-  if (remote) {
-    // Remote callers get the code and the host operator's command, never the held path or key.
-    const error = opError('source_changed', heldFileMessage(kind, hold.code, { sourceId: row.source_id, incarnation: source!.incarnation }),
-      `Sync holds this page's canonical file in source ${row.source_id} (${hold.code}${hold.meta.reason ? `, ${hold.meta.reason}` : ''}) because gbrain cannot import it, `
-      + `so ${effect} is read-only for put_page until the brain host operator repairs the file; retrying this write refuses the same way. Relay the fix to the user, then submit the intended write with a new request_id. Neither copy was overwritten.`,
-      { fix: hostOperatorFix([{ source_id: row.source_id, route: recordRoute(hold) }], `The canonical file of page ${row.slug} is held (${hold.code}): only the brain host operator can inspect and repair it.`) });
-    if (kind === 'drift') error.detail = 'file_database_drift';
-    error.reason = SYNC_HELD;
-    return error;
-  }
-  const fix = gitHoldFix(hold);
-  const where = [hold.meta.line !== undefined ? `line ${hold.meta.line}` : '', hold.meta.key ? `key "${hold.meta.key}"` : ''].filter(Boolean).join(', ');
-  const error = opError('source_changed', heldFileMessage(kind, hold.code, { sourceId: row.source_id, incarnation: source!.incarnation }),
-    `Sync holds ${hold.path} in source ${row.source_id} (${hold.code}${hold.meta.reason ? `, ${hold.meta.reason}` : ''}${where ? ` at ${where}` : ''}) because gbrain cannot import it, `
-    + `so ${effect} is read-only for put_page until the file is repaired; retrying this write refuses the same way. `
-    + `Repair the file first (${shellQuote(fix.argv ?? [])}: ${fix.why}), then submit the intended write with a new request_id. Neither copy was overwritten. `
-    + `Hold row read: op ${GIT_HOLD_OP}, fingerprint ${gitHoldFingerprint(row.source_id, source!.incarnation, hold.path)}, held since ${hold.held_at}.`, { fix });
-  if (kind === 'drift') error.detail = 'file_database_drift';
-  error.reason = SYNC_HELD;
-  return error;
 }
 
 /**

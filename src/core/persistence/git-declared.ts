@@ -22,6 +22,7 @@
  *
  * Nothing here runs for a source without the flag or for an unbound write (a database-only source is its own class).
  */
+import { replyReadsAsMember } from './page-reply-policy.ts';
 import { promisify } from 'node:util';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -222,7 +223,7 @@ export async function assertNoPrivateCommit(tx: BrainEngine, row: WriteRequest, 
   binding: Pick<WorktreeBinding, 'canonical_git'> | null | undefined): Promise<void> {
   if (binding?.canonical_git !== true || !row.worktree_id || prepared.noop || !prepared.file || prepared.file.content === null || syncRow(row)) return;
   const privacy = await privacyClass(tx, row.source_id, renderedPageForClass(row.slug, prepared.file.content, snapshot));
-  if (privacy) throw privateCommitRefused(row, privacy, row.authority?.remote === true);
+  if (privacy) throw privateCommitRefused(row, privacy, replyReadsAsMember(row));
 }
 
 /**
@@ -249,7 +250,7 @@ export async function declareStrictPublication(tx: BrainEngine, row: WriteReques
   const reason = stored?.reason ?? null;
   const root = join(binding.local_path, binding.relative_path ?? '');
   const page = final.page;
-  const remote = row.authority?.remote === true;
+  const remote = replyReadsAsMember(row);
   if (prepared.file && prepared.file.content !== null) {
     const declared = await strictPageClass(tx, row.source_id, root, page, before?.page ?? null);
     if (isPrivacyClass(declared)) throw privateCommitRefused(row, declared, remote);
