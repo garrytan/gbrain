@@ -17,7 +17,10 @@ describe('what the CLI parity test does with a Rust run that did not answer', ()
   const refusal = (detail: string) => run(JSON.stringify({ code: 'engine_capability_missing', detail }), 1);
   const noEngine = run('', 1, 'Unknown engine type: "rust"');
   // `executeRaw` is a member the Rust engine does not serve; `getPage` is one it does.
-  const options = { setupSelectedRust: true, isUnsupportedMember: (member: string) => member === 'executeRaw' };
+  const options = {
+    setupSelectedRust: true, isUnsupportedMember: (member: string) => member === 'executeRaw', command: 'wanted --json',
+    unsupportedRefusals: [{ command: 'wanted --json', member: 'executeRaw', reason: 'raw SQL, which the store never serves' }],
+  };
 
   test('a run that answered is left to the comparator', () => {
     expect(classifyRustRun(run('{"a":1}'), options)).toEqual({ state: 'ran', member: null, failure: null });

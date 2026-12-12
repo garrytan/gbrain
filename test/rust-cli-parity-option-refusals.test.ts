@@ -19,7 +19,10 @@ const refusal = (member: string, option?: string) =>
   run(JSON.stringify({ code: 'engine_capability_missing', detail: `member=${member}${option ? ` (option ${option})` : ''} capability=pages` }), 1);
 
 const entry: OptionRefusal = { command: 'list --json', member: 'listPages', option: 'filter', code: 'engine_capability_missing', reason: 'the store does not take it' };
-const options = { setupSelectedRust: true, isUnsupportedMember: (member: string) => member === 'executeRaw', command: 'list --json', optionRefusals: [entry] };
+const options = {
+  setupSelectedRust: true, isUnsupportedMember: (member: string) => member === 'executeRaw', command: 'list --json', optionRefusals: [entry],
+  unsupportedRefusals: [{ command: 'list --json', member: 'executeRaw', reason: 'raw SQL, which the store never serves' }],
+};
 
 describe('a served member that refuses an option of a command', () => {
   test('a listed refusal passes', () => {
@@ -53,7 +56,7 @@ describe('a served member that refuses an option of a command', () => {
     expect(verdict.failure).toContain('option-refusal list');
   });
 
-  test('a documented unsupported member needs no entry', () => {
+  test('a documented unsupported member needs no option entry (the unsupported-refusal list holds it)', () => {
     expect(classifyRustRun(refusal('executeRaw'), options).failure).toBeNull();
   });
 });

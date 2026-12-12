@@ -206,7 +206,7 @@ export const UNNAMED_MEMBER = 'unknown member';
  *    or one the option-refusal list holds for this exact command (test/rust-cli-parity-option-refusals.ts).
  *    Any other refusal means a command the engine claims was newly refused.
  */
-export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean; isUnsupportedMember: (member: string) => boolean; command?: string; optionRefusals?: readonly OptionRefusal[] }): RustRunVerdict {
+export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean; isUnsupportedMember: (member: string) => boolean; command?: string; optionRefusals?: readonly OptionRefusal[]; unsupportedRefusals?: readonly UnsupportedRefusal[] }): RustRunVerdict {
   if (engineMissing(rust)) {
     return {
       state: 'no-engine', member: null,
@@ -223,4 +223,18 @@ export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean
     return { state: 'refused', member, option, failure: `the capability refusal names ${member}${option ? ` (option ${option})` : ''}, which neither the documented unsupported list nor the option-refusal list holds for ${options.command ?? 'this run'} (a member the engine serves, or an unknown one: a claimed command was newly refused)` };
   }
   return { state: 'refused', member, option, failure: null };
+}
+
+/** A member the Rust engine does not serve, refused for one CLI command (test/rust-cli-parity-unsupported-refusals.ts). */
+export interface UnsupportedRefusal {
+  /** The CLI command and form, as the parity table prints it. */
+  command: string;
+  /** The member the engine does not serve. */
+  member: string;
+  reason: string;
+}
+
+/** Not written yet: the entries of `list` that no row of `rows` raised. */
+export function staleUnsupportedRefusals(_list: readonly UnsupportedRefusal[], _rows: readonly TableRow[]): string[] {
+  return [];
 }
