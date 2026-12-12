@@ -61,7 +61,7 @@ async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation,
     operations: ctx.auth?.allowedOperations ?? undefined,
     slugPrefixes: ctx.auth?.boundSlugPrefixes?.map(normalizeSlugPrefix),
     sourceIds: ctx.auth?.sourceId ? [ctx.auth.sourceId]
-      : ctx.remote !== false && ctx.sourceId ? [ctx.sourceId] : undefined,
+      : appliesHiddenCitationPolicy(ctx) && ctx.sourceId ? [ctx.sourceId] : undefined,
   };
   // The grant rows through typed members (engine-sql/access-grants.ts); `lock` is the cancel path's FOR SHARE.
   if (principal.kind === 'oauth_client') {
@@ -307,7 +307,7 @@ export const persistenceOperations: Operation[] = [
         if (!row) throw missing(callerSource(ctx));
       }
       let receipt: Record<string, unknown> = { ...await publicReceipt(ctx, row, (await writeHealthFacts(ctx.engine, [row])).get(row.id), { includeDanglingLinks: true }), ...await approvedProposal(ctx, principal, row) };
-      if (ctx.remote === false && row.state === 'committed' && (row.operation === 'forget' || row.operation === 'forget_fact')) {
+      if (!appliesHiddenCitationPolicy(ctx) && row.state === 'committed' && (row.operation === 'forget' || row.operation === 'forget_fact')) {
         const affected = (row.outcome as { _affected_withdrawal?: { subject?: string; visibility?: string; pages?: string[]; pages_truncated?: boolean } } | null)?._affected_withdrawal;
         if (affected?.visibility === 'world') {
           try {
@@ -387,7 +387,7 @@ export const persistenceOperations: Operation[] = [
       if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) throw invalidParam(ctx, 'list_write_conflicts', 'limit', 'limit must be an integer from 1 to 100.', { example: 25 });
       if (params.cursor !== undefined && typeof params.cursor !== 'string') throw opError('invalid_params', 'Invalid conflict cursor.', "Pass `cursor` exactly as the previous response's `next` value.");
       const policy = await readPolicyOpts(ctx);
-      const trusted = ctx.remote === false;
+      const trusted = !appliesHiddenCitationPolicy(ctx);
       const sourceIds = policy.sourceIds ?? (!trusted && policy.sourceId ? [policy.sourceId] : undefined);
       const subagent = ctx.viaSubagent !== true ? undefined : ctx.allowedSlugPrefixes?.length ? ctx.allowedSlugPrefixes
         : typeof ctx.subagentId === 'number' ? [`wiki/agents/${ctx.subagentId}/`] : [];

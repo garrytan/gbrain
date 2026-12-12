@@ -69,7 +69,8 @@ const whoami: Operation = {
       // GBRA-218: a local --as <member> preview reports the member it reads as; the plain local CLI reads every page.
       const access = ctx.applyRemoteReadPolicy && ctx.accessIdentity?.length ? accessView(ctx.accessIdentity, 'as')
         : accessView([], 'none', null, 'The local CLI reads every page; pass --as <member> to preview what a member can read.');
-      return { transport: 'local', scopes: [], features: WHOAMI_FEATURES, shared, access, readiness: readiness('cli') };
+      // A --as preview is shown the readiness a member's HTTP key is: the host's CLI wiring (binary path, harness config) is the operator's.
+      return { transport: 'local', scopes: [], features: WHOAMI_FEATURES, shared, access, readiness: readiness(appliesHiddenCitationPolicy(ctx) ? 'http' : 'cli') };
     }
     // #1061: stdio MCP is remote/untrusted by design but has no per-token
     // auth (local pipe) — a known transport, not a bug. Report it instead of
