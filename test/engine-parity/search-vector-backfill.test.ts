@@ -98,6 +98,25 @@ describe('backfillSearchVectors', () => {
     return { all: { rows: all.rows, ticked: all.ticked }, resumed: { rows: resumed.rows, ticked: resumed.ticked } };
   });
 
+  parityTest('pages: a rebuild after an unchanged put keeps a takes fence out of the keyword index, as the sanitized timeline does',
+    { methods: ['putPage', 'sealChunks', 'backfillSearchVectors', 'getConfig', 'searchTitles'] },
+    async (engine) => {
+      const input: PageInput = {
+        type: 'note',
+        title: 'Fenced timeline',
+        compiled_truth: 'Fenced timeline body',
+        timeline: '- 2026-01-01: shipped\n<!--- gbrain:takes:begin -->\n| 1 | zorbluxquine private view |\n<!--- gbrain:takes:end -->\n',
+      };
+      await engine.putPage('notes/fenced', input);
+      await installChunks(engine, 'notes/fenced', [chunk(0, 'ordinary body text')]);
+      await engine.putPage('notes/fenced', input); // an unchanged put
+      await pass(engine, 'pages', 'parity-fenced');
+      const fenced = await engine.searchTitles('zorbluxquine');
+      const plain = await engine.searchTitles('shipped');
+      return { fenced: fenced.map((r) => r.slug), plain: plain.map((r) => r.slug) };
+    },
+  );
+
   parityTest('an empty brain covers nothing and ticks nothing', { methods: ['backfillSearchVectors', 'getConfig'] }, async (engine) => {
     const pages = await pass(engine, 'pages', 'parity-empty-pages');
     const chunks = await pass(engine, 'chunks', 'parity-empty-chunks');
