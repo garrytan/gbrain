@@ -25,7 +25,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/pages.ts", "98b81a68e60c0f51db02336b357af2052646297edea667e112dff8c639864072"],
 
-  ["members/part7b.ts", "3aa695593c6c48e2d0a0ba06f56e1e19276277884ecc3cf9aea038380655746c"],
+  ["members/part7b.ts", "2dc37746fd9160cfade2f553208a61f17d7e3b12fed8d7f7595be674bcd68932"],
 
   ["members/persistence.ts", "47dbaace36144e9b39dc0e712d261573ba035531df209781b169bab0268d8d07"],
 
@@ -273,7 +273,19 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part7b-72.ts", "4bd64537b9ad3d3615c6ba235f89b4f38ef4cc89a0e130e477fa6d551c5c2bc3"],
 
-  ["store-members/part7b-7375.ts", "c4a36c1e4597dcf5fd19464bf99901bccf30b55fd11e338e05724915a67ae9c2"],
+  ["store-members/part7b-7375-f.ts", "46a69696c61ac389345eb99c3b56686b9dac435109e001c2d6f7b7657025f75b"],
+
+  ["store-members/part7b-7375-p.ts", "67d238dfdcded9c72a2a625ed2ed679b0cb229c6009b2be8286218693ad6389e"],
+
+  ["store-members/part7b-7375-r.ts", "8c77c89a1b50da542f435810e79c13ff054d902cbf5e4f5b556f0b5b6404246c"],
+
+  ["store-members/part7b-7375-r2.ts", "30e8316e4c97d37018543bbb86c1e0c945613ff2801effa7e42c0b04cdb44886"],
+
+  ["store-members/part7b-7375-s.ts", "ddd12a77b721dab1500e68747ab3072f9cd7f52c56cfb9ddafc0187552809056"],
+
+  ["store-members/part7b-7375-t.ts", "b720562cf5eeef250e290722f3ee361897b2a09491f26b9ebfd449ab94474f31"],
+
+  ["store-members/part7b-7375.ts", "a3bf6941612dd5496970e7d086e4293eec8fd3ca0d0dcd60c07a6a2e45900541"],
 
   ["store-members/part7b-74-a1.ts", "5ceba30c5dec6505ec35a6ca669336f9f865143550e8968e484db3a6303dff4f"],
 
@@ -365,7 +377,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/track2-repair.ts", "8c37f75e3bee3a4a9d68fa69f102573ee42003b457cb4ae6af6acc4d5eb154e4"],
 
-  ["store-members/transactions.ts", "76e11e4726b91e0498a82a915f1e3decb17e593b945f2c6e2e9b35a08c95dee3"],
+  ["store-members/transactions.ts", "0612979dd67a48143075e405d4eeac993a4932568d1f23cc7bd2dd6f6a2c7f4e"],
 
   ["store-members/trust-fence.ts", "1d98db71fd437a258868a4a6e85a3a3c5a2f5a7aa1b84e62af8dcdcb5be6e86e"],
 
