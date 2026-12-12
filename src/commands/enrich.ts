@@ -259,6 +259,10 @@ export const defaultSynthesize: SynthesizeFn = async ({ system, user, model, abo
     maxTokens: isThinkingModel(model) ? THINKING_MODEL_MAX_OUTPUT_TOKENS : 2048,
     abortSignal,
   });
+  // A reply that stopped early is not the page: fail the item so the page stays unchanged and is retried.
+  if (res.stopReason === 'length' || res.stopReason === 'refusal' || res.stopReason === 'content_filter') {
+    throw new Error(`synthesis stopped before the end (stopReason=${res.stopReason}); the page was left unchanged`);
+  }
   return res.text;
 };
 
