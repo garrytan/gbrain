@@ -161,6 +161,27 @@ export interface EnforcedAccess {
 const ACCESS_CACHE = new WeakMap<BrainEngine, EnforcedAccess>();
 
 /**
+ * The record `enforcedAccess` hands every enforced read, built from the member's live caller access with the enforced
+ * overrides (private pages hidden, never the owner, the remote read policy off) and the sources hidden from the member.
+ * Split out so a parity case builds the record by this code on an engine whose member and personal-source reads
+ * `enforcedAccess` itself cannot make (the Rust store refuses `memberIdentity`).
+ */
+export async function enforcedAccessRecord(engine: BrainEngine, member: string, hiddenSources: Set<string>): Promise<EnforcedAccess> {
+  const { remoteCallerAccess } = await import('../core/access/caller.ts');
+  const base = await remoteCallerAccess(engine, undefined, [], 'stdio', null, member);
+  return {
+    member,
+    access: { ...base, identity: [...base.identity ?? []], satisfiedRuleIds: [...base.satisfiedRuleIds ?? []], hidePrivate: true, owner: false, privateReadableSources: [], applyRemoteReadPolicy: false },
+    hiddenSources,
+  };
+}
+
+/** Tests only: the record `enforcedAccess` and `namesHiddenPage` use for this engine from now on (see `enforcedAccessRecord`). */
+export function _primeEnforcedAccessForTests(engine: BrainEngine, record: EnforcedAccess | null): void {
+  if (record) ACCESS_CACHE.set(engine, record); else ACCESS_CACHE.delete(engine);
+}
+
+/**
  * The member's live read record, refusing (and exiting) when the value names no enabled member or names the owner
  * (config access.owner_member). Never falls back to the trusted caller.
  */
@@ -171,17 +192,11 @@ export async function enforcedAccess(engine: BrainEngine, command: string): Prom
   let resolved: EnforcedAccess | null = null;
   try {
     if (member && ACCESS_ID_RE.test(member)) {
-      const [{ memberIdentity }, { ownerMemberId }, { remoteCallerAccess }, { hiddenPersonalSources }] = await Promise.all([
-        import('../core/access/members.ts'), import('../core/access/owner.ts'), import('../core/access/caller.ts'), import('../core/access/member-sources.ts')]);
+      const [{ memberIdentity }, { ownerMemberId }, { hiddenPersonalSources }] = await Promise.all([
+        import('../core/access/members.ts'), import('../core/access/owner.ts'), import('../core/access/member-sources.ts')]);
       const { member: id } = await memberIdentity(engine, member);
       if (id === member && await ownerMemberId(engine) !== member) {
-        const base = await remoteCallerAccess(engine, undefined, [], 'stdio', null, member);
-        const sources = await engine.listSourceIds();
-        resolved = {
-          member,
-          access: { ...base, identity: [...base.identity ?? []], satisfiedRuleIds: [...base.satisfiedRuleIds ?? []], hidePrivate: true, owner: false, privateReadableSources: [], applyRemoteReadPolicy: false },
-          hiddenSources: await hiddenPersonalSources(engine, sources, member, false),
-        };
+        resolved = await enforcedAccessRecord(engine, member, await hiddenPersonalSources(engine, await engine.listSourceIds(), member, false));
       }
     }
   } catch { resolved = null; }
@@ -192,9 +207,13 @@ export async function enforcedAccess(engine: BrainEngine, command: string): Prom
 
 /** Refuses a named source the member cannot read: another member's personal source, or one that is not registered (the same refusal, so the two read alike). */
 export async function checkEnforcedSource(engine: BrainEngine, command: string, sourceId: string): Promise<void> {
-  const ea = await enforcedAccess(engine, command);
+  if (!await enforcedSourceReadable(engine, await enforcedAccess(engine, command), sourceId)) await refuseEnforced(command, 'target_not_readable', { engine });
+}
+
+/** Whether the member may name this source: a registered, live source that is not another member's personal source. */
+export async function enforcedSourceReadable(engine: BrainEngine, ea: EnforcedAccess, sourceId: string): Promise<boolean> {
   const row = ea.hiddenSources.has(sourceId) ? null : await engine.readSourceRow(sourceId);
-  if (!row || row.archived) await refuseEnforced(command, 'target_not_readable', { engine });
+  return !!row && !row.archived;
 }
 
 /** Every source an operation's arguments name: --source (unless the operation owns a param called source), --source-id, --source-ids. */

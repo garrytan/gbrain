@@ -20,10 +20,11 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { checkEnforcedSource, enforcedAccess, memberPageView, namesHiddenPage, type EnforcedAccess } from '../../src/cli/enforced-member.ts';
+import { _primeEnforcedAccessForTests, enforcedAccess, enforcedAccessRecord, enforcedSourceReadable, memberPageView, namesHiddenPage, type EnforcedAccess } from '../../src/cli/enforced-member.ts';
+import { memberIdentity } from '../../src/core/access/members.ts';
 import { remoteCallerAccess } from '../../src/core/access/caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
-import { createMember, createSource, parityArms, restrictFolder, rustArmTally } from './harness.ts';
+import { archiveSource, createMember, createSource, parityArms, restrictFolder, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -59,15 +60,22 @@ async function seed(engine: BrainEngine, backend: Parameters<typeof createSource
 }
 
 /**
- * The member's access record as `enforcedAccess` builds it. On the Rust arm that function stops at master's
- * src/core/access/members.ts, which reads the member through `executeRaw` (the Rust engine refuses it, and the CLI
- * exits on the refusal), so the same record is built here from `remoteCallerAccess`, which the Rust engine serves.
+ * The member's access record. The SQL arms run production `enforcedAccess`. On the Rust arm it stops at `memberIdentity`
+ * (src/core/access/members.ts reads the member through `executeRaw`, which the Rust engine refuses; the first case below
+ * pins that refusal), so the record is built by the same production `enforcedAccessRecord` that `enforcedAccess` ends in,
+ * with the personal-source set the Rust store holds (none: it keeps no member-source bindings), and primed as the engine's
+ * record so production `namesHiddenPage` and `memberPageView` read it exactly as they do on the SQL arms.
  */
-async function memberAccess(engine: BrainEngine, backend: string): Promise<EnforcedAccess> {
-  if (backend !== 'rust') return enforcedAccess(engine, 'put');
-  const base = await remoteCallerAccess(engine, undefined, [], 'stdio', null, 'tess-example');
-  return { member: 'tess-example', access: { ...base, identity: [...base.identity ?? []], satisfiedRuleIds: [...base.satisfiedRuleIds ?? []], hidePrivate: true, owner: false, privateReadableSources: [], applyRemoteReadPolicy: false }, hiddenSources: new Set<string>() };
+async function memberAccess(engine: BrainEngine, backend: string, hiddenSources: string[] = []): Promise<EnforcedAccess> {
+  _primeEnforcedAccessForTests(engine, null);
+  if (backend !== 'rust' && hiddenSources.length === 0) return enforcedAccess(engine, 'put');
+  const ea = await enforcedAccessRecord(engine, 'tess-example', new Set(hiddenSources));
+  _primeEnforcedAccessForTests(engine, ea);
+  return ea;
 }
+
+/** What production `namesHiddenPage` answered beside the typed read, for every arm: the Rust entries are inspected at the end of the file. */
+const guardRuns: Array<{ backend: string; strings: string[]; guard: boolean; mirror: boolean }> = [];
 
 /** The typed read behind the output guard (enforced-member.ts hiddenSlugsNamed), for the strings of a result. */
 async function hiddenAmong(engine: BrainEngine, ea: EnforcedAccess, slugs: string[]): Promise<string[]> {
@@ -125,7 +133,9 @@ describe('engine parity: the enforced member CLI reads', () => {
       // Each result's whole strings (no whitespace) are what the output guard judges: the strings of {slug}, {links}, a sentence, nothing.
       const named = async (value: unknown, strings: string[]) => {
         const mirror = strings.length > 0 && (await hiddenAmong(engine, tess, strings)).length > 0;
-        if (backend !== 'rust') expect(await namesHiddenPage(engine, 'put', value)).toBe(mirror);
+        const guard = await namesHiddenPage(engine, 'put', value);
+        guardRuns.push({ backend, strings, guard, mirror });
+        expect(guard).toBe(mirror);
         return mirror;
       };
       return {
@@ -137,9 +147,20 @@ describe('engine parity: the enforced member CLI reads', () => {
     expect(out.tess).toMatchObject({ 'notes/open': 'readable', 'notes/listed': 'readable', 'Notes/Listed': 'readable', 'notes/private': 'hidden', 'notes/gone': 'readable', 'notes/none': 'missing', 'team-a/plan': 'readable', 'team-a/new': 'missing' });
     expect(out.bob).toMatchObject({ 'notes/listed': 'hidden', 'notes/none': 'missing', 'team-a/plan': 'hidden', 'team-a/new': 'hidden', 'notes/new': 'missing' });
     expect(out.names).toEqual([false, true, false, false, false, false]);
-    if (backend === 'rust') for (const source of ['vault', 'default']) expect(await engine.readSourceRow(source)).not.toBeNull(); // checkEnforcedSource stops at enforcedAccess here (memberAccess)
-    else await withEnv({ GBRAIN_ENFORCED_MEMBER: 'tess-example' }, async () => { await checkEnforcedSource(engine, 'put', 'vault'); await checkEnforcedSource(engine, 'put', 'default'); });
-    return out;
+    // The source check (checkEnforcedSource's decision) on every arm: live sources readable, an unregistered, an archived and another member's personal source not.
+    await createSource(engine, backend as Parameters<typeof createSource>[1], 'old');
+    await archiveSource(engine, backend as Parameters<typeof archiveSource>[1], 'old');
+    const sourcesOf = async (ea: EnforcedAccess) => Object.fromEntries(await Promise.all(['vault', 'default', 'old', 'nosuch'].map(async s => [s, await enforcedSourceReadable(engine, ea, s)] as const)));
+    const sources = await withEnv({ GBRAIN_ENFORCED_MEMBER: 'tess-example' }, async () => ({ plain: await sourcesOf(await memberAccess(engine, backend)), vaultHidden: await sourcesOf(await memberAccess(engine, backend, ['vault'])) }));
+    expect(sources).toEqual({ plain: { vault: true, default: true, old: false, nosuch: false }, vaultHidden: { vault: false, default: true, old: false, nosuch: false } });
+    // A source another member keeps personal hides its pages from the output guard: a page only that source holds is named hidden, one the member reads elsewhere is not.
+    const hiddenView = await withEnv({ GBRAIN_ENFORCED_MEMBER: 'tess-example' }, async () => {
+      await memberAccess(engine, backend, ['vault']);
+      await engine.putPage('notes/vault-only', { type: 'note', title: 'v', compiled_truth: 'v', timeline: '', frontmatter: {} }, { sourceId: 'vault' });
+      return { vaultOnly: await namesHiddenPage(engine, 'put', { slug: 'notes/vault-only' }), alsoInDefault: await namesHiddenPage(engine, 'put', { slug: 'notes/open' }) };
+    });
+    expect(hiddenView).toEqual({ vaultOnly: true, alsoInDefault: false });
+    return { out, sources, hiddenView };
   });
 
   // The SQL renderer empties a whole identity or satisfied-rule set when any entry of it is invalid (validIdentity,
@@ -263,6 +284,34 @@ describe('engine parity: the enforced member CLI reads', () => {
     expect(out.vaultView).toBe('hidden');
     return out;
   });
+});
+
+// Production `enforcedAccess` cannot resolve a member on the Rust store yet: its first read, memberIdentity, is raw SQL. The
+// stop is the typed refusal, pinned here so the day the store serves it this case fails and the Rust arm above moves to
+// `enforcedAccess` itself (memberAccess); the SQL arms resolve the member.
+test('production enforcedAccess resolves the member on the SQL arms and stops on the typed refusal on the Rust arm', async () => {
+  for (const arm of arms.arms()) {
+    await arms.resetArm(arm);
+    await createMember(arm.engine, arm.backend, { id: 'pin-example' });
+    const resolved = await memberIdentity(arm.engine, 'pin-example').then(r => ({ member: r.member }), (e: { code?: string }) => ({ refused: e.code }));
+    expect({ backend: arm.backend, ...resolved }).toEqual(arm.backend === 'rust' ? { backend: 'rust', refused: 'engine_capability_missing' } : { backend: arm.backend, member: 'pin-example' });
+  }
+});
+
+// The parity harness compares each Rust case's whole answer with PGLite's; this reads what the Rust arm answered for the
+// production guard itself, so a Rust arm that stopped running namesHiddenPage, or let it miss a hidden page, fails here
+// beside the tally (a count of completed comparisons says neither).
+test('the Rust arm ran production namesHiddenPage and it named every hidden page the typed read found', () => {
+  if (!rustArmRequested()) return;
+  const rust = guardRuns.filter(r => r.backend === 'rust');
+  expect(rust.map(r => ({ strings: r.strings, guard: r.guard, mirror: r.mirror }))).toEqual([
+    { strings: ['notes/listed'], guard: false, mirror: false },
+    { strings: ['notes/private'], guard: true, mirror: true },
+    { strings: ['notes/open', 'notes/twin'], guard: false, mirror: false },
+    { strings: [], guard: false, mirror: false },
+    { strings: [], guard: false, mirror: false },
+    { strings: ['team-a/plan'], guard: false, mirror: false },
+  ]);
 });
 
 // A plain parity case passes on a typed refusal, so the Rust arm must compare every case here: a refusal is the regression.
