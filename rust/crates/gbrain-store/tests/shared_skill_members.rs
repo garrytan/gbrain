@@ -294,7 +294,7 @@ fn a_delivery_token_another_installation_holds_refuses_as_the_brain_wide_primary
     assert_eq!(
         err.message,
         format!(
-            "duplicate key value violates unique constraint \"shared_skill_delivery_batches_pkey\": Key (token)=({}) already exists.",
+            "duplicate key value violates unique constraint \"shared_skill_delivery_batches_pkey\": Key (token)=({}) already exists. (constraint shared_skill_delivery_batches_pkey)",
             token(1)
         )
     );
@@ -303,13 +303,23 @@ fn a_delivery_token_another_installation_holds_refuses_as_the_brain_wide_primary
         "installationId": other, "principalKind": "token", "principalId": "p1",
     }))
     .unwrap();
-    assert_eq!(b.read_shared_skill_member(&by).unwrap()["issued_sequence"], 0);
-    assert!(!b.read_shared_skill_delivery_batch(&token(1), MEMBER, 1).unwrap().is_null());
+    assert_eq!(
+        b.read_shared_skill_member(&by).unwrap()["issued_sequence"],
+        0
+    );
+    assert!(
+        !b.read_shared_skill_delivery_batch(&token(1), MEMBER, 1)
+            .unwrap()
+            .is_null()
+    );
     // A fresh token issues.
     let spec: SharedSkillBatchIssue = serde_json::from_value(json!({
         "installationId": other, "epoch": 1, "issuedSequence": 0, "viewToken": "v1",
         "authorityDigest": "a", "revisions": [], "token": token(2), "retainedBatches": 4,
     }))
     .unwrap();
-    assert_eq!(b.issue_shared_skill_delivery_batch(&spec).unwrap()["created"], true);
+    assert_eq!(
+        b.issue_shared_skill_delivery_batch(&spec).unwrap()["created"],
+        true
+    );
 }

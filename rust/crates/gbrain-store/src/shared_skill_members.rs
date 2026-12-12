@@ -246,6 +246,20 @@ fn all_members(read: &dyn KvRead) -> Result<Vec<MemberRecord>> {
     }
 }
 
+/// Whether any installation's batch holds `token`: `token UUID PRIMARY KEY` is unique across the
+/// brain, while a batch's key names its installation first. Scans every member's batch keys (at
+/// most 4096 members, each keeping `retainedBatches` batches).
+fn token_held(read: &dyn KvRead, token: &str) -> Result<bool> {
+    let mut suffix = vec![0u8];
+    suffix.extend_from_slice(token.as_bytes());
+    let mut held = false;
+    scan_prefix(read, &[keys::ACCESS_MEMBERS, BATCH], false, &mut |k, _| {
+        held = k.ends_with(&suffix);
+        !held
+    })?;
+    Ok(held)
+}
+
 fn member_batches(read: &dyn KvRead, installation_id: &str) -> Result<Vec<BatchRecord>> {
     let mut out = Vec::new();
     let mut bad = None;
@@ -584,7 +598,7 @@ impl Store {
                         ),
                     ));
                 }
-                if tx.get(&batch_key(&id, &token))?.is_some() {
+                if token_held(&*tx, &token)? {
                     return Err(refused(
                         "shared_skill_delivery_batches_pkey",
                         format!(
