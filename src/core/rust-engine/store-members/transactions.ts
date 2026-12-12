@@ -29,7 +29,7 @@ import { validateSlug } from '../../utils.ts';
 import type { RustEngine, RustTransactionScope } from '../../rust-engine.ts';
 import { opError } from '../../ops/contract.ts';
 import { cloneCallsSettled, cloneWritesSettled, nestedEnded, nestedStarted, newCloneCalls, orderedCallsBefore, type CloneCalls } from '../clone-calls.ts';
-import { insideNestedCallback, runInNestedCallback } from '../nested-callback.ts';
+import { insideNestedCallback, runInNestedCallback, type NestedScope } from '../nested-callback.ts';
 import { assertSavepointNotFailed, assertNotFailed, clearFailureAt, failStatement } from '../failed-statement.ts';
 import { assertManagedHeld } from '../../persistence/managed-operations.ts';
 import { isRollbackOnly } from '../optimistic-transaction.ts';
@@ -270,7 +270,7 @@ interface BoundEngine extends RustEngine {
 }
 
 /** A clone of `parent` whose served members run on the transaction's store handle. */
-function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: HeldPageKeys): BoundEngine {
+function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: HeldPageKeys, nested?: NestedScope): BoundEngine {
   // The shadow seed, a store snapshot, the restore members and the engine swap work on the engine's own store, never through a transaction's handle.
   const refuseSeed = (member: string) => async (): Promise<never> => { throw capabilityMissing('transactions', member); };
   const store: RustStore = {
@@ -295,7 +295,7 @@ function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: Held
     _heldPageKeys: { value: held, writable: false, enumerable: false },
     _savepoints: { value: Promise.resolve(), writable: true, enumerable: false },
     _nestedPending: { value: { count: 0 }, writable: false, enumerable: false },
-    _cloneCalls: { value: newCloneCalls(), writable: false, enumerable: false },
+    _cloneCalls: { value: newCloneCalls(nested), writable: false, enumerable: false },
     openStore: {
       value(member: string): RustStore {
         if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member });
@@ -340,7 +340,8 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     const depth: number = await storeCall({ member: 'transaction' }, () => brain.savepoint());
     scope.savepointDepth = depth;
     return await withHeldPageKeys(engine._heldPageKeys, async (held) => {
-      const inner = boundEngine(engine, scope, held);
+      const nested: NestedScope = { ended: false };
+      const inner = boundEngine(engine, scope, held, nested);
       // A nested transaction `fn` started and left unsettled may not have opened its savepoint yet, so neither the
       // rollback nor the release below sees it: it would open later, outside this savepoint, and its writes would commit
       // with the transaction. The transaction must not commit then, as when the store refuses the rollback or release.
@@ -349,10 +350,12 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
       };
       let value: T;
       try {
-        value = await runInNestedCallback(engine, () => fn(asEngine(inner)), inner);
+        value = await runInNestedCallback(engine, () => fn(asEngine(inner)), inner, nested);
         // The callback caught a refused statement and returned: the savepoint is aborted, so it ends as a failed one.
         assertSavepointNotFailed(scope, depth);
       } catch (error) {
+        // From here the handle sends nothing more.
+        nested.ended = true;
         leftPending();
         // A call `fn` made and left pending ends inside this savepoint, so the rollback drops its writes.
         await settleLeftCalls(scope, inner);
@@ -374,6 +377,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
         await restoreWriteTrust(brain, trust).catch((restoreError: unknown) => { scope.savepointRollbackFailed ??= restoreError; });
         throw error;
       }
+      nested.ended = true;
       leftPending();
       scope.savepointDepth = depth - 1;
       // A call `fn` made and left pending ends inside this savepoint, so the release keeps its writes.

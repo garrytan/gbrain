@@ -6,19 +6,40 @@
  * first way (`refuseThroughEnclosing`).
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { NestedTransactionUnsafeError } from '../page-state/transactions.ts';
+
+/**
+ * What a nested transaction's callback has come to: `ended` once the callback has settled (its handle sends nothing more, and
+ * a call through an enclosing handle from a continuation of the callback is that enclosing transaction's again).
+ */
+export interface NestedScope { ended: boolean }
 
 /** `parent` is the enclosing transaction's clone (in process) or ref (served); `child` the nested one's ref, when known. */
-interface Entry { readonly parent: unknown; readonly child?: unknown }
+interface Entry { readonly parent: unknown; readonly child?: unknown; readonly scope?: NestedScope }
 const insideNested = new AsyncLocalStorage<readonly Entry[]>();
 
+/** The entries of the callbacks still running (a continuation of one that ended is no longer inside it). */
+const running = (): readonly Entry[] => (insideNested.getStore() ?? []).filter((entry) => !entry.scope?.ended);
+
 /** Runs `fn`, the callback of a nested transaction opened on `parent`, so that calls it makes through `parent` are known as its own. */
-export function runInNestedCallback<T>(parent: unknown, fn: () => Promise<T>, child?: unknown): Promise<T> {
-  return insideNested.run([{ parent, child }, ...(insideNested.getStore() ?? [])], fn);
+export function runInNestedCallback<T>(parent: unknown, fn: () => Promise<T>, child?: unknown, scope?: NestedScope): Promise<T> {
+  return insideNested.run([{ parent, child, scope }, ...(insideNested.getStore() ?? [])], fn);
 }
 
 /** True while the running code is inside the callback of a nested transaction opened on `parent`. */
 export function insideNestedCallback(parent: unknown): boolean {
-  return insideNested.getStore()?.some((entry) => entry.parent === parent) ?? false;
+  return running().some((entry) => entry.parent === parent);
+}
+
+/** page-state/transactions.ts `endedNestedHandleError`, which that module does not export: the same words. */
+const endedHandleError = () => new NestedTransactionUnsafeError('This nested transaction has ended, so its handle sends nothing more. Send the statement through the enclosing transaction\'s handle.');
+
+/**
+ * Why a call made now through `handle` is refused, or undefined: `handle` is the handle of a nested transaction that has
+ * ended (`own`, its scope), as page-state/transactions.ts `routeOf` refuses it.
+ */
+export function refusedNestedCall(_handle: unknown, own?: NestedScope): Error | undefined {
+  return own?.ended ? endedHandleError() : undefined;
 }
 
 /**
@@ -27,6 +48,6 @@ export function insideNestedCallback(parent: unknown): boolean {
  */
 export function innermostNestedChild(parent: unknown): unknown {
   let cur = parent;
-  for (const entry of [...(insideNested.getStore() ?? [])].reverse()) if (entry.parent === cur && entry.child !== undefined) cur = entry.child;
+  for (const entry of [...running()].reverse()) if (entry.parent === cur && entry.child !== undefined) cur = entry.child;
   return cur === parent ? undefined : cur;
 }

@@ -14,7 +14,7 @@ import type { BrainEngine, TransactionOptions } from '../../engine.ts';
 import type { EngineConfig } from '../../types.ts';
 import { opError } from '../../ops/contract.ts';
 import { installOwnerClient, missingOnRustOwner } from '../owner-ipc/client.ts';
-import { innermostNestedChild, insideNestedCallback, runInNestedCallback } from '../nested-callback.ts';
+import { innermostNestedChild, insideNestedCallback, refusedNestedCall, runInNestedCallback, type NestedScope } from '../nested-callback.ts';
 import { NESTED_OPENING_MEMBERS } from '../clone-calls.ts';
 import { throughEnclosingError } from '../../page-state/transactions.ts';
 import { capabilityMissing } from '../errors.ts';
@@ -59,13 +59,23 @@ export function servedTargetFor(config: EngineConfig & { rust_server?: RustServe
 type EngineRecord = Record<string, unknown>;
 
 
+/**
+ * Sends one call made through the transaction `ref` (the handle of a nested transaction when `scope` is its scope): refused
+ * when that handle has ended (nested-callback.ts `refusedNestedCall`),
+ * else to the innermost open nested transaction the caller is inside the callback of, as every forwarded member does.
+ */
+function sentThrough(ref: string, scope: NestedScope | undefined, send: (txn: string) => Promise<unknown>): Promise<unknown> {
+  const refusal = refusedNestedCall(ref, scope);
+  return refusal ? Promise.reject(refusal) : send(String(innermostNestedChild(ref) ?? ref));
+}
+
 /** The stand-in for the store of a served engine (ref undefined) or transaction (served/store-returning.ts); routed as servedStore is. */
-function brainProxy(connection: ServedConnection, ref: string | undefined): object {
+function brainProxy(connection: ServedConnection, ref: string | undefined, scope?: NestedScope): object {
   return new Proxy({}, {
     get: (_target, prop) => {
       if (typeof prop !== 'string' || prop === 'then') return undefined;
       return (...args: unknown[]) => ref
-        ? connection.request('call', `brain.${prop}`, args, { txn: String(innermostNestedChild(ref) ?? ref) })
+        ? sentThrough(ref, scope, (txn) => connection.request('call', `brain.${prop}`, args, { txn }))
         : connection.request('fn', SERVED_BRAIN_CALL, [prop, args]);
     },
   });
@@ -80,7 +90,7 @@ const STORE_KEYS: unique symbol = Symbol('gbrain.served-store-keys') as never;
  * operation `servedStoreCall` on the engine itself. From inside a nested callback each call goes to the innermost open
  * nested transaction, as every forwarded member does (a call on the enclosing one waits for that nested transaction).
  */
-async function servedStore(connection: ServedConnection, member: string, ref: string | undefined): Promise<object> {
+async function servedStore(connection: ServedConnection, member: string, ref: string | undefined, scope?: NestedScope): Promise<object> {
   const holder = connection as unknown as { [STORE_KEYS]?: Map<string, Promise<string[]>> };
   const perMember = holder[STORE_KEYS] ??= new Map();
   let keys = perMember.get(member);
@@ -92,7 +102,7 @@ async function servedStore(connection: ServedConnection, member: string, ref: st
   const store: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
   for (const prop of await keys) {
     store[prop] = (...args: unknown[]) => (ref
-      ? connection.request('call', `${member}.${prop}`, args, { txn: String(innermostNestedChild(ref) ?? ref) })
+      ? sentThrough(ref, scope, (txn) => connection.request('call', `${member}.${prop}`, args, { txn }))
       : connection.request('fn', SERVED_STORE_CALL, [member, prop, args])) as Promise<unknown>;
   }
   return store;
@@ -103,7 +113,7 @@ async function servedStore(connection: ServedConnection, member: string, ref: st
  * `transaction(fn)` opens a savepoint there. `own` is true for a transaction this client opened (it commits it);
  * a handle the server lent to a callback is ended by the server.
  */
-function transactionHandle(engine: object, connection: ServedConnection, ref: string, parentHeld: HeldPageKeys | null = null): BrainEngine {
+function transactionHandle(engine: object, connection: ServedConnection, ref: string, parentHeld: HeldPageKeys | null = null, scope?: NestedScope): BrainEngine {
   const handle = Object.create(engine) as EngineRecord;
   // The page keys the transaction holds: taken on the server's transaction, recorded here as a local transaction
   // records them, so a caller's held-key check (page-state/guards.ts assertHeldPageKeys) answers the same.
@@ -114,9 +124,11 @@ function transactionHandle(engine: object, connection: ServedConnection, ref: st
     const value = missing !== null
       ? () => Promise.reject(capabilityMissing(missing, member, 'none', RECEIPT_STOP_OWNERS[member]))
       : member === 'transaction' || member === 'transactionDirect'
-        ? (fn: (tx: BrainEngine) => Promise<unknown>, opts?: TransactionOptions) => runTransaction(engine, connection, fn, opts, ref, held)
+        ? (fn: (tx: BrainEngine) => Promise<unknown>, opts?: TransactionOptions) => sentThrough(ref, scope, () => runTransaction(engine, connection, fn, opts, ref, held)) as Promise<unknown>
         : member === 'lockPageKeys'
           ? async (...args: unknown[]) => {
+            const refusal = refusedNestedCall(ref, scope);
+            if (refusal) throw refusal;
             // As PGLite and Postgres refuse it (page-state/transactions.ts `refuseThroughEnclosing`): the server would hold
             // this call until the nested transaction ends, and that one is waiting for its callback, which is this call's caller.
             if (insideNestedCallback(ref)) throw throughEnclosingError('Taking a page lock');
@@ -125,20 +137,20 @@ function transactionHandle(engine: object, connection: ServedConnection, ref: st
             return value;
           }
         : STORE_RETURNING_MEMBERS.has(member)
-          ? () => servedStore(connection, member, ref)
+          ? () => servedStore(connection, member, ref, scope)
         : route === 'refuse'
           ? () => Promise.reject(ownerIpcRefusal(member, 'reserved connections and engine callbacks do not cross the connection to the brain server'))
           // From inside a nested callback the call runs inside the innermost open nested transaction, as on one connection;
           // the server holds a call made on the enclosing one until that nested transaction ends, which waits for this call.
           : (...args: unknown[]) => {
             // The members that open a nested transaction on PGLite and Postgres refuse through an enclosing handle (clone-calls.ts).
-            if (NESTED_OPENING_MEMBERS.has(member) && insideNestedCallback(ref)) return Promise.reject(throughEnclosingError('Opening a nested transaction'));
-            return connection.request('call', member, args, { txn: String(innermostNestedChild(ref) ?? ref) });
+            if (!refusedNestedCall(ref, scope) && NESTED_OPENING_MEMBERS.has(member) && insideNestedCallback(ref)) return Promise.reject(throughEnclosingError('Opening a nested transaction'));
+            return sentThrough(ref, scope, (txn) => connection.request('call', member, args, { txn }));
           };
     Object.defineProperty(handle, member, { value, writable: true, configurable: true, enumerable: false });
   }
   Object.defineProperty(handle, '__servedTxRef', { value: ref, enumerable: false });
-  registerServedBrain(handle, brainProxy(connection, ref));
+  registerServedBrain(handle, brainProxy(connection, ref, scope));
   Object.defineProperty(handle, '_heldPageKeys', { value: held, enumerable: false });
   return handle as unknown as BrainEngine;
 }
@@ -196,10 +208,13 @@ async function runTransactionOnce<T>(engine: object, connection: ServedConnectio
   const ref = String(await connection.txn('begin', { ...(parent ? { txn: parent } : {}), ...(opts?.readOnly ? { readOnly: true } : {}),
     ...(rerun?.rerunOf ? { rerunOf: rerun.rerunOf } : {}) }));
   if (rerun) rerun.begun.begun = ref;
-  const tx = transactionHandle(engine, connection, ref, parentHeld);
+  // A nested transaction's handle sends nothing once its callback has ended (nested-callback.ts); a top-level transaction has no such scope.
+  const scope: NestedScope | undefined = parent !== undefined ? { ended: false } : undefined;
+  const tx = transactionHandle(engine, connection, ref, parentHeld, scope);
   let value: T;
-  try { value = await (parent !== undefined ? runInNestedCallback(parent, () => fn(tx), ref) : fn(tx)); }
+  try { value = await (parent !== undefined ? runInNestedCallback(parent, () => fn(tx), ref, scope) : fn(tx)); }
   catch (error) {
+    if (scope) scope.ended = true;
     // A rollback the server could not finish leaves the outcome unknown, so the call ends with it (as in process, M13).
     // A lost commit is a known outcome (nothing was kept), so the callback's error stands and a doomed run runs again.
     try { await connection.txn('rollback', { txn: ref }); } catch (rollback) {
@@ -207,6 +222,7 @@ async function runTransactionOnce<T>(engine: object, connection: ServedConnectio
     }
     throw error;
   }
+  if (scope) scope.ended = true;
   const committedAt = await connection.txn('commit', { txn: ref });
   // A committed transaction's own handle answers the position it committed at, also after it ended, as in process; the
   // server sends it with the commit reply (null when the brain keeps no commit log or nothing was written).

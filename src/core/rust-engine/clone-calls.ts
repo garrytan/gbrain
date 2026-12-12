@@ -22,7 +22,7 @@
 import type { RustTransactionScope } from '../rust-engine.ts';
 import { assertNotFailed } from './failed-statement.ts';
 import { isReadMember } from './member-access.ts';
-import { innermostNestedChild, insideNestedCallback } from './nested-callback.ts';
+import { innermostNestedChild, insideNestedCallback, refusedNestedCall, type NestedScope } from './nested-callback.ts';
 import { throughEnclosingError } from '../page-state/transactions.ts';
 
 /** The counts one clone keeps; made by `newCloneCalls` for each clone. */
@@ -39,6 +39,8 @@ export interface CloneCalls {
   ordered: Set<number>;
   /** The places of the nested transactions that have started and not ended (store-members/transactions.ts `savepoint`). */
   nested: Set<number>;
+  /** The nested transaction this clone is the handle of, so its handle stops sending once the callback has ended; none for a top-level one. */
+  scope?: NestedScope;
 }
 
 /** What a transaction-bound clone carries for this module (store-members/transactions.ts `BoundEngine`). */
@@ -81,18 +83,20 @@ export const NESTED_OPENING_MEMBERS: ReadonlySet<string> = new Set([
   'reserveClientSpend', 'reserveGroupSpend', 'settleSpendWithLog', 'recordSubagentToolExecutions', 'failSubagentToolExecution',
 ]);
 
-export function newCloneCalls(): CloneCalls {
-  return { pending: 0, running: 0, waiters: [], next: 0, ordered: new Set(), nested: new Set() };
+export function newCloneCalls(scope?: NestedScope): CloneCalls {
+  return { pending: 0, running: 0, waiters: [], next: 0, ordered: new Set(), nested: new Set(), ...(scope ? { scope } : {}) };
 }
 
 /**
- * Why a call of `member` made now on `engine` is refused before it counts, or undefined: it opens a nested transaction
- * through an enclosing handle from inside a nested callback (`NESTED_OPENING_MEMBERS`).
+ * Why a call of `member` made now on `engine` is refused before it counts, or undefined: its nested transaction's handle
+ * has ended, or it opens a nested transaction through an
+ * enclosing handle from inside a nested callback (`NESTED_OPENING_MEMBERS`).
  */
 export function refusedCloneCall(engine: object, member: string): Error | undefined {
   const own = cloneOf(engine);
   if (!own) return undefined;
-  return insideNestedCallback(engine) && NESTED_OPENING_MEMBERS.has(member) ? throughEnclosingError('Opening a nested transaction') : undefined;
+  return refusedNestedCall(engine, own._cloneCalls.scope)
+    ?? (insideNestedCallback(engine) && NESTED_OPENING_MEMBERS.has(member) ? throughEnclosingError('Opening a nested transaction') : undefined);
 }
 
 function cloneOf(engine: object): Clone | null {
