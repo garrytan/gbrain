@@ -19,7 +19,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { SearchResult } from '../../src/core/types.ts';
-import { basisEmbedding, createSource, parityArms, sorted } from './harness.ts';
+import { basisEmbedding, createSource, parityArms, pgvectorAtLeast, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, installChunks, seedPage } from './chunk-fixtures.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -388,7 +388,9 @@ describe('engine parity: search', () => {
 
   parityTest(
     'searchVector refuses an offset its statement cannot represent, with the message the SQL engines raise',
-    { methods: ['searchVector'] },
+    // The walk refusals name `hnsw.max_scan_tuples`, a setting pgvector has had since 0.8 (CI's images run 0.8 or newer);
+    // an older Postgres arm is skipped with a named reason instead of compared on text it cannot produce.
+    { methods: ['searchVector'], skipArm: pgvectorAtLeast('0.8') },
     async (engine) => {
       // The statement is `LIMIT offset + max(limit * 5, 100) OFFSET offset`. An unscoped, unfiltered search takes the
       // index-walk form, which also sets `hnsw.max_scan_tuples` to max(2000, 2 * that window) as an int4; a search
@@ -441,7 +443,7 @@ describe('engine parity: search', () => {
 
   parityTest(
     'searchVector refuses a fractional offset whose whole part is past the int4 range as out of range',
-    { methods: ['searchVector'] },
+    { methods: ['searchVector'], skipArm: pgvectorAtLeast('0.8') },
     async (engine) => {
       // Postgres reads an integer's digits until the value overflows and only then looks for trailing text, so a number with a
       // fraction is `out of range` when its whole part does not fit the type and `invalid input syntax` when it does.
