@@ -62,6 +62,11 @@ function failingImport(engine: BrainEngine, slug: string, error: () => unknown):
 function failingReconcile(engine: BrainEngine, error: () => unknown): BrainEngine {
   return new Proxy(engine, { get(target, prop) {
     const value = Reflect.get(target, prop);
+    // The old-row lookup is the typed readRenameIdentityRows member (engine-sql/sources.ts), the statement it sends is the one this matched.
+    if (prop === 'readRenameIdentityRows' && typeof value === 'function') {
+      return (...args: unknown[]) => new Error().stack?.includes('reconcileRenameFallback') && new Error().stack?.includes('activeSlugsBySourcePath')
+        ? Promise.reject(error()) : (value as Function).apply(target, args);
+    }
     if (prop === 'executeRaw' && typeof value === 'function') {
       return (sql: string, params?: unknown[]) => /SELECT slug, source_path FROM pages/.test(sql) && new Error().stack?.includes('reconcileRenameFallback')
         ? Promise.reject(error()) : (value as Function).call(target, sql, params);

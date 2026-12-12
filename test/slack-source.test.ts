@@ -13,7 +13,7 @@
  * channel that became private leaving the checkout at HEAD), and a missing
  * checkout holding the day instead of writing it database-only.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,6 +34,7 @@ import { addSource } from '../src/core/sources-ops.ts';
 import { runApiSourceAdd } from '../src/commands/sources-add-api.ts';
 import { slugifyPath } from '../src/core/sync.ts';
 import { CONNECTOR_DB_CURSOR_OP } from '../src/core/connectors/db-cursor.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-06-15T12:00:00Z');
@@ -117,11 +118,24 @@ for (const kind of backends) describe(`repo-less brain (record: database, ${kind
     expect(rows.find(r => r.slug === daySlug('CPRIVATE01', 1))!.visibility).toBe('private');
     const [cursor] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM op_checkpoints WHERE op=$1', [CONNECTOR_DB_CURSOR_OP]);
     expect(cursor!.n).toBeGreaterThan(0);
+    // A clean run on an unmanaged brain stamps the last sync time and the newest content time (markSourceSynced).
+    const stamped = (await engine.listSourceRecords()).find(r => r.id === id)!;
+    expect(stamped.last_sync_at).not.toBeNull();
+    expect(stamped.newest_content_at ?? null).not.toBeNull();
 
     fake.calls.length = 0;
     const again = await run(id, cfg, fake, { now: NOW + 60_000 });
     expect(again.added + again.modified + again.deleted).toBe(0);
     expect(fake.calls.filter(c => c.startsWith('conversations.replies'))).toEqual([]);
+  });
+
+  test('a typed source marker refusal stops instead of reporting connector success', async () => {
+    const fake = workspace();
+    const { id, cfg } = await slackSource(fake);
+    const marker = spyOn(engine, 'markSourceSynced').mockRejectedValue(capabilityMissing('sources', 'markSourceSynced'));
+    try {
+      await expect(run(id, cfg, fake)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    } finally { marker.mockRestore(); }
   });
 
   test('an edit upstream rebuilds the day and retires its facts; a day emptied upstream is deleted and its facts retired', async () => {

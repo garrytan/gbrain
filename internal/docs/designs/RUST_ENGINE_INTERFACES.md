@@ -853,6 +853,9 @@ Postgres keeps its collation's order, PGLite keeps byte order):
 - the pending members and the orphan candidates of a managed generation (`listPendingGenerationMembers`, `listGenerationOrphanCandidates`, `src/core/engine-sql/generation-activations.ts`, master's `ORDER BY g.source_id, g.kind, g.owner_key, (i.action='retired') ASC, i.item_key` and `ORDER BY a.source_id, a.kind, a.owner_key, slug, a.id`, where master has no `a.id` tie-break).
 - the source incarnations of a generation repair (`listGenerationSourceIncarnations`, `src/core/engine-sql/generation-repair.ts`, `ORDER BY id`).
 - the link sources, hold codes and parked effect targets of the git-gap census (`readGitGapSourceRows`, `src/core/engine-sql/git-gap-census.ts`, `GROUP BY ... ORDER BY 1` and `ORDER BY 1, 2`).
+- the live pages that record a path or slug in sync's removed-path and twin reads (`listLiveSlugOrigins`, `listPathTwinSlugs`, `readFirstLiveSlugAtPath`, `src/core/engine-sql/list-reads.ts`, master's `ORDER BY source_id, slug`, `array_agg(slug ORDER BY slug)` and `ORDER BY source_id, slug LIMIT 1`, sent as master sent them).
+- the symbol chunk ids of the two-pass walk (`listSymbolChunkIds`, `src/core/engine-sql/chunk-reads.ts`, `ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C", cc.chunk_index, cc.id LIMIT 50`; master's statement had no `ORDER BY`, so this is an added byte-order sort). `listWalkChunkRows` returns its rows in the order of the ids it was given on every engine; master had no `ORDER BY`.
+- the per-source queue counts of source health and the embed-backfill state (`readSourceJobCounts`, `readEmbedBackfillBySource`, `src/core/engine-sql/jobs-status.ts`, `ORDER BY source_id COLLATE "C"`) and the status counts (`countJobsByStatus`, `ORDER BY status COLLATE "C"`); master's statements had no `ORDER BY`, and the callers build maps from the rows.
 
 ### Scores
 

@@ -1,3 +1,4 @@
+import type { LegacyUnscopedRead } from './brands.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
 /** The page ids the twin-merge statements take: the twin and the survivor it moves into. */
@@ -65,4 +66,45 @@ export function twinMoveRowsStatement(table: TwinMergeTable, twinId: number, sur
   const pair = { twinId, survivorId };
   return renderFragment(sqlFragment`UPDATE ${trustedSql(TWIN_MERGE_TABLE_SQL[table])} SET from_page_id=${mapColumn('from_page_id', pair)}, to_page_id=${mapColumn('to_page_id', pair)}, origin_page_id=${mapColumn('origin_page_id', pair)}
     WHERE ${movingTwin(pair)} AND ${notBetweenPair(pair)} RETURNING id`);
+}
+
+const BLANK_ORIGIN = `COALESCE(btrim(source_path), '')=''`;
+
+/** A live page and the origin it records. */
+export interface LiveOriginPage { id: number; source_path: string }
+
+/** The live pages of the source recording any of `paths`, by id. */
+export async function listLiveOriginPages(exec: LegacyUnscopedRead, sourceId: string, paths: readonly string[]): Promise<LiveOriginPage[]> {
+  const rows = await exec.executeRaw<LiveOriginPage>('SELECT id, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path=ANY($2::text[]) ORDER BY id',
+    [sourceId, [...paths]]);
+  return rows.map(row => ({ id: Number(row.id), source_path: row.source_path }));
+}
+
+/**
+ * Which pages of one source `listRepairScanPages` reads, by id: `afterId` pages the live pages past an id (`legacy`
+ * keeps those with a blank origin and no database-only stamp), `slugs` the live pages at those slugs recording a
+ * non-blank origin, `ids` those pages in any state.
+ */
+export type RepairScanQuery = { afterId: number; limit: number; legacy?: boolean } | { slugs: readonly string[] } | { ids: readonly number[] };
+
+/** A page the ghost-pages and legacy-twins repairs read: its live revision, origin, revision writer and state. */
+export interface RepairScanPage {
+  id: number; slug: string; revision: string; content_hash: string | null; source_path: string | null; source_uri: string | null;
+  request_id: string | null; updated_ms: number; deleted: boolean; database_only_reason: string | null;
+  /** The origin a privacy rule withheld from `source_path`, when one did (the Rust store keeps none: always null there). */
+  withheld_source_path: string | null;
+}
+
+/** The pages of the source `q` names, by id. */
+export async function listRepairScanPages(exec: LegacyUnscopedRead, sourceId: string, q: RepairScanQuery): Promise<RepairScanPage[]> {
+  const where = 'ids' in q ? sqlFragment`id=ANY(${q.ids.map(Number)}::bigint[])`
+    : 'slugs' in q ? sqlFragment`deleted_at IS NULL AND slug=ANY(${[...q.slugs]}::text[]) AND NOT ${trustedSql(BLANK_ORIGIN)}`
+    : sqlFragment`deleted_at IS NULL AND id > ${q.afterId}${q.legacy ? sqlFragment` AND ${trustedSql(BLANK_ORIGIN)} AND database_only_reason IS NULL` : sqlFragment``}`;
+  const limit = 'afterId' in q ? sqlFragment` LIMIT ${Math.max(1, Math.floor(q.limit))}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT id, slug, knowledge_revision::text AS revision, content_hash, source_path, source_uri,
+      revision_write_request_id::text AS request_id, (extract(epoch FROM updated_at) * 1000)::float8 AS updated_ms,
+      deleted_at IS NOT NULL AS deleted, database_only_reason, withheld_source_path
+    FROM pages WHERE source_id=${sourceId} AND ${where} ORDER BY id${limit}`);
+  const rows = await exec.executeRaw<RepairScanPage>(text, params);
+  return rows.map(row => ({ ...row, id: Number(row.id), updated_ms: Number(row.updated_ms), deleted: row.deleted === true }));
 }
