@@ -4,7 +4,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1)
  *    an unrestricted stdio caller with no grant (the access src/mcp/dispatch.ts builds for a stdio read, private pages
- *    hidden) gets the same rows as on PGLite from searchKeyword, searchTitles, resolveAliases and aliasCanonicalRefs,
+ *    hidden) gets the same rows as on PGLite, with a matching private page kept hidden, from searchKeyword, searchTitles, resolveAliases and aliasCanonicalRefs,
  *    the keyword-path reads of `query` on a brain with no embeddings, and from searchVector, its vector arm. MCP stdio `query` itself answers on PGLite and
  *    Postgres; on the Rust engine it may stop only on the one listed member below, which has no Rust store member yet.
  *  - Regression: on the Rust engine those five members built their store page policy without the caller tiers that
@@ -46,7 +46,14 @@ const QUERY_STOP = 'readPageTrustRows';
 const roots: string[] = [];
 afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
 
-/** Two notes and a company page renamed from an old slug, with one frontmatter alias, as an import leaves them. */
+/** A private page that matches every read below: it must stay hidden from the no-grant stdio caller. */
+const PRIVATE = 'notes/private-widgets';
+const PRIVATE_RENAMED = 'notes/private-gears';
+
+/**
+ * Two notes and a company page renamed from an old slug, with one frontmatter alias, as an import leaves them, plus a
+ * private page with its own alias whose title and text match the same queries.
+ */
 async function seedNotes(engine: BrainEngine): Promise<void> {
   await seedPage(engine, { slug: 'notes/widgets', input: { type: 'note', title: 'Widgets', compiled_truth: 'Widgets Inc makes sprockets and gears.', timeline: '' },
     chunks: [chunk(0, 'Widgets Inc makes sprockets and gears.')] });
@@ -56,6 +63,9 @@ async function seedNotes(engine: BrainEngine): Promise<void> {
     chunks: [chunk(0, 'Widget Co, known as sprocketworks, makes sprockets.')] });
   await engine.updateSlug('companies/old-widget-co', 'companies/widget-co');
   await engine.setPageAliases('companies/widget-co', 'default', ['sprocketworks']);
+  await seedPage(engine, { slug: PRIVATE, input: { type: 'note', title: 'Widgets Private', compiled_truth: 'Private widgets plan for sprockets.', timeline: '', frontmatter: { visibility: 'private' } },
+    chunks: [chunk(0, 'Private widgets plan for sprockets.')] });
+  await engine.setPageAliases(PRIVATE, 'default', ['sprocketvault']);
 }
 
 /** Runs `read` as the no-grant stdio caller: the access src/mcp/dispatch.ts builds for a stdio read with no auth. */
@@ -100,6 +110,9 @@ parityTest('a no-grant stdio caller\'s keyword search answers as on PGLite', { m
   await seedNotes(engine);
   const rows = await asStdioCaller(engine, 'searchKeyword', () => engine.searchKeyword('sprockets', { excludePrivate: true, sourceId: 'default', limit: 10 }));
   expect(rows.map(r => r.slug)).toContain('notes/widgets');
+  expect(rows.map(r => r.slug)).not.toContain(PRIVATE);
+  // Control: the private page does match, so its absence above is the caller's policy at work.
+  expect((await engine.searchKeyword('sprockets', { sourceId: 'default', limit: 10 })).map(r => r.slug)).toContain(PRIVATE);
   return rowsOf(rows);
 });
 
@@ -107,18 +120,26 @@ parityTest('a no-grant stdio caller\'s title search answers as on PGLite', { met
   await seedNotes(engine);
   const rows = await asStdioCaller(engine, 'searchTitles', () => engine.searchTitles('widgets', { excludePrivate: true, sourceId: 'default' }));
   expect(rows.map(r => r.slug)).toContain('notes/widgets');
+  expect(rows.map(r => r.slug)).not.toContain(PRIVATE);
+  expect((await engine.searchTitles('widgets', { sourceId: 'default' })).map(r => r.slug)).toContain(PRIVATE);
   return rowsOf(rows);
 });
 
 parityTest('a no-grant stdio caller\'s alias reads answer as on PGLite', { methods: ['putPage', 'sealChunks', 'updateSlug', 'setPageAliases', 'resolveAliases', 'aliasCanonicalRefs'] }, async (engine) => {
   await seedNotes(engine);
+  // A private page renamed from an old slug: its canonical ref must stay hidden like its alias.
+  await seedPage(engine, { slug: 'notes/old-private-gears', input: { type: 'note', title: 'Gears Private', compiled_truth: 'Private gears.', timeline: '', frontmatter: { visibility: 'private' } } });
+  await engine.updateSlug('notes/old-private-gears', PRIVATE_RENAMED);
   // The alias hop hands over its identity-tier bag (alias-hop.ts); hybrid search passes its option bag as the policy.
-  const aliases = await asStdioCaller(engine, 'resolveAliases', () => engine.resolveAliases(['sprocketworks', 'widget co'], { sourceId: 'default', excludePrivate: true, tokenHop: true } as never));
-  const canonical = await asStdioCaller(engine, 'aliasCanonicalRefs', () => engine.aliasCanonicalRefs(
-    [{ slug: 'companies/widget-co', source_id: 'default' }, { slug: 'notes/widgets', source_id: 'default' }], { sourceId: 'default', excludePrivate: true }));
+  const aliases = await asStdioCaller(engine, 'resolveAliases', () => engine.resolveAliases(['sprocketworks', 'widget co', 'sprocketvault'], { sourceId: 'default', excludePrivate: true, tokenHop: true } as never));
+  const refs = [{ slug: 'companies/widget-co', source_id: 'default' }, { slug: 'notes/widgets', source_id: 'default' }, { slug: PRIVATE_RENAMED, source_id: 'default' }];
+  const canonical = await asStdioCaller(engine, 'aliasCanonicalRefs', () => engine.aliasCanonicalRefs(refs, { sourceId: 'default', excludePrivate: true }));
   const flat = [...aliases].map(([k, v]) => `${k} -> ${v.map(r => `${r.source_id}:${r.slug}`).join(', ')}`).sort();
   expect(flat).toEqual(['sprocketworks -> default:companies/widget-co']);
   expect(canonical).toEqual([{ source_id: 'default', canonical_slug: 'companies/widget-co' }]);
+  // Control: without the policy the private page's alias and renamed slug do resolve.
+  expect([...(await engine.resolveAliases(['sprocketvault'], { sourceId: 'default', tokenHop: true } as never)).keys()]).toEqual(['sprocketvault']);
+  expect((await engine.aliasCanonicalRefs(refs, { sourceId: 'default' })).map(r => r.canonical_slug)).toContain(PRIVATE_RENAMED);
   return { flat, canonical };
 });
 
@@ -126,8 +147,11 @@ parityTest('a no-grant stdio caller\'s vector search answers as on PGLite', { me
   // The vector arm of `query` on a brain with embeddings (hybrid search passes excludePrivate for this caller too).
   await seedPage(engine, { slug: 'notes/vectors', input: { type: 'note', title: 'Vectors', compiled_truth: 'Sprockets on the seventh axis.', timeline: '' },
     chunks: [chunk(0, 'Sprockets on the seventh axis.', { embedding: basisEmbedding(7) })] });
+  await seedPage(engine, { slug: PRIVATE, input: { type: 'note', title: 'Vectors Private', compiled_truth: 'Private sprockets on the seventh axis.', timeline: '', frontmatter: { visibility: 'private' } },
+    chunks: [chunk(0, 'Private sprockets on the seventh axis.', { embedding: basisEmbedding(7) })] });
   const rows = await asStdioCaller(engine, 'searchVector', () => engine.searchVector(basisEmbedding(7), { excludePrivate: true, sourceId: 'default', limit: 5 }));
   expect(rows.map(r => r.slug)).toEqual(['notes/vectors']);
+  expect((await engine.searchVector(basisEmbedding(7), { sourceId: 'default', limit: 5 })).map(r => r.slug).sort()).toEqual([PRIVATE, 'notes/vectors']);
   return rowsOf(rows);
 });
 
@@ -143,6 +167,7 @@ parityTest('MCP stdio query answers a no-grant stdio caller (Rust: up to the lis
       throw new Error(`query refused a no-grant stdio caller: ${text}`);
     }
     expect(text).toContain('notes/widgets');
+    expect(text).not.toContain(PRIVATE);
     return comparable(result);
   });
 });
