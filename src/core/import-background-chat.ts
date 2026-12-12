@@ -18,7 +18,7 @@ export async function runImportGuardrails(
 ): Promise<void> {
   const target = sourceId ?? 'default';
   const decision = await checkBackgroundChatSource(engine, target);
-  if (!decision.allowed) return;
+  if (!decision.permitted) return;
   try {
     await withBackgroundChatPreflight(engine, [target], () => runGuardrails(input));
   } catch (err) {
@@ -34,7 +34,7 @@ export async function isImageOcrAllowedForSource(
 ): Promise<boolean> {
   if (process.env.GBRAIN_EMBEDDING_IMAGE_OCR !== 'true') return false;
   const decision = await checkBackgroundChatSource(engine, sourceId ?? 'default');
-  return decision.allowed;
+  return decision.permitted;
 }
 
 /**
@@ -50,7 +50,7 @@ export async function runSourceScopedImageOcr(
 ): Promise<{ skippedByPolicy: true } | { skippedByPolicy: false; text: string }> {
   const target = sourceId ?? 'default';
   const decision = await checkBackgroundChatSource(engine, target);
-  if (!decision.allowed) return { skippedByPolicy: true };
+  if (!decision.permitted) return { skippedByPolicy: true };
   try {
     const text = await withBackgroundChatPreflight(engine, [target], run);
     return { skippedByPolicy: false, text };

@@ -28,6 +28,9 @@ import { asAgentToolError } from '../../mcp/dispatch.ts';
 import { loadConfig } from '../config.ts';
 import { BRAIN_TOOL_ALLOWLIST } from '../minions/tools/brain-allowlist.ts';
 import type { BrainEngine } from '../engine.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { authorizeSkillRead } from '../shared-skills/policy.ts';
+import { constrainSkillOptToolCall, verifySkillOptToolOutput } from './background-chat.ts';
 
 /**
  * A single captured write from a write-flavored rollout. Persists in
@@ -65,12 +68,16 @@ const WRITE_OPS: ReadonlySet<string> = new Set(['put_page', 'submit_job', 'file_
  * the orchestrator should create one per rollout so writes don't leak
  * across tasks within the same batch.
  */
-export function buildWriteCaptureRegistry(engine: BrainEngine): WriteCaptureRegistry {
+export function buildWriteCaptureRegistry(
+  engine: BrainEngine,
+  opts?: { operationContext?: OperationContext; originalContext?: OperationContext; enforceBackgroundChat?: boolean },
+): WriteCaptureRegistry {
   const writes: CapturedWrite[] = [];
   const virtualPages = new Map<string, CapturedWrite>();
   let nextOrdinal = 0;
 
-  const ctx = buildOpContext(engine);
+  const original = opts?.originalContext;
+  const ctx = opts?.operationContext ? { ...opts.operationContext, remote: true } : buildOpContext(engine);
   const baseDefs: ChatToolDef[] = [];
   const baseHandlers = new Map<string, ToolHandler>();
 
@@ -87,13 +94,19 @@ export function buildWriteCaptureRegistry(engine: BrainEngine): WriteCaptureRegi
     baseHandlers.set(toolName, {
       idempotent: true,
       execute: async (input: unknown) => {
+        let active = ctx;
         try {
+          if (original?.remote !== false && original) active = await authorizeSkillRead(original, op.name);
           const params = normalizeOptionalParams(op, (input as Record<string, unknown>) ?? {});
           const failure = findInvalidParam(op, params);
           if (failure) throw schemaInvalidParams(op, failure, { remote: true }, params);
-          return await op.handler(ctx, params);
+          const scoped = await constrainSkillOptToolCall(active.engine, { ...active, remote: true }, params, opts?.enforceBackgroundChat);
+          const output = await op.handler(scoped.ctx, scoped.params);
+          await verifySkillOptToolOutput(active.engine, output, opts?.enforceBackgroundChat);
+          return output;
         } catch (e) {
-          throw asAgentToolError(e, op.name, ctx, readOpNames);
+          if (isAIInvocationPolicyError(e)) throw e;
+          throw asAgentToolError(e, op.name, active, readOpNames);
         }
       },
     });

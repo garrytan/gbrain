@@ -141,6 +141,8 @@ import { preflight, formatPreflightReport } from './preflight.ts';
 import { isRejected, loadRejectedBuffer, makeRejectedEntry, saveRejectedBuffer } from './rejected-buffer.ts';
 import { runReflect, runOneShotRewrite, describeJudges, type SkillBodyTruncation } from './reflect.ts';
 import { createRunAdmission, runStage2Step, unscoredGate, type RunAdmission } from './admission.ts';
+import { BackgroundChatRefusedError } from '../background-chat-policy.ts';
+import { runSkillOptWithBackgroundChat } from './background-chat.ts';
 import { wordCount, writeProposedScripts, type ProposedScript } from './efficient-skill.ts';
 import type { PerTaskMedians } from './guard.ts';
 import { buildRemediation, errorCode } from './remediation.ts';
@@ -339,9 +341,10 @@ export async function runSkillOpt(opts: SkillOptOpts): Promise<RunSkillOptResult
 
   // ── Acquire per-skill lock (D14) ────────────────────────────────────────
   return await withSkilloptLock(engine, skillName, async () => {
-    return runOptimizationLoop(opts, bench, split, bundledCtx, mutateDecision, heldOutTasks, {
-      reflectCap, modelsPlan, strict, pricingOverrides,
-    });
+    return runSkillOptWithBackgroundChat(opts, { skillFile, benchmarkPath: opts.benchmarkPath ?? bench.source_path, heldOutPath: opts.heldOutPath }, () =>
+      runOptimizationLoop(opts, bench, split, bundledCtx, mutateDecision, heldOutTasks, {
+        reflectCap, modelsPlan, strict, pricingOverrides,
+      }));
   });
 }
 
@@ -390,6 +393,7 @@ export function classifyAbortError(
   /** A no_pricing abort's lookup-and-register guidance. */
   pricing?: NoPricingGuidance;
 } {
+  if (err instanceof BackgroundChatRefusedError) throw err;
   const msg = err instanceof Error ? err.message : String(err);
   if (err instanceof BudgetExhausted) {
     return {

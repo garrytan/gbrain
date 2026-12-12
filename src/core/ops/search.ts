@@ -835,7 +835,7 @@ const search: Operation = {
       // #4415: agent-explicit recency + salience (same posture as `query`).
       salience: p.salience as 'off' | 'on' | 'strong' | undefined,
       recency: p.recency as 'off' | 'on' | 'strong' | undefined,
-      decide: { remote: ctx.remote !== false },
+      decide: ctx.suppressBackgroundDecide ? { off: true } : { remote: ctx.remote !== false },
       ...(plan?.rankCut ? { pageRankCut: plan.rankCut } : {}),
       _timings: timings,
     };
@@ -1081,10 +1081,10 @@ const query: Operation = {
       limit: (p.limit as number) || pagePlanHits(plan).limit,
       offset: (p.offset as number) || 0,
       excludePrivate,
-      requireSafeChunks: ctx.remote !== false, decide: { remote: ctx.remote !== false, answerability: true },
+      requireSafeChunks: ctx.remote !== false, decide: ctx.suppressBackgroundDecide ? { off: true } : { remote: ctx.remote !== false, answerability: true },
       takesHoldersAllowList: readHolders(ctx),
-      expansion: expandParam,
-      expandFn: expandParam === false ? undefined : expandQuery,
+      expansion: ctx.suppressBackgroundDecide ? false : expandParam,
+      expandFn: ctx.suppressBackgroundDecide || expandParam === false ? undefined : expandQuery,
       // T4/D5 — per-call mode (local/trusted only; remote ignored).
       ...((): { mode?: string } => { const m = resolvePerCallMode(ctx, p.mode); return m ? { mode: m } : {}; })(),
       detail,
@@ -1106,7 +1106,7 @@ const query: Operation = {
       useCache: typeof p.use_cache === 'boolean' ? (p.use_cache as boolean) : undefined,
       intentWeighting: typeof p.intent_weighting === 'boolean' ? (p.intent_weighting as boolean) : undefined,
       // v0.36 cross-modal routing param.
-      crossModal: p.cross_modal as 'text' | 'image' | 'both' | 'auto' | undefined,
+      crossModal: ctx.suppressBackgroundDecide ? 'text' : p.cross_modal as 'text' | 'image' | 'both' | 'auto' | undefined,
       anyWordFill: true, onMeta: (m) => { capturedMeta = m; }, onQueryEmbedding: (e) => { queryEmbedding = e; },
       // v0.36 (D15): per-call embedding column override. Resolver rejects
       // unknown names at hybrid entry with EmbeddingColumnNotRegisteredError;
@@ -1166,10 +1166,10 @@ const query: Operation = {
             takesHoldersAllowList: readHolders(ctx),
             limit: Math.max(effectiveLimit, 50),
             offset: (p.offset as number) || 0,
-            expansion: true,
-            expandFn: expandQuery,
+            expansion: !ctx.suppressBackgroundDecide,
+            expandFn: ctx.suppressBackgroundDecide ? undefined : expandQuery,
             relationalRetrieval: true,
-            autocut: false, decide: { remote: ctx.remote !== false, rerankOnly: true }, // System One: S2-S5 off on the re-run
+            autocut: false, decide: ctx.suppressBackgroundDecide ? { off: true } : { remote: ctx.remote !== false, rerankOnly: true }, // System One: S2-S5 off on the re-run
             detail,
             // Preserve the caller's #3985 type filter on the re-run, as
             // normalized for the base call (#5390: [] and "" stay absent).
@@ -1184,7 +1184,7 @@ const query: Operation = {
             ...querySourceScope,
             since: typeof p.since === 'string' ? p.since : undefined,
             until: typeof p.until === 'string' ? p.until : undefined,
-            crossModal: p.cross_modal as 'text' | 'image' | 'both' | 'auto' | undefined,
+            crossModal: ctx.suppressBackgroundDecide ? 'text' : p.cross_modal as 'text' | 'image' | 'both' | 'auto' | undefined,
             embeddingColumn: embeddingColumnParam,
             onMeta: (m) => { escalatedMeta = m; }, _timings: timings,
           });

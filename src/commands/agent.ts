@@ -324,7 +324,7 @@ export async function runAgentRun(engine: BrainEngine, args: string[]): Promise<
     process.exit(2);
   }
 
-  const data: SubagentHandlerData = { prompt, source_id: sourceId };
+  const data: SubagentHandlerData = { prompt, source_id: sourceId, explicit_interactive: true };
   if (flags.subagentDef) data.subagent_def = flags.subagentDef;
   if (flags.model) data.model = flags.model;
   if (flags.maxTurns) data.max_turns = flags.maxTurns;
@@ -380,6 +380,7 @@ async function runFanout(engine: BrainEngine, queue: MinionQueue, flags: RunFlag
     const data: SubagentHandlerData = {
       prompt: entry.prompt ?? promptTemplate,
       source_id: sourceId,
+      explicit_interactive: true,
       ...(entry.input_vars ? { input_vars: entry.input_vars } : {}),
       ...(flags.subagentDef ? { subagent_def: flags.subagentDef } : {}),
       ...(flags.model ? { model: flags.model } : {}),
@@ -414,6 +415,7 @@ async function runFanout(engine: BrainEngine, queue: MinionQueue, flags: RunFlag
     const data: SubagentHandlerData = {
       prompt: entry.prompt ?? promptTemplate,
       source_id: sourceId,
+      explicit_interactive: true,
       ...(entry.input_vars ? { input_vars: entry.input_vars } : {}),
       ...(flags.subagentDef ? { subagent_def: flags.subagentDef } : {}),
       ...(flags.model ? { model: flags.model } : {}),

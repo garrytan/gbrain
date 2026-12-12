@@ -488,7 +488,7 @@ async function tier3(ctx: OperationContext, src: FenceSource, target: FenceTarge
   const engine = ctx.engine;
   if (opts.unattended) {
     const decision = await checkBackgroundChatSource(engine, src.id);
-    if (!decision.allowed) {
+    if (!decision.permitted) {
       return { applied: false, outcome: 'skipped', reason: 'source_background_chat_off', detail: { path: target.path, slug: target.slug, message: `Background chat is disabled for source ${src.id}; Tier 3 fence repair skipped.` } };
     }
   }

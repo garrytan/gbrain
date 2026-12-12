@@ -28,6 +28,8 @@ import { SKILLOPT_PURPOSE, type BenchmarkTask, type Trajectory } from './types.t
 import { sharedSkillToolAccess } from '../shared-skills/tool-access.ts';
 import { authorizeSkillRead } from '../shared-skills/policy.ts';
 import { parseSkillFrontmatter } from '../skill-frontmatter.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { constrainSkillOptToolCall, verifySkillOptToolOutput } from './background-chat.ts';
 
 /** An op a rollout may call: it exists, is not mutating and is not local-only. */
 function isRolloutReadOp(name: string): boolean {
@@ -68,6 +70,8 @@ export interface RolloutOpts {
   abortSignal?: AbortSignal;
   /** F10: when true, enable write-capture (virtual put_page/submit_job/file_upload). */
   writeCapture?: boolean;
+  /** Enforce background_chat scope intersection on rollout read tools. */
+  enforceBackgroundChat?: boolean;
   /** B1.5: tool names to offer instead of rolloutToolsForSkill(skillText); mutating and local-only ops are still dropped. */
   allowedTools?: ReadonlySet<string>;
   /** Test seam — substitute the toolLoop call. */
@@ -97,11 +101,11 @@ export async function runRollout(opts: RolloutOpts): Promise<Trajectory> {
   let defs, handlers;
   if (opts.writeCapture) {
     const { buildWriteCaptureRegistry } = await import('./write-capture.ts');
-    const registry = buildWriteCaptureRegistry(engine);
+    const registry = buildWriteCaptureRegistry(engine, { operationContext: ctx, originalContext: original, enforceBackgroundChat: opts.enforceBackgroundChat });
     defs = registry.defs;
     handlers = registry.handlers;
   } else {
-    const r = buildReadOnlyToolRegistry(ctx, opts.allowedTools ?? rolloutToolsForSkill(skillText), original ? new Set(await sharedSkillToolAccess(original)) : undefined, original);
+    const r = buildReadOnlyToolRegistry(ctx, opts.allowedTools ?? rolloutToolsForSkill(skillText), original ? new Set(await sharedSkillToolAccess(original)) : undefined, original, opts.enforceBackgroundChat);
     defs = r.defs;
     handlers = r.handlers;
   }
@@ -210,7 +214,7 @@ interface ToolRegistry {
  * Tool names are prefixed `brain_` for Anthropic-name compliance (same
  * convention as the subagent handler's buildBrainTools).
  */
-function buildReadOnlyToolRegistry(ctx: OperationContext, offered: ReadonlySet<string>, allowed?: ReadonlySet<string>, original?: OperationContext): ToolRegistry {
+function buildReadOnlyToolRegistry(ctx: OperationContext, offered: ReadonlySet<string>, allowed?: ReadonlySet<string>, original?: OperationContext, enforceBackgroundChat?: boolean): ToolRegistry {
   const defs: ChatToolDef[] = [];
   const handlers = new Map<string, ToolHandler>();
   const ops = operations.filter(op => offered.has(op.name) && !op.mutating && !op.localOnly && (!allowed || allowed.has(op.name)));
@@ -231,8 +235,12 @@ function buildReadOnlyToolRegistry(ctx: OperationContext, offered: ReadonlySet<s
           const params = normalizeOptionalParams(op, (input as Record<string, unknown>) ?? {});
           const failure = findInvalidParam(op, params);
           if (failure) throw schemaInvalidParams(op, failure, { remote: true }, params);
-          return await op.handler({ ...active, remote: true }, params);
+          const scoped = await constrainSkillOptToolCall(active.engine, { ...active, remote: true }, params, enforceBackgroundChat);
+          const output = await op.handler(scoped.ctx, scoped.params);
+          await verifySkillOptToolOutput(active.engine, output, enforceBackgroundChat);
+          return output;
         } catch (e) {
+          if (isAIInvocationPolicyError(e)) throw e;
           throw asAgentToolError(e, op.name, active, opNames);
         }
       },
