@@ -197,6 +197,7 @@ describe('MinionSupervisor', () => {
           if (kind === 'unlocked marker') {
             writeFileSync(h.pidFile, pidFileContents(sleeper.pid, 'host-a', 'old-token'));
             writeFileSync(supervisorPidLockPath(h.pidFile), '');
+            writeFileSync(supervisorPidLockPath(h.pidFile, 'old-token'), '');
           }
           if (kind === 'fresh legacy') {
             writeFileSync(h.pidFile, String(sleeper.pid));

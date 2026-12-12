@@ -23,6 +23,8 @@ import { tmpdir, uptime } from 'node:os';
 import { join } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { computeSupervisorAuditFilename } from '../src/core/minions/handlers/supervisor-audit.ts';
+import { supervisorPidLockPath } from '../src/core/minions/supervisor-pid.ts';
+import { acquireNativeLockSync } from '../src/core/persistence/native-lock.ts';
 import { processStartTime } from '../src/core/pglite-lock.ts';
 
 const linuxOnly = process.platform === 'linux' ? describe : describe.skip;
@@ -84,7 +86,8 @@ describe('jobs supervisor stop refuses stale PID files without Linux start ticks
       const body = kind === 'unlocked marker' ? `${unrelated}\n\nhost-a\n1.2.3\n\nkernel-lock-v1:abandoned\n` : String(unrelated);
       const out = await runStop(unrelated, [], body, path => {
         if (kind === 'unlocked marker') {
-          writeFileSync(`${path}.lock`, '');
+          writeFileSync(supervisorPidLockPath(path), '');
+          writeFileSync(supervisorPidLockPath(path, 'abandoned'), '');
         } else {
           const date = new Date(Date.now() - (kind === 'previous boot' ? uptime() + 60 : 90) * 1000);
           utimesSync(path, date, date);
@@ -95,6 +98,26 @@ describe('jobs supervisor stop refuses stale PID files without Linux start ticks
       expect(alive(unrelated)).toBe(true);
     }, 90_000);
   }
+
+  test('does not signal a live unrelated process while a restarting supervisor holds the sibling restart lock', async () => {
+    const unrelated = sleeper();
+    const token = 'abandoned-takeover';
+    const body = `${unrelated}\n\nhost-a\n1.2.3\n\nkernel-lock-v1:${token}\n`;
+    const heldLocks: Array<NonNullable<ReturnType<typeof acquireNativeLockSync>>> = [];
+    try {
+      const out = await runStop(unrelated, [], body, path => {
+        writeFileSync(supervisorPidLockPath(path, token), '');
+        const lock = acquireNativeLockSync(supervisorPidLockPath(path));
+        expect(lock).not.toBeNull();
+        if (lock) heldLocks.push(lock);
+      });
+      expect(out.payload, out.stderr).toMatchObject({ reason: 'stale_pid_file', supervisor_pid: unrelated, stopped: false });
+      expect(out.exitCode).toBe(0);
+      expect(alive(unrelated)).toBe(true);
+    } finally {
+      for (const lock of heldLocks) lock.release();
+    }
+  }, 90_000);
 
   test('a process that already exited is gone, not stale', async () => {
     const child = Bun.spawn(['sleep', '0']);

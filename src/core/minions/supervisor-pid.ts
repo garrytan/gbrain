@@ -33,6 +33,7 @@ import { runtimeInstallRoot } from '../runtime-build.ts';
 import { processStartMs } from './worker-registry.ts';
 
 export const KERNEL_LOCK_PREFIX = 'kernel-lock-v1:';
+const KERNEL_LOCK_TOKEN_RE = /^[A-Za-z0-9_-]{8,128}$/;
 export const BOOT_SKEW_MARGIN_MS = 5_000;
 export const PROCESS_START_AFTER_PIDFILE_TOLERANCE_MS = 60_000;
 
@@ -40,8 +41,13 @@ export function canonicalSupervisorPidPath(pidFile: string): string {
   return canonicalFilesystemPath(pidFile);
 }
 
-export function supervisorPidLockPath(pidFile: string): string {
-  return `${canonicalSupervisorPidPath(pidFile)}.lock`;
+export function supervisorPidLockPath(pidFile: string, lockToken?: string): string {
+  const base = canonicalSupervisorPidPath(pidFile);
+  if (lockToken !== undefined) {
+    if (!KERNEL_LOCK_TOKEN_RE.test(lockToken)) throw new Error('Invalid supervisor lock token');
+    return `${base}.${lockToken}.lock`;
+  }
+  return `${base}.lock`;
 }
 
 export function isMtimeFromEarlierBoot(mtimeMs: number, now = Date.now(), uptimeSeconds = uptime()): boolean {
@@ -66,7 +72,7 @@ export function parseSupervisorPidText(raw: string) {
     pid,
     recordedStart: /^\d+$/.test(lines[1] ?? '') ? lines[1] : null,
     ...(host ? { host } : {}),
-    lockToken: /^kernel-lock-v1:([A-Za-z0-9._-]{8,128})$/.exec(lines[5] ?? '')?.[1] ?? null,
+    lockToken: /^kernel-lock-v1:([A-Za-z0-9_-]{8,128})$/.exec(lines[5] ?? '')?.[1] ?? null,
   };
 }
 
@@ -115,9 +121,9 @@ function readSnapshot(pidFile: string) {
   }
 }
 
-function probeExistingLock(pidFile: string, opts: ClassifySupervisorPidOpts): 'busy' | 'free' | null {
+function probeExistingLock(pidFile: string, lockToken: string, opts: ClassifySupervisorPidOpts): 'busy' | 'free' | null {
   try {
-    const path = supervisorPidLockPath(pidFile);
+    const path = supervisorPidLockPath(pidFile, lockToken);
     if (!lstatSync(path).isFile()) return null;
     const handle = (opts.probeKernelLock ?? acquireNativeLockSync)(path, {
       timeoutMs: opts.kernelLockProbeTimeoutMs ?? 30, pollMs: 5,
@@ -155,12 +161,19 @@ export function classifySupervisorPid(pidFile: string, opts: ClassifySupervisorP
     if (currentStart !== null && currentStart !== effectiveStart) return stale('start_time_mismatch');
 
     if (lockToken !== null && !opts.skipKernelLockProbe) {
-      const lock = probeExistingLock(pidFile, opts);
+      const lock = probeExistingLock(pidFile, lockToken, opts);
       if (lock === 'free') return stale('kernel_lock_unlocked');
       if (lock === 'busy') {
         const latest = readSnapshot(pidFile);
         if (typeof latest !== 'string' && latest.pid === pid && latest.lockToken === lockToken) return live;
         if (attempt === 0) {
+          snapshot = latest;
+          continue;
+        }
+      }
+      if (lock === null && attempt === 0) {
+        const latest = readSnapshot(pidFile);
+        if (typeof latest === 'string' || latest.pid !== pid || latest.lockToken !== lockToken) {
           snapshot = latest;
           continue;
         }
@@ -220,6 +233,8 @@ export function processStartStamp(key: string, pid: number): Record<string, stri
 export interface SupervisorPidLockLease {
   pidFile: string;
   handle: NativeLockSyncHandle | null;
+  ownerHandle?: NativeLockSyncHandle | null;
+  ownerLockPath?: string | null;
   token: string | null;
   pid?: number;
 }
@@ -397,7 +412,7 @@ export function acquireSupervisorPidLock(pidFile: string, opts?: AcquireSupervis
     const lockPath = supervisorPidLockPath(pidFile);
     const lockExistedBefore = existsSync(lockPath);
     if (file && !lockExistedBefore) {
-      const existing = classifySupervisorPid(pidFile, { skipKernelLockProbe: true, now: ops.now() });
+      const existing = classifySupervisorPid(pidFile, { now: ops.now() });
       if (existing.running) return { status: 'held', pid: existing.pid };
     }
     let handle: NativeLockSyncHandle | null;
@@ -409,18 +424,35 @@ export function acquireSupervisorPidLock(pidFile: string, opts?: AcquireSupervis
     if (!handle) return { status: 'held', pid: classifySupervisorPid(pidFile, { skipKernelLockProbe: true, now: ops.now() }).pid };
 
     let acquired = false;
+    let ownerHandle: NativeLockSyncHandle | null = null;
+    let ownerLockPath: string | null = null;
     try {
-      const existing = classifySupervisorPid(pidFile, { skipKernelLockProbe: true, now: ops.now() });
-      if (existing.running && !(existing.lockToken && lockExistedBefore)) {
-        return { status: 'held', pid: existing.pid };
+      const existingSnap = readSnapshot(pidFile);
+      const existingToken = typeof existingSnap !== 'string' ? existingSnap.lockToken : null;
+      let existingState: SupervisorPidClassification['state'] = typeof existingSnap === 'string' ? existingSnap : 'live';
+      if (typeof existingSnap !== 'string' && existingToken !== null && lockExistedBefore) {
+        if (probeExistingLock(pidFile, existingToken, {}) === 'busy') {
+          return { status: 'held', pid: existingSnap.pid };
+        }
+        existingState = 'stale';
+      } else {
+        const existing = classifySupervisorPid(pidFile, { skipKernelLockProbe: existingToken === null, now: ops.now() });
+        existingState = existing.state;
+        if (existing.running) {
+          return { status: 'held', pid: existing.pid };
+        }
       }
 
       const token = ops.makeToken();
+      ownerLockPath = supervisorPidLockPath(pidFile, token);
+      ownerHandle = ops.acquireNativeLock(ownerLockPath);
+      if (!ownerHandle) return { status: 'held', pid: null };
+
       const tmp = `${pidFile}.${ops.pid}.${token}.tmp`;
       const body = pidFileContents(ops.pid, ops.host, token);
       const tmpIdent = createOwnedTempPidFile(tmp, body, ops);
       try {
-        if (existing.state === 'missing') {
+        if (existingState === 'missing') {
           const linked = tryLinkExclusivePidFile(tmp, pidFile, ops);
           if (linked === 'exists') return { status: 'held', pid: null };
           if (linked === 'unsupported') ops.rename(tmp, pidFile);
@@ -430,10 +462,19 @@ export function acquireSupervisorPidLock(pidFile: string, opts?: AcquireSupervis
       } finally {
         unlinkOwnedPath(tmp, tmpIdent, ops.unlink);
       }
+      if (existingToken && existingToken !== token) {
+        try { unlinkPidFileIfPresent(supervisorPidLockPath(pidFile, existingToken), ops.unlink); } catch { /* best-effort cleanup of replaced token lock */ }
+      }
       acquired = true;
-      return { status: 'acquired', lease: { pidFile, handle, token, pid: ops.pid } };
+      return { status: 'acquired', lease: { pidFile, handle, ownerHandle, ownerLockPath, token, pid: ops.pid } };
     } finally {
-      if (!acquired) handle.release();
+      if (!acquired) {
+        if (ownerHandle) {
+          try { ownerHandle.release(); } catch { /* best-effort release */ }
+          if (ownerLockPath) try { unlinkPidFileIfPresent(ownerLockPath, ops.unlink); } catch { /* best-effort owner lock cleanup */ }
+        }
+        handle.release();
+      }
     }
   } catch (error) {
     return { status: 'unwritable', phase: 'write', error };
@@ -448,5 +489,9 @@ export function releaseSupervisorPidLock(lease: SupervisorPidLockLease): void {
       unlinkSync(lease.pidFile);
     }
   } catch { /* silent-read-ok: best-effort exit cleanup cannot assume an unreadable file is ours */ }
+  try { lease.ownerHandle?.release(); } catch { /* process exit also releases the handle */ }
+  if (lease.ownerLockPath) {
+    try { unlinkPidFileIfPresent(lease.ownerLockPath); } catch { /* best-effort owner lock cleanup */ }
+  }
   try { lease.handle?.release(); } catch { /* process exit also releases the handle */ }
 }

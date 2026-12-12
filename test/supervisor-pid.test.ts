@@ -81,8 +81,8 @@ describe('supervisor PID identity', () => {
     writeFileSync(file, pidFileContents(process.pid, 'host-a', 'token-001'));
     const denied = () => { throw Object.assign(new Error(), { code: 'EPERM' }); };
     expect(classifySupervisorPid(file, { probeLiveness: denied }).state).toBe('live');
-    expect(existsSync(`${file}.lock`)).toBe(false);
-    writeFileSync(`${file}.lock`, '');
+    expect(existsSync(supervisorPidLockPath(file, 'token-001'))).toBe(false);
+    writeFileSync(supervisorPidLockPath(file, 'token-001'), '');
     expect(classifySupervisorPid(file, { probeKernelLock: denied }).running).toBe(true);
     let calls = 0;
     const unexpected = () => { calls++; return null; };
@@ -99,7 +99,7 @@ describe('supervisor PID identity', () => {
     writeFileSync(file, `${process.pid}\n\nhost-a\n1.2.3\n\nkernel-lock-v1:token-001\n`);
     const old = new Date(Date.now() - (uptime() + 60) * 1000);
     utimesSync(file, old, old);
-    const handle = acquireNativeLockSync(supervisorPidLockPath(file));
+    const handle = acquireNativeLockSync(supervisorPidLockPath(file, 'token-001'));
     expect(handle).not.toBeNull();
     try {
       expect(readSupervisorPid(file)).toEqual({ pid: process.pid, running: true, host: 'host-a' });
@@ -114,7 +114,8 @@ describe('supervisor PID identity', () => {
   test('a busy lock does not authenticate a PID file replaced during the probe', () => {
     const file = join(dir, 'sup.pid');
     writeFileSync(file, pidFileContents(process.pid, 'host-a', 'token-001'));
-    writeFileSync(`${file}.lock`, '');
+    writeFileSync(supervisorPidLockPath(file, 'token-001'), '');
+    writeFileSync(supervisorPidLockPath(file, 'token-002'), '');
     let calls = 0;
     const owner = classifySupervisorPid(file, { probeKernelLock: () => {
       if (++calls === 1) writeFileSync(file, pidFileContents(process.pid, 'host-b', 'token-002'));
@@ -122,6 +123,47 @@ describe('supervisor PID identity', () => {
     } });
     expect(calls).toBe(2);
     expect(owner).toMatchObject({ state: 'live', lockToken: 'token-002', host: 'host-b' });
+  });
+
+  test('a restarting supervisor holding the sibling restart lock never authenticates the stale PID it is replacing', () => {
+    const file = join(dir, 'sup.pid');
+    const staleToken = 'stale-token-001';
+    const nextToken = 'fresh-token-002';
+    writeFileSync(file, `${process.pid}\n\nhost-old\n1.2.3\n\nkernel-lock-v1:${staleToken}\n`);
+    writeFileSync(supervisorPidLockPath(file), '');
+    writeFileSync(supervisorPidLockPath(file, staleToken), '');
+
+    const observedDuringTakeover: Array<{ state: string; running: boolean; staleReason?: string }> = [];
+    const acquired = acquireSupervisorPidLock(file, {
+      _ops: {
+        makeToken: () => nextToken,
+        pid: process.pid,
+        host: 'host-new',
+        writeFd: (fd, body) => {
+          // Pause AFTER acquiring both the sibling restart lock and the new per-token lock,
+          // BEFORE renaming the replacement PID file into place.
+          for (let i = 0; i < 2; i++) {
+            const c = classifySupervisorPid(file);
+            observedDuringTakeover.push({ state: c.state, running: c.running, staleReason: c.staleReason });
+          }
+          writeFileSync(fd, body);
+        },
+      },
+    });
+
+    expect(acquired.status).toBe('acquired');
+    expect(observedDuringTakeover).toEqual([
+      { state: 'stale', running: false, staleReason: 'kernel_lock_unlocked' },
+      { state: 'stale', running: false, staleReason: 'kernel_lock_unlocked' },
+    ]);
+    // Replaced stale owner lock is cleaned up and the new published PID/token is authenticated live.
+    expect(existsSync(supervisorPidLockPath(file, staleToken))).toBe(false);
+    expect(existsSync(supervisorPidLockPath(file, nextToken))).toBe(true);
+    expect(classifySupervisorPid(file)).toMatchObject({ state: 'live', running: true, lockToken: nextToken, host: 'host-new' });
+
+    if (acquired.status === 'acquired') releaseSupervisorPidLock(acquired.lease);
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(supervisorPidLockPath(file, nextToken))).toBe(false);
   });
 });
 
