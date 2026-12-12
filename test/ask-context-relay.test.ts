@@ -1493,8 +1493,8 @@ describe('ask-context-relay offline verification suite', () => {
     });
   });
 
-  describe('6. synthetic multi-worker isolation proofs: 10-wide batched waves & full-wave 100 outstanding callers (not a live throughput claim)', () => {
-    test('10-wide batched waves (100 workers total across 10 waves x 2 dependent turns with duplicates, disconnects, cancels, expiries & spoofing) have zero crossed answers', async () => {
+  describe('6. synthetic multi-worker isolation (10-wide waves) & 100-outstanding fair-resumption drain (polling-only does not guarantee completion; not a live throughput claim)', () => {
+    test('10-wide batched waves (100 workers total across 10 waves x 2 dependent turns with duplicates, disconnects, cancels, expiries & spoofing) prove cross-worker isolation with zero crossed answers', async () => {
       const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
       const nowMs: number = CONTRACT_FIXTURE.clock.nowMs;
       const WORKER_COUNT = 100;
@@ -1662,7 +1662,18 @@ describe('ask-context-relay offline verification suite', () => {
       expect(answeredT2).toBe(98);
     });
 
-    test('full-wave 100 simultaneous outstanding callers competing in one 100-message window with eviction + bounded 20/poll fair drain + resume complete with zero crossed answers (no live throughput claim)', async () => {
+    // Fair caller-resumption recipe for the fixed 100-message relay history window:
+    //   1. Replay with the exact same grant and call/payload IDs (same job, worker, revision,
+    //      requestId, question, reason, inReplyTo -> identical deterministic wireRequestId & askDigest).
+    //   2. Serve bounded groups (<= maxResponsesPerPoll, fitting inside the 100-message window)
+    //      using read-before-send so visible answers are collected without extra sends.
+    //   3. Reconcile history first to retire answered/conflict/unavailable callers, then fairly
+    //      revisit still-unresolved callers strictly under their original expires deadlines.
+    //   4. Exact call/payload replay carries no extra host quota charge.
+    //   5. Never spin or promise completion on expired rights (now >= expires returns pending
+    //      with zero sends). Responder polling alone does NOT guarantee completion when
+    //      simultaneous outstanding asks saturate the fixed 100-message window.
+    test('100 synthetic callers started before first poll (98 live + 1 cancelled + 1 expired): polling-only leaves evicted asks unresolved; bounded fair caller resumption drains all 98 under original deadlines with zero crossed answers (not a live throughput claim)', async () => {
       const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
       const nowMs: number = CONTRACT_FIXTURE.clock.nowMs;
       const laneMode: LaneMode = { kind: 'fixed', lane: 'ask-context' };
@@ -1807,7 +1818,10 @@ describe('ask-context-relay offline verification suite', () => {
             pendingT1.delete(idx);
           }
         }
-        // Resume remaining evicted callers in bounded batches of 20 (same requestId, fair schedule)
+        // Polling-only without caller resumption cannot drain evicted asks from the 100-message window
+        if (round === 0) expect(pendingT1.size).toBeGreaterThan(0);
+        // Fairly revisit unresolved evicted callers in bounded batches of 20 under original deadlines
+        // (exact same grant/call/payload IDs, read-before-send, reconcile-first, zero extra quota charge)
         if (pendingT1.size > 0) {
           sawEvictionReissue = true;
           const batch = [...pendingT1].slice(0, 20);
