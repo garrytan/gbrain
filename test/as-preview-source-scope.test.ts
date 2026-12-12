@@ -128,6 +128,11 @@ for (const kind of testBackends()) {
           expect(seen).toEqual(floor === 'federated' ? { remote: true, as: true, local: true } : { remote: false, as: false, local: true });
         });
 
+        test('entity: a full card follows a name variant (an honorific) to its page by every way of reading', async () => {
+          const found = (t: string) => t.includes(`"slug":"${ALICE}"`) || t.includes(`\`${ALICE}\``);
+          expect(await threeWays(floor, 'entity', { name: 'Dr Alice Scope Example' }, found)).toEqual({ remote: true, as: true, local: true });
+        });
+
         test('get_links: a --as preview shows no edge into a source another member owns', async () => {
           expect(await threeWays(floor, 'get_links', { slug: ALICE }, has(SECRET))).toEqual({ remote: false, as: false, local: true });
         });
