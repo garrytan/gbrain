@@ -23,9 +23,13 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { MOVEMENT_HEAD_SQL, MOVEMENT_HOLD_SQL, MOVEMENT_WATERMARK_SQL } from '../../src/core/engine-sql/applied-watermark-reads.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
+import type { AdmitJobSpec } from '../../src/core/engine-sql/jobs.ts';
+import { decideCoalesce } from '../../src/core/minions/idempotency-coalesce.ts';
+import { APPLICATION_AUTHORITY } from '../../src/core/minions/submission-authority.ts';
+import { LIVE_SYNC_JOB_SQL, MOVEMENT_HEAD_SQL, MOVEMENT_HOLD_SQL, MOVEMENT_WATERMARK_SQL } from '../../src/core/engine-sql/applied-watermark-reads.ts';
 import { SOURCE_BINDINGS_MOVEMENT_SQL } from '../../src/core/engine-sql/doctor-persistence.ts';
-import { readSourceMovement } from '../../src/core/persistence/sync-movement.ts';
+import { liveSyncJob, readSourceMovement } from '../../src/core/persistence/sync-movement.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { seedSource, seedSourceBinding, seedWorktree } from './persistence-fixtures.ts';
@@ -41,6 +45,30 @@ const COMMITTED = 'c1000000-0000-4000-8000-00000000b0c1';
 const QUEUED = 'c1000000-0000-4000-8000-00000000b0c2';
 const RUNNING = 'c1000000-0000-4000-8000-00000000b0c3';
 const PLAIN = 'c1000000-0000-4000-8000-00000000b0c4';
+
+/** Admits one waiting Minions job; returns its id. */
+const admitJob = (engine: BrainEngine, name: string, data: Record<string, unknown>) => engine.admitJob({
+  insert: {
+    name, queue: 'default', status: 'waiting', priority: 0, data, max_attempts: 3, backoff_type: 'exponential', backoff_delay: 1000,
+    backoff_jitter: 0.2, delay_until: null, parent_job_id: null, on_child_fail: 'fail_parent', max_children: null, timeout_ms: null,
+    lock_duration_ms: null, remove_on_complete: false, remove_on_fail: false, idempotency_key: null, quiet_hours: null, stagger_key: null,
+    private_queue_owner_job_id: null, private_queue_owner_token: null, private_queue_lease_until: null,
+    submission_authority: APPLICATION_AUTHORITY, spend_authorization: null, max_stalled: null,
+  },
+  paramCoalesce: null, quotaMaxWaiting: null, backpressure: null, maxSpawnDepth: 5,
+} satisfies AdmitJobSpec, { decide: (tx, row) => decideCoalesce(tx, row, APPLICATION_AUTHORITY) }).then(out => Number(out.row.id));
+
+/** Claims the job `id` (the only waiting job named `name`) with a live lock: the Rust store's claim, or the claim columns on a SQL brain. */
+async function claimJob(engine: BrainEngine, backend: string, id: number, name: string): Promise<void> {
+  if (backend === 'rust') {
+    const brain = (engine as RustEngine).openStore('readLiveSyncJobId').brain;
+    const claimed = await brain.claimNextJob({ lockToken: `tok-${id}`, lockDurationMs: 60_000, queue: 'default', names: [name], suspectMark: 'watchdog_suspect',
+      handlerTimeouts: {}, handlerLockDurations: {}, legacySpend: { groupId: '00000000-0000-4000-8000-000000000001', capUsd: 5 } });
+    expect(Number(claimed.id)).toBe(id);
+    return;
+  }
+  await engine.executeRaw(`UPDATE minion_jobs SET status='active', started_at=now(), updated_at=now(), lock_token=$2, lock_until=now() + interval '1 minute', claim_generation=claim_generation + 1 WHERE id=$1`, [id, `tok-${id}`]);
+}
 
 /** Admits one queued request on `worktreeId` for `sourceId`; returns its journal id. */
 async function admit(engine: BrainEngine, sourceId: string, incarnation: string, worktreeId: string, requestId: string, kind: string): Promise<string> {
@@ -164,6 +192,33 @@ describe('engine parity: C1 journal source movement', () => {
     });
     return answers;
   });
+
+  parityTest('the live sync job is the active sync job with a live lock that names the source, or drains its checkout', {
+    methods: ['readLiveSyncJobId'],
+    timeout: 60000,
+  }, async (engine, backend) => {
+    await seedSource(engine, backend, 'c1lj-alpha');
+    await seedSource(engine, backend, 'c1lj-beta', '/var/tmp/c1lj-beta-checkout');
+    await seedSource(engine, backend, 'c1lj-gamma');
+    await seedSource(engine, backend, 'c1lj-delta');
+    // Claim each job before the next is admitted, so each claim takes the one waiting job of its name.
+    const byId = await admitJob(engine, 'sync', { sourceId: 'c1lj-alpha' });
+    await claimJob(engine, backend, byId, 'sync');
+    const byCheckout = await admitJob(engine, 'sync', { repoPath: '/var/tmp/c1lj-beta-checkout' });
+    await claimJob(engine, backend, byCheckout, 'sync');
+    const other = await admitJob(engine, 'c1lj-other', { sourceId: 'c1lj-delta' });
+    await claimJob(engine, backend, other, 'c1lj-other');
+    await admitJob(engine, 'sync', { source_id: 'c1lj-gamma' }); // waiting: no live lock
+    const answers = {
+      alpha: await strictly(() => engine.readLiveSyncJobId('c1lj-alpha')) === byId,
+      beta: await strictly(() => engine.readLiveSyncJobId('c1lj-beta')) === byCheckout,
+      gamma: await strictly(() => engine.readLiveSyncJobId('c1lj-gamma')),
+      delta: await strictly(() => engine.readLiveSyncJobId('c1lj-delta')),
+      viaCaller: await strictly(() => liveSyncJob(engine, 'c1lj-alpha', null)) === byId,
+    };
+    expect(answers).toEqual({ alpha: true, beta: true, gamma: null, delta: null, viaCaller: true });
+    return answers;
+  });
 });
 
 // The binding read moved behind the engine member; its text must stay the statement sync-movement.ts ran.
@@ -188,9 +243,16 @@ test('the per-binding movement statements are the ones sync-movement.ts ran', ()
       FROM op_checkpoints WHERE op='sync-hold-summary' AND completed_keys->0->>'source_id'=$1 AND completed_keys->0->>'incarnation'=$2 LIMIT 1`);
 });
 
+// The live sync job read moved behind the engine member; its text must stay the statement liveSyncJob ran.
+test('the live sync job read is the statement liveSyncJob ran', () => {
+  expect(LIVE_SYNC_JOB_SQL).toBe(`SELECT id FROM minion_jobs WHERE name='sync' AND status='active' AND lock_until > now() AND queue <> 'gbrain-drain-lease'
+    AND (COALESCE(data->>'sourceId', data->>'source_id')=$1 OR (COALESCE(data->>'sourceId', data->>'source_id') IS NULL
+      AND (data->>'repoPath' IS NULL AND $1='default' OR data->>'repoPath'=(SELECT local_path FROM sources WHERE id=$1)))) ORDER BY started_at LIMIT 1`);
+});
+
 // Every read must run on the Rust store: a refusal fails here and in the case.
 test('the Rust arm compares every C1 journal movement case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-movement.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
 });

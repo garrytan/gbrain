@@ -78,3 +78,14 @@ export async function readSourceMovementRows(exec: HoldRead, binding: SourceMove
   const [hold] = await exec.executeRaw<MovementHoldRow>(MOVEMENT_HOLD_SQL, [binding.source_id, binding.source_incarnation]);
   return { watermark: watermark ?? null, head: head ?? null, hold: hold ?? null };
 }
+
+/** $1 source: the active `sync` job with a live lock that drains it (by its source id, or by its checkout for a job that names none), oldest first. */
+export const LIVE_SYNC_JOB_SQL = `SELECT id FROM minion_jobs WHERE name='sync' AND status='active' AND lock_until > now() AND queue <> 'gbrain-drain-lease'
+    AND (COALESCE(data->>'sourceId', data->>'source_id')=$1 OR (COALESCE(data->>'sourceId', data->>'source_id') IS NULL
+      AND (data->>'repoPath' IS NULL AND $1='default' OR data->>'repoPath'=(SELECT local_path FROM sources WHERE id=$1)))) ORDER BY started_at LIMIT 1`;
+
+/** The id of the active `sync` job with a live lock that drains `sourceId`, or null (persistence/sync-movement.ts liveSyncJob). */
+export async function readLiveSyncJobId(exec: HoldRead, sourceId: string): Promise<number | null> {
+  const [row] = await exec.executeRaw<{ id: number | string }>(LIVE_SYNC_JOB_SQL, [sourceId]);
+  return row ? Number(row.id) : null;
+}

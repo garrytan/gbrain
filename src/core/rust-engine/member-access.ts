@@ -357,7 +357,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readBeliefTombstones',
   'readLatestVersionId', 'listPurgeVersionBodies',
   'selectClaimableLaneHead',
-  'readSourceCheckoutRoot', 'readUnembeddedPageSummary', 'readSourceMovementRows',
+  'readSourceCheckoutRoot', 'readUnembeddedPageSummary', 'readSourceMovementRows', 'readLiveSyncJobId',
   'hasClaimableWrite', 'selectClaimableWrite',
   'readAdmittedWriteRequests', 'readSyncAdmissionEffects',
   'computeFactFingerprints', 'listLivePageTitles',

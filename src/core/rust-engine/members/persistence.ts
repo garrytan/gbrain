@@ -43,6 +43,7 @@ export const PERSISTENCE_MEMBERS = {
   readWriteWatermarkRow: 'persistence_journal',
   readSourceCheckoutRoot: 'persistence_journal',
   readSourceMovementRows: 'persistence_journal',
+  readLiveSyncJobId: 'persistence_journal',
   readUnembeddedPageSummary: 'persistence_journal',
   expireStaleWriteClaims: 'persistence_journal',
   hasClaimableWrite: 'persistence_journal',

@@ -17,3 +17,9 @@ export const listSourceBindingsForMovement: Member<'listSourceBindingsForMovemen
 export const readSourceMovementRows: StoreMember<[binding: SourceMovementBinding], SourceMovementRows> = async (brain, binding) =>
   await storeCall({ member: 'readSourceMovementRows', sourceId: binding.source_id },
     () => brain.sourceMovementRows(binding.source_id, binding.worktree_id, binding.source_incarnation)) as SourceMovementRows;
+
+/** The active `sync` job with a live lock that drains a source, from the store's job records (writer_status_queue.rs live_sync_job_id_in). */
+export const readLiveSyncJobId: StoreMember<[sourceId: string], number | null> = async (brain, sourceId) => {
+  const id = await storeCall({ member: 'readLiveSyncJobId', sourceId }, () => brain.liveSyncJobId(sourceId)) as number | string | null;
+  return id === null ? null : Number(id);
+};

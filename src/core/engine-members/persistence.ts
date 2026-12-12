@@ -78,6 +78,7 @@ export interface PersistenceMembers {
   readSourceCheckoutRoot(sourceId: string, hostId: string | null): Promise<SourceCheckoutRoot | null>;
   readUnembeddedPageSummary(sourceId: string, column: string): Promise<UnembeddedPageSummary>;
   readSourceMovementRows(binding: SourceMovementBinding): Promise<SourceMovementRows>;
+  readLiveSyncJobId(sourceId: string): Promise<number | null>;
   expireStaleWriteClaims(expiry: ClaimExpiry, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<void>;
   hasClaimableWrite(hostId: string, excludeRoots: string[], opts?: { priority?: boolean | null; signal?: AbortSignal }): Promise<boolean>;
   selectClaimableWrite<R = Record<string, unknown>>(spec: ClaimHeadSpec): Promise<R | null>;

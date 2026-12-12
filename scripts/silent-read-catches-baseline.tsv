@@ -1445,7 +1445,6 @@ src/core/persistence/sync-lease.ts#withDrainLease<anon@1>	capability_refusal_swa
 src/core/persistence/sync-lease.ts#withDrainLease<anon@1>	promise_catch_empty	1
 src/core/persistence/sync-lease.ts#withDrainLease<anon@1><anon@1>	capability_refusal_swallowed	1
 src/core/persistence/sync-lease.ts#withDrainLease<anon@1><anon@1>	promise_catch_empty	1
-src/core/persistence/sync-movement.ts#liveSyncJob	capability_refusal_swallowed	1
 src/core/persistence/sync-movement.ts#liveSyncJob	promise_catch_empty	1
 src/core/persistence/sync-movement.ts#startMovementWatch>tick	catch_empty	1
 src/core/persistence/sync-page-fault.ts#headCommittedBytes	catch_empty	2
