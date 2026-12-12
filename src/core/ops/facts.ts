@@ -785,15 +785,15 @@ const context_pack: Operation = {
     const refs = (await entityRefs(ctx, p.entity_refs, PACK_DEFAULT_MAX_ENTITIES)).slice(0, PACK_DEFAULT_MAX_ENTITIES - names.length);
     const entities = [...names, ...refs.map((r) => r.name)];
     // Fail-closed: private only when EXPLICITLY requested AND the caller is
-    // trusted-local (ctx.remote === false). A remote caller never widens.
-    const includePrivate = p.include_private === true && ctx.remote === false;
+    // trusted-local (ctx.remote === false, not under a --as preview's remote read policy). A remote caller never widens.
+    const includePrivate = p.include_private === true && !(await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx);
     const budgetTokens =
       typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0
         ? Math.floor(p.budget_tokens)
         : null;
     // #5575 (CEO-20, CEO-18): a proactive surface under the connection's floor.
     const eligibility = await proactiveEligibility(ctx, 'context_pack', { minTrust: p.min_trust });
-    const includeQuarantined = p.include_quarantined === true && (ctx.remote === false || hasScope(ctx.auth?.scopes ?? [], 'admin') || hasScope(ctx.auth?.scopes ?? [], MEMORY_CONFIRM_SCOPE));
+    const includeQuarantined = p.include_quarantined === true && (!(await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx) || hasScope(ctx.auth?.scopes ?? [], 'admin') || hasScope(ctx.auth?.scopes ?? [], MEMORY_CONFIRM_SCOPE));
     // Wave 5 D5 pull brief: only when the caller names a counterparty (the
     // push switch is not read; nothing changes for a caller that does not
     // pass it). Open loops are trusted-local only; the change arm is
@@ -818,7 +818,7 @@ const context_pack: Operation = {
     // Always-loaded core tier (core-memory.ts): owner-designated pages of
     // `default` plus this source, inside the caller's grant; it packs first.
     const { loadCoreBlock } = await import('../core-memory.ts');
-    const allowed = named ? [sourceId] : ctx.auth?.allowedSources?.length ? ctx.auth.allowedSources : null;
+    const allowed = named ? [sourceId] : ctx.auth?.allowedSources?.length ? ctx.auth.allowedSources : (await import('./context.ts')).readerSourceIds(ctx);
     const core = await loadCoreBlock(ctx.engine, { sessionSourceId: sourceId, allowedSources: allowed, excludePrivate: !includePrivate, forCaller: true, eligibility, remote: (await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx) })
       .catch(() => null);
     const coreText = core?.text ?? '';
@@ -1054,7 +1054,7 @@ const delta: Operation = {
     // use their auth client id; an auth-LESS or blank-id remote (stdio MCP)
     // gets the shared 'remote' sentinel — never collapsed into 'local'. GST-359: plus the person an attested or audience call serves.
     const clientId = ctx.remote === false ? null : callerSessionKey(ctx.auth?.clientId?.trim() || 'remote');
-    const includePrivate = p.include_private === true && ctx.remote === false;
+    const includePrivate = p.include_private === true && !(await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx);
     const budgetTokens = typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0 ? Math.floor(p.budget_tokens) : null;
     const explicitSlug = typeof p.since_slug === 'string' ? p.since_slug : undefined;
     const read = sessionId ? await readDeltaSessionState(ctx.engine, sourceId, clientId, sessionId) : null;

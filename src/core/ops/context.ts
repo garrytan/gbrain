@@ -1029,6 +1029,22 @@ export function federatedSearchScope(
 }
 
 /**
+ * The sources a reader's aggregate or listing spans: nothing narrowed ({}) for the trusted local CLI, the member's
+ * floor (federatedSearchScope, which already drops other members' personal sources) for a local --as preview, and
+ * the grant ladder (sourceScopeOpts) for a remote caller. The sources.ts rule, for reads that list across sources.
+ */
+export function readerSourceScope(ctx: OperationContext): { sourceId?: string; sourceIds?: string[] } {
+  if (ctx.remote !== false) return sourceScopeOpts(ctx);
+  return appliesHiddenCitationPolicy(ctx) ? federatedSearchScope(ctx) : {};
+}
+
+/** readerSourceScope as a list: null (no narrowing) for the trusted local CLI. */
+export function readerSourceIds(ctx: OperationContext): string[] | null {
+  const scope = readerSourceScope(ctx);
+  return scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : null);
+}
+
+/**
  * #4620 — the #1712 rule on the op path: an EXPLICIT per-call `source_id`
  * that names no live (unarchived) source fails loudly instead of silently
  * scoping the read to a source with no rows (page_not_found with a
