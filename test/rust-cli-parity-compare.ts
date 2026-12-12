@@ -10,8 +10,11 @@ export interface Run { exitCode: number; stdout: string; stderr: string }
 export type PathMarks = Array<[string, string]>;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** A full wall-clock instant. The fixture holds calendar days only, so every such string is a run's clock. */
-const INSTANT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/;
+/**
+ * A full wall-clock instant: a run's clock. An instant at exactly midnight UTC with no fraction is a calendar day the
+ * fixture holds (the timeline codec writes a date that way), so it stays in what is compared.
+ */
+const INSTANT = /^(?!\d{4}-\d{2}-\d{2}[T ]00:00:00(\.0+)?(Z|\+00:?00)?$)\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/;
 /** Wall-clock stamps by key (the keys of test/rust-engine-differential.test.ts, plus first_seen). */
 const TIMESTAMP_KEY = /(^|_)(created_at|updated_at|updated_at_iso|deleted_at|snapshot_at|ingested_at|embedded_at|last_written_at|last_sync_at|last_checked|first_seen)$/;
 /** Timings and values read off the clock (how long ago "now" a page changed). */
@@ -29,6 +32,9 @@ const DECAYED_KEYS: Record<string, RegExp> = {
   whoknows: /^(score|expertise|recency_decay|recency_factor)$/,
 };
 const DRIFT = 1e-6;
+
+/** The notice a brain prints the first time a command opens it: it says nothing about the command. */
+const SCHEMA_NOTICE = /^ *Setting up brain schema \(v\d+\)\.\.\.\n/m;
 
 const SPACE = /[ \t\n\r]+/y;
 const NUMBER = /-?\d+(\.\d+)?([eE][+-]?\d+)?/y;
@@ -99,14 +105,20 @@ export function parseJson(text: string): unknown {
 }
 
 /**
- * Whether the answer of `got` equals the reference answer `want`: the same exit code and the same stdout bytes, once
+ * Whether the answer of `got` equals the reference answer `want`: the same exit code and the same stdout bytes (and, for a
+ * failed command, the same diagnostics on stderr), once
  * only what two runs cannot share is set aside (see `scan`). `command` is the CLI argument list that produced both; it
  * names the clock-decayed keys.
  */
 export function sameAnswer(want: Run, got: Run, wantPaths: PathMarks, gotPaths: PathMarks, command: readonly string[]): boolean {
   if (want.exitCode !== got.exitCode) return false;
+  // The scan writes placeholders into JSON text, so text that is not JSON could otherwise spell the same bytes.
+  if ((parseJson(want.stdout) === undefined) !== (parseJson(got.stdout) === undefined)) return false;
   const decayed = DECAYED_KEYS[command[0] ?? ''];
   const a = scan(want.stdout, wantPaths, decayed), b = scan(got.stdout, gotPaths, decayed);
+  // A failed command's diagnostics are part of its answer: two failures with the same exit code and no stdout differ by cause.
+  const diagnostics = (run: Run, paths: PathMarks) => scan(run.stderr.replace(SCHEMA_NOTICE, ''), paths, undefined).text;
+  if (want.exitCode !== 0 && diagnostics(want, wantPaths) !== diagnostics(got, gotPaths)) return false;
   if (a.text !== b.text || a.decayed.length !== b.decayed.length) return false;
   return a.decayed.every((x, i) => Number.isFinite(x) && Number.isFinite(b.decayed[i]!)
     && Math.abs(x - b.decayed[i]!) <= DRIFT * Math.max(Math.abs(x), Math.abs(b.decayed[i]!)));
@@ -123,6 +135,17 @@ export function refusedMember(run: Run): string | null {
   return fromDetail ?? fromMessage ?? UNNAMED_MEMBER;
 }
 
+/** The option a typed refusal names (`member=listPages (option listColumnsOnly)`), or null when it names none. */
+export function refusedOption(run: Run): string | null {
+  if (run.exitCode === 0) return null;
+  const body = parseJson(run.stdout) as { detail?: string; message?: string } | undefined;
+  return /\(option (\S+)\)/.exec(body?.detail ?? '')?.[1] ?? /\(option (\S+)\)/.exec(body?.message ?? '')?.[1] ?? null;
+}
+
+/** An entry whose option starts with `(none` lists a refusal of the member itself: the refusal then names no option. */
+export const optionMatches = (entry: OptionRefusal, option: string | null): boolean =>
+  entry.option.startsWith('(none') ? option === null : option === entry.option;
+
 /** The CLI of this build cannot select the Rust engine (no `rust` engine value yet). */
 export function engineMissing(run: Run): boolean {
   return run.exitCode !== 0 && /Unknown engine type: \\?"rust\\?"/.test(run.stdout + run.stderr);
@@ -133,6 +156,8 @@ export interface RustRunVerdict {
   state: 'no-engine' | 'refused' | 'ran';
   /** The member a refusal names. */
   member: string | null;
+  /** The option a refusal names, or null (set on a `refused` verdict). */
+  option?: string | null;
   /** Why this run fails the test, or null. */
   failure: string | null;
 }
@@ -154,7 +179,7 @@ export interface OptionRefusal {
 }
 
 /** One row of the parity table, as far as the stale-entry check needs it. */
-export interface TableRow { command: string; state: string; member?: string | null }
+export interface TableRow { command: string; state: string; member?: string | null; option?: string | null }
 
 /** The entries of `list` that no row of `rows` raised as a refusal of the entry's member, each with why. */
 export function staleOptionRefusals(list: readonly OptionRefusal[], rows: readonly TableRow[]): string[] {
@@ -162,8 +187,8 @@ export function staleOptionRefusals(list: readonly OptionRefusal[], rows: readon
   for (const entry of list) {
     const mine = rows.filter((row) => row.command === entry.command);
     if (mine.length === 0) { stale.push(`${entry.command} -> ${entry.member}: no case runs this command, so the entry is stale`); continue; }
-    if (mine.some((row) => row.state === 'refused' && row.member === entry.member)) continue;
-    const seen = mine.map((row) => (row.state === 'refused' ? `refused ${row.member ?? 'with no member'}` : row.state)).join(', ');
+    if (mine.some((row) => row.state === 'refused' && row.member === entry.member && optionMatches(entry, row.option ?? null))) continue;
+    const seen = mine.map((row) => (row.state === 'refused' ? `refused ${row.member ?? 'with no member'}${row.option ? ` (option ${row.option})` : ''}` : row.state)).join(', ');
     stale.push(`${entry.command} -> ${entry.member} (${entry.option}): the command no longer refuses it (${seen}), so the entry is stale`);
   }
   return stale;
@@ -189,12 +214,13 @@ export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean
     };
   }
   const member = refusedMember(rust);
+  const option = refusedOption(rust);
   if (member === null) return { state: 'ran', member: null, failure: null };
-  if (member === UNNAMED_MEMBER) return { state: 'refused', member, failure: 'the capability refusal names no member, so it cannot be matched to the documented unsupported list' };
+  if (member === UNNAMED_MEMBER) return { state: 'refused', member, option, failure: 'the capability refusal names no member, so it cannot be matched to the documented unsupported list' };
   if (!options.isUnsupportedMember(member)) {
-    const listed = options.command !== undefined && (options.optionRefusals ?? []).some((e) => e.command === options.command && e.member === member);
-    if (listed) return { state: 'refused', member, failure: null };
-    return { state: 'refused', member, failure: `the capability refusal names ${member}, which neither the documented unsupported list nor the option-refusal list holds for ${options.command ?? 'this run'} (a member the engine serves, or an unknown one: a claimed command was newly refused)` };
+    const listed = options.command !== undefined && (options.optionRefusals ?? []).some((e) => e.command === options.command && e.member === member && optionMatches(e, option));
+    if (listed) return { state: 'refused', member, option, failure: null };
+    return { state: 'refused', member, option, failure: `the capability refusal names ${member}${option ? ` (option ${option})` : ''}, which neither the documented unsupported list nor the option-refusal list holds for ${options.command ?? 'this run'} (a member the engine serves, or an unknown one: a claimed command was newly refused)` };
   }
-  return { state: 'refused', member, failure: null };
+  return { state: 'refused', member, option, failure: null };
 }

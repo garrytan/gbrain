@@ -1222,7 +1222,7 @@ setWriteContext	import_guards	no	0	no	-	-	-
 acquireCycleLock	cycle_locks	yes	9	no	yes	yes	serves
 refreshCycleLock	cycle_locks	yes	2	no	yes	yes	serves
 releaseCycleLock	cycle_locks	yes	1	no	yes	yes	serves
-readCycleLocks	cycle_locks	yes	9	no	yes	yes	refuses:minion_queue
+readCycleLocks	cycle_locks	yes	8	no	yes	yes	refuses:minion_queue
 deleteCycleLock	cycle_locks	yes	1	no	yes	yes	refuses:minion_queue
 deleteCycleLockIfStale	cycle_locks	yes	1	no	yes	yes	refuses:minion_queue
 takePageEmbeddingLease	cycle_locks	no	0	no	-	-	-

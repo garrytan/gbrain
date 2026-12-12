@@ -24,7 +24,7 @@ describe('what the CLI parity test does with a Rust run that did not answer', ()
   });
 
   test('a typed refusal that names a documented unsupported member passes', () => {
-    expect(classifyRustRun(refusal('member=executeRaw'), options)).toEqual({ state: 'refused', member: 'executeRaw', failure: null });
+    expect(classifyRustRun(refusal('member=executeRaw'), options)).toEqual({ state: 'refused', member: 'executeRaw', option: null, failure: null });
   });
 
   test('NEGATIVE: setup selected Rust, then a command says there is no Rust engine', () => {

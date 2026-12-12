@@ -112,17 +112,15 @@ describe('engine parity: cycle locks', () => {
   });
 
   // The case above reads the stale locks, which the Rust arm refuses, so it never reaches `refreshCycleLock`. This one
-  // reads each lock by id, which every arm serves.
-  parityTest('refresh answers true only for the holder that owns the token, and the lock stays with its holder', { methods: ['acquireCycleLock', 'refreshCycleLock', 'readCycleLocks'] }, async (engine) => {
+  // calls only members every arm serves, so the four answers are compared on Rust too.
+  parityTest('refresh answers true only for the holder that owns the token', { methods: ['acquireCycleLock', 'refreshCycleLock'] }, async (engine) => {
     await engine.acquireCycleLock('gbrain-fs:refresh', lease(411, TOKEN_A));
     const wrongToken = await engine.refreshCycleLock('gbrain-fs:refresh', { holderPid: 411, acquisitionToken: TOKEN_B, ttlMinutes: 30 });
     const wrongPid = await engine.refreshCycleLock('gbrain-fs:refresh', { holderPid: 999, acquisitionToken: TOKEN_A, ttlMinutes: 30 });
     const own = await engine.refreshCycleLock('gbrain-fs:refresh', { holderPid: 411, acquisitionToken: TOKEN_A, ttlMinutes: 30 });
     const missing = await engine.refreshCycleLock('gbrain-fs:no-such-lock', { holderPid: 411, acquisitionToken: TOKEN_A, ttlMinutes: 30 });
-    const holder = await holderOf(engine, 'gbrain-fs:refresh');
     expect({ wrongToken, wrongPid, own, missing }).toEqual({ wrongToken: false, wrongPid: false, own: true, missing: false });
-    expect(holder).toMatchObject({ holder_pid: 411, acquisition_token: TOKEN_A });
-    return { wrongToken, wrongPid, own, missing, holder };
+    return { wrongToken, wrongPid, own, missing };
   });
 
   parityTest('release deletes the row only for the holder, and frees the lock', { methods: ['acquireCycleLock', 'releaseCycleLock', 'readCycleLocks'] }, async (engine) => {

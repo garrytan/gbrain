@@ -15,14 +15,31 @@ import { OPTION_REFUSALS } from './rust-cli-parity-option-refusals.ts';
 import { rustRefusal } from './engine-parity/rust-arm.ts';
 
 const run = (stdout: string, exitCode = 0): Run => ({ exitCode, stdout, stderr: '' });
-const refusal = (member: string) => run(JSON.stringify({ code: 'engine_capability_missing', detail: `member=${member}` }), 1);
+const refusal = (member: string, option?: string) =>
+  run(JSON.stringify({ code: 'engine_capability_missing', detail: `member=${member}${option ? ` (option ${option})` : ''} capability=pages` }), 1);
 
-const entry: OptionRefusal = { command: 'list --json', member: 'listPages', option: 'a filter', code: 'engine_capability_missing', reason: 'the store does not take it' };
+const entry: OptionRefusal = { command: 'list --json', member: 'listPages', option: 'filter', code: 'engine_capability_missing', reason: 'the store does not take it' };
 const options = { setupSelectedRust: true, isUnsupportedMember: (member: string) => member === 'executeRaw', command: 'list --json', optionRefusals: [entry] };
 
 describe('a served member that refuses an option of a command', () => {
   test('a listed refusal passes', () => {
-    expect(classifyRustRun(refusal('listPages'), options)).toEqual({ state: 'refused', member: 'listPages', failure: null });
+    expect(classifyRustRun(refusal('listPages', 'filter'), options)).toEqual({ state: 'refused', member: 'listPages', option: 'filter', failure: null });
+  });
+
+  test('NEGATIVE: the listed member refused for a different option is not listed', () => {
+    const verdict = classifyRustRun(refusal('listPages', 'type'), options);
+    expect(verdict.failure).toContain('option-refusal list');
+    expect(verdict.failure).toContain('type');
+  });
+
+  test('NEGATIVE: the listed member refused with no option is not listed when the entry names one', () => {
+    expect(classifyRustRun(refusal('listPages'), options).failure).toContain('option-refusal list');
+  });
+
+  test('an entry for the member itself (no option) matches only a refusal that names no option', () => {
+    const whole: OptionRefusal = { ...entry, option: '(none: the member itself)' };
+    expect(classifyRustRun(refusal('listPages'), { ...options, optionRefusals: [whole] }).failure).toBeNull();
+    expect(classifyRustRun(refusal('listPages', 'filter'), { ...options, optionRefusals: [whole] }).failure).toContain('option-refusal list');
   });
 
   test('NEGATIVE: a refusal that is not on the list fails and says so', () => {
@@ -43,7 +60,11 @@ describe('a served member that refuses an option of a command', () => {
 
 describe('an entry that nothing raises any more', () => {
   test('an entry that a run raised is not stale', () => {
-    expect(staleOptionRefusals([entry], [{ command: 'list --json', state: 'refused', member: 'listPages' }])).toEqual([]);
+    expect(staleOptionRefusals([entry], [{ command: 'list --json', state: 'refused', member: 'listPages', option: 'filter' }])).toEqual([]);
+  });
+
+  test('NEGATIVE: the command refuses the member for another option: the entry is stale', () => {
+    expect(staleOptionRefusals([entry], [{ command: 'list --json', state: 'refused', member: 'listPages', option: 'type' }])).toHaveLength(1);
   });
 
   test('NEGATIVE: the command now answers (the option is served): the entry is stale', () => {

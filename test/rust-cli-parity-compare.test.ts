@@ -84,6 +84,32 @@ describe('what the CLI parity comparator accepts', () => {
     expect(equal('plain text\n', 'plain  text\n')).toBe(false);
   });
 
+  test('NEGATIVE: two failures with the same exit code and no stdout but different diagnostics are not equal', () => {
+    expect(equal(run('', 1, 'not found\n'), run('', 1, 'panic\n'))).toBe(false);
+    expect(equal(run('', 1, 'not found\n'), run('', 1, 'not found\n'))).toBe(true);
+  });
+
+  test('NEGATIVE: output that is not JSON never equals JSON that a placeholder rewrites to the same text', () => {
+    expect(equal('{"page_id":1}\n', '{"page_id":<id>}\n')).toBe(false);
+  });
+
+  test('the first-open schema notice is not a diagnostic', () => {
+    expect(equal(run('', 1, '  Setting up brain schema (v350)...\nnot found\n'), run('', 1, 'not found\n'))).toBe(true);
+  });
+
+  test('stderr of a successful command is not compared', () => {
+    expect(equal(run('{"a":1}\n', 0, 'warn one\n'), run('{"a":1}\n', 0, 'warn two\n'))).toBe(true);
+  });
+
+  test('NEGATIVE: a calendar day the fixture holds is not a run clock: a changed day is not equal', () => {
+    const day = (d: string) => `{"date":"${d}"}\n`;
+    expect(equal(day('2026-12-01T00:00:00.000Z'), day('2026-12-02T00:00:00.000Z'))).toBe(false);
+    expect(equal(day('2026-12-01 00:00:00+00'), day('2026-12-02 00:00:00+00'))).toBe(false);
+    expect(equal(day('2026-12-01T00:00:00.000Z'), day('2026-12-01T00:00:00.000Z'))).toBe(true);
+    // a run clock still is
+    expect(equal(day('2026-12-12T12:46:53.123Z'), day('2026-12-13T09:30:01.500Z'))).toBe(true);
+  });
+
   test('the named clock-decayed keys drift by one part in a million, and no further', () => {
     const salience = ['salience', '--json'];
     expect(equal('[{"slug":"a","score":0.9999682070293436}]\n', '[{"slug":"a","score":0.9999682070293500}]\n', salience)).toBe(true);

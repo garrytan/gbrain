@@ -162,7 +162,7 @@ const COMMANDS: string[][] = [
 ];
 
 type State = 'equal' | 'refused' | 'diverged' | 'no-engine';
-interface Row { command: string; state: State; note: string; member?: string | null }
+interface Row { command: string; state: State; note: string; member?: string | null; option?: string | null }
 const table: Row[] = [];
 const setupRows: Row[] = [];
 const setupFailures: string[] = [];
@@ -235,7 +235,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
         return;
       }
       if (verdict.state === 'refused') {
-        table.push({ command: label(args), state: 'refused', note: verdict.member ?? '', member: verdict.member });
+        table.push({ command: label(args), state: 'refused', note: verdict.member ?? '', member: verdict.member, option: verdict.option });
         if (verdict.failure) throw new Error(`${label(args)}: ${verdict.failure}`);
         return;
       }
@@ -246,7 +246,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or answers exactly.
       if (!equal) {
-        throw new Error(`${label(args)}: the Rust brain answered differently\n--- reference (exit ${ref.exitCode})\n${ref.stdout.slice(0, 3000)}\n--- rust (exit ${rust.exitCode})\n${rust.stdout.slice(0, 3000)}`);
+        throw new Error(`${label(args)}: the Rust brain answered differently\n--- reference (exit ${ref.exitCode})\n${ref.stdout.slice(0, 3000)}${ref.exitCode !== 0 ? `\n--- reference stderr\n${ref.stderr.slice(0, 1500)}` : ''}\n--- rust (exit ${rust.exitCode})\n${rust.stdout.slice(0, 3000)}${rust.exitCode !== 0 ? `\n--- rust stderr\n${rust.stderr.slice(0, 1500)}` : ''}`);
       }
     }, 240_000);
   }
