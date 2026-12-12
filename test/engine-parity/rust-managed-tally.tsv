@@ -54,6 +54,7 @@ test/engine-parity/chunk-safe-fence.test.ts	3	0
 test/engine-parity/chunk-vector-overflow.test.ts	1	0
 test/engine-parity/chunks.test.ts	21	0
 test/engine-parity/cli-capabilities.test.ts	2	0
+test/engine-parity/cli-reads-exact-rank.test.ts	2	0
 test/engine-parity/cli-reads-export.test.ts	18	0
 test/engine-parity/cli-reads-import.test.ts	23	0
 test/engine-parity/cli-reads-ops.test.ts	25	0
@@ -278,6 +279,7 @@ test/engine-parity/import-folder-stamp.test.ts	5	0
 test/engine-parity/import-members.test.ts	10	0
 test/engine-parity/import-path.test.ts	9	0
 test/engine-parity/import-writes.test.ts	11	0
+test/engine-parity/integer-range-refusals.test.ts	2	0
 test/engine-parity/jobs-checks.test.ts	11	0
 test/engine-parity/jobs-health.test.ts	11	0
 test/engine-parity/jobs-insight.test.ts	2	0
@@ -639,6 +641,7 @@ test/engine-parity/think-gather-takes.test.ts	1	0
 test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts	4	0
 test/engine-parity/tie-purge-files-links-facts.test.ts	4	1
 test/engine-parity/timeline-add.test.ts	6	0
+test/engine-parity/timeline-extreme-values.test.ts	2	0
 test/engine-parity/timeline-held-rows.test.ts	2	0
 test/engine-parity/timeline-reads.test.ts	4	0
 test/engine-parity/timeline.test.ts	43	0
