@@ -1123,13 +1123,17 @@ fn search_vector_backfill_batch_reads_the_id_range_of_pages_and_chunks() {
 #[test]
 fn search_vector_backfill_batch_stops_at_the_keyset_batch_size_and_names_its_last_id() {
     let b = Brain::new("lt-sv-batch-cap");
-    let ids: Vec<u64> = (0..5_003).map(|i| b.page(&format!("p{i}"))).collect();
-    let hi = *ids.last().unwrap();
-    let (reported_hi, n, last) = batch(&b, "pages", 0, hi + 1_000_000);
-    assert_eq!((reported_hi, n), (hi, 5_000));
-    assert_eq!(last, ids[4_999]);
+    b.page("big");
+    let inputs: Vec<ChunkInput> = (0..5_003)
+        .map(|i| de(json!({"chunk_index": i, "chunk_text": format!("chunk {i}"), "chunk_source": "compiled_truth"})))
+        .collect();
+    b.store.upsert_chunks("big", &inputs, &UpsertChunksOptions::default()).unwrap();
+    let far = 1_000_000;
+    let (hi, n, last) = batch(&b, "chunks", 0, far);
+    assert_eq!(n, 5_000);
+    assert!(last < hi);
     // The next window starts after `last` and sees the rest.
-    assert_eq!(batch(&b, "pages", last, hi + 1_000_000), (hi, 3, hi));
+    assert_eq!(batch(&b, "chunks", last, far), (hi, 3, hi));
 }
 
 #[test]
