@@ -69,7 +69,7 @@ import { nextReadablePage } from './remote-scan-guard.ts';
 import { grantedSources, pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
 import { remoteFactIdGuard } from './remote-fact-guard.ts';
 import { OWNER_IPC_REMOTE_READS, OWNER_IPC_REMOTE_SIDE_WRITES } from '../owner-ipc/routes.ts';
-import { currentCallerAccess, readsAsRemoteCaller } from '../../search/private-visibility.ts';
+import { currentCallerAccess, isPrivatePageForCaller, readsAsRemoteCaller, resolveExcludePrivatePages } from '../../search/private-visibility.ts';
 import { boundMemberId, hiddenPersonalSources } from '../../access/member-sources.ts';
 import { withRollbackOnly } from '../optimistic-transaction.ts';
 import { remoteTrustFloor, remoteTrustFloorGate } from './remote-trust-floor.ts';
@@ -217,7 +217,7 @@ function guardedMember(engine: object, member: string, plain: Member, route: Cal
     throwIfRequestAborted();
     const { readable } = await remotePageAccess(typed, refs.map(r => ({ source_id: r.source_id, slug: r.slug })));
     const allowed = new Set(refs.filter(r => readable.has(`${r.source_id}\u0000${r.slug}`)).map(r => Number(r.id)));
-    if (guard.deleted) for (const id of await readableDeleted(typed, (ids as number[]).filter(id => !allowed.has(id)))) allowed.add(id);
+    if (guard.deleted) for (const id of await readableDeleted(typed, (ids as number[]).filter(id => !allowed.has(id)), remote)) allowed.add(id);
     const outside = (ids as number[]).filter(id => !allowed.has(id)).length;
     if (outside > 0) throw refused(member, guard, ids.length, `${outside} of the ids name no page the caller may read`);
     throwIfRequestAborted();
@@ -239,12 +239,29 @@ async function listRefs(engine: BrainEngine, ids: readonly number[]): ReturnType
 /**
  * The ids among `ids` (each outside the live read check) whose page, live or soft-deleted, the caller may read: the
  * guest ref pages read under its server scope (remote-arg-scope.ts: the claim's grant, the caller's remote read policy
- * and own page check), the rule a guest stamp reads in process (guests/stamp-readable.ts).
+ * and own page check), the rule a guest stamp reads in process (guests/stamp-readable.ts). A `--as` preview has no claim
+ * and no grant, so it reads them under its own floor instead: not another member's personal source, and the member's page
+ * privacy (the same decision the live pages of the guard take).
  */
-async function readableDeleted(engine: BrainEngine, ids: number[]): Promise<number[]> {
+async function readableDeleted(engine: BrainEngine, ids: number[], remote: boolean): Promise<number[]> {
   if (ids.length === 0) return [];
-  const scoped = remoteArgScope(engine, 'readGuestRefPages', (...args) => engine.readGuestRefPages(...(args as Parameters<BrainEngine['readGuestRefPages']>)), () => true)!;
-  return ((await scoped([...new Set(ids)], [], false)) as Array<{ id: number | string }>).map(r => Number(r.id));
+  const unique = [...new Set(ids)];
+  if (remote) {
+    const scoped = remoteArgScope(engine, 'readGuestRefPages', (...args) => engine.readGuestRefPages(...(args as Parameters<BrainEngine['readGuestRefPages']>)), () => true)!;
+    return ((await scoped(unique, [], false)) as Array<{ id: number | string }>).map(r => Number(r.id));
+  }
+  const listed = await listRefs(engine, unique);
+  const floor = await previewFloor(engine, listed);
+  const inFloor = listed.filter(r => floor.has(`${r.source_id}\u0000${r.slug}`)).map(r => Number(r.id));
+  if (inFloor.length === 0) return [];
+  const excludePrivate = await resolveExcludePrivatePages(engine, false);
+  const rows = await engine.readGuestRefPages(inFloor, [], excludePrivate);
+  const readable: number[] = [];
+  for (const r of rows) {
+    // As the remote scope does (remote-arg-scope.ts readGuestRefPages): a page awaiting re-derivation is not read.
+    if (!(excludePrivate && isPrivatePageForCaller(r)) && !await engine.pageAwaitsRederive(Number(r.id))) readable.push(Number(r.id));
+  }
+  return readable;
 }
 
 /**
