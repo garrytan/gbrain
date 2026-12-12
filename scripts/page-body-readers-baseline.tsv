@@ -1,3 +1,16 @@
+# Page body reader ratchet baseline (Wave B segmented storage, spec 1.5 layer 4).
+# Enforced by scripts/check-page-body-readers.ts via `bun run check:page-body-readers` (in verify).
+# Rows: path<TAB>unit<TAB>kind<TAB>action<TAB>note
+#   kind    field | sql | call:<name>
+#   action  STREAM | LEAD | META | SEGW | INLINE | NONE (see the script's header)
+#   note    how the site treats a segmented page today (throw, refuse, logged
+#           skip, SQL exclusion); empty when the site relies on the throwing
+#           getters alone and was not changed in PR 1. NONE needs a note.
+# Rows only shrink: when a site moves to the segment reader or writer, delete
+# its row (`bun scripts/check-page-body-readers.ts --prune` drops stale rows).
+# A new whole-body reader never gets a row: use the segment reader, a bounded
+# lead (boundedBodyPrefixSql), body_bytes or content_hash instead.
+# docs/ci-guards.md#page-body-readers
 src/core/engine-sql/belief-purge-ledger.ts	listPageVersionFenceBodies	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body and the caller keeps scanning events
 src/core/engine-sql/belief-purge-ledger.ts	listPurgeCarrierVersions	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body to the carrier scan
 src/core/engine-sql/chronicle-executor.ts	CHRONICLE_EXECUTOR_SQL	sql	STREAM	the chronicle executor's discovery batch; a segmented page answers its truth_lead, and the whole-body column still waits for the segment reader
