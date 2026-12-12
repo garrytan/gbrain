@@ -2,7 +2,7 @@ import type { FactWithdrawalClaim, BrainEngine, ForgetTargetRow, LinkedFactCopy 
 import { MEMBER_PAGE_PREFIX } from '../../access/member-facts.ts';
 import { ownerReadPolicyFragment } from '../../search/private-visibility.ts';
 import { withDates } from '../store-codec.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { lockingReadCheck, refuseMember, storeCall, type StoreMember } from './common.ts';
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 export const readSourceWriteRow: Member<'readSourceWriteRow'> = (brain, sourceId) =>
   storeCall({ member: 'readSourceWriteRow' }, () => brain.readSourceWriteRow(sourceId));
@@ -26,6 +26,8 @@ export const readForgetTarget: Member<'readForgetTarget'> = async (brain, spec) 
   requireInteger(member, spec.id);
   const own = spec.ownPage;
   if (!own && spec.remoteFloor) refuseMember(member, REMOTE_FLOOR);
+  // `lock` is FOR UPDATE in the SQL: the store's one writer needs no row lock, but a read-only transaction refuses it.
+  if (spec.lock) await lockingReadCheck(brain, member, own ? [spec.sourceId, own] : [spec.sourceId], 'SELECT FOR UPDATE');
   const row = await storeCall({ member }, () => brain.readForgetTarget({
     id: spec.id,
     sourceId: spec.sourceId,
