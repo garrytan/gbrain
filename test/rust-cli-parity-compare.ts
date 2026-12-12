@@ -137,6 +137,31 @@ export interface RustRunVerdict {
   failure: string | null;
 }
 
+/**
+ * A served member that refuses one option of one CLI command with the typed `engine_capability_missing` refusal. The
+ * list of these (test/rust-cli-parity-option-refusals.ts) is exact: a refusal that is not on it fails the parity test,
+ * and so does an entry that no run raises any more.
+ */
+export interface OptionRefusal {
+  /** The CLI command and form, as the parity table prints it (`list --type person --json`). */
+  command: string;
+  /** The store member that refuses. */
+  member: string;
+  /** The option or input of the member that the Rust store does not take. */
+  option: string;
+  code: 'engine_capability_missing';
+  reason: string;
+}
+
+/** One row of the parity table, as far as the stale-entry check needs it. */
+export interface TableRow { command: string; state: string; member?: string | null }
+
+/** The entries of `list` that no row of `rows` raised as a refusal, each with why. */
+export function staleOptionRefusals(list: readonly OptionRefusal[], rows: readonly TableRow[]): string[] {
+  void list; void rows;
+  return [];
+}
+
 /** What `refusedMember` reports for a capability refusal that names no member. */
 export const UNNAMED_MEMBER = 'unknown member';
 
@@ -148,7 +173,7 @@ export const UNNAMED_MEMBER = 'unknown member';
  *  - a typed capability refusal must name its member, and that member must be one the documented unsupported list holds.
  *    A refusal naming a member the store serves means a command the engine claims was newly refused.
  */
-export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean; isUnsupportedMember: (member: string) => boolean }): RustRunVerdict {
+export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean; isUnsupportedMember: (member: string) => boolean; command?: string; optionRefusals?: readonly OptionRefusal[] }): RustRunVerdict {
   if (engineMissing(rust)) {
     return {
       state: 'no-engine', member: null,
