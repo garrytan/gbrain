@@ -112,6 +112,9 @@ pub struct DuplicateQuery {
 pub struct PurgeOptions {
     pub dry_run: bool,
     pub exclude_ids: Option<Vec<i64>>,
+    /// Only these pages may be purged (#9653 concept rebuild), under the same cutoff and holds; an
+    /// empty list takes no page, as the SQL `pages.id = ANY($ids)` does.
+    pub only_ids: Option<Vec<i64>>,
 }
 
 /// `FindPattern`: `kind` is `name`, `glob` or `prefix`; `like` is an ILIKE pattern with `\`
@@ -1174,6 +1177,10 @@ impl Store {
         }
         let hours = older_than_hours.floor() as i64;
         let excluded: HashSet<i64> = options.exclude_ids.iter().flatten().copied().collect();
+        let only: Option<HashSet<i64>> = options
+            .only_ids
+            .as_ref()
+            .map(|ids| ids.iter().copied().collect());
         let select = |read: &dyn KvRead, now: i64| -> Result<Vec<PageRecord>> {
             let cutoff = now.saturating_sub(hours.saturating_mul(3_600_000_000));
             let all = all_pages(read)?;
@@ -1182,6 +1189,7 @@ impl Store {
             for p in all {
                 if !p.deleted_at_us.is_some_and(|d| d < cutoff)
                     || excluded.contains(&(p.id as i64))
+                    || only.as_ref().is_some_and(|ids| !ids.contains(&(p.id as i64)))
                     || holds.holds(&p)
                     // The two `op_checkpoints` holds: an open rename-identity downgrade (#6729) and an origin park (GST-2689).
                     || crate::persistence::identity_downgrade_open(read, &p)?

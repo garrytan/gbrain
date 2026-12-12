@@ -115,16 +115,20 @@ export const deletePages: StoreMember<[slugs: string[], opts: { sourceId: string
 
 type PurgedPages = { slugs: string[]; count: number; pages?: { slug: string; source_id: string; deleted_at: Date }[] };
 
-export const purgeDeletedPages: StoreMember<[olderThanHours: number, opts?: { dryRun?: boolean; excludeIds?: number[] }], PurgedPages> = async (
+export const purgeDeletedPages: StoreMember<[olderThanHours: number, opts?: { dryRun?: boolean; excludeIds?: number[]; onlyIds?: number[] }], PurgedPages> = async (
   brain,
   olderThanHours,
   opts,
 ) => {
   // The same typed refusal as the SQL engines (the store refuses the same inputs with code invalid_argument too).
   assertPurgeAge(olderThanHours);
-  const { excludeIds, ...options } = takeOptions('purgeDeletedPages', opts, ['dryRun', 'excludeIds']);
+  const { excludeIds, onlyIds, ...options } = takeOptions('purgeDeletedPages', opts, ['dryRun', 'excludeIds', 'onlyIds']);
   // PGLite filters on excludeIds only when the list is not empty.
   if (Array.isArray(excludeIds) && excludeIds.length) options.excludeIds = excludeIds;
+  // The SQL engines filter on onlyIds whenever it is given, so an empty list purges no page (#9653).
+  // Anything else that is not an array refuses: dropping it would purge every expired tombstone.
+  if (Array.isArray(onlyIds)) options.onlyIds = onlyIds;
+  else if (onlyIds !== undefined && onlyIds !== null) refuseMember('purgeDeletedPages', 'option onlyIds that is not a list of page ids');
   const out: { slugs: string[]; count: number; pages?: Array<{ slug: string; source_id: string; deleted_at: unknown }> } = await storeCall(
     { member: 'purgeDeletedPages' },
     () => brain.purgeDeletedPages(olderThanHours, options),
