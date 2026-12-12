@@ -123,8 +123,24 @@ export function switchAuthority(store: string, saved?: SavedRoute, beforePublish
   // The caller records the previous route before the config names the store, so a kill right after the publish still
   // knows where authority goes back to.
   beforePublish?.(previous);
-  saveConfig(next as unknown as GBrainConfig);
+  saveConfig(publishOver(file, approved, next));
   return previous;
+}
+
+/**
+ * The config to write, read again after the journal write (the fsync is a window in which the operator can edit the file).
+ * A file that now names another brain, gained a remote MCP server, or holds another database_url is refused: the route read
+ * before the journal is stale and publishing it would overwrite the change. Any other setting the operator changed meanwhile
+ * is kept: the switch rewrites the two route keys over the file as it is now.
+ */
+function publishOver(read: GBrainConfig, approved: GBrainConfig | undefined, next: Record<string, unknown>): GBrainConfig {
+  const now = loadConfigFileOnly();
+  const refusal = !now || now.database_url !== read.database_url ? configuredSourceRefusal(approved ?? read, null)
+    : configuredSourceRefusal(approved ?? read, now) ?? (approved && now.remote_mcp ? remoteMcpRefusal() : null);
+  if (refusal) throw refusal;
+  const fresh: Record<string, unknown> = { ...now, engine: next.engine, database_path: next.database_path };
+  if (read.database_url) delete fresh.database_url;
+  return fresh as unknown as GBrainConfig;
 }
 
 /** Puts the previous engine back (the probe failed or the run is rolled back before success). */

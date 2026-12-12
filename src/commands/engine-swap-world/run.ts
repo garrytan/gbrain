@@ -296,7 +296,10 @@ async function verifiedStep(record: SwapRecord, deps: SwapRunDeps, fs: SwapFs): 
         writeSwapRecord(deps.recordPath, record, fs);
       }, deps.config);
     } catch (error) {
-      if (error instanceof OperationError && error.reason === 'brain_in_use') fail(record, deps, state, 'configured_source_changed', 'brain_in_use');
+      // A refusal after the journal write means nothing was published: the run is not switched, so the journal entry goes.
+      const brainMoved = error instanceof OperationError && error.reason === 'brain_in_use';
+      if (brainMoved || eligibilityRefusal(error)) delete record.switch;
+      if (brainMoved) fail(record, deps, state, 'configured_source_changed', 'brain_in_use');
       else if (eligibilityRefusal(error)) fail(record, deps, state, error.reason, error.reason);
       throw error;
     }
