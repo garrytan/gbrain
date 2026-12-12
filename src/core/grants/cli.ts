@@ -1,6 +1,11 @@
-import { GRANT_PROFILES, GrantError, validatePrincipalGrant, type GrantPatch, type GrantProfileId, type PrivateFactsGrant, type PrivatePagesGrant } from './model.ts';
+import { GRANT_PROFILES, GrantError, validatePrincipalGrant, type GrantPatch, type GrantProfileId, type InactiveGrantSources, type PrivateFactsGrant, type PrivatePagesGrant } from './model.ts';
 import { parseScopeString, assertAllowedScopes } from '../scope.ts';
 import { isValidHolder } from '../takes-fence.ts';
+
+export function formatInactiveGrantSources(sources: InactiveGrantSources): string {
+  const entries = (['write', 'read'] as const).flatMap(axis => sources[axis].map(({ id, status }) => `${axis} ${id} (${status})`));
+  return `Inactive sources: ${entries.join(', ')}. Rescope explicitly with --source <write-id> or --federated-read <read-id,...> using active sources.`;
+}
 
 export interface RescopeGrantArgs {
   patch: GrantPatch;

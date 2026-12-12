@@ -144,6 +144,46 @@ describe('tokens', () => {
 });
 
 describe('9. OAuth clients', () => {
+  test('inactive sources are annotated on inspection and on a rejected rescope, without changing the grant', async () => {
+    await withBrain(async engine => {
+      await engine.executeRaw(`INSERT INTO sources(id,name,archived) VALUES ('src-a','src-a',true), ('src-b','src-b',true), ('src-unused','src-unused',true)`);
+      await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,scope,source_id,federated_read,grant_revision)
+        VALUES ('example-client','example-client','read write','src-a','{default,src-b,src-c}',7)`);
+    });
+    const before = await clientRow('example-client');
+    const args = ['auth', 'rescope', '--client', 'example-client'];
+    const inactive = { write: [{ id: 'src-a', status: 'archived' }], read: [{ id: 'src-b', status: 'archived' }, { id: 'src-c', status: 'missing' }] };
+    const inspect = await cli(...args, '--json');
+    expect(inspect.exitCode).toBe(0);
+    const report = JSON.parse(inspect.stdout);
+    expect(report).toMatchObject({ revision: 7, changed: false, written: false, inactive_sources: inactive });
+    expect(report.before).toEqual(report.after);
+    expect(report.before).not.toHaveProperty('inactive_sources');
+    const human = await cli(...args);
+    expect(human.exitCode).toBe(0);
+    expect(human.stdout).toMatch(/Inactive sources:.*write src-a \(archived\).*read src-b \(archived\).*read src-c \(missing\)/);
+    expect(human.stdout).toContain('No change made.');
+    const rejected = await cli(...args, '--scopes', 'read', '--json');
+    expect(rejected.exitCode).toBe(1);
+    expect(JSON.parse(rejected.stdout).error).toEqual({
+      code: 'invalid_grant', reasons: ['source_inactive', 'read_source_inactive'],
+      message: 'Invalid client grant: source_inactive, read_source_inactive', inactive_sources: inactive,
+    });
+    const preview = await cli(...args, '--source', 'src-d', '--dry-run');
+    expect(preview.exitCode).toBe(1);
+    for (const { stderr } of [preview, rejected]) {
+      expect(stderr).toContain('read src-b (archived)');
+      expect(stderr).toContain('read src-c (missing)');
+      expect(stderr).toContain('--source');
+      expect(stderr).toContain('--federated-read');
+      expect(stderr).not.toMatch(/src-unused|prune/);
+    }
+    expect(preview.stderr).toContain('write src-d (missing)');
+    expect(preview.stderr).not.toContain('src-a');
+    expect(rejected.stderr).toContain('write src-a (archived)');
+    expect(await clientRow('example-client')).toEqual(before);
+  }, 180_000);
+
   test('rescope --client and rescope-client write identical rows; --sources none refuses', async () => {
     const [a, b] = await withBrain(async engine => {
       const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
