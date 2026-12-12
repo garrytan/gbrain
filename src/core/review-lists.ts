@@ -32,16 +32,24 @@ export async function listUnattributedFacts(engine: BrainEngine, ctx: OperationC
     excludePrivateProvenance: await resolveExcludePrivatePages(engine, untrusted), limit: opts.limit + 1, offset: opts.offset });
   // A remote caller or a --as preview gets no citation bullet of a page it cannot read (a failed check throws
   // SavedFactsWithheld: fail closed), and reads text below the owner's tier quoted as source material (GST-687), actions included.
+  // A fact the cut shortened reads as a different claim than the stored one, so it offers no relink: a replacement
+  // saved from the shortened text would overwrite the stored claim (the owner relinks it from the stored text).
   const shown = rows.slice(0, opts.limit).map(r => ({ ...r, id: Number(r.id) }));
-  const read = await quoteFacts(engine, untrusted ? await withoutHiddenCitationFacts(engine, shown) : shown, untrusted);
+  const stored = new Map(shown.map(r => [r.id, r.fact]));
+  const visible = untrusted ? await withoutHiddenCitationFacts(engine, shown) : shown;
+  const cutIds = new Set(visible.filter(v => v.fact !== stored.get(v.id)).map(v => v.id));
+  const read = await quoteFacts(engine, visible, untrusted);
   const page = read.map((r): UnattributedRow => {
     const id = String(r.id);
+    const storedFact = stored.get(r.id)!;
+    // The CLI command carries the text the caller reads (a remote one unquotes it on the way in) or, for the trusted local caller, the stored text.
+    const cliFact = untrusted ? r.fact : storedFact;
     return {
       fact_id: id, fact: r.fact, kind: r.kind ?? 'fact', visibility: r.visibility, source_id: r.source_id, created_at: r.created_at,
       ...(r.quoted ? { quoted: r.quoted } : {}),
-      actions: [{
+      actions: cutIds.has(r.id) ? [] : [{
         kind: 'relink', run_by: 'caller',
-        argv: ['gbrain', 'remember', r.fact, '--entity', '<entity-slug>', '--replaces', id, '--source', r.source_id],
+        argv: ['gbrain', 'remember', cliFact, '--entity', '<entity-slug>', '--replaces', id, '--source', r.source_id, '--visibility', r.visibility],
         mcp: { tool: 'remember', arguments: { fact: r.fact, entity: '<entity-slug>', replaces: id, visibility: r.visibility } },
         inputs: [{ name: 'entity-slug', how: 'The slug of the person, company or project page the claim is about (search or whois finds it).' }],
         why: 'Saves the same claim on the entity it is about and replaces this unattributed copy. Do not forget it first: a forget without an entity blocks the claim for every entity.',
