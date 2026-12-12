@@ -1190,6 +1190,43 @@ describe('engine parity: pages', () => {
     },
   );
 
+  // Astra mu-120: a putPage with no content_hash is hashed by the engine over the page's tags sorted as JavaScript sorts
+  // strings (UTF-16 code units, utils.ts contentHashFrontmatterAndTags). The Rust store sorted them by UTF-8 bytes, which
+  // puts U+E000 before an emoji where JavaScript puts the emoji (a surrogate pair) first, so the stored hash differed.
+  parityTest(
+    'putPage without a content_hash hashes tags in UTF-16 order, as utils.ts does',
+    { methods: ['putPage', 'getPage'] },
+    async (engine) => {
+      const tags = ['\uE000', '\u{1F600}', 'plain'];
+      const page: PageInput = { type: 'note', title: 'A', compiled_truth: 'body', tags };
+      await engine.putPage('notes/hash-tags', page);
+      const stored = (await engine.getPage('notes/hash-tags'))!;
+      const expected = createHash('sha256').update(JSON.stringify({
+        title: 'A', type: 'note', compiled_truth: 'body', timeline: '', frontmatter: {}, tags: [...tags].sort(),
+      })).digest('hex');
+      expect(stored.content_hash).toBe(expected);
+      // The same tags in another order hash to the same value.
+      await engine.putPage('notes/hash-tags-2', { ...page, tags: [...tags].reverse() });
+      expect((await engine.getPage('notes/hash-tags-2'))!.content_hash).toBe(expected);
+      return { hash: stored.content_hash };
+    },
+  );
+
+  // Astra mu-168: getTags is `ORDER BY tag COLLATE "C"` (engine-sql/tags.ts), UTF-8 byte order: U+E000 (EE 80 80) before
+  // U+10000 (F0 90 80 80). The Rust glue sorted the store's byte-ordered answer again with JavaScript's UTF-16 sort, which
+  // puts the surrogate pair of U+10000 first.
+  parityTest(
+    'getTags lists tags in byte order, not UTF-16 order',
+    { methods: ['putPage', 'addTag', 'getTags'] },
+    async (engine) => {
+      await seed(engine, [['notes/tag-order', NOTE]]);
+      for (const tag of ['\u{10000}', '\uE000', 'b', 'a']) await engine.addTag('notes/tag-order', tag);
+      const tags = await engine.getTags('notes/tag-order');
+      expect(tags).toEqual(['a', 'b', '\uE000', '\u{10000}']);
+      return tags;
+    },
+  );
+
   parityTest(
     'the sync hook links a pending member once its page exists and fills the fingerprints of a bare different decision',
     { methods: ['putPage', 'applyIdentityDecisions', 'listIdentityDecisions', 'listEntityKeyRows', 'listEntityIdentityRows'] },
