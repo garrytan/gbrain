@@ -21,6 +21,7 @@ import { openReadSource } from '../src/shadow/read-pool.ts';
 import { runSwapStates, startRecord, type SwapRunDeps } from '../src/commands/engine-swap-world/run.ts';
 import { readSwapRecord, REAL_FS, swapRecordPath, swapRunDir, writeSwapRecord, type SwapFs, type SwapState } from '../src/commands/engine-swap-world/record.ts';
 import { switchAuthority } from '../src/commands/engine-swap-world/route.ts';
+import { eligibleRunGate } from '../src/commands/engine-swap-world/eligibility.ts';
 import { DrainBlockedError, fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { MANAGED_MODE_RELATIONS, managedRunGate, type ManagedRunGate } from '../src/core/engine-swap/plan.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
@@ -302,6 +303,155 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(readSwapRecord(w.deps.recordPath)!.state).toBe('verified');
     expect(configEngine(w)).toBe('pglite');
   }, 120_000);
+  // MIG-01: the verification ran behind the primary's fence only; the Rust store can change before the switch publishes it.
+  /** A change to the destination after the final verification: the follower's own call empties the links relation of the Rust store
+   * (its digest entries go; the primary, fenced since, still has them). A write that bypasses the follower's digest entries is
+   * not seen by any digest, so the drift here is the kind the verification can see. */
+  async function driftDestination(w: World): Promise<void> {
+    const before = await w.rig.rpc<{ rows: number }>('relationDigest', { relation: 'links', lo: null, hi: null });
+    expect(before.rows).toBeGreaterThan(0);
+    await w.rig.rpc('replaceInterval', { relation: 'links', generation: Date.now() * 1000, lo: null, hi: null, rows: [], digests: [] });
+    expect((await w.rig.rpc<{ rows: number }>('relationDigest', { relation: 'links', lo: null, hi: null })).rows).toBe(0);
+  }
+  async function stopAtVerified(over: Partial<SwapRunDeps> = {}): Promise<{ w: World; stopped: ReturnType<typeof readSwapRecord> }> {
+    let armed = true;
+    const w = await open({ beforeState: (s) => { if (armed && s === 'verified') { armed = false; throw new Error('killed'); } }, ...over });
+    await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, () => null));
+    const stopped = readSwapRecord(w.deps.recordPath);
+    expect(stopped!.state).toBe('verified');
+    return { w, stopped };
+  }
+
+  test('a Rust store changed after the final verification is refused before anything is installed or switched, and a resume reconciles it first', async () => {
+    const { w, stopped } = await stopAtVerified();
+    await driftDestination(w);
+    await inHome(w, async () => expectRefused(runSwapStates(stopped!, w.deps), 'digest_mismatch'));
+    const back = readSwapRecord(w.deps.recordPath)!;
+    expect(back.error).toMatchObject({ code: 'digest_mismatch', reason: 'digest_mismatch' });
+    // Nothing was published and nothing was installed on the store: it can still be repaired.
+    expect(back.state).toBe('fenced');
+    expect(configEngine(w)).toBe('pglite');
+    expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toBeNull();
+    const done = await inHome(w, async () => runSwapStates(back, w.deps));
+    expect(done.state).toBe('succeeded');
+    expect((await w.rig.rpc<{ rows: number }>('relationDigest', { relation: 'links', lo: null, hi: null })).rows).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('a Rust store that changes while the store fence goes in is refused under the fence, with nothing switched', async () => {
+    const { w, stopped } = await stopAtVerified();
+    let edited = false;
+    // The first install call is the last moment a writer is admitted: the edit lands just before the marker does.
+    w.deps.storeFence = async (op, runId) => {
+      if (op === 'install' && !edited) { edited = true; await driftDestination(w); }
+      return (await w.rig.rpc<unknown>('swapFence', { op, runId })) as never;
+    };
+    await inHome(w, async () => expectRefused(runSwapStates(stopped!, w.deps), 'digest_mismatch'));
+    const back = readSwapRecord(w.deps.recordPath)!;
+    expect({ state: back.state, code: back.error?.code, switched: Boolean(back.switch) }).toEqual({ state: 'verified', code: 'digest_mismatch', switched: false });
+    expect(configEngine(w)).toBe('pglite');
+    expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toEqual({ run_id: back.run_id, state: 'fenced' });
+  }, 120_000);
+
+  test('MIG-02: a run recorded verified whose config already names the Rust store with no fence keeps the Rust authority after two failed probes', async () => {
+    let write: unknown = 'not attempted';
+    let ok = false;
+    const { w, stopped } = await stopAtVerified({
+      prober: async () => {
+        write = await world!.rig.rust.putPage('notes/legacy-wait', { type: 'note', title: 'Wait', compiled_truth: 'x', timeline: '' }).then(() => null, (e: unknown) => e);
+        return ok ? { effective_engine: 'rust', database_path: world!.deps.rustStore, ok: true } : { effective_engine: 'pglite', database_path: world!.dbPath, ok: true };
+      },
+    });
+    // What a build without the store fence left: the config published, the record still at `verified`, no marker.
+    await inHome(w, async () => { switchAuthority(w.deps.rustStore, { runDir: swapRunDir(w.deps.brainKey), runId: stopped!.run_id }); });
+    expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toBeNull();
+    // That build acknowledged a write on the Rust store after its switch, before this build resumes the run.
+    await w.rig.rust.putPage('notes/legacy-acknowledged', { type: 'note', title: 'Acknowledged', compiled_truth: 'x', timeline: '' });
+    // A resume that cannot install the marker has already recorded what it found.
+    const realFence = w.deps.storeFence;
+    w.deps.storeFence = async (op, runId) => { if (op === 'install') throw new Error('store busy'); return (await w.rig.rpc<unknown>('swapFence', { op, runId })) as never; };
+    await inHome(w, async () => expectRefused(runSwapStates(readSwapRecord(w.deps.recordPath)!, w.deps), 'verification_incomplete'));
+    const first = readSwapRecord(w.deps.recordPath)!;
+    expect({ state: first.state, code: first.error?.code, unfenced: Boolean(first.unfenced_switch) }).toEqual({ state: 'verified', code: 'store_fence_failed', unfenced: true });
+    expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toBeNull();
+    w.deps.storeFence = realFence;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await inHome(w, async () => expectRefused(runSwapStates(readSwapRecord(w.deps.recordPath)!, w.deps), 'verification_incomplete'));
+      const back = readSwapRecord(w.deps.recordPath)!;
+      expect({ state: back.state, code: back.error?.code, unfenced: Boolean(back.unfenced_switch) })
+        .toEqual({ state: 'switched', code: 'unfenced_switch_probe_failed', unfenced: true });
+      expect(configEngine(w)).toBe('rust');
+      expect((await w.rig.rust.getPage('notes/legacy-acknowledged'))?.title).toBe('Acknowledged');
+    }
+    expect((write as { code?: string } | null)?.code).toBe('engine_swap_write_fenced');
+    ok = true;
+    expect((await inHome(w, async () => runSwapStates(readSwapRecord(w.deps.recordPath)!, w.deps))).state).toBe('succeeded');
+    expect(configEngine(w)).toBe('rust');
+    expect((await w.rig.rust.getPage('notes/legacy-acknowledged'))?.title).toBe('Acknowledged');
+  }, 120_000);
+
+  // MIG-03: what the Rust engine cannot serve (remote callers) is checked again before the fence and before the switch.
+  const REMOTE = { issuer_url: 'https://brain.example.test', mcp_url: 'https://brain.example.test/mcp', oauth_client_id: 'client-example' };
+  const writeRemoteConfig = (w: World): void => writeFileSync(join(w.home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: w.dbPath, remote_mcp: REMOTE }));
+
+  test('an OAuth client added after the checkpoint and before the fence refuses the run, and nothing is fenced', async () => {
+    let armed = true;
+    const w = await open({ beforeState: (s) => { if (armed && s === 'checkpointed') { armed = false; throw new Error('killed'); } } });
+    await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, () => null));
+    await w.primary.executeRaw(`INSERT INTO oauth_clients (client_id, client_name, scope) VALUES ('late-client', 'Late', 'read')`);
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    await inHome(w, async () => expectRefused(runSwapStates(stopped, w.deps), 'remote_access_unserved'));
+    const back = readSwapRecord(w.deps.recordPath)!;
+    expect({ state: back.state, code: back.error?.code, reason: back.error?.reason }).toEqual({ state: 'checkpointed', code: 'remote_access_unserved', reason: 'remote_access_unserved' });
+    expect(await primaryFenced(w.primary, back.run_id)).toBe(false);
+    expect(await readGraduationRow(w.primary)).toBeNull();
+    expect(configEngine(w)).toBe('pglite');
+  }, 120_000);
+
+  test('a client that appears inside the fence transaction is refused there, and the fence and its custody row roll back', async () => {
+    const w = await open();
+    const runId = '00000000-0000-4000-8000-0000000000ad';
+    const gate = eligibleRunGate(managedRunGate(undefined, async () => true), () => ({ remoteMcpConfigured: false }));
+    const racing: ManagedRunGate = async (engine, phase) => {
+      if (phase === 'in_fence') await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_name, scope) VALUES ('raced-client', 'Raced', 'read')`);
+      await gate(engine, phase);
+    };
+    const error = await fencePrimary(w.primary, runId, { hostId: w.deps.hostId, config: w.deps.config, gate: racing }).then(() => null, (e: unknown) => e);
+    expect(error).toBeInstanceOf(OperationError);
+    expect((error as OperationError).reason).toBe('remote_access_unserved');
+    expect(await primaryFenced(w.primary, runId)).toBe(false);
+    expect(await readGraduationRow(w.primary)).toBeNull();
+    expect((await w.primary.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM oauth_clients'))[0]!.n).toBe(0);
+  }, 120_000);
+
+  test('an eligibility change that lands between the pre-drain check and the fence transaction rolls the fence back', async () => {
+    let calls = 0;
+    // The run asks at the pre-drain phase first and inside the fence transaction second; the answer changes between them.
+    const w = await open({ remoteMcpConfigured: () => ++calls > 1 });
+    await inHome(w, async () => expectRefused(runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps), 'remote_access_unserved'));
+    const back = readSwapRecord(w.deps.recordPath)!;
+    expect({ state: back.state, code: back.error?.code, calls }).toEqual({ state: 'checkpointed', code: 'remote_access_unserved', calls: 2 });
+    expect(await primaryFenced(w.primary, back.run_id)).toBe(false);
+    expect(await readGraduationRow(w.primary)).toBeNull();
+    expect(configEngine(w)).toBe('pglite');
+  }, 120_000);
+
+  for (const at of ['fenced', 'verified'] as SwapState[]) {
+    test(`remote MCP configured after the run stopped at ${at} refuses the resume before anything is verified, fenced on the store or switched`, async () => {
+      let armed = true;
+      const w = await open({ beforeState: (s) => { if (armed && s === at) { armed = false; throw new Error('killed'); } } });
+      await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, () => null));
+      const stopped = readSwapRecord(w.deps.recordPath)!;
+      expect(stopped.state).toBe(at);
+      writeRemoteConfig(w);
+      await inHome(w, async () => expectRefused(runSwapStates(stopped, w.deps), 'remote_access_unserved'));
+      const back = readSwapRecord(w.deps.recordPath)!;
+      expect({ state: back.state, code: back.error?.code }).toEqual({ state: at, code: 'remote_access_unserved' });
+      expect(configEngine(w)).toBe('pglite');
+      expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toBeNull();
+      expect(await primaryFenced(w.primary, back.run_id)).toBe(true);
+    }, 120_000);
+  }
+
   test('swap, write on the Rust engine, failback: the writes reach the old primary and both engines read the same', async () => {
     const w = await open();
     const [seedFact] = await w.primary.listFactsKeyset('default', null, { activeOnly: false });

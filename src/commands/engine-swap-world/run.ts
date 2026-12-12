@@ -37,7 +37,9 @@ import {
   configNamesStore, probePassed, restoreAuthority, savedDatabaseUrl, switchAuthority, type PreviousAuthority, type RouteProber,
 } from './route.ts';
 import type { SwapFenceMarker } from '../../core/rust-engine/store.ts';
-import { SwapVerifyError, verifyEngines, type Rpc } from '../../core/engine-swap/verify.ts';
+import { SwapVerifyError, recheckDestination, verifyEngines, type Rpc } from '../../core/engine-swap/verify.ts';
+import type { EngineCapabilities } from '../../core/engine-capabilities.ts';
+import { assertStillEligible, eligibilityRefusal, eligibleRunGate, remoteMcpConfiguredNow, type EligibilityInputs } from './eligibility.ts';
 import type { ReadSource } from '../../shadow/read-pool.ts';
 
 /** The Rust side of state 3: the shadow store's RPC and a read source on the primary. */
@@ -72,12 +74,21 @@ export interface SwapRunDeps {
   /** The value of `GBRAIN_SWAP_MANAGED` (read by name); unset falls back to config. The fence step checks managed mode again
    * with it (plan.ts managedRunGate). */
   managedSwapEnv?: string;
+  /** What the Rust engine serves (the plan's `rustServes`); unset, this build's own. */
+  rustServes?: EngineCapabilities;
+  /** Whether a remote MCP server is configured now; unset, read from the config file at each check. */
+  remoteMcpConfigured?: () => boolean;
 }
 
 /** The steps inside `verified` and `switched` that a kill can fall between. */
 export type SwapStep = 'store_fenced' | 'config_published' | 'store_accepted' | 'primary_cutover';
 
 const DIAG = (): string => randomUUID().slice(0, 8);
+
+/** The eligibility inputs, read fresh at each check (never kept from the plan). */
+function eligibility(deps: SwapRunDeps): EligibilityInputs {
+  return { remoteMcpConfigured: deps.remoteMcpConfigured ? deps.remoteMcpConfigured() : remoteMcpConfiguredNow(), rustServes: deps.rustServes };
+}
 
 /** One store-fence call: `deps.storeFence`, else through the Rust side, closed after. */
 async function storeFence(deps: SwapRunDeps, op: 'read' | 'install' | 'accept', runId: string): Promise<SwapFenceMarker | null> {
@@ -146,11 +157,15 @@ export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: str
 async function fenceStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRunGate): Promise<void> {
   const state = record.state;
   try {
-    const fence = await fencePrimary(deps.primary, record.run_id, { hostId: deps.hostId, config: deps.config, gate });
+    const fence = await fencePrimary(deps.primary, record.run_id, { hostId: deps.hostId, config: deps.config, gate: eligibleRunGate(gate, () => eligibility(deps)) });
     record.fence = { tables: fence.tables, drained: fence.drained.length, at: (deps.now?.() ?? new Date()).toISOString() };
   } catch (error) {
     if (isManagedRefusal(error)) {
       fail(record, deps, state, 'managed_storage', 'managed_storage');
+      throw error;
+    }
+    if (eligibilityRefusal(error)) {
+      fail(record, deps, state, error.reason, error.reason);
       throw error;
     }
     if (isStorageRefusal(error)) {
@@ -171,8 +186,12 @@ async function fenceStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRun
 async function fencedManagedStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRunGate): Promise<void> {
   try {
     await gate(deps.primary, 'fenced');
+    // Access eligibility is asked again before the final verification and before the switch. A switch this run already
+    // published (the config names the store) is past refusing: it is recovered, never abandoned half way.
+    if (!(record.state === 'verified' && configNamesStore(deps.rustStore))) await assertStillEligible(deps.primary, eligibility(deps));
   } catch (error) {
     if (isManagedRefusal(error)) fail(record, deps, record.state, 'managed_storage', 'managed_storage');
+    else if (eligibilityRefusal(error)) fail(record, deps, record.state, error.reason, error.reason);
     else if (isStorageRefusal(error)) fail(record, deps, record.state, 'storage_error', null);
     throw error;
   }
@@ -185,6 +204,80 @@ function isManagedRefusal(error: unknown): boolean {
 /** The typed `storage_error` of a missing or malformed persistence state (readManagedMode): kept as it is, with its fix. */
 function isStorageRefusal(error: unknown): boolean {
   return error instanceof OperationError && error.code === 'storage_error';
+}
+
+/**
+ * The destination equality a `verified` run owes before the switch (MIG-01). The final verification ran with the Rust store
+ * open to writers, so the switch may only publish what still digests equal. Before the store fence is ours, a mismatch is
+ * still repairable: the run goes back to `fenced`, where the reconcile runs again. Under the fence nothing can repair it (the
+ * fence refuses the reconcile too), so the run stops at `verified`, fenced, with the old engine in authority.
+ */
+async function destinationStep(record: SwapRecord, deps: SwapRunDeps, underFence: boolean): Promise<void> {
+  const rust = await deps.openRust();
+  try {
+    await recheckDestination({ reads: rust.reads, rpc: rust.rpc }, record.verify);
+  } catch (error) {
+    const reason: SwapRefusalReason = error instanceof SwapVerifyError ? error.reason : 'verification_incomplete';
+    const detail = error instanceof SwapVerifyError ? error.message : 'the Rust store did not answer';
+    if (!underFence) record.state = 'fenced';
+    fail(record, deps, 'verified', error instanceof SwapVerifyError ? reason : 'verify_failed', reason);
+    throw swapRefusal(reason, `the Rust store no longer matches the final verification (${detail}).`, underFence
+      ? 'The store changed while it was being fenced; nothing was switched. The old engine keeps authority and both engines stay fenced; the diagnostics are kept in the run record.'
+      : 'Nothing was fenced on the store or switched. The run went back to the fenced step: --resume reconciles and verifies the store again.');
+  } finally {
+    await rust.close();
+  }
+}
+
+/**
+ * `verified` -> `switched`. A config that already names the Rust store means an earlier attempt (or a build without the store
+ * fence) published the switch: the store fence marker is read BEFORE anything is installed, and a missing marker is recorded
+ * (`unfenced_switch`) first, so no failed probe ever restores the old engine over writes the store may hold (MIG-02, the same
+ * rule `switched` applies). Otherwise the destination is compared before the marker (repairable) and again under it (MIG-01).
+ */
+async function verifiedStep(record: SwapRecord, deps: SwapRunDeps, fs: SwapFs): Promise<void> {
+  const state = record.state;
+  const override = deps.routeCheck();
+  if (override) { fail(record, deps, state, 'route_override', 'route_override'); throw override; }
+  const published = configNamesStore(deps.rustStore);
+  let ours = false;
+  try {
+    const marker = await storeFence(deps, 'read', record.run_id);
+    ours = marker?.run_id === record.run_id;
+    if (published && !ours && !record.unfenced_switch) {
+      record.unfenced_switch = { at: (deps.now?.() ?? new Date()).toISOString() };
+      record.updated_at = record.unfenced_switch.at;
+      writeSwapRecord(deps.recordPath, record, fs);
+    }
+  } catch (error) {
+    fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
+    throw swapRefusal('verification_incomplete', `the Rust store fence could not be read (${message(error)}).`,
+      'Nothing was installed or switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.');
+  }
+  if (!published && !ours) await destinationStep(record, deps, false);
+  try {
+    await storeFence(deps, 'install', record.run_id);
+  } catch (error) {
+    fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
+    throw swapRefusal('verification_incomplete', `the Rust store could not be fenced before the switch (${message(error)}).`,
+      'Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.');
+  }
+  deps.onStep?.('store_fenced');
+  if (!published) await destinationStep(record, deps, true);
+  const saved = { runDir: swapRunDir(deps.brainKey), runId: record.run_id };
+  const at = (deps.now?.() ?? new Date()).toISOString();
+  if (published) {
+    // A kill after the config was published and before `switched` was recorded: the switch already happened.
+    record.switch = { previous: recordedPrevious(record, deps), at: record.switch?.at ?? at };
+  } else {
+    switchAuthority(deps.rustStore, saved, (previous) => {
+      record.switch = { previous, at };
+      record.updated_at = at;
+      writeSwapRecord(deps.recordPath, record, fs);
+    });
+    deps.onStep?.('config_published');
+  }
+  advance(record, deps, 'switched');
 }
 
 /** Runs (or resumes) `record` to `succeeded`. Throws a typed error at the first state that cannot finish. */
@@ -248,30 +341,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       continue;
     }
     if (state === 'verified') {
-      const override = deps.routeCheck();
-      if (override) { fail(record, deps, state, 'route_override', 'route_override'); throw override; }
-      try {
-        await storeFence(deps, 'install', record.run_id);
-      } catch (error) {
-        fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
-        throw swapRefusal('verification_incomplete', `the Rust store could not be fenced before the switch (${message(error)}).`,
-          'Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.');
-      }
-      deps.onStep?.('store_fenced');
-      const saved = { runDir: swapRunDir(deps.brainKey), runId: record.run_id };
-      const at = (deps.now?.() ?? new Date()).toISOString();
-      if (configNamesStore(deps.rustStore)) {
-        // A kill after the config was published and before `switched` was recorded: the switch already happened.
-        record.switch = { previous: recordedPrevious(record, deps), at: record.switch?.at ?? at };
-      } else {
-        switchAuthority(deps.rustStore, saved, (previous) => {
-          record.switch = { previous, at };
-          record.updated_at = at;
-          writeSwapRecord(deps.recordPath, record, fs);
-        });
-        deps.onStep?.('config_published');
-      }
-      advance(record, deps, 'switched');
+      await verifiedStep(record, deps, fs);
       continue;
     }
     if (state === 'switched') {

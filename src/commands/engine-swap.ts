@@ -542,7 +542,7 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       routeCheck: () => routeOverrideRefusal(envNames, services),
       recordPath, fs: deps.run?.fs, now: deps.now ? () => deps.now! : undefined,
       progress: line => err(line), beforeState: deps.run?.beforeState, onStep: deps.run?.onStep, intervalRows: deps.run?.intervalRows,
-      managedSwapEnv: env[MANAGED_SWAP_ENV],
+      managedSwapEnv: env[MANAGED_SWAP_ENV], rustServes: deps.rustServes,
     };
     let record: SwapRecord;
     if (parsed.resume) {
