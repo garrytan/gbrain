@@ -1376,7 +1376,7 @@ mod tests {
             .import_relation("high-id", "sources", Vec::new())
             .unwrap();
         // 2**62 prints as 4611686018427388000, so that is the id a JavaScript caller means.
-        let row: crate::seed::SeedRow = [
+        let row: std::collections::BTreeMap<String, Option<String>> = [
             ("id", "4611686018427388000"),
             ("source_id", "default"),
             ("fact", "a high claim"),
