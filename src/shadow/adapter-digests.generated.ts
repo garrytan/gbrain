@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "ea2f75a0920e61bb8a1e3e67df4086afa0de79dfa29e32dd216025bb4cda2df5"],
 
-  ["members.ts", "c9c7502c1fe52a34c17deeab40f12d165175f502e95a705b4bbe3d911aa3f604"],
+  ["members.ts", "5e95ef03e25f84b8fb38b8096c75a14e236132901f0e25b8fb7af7595f9b404a"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -15,17 +15,19 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/doctor.ts", "9406d9416a8e1941842e3fd59eb1a9d9386aecb7f027ae9a738e705a139f5b5a"],
 
-  ["members/facts.ts", "4f6689924c588577c55400fb9ed9deb4d3c1b190ecba3e36348b493563a9a277"],
+  ["members/facts.ts", "b1a245843d39153371003464547e9fa9831b3c74c4127797de94a2cc8064253f"],
 
   ["members/foundation.ts", "3b8c72ac04e39c36671c91760c580fbd13f41449a0227b244b2e6968c4fb8d41"],
 
   ["members/jobs.ts", "a22b4fe270cf75b67a4990a4327c6e0e742e363aea7c20d5066db92c9f21b052"],
 
-  ["members/ledgers.ts", "f2fa9d6fc43f1c69196623f4e8fb2e269f7f9f088fbec5b4f32512d2488260bf"],
+  ["members/ledgers.ts", "0c287eeb01bf46400bdaeaa5aa6697436af90c4142101b0c549618a92872b67f"],
 
   ["members/pages.ts", "4c9b9372dea5bae2576a8aa6c962fa4e216b2fe3cd1a5906bf5b1e5dfd1fefc5"],
 
   ["members/part7b.ts", "3aa695593c6c48e2d0a0ba06f56e1e19276277884ecc3cf9aea038380655746c"],
+
+  ["members/part8-85.ts", "c02c93c3d945bf5174f067eda1571ec5dfcc8b81439afc108ad7a77f0cac97ee"],
 
   ["members/part8-86.ts", "5faecdf6f2e69ca8e3310249409f744c15b77a851802817f4c6eb63c5c7e35a3"],
 
@@ -57,7 +59,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/aliases.ts", "289e8a12c7849cb5ee29ad2d93201d3bb8cbfd5ffb3c828dae5b621bd66ae77e"],
 
-  ["store-members/belief-ledger.ts", "0c03a0b848f6d1a6258f7f42e36b7c744b18aa233121e30c313f80691abd73d2"],
+  ["store-members/belief-ledger.ts", "ab4d8ca73b53dd19f75210bd61cefafe79f189ae2ef05bb1a2196e146dafc755"],
 
   ["store-members/belief-purge-ledger.ts", "61c94aab7241d6b4a298a0479c65e226618122263f34c476c55996a86408a3cb"],
 
@@ -193,7 +195,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "eece86f6a955632980c2eb32f5ad074c2f2bb698101134ce9a320c80d4734c59"],
 
-  ["store-members/index.ts", "35bf9c9e747eaef46d5ad115ec678ed3595281643be63d1570da42938234e0e3"],
+  ["store-members/index.ts", "34c8dfa2dceb61673d42beeb7b771c9e51bca3213b912afbbea1a0b2252f28c4"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
@@ -273,6 +275,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part56-carried-83.ts", "5a757dfe1b8f790c838043c7fbe6912fda8357d35a6702d227c731e6c85d95a1"],
 
+  ["store-members/part56-carried-85.ts", "02153cb33b717ce7974b374506e12eedc516e87f4577e909320606c7058df01b"],
+
   ["store-members/part56-carried-87.ts", "f7a0df92fe0aee9b9aea9edb778b1c9df139743dd53d141e3426896271d822ef"],
 
   ["store-members/part6a-cli-reads-import.ts", "be41c819bc62e6e921dde52b5ced7bc5d81e838f0589bfecdc0fd6dfee3a94c2"],
@@ -309,6 +313,10 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part8-83.ts", "360dc97e96d5f0a11a1e99baf6674f92cc9ee101a72804484f742ec950874e44"],
 
+  ["store-members/part8-85-served.ts", "5426f1b3395aaf2159ee40fb7b32fb98ab700ccdc5141dc6a87e252a8845b3a0"],
+
+  ["store-members/part8-85.ts", "46f6b35594b70bfd53030b626059dc721c518fcec98217c3e2c2b8329ac2c1a5"],
+
   ["store-members/part8-86.ts", "f3ec4c23ef533f93ebaa3cffb328749b2eec479312205b992b8e06e77b98dc1a"],
 
   ["store-members/part8-87.ts", "70f66575eb09d7d2f124555791bd54291f0e8e714ee27557916dc6eb2fff5ea8"],
@@ -340,6 +348,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/raw-files.ts", "05d7dbee44cffed92cf8bfe5ef4b7be2cd3ef71cb5bafdcf99e104e98809361b"],
 
   ["store-members/relations.ts", "995bf1262d7d1a0bf7186477a01f6b6f491ba1b1e91cab8eea1bd3cee9bbafa6"],
+
+  ["store-members/remote-floor.ts", "5114b1d29bddf3fd1811e181d64245c8becf0445114030469c4ccd56812dd390"],
 
   ["store-members/repair-applies.ts", "e7ededf82fe272ab9500b87d07d51c707444540fb26bdae2695d9d00683c9939"],
 
