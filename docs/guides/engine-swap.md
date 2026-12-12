@@ -47,6 +47,17 @@ Two plan items wait for the run's machinery, and the plan names them instead of 
 
 `READY` is evidence, not permission. A `NOT READY` plan can be read but not run. There is no readiness override.
 
+<a id="reordered-lists"></a>
+### Lists that change order
+
+The Rust engine sorts text keys in byte order (as `COLLATE "C"` does). A Postgres brain whose database collation is not
+`C` (for example `en_US.UTF-8`) sorts some lists in its own collation, so after the swap these lists can come back in a
+different order. The rows are the same; only the order changes:
+
+- the v0.22.4 frontmatter audit's source scan (`readDoctorSources('brain_writer_live')`, used by `gbrain doctor` and the
+  v0.22.4 migration): sources by id. On `en_US` the ids `a-b`, `ab`, `a-c` come in that order; on the Rust engine
+  they come as `a-b`, `a-c`, `ab`.
+
 <a id="readiness"></a>
 ## Readiness criteria
 

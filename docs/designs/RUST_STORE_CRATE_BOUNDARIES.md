@@ -518,7 +518,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `generations` | `cli_reads` | 26 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::pg_jsonb`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower`, +1 | facade (call moves up) |
 | `generations` | `telemetry` | 1 | `telemetry::pg_timestamptz_text` | facade (call moves up) |
 | `list_reads` | `cli_reads` | 16 | `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::pg_lower` | facade (call moves up) |
-| `meeting_pages` | `cli_reads` | 13 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
+| `meeting_pages` | `cli_reads` | 13 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
 | `page_body` | `cli_reads` | 11 | `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
 | `page_body` | `persistence` | 1 (test) | `persistence::WriteRequestInsert` | facade tests |
 | `page_ops` | `cli_reads` | 6 | `cli_reads::pg_text::pg_lower`, `cli_reads::reads::retired` | facade (call moves up) |
@@ -957,7 +957,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `facts` | `volunteer_events` | 2 | `volunteer_events::count_for_slug`, `volunteer_events::purge_probe_rows` | facade (call moves up) |
 | `memory_mutation_reads` | `cli_reads` | 4 | `cli_reads::pg_text::fm_text` | core (helper moves down) |
 | `session_state` | `persistence` | 3 | `persistence::parse_timestamptz` | facade (call moves up) |
-| `takes` | `cli_reads` | 12 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value` | facade (call moves up) |
+| `takes` | `cli_reads` | 12 | `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::pg_lower` | facade (call moves up) |
 | `takes` | `persistence` | 5 | `persistence::all_requests`, `persistence::projection_queue::parse_timestamptz`, `persistence::uuid_param` | facade (call moves up) |
 | `takes` | `telemetry` | 11 | `telemetry::parse_timestamp`, `telemetry::pg_timestamptz_text` | facade (call moves up) |
 
@@ -968,7 +968,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `content_setup` | `sources` | 2 | `sources::read_source` | dep sync → pages |
 | `engine_migration` | `generations` | 1 | `generations::needs_rederive::migration_marks` | dep sync → pages |
 | `engine_migration` | `pages` | 7 | `pages::all_pages`, `pages::read_page_by_id` | dep sync → pages |
-| `git_gap_census` | `pages` | 9 | `pages::PageRecord`, `pages::all_pages` | dep sync → pages |
+| `git_gap_census` | `pages` | 9 | `pages::PageRecord`, `pages::all_pages`, `pages::rederive_hidden` | dep sync → pages |
 | `git_gap_census` | `sources` | 2 | `sources::read_source` | dep sync → pages |
 | `import_members` | `aliases` | 1 | `aliases::contextual_retrieval_mode` | dep sync → pages |
 | `import_members` | `pages` | 22 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions` | dep sync → pages |

@@ -1,6 +1,7 @@
 import type { LegacyUnscopedRead } from './brands.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
+import { rankingLinkSql } from '../link-ranking-policy.ts';
 
 import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
@@ -95,6 +96,115 @@ export async function findExactSlug(exec: LegacyUnscopedRead, sourceId: string, 
     ORDER BY wanted.n LIMIT 1`);
   const [row] = await exec.executeRaw<{ slug: string }>(text, params);
   return row?.slug ?? null;
+}
+
+/**
+ * At most two of `slugs` that hold a live page of the source, retired or not, in no stated order (entities/resolve.ts
+ * `findExactBasenameCandidates`: the `<dir>/<basename>` slugs of a reference).
+ */
+export async function findExactBasenameCandidates(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[]): Promise<string[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT slug FROM pages
+        WHERE source_id = ${sourceId} AND deleted_at IS NULL AND slug = ANY(${[...slugs]}::text[])
+        LIMIT 2`);
+  const rows = await exec.executeRaw<{ slug: string }>(text, params);
+  return rows.map(r => r.slug);
+}
+
+/** The slugs among `slugs` at which a live page sits in the source, retired or not, each once, in no set order (entities/resolve.ts `tryOrgDirVariant`). */
+export async function readLiveSlugs(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[]): Promise<string[]> {
+  const { text, params } = renderFragment(
+    sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND slug = ANY(${[...slugs]}::text[])`);
+  const rows = await exec.executeRaw<{ slug: string }>(text, params);
+  return rows.map(row => row.slug);
+}
+
+/** Which prefix read of the entity resolver: `patterns` (findPrefixCandidates, `LIKE ANY`, ten) or `pattern` (tryPrefixExpansion, one `LIKE`, five). */
+export type PrefixCandidateQuery = { patterns: readonly string[] } | { pattern: string };
+
+/** A prefix candidate with its connection count: inbound plus outbound ranking links plus content chunks. */
+export interface PrefixCandidateRow { slug: string; connection_count: number }
+
+/**
+ * The live, non-retired pages of the source whose slug matches the LIKE pattern (or any of the patterns), most connected
+ * first (inbound and outbound ranking links, `rankingLinkSql`, plus every content chunk), then by slug.
+ *
+ * Correlated subqueries scoped to the slug-LIKE candidates, not derived-table joins: the LIKE filter is selective, so
+ * each candidate hits the indexes on links.to_page_id, links.from_page_id and content_chunks.page_id directly and the
+ * work stays bounded per candidate instead of aggregating the whole links and content_chunks tables per call.
+ */
+export async function readPrefixCandidates(exec: LegacyUnscopedRead, sourceId: string, q: PrefixCandidateQuery): Promise<PrefixCandidateRow[]> {
+  const many = 'patterns' in q;
+  const match = many ? sqlFragment`p.slug LIKE ANY(${[...q.patterns]}::text[])` : sqlFragment`p.slug LIKE ${q.pattern}`;
+  const limit = many ? sqlFragment`LIMIT 10` : sqlFragment`LIMIT 5`;
+  // chunk-visibility-ok: moved verbatim from entities/resolve.ts; it counts every chunk row to rank pages, and no chunk text or row leaves the read
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug,
+              ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${trustedSql(rankingLinkSql('l'))})
+               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${trustedSql(rankingLinkSql('l'))})
+               + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
+                AS connection_count
+       FROM pages p
+       WHERE p.source_id = ${sourceId}
+         AND p.deleted_at IS NULL
+         AND NOT ${trustedSql(retiredPageSql('p'))}
+         AND ${match}
+       ORDER BY connection_count DESC, p.slug ASC
+       ${limit}`);
+  return exec.executeRaw<PrefixCandidateRow>(text, params);
+}
+
+/**
+ * The distinct entity directories (`split_part(slug, '/', 1)`) of the live, non-retired pages of the source whose slug
+ * matches any LIKE pattern, at most two and in no set order: tryUnambiguousPrefixExpansion asks only whether there is one.
+ */
+export async function readPrefixDirs(exec: LegacyUnscopedRead, sourceId: string, patterns: readonly string[]): Promise<string[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT split_part(slug, '/', 1) AS dir FROM pages
+        WHERE source_id = ${sourceId} AND deleted_at IS NULL AND NOT ${trustedSql(retiredPageSql('pages'))}
+          AND slug LIKE ANY(${[...patterns]}::text[])
+        LIMIT 2`);
+  const rows = await exec.executeRaw<{ dir: string }>(text, params);
+  return rows.map(r => r.dir);
+}
+
+/** A prefix page whose title is the bare name. */
+export interface PrefixTitleRow { slug: string; title: string | null }
+
+/**
+ * The live, non-retired pages of the source whose slug matches any LIKE pattern and whose lowered title equals the
+ * lowered `title`, at most three and in no set order (tryUnambiguousPrefixExpansion keeps only an exact single match).
+ */
+export async function readPrefixTitleMatches(exec: LegacyUnscopedRead, sourceId: string, patterns: readonly string[], title: string): Promise<PrefixTitleRow[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT slug, title FROM pages
+        WHERE source_id = ${sourceId} AND deleted_at IS NULL AND NOT ${trustedSql(retiredPageSql('pages'))}
+          AND slug LIKE ANY(${[...patterns]}::text[]) AND lower(title) = lower(${title})
+        LIMIT 3`);
+  return exec.executeRaw<PrefixTitleRow>(text, params);
+}
+
+/** One fuzzy entity candidate: the page, its type, and the greater of its title and slug pg_trgm similarities. */
+export interface FuzzyEntityCandidateRow { slug: string; title: string; type: string | null; score: number }
+
+/**
+ * Up to five live, unretired pages of one source whose lowercased title is trigram-similar to `title` (pg_trgm `%`)
+ * or whose slug contains `fragment` (ILIKE), scored by the greater of the two pg_trgm similarities, best first and
+ * then by slug. A brain without pg_trgm throws its own error (42883); the caller decides what that means.
+ */
+export async function findFuzzyEntityCandidates(exec: LegacyUnscopedRead, sourceId: string, title: string, fragment: string): Promise<FuzzyEntityCandidateRow[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT slug, title, type,
+         GREATEST(
+           similarity(lower(title), ${title}),
+           similarity(slug, ${fragment})
+         ) AS score
+       FROM pages
+       WHERE source_id = ${sourceId}
+         AND deleted_at IS NULL
+         AND NOT ${trustedSql(retiredPageSql('pages'))}
+         AND (
+           lower(title) % ${title}
+           OR slug ILIKE '%' || ${fragment} || '%'
+         )
+       ORDER BY score DESC, slug ASC
+       LIMIT 5`);
+  return exec.executeRaw<FuzzyEntityCandidateRow>(text, params);
 }
 
 /** One retirement hop: the page, whether it is retired (`retiredPageSql`), and its trimmed redirect target. */

@@ -13,7 +13,7 @@ import type {OriginPathPageRow} from '../engine-sql/repair-plan-scans.ts';
 import type {McpLifetimeUsageRow} from '../engine-sql/telemetry.ts';
 import type * as ChronicleReadsSql from '../engine-sql/chronicle-reads.ts';
 import type * as HandoverSql from '../engine-sql/handover-reads.ts';
-import type { RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
+import type { FuzzyEntityCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
 import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts';
 import type { CallerPageAccessRow, PagePolicyPart } from '../engine-sql/page-visibility.ts';
 import type { PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
@@ -109,6 +109,21 @@ export interface ReadStatementMembers {
   readIdentitySiblingCandidates(sourceId: string, q: SiblingCandidateQuery): Promise<SiblingCandidateRow[]>;
   findExactSlug(sourceId: string, slugs: readonly string[], opts?: { retired?: boolean }): Promise<string | null>;
   readRetirementHop(sourceId: string, slug: string, privacy: RetirementPrivacy): Promise<RetirementHopRow | null>;
+  /** At most two of `slugs` holding a live page of the source, retired or not (the exact-basename step of entity resolution). */
+  findExactBasenameCandidates(sourceId: string, slugs: readonly string[]): Promise<string[]>;
+  /** The slugs among `slugs` holding a live page of the source, retired or not, each once, in no set order. */
+  readLiveSlugs(sourceId: string, slugs: readonly string[]): Promise<string[]>;
+  /** The resolver's prefix candidates (slug LIKE a pattern, or any of the patterns), most connected first. */
+  readPrefixCandidates(sourceId: string, q: PrefixCandidateQuery): Promise<PrefixCandidateRow[]>;
+  /** The distinct entity directories of the resolver's live, non-retired prefix pages, at most two. */
+  readPrefixDirs(sourceId: string, patterns: readonly string[]): Promise<string[]>;
+  /** The resolver's live, non-retired prefix pages whose title is `title` ignoring case, at most three. */
+  readPrefixTitleMatches(sourceId: string, patterns: readonly string[], title: string): Promise<PrefixTitleRow[]>;
+  /**
+   * Up to five live, unretired pages of one source whose lowercased title is pg_trgm-similar to `title` or whose slug
+   * contains `fragment`, scored by the greater pg_trgm similarity, best first then by slug (the fuzzy entity lookup).
+   */
+  findFuzzyEntityCandidates(sourceId: string, title: string, fragment: string): Promise<FuzzyEntityCandidateRow[]>;
   readFactWithdrawalClaim(spec: FactWithdrawalClaimSpec): Promise<FactWithdrawalClaim | null>;
   readPageWorldVisible(sourceId: string, slug: string): Promise<boolean>;
   readCallerPageAccess(pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }): Promise<CallerPageAccessRow[]>;

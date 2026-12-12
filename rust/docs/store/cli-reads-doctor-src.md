@@ -34,6 +34,9 @@ source runs the synopsis tier. Neither reads the store.
 
 Statements with no `ORDER BY` in SQL (`roots_live_fallback`, `live_path_ids`, `local_path_state`, `live_incarnations`,
 `connector_keys`, `freshness`) answer in id byte order here; `default` is not forced first.
+`brain_writer_live` orders by id in the database's collation in SQL (the v0.22.4 audit's own order); the store answers it in
+id byte order, so on a Postgres source with a non-C collation the order can differ (docs/guides/engine-swap.md, "Lists that
+change order").
 
 ## Columns the store keeps no value for
 
