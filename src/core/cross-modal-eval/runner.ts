@@ -24,7 +24,10 @@ import { parseModelJSON } from './json-repair.ts';
 import { receiptName, sha8 } from './receipt-name.ts';
 import { writeReceipt } from './receipt-write.ts';
 import { canonicalLookup, priceAtPromptSize } from '../model-pricing.ts';
-import { cacheBuckets, evalChatCostUsd, knownChatUsage, type ChatCallUsage } from '../budget/chat-usage.ts';
+import {
+  cacheBuckets, conservativeCapHoldMicros, evalChatCostMicros, extractChatUsageFromError,
+  isDefinitivelyUnbilledError, knownChatUsage, reportedInputTokens, type ChatCallUsage,
+} from '../budget/chat-usage.ts';
 import { overrideFor, type PricingOverrides } from '../budget/reservation-cost.ts';
 import { estimateTokens } from '../search/token-budget.ts';
 import { TIER_DEFAULTS } from '../model-config.ts';
@@ -131,7 +134,7 @@ export interface RunEvalOpts {
   canDispatch?: (slot: SlotConfig, context: { cycle: number; inputTokens: number }) => boolean;
   onCallSettled?: (event: {
     slot: SlotConfig; cycle: number; isRetry: boolean; reservedInputTokens: number;
-    usage?: ChatResult['usage']; unknownUsage: boolean;
+    usage?: ChatResult['usage']; unknownUsage: boolean; unbilled?: boolean;
   }) => void;
 }
 
@@ -350,25 +353,41 @@ async function callSlot(
   const parseOpts = opts.expectedDimensions ? { expectedDimensions: opts.expectedDimensions } : undefined;
   const invoke = async (userPrompt: string, reservedInputTokens: number, isRetry: boolean) => {
     const messages: ChatMessage[] = [{ role: 'user', content: userPrompt }];
-    const result = await gwChat({
-      model: slot.model,
-      system: EVALUATOR_SYSTEM_PROMPT,
-      messages,
-      maxTokens: callOpts.maxTokens,
-      abortSignal: opts.abortSignal,
-      allowFallback: false,
-      ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
-      ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
-    });
-    const known = knownChatUsage(result.usage);
-    if (known && !isRetry) {
-      opts.measuredInputByModel.set(slot.model, Math.max(opts.measuredInputByModel.get(slot.model) ?? 0, result.usage.input_tokens));
+    try {
+      const result = await gwChat({
+        model: slot.model,
+        system: EVALUATOR_SYSTEM_PROMPT,
+        messages,
+        maxTokens: callOpts.maxTokens,
+        abortSignal: opts.abortSignal,
+        allowFallback: false,
+        ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
+        ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
+      });
+      const known = knownChatUsage(result.usage);
+      const measuredIn = reportedInputTokens(result.usage);
+      if (!isRetry && measuredIn > 0) {
+        opts.measuredInputByModel.set(slot.model, Math.max(opts.measuredInputByModel.get(slot.model) ?? 0, measuredIn));
+      }
+      opts.onCallSettled?.({
+        slot, cycle: opts.cycle, isRetry, reservedInputTokens,
+        usage: result.usage, unknownUsage: !known,
+      });
+      return result;
+    } catch (err) {
+      const errUsage = extractChatUsageFromError(err);
+      const measuredIn = reportedInputTokens(errUsage);
+      if (!isRetry && measuredIn > 0) {
+        opts.measuredInputByModel.set(slot.model, Math.max(opts.measuredInputByModel.get(slot.model) ?? 0, measuredIn));
+      }
+      opts.onCallSettled?.({
+        slot, cycle: opts.cycle, isRetry, reservedInputTokens,
+        usage: errUsage ? { cache_read_tokens: 0, cache_creation_tokens: 0, ...errUsage } : undefined,
+        unknownUsage: !knownChatUsage(errUsage),
+        unbilled: isDefinitivelyUnbilledError(err),
+      });
+      throw err;
     }
-    opts.onCallSettled?.({
-      slot, cycle: opts.cycle, isRetry, reservedInputTokens,
-      usage: result.usage, unknownUsage: !known,
-    });
-    return result;
   };
   const promptTokens = Math.max(
     ESTIMATED_INPUT_TOKENS,
@@ -386,7 +405,7 @@ async function callSlot(
     } catch (firstParseErr) {
       const firstSafe = formatSafeSlotParseError(firstParseErr);
       const corrPrompt = buildCorrectionPrompt(prompt, firstParseErr, opts.expectedDimensions);
-      const firstMeasured = knownChatUsage(result.usage) ? result.usage.input_tokens : 0;
+      const firstMeasured = reportedInputTokens(result.usage);
       const correctionInputTokens = Math.max(
         ESTIMATED_INPUT_TOKENS, estimateCrossModalPromptTextTokens(corrPrompt),
         firstMeasured > 0 ? firstMeasured + estimateTokens(corrPrompt.slice(prompt.length)) : 0,
@@ -571,8 +590,15 @@ export function estimateCrossModalPromptTokens(task: string, dimensions: string[
 
 export function priceCrossModalCallMicros(model: string, usage?: ChatCallUsage | null, overrides?: PricingOverrides): number | null {
   if (!knownChatUsage(usage)) return null;
-  const usd = evalChatCostUsd(model, usage.input_tokens, usage.output_tokens, overrides, cacheBuckets(usage));
-  return usd === null ? null : Math.ceil(usd * 1_000_000);
+  return evalChatCostMicros(model, usage.input_tokens, usage.output_tokens, overrides, cacheBuckets(usage));
+}
+
+export function crossModalCapFloorMicros(
+  slot: SlotConfig, maxTokens: number, reservedInputTokens: number,
+  usage?: ChatCallUsage | null, overrides?: PricingOverrides,
+): number | null {
+  const cap = resolveCrossModalSlotCallOptions(slot.model, maxTokens).budgetedOutputTokens;
+  return conservativeCapHoldMicros(slot.model, usage, reservedInputTokens, cap, overrides);
 }
 
 /**
@@ -583,10 +609,7 @@ export function priceCrossModalCallMicros(model: string, usage?: ChatCallUsage |
  */
 export function estimateSlotCallMicros(slot: SlotConfig, maxTokens: number, inputTokens = ESTIMATED_INPUT_TOKENS, overrides?: PricingOverrides): number | null {
   const cap = resolveCrossModalSlotCallOptions(slot.model, maxTokens).budgetedOutputTokens;
-  const raw = overrideFor(slot.model, overrides) ?? canonicalLookup(slot.model);
-  if (!raw) return null;
-  const p = priceAtPromptSize(raw, inputTokens);
-  return Math.ceil(inputTokens * p.input + cap * p.output);
+  return evalChatCostMicros(slot.model, inputTokens, cap, overrides);
 }
 
 export function estimateCost(slots: SlotConfig[], cycles: number, maxTokens: number, inputTokens = ESTIMATED_INPUT_TOKENS, overrides?: PricingOverrides): CostEstimate {

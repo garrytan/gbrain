@@ -368,12 +368,15 @@ export async function judgeRow(
     judge_prompt_version: JUDGE_PROMPT_VERSION,
     judge_config_hash: configHash,
   };
-  const projected = estimateJudgeCallUsd(ctx.model, estimateTokens(prompt), JUDGE_MAX_TOKENS, ctx.overrides);
-  const hold = ctx.ledger.reserve(projected);
-  if (hold === null) {
+  const promptTokens = estimateTokens(prompt);
+  const projected = estimateJudgeCallUsd(ctx.model, promptTokens, JUDGE_MAX_TOKENS, ctx.overrides);
+  let retryProjected = projected;
+  let activeHold = ctx.ledger.reserve(projected);
+  if (activeHold === null) {
     ctx.ledger.markSkipped();
     return { judge_skipped: 'budget', judge_model_snapshot: null, judge_raw: '', judge_cost_usd: null, judge_attempts: 0, ...common };
   }
+  let settledAny = false;
   let outcome;
   try {
     outcome = await runJudge({
@@ -381,16 +384,36 @@ export async function judgeRow(
       model: ctx.model,
       overrides: ctx.overrides,
       prompt,
+      estimatedInputTokens: promptTokens,
       maxTokens: JUDGE_MAX_TOKENS,
       temperature: JUDGE_TEMPERATURE,
       parse: classifyJudgeResponse,
       retries: ctx.retries,
       backoffMs: ctx.backoffMs,
       sleep: ctx.sleep,
+      initialHoldUsd: activeHold,
+      reserveRetry: () => {
+        const nextHold = ctx.ledger.reserve(retryProjected);
+        if (nextHold !== null) activeHold = nextHold;
+        return nextHold;
+      },
+      onAttemptSettled: (_idx, holdUsd, s) => {
+        settledAny = true;
+        activeHold = null;
+        if (s.reportedInputTokens > promptTokens) {
+          const measuredProj = estimateJudgeCallUsd(ctx.model, s.reportedInputTokens, JUDGE_MAX_TOKENS, ctx.overrides);
+          if (measuredProj !== null && (retryProjected === null || measuredProj > retryProjected)) retryProjected = measuredProj;
+        }
+        const unknownFloor = s.knownCostUsd === null && !s.unbilled ? Math.max(holdUsd ?? 0, s.unknownHoldUsd) : 0;
+        ctx.ledger.settleAttempt(holdUsd ?? 0, s.knownCostUsd, unknownFloor);
+      },
     });
   } finally {
-    const fallbackCap = projected !== null ? projected * Math.max(1, outcome?.attempts ?? 1) : null;
-    ctx.ledger.settle(hold, outcome?.cost_usd ?? null, fallbackCap);
+    if (activeHold !== null) {
+      ctx.ledger.settleAttempt(activeHold, null, Math.max(activeHold, projected ?? 0));
+      activeHold = null;
+    }
+    if (settledAny || outcome) ctx.ledger.recordRow(outcome?.cost_usd ?? null);
   }
   if (outcome.kind === 'error') return errorJudgeFields(ctx, kind, configHash, outcome, outcome);
   return {

@@ -40,7 +40,10 @@ import type { TakesQualityCorrection, TakesQualityReceipt } from './receipt.ts';
 import { estimateCost, getPricing, unpricedUnderCapError, unpricedWarning } from './pricing.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
-import { cacheBuckets, knownChatUsage, type ChatCallUsage } from '../budget/chat-usage.ts';
+import {
+  cacheBuckets, conservativeCapHoldUsd, extractChatUsageFromError,
+  isDefinitivelyUnbilledError, knownChatUsage, reportedInputTokens, type ChatCallUsage,
+} from '../budget/chat-usage.ts';
 import { estimateTokens } from '../search/token-budget.ts';
 import { DEFAULT_CYCLES_NONTTY } from '../eval/cycle-default.ts';
 import { TIER_DEFAULTS } from '../model-config.ts';
@@ -220,7 +223,7 @@ async function sampleTakesAsText(
   return { takesText: lines.join('\n'), nTakes: rows.length };
 }
 
-type JudgeSlot = SlotResult & { _usage?: ChatCallUsage; _unknownUsage?: boolean };
+type JudgeSlot = SlotResult & { _usage?: ChatCallUsage; _unknownUsage?: boolean; _unbilled?: boolean };
 
 async function callOneModel(
   modelId: string,
@@ -257,10 +260,15 @@ async function callOneModel(
       };
     }
   } catch (err) {
+    const errUsage = extractChatUsageFromError(err);
+    const unbilled = isDefinitivelyUnbilledError(err);
     return {
       ok: false,
       modelId,
       error: `provider_error: ${err instanceof Error ? err.message : String(err)}`,
+      ...(errUsage ? { _usage: errUsage } : {}),
+      _unknownUsage: !knownChatUsage(errUsage),
+      ...(unbilled ? { _unbilled: true } : {}),
     };
   }
 }
@@ -352,17 +360,24 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
   const measuredInputTokensByModel = new Map<string, number>();
   let cumulativeCost = 0;
   let unknownBudgetHold = 0;
-  const settle = (slot: JudgeSlot, projected: number | null) => {
+  const settle = (slot: JudgeSlot, projected: number | null, reservedInput: number, isRetry: boolean) => {
     const { modelId, _usage: usage } = slot;
+    const measuredIn = reportedInputTokens(usage);
+    if (!isRetry && measuredIn > 0) {
+      measuredInputTokensByModel.set(modelId, Math.max(measuredInputTokensByModel.get(modelId) ?? 0, measuredIn));
+    }
     if (knownChatUsage(usage)) {
-      measuredInputTokensByModel.set(modelId, Math.max(measuredInputTokensByModel.get(modelId) ?? 0, usage.input_tokens));
       const usd = estimateCost(modelId, usage.input_tokens, usage.output_tokens, overrides, cacheBuckets(usage));
       if (usd !== null) {
         cumulativeCost += usd;
         return;
       }
     }
-    if (budgetUsd !== null && (slot._unknownUsage || usage)) unknownBudgetHold += projected ?? 0;
+    if (budgetUsd !== null && !slot._unbilled && (slot._unknownUsage || usage)) {
+      const outCap = resolveTakesJudgeCallOptions(modelId).budgetedOutputTokens;
+      const floor = conservativeCapHoldUsd(modelId, usage, reservedInput, outCap, overrides);
+      unknownBudgetHold += Math.max(projected ?? 0, floor ?? 0);
+    }
   };
   let budgetAborted = false;
   let lastAggregate: AggregateResult | null = null;
@@ -378,6 +393,7 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
     // is set (~5k input tokens plus each runnable judge's output cap). Unavailable
     // slots are not called and are recorded as provider_unavailable in the receipt.
     const projectedByModel = new Map<string, number>();
+    const inputEstByModel = new Map<string, number>();
     if (budgetUsd !== null) {
       let projected = 0;
       for (const m of models) {
@@ -386,6 +402,7 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
         const callEst = judgeCallCostUsd(m, overrides, inputEst);
         if (callEst === null) throw unpricedUnderCapError(m, budgetUsd);
         projectedByModel.set(m, callEst);
+        inputEstByModel.set(m, inputEst);
         projected += callEst;
       }
       if (cumulativeCost + unknownBudgetHold + projected > budgetUsd) {
@@ -414,7 +431,7 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
       const s = settled[i];
       const m = models[i];
       if (s.status === 'fulfilled') {
-        settle(s.value, projectedByModel.get(m) ?? null);
+        settle(s.value, projectedByModel.get(m) ?? null, inputEstByModel.get(m) ?? basePromptInputTokens, false);
         slots.push(s.value);
       } else {
         slots.push({ ok: false, modelId: m, error: `allSettled_rejected: ${String(s.reason)}` });
@@ -428,7 +445,7 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
       const m = models[i]!;
       const corrPrompt = correctionPrompt(prompt, firstError);
       const firstUsage = slots[i]!._usage;
-      const firstMeasured = knownChatUsage(firstUsage) ? firstUsage.input_tokens : 0;
+      const firstMeasured = reportedInputTokens(firstUsage);
       const corrInputTokens = Math.max(
         PROJECTED_INPUT_TOKENS, systemTokens + estimateTokens(corrPrompt), measuredInputTokensByModel.get(m) ?? 0,
         firstMeasured > 0 ? firstMeasured + estimateTokens(corrPrompt.slice(prompt.length)) : 0,
@@ -442,7 +459,7 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
         continue;
       }
       const retry = await callOneModel(m, corrPrompt, opts.abortSignal);
-      settle(retry, corrProjected);
+      settle(retry, corrProjected, corrInputTokens, true);
       const retryError = retry.ok ? slotFormatFailure(retry) : retry.error;
       corrections.push({
         cycle, modelId: m, first_error: firstError,

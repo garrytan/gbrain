@@ -18,7 +18,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
-import { chatCallUsd, estimateChatCallUsd, type DailyLedger } from '../budget/daily-ledger.ts';
+import { estimateChatCallUsd, settleChatCallUsd, type DailyLedger } from '../budget/daily-ledger.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import type { NoPricingGuidance } from '../budget/no-pricing.ts';
 import type { CapSource } from '../consent.ts';
@@ -257,7 +257,7 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
         return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
       }
       const answer = await callTailClassifier(req, { model: deps.model, timeoutMs: deps.timeoutMs });
-      const actual = answer.result ? chatCallUsd(deps.model, { inputTokens: answer.result.usage.input_tokens, outputTokens: answer.result.usage.output_tokens }, deps.overrides).usd : estimate;
+      const actual = settleChatCallUsd(deps.model, answer.result?.usage, estimate, deps.overrides).usd;
       const settle = await deps.ledger.settle(reserved.reservation.id, actual);
       spent += settle.settled ? settle.actualUsd : actual;
       const done = await deps.store.settled(claim);
@@ -313,7 +313,7 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
         return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
       }
       const answer = await callTier3(req, { model: deps.model, timeoutMs: deps.timeoutMs, ...(correction ? { correction: { answer: prior!, gate: correction.gate, rows: correction.rows } } : {}) });
-      const actual = answer.result ? chatCallUsd(deps.model, { inputTokens: answer.result.usage.input_tokens, outputTokens: answer.result.usage.output_tokens }, deps.overrides).usd : estimate;
+      const actual = settleChatCallUsd(deps.model, answer.result?.usage, estimate, deps.overrides).usd;
       const settle = await deps.ledger.settle(reserved.reservation.id, actual);
       spent += settle.settled ? settle.actualUsd : actual;
       const done = await deps.store.settled(claim);

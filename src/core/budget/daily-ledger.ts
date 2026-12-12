@@ -27,7 +27,7 @@ import type { CapSource } from '../consent.ts';
 import { priceFor, type PricingOverrides, type PricingSource } from './reservation-cost.ts';
 import { noPricingGuidance, type NoPricingGuidance } from './no-pricing.ts';
 import { chatRates, priceChatUsage, uncachedTokens } from './chat-pricing.ts';
-import { cacheBuckets, hasCacheBuckets, knownChatUsage, type CacheBuckets, type ChatCallUsage } from './chat-usage.ts';
+import { cacheBuckets, conservativeCapHoldUsd, hasCacheBuckets, knownChatUsage, type CacheBuckets, type ChatCallUsage } from './chat-usage.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -257,6 +257,9 @@ export function estimateChatCallUsd(input: { model: string; inputTokens: number;
 }
 
 export function settleChatCallUsd(model: string, usage: ChatCallUsage | null | undefined, fallbackUsd: number, overrides?: PricingOverrides) {
-  if (!knownChatUsage(usage)) return { usd: fallbackUsd, estimated: true, source: 'fallback' as const };
+  if (!knownChatUsage(usage)) {
+    const partial = usage ? conservativeCapHoldUsd(model, usage, 0, 0, overrides) : null;
+    return { usd: Math.max(fallbackUsd, partial ?? 0), estimated: true, source: 'fallback' as const };
+  }
   return chatCallUsd(model, { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, ...cacheBuckets(usage) }, overrides);
 }

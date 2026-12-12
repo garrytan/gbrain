@@ -24,7 +24,7 @@ import { thinkingOffMaxOutputTokens } from '../ai/thinking-off.ts';
 import { resolveModelDetailed } from '../model-config.ts';
 import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import { stripReasoningBlocks } from '../llm-json.ts';
-import { chatCallUsd, dailyLedger, estimateChatCallUsd, meteredCall, type LedgerKey } from '../budget/daily-ledger.ts';
+import { dailyLedger, estimateChatCallUsd, meteredCall, settleChatCallUsd, type LedgerKey } from '../budget/daily-ledger.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
@@ -182,7 +182,7 @@ async function labelOne(ledger: ReturnType<typeof dailyLedger>, c: PeopleCandida
   const metered = await meteredCall(ledger, { estimateUsd: quote.quote.usd, capUsd: cap }, async () => {
     const result = await chat({ model, system: SYSTEM, messages: [{ role: 'user', content: prompt }], maxTokens: MAX_OUTPUT_TOKENS, allowFallback: false,
       thinking: 'off', purpose: 'people_labels' });
-    return { value: result, actualUsd: chatCallUsd(model, { inputTokens: result.usage.input_tokens, outputTokens: result.usage.output_tokens }, overrides).usd };
+    return { value: result, actualUsd: settleChatCallUsd(model, result.usage, quote.quote.usd, overrides).usd };
   });
   if (!metered.ok) return { kind: 'stop', reason: metered.reason };
   const spent = metered.settle.settled ? metered.settle.actualUsd : quote.quote.usd;

@@ -32,6 +32,7 @@ import { runWithLimit } from '../core/worker-pool.ts';
 import { resolveCycleDefault, cycleDefaultSuffix } from '../core/eval/cycle-default.ts';
 import {
   CROSS_MODAL_OPENAI_FRONTIER_MODEL,
+  crossModalCapFloorMicros,
   DEFAULT_DIMENSIONS,
   DEFAULT_SLOTS,
   ESTIMATED_INPUT_TOKENS,
@@ -927,11 +928,13 @@ function makeBatchBudgetGate(
       remainingMicros -= micros;
       return true;
     },
-    onCallSettled({ slot, usage, reservedInputTokens, unknownUsage }) {
-      if (unknownUsage) return;
-      const actual = priceCrossModalCallMicros(slot.model, usage, overrides);
+    onCallSettled({ slot, usage, reservedInputTokens, unknownUsage, unbilled }) {
       const reserved = estimateSlotCallMicros(slot, maxTokens, reservedInputTokens, overrides);
-      if (actual !== null && reserved !== null && actual > reserved) remainingMicros -= actual - reserved;
+      if (reserved === null) return;
+      const settled = unknownUsage
+        ? (unbilled ? 0 : crossModalCapFloorMicros(slot, maxTokens, reservedInputTokens, usage, overrides))
+        : priceCrossModalCallMicros(slot.model, usage, overrides);
+      if (settled !== null && settled > reserved) remainingMicros -= settled - reserved;
     },
   });
 }
