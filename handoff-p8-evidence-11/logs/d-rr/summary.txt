@@ -1,0 +1,9 @@
+D2-green rc=0  2 pass 0 fail  :: 
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+D2-revert-red rc=1  1 pass 1 fail  :: (fail) no page-row deleter outside the reviewed callers [324.35ms]|
+D3-green rc=0  11 pass 0 fail  :: 
+ 1 file changed, 2 deletions(-)
+D3-revert-red rc=1  10 pass 1 fail  :: (fail) scripts/serial-files.tsv (serial lane manifest) > lists exactly the serial files on disk, each with a class and a real reason [16.15ms]|
+D4-green rc=1  0 pass 1 fail  :: (fail) every open-state list of write requests either names deferred or is a recorded decision [61.12ms]|
+ 1 file changed, 1 deletion(-)
+D4-revert-red rc=1  0 pass 1 fail  :: (fail) every open-state list of write requests either names deferred or is a recorded decision [60.86ms]|

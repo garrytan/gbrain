@@ -1,0 +1,4 @@
+❌ verify failed: 3/112 checks did not pass
+FAIL: src/core/engine-sql/facts-purge.ts:912 literal $<digit> placeholder in a composed SQL string
+FAIL: src/core/engine-sql/facts-purge.ts:912 expanded IN (...) list built from a substitution
+FAIL: src/core/engine-sql/facts-purge.ts:912 literal $<digit> placeholder in a composed SQL string

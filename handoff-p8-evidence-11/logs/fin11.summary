@@ -1,0 +1,32 @@
+master 6d413dd17d
+box master rc=1  23 pass 1 fail 
+head 38d1a8da79
+box head rc=1  23 pass 1 fail 
+=== TOTAL: 633 pass, 9 fail, rc=1 (25 shared + 9 serial processes)
+=== TOTAL: 121 pass, 0 fail, rc=0 (6 shared + 0 serial processes)
+master-preserved 0
+module-size 0
+function-size 0
+raw-sql-ratchet 0
+rust-ci-evidence 0
+store-boundary 0
+store-boundary-tests 1
+postgres-lanes 0
+tsc 0
+verify 1
+master-preserved 0
+module-size 0
+function-size 0
+raw-sql-ratchet 0
+rust-ci-evidence 0
+store-boundary 0
+store-boundary-tests 1
+postgres-lanes 0
+tsc 0
+verify 1
+census rc=123
+ 53 skip
+ 47 todo
+ 6 fail
+ 28063 expect() calls
+Ran 2913 tests across 205 files. [467.56s]

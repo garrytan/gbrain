@@ -1,0 +1,22 @@
+tsc rc=0
+test/engine-surface-coverage.test.ts rc=0 22/0
+test/engine-parity/coverage.test.ts rc=1 9/2
+test/engine-sql-sql-text.test.ts rc=0 15/0
+test/postgres-rls-scope-inventory.test.ts rc=0 1/0
+test/export-surface-golden.test.ts rc=0 4/0
+test/shadow-adapter-identity.test.ts rc=0 30/0
+test/rust-engine-member-access.test.ts rc=0 5/0
+test/rust-engine-member-families-unique.test.ts rc=0 1/0
+test/rust-owner-ipc-confirming-reads.test.ts rc=0 17/0
+test/rust-owner-ipc-orphans.test.ts rc=0 15/0
+test/shadow-follow-producer.test.ts rc=0 91/0
+test/generations-deprecated-fact-writers.test.ts rc=0 2/0
+test/part7-track2-write-classification.test.ts rc=0 1/0
+test/engine-parity/raw-sql.test.ts rc=0 5/0
+test/rust-engine-privacy-pin.test.ts rc=0 8/0
+test/part5-rule409-surface-absence.test.ts rc=0 2/0
+test/coordinated-write-census.test.ts rc=0 2/0
+test/setup-verify-hardening.test.ts rc=0 28/0
+test/pregate-allowlist-cache-keys.test.ts rc=0 55/0
+test/silent-read-catches.test.ts MISSING
+test/bootstrap-verify-probe-facts.test.ts rc=0 1/0

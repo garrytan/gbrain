@@ -1,0 +1,6 @@
+rc=1
+(fail) SkillOpt tool calls are remote callers > rollout: brain_search sends only remote reads, and its eval-capture write is refused before it is sent [252.18ms]
+(fail) SkillOpt tool calls are remote callers > write-capture: brain_search sends only remote reads, and its eval-capture write is refused before it is sent [157.18ms]
+(fail) SkillOpt tool calls are remote callers > rollout: brain_search sends only remote reads, and its eval-capture write is refused before it is sent [252.18ms]
+(fail) SkillOpt tool calls are remote callers > write-capture: brain_search sends only remote reads, and its eval-capture write is refused before it is sent [157.18ms]
+=== TOTAL: 433 pass, 2 fail, rc=1 (17 shared + 9 serial processes)
