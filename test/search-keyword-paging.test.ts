@@ -27,6 +27,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
+import { pinRouting } from '../src/core/fix-routing.ts';
 import { parseOpArgs } from '../src/cli/main.ts';
 import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
 import type { McpSurface } from '../src/mcp/surface.ts';
@@ -569,6 +570,17 @@ describe('filtered keyword paging, cursor binding, and restart advice (GST-6558)
     expect(emptyNext.source_ids).toBeUndefined();
     expect(emptyNext.min_trust).toBeUndefined();
     expect(decodeRawCursor(String(emptyNext.cursor)).v).toBe(1);
+
+    // Pre-fix v1 cursor (without `b`) issued with empty `types: []` (MCP) or `""` (direct op) still pages on upgraded servers.
+    const emptyTypesP1 = await mcpWith({ query: FILTER_TERM, match: 'keyword', limit: 1, types: [] }, opts);
+    const emptyTypesDecoded = decodeRawCursor(String(visibleNextFromMcp(emptyTypesP1)!.cursor));
+    const legacyEmptyArr = encodeRawCursor({ v: 1, s: emptyTypesDecoded.s, p: emptyTypesDecoded.p, n: emptyTypesDecoded.n, f: legacyFingerprint(FILTER_TERM, [], null) });
+    const legacyEmptyArrRes = await mcpWith({ query: FILTER_TERM, match: 'keyword', limit: 1, types: [], cursor: legacyEmptyArr }, opts);
+    expect(legacyEmptyArrRes.isError).toBeUndefined();
+    expect(JSON.parse(legacyEmptyArrRes.content[0]!.text)).toHaveLength(1);
+    const legacyEmptyStr = encodeRawCursor({ v: 1, s: emptyTypesDecoded.s, p: emptyTypesDecoded.p, n: emptyTypesDecoded.n, f: legacyFingerprint(FILTER_TERM, '', null) });
+    const legacyEmptyStrRes = await callSearch(engine, { query: FILTER_TERM, match: 'keyword', limit: 1, types: '', cursor: legacyEmptyStr }, false);
+    expect(legacyEmptyStrRes.rows).toHaveLength(1);
   });
 
   test('distinguishes stale cursor format from filter mismatch and invalid cursor, with runnable restart advice and CLI exit 2', async () => {
@@ -636,11 +648,37 @@ describe('filtered keyword paging, cursor binding, and restart advice (GST-6558)
     const cliEnv = JSON.parse(cliRendered.stdout!) as { code: string; fix?: { argv?: string[]; command?: string } };
     expect(cliEnv.code).toBe('invalid_params');
     expect(cliEnv.fix?.argv?.slice(0, 2)).toEqual(['gbrain', 'search']);
-    const parsedRestart = parseOpArgs(searchOp as never, cliEnv.fix!.argv!.slice(2));
+    const pinnedRemote = pinRouting(cliEnv.fix!.argv!, { source: 'default' }, { remote: true });
+    expect(pinnedRemote).not.toContain('--source');
+    expect(pinnedRemote).toContain('--source-id');
+    const parsedRestart = parseOpArgs(searchOp as never, pinnedRemote.slice(2));
     expect(parsedRestart).toMatchObject({
-      query: FILTER_TERM, match: 'keyword', limit: 1, where: { status: 'active' }, source_ids: ['other'], min_trust: 'operator_curated',
+      query: FILTER_TERM, match: 'keyword', limit: 1, source_id: '__all__', where: { status: 'active' }, source_ids: ['other'], min_trust: 'operator_curated',
     });
     expect(parsedRestart.cursor).toBeUndefined();
+    const rerunPinned = await mcpWith(parsedRestart, opts);
+    expect(rerunPinned.isError).toBeUndefined();
+    expect(JSON.parse(rerunPinned.content[0]!.text)).toHaveLength(1);
+
+    // 7. Invalid filter alongside a cursor suppresses runnable restart fix instead of silently dropping the filter.
+    for (const invalidCall of [
+      { query: FILTER_TERM, match: 'keyword', cursor: 'not-a-cursor', where: { 'bad key!': 'x' } },
+      { query: FILTER_TERM, match: 'keyword', cursor: String(next.cursor), source_ids: ['INVALID!'] },
+    ]) {
+      const res = await mcpWith(invalidCall, opts);
+      expect(res.isError).toBe(true);
+      const body = JSON.parse(res.content[0]!.text) as { code: string; fix?: unknown };
+      expect(body.code).toBe('invalid_params');
+      expect(body.fix).toBeUndefined();
+    }
+    let badTierErr: unknown;
+    try {
+      await callSearch(engine, { query: FILTER_TERM, match: 'keyword', cursor: preFixLegacy, min_trust: 'bogus_tier' }, false);
+    } catch (e) {
+      badTierErr = e;
+    }
+    expect(badTierErr).toMatchObject({ code: 'invalid_params' });
+    expect(JSON.parse(renderCliError(badTierErr, { json: true, command: 'search', tty: false }).stdout!).fix).toBeUndefined();
   });
 
   test('normal grant re-evaluation mid-walk: narrowed source grant and raised token minTrust enforce immediately', async () => {

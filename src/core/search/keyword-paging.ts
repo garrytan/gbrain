@@ -177,7 +177,12 @@ function hasRawExtendedFilter(p: Record<string, unknown>): boolean {
     || carriedParamValue('min_trust', p.min_trust) !== undefined;
 }
 
-/** Pre-fix v1 fingerprint: preserved verbatim for zero-filter rolling compatibility. */
+/** Exact legacy v1 fingerprint, including raw empty `types` (`[]` / `""`) carried by older servers. */
+function rawLegacyFingerprint(p: Record<string, unknown>): string {
+  return createHash('sha256').update(JSON.stringify([p.query, p.types ?? null, p.source_id ?? null])).digest('base64url').slice(0, 12);
+}
+
+/** Zero-filter v1 fingerprint: matches rawLegacyFingerprint unless `types` is blank-empty, which `next` omits. */
 function legacyFingerprint(p: Record<string, unknown>): string {
   const types = isBlankEmpty(p.types) ? null : (p.types ?? null);
   return createHash('sha256').update(JSON.stringify([p.query, types, p.source_id ?? null])).digest('base64url').slice(0, 12);
@@ -219,7 +224,7 @@ function decodeCursor(raw: string, p: Record<string, unknown>): DecodedCursor {
       if (c.b !== undefined && c.b !== 1) return 'stale';
       if (c.b === undefined) {
         if (canon.hasExtended || hasRawExtendedFilter(p)) return 'stale';
-        if (!canon.valid || c.f !== legacyFingerprint(p)) return 'mismatch';
+        if (!canon.valid || (c.f !== legacyFingerprint(p) && c.f !== rawLegacyFingerprint(p))) return 'mismatch';
       } else {
         if (!canon.valid || canon.hasExtended || c.f !== legacyFingerprint(p)) return 'mismatch';
       }
@@ -235,34 +240,32 @@ function decodeCursor(raw: string, p: Record<string, unknown>): DecodedCursor {
 
 function buildRestartSearchFix(p: Record<string, unknown>): Action | undefined {
   if (typeof p.query !== 'string' || p.query === '') return undefined;
+  const canon = canonicalSearchFilters(p);
+  if (!canon.valid) return undefined;
   const mcpArgs: Record<string, unknown> = { query: p.query, match: 'keyword' };
   const argv: string[] = ['gbrain', 'search', '--match', 'keyword'];
-  const types = canonicalTypes(p.types);
-  if (types !== null && types !== INVALID_FILTER) {
-    mcpArgs.types = Array.isArray(p.types) ? p.types : types;
+  if (canon.types !== null) {
+    mcpArgs.types = Array.isArray(p.types) ? p.types : canon.types;
     const rawTypes = mcpArgs.types as string[];
     const cliTypes = rawTypes.some(t => t.includes(',') || t.trimStart().startsWith('[')) ? JSON.stringify(rawTypes) : rawTypes.join(',');
     argv.push('--types', cliTypes);
   }
-  const sourceId = canonicalSourceId(p.source_id);
-  if (sourceId !== null && sourceId !== INVALID_FILTER) {
-    mcpArgs.source_id = sourceId;
-    argv.push('--source-id', sourceId);
+  if (canon.sourceId !== null) {
+    mcpArgs.source_id = canon.sourceId;
+    argv.push('--source-id', canon.sourceId);
   }
-  const sourceIds = canonicalSourceIds(p.source_ids);
-  if (sourceIds !== null && sourceIds !== INVALID_FILTER) {
+  if (canon.sourceIds !== null) {
     mcpArgs.source_ids = p.source_ids;
+    if (canon.sourceId === null) argv.push('--source-id', ALL_SOURCES);
     argv.push('--source-ids', (p.source_ids as string[]).map(s => s.trim()).join(','));
   }
-  const where = canonicalWhere(p.where);
-  if (where !== null && where !== INVALID_FILTER) {
+  if (canon.where !== null) {
     mcpArgs.where = p.where;
     argv.push('--where', JSON.stringify(p.where));
   }
-  const minTrust = canonicalMinTrust(p.min_trust);
-  if (minTrust !== null && minTrust !== INVALID_FILTER) {
-    mcpArgs.min_trust = minTrust;
-    argv.push('--min-trust', minTrust);
+  if (canon.minTrust !== null) {
+    mcpArgs.min_trust = canon.minTrust;
+    argv.push('--min-trust', canon.minTrust);
   }
   for (const key of ['limit', 'snippet_chars', 'return_window', 'token_budget'] as const) {
     const v = p[key];
