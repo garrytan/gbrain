@@ -125,7 +125,6 @@ pub mod page_embedding_budget;
 pub mod page_extraction_state;
 pub mod page_mutation_reads;
 pub mod page_ops;
-pub mod page_version_reads;
 pub mod page_visibility;
 pub mod persistence;
 pub mod purge_version_bodies;
