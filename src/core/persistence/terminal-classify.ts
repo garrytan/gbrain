@@ -318,6 +318,15 @@ function route(input: TerminalInput): Partial_ {
       action: { argv: terminalInspectArgv(input.request_id ?? '<request_id>'), consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Retired grandfather, nothing to do: an older gbrain queued the v0.13.1 validate: false stamp for this page, and upgrades no longer rewrite pages (#7814), so the request ended without writing. Do not resubmit it; the receipt is read-only history.' } };
   }
+  if (code === 'revision_conflict' && origin === 'conflict_reprepare_exhausted') {
+    const detail = input.error_detail as { attempts?: unknown; retry_after_ms?: unknown } | null;
+    const attempts = Number(detail?.attempts ?? 5);
+    const retryAfter = Number(detail?.retry_after_ms ?? 500);
+    return { category: 'caller_conflict', code, origin, class: 'page', safe_actions: ['retry'], needs_human: false, escalate: escalateOf(code),
+      action: { argv: ['gbrain', 'get', '--source', source, '--', input.slug], consent: [], actor: 'agent', requires_exclusive: false,
+        why: `Concurrent edits changed the page during all ${attempts} reprepare attempts. Wait ${retryAfter} ms, then submit the section edit once with a new request_id.`,
+        verify: { argv: failuresArgv(source) } } };
+  }
   if (code === 'revision_conflict' || code === 'page_identity_changed') {
     return { category: 'caller_conflict', code, origin, class: 'page', safe_actions: ['retry'], needs_human: false, escalate: escalateOf(code),
       action: { argv: ['gbrain', 'get', '--source', source, '--', input.slug], consent: [], actor: 'agent', requires_exclusive: false,

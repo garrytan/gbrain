@@ -10,7 +10,8 @@ import { withAttempt, type PublicationFailure, type PublicationFailureDetail, ty
 export const MAX_CONFLICT_REPREPARE_ATTEMPTS = 5;
 export const CONFLICT_REPREPARE_ATTEMPTS_KEY = 'conflict_reprepare_attempts';
 export const CONFLICT_REPREPARE_PENDING_ORIGIN = 'conflict_reprepare_pending';
-const EXHAUSTED = 'conflict_reprepare_exhausted';
+export const CONFLICT_REPREPARE_EXHAUSTED_ORIGIN = 'conflict_reprepare_exhausted';
+const EXHAUSTED = CONFLICT_REPREPARE_EXHAUSTED_ORIGIN;
 
 export function isConflictReprepareCapped(row: WriteRequest, failure: { code?: string }): boolean {
   return row.operation === 'edit_page' && isRevisionlessSectionEdit(row.intent) && failure.code === 'revision_conflict';
@@ -64,6 +65,7 @@ export function storedConflictReprepareExhausted(row: WriteRequest) {
   if (detail?.origin !== EXHAUSTED) return undefined;
   const { attempts, limit, retry_after_ms } = detail;
   return {
+    summary: { attempts: Number(attempts), limit: Number(limit), retry_after_ms: Number(retry_after_ms) },
     detail: `origin=${EXHAUSTED} operation=edit_page slug=${row.slug} source_id=${row.source_id} request_id=${row.request_id} attempt_count=${attempts} limit=${limit} retry_after_ms=${retry_after_ms}`,
     suggestion: `Reconcile request ${row.request_id} with get_write_request. If it did not commit, wait ${retry_after_ms} ms (retry_after_ms), then retry once with a new request_id.`,
     fix: readFix('Check the admitted write’s terminal receipt before submitting another section edit.',

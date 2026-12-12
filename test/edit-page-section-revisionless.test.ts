@@ -45,6 +45,8 @@ async function callMcp(
     sourceId?: string;
     auth?: AuthInfo;
     localFederatedSourceIds?: string[];
+    localSourceImplicit?: boolean;
+    localSourceFromCheckout?: boolean;
   } = {},
 ) {
   const out = await dispatchToolCall(engine, op, { ...params }, {
@@ -53,6 +55,8 @@ async function callMcp(
     sourceId: opts.sourceId ?? 'default',
     ...(opts.auth ? { auth: opts.auth } : {}),
     ...(opts.localFederatedSourceIds ? { localFederatedSourceIds: opts.localFederatedSourceIds } : {}),
+    ...(opts.localSourceImplicit !== undefined ? { localSourceImplicit: opts.localSourceImplicit } : {}),
+    ...(opts.localSourceFromCheckout !== undefined ? { localSourceFromCheckout: opts.localSourceFromCheckout } : {}),
   });
   const text = out.content.map(c => c.text).join('\n');
   let json: Record<string, unknown> = {};
@@ -438,9 +442,21 @@ for (const kind of testBackends()) {
           limit: MAX_CONFLICT_REPREPARE_ATTEMPTS,
         });
         const retryMs = Number((terminal.error_detail as { retry_after_ms?: unknown }).retry_after_ms);
+        // gstack-timing-ok: contract asserts error_detail.retry_after_ms is clamped to jitter bounds [10, 500] ms
         expect(retryMs).toBeGreaterThanOrEqual(10);
+        // gstack-timing-ok: contract asserts error_detail.retry_after_ms is clamped to jitter bounds [10, 500] ms
         expect(retryMs).toBeLessThanOrEqual(500);
         expect(terminal.preparation_attempts).toBe(1);
+
+        // Remote MCP get_write_request polling (after write_pending) surfaces bounded exhaustion metadata & retry delay without leaking raw error_detail
+        const polled = await callMcp(engine, 'get_write_request', { request_id: reqId }, { remote: true, sourceId });
+        expect(polled.isError).toBe(false);
+        expect(polled.json.state).toBe('conflict');
+        expect(polled.json.error_detail).toBeUndefined();
+        expect(polled.json.retry_after_ms).toBeNull();
+        expect(polled.json.conflict_reprepare).toMatchObject({ attempts: MAX_CONFLICT_REPREPARE_ATTEMPTS, limit: MAX_CONFLICT_REPREPARE_ATTEMPTS, retry_after_ms: retryMs });
+        expect(String(polled.json.suggestion)).toContain('new request_id');
+        expect((polled.json.diagnosis as { code?: string })?.code).toBe('revision_conflict');
 
         // Verify service.ts writeResponse reconstructs honest admitted/failed revision_conflict (NOT not_admitted!)
         let thrown: OperationError | null = null;
@@ -544,14 +560,30 @@ for (const kind of testBackends()) {
         expect(stdioMissing.isError).toBe(true);
         expect(stdioMissing.json.code).toBe('invalid_params');
 
-        // 3. Local CLI unsourced on multi-source brain -> invalid_params
+        // 3a. Local CLI unsourced (outside checkout, localSourceImplicit: true) on multi-source brain -> invalid_params
         const localMissing = await callMcp(engine, 'edit_page', {
           slug: twinSlug,
           request_id: randomUUID(),
           section: { heading: 'Status', mode: 'append', content: '- Unscoped local' },
-        }, { remote: false, sourceId: 'default' });
+        }, { remote: false, sourceId: 'default', localSourceImplicit: true });
         expect(localMissing.isError).toBe(true);
         expect(localMissing.json.code).toBe('invalid_params');
+
+        // 3b. Local CLI with explicit --source flag (makeContext/provider omit localSourceImplicit) succeeds on multi-source brain, even under a multi-source restricted grant
+        const localFlag = await callMcp(engine, 'edit_page', {
+          slug: twinSlug,
+          request_id: randomUUID(),
+          section: { heading: 'Status', mode: 'append', content: '- Explicit CLI flag line' },
+        }, { remote: false, sourceId: otherSource, localFederatedSourceIds: ['default', otherSource] });
+        expect(localFlag.isError).toBe(false);
+
+        // 3c. Local CLI inside source checkout (localSourceImplicit: true, localSourceFromCheckout: true) succeeds cleanly
+        const localCheckout = await callMcp(engine, 'edit_page', {
+          slug: twinSlug,
+          request_id: randomUUID(),
+          section: { heading: 'Status', mode: 'append', content: '- Local checkout line' },
+        }, { remote: false, sourceId: otherSource, localSourceImplicit: true, localSourceFromCheckout: true });
+        expect(localCheckout.isError).toBe(false);
 
         // 4. Single-source OAuth token CAN omit source_id (even on a multi-source brain!)
         const singleOauth: AuthInfo = {

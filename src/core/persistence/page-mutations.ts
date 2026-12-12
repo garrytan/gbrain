@@ -435,14 +435,17 @@ async function unquoteEditSection(engine: BrainEngine, sourceId: string, slug: s
 
 async function multipleEditSources(ctx: OperationContext): Promise<boolean> {
   const remote = ctx.remote !== false;
-  if (remote && ctx.auth?.allowedSources !== undefined) return new Set(ctx.auth.allowedSources).size > 1;
+  if (!remote) {
+    if (ctx.localSourceImplicit !== true || ctx.localSourceFromCheckout === true) return false;
+    if (new Set(ctx.localFederatedSourceIds).size > 1) return true;
+    const { grant } = currentVerifiedLocalWriter() ?? await verifyLocalWriter(ctx.engine, await readLocalWriter(ctx.engine, 'cli'));
+    const readable = new Set(grant.sourceIds);
+    return (await ctx.engine.listAllSources()).filter(source => readable.has('*') || readable.has(source.id)).length > 1;
+  }
+  if (ctx.auth?.allowedSources !== undefined) return new Set(ctx.auth.allowedSources).size > 1;
   const binding = ctx.explicitReadBinding?.sourceIds ?? ctx.localFederatedSourceIds;
   if (new Set(binding).size > 1) return true;
-  if (remote) return !ctx.auth?.sourceId && !ctx.explicitReadBinding && !ctx.localFederatedSourceIds && (await ctx.engine.listAllSources()).length > 1;
-  if (ctx.localSourceImplicit === false || ctx.localSourceFromCheckout === true) return false;
-  const { grant } = currentVerifiedLocalWriter() ?? await verifyLocalWriter(ctx.engine, await readLocalWriter(ctx.engine, 'cli'));
-  const readable = new Set(grant.sourceIds);
-  return (await ctx.engine.listAllSources()).filter(source => readable.has('*') || readable.has(source.id)).length > 1;
+  return !ctx.auth?.sourceId && !ctx.explicitReadBinding && !ctx.localFederatedSourceIds && (await ctx.engine.listAllSources()).length > 1;
 }
 
 /**

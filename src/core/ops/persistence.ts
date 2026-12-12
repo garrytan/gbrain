@@ -178,6 +178,8 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
   const revisionHint = (row.state === 'failed' || row.state === 'conflict') && (row.error_code === 'revision_conflict' || row.error_code === 'revision_changed') && row.slug && expectedRev
     ? await (await import('./put-page-revision-source.ts')).findMatchingRevisionSource(ctx, row.source_id, row.slug, expectedRev)
     : null;
+  const conflictExhausted = row.state === 'conflict' && row.error_code === 'revision_conflict'
+    ? (await import('../persistence/conflict-reprepare.ts')).storedConflictReprepareExhausted(row) : undefined;
   const revisionFix = revisionHint ? { ...renderAction(revisionHint.fix, render), ...(revisionHint.fix.mcp ? { mcp: revisionHint.fix.mcp } : {}) } : null;
   return {
     ...receipt,
@@ -192,6 +194,7 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
     ...(terminal ? { diagnosis: { category: terminal.category, public_category: terminal.public_category, code: terminal.code, class: terminal.class, safe_actions: terminal.safe_actions, needs_human: terminal.needs_human,
       ...(terminal.human_reason ? { human_reason: terminal.human_reason } : {}), escalate: terminal.escalate, historical: terminal.historical,
       fix: revisionFix ?? renderAction(terminal.action, render) } } : {}),
+    ...(conflictExhausted ? { conflict_reprepare: conflictExhausted.summary, suggestion: conflictExhausted.suggestion, docs: conflictExhausted.docs } : {}),
     ...(revisionHint ? { suggestion: revisionHint.suggestion, fix: revisionHint.fix } : {}),
     ...(withdrawn ? { withdrawn } : {}),
     ...(checkpoint ? { detail: checkpoint.detail, suggestion: checkpoint.suggestion, docs: checkpoint.docs } : {}),
