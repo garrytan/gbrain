@@ -573,7 +573,7 @@ function canonNumber(n: number): string {
  */
 export function numericFacts(text: string): Set<string> {
   const out = new Set<string>();
-  const s = normForGrounding(text);
+  const s = normForGrounding(text.replace(/[、､]/g, ' '));
   for (const m of s.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(k|mm|m|bn|b|thousand|million|billion)?(?![a-z])/g)) {
     const base = Number.parseFloat(m[1].replace(/,/g, ''));
     if (!Number.isFinite(base)) continue;

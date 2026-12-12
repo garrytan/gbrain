@@ -135,13 +135,13 @@ export function findUnknownOpFlag(op: OperationMeta, args: string[]): string | n
       if (m[2] === undefined) i++;
       continue;
     }
-    if (rawKey === 'source' || rawKey === 'dry-run') {
+    if (rawKey === 'source' || rawKey === 'dry-run' || rawKey === 'dry_run') {
       // Non-boolean-style CLI-locals consume the next token as their value
-      // in parseOpArgs (source does; dry-run is boolean-read) — mirror the
-      // parser: source consumes a value when not inline-`=`; dry-run
+      // in parseOpArgs (source does; dry-run/dry_run is boolean-read) — mirror
+      // the parser: source consumes a value when not inline-`=`; dry-run
       // consumes only a literal true/false (#4602).
       if (rawKey === 'source' && m[2] === undefined) i++;
-      if (rawKey === 'dry-run' && m[2] === undefined && isBooleanLiteral(args[i + 1])) i++;
+      if ((rawKey === 'dry-run' || rawKey === 'dry_run') && m[2] === undefined && isBooleanLiteral(args[i + 1])) i++;
       continue;
     }
     if (rawKey.startsWith('no-')) {

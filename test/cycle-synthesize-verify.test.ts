@@ -10,6 +10,7 @@ import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import {
   normalizeForGrounding,
   normForGrounding,
+  numericFacts,
   extractQuoteSpans,
   groundQuote,
   verifyBody,
@@ -689,5 +690,7 @@ describe('#10298 targeted Japanese punctuation and fullwidth ASCII grounding', (
     expect(normForGrounding('値は10²である。')).not.toBe(normForGrounding('値は102である。'));
     expect(normForGrounding('試料ガ').includes(normForGrounding('試料カ'))).toBe(false);
     expect(normForGrounding('café').includes(normForGrounding('cafe'))).toBe(false);
+    expect([...numericFacts('2020、2021年に売上は増えた')].sort()).toEqual(['2020', '2021']);
+    expect([...numericFacts('100､200の試料と３，９９１ V')].sort()).toEqual(['100', '200', '3991']);
   });
 });
