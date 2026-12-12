@@ -771,10 +771,33 @@ describe('engine parity: relational fan-out ties and ordering', () => {
       const kept = ['employed', 'a_b'];
       const typed = await pick({ direction: 'out', linkTypes: kept });
       expect(kept.map(edge)).toContain(typed[0]!);
-      return {
-        out: orderedLike(backend, out, model, all),
-        typed: orderedLike(backend, typed, [edge(byBytes(kept)[0]!)], kept.map(edge)),
-      };
+      // The edge text is compared as bytes on every arm (the sort key is pinned to the "C" collation), so unlike the orders
+      // above the pick is the code point minimum on Postgres too, not just on PGLite and Rust.
+      expect(out).toEqual(model);
+      expect(typed).toEqual([edge(byBytes(kept)[0]!)]);
+      return { out, typed };
+    },
+  );
+
+  parityTest(
+    'relationalFanout picks the same parallel-link edge whatever order the links were added in',
+    { methods: ['relationalFanout', 'addLink'] },
+    async (engine) => {
+      await person(engine, 'people/coll-rev-from');
+      await company(engine, 'companies/coll-rev-to');
+      // Types a linguistic collation orders unlike bytes: it ignores case and punctuation at the first level.
+      const types = ['Z', 'apple', 'a_b', 'a-b', 'B', '\u00e9clair', 'eclair'];
+      const edge = (t: string) => `people/coll-rev-from|${t}|companies/coll-rev-to`;
+      const picks: string[][] = [];
+      // Add the links in byte order, then in reverse byte order: the pick must not follow row order.
+      for (const order of [byBytes(types), byBytes(types).reverse()]) {
+        for (const t of order) await engine.addLink('people/coll-rev-from', 'companies/coll-rev-to', '', t, 'manual');
+        const rows = await engine.relationalFanout(['people/coll-rev-from'], { direction: 'out', limit: 50 });
+        picks.push(edgesOf(rows[0]!));
+        for (const t of order) await engine.removeLink('people/coll-rev-from', 'companies/coll-rev-to', t);
+      }
+      expect(picks).toEqual([[edge(byBytes(types)[0]!)], [edge(byBytes(types)[0]!)]]);
+      return picks;
     },
   );
 
