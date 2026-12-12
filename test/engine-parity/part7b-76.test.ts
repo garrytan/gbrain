@@ -15,6 +15,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PredictionQuery, TakeHorizonRow } from '../../src/core/engine-members/part7b-76.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { BeliefEventInsertRow } from '../../src/core/engine-sql/belief-ledger.ts';
+import { rejectionOf } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -51,9 +52,15 @@ afterAll(() => {
   for (const backend of selected()) for (const member of expected) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true);
 });
 
-/** The refusal's message reduced to the constraint or cast it names, or 'ok'. */
+/**
+ * The refusal reduced to the constraint or cast its message names and the SQLSTATE it carries exactly, or 'ok'. A panic-derived
+ * `internal_error`, a typed refusal or a JavaScript runtime error fails the case, whatever its message says (test/helpers/parity-rejections.ts).
+ */
 async function refusal(run: () => Promise<unknown>, pattern: RegExp): Promise<string> {
-  try { await run(); return 'ok'; } catch (error) { return pattern.exec(error instanceof Error ? error.message : String(error))?.[0] ?? `unmatched: ${error instanceof Error ? error.message : String(error)}`; }
+  try { await run(); return 'ok'; } catch (error) {
+    const { code } = rejectionOf(error);
+    return `${pattern.exec(error instanceof Error ? error.message : String(error))?.[0] ?? `unmatched: ${error instanceof Error ? error.message : String(error)}`} [${code}]`;
+  }
 }
 const SHA = 'a'.repeat(64);
 const SHA2 = 'b'.repeat(64);
@@ -114,7 +121,7 @@ parityTest('take horizons: set, replace, read, scan and clear one take, with a m
   expect(scanAll.find(r => r.id === 'h1#2')).toMatchObject({ basis: null, horizon_date: null, claim_sha256: null });
   expect(scanOther.map(r => r.id)).toEqual(['h2#1']);
   expect(scanNone).toEqual([]);
-  expect(refusals).toEqual({ missingTake: 'take_horizons_take_id_fkey', badBasis: 'take_horizons_basis_check' });
+  expect(refusals).toEqual({ missingTake: 'take_horizons_take_id_fkey [23503]', badBasis: 'take_horizons_basis_check [23514]' });
   expect(afterRefusals).toBe(2);
   expect(cleared).toEqual({ first: true, again: false, never: false });
   expect(afterDelete).toEqual([]);
@@ -135,7 +142,7 @@ parityTest('take horizons: a calendar-impossible horizon date is refused by the 
     // `new Date(text)`, which rolls 2026-02-30 over to 2026-03-02. That is master's behavior, kept byte for byte (the SQL
     // text and binds are pinned by test/part7b-76-master-sql-pin.test.ts); PGLite and the Rust store refuse as the date cast does.
     expect({ badDate, stored }).toEqual({ badDate: 'ok', stored: ['2026-03-02'] });
-    return { badDate: 'date/time field value out of range', stored: [] };
+    return { badDate: 'date/time field value out of range [22008]', stored: [] };
   }
   return { badDate, stored };
 });
@@ -338,7 +345,7 @@ parityTest('dream journal reads: a deferral receipt by journal id, the later req
   expect(answers.receipt).toEqual({ state: 'committed', error_code: null, error_message: null });
   expect(answers.queuedReceipt).toEqual({ state: 'queued', error_code: null, error_message: null });
   expect(answers.missing).toBeNull();
-  expect(answers.badId).toBe('invalid input syntax for type uuid: "not-a-uuid"');
+  expect(answers.badId).toBe('invalid input syntax for type uuid: "not-a-uuid" [22P02]');
   void elsewhere;
   return answers;
 });

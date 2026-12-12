@@ -363,6 +363,45 @@
      ]
     }
    ]
+  },
+  "countUnfencedFactGroups": {
+   "file": "src/core/engine-sql/facts-purge.ts",
+   "calls": [
+    {
+     "text": "SELECT source_id, has_entity, page_exists, COUNT(*) AS n\n       FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL) AS page_exists\n               FROM facts f WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL AND source_id = $1) c\n      GROUP BY source_id, has_entity, page_exists",
+     "params": [
+      "a"
+     ]
+    },
+    {
+     "text": "SELECT source_id, has_entity, page_exists, COUNT(*) AS n\n       FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL) AS page_exists\n               FROM facts f WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL) c\n      GROUP BY source_id, has_entity, page_exists",
+     "params": []
+    }
+   ]
+  },
+  "listUnfencedFactRows": {
+   "file": "src/core/engine-sql/facts-purge.ts",
+   "calls": [
+    {
+     "text": "SELECT id, source_id, entity_slug, fact, kind, visibility, notability,\n            context, valid_from, valid_until, source, confidence,\n            claim_metric, claim_value, claim_unit, claim_period, attributed_to,\n            TRUE AS page_exists\n       FROM facts f\n      WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL\n        \n        AND source_id = ANY($1::text[]) AND entity_slug IS NOT NULL AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)\n      ORDER BY source_id COLLATE \"C\", entity_slug COLLATE \"C\", id",
+     "params": [
+      [
+       "a",
+       "b"
+      ]
+     ]
+    },
+    {
+     "text": "SELECT id, source_id, entity_slug, fact, kind, visibility, notability,\n            context, valid_from, valid_until, source, confidence,\n            claim_metric, claim_value, claim_unit, claim_period, attributed_to,\n            EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL) AS page_exists\n       FROM facts f\n      WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL\n        AND source_id = $1\n        \n      ORDER BY source_id COLLATE \"C\", entity_slug COLLATE \"C\", id",
+     "params": [
+      "a"
+     ]
+    },
+    {
+     "text": "SELECT id, source_id, entity_slug, fact, kind, visibility, notability,\n            context, valid_from, valid_until, source, confidence,\n            claim_metric, claim_value, claim_unit, claim_period, attributed_to,\n            EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL) AS page_exists\n       FROM facts f\n      WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL\n        \n        \n      ORDER BY source_id COLLATE \"C\", entity_slug COLLATE \"C\", id",
+     "params": []
+    }
+   ]
   }
  }
 }
