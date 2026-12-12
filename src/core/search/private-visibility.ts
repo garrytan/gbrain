@@ -424,14 +424,8 @@ export function appliesHiddenCitationPolicy(ctx: { remote?: boolean; applyRemote
   return ctx.remote !== false || ctx.applyRemoteReadPolicy === true || currentCallerAccess().applyRemoteReadPolicy === true;
 }
 
-/**
- * Whether a read below the operation layer serves a remote reader: under the remote-caller mark (remote-caller.ts), or a
- * local `--as <member>` preview, whose mark stays off (the mark also routes writes, and the preview keeps local write
- * trust) while its caller access applies the remote read policy. For reads only; write routing keeps isRemoteCaller().
- */
-export function readsAsRemoteCaller(): boolean {
-  return isRemoteCaller() || currentCallerAccess().applyRemoteReadPolicy === true;
-}
+/** A read below the op layer serves a remote reader: the remote-caller mark, or a --as preview (mark off: it keeps local write routing). */
+export const readsAsRemoteCaller = (): boolean => isRemoteCaller() || currentCallerAccess().applyRemoteReadPolicy === true;
 
 /** Runs `fn` under `access` merged over the current record; an invalid identity or source id empties that set (fail closed). */
 export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T): T {
