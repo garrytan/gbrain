@@ -165,3 +165,32 @@ export async function verifyEngines(d: VerifyDeps): Promise<NonNullable<SwapReco
     at: new Date().toISOString(),
   };
 }
+
+/**
+ * The destination equality a verified run still owes right before it publishes. `verifyEngines` ran behind the primary's write
+ * fence, but the Rust store was not excluded: it can change between that verification and the switch (a page edited, the store
+ * replaced at its path), and the switch would publish contents nobody compared. This re-reads, and writes nothing: every
+ * relation `verified` recorded must still digest the same on the primary (fenced since) and in the Rust store, and the
+ * allocators must still be above the primary's high-water marks. Run it again with the store fence installed (after it, no
+ * write can change the store), and before it, where a mismatch is still repairable by a reconcile.
+ */
+export async function recheckDestination(d: { reads: ReadSource; rpc: Rpc }, recorded: SwapRecord['verify']): Promise<void> {
+  if (!recorded) throw new SwapVerifyError('verification_incomplete', 'the run record holds no verification to check the Rust store against');
+  const plan = await d.rpc<SeedPlan>('seedPlan', {}, 30_000);
+  const keys = new Map(plan.relations.map(rp => [rp.relation, rp.key] as const));
+  for (const was of recorded.digests) {
+    const key = keys.get(was.relation);
+    if (!key) throw new SwapVerifyError('digest_mismatch', `${was.relation}: the Rust store's seed plan no longer lists it`);
+    const ours = await primaryRelationDigest(d.reads, was.relation, key);
+    if (ours.rows !== was.rows || ours.digest !== was.primary) {
+      throw new SwapVerifyError('digest_mismatch', `${was.relation}: the primary no longer matches what the final verification read (${ours.rows} row(s), was ${was.rows})`);
+    }
+    const theirs = await d.rpc<SeedIntervalDigest>('relationDigest', { relation: was.relation, lo: null, hi: null }, 120_000);
+    if (theirs.rows !== ours.rows || theirs.digest !== ours.digest) {
+      throw new SwapVerifyError('digest_mismatch', `${was.relation}: ${ours.rows} row(s) on the primary, ${theirs.rows} in the Rust store now, and the digests differ`);
+    }
+  }
+  const floors = await primaryFloors(d.reads, plan);
+  const checked = await d.rpc<Array<{ ok: boolean }>>('allocatorCheck', { primaryMax: floors }, 60_000);
+  if (!checked.every(c => c.ok)) throw new SwapVerifyError('verification_incomplete', 'the allocator check no longer passes in the Rust store');
+}
