@@ -14,6 +14,10 @@ export class Part7b74A2SqlMembers {
   declare private readonly engineSql: SqlExecutor;
   /** Postgres only: engineSql whose statement a read-only session default refused (25006) runs once more in BEGIN READ WRITE, as executeRaw's did (#7183). */
   declare private readonly autocommitSql?: SqlExecutor;
+  /** Postgres only (postgres-engine.ts): the deadline-bounded read; PGLite has none. */
+  declare private readonly preparationRead?: <U>(fn: (exec: SqlExecutor) => Promise<U>) => Promise<U>;
+  /** True on a page transaction's engine view (engine-key.ts), whose reads stay on the transaction. */
+  declare private readonly _pageTransaction?: unknown;
   protected get _part7b74a2Sql() { return refuseAborted(this.autocommitSql ?? this.engineSql); }
   /**
    * master's `db.executeRaw` for these reads, still guarded for abort refusal. On Postgres, under a read deadline (a doctor check's
@@ -21,9 +25,8 @@ export class Part7b74A2SqlMembers {
    */
   private _part7b74a2Read<T>(read: (raw: EngineRawRead) => Promise<T>): Promise<T> {
     const run = (exec: SqlExecutor) => read((<R = Record<string, unknown>>(sql: string, params?: unknown[]) => exec.executeRaw<R>(sql, params)) as EngineRawRead);
-    const engine = this as unknown as { preparationRead?: (fn: (exec: SqlExecutor) => Promise<T>) => Promise<T>; _pageTransaction?: unknown };
-    return engine.preparationRead && !engine._pageTransaction && (readDeadline() !== undefined || readDeadlineSignal())
-      ? engine.preparationRead(exec => run(refuseAborted(exec))) : run(this._part7b74a2Sql);
+    return this.preparationRead && !this._pageTransaction && (readDeadline() !== undefined || readDeadlineSignal())
+      ? this.preparationRead(exec => run(refuseAborted(exec))) : run(this._part7b74a2Sql);
   }
   listDuplicateFactRows(sourceIds: string[], excludedSources: string[]) { return this._part7b74a2Read(raw => a2.listDuplicateFactRows(raw, sourceIds, excludedSources)); }
   listExtractorFactsForClassification(sourceIds: string[], slug: string | null) { return this._part7b74a2Read(raw => a2.listExtractorFactsForClassification(raw, sourceIds, slug)); }
