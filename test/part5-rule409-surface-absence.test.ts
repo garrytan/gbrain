@@ -59,6 +59,14 @@ const PART8_84_CARRIED_ALLOWED = [
   'readFirstLiveSlugAtPath',
   'readRenameIdentityRows',
 ];
+// Part 8.2 carries three part-5 relational page reads (the admitted page refs, the page synopses and the seed title
+// slugs) that its search and enrichment callers call, each implemented on all three engines and checked by
+// test/engine-parity/relational-reads.test.ts.
+const PART8_82_CARRIED_ALLOWED = [
+  'readAdmittedPageRefs',
+  'readPageSynopses',
+  'readSeedTitleSlugs',
+];
 // Part 7b carries four part-5 reads (forecast predictions, the prediction ledger events, the latest
 // take grades and the dream deferral receipt), each served on all three engines and checked by
 // test/engine-parity/part7b-76.test.ts, and the source incarnations read, checked by
@@ -144,5 +152,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART8_84_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED, ...RANK_IDENTITY_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART8_84_CARRIED_ALLOWED, ...PART8_82_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED, ...RANK_IDENTITY_ALLOWED])].sort());
 });

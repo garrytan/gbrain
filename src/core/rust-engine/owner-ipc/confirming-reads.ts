@@ -85,6 +85,14 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listOpenTwinRows', 'listPageTypePairs', 'listQualifiedSymbolNames', 'listSupportedChunkIds',
   'listSymbolLanguages', 'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage',
   'readPageIdInSource', 'readRetiredChunkVectors', 'readTextMentionPages',
+  // part8-82
+  'readRemoteForgetTier', 'readForgetTarget', 'isFactEntityUnbacked', 'readLinkedFactCopies', 'hasHiddenFactCopy', 'ownerReachesFact',
+  'listEvalCandidateQueries',
+  'readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'countUnembeddedLiveFacts', 'countSynopsisTierPages', 'countEmbedSkipNullChunks', 'readFalseStampedChunkCounts', 'hasChunkImageVectors',
+  'filterPageIdsByFrontmatter', 'hasEmbeddingSignatureDrift', 'listUnembeddedChunkIndexes', 'sumEmbedBackfillChars', 'readPageProvenanceComplete',
+  'listBudgetLimitedRows', 'readBudgetHoldAge', 'readAdmittedPageRefs', 'readPageSynopses', 'readSeedTitleSlugs',
+  'getFactsByIds', 'findLiveFactsByText', 'listPageIdSlugs', 'hasTable', 'hasColumn', 'listTextBearingColumns', 'scanTextColumns',
+  'readEmbeddingCompletion',
   // part8-87
   'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillEnrollableSources',
   'lockSharedSkillBrainId', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readSharedSkillDeliveryBatch',
@@ -694,6 +702,9 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   lockEffectClaimRow: 'nothing: the lock is released when the call ends, so running it again repeats no write',
   lockEmbeddingSwitch: 'nothing: the lock is released when the call ends, so running it again repeats no write',
   installChunkEmbeddings: 'getChunksWithEmbeddings for that page',
+  // The evals' harness pause (engine-sql/eval-harness-reads.ts): the brain row's enabled flag; mode_epoch never moves.
+  pauseManagedPersistence: 'readWriterAdminState (the brain row: enabled false at the prior mode_epoch)',
+  restoreManagedPersistence: 'readWriterAdminState (the brain row: enabled back at the prior mode_epoch, or the moved epoch kept)',
   insertFactPurge: 'listPurgeEffects for that purge',
   insertTakePurge: 'probePurgeDerivations for that purge',
   upsertPagePurges: 'nothing: the write is an upsert keyed by its source and content hash, so running it again repeats no write',

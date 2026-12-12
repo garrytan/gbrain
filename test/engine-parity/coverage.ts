@@ -79,6 +79,15 @@ export const FAMILIES: Record<string, readonly string[]> = {
   part7b_74_c1_repair_reads: ['readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt'],
   // part7b-74-c2
   part7b_74_c2: ['readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds'],
+  // part8-82
+  embedding_catalog_p8_82: ['readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'countUnembeddedLiveFacts', 'countSynopsisTierPages', 'countEmbedSkipNullChunks', 'readFalseStampedChunkCounts', 'hasChunkImageVectors'],
+  embed_stale_work_p8_82: ['hasEmbeddingSignatureDrift', 'listUnembeddedChunkIndexes', 'sumEmbedBackfillChars', 'readPageProvenanceComplete'],
+  keyword_p8_82: ['filterPageIdsByFrontmatter'],
+  doctor_budget_p8_82: ['listBudgetLimitedRows', 'readBudgetHoldAge'],
+  pages_p8_82: ['readAdmittedPageRefs', 'readPageSynopses', 'readSeedTitleSlugs', 'listPageIdSlugs'],
+  facts_p8_82: ['getFactsByIds', 'findLiveFactsByText'],
+  eval_harness_reads_p8_82: ['hasTable', 'hasColumn', 'listTextBearingColumns', 'scanTextColumns'],
+  persistence_pause_p8_82: ['pauseManagedPersistence', 'restoreManagedPersistence', 'withManagedPersistencePaused'],
   // part8-83
   chunks_p8_83: ['listQualifiedSymbolNames', 'listSupportedChunkIds', 'listSymbolLanguages'],
   doctor_pages_p8_83: ['probeSlugSources'],
@@ -378,8 +387,10 @@ export const FAMILIES: Record<string, readonly string[]> = {
   code_edges: ['addCodeEdges', 'deleteCodeEdgesForChunks', 'getCallersOf', 'getCalleesOf', 'getEdgesByChunk',
     // group D (code traversal cache)
     'getCodeTraversalCache', 'putCodeTraversalCache', 'clearCodeTraversalCache'],
-  eval_capture: ['logEvalCandidate', 'listEvalCandidates', 'deleteEvalCandidatesBefore', 'logEvalCaptureFailure',
+  eval_capture: ['logEvalCandidate', 'listEvalCandidates', 'listEvalCandidateQueries', 'deleteEvalCandidatesBefore', 'logEvalCaptureFailure',
     'listEvalCaptureFailures'],
+  // memory_mutation_reads: what a forget's withdrawal reads before it admits (engine-sql/memory-mutation-reads.ts)
+  memory_mutation_reads: ['readRemoteForgetTier', 'readForgetTarget', 'isFactEntityUnbacked', 'readLinkedFactCopies', 'hasHiddenFactCopy', 'ownerReachesFact'],
   // large_page: the remote put_page large-page guard's stored body size read (engine-sql/large-page.ts)
   large_page: ['readStoredBodyBytes', 'readPageBodySizes'],
   // field_usage: schema detect --fields page samples (engine-sql/field-usage.ts)

@@ -27,6 +27,8 @@ import { storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { HYBRID_BAG_KEYS, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 import type { AttendanceMatch, AttendanceMatchQuery } from '../../engine-sql/attendance-pages.ts';
+import type { PageRefRow, RelationalPageRow, SeedTitleOptions } from '../../engine-sql/relational-reads.ts';
+import type { PageReadPolicy } from '../../types.ts';
 
 /** PGLite's single-batch primitives throw a plain `Error` past `DELETE_BATCH_SIZE`; the caller chunks. */
 function checkBatch(member: string, n: number): void {
@@ -287,6 +289,42 @@ export const getEffectiveDates: StoreMember<[refs: Array<{ slug: string; source_
   const rows: Array<{ slug: string; source_id: string; ts: string }> = await storeCall({ member: 'getEffectiveDates' }, () =>
     brain.getEffectiveDates(refs.map((r) => ({ slug: r.slug, source_id: r.source_id })), scope));
   return new Map(rows.map((r) => [`${r.source_id}::${r.slug}`, reviveDate(r.ts)]));
+};
+
+/**
+ * The relational recall arm's seed admit read (engine-sql/relational-reads.ts): the refs whose live page `policy`
+ * admits, always under the live filter, as the SQL statement sets it.
+ */
+export const readAdmittedPageRefs: StoreMember<[refs: readonly PageRefRow[], policy: PageReadPolicy], PageRefRow[]> = async (brain, refs, policy) => {
+  if (!refs.length) return [];
+  const scope = await readScope(brain, 'readAdmittedPageRefs', policy ?? {}, true);
+  const rows: PageRefRow[] = await storeCall({ member: 'readAdmittedPageRefs' }, () =>
+    brain.readAdmittedPageRefs(refs.map((r) => ({ source_id: r.source_id, slug: r.slug })), scope));
+  return rows.map((r) => ({ source_id: r.source_id, slug: r.slug }));
+};
+
+/**
+ * The relational recall arm's hydrate read (engine-sql/relational-reads.ts): the refs' pages `policy` admits and the
+ * search visibility clause shows, with the first 65536 code points of the body as `synopsis`.
+ */
+export const readPageSynopses: StoreMember<[refs: readonly PageRefRow[], policy?: PageReadPolicy], RelationalPageRow[]> = async (brain, refs, policy) => {
+  if (!refs.length) return [];
+  const scope = await readScope(brain, 'readPageSynopses', policy ?? {}, true);
+  const rows: RelationalPageRow[] = await storeCall({ member: 'readPageSynopses' }, () =>
+    brain.readPageSynopses(refs.map((r) => ({ source_id: r.source_id, slug: r.slug })), scope));
+  return rows.map((r) => ({
+    page_id: Number(r.page_id), slug: r.slug, source_id: r.source_id, title: r.title, type: r.type, synopsis: r.synopsis ?? null,
+  }));
+};
+
+/**
+ * The relational recall arm's title seed (engine-sql/relational-reads.ts): at most two live, unretired typed pages.
+ * The store's read has no attendance-origin arm, so a call that sets one refuses.
+ */
+export const readSeedTitleSlugs: StoreMember<[sourceId: string, types: readonly string[], title: string, opts?: SeedTitleOptions], string[]> = async (brain, sourceId, types, title, opts) => {
+  if (opts?.attendanceOrigins) refuseMember('readSeedTitleSlugs', 'option attendanceOrigins');
+  if (!types.length) return [];
+  return storeCall({ member: 'readSeedTitleSlugs' }, () => brain.readSeedTitleSlugs(sourceId, [...types], title));
 };
 
 export const revertToVersion: StoreMember<[slug: string, versionId: number, opts?: { sourceId?: string }], void> = async (brain, slug, versionId, opts) => {

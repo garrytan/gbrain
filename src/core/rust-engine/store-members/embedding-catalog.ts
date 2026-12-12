@@ -13,12 +13,35 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { PRIMARY_EMBEDDING_TABLES } from '../../engine-sql/embedding-catalog.ts';
-import { schemaInitialised, storeCall, type StoreMember } from './common.ts';
+import { refuseMember, schemaInitialised, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
 export const readChunkVectorColumn: Member<'readChunkVectorColumn'> = (brain, column) =>
   storeCall({ member: 'readChunkVectorColumn' }, () => brain.readChunkVectorColumn({ name: column }));
+
+export const readEmbeddingColumnTypmod: Member<'readEmbeddingColumnTypmod'> = (brain, table) =>
+  storeCall({ member: 'readEmbeddingColumnTypmod' }, () => brain.readEmbeddingColumnTypmod(table));
+
+export const readEmbeddingSignatureCensus: Member<'readEmbeddingSignatureCensus'> = (brain) =>
+  storeCall({ member: 'readEmbeddingSignatureCensus' }, () => brain.readEmbeddingSignatureCensus());
+
+export const countUnembeddedLiveFacts: Member<'countUnembeddedLiveFacts'> = (brain, excludedSources) =>
+  storeCall({ member: 'countUnembeddedLiveFacts' }, () => brain.countUnembeddedLiveFacts([...excludedSources]));
+
+export const countSynopsisTierPages: Member<'countSynopsisTierPages'> = (brain) =>
+  storeCall({ member: 'countSynopsisTierPages' }, () => brain.countSynopsisTierPages());
+
+export const countEmbedSkipNullChunks: Member<'countEmbedSkipNullChunks'> = (brain) =>
+  storeCall({ member: 'countEmbedSkipNullChunks' }, () => brain.countEmbedSkipNullChunks());
+
+export const readFalseStampedChunkCounts: Member<'readFalseStampedChunkCounts'> = (brain, column, signature, model) => {
+  if (column !== 'embedding') refuseMember('readFalseStampedChunkCounts', `column ${column}; the store keeps embedding only`);
+  return storeCall({ member: 'readFalseStampedChunkCounts' }, () => brain.readFalseStampedChunkCounts(signature, model));
+};
+
+/** No chunk holds an image vector: the store refuses one (the chunk writes take only the text `embedding`). */
+export const hasChunkImageVectors: Member<'hasChunkImageVectors'> = async () => false;
 
 export const readEmbeddingIdentity: Member<'readEmbeddingIdentity'> = (brain) =>
   storeCall({ member: 'readEmbeddingIdentity' }, () => brain.readEmbeddingIdentity());
