@@ -16,6 +16,11 @@ import { normalizeAliasList } from '../search/alias-normalize.ts';
 import { withGraduationRun } from '../persistence/graduation-schema.ts';
 import { withTrustBackfill, withTrustKeep, withTrustPromotion } from '../persistence/context.ts';
 import {
+  deleteFactsById, deleteFilesNotIn, deleteLinksFromPage, deleteOpenLoopsById, deleteRawDataOfPage, deleteTagsOfPage, deleteTakesNotIn,
+  deleteTimelineOfPage, embeddingColumnUdt, listOpenLoopColumns, livePageId, setFactSupersededBy, setPageTimestamps, setRawDataFetchedAt,
+  setTakeSupersededBy, upsertRowsById, upsertSourceRow,
+} from '../engine-sql/failback-copy.ts';
+import {
   canonical, differingParts, embeddingsAgree, FACT_FIELDS, FILE_FIELDS, hashOf, readConfig, readFacts, readOpenLoops,
   PAGE_PARTS, readPageImage, readSources, refKey, TAKE_FIELDS, type FactImage, type PageImage, type PagePart, type PageRef,
 } from './failback-read.ts';
@@ -107,26 +112,14 @@ function vectorText(v: Float32Array | null): string | null {
   return v ? `[${Array.from(v).join(',')}]` : null;
 }
 
-async function vectorType(engine: BrainEngine, table: string): Promise<string> {
-  const [row] = await engine.executeRaw<{ udt_name: string }>(
-    `SELECT udt_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = 'embedding'`, [table]);
-  return row?.udt_name === 'halfvec' ? 'halfvec' : 'vector';
+async function vectorType(engine: BrainEngine, table: string): Promise<'halfvec' | 'vector'> {
+  return (await embeddingColumnUdt(engine, table)) === 'halfvec' ? 'halfvec' : 'vector';
 }
 
 async function pageIdOn(tx: BrainEngine, ref: PageRef): Promise<number> {
-  const [row] = await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL', [ref.slug, ref.source_id]);
-  if (!row) throw new Error(`page ${refKey(ref)} is missing on the primary after its write`);
-  return Number(row.id);
-}
-
-/** Upserts rows by id with the listed columns (values already in column order), then sets the id sequence above them. */
-async function upsertById(tx: BrainEngine, table: string, cols: readonly string[], rows: unknown[][], casts: Record<string, string> = {}): Promise<void> {
-  if (!rows.length) return;
-  const placeholders = cols.map((c, i) => `$${i + 1}${casts[c] ?? ''}`).join(', ');
-  const updates = cols.filter(c => c !== 'id').map(c => `"${c}" = EXCLUDED."${c}"`).join(', ');
-  const sql = `INSERT INTO ${table} (${cols.map(c => `"${c}"`).join(', ')}) VALUES (${placeholders}) ON CONFLICT (id) DO UPDATE SET ${updates}`;
-  for (const row of rows) await tx.executeRaw(sql, row);
-  await tx.executeRaw(`SELECT setval(pg_get_serial_sequence('${table}', 'id'), GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${table}), 1))`);
+  const id = await livePageId(tx, ref.slug, ref.source_id);
+  if (id === null) throw new Error(`page ${refKey(ref)} is missing on the primary after its write`);
+  return id;
 }
 
 const jsonText = (v: unknown): string | null => (v === null || v === undefined ? null : JSON.stringify(v));
@@ -150,11 +143,11 @@ async function writePage(tx: BrainEngine, d: PageDiff): Promise<void> {
   }
   const pageId = await pageIdOn(tx, ref);
   if (parts.has('tags')) {
-    await tx.executeRaw('DELETE FROM tags WHERE page_id = $1', [pageId]);
+    await deleteTagsOfPage(tx, pageId);
     for (const tag of img.parts.tags as string[]) await tx.addTag(ref.slug, tag, scope);
   }
   if (parts.has('timeline')) {
-    await tx.executeRaw('DELETE FROM timeline_entries WHERE page_id = $1', [pageId]);
+    await deleteTimelineOfPage(tx, pageId);
     for (const t of img.parts.timeline as Array<Record<string, string | null>>) {
       await tx.addTimelineEntry(ref.slug, { date: String(t.date), source: t.source ?? undefined, summary: String(t.summary ?? ''), detail: t.detail ?? undefined },
         { ...scope, skipExistenceCheck: true });
@@ -169,36 +162,36 @@ async function writePage(tx: BrainEngine, d: PageDiff): Promise<void> {
     if (chunks.length) await tx.upsertChunks(ref.slug, chunks, { ...scope, pageId, ...(img.sealed ? { sealChunkerVersion: MARKDOWN_CHUNKER_VERSION } : {}) });
   }
   if (parts.has('raw')) {
-    await tx.executeRaw('DELETE FROM raw_data WHERE page_id = $1', [pageId]);
+    await deleteRawDataOfPage(tx, pageId);
     for (const r of img.parts.raw as Array<Record<string, unknown>>) {
       await tx.putRawData(ref.slug, String(r.source), (r.data ?? {}) as object, scope);
-      if (r.fetched_at) await tx.executeRaw('UPDATE raw_data SET fetched_at = $1::timestamptz WHERE page_id = $2 AND source = $3', [r.fetched_at, pageId, r.source]);
+      if (r.fetched_at) await setRawDataFetchedAt(tx, r.fetched_at, pageId, r.source);
     }
   }
   if (parts.has('takes')) {
     const takes = img.parts.takes as Array<Record<string, unknown>>;
     const keep = takes.map(t => Number(t.id));
-    await tx.executeRaw('DELETE FROM takes WHERE page_id = $1 AND NOT (id = ANY($2::bigint[]))', [pageId, keep]);
+    await deleteTakesNotIn(tx, pageId, keep);
     // created_at / updated_at travel when the read returned them for every row; otherwise the primary's defaults apply.
     const cols = ['page_id', ...TAKE_FIELDS].filter(c => !(c === 'created_at' || c === 'updated_at') || takes.every(t => t[c] != null));
-    await upsertById(tx, 'takes', cols, takes.map(t => cols.map(c =>
+    await upsertRowsById(tx, 'takes', cols, takes.map(t => cols.map(c =>
       c === 'page_id' ? pageId : c === 'superseded_by' ? null : c === 'write_origin' ? jsonText(t[c]) : t[c] ?? null)),
-    { write_origin: '::text::jsonb' });
-    for (const t of takes) if (t.superseded_by != null) await tx.executeRaw('UPDATE takes SET superseded_by = $1 WHERE id = $2', [t.superseded_by, t.id]);
+    { write_origin: 'jsonb' });
+    for (const t of takes) if (t.superseded_by != null) await setTakeSupersededBy(tx, t.superseded_by, t.id);
   }
   if (parts.has('files')) {
     const files = img.parts.files as Array<Record<string, unknown>>;
-    await tx.executeRaw('DELETE FROM files WHERE page_id = $1 AND NOT (id = ANY($2::bigint[]))', [pageId, files.map(f => Number(f.id))]);
+    await deleteFilesNotIn(tx, pageId, files.map(f => Number(f.id)));
     const cols = ['page_id', ...FILE_FIELDS];
-    await upsertById(tx, 'files', cols, files.map(f => cols.map(c => (c === 'page_id' ? pageId : c === 'metadata' ? jsonText(f.metadata ?? {}) : f[c] ?? null))),
-      { metadata: '::text::jsonb' });
+    await upsertRowsById(tx, 'files', cols, files.map(f => cols.map(c => (c === 'page_id' ? pageId : c === 'metadata' ? jsonText(f.metadata ?? {}) : f[c] ?? null))),
+      { metadata: 'jsonb' });
   }
 }
 
 async function writeLinks(tx: BrainEngine, d: PageDiff): Promise<void> {
   if (!d.rust) return;
   const pageId = await pageIdOn(tx, d.ref);
-  await tx.executeRaw('DELETE FROM links WHERE from_page_id = $1', [pageId]);
+  await deleteLinksFromPage(tx, pageId);
   for (const l of d.rust.parts.links as Array<Record<string, string | null>>) {
     await tx.addLink(d.ref.slug, String(l.to_slug), l.context ?? undefined, l.link_type ?? undefined, l.link_source ?? undefined, l.origin_slug ?? undefined,
       l.origin_field ?? undefined, { fromSourceId: d.ref.source_id, toSourceId: l.to_source_id ?? d.ref.source_id, ...(l.origin_source_id ? { originSourceId: l.origin_source_id } : {}) });
@@ -223,13 +216,11 @@ export async function copyBack(primary: BrainEngine, runId: string, diff: Failba
     await run(async tx => {
       for (const id of [...diff.sources.add, ...diff.sources.change]) {
         const s = rSources.get(id)! as Record<string, unknown>;
-        await tx.executeRaw(`INSERT INTO sources (id, name, local_path, last_commit, last_sync_at, config, created_at, contextual_retrieval_mode, trust_frontmatter_overrides, archived)
-          VALUES ($1, $2, $3, $4, $5::timestamptz, $6::text::jsonb, COALESCE($7::timestamptz, now()), $8, COALESCE($9, false), COALESCE($10, false))
-          ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, local_path = EXCLUDED.local_path, last_commit = EXCLUDED.last_commit, last_sync_at = EXCLUDED.last_sync_at,
-            config = EXCLUDED.config, contextual_retrieval_mode = EXCLUDED.contextual_retrieval_mode, trust_frontmatter_overrides = EXCLUDED.trust_frontmatter_overrides,
-            archived = EXCLUDED.archived, created_at = EXCLUDED.created_at`,
-        [id, s.name ?? id, s.local_path ?? null, s.last_commit ?? null, s.last_sync_at ?? null, jsonText(s.config ?? {}), s.created_at ?? null,
-          s.contextual_retrieval_mode ?? null, s.trust_frontmatter_overrides ?? null, s.archived ?? null]);
+        await upsertSourceRow(tx, {
+          id, name: s.name ?? id, local_path: s.local_path ?? null, last_commit: s.last_commit ?? null, last_sync_at: s.last_sync_at ?? null,
+          config: jsonText(s.config ?? {}), created_at: s.created_at ?? null, contextual_retrieval_mode: s.contextual_retrieval_mode ?? null,
+          trust_frontmatter_overrides: s.trust_frontmatter_overrides ?? null, archived: s.archived ?? null,
+        });
       }
     });
   }
@@ -242,37 +233,35 @@ export async function copyBack(primary: BrainEngine, runId: string, diff: Failba
   for (const d of diff.pages) {
     if (!d.rust) continue;
     const p = d.rust.parts.page as Record<string, unknown>;
-    await run(tx => tx.executeRaw(`UPDATE pages SET created_at = COALESCE($1::timestamptz, created_at), updated_at = COALESCE($2::timestamptz, updated_at),
-        ingested_at = $3::timestamptz WHERE slug = $4 AND source_id = $5 AND deleted_at IS NULL`,
-      [p.created_at ?? null, p.updated_at ?? null, p.ingested_at ?? null, d.ref.slug, d.ref.source_id]));
+    await run(tx => setPageTimestamps(tx, { created_at: p.created_at ?? null, updated_at: p.updated_at ?? null, ingested_at: p.ingested_at ?? null },
+      d.ref.slug, d.ref.source_id));
   }
   if (diff.facts.add.length || diff.facts.change.length || diff.facts.remove.length) {
     const vt = await vectorType(primary, 'facts');
     await run(async tx => {
-      if (diff.facts.remove.length) await tx.executeRaw('DELETE FROM facts WHERE id = ANY($1::bigint[])', [diff.facts.remove]);
+      if (diff.facts.remove.length) await deleteFactsById(tx, diff.facts.remove);
       const ids = [...diff.facts.add, ...diff.facts.change].sort((a, b) => a - b);
       const cols = [...FACT_FIELDS, 'embedding'];
-      await upsertById(tx, 'facts', cols, ids.map(id => {
+      await upsertRowsById(tx, 'facts', cols, ids.map(id => {
         const f = rFacts.get(id)!;
         return cols.map(c => c === 'embedding' ? vectorText(f.embedding) : c === 'superseded_by' ? null : c === 'write_origin' ? jsonText(f.row[c]) : f.row[c] ?? null);
-      }), { embedding: `::text::${vt}`, write_origin: '::text::jsonb' });
+      }), { embedding: vt, write_origin: 'jsonb' });
       for (const id of ids) {
         const sup = rFacts.get(id)!.row.superseded_by;
-        if (sup != null) await tx.executeRaw('UPDATE facts SET superseded_by = $1 WHERE id = $2', [sup, id]);
+        if (sup != null) await setFactSupersededBy(tx, sup, id);
       }
     });
   }
   if (diff.open_loops.add.length || diff.open_loops.change.length || diff.open_loops.remove.length) {
-    const cols = (await primary.executeRaw<{ column_name: string; data_type: string }>(
-      `SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'open_loops' ORDER BY ordinal_position`));
+    const cols = await listOpenLoopColumns(primary);
     await run(async tx => {
-      if (diff.open_loops.remove.length) await tx.executeRaw('DELETE FROM open_loops WHERE id = ANY($1::bigint[])', [diff.open_loops.remove]);
+      if (diff.open_loops.remove.length) await deleteOpenLoopsById(tx, diff.open_loops.remove);
       const ids = [...diff.open_loops.add, ...diff.open_loops.change];
       const present = cols.filter(c => ids.every(id => c.column_name in (rLoops.get(id) ?? {})));
-      await upsertById(tx, 'open_loops', present.map(c => c.column_name), ids.map(id => present.map(c => {
+      await upsertRowsById(tx, 'open_loops', present.map(c => c.column_name), ids.map(id => present.map(c => {
         const v = (rLoops.get(id) as Record<string, unknown>)[c.column_name];
         return c.data_type === 'jsonb' ? jsonText(v) : v ?? null;
-      })), Object.fromEntries(present.filter(c => c.data_type === 'jsonb').map(c => [c.column_name, '::text::jsonb'])));
+      })), Object.fromEntries(present.filter(c => c.data_type === 'jsonb').map(c => [c.column_name, 'jsonb' as const])));
     });
   }
   if (diff.config.add.length || diff.config.change.length || diff.config.remove.length) {

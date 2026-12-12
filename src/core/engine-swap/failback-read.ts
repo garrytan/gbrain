@@ -9,6 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { listSchemaColumns } from '../engine-sql/failback-copy.ts';
 
 export interface PageRef { slug: string; source_id: string }
 
@@ -332,11 +333,7 @@ export interface FailbackLosses {
 
 /** The closed loss list, from the primary's live schema against `FAILBACK_CARRIED`. */
 export async function failbackLosses(primary: BrainEngine): Promise<FailbackLosses> {
-  const rows = await primary.executeRaw<{ table_name: string; column_name: string }>(
-    `SELECT c.table_name, c.column_name FROM information_schema.columns c
-       JOIN pg_class k ON k.relname = c.table_name JOIN pg_namespace n ON n.oid = k.relnamespace AND n.nspname = c.table_schema
-      WHERE c.table_schema = current_schema() AND k.relkind IN ('r','p') AND NOT k.relispartition
-      ORDER BY c.table_name, c.ordinal_position`);
+  const rows = await listSchemaColumns(primary);
   const tables = new Map<string, string[]>();
   for (const r of rows) tables.set(r.table_name, [...(tables.get(r.table_name) ?? []), r.column_name]);
   const notTables: string[] = [];
