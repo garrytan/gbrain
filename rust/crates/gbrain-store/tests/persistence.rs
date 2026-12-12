@@ -1644,7 +1644,10 @@ fn attribution_backfill_targets_the_rows_exactly_one_committed_request_proves() 
 }
 
 /// A request on `slug` settled `state` with `code` and `message`, as the consumer leaves one.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a test helper that takes every field of the row it builds"
+)]
 fn settled_with(
     store: &Store,
     request: &str,
