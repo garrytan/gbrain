@@ -12,7 +12,7 @@
 //! are the store clock at the write (`clock_timestamp()`). The table has no foreign key: a source
 //! delete keeps its lifetimes.
 
-use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
+use crate::error::{CONSTRAINT_VIOLATION, INVALID_TEXT_REPRESENTATION, Result, StoreError};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
@@ -72,7 +72,12 @@ pub struct LifetimeMint {
 /// A UUID as Postgres prints it, from any spelling the `uuid` input takes here: hyphenated
 /// (8-4-4-4-12) or 32 hex digits, either case.
 pub(crate) fn canonical_uuid(text: &str) -> Result<String> {
-    let bad = || StoreError::invalid(format!("invalid input syntax for type uuid: \"{text}\""));
+    let bad = || {
+        StoreError::new(
+            INVALID_TEXT_REPRESENTATION,
+            format!("invalid input syntax for type uuid: \"{text}\""),
+        )
+    };
     let b = text.as_bytes();
     let hyphenated = b.len() == 36 && [8, 13, 18, 23].iter().all(|&i| b[i] == b'-');
     let digits = if hyphenated {

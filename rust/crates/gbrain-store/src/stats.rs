@@ -31,6 +31,7 @@ use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::{in_links, no_nul, out_links};
 use crate::pages::{PageRecord, all_pages, next_id};
+use crate::pg_input::no_nul_pg;
 use crate::sources::all_sources;
 use crate::timeline::TimelineOptions;
 use crate::{Store, keys, put_json};
@@ -335,6 +336,22 @@ impl Store {
     /// the store cannot serve a read.
     pub fn ping_store(&self) -> Result<()> {
         let _read = self.read()?;
+        Ok(())
+    }
+
+    /// The liveness round trip of a member that reads nothing of its own (`lockFactRows`,
+    /// `factRelinkAttemptsTableExists`, `readPurgeReplaySchema`, `listAccessReaderDrift`): a NUL byte in
+    /// any text argument is refused as Postgres refuses it, a closed store or transaction fails with
+    /// `store_closed`, and with `for_update` the call takes the write path, so a read-only transaction
+    /// refuses it with `read_only_transaction` as `SELECT ... FOR UPDATE` is refused.
+    pub fn ping_store_with(&self, texts: &[String], for_update: bool) -> Result<()> {
+        let parts: Vec<&str> = texts.iter().map(|text| text.as_str()).collect();
+        no_nul_pg(&parts)?;
+        if for_update {
+            return self.write(|_| Ok(()));
+        }
+        // A transaction that has ended hands out a reader that fails on its first read, so read once.
+        self.read()?.get(b"")?;
         Ok(())
     }
 

@@ -8,7 +8,7 @@ type Call = { via?: string; text: string; params?: unknown[] };
  * return, form feed) outside a quoted literal or identifier becomes one space. An inlined bind value, a `'...'` literal and a `"..."`
  * identifier are kept byte for byte, so a changed space, tab, U+00A0 or U+FEFF inside them is a different statement.
  */
-const flat = (call: Call): string => {
+export const flat = (call: Call): string => {
   const params = call.params ?? [];
   const parts: string[] = [];
   const text = call.text;

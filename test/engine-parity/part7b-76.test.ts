@@ -200,6 +200,45 @@ parityTest('forecast predictions: the active non-fact takes of live pages, filte
   return answers;
 });
 
+parityTest('forecast predictions: a holder list is one read in UTF-8 byte order, an empty list matches nothing, and resolved_at is a Date', {
+  methods: ['readForecastPredictions', 'putPage', 'addTakesBatch', 'resolveTake'],
+}, async (raw, backend) => {
+  const e = strict(raw, backend);
+  // U+FF01 is EF BC 81 in UTF-8 and U+1F600 is F0 9F 98 80, so bytes put the first first; UTF-16 units (FF01, D83D) put the second first.
+  const wide = await e.putPage('people/\u{FF01}', note('wide'));
+  const emoji = await e.putPage('people/\u{1F600}', note('emoji'));
+  await e.addTakesBatch([
+    { page_id: Number(emoji.id), row_num: 1, claim: 'emoji h1', kind: 'bet', holder: 'h1' },
+    { page_id: Number(wide.id), row_num: 1, claim: 'wide h2', kind: 'bet', holder: 'h2' },
+    { page_id: Number(wide.id), row_num: 2, claim: 'wide h1', kind: 'bet', holder: 'h1' },
+    { page_id: Number(emoji.id), row_num: 2, claim: 'emoji h3', kind: 'bet', holder: 'h3' },
+  ]);
+  const before = Date.now();
+  await e.resolveTake(Number(wide.id), 1, { quality: 'correct', resolvedBy: 'tester' });
+  const after = Date.now();
+  const none: PredictionQuery = { sourceIds: null, holders: null, about: null, since: null, until: null };
+  const claims = async (q: Partial<PredictionQuery>) => (await e.readForecastPredictions({ ...none, ...q })).map(r => r.claim);
+  const answers = {
+    both: await claims({ holders: ['h1', 'h2'] }),
+    reversed: await claims({ holders: ['h2', 'h1', 'h2'] }),
+    empty: await claims({ holders: [] }),
+    all: await claims({}),
+  };
+  expect(answers.both).toEqual(['wide h2', 'wide h1', 'emoji h1']);
+  expect(answers.reversed).toEqual(answers.both);
+  expect(answers.empty).toEqual([]);
+  expect(answers.all).toEqual(['wide h2', 'wide h1', 'emoji h1', 'emoji h3']);
+  const rows = await e.readForecastPredictions({ ...none, holders: ['h2'] });
+  const resolved = rows.find(r => r.claim === 'wide h2')!;
+  const open = (await e.readForecastPredictions({ ...none, holders: ['h1'] })).find(r => r.claim === 'wide h1')!;
+  expect(resolved.resolved_at).toBeInstanceOf(Date);
+  const at = (resolved.resolved_at as Date).getTime();
+  expect(at).toBeGreaterThanOrEqual(before - 5000);
+  expect(at).toBeLessThanOrEqual(after + 5000);
+  expect(open.resolved_at).toBeNull();
+  return { ...answers, resolvedIsDate: resolved.resolved_at instanceof Date, resolvedQuality: resolved.resolved_quality, resolvedBy: resolved.resolved_by, open: open.resolved_at };
+});
+
 parityTest('prediction ledger events: take events and first publications of each listed page\'s open lifetime, by event id, without backfill or ended lifetimes', {
   methods: ['readPredictionLedgerEvents', 'readLedgerSource', 'putPage'],
 }, async (raw, backend) => {
@@ -241,7 +280,7 @@ parityTest('prediction ledger events: take events and first publications of each
   expect(inserted).toBe(rows.length);
   if (backend === 'rust') await native(raw, 'readPredictionLedgerEvents').endBeliefLifetime(ended); else await raw.endBeliefLifetime(ended); // not served on Rust yet: setup only
   const view = async (sources: string[], slugs: string[]) => (await e.readPredictionLedgerEvents(sources, slugs))
-    .map(r => ({ slug: r.slug, source: r.source_id, type: r.event_type, key: r.subject_key, at: r.at instanceof Date || typeof r.at === 'string' ? '<time>' : r.at }));
+    .map(r => ({ slug: r.slug, source: r.source_id, type: r.event_type, key: r.subject_key, at: r.at instanceof Date && Number.isFinite(r.at.getTime()) ? '<time>' : `not a Date: ${typeof r.at}` }));
   const answers = {
     both: await view(['default'], ['notes/led-1', 'notes/led-2']),
     all: await view(['default'], ['notes/led-1', 'notes/led-2', 'notes/led-3', 'notes/led-ended']),

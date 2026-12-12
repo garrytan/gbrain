@@ -20,8 +20,8 @@
 //!   the cursor, takes at most 1000 from it, and keeps the 1000 lowest ids of all of them.
 //!
 //! The restore replay's tombstones (`replayPagePurges`) live with the page purge ledger
-//! (facts/page_purges.rs); its schema probes (`readPurgeReplaySchema`) have no store call, since
-//! the store always has the live schema.
+//! (facts/page_purges.rs); its schema probes (`readPurgeReplaySchema`) read nothing of their own
+//! (only the `ping_store_with` liveness round trip), since the store always has the live schema.
 
 use super::belief_events::{EVENT, EVENTS, EventRecord, part_key};
 use super::belief_history::id_range;

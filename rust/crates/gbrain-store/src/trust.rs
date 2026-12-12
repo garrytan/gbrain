@@ -45,7 +45,10 @@
 // `pages::snapshot_in`) and the takes and timeline writers (through `row_trust::stamp_row`) call it.
 // The rest of the TS contract it mirrors (`content_columns`, the exported constants) is read only
 // by its tests.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "`content_columns` and `page_frontmatter_content` mirror the TypeScript contract; only tests read them"
+)]
 mod stamp;
 
 pub mod allow_rules;
