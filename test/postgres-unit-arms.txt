@@ -388,6 +388,7 @@ test/engine-parity/persistence.test.ts
 test/engine-parity/pooled-fact-rows-direct.test.ts
 test/engine-parity/private-only-slugs-direct.test.ts
 test/engine-parity/private-page-reads.test.ts
+test/engine-parity/probe-page-facts-direct.test.ts
 test/engine-parity/purge-plan-reads-direct.test.ts
 test/engine-parity/purge-slug-stores.test.ts
 test/engine-parity/purge-takes-plan-direct.test.ts

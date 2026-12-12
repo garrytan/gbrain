@@ -67,9 +67,9 @@ for (const kind of testBackends()) {
           const member = Reflect.get(t, p, r);
           // The other session commits its move after the cleanup has listed the probe page's facts, or just before the
           // cleanup's DELETE statement when it lists nothing first.
-          if (p !== 'listFactsForPage' && p !== 'deleteFactsForPage') return member;
+          if (p !== 'listFactsForPage' && p !== 'deleteProbePageFacts') return member;
           return async (...args: unknown[]) => {
-            if (p === 'deleteFactsForPage') await moveFact();
+            if (p === 'deleteProbePageFacts') await moveFact();
             const out = await (member as (...a: unknown[]) => Promise<unknown>).apply(t, args);
             if (p === 'listFactsForPage') await moveFact();
             return out;
