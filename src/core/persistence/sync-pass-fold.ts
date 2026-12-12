@@ -43,7 +43,7 @@ import { OPEN_AT_STAMP_CAP, readPassRow, type ManagedSyncPassValue } from './syn
 import { emptySyncScope } from './sync-slug-mode.ts';
 import { faultPoint } from './fault-points.ts';
 import { supersessionSql } from './terminal-classify.ts';
-import { publishPassStamp, syncGitTopLevel, type FenceTrendPrefix, type SyncIntent } from './sync-prepare.ts';
+import { publishPassStamp, syncGitTopLevelAsync, type FenceTrendPrefix, type SyncIntent } from './sync-prepare.ts';
 
 /** What a folded stamp's proof needs of its round: S1's mark, page count and largest page id, and the round's imports. */
 export interface PassFold {
@@ -155,7 +155,7 @@ async function provenStamp(tx: BrainEngine, { row, p, root, trend }: { row: Writ
   if (!lease.length || !pass || pass.value.lease_token !== stamp.leaseToken || pass.value.telemetry.pass_id !== p.passId) return 'lease';
   if (blocker) return 'open_work';
   if (refused.length) return 'refused_checkpoint';
-  const emptyScope = stamp.configured ? emptySyncScope(root, syncGitTopLevel(root, p.passId!)) : undefined;
+  const emptyScope = stamp.configured ? emptySyncScope(root, await syncGitTopLevelAsync(root, p.passId!)) : undefined;
   const source = sources[0];
   if (stamp.configured && (!source || (source.last_commit !== p.from && source.last_commit !== p.target) || (!emptyScope && source.mode !== null && source.mode !== p.slugMode))) return 'checkpoint_moved';
   if (!proof.ok) return proof.reason;

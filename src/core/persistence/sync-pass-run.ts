@@ -26,7 +26,7 @@ import type { WriteRequest } from './model.ts';
 import { managedSyncWriteDiagnostic } from './sync-write-diagnostic.ts';
 import { abortStop, recordedStop, replaysUnchangedRefusal, resumableRowStop } from './sync-stop-class.ts';
 import { isConfirmedCallerAbort } from './sync-lanes.ts';
-import { adoptLegacyPage, incomingId, partialCloneTreeRefusal, syncExcludePatterns, syncGit, type LegacyIdentity, type ManagedSyncContext, type SyncDiscovery, type SyncEntry, type SyncFileRefusal, type SyncSlugCollision } from './sync-discovery.ts';
+import { adoptLegacyPage, incomingId, partialCloneTreeRefusal, syncExcludePatterns, syncGitAsync, type LegacyIdentity, type ManagedSyncContext, type SyncDiscovery, type SyncEntry, type SyncFileRefusal, type SyncSlugCollision } from './sync-discovery.ts';
 import { assertSyncDispatchActive, type SyncAuthority, type SyncProcessingOptions } from './sync-authority.ts';
 import { readFenceTrendPrefix, recordPassFenceTrend, type PassStamp, type SyncCursorOptions, type SyncIntent } from './sync-prepare.ts';
 import { OPEN_AT_STAMP_CAP, passFingerprint, readPassRow, SYNC_ORIGIN_DELETED_OP, transientEnding, writePassRow, type ManagedSyncPassValue, type PassEpisode,
@@ -443,15 +443,17 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
     readIdleFacts(engine, sourceId, incarnation)] as const);
   pin.catch(() => undefined);
   const handover = await retireLegacyCursors(engine, { sourceId, incarnation, remote, assertActive });
-  const empty = (status: SyncResult['status'], reason?: SyncResult['reason']) => emptyPassResult(context, remote, status, reason);
+  const empty = (status: SyncResult['status'], reason?: SyncResult['reason']) => emptyPassResult(context.source.last_commit, remote, status, reason);
   if (handover.wait) return { ended: { ...empty('partial', 'writer_pending'), ...(remote ? {} : { retryWait: handover.wait }) } };
   if (handover.hostRequired) return { ended: empty('blocked_by_failures', 'reconcile_host_required') };
   const [prior, admission, configuredWorking, patterns, loadedPack, tail, retry, sourceHolds, rowProbe, failed, idleFacts] = await pin;
   assertActive();
   let headRef: string;
   try {
-    headRef = syncGit(context.gitRoot, ['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD']);
+    headRef = await syncGitAsync(context.gitRoot, ['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD'], input.signal ? { signal: input.signal } : undefined);
   } catch (error) {
+    const failure = error as NodeJS.ErrnoException | null;
+    if (input.signal?.aborted || failure?.name === 'AbortError' || failure?.code === 'ABORT_ERR' || failure?.code === 'ETIMEDOUT') throw error;
     // GBRA-706: a branch with no commit yet (a fresh `init --git`) has nothing committed to sync; the pass ends up to date.
     if (unbornHead(context.gitRoot)) return { ended: empty('up_to_date') };
     throw error;
@@ -557,9 +559,9 @@ function levelBeat(opts: SyncOpts, sliceBase: { pages: number }, save: () => Pro
   };
 }
 
-/** A pass result that imported nothing, at the source's last commit. */
-function emptyPassResult(context: ManagedSyncContext, remote: boolean, status: SyncResult['status'], reason?: SyncResult['reason']): SyncResult {
-  return { status, fromCommit: remote ? null : context.source.last_commit, toCommit: remote ? '' : context.source.last_commit ?? '',
+/** A pass result that imported nothing, with no commit details for remote callers. */
+export function emptyPassResult(lastCommit: string | null, remote: boolean, status: SyncResult['status'], reason?: SyncResult['reason'], target?: string | null): SyncResult {
+  return { status, fromCommit: remote ? null : lastCommit, toCommit: remote ? '' : target ?? lastCommit ?? '',
     added: 0, modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], filesImported: 0, bankedFiles: 0, ...(reason ? { reason } : {}) };
 }
 
@@ -591,7 +593,7 @@ async function stampIdlePass(engine: BrainEngine, input: SyncPassInput, lease: N
   lease.idleClear = idleClear({ tail: !!tail, holds: holds.length, ...idleFacts });
   // silent-read-ok: an idle tick should not fail because a status-only withheld read failed
   const withheld = !remote && value.obligations.deletes_withheld ? await readDeletesWithheld(engine, sourceId, incarnation).catch(err => { rethrowCapabilityRefusal(err); return null; }) : null;
-  return { ...emptyPassResult(context, remote, 'up_to_date'), toCommit: remote ? '' : head, ...(inherited.length ? { inherited_options: inherited } : {}), ...passCarriedFields(holds),
+  return { ...emptyPassResult(context.source.last_commit, remote, 'up_to_date', undefined, head), ...(inherited.length ? { inherited_options: inherited } : {}), ...passCarriedFields(holds),
     ...(withheld ? { deletes_withheld: syncDeletesWithheld(withheld, withheld.set_hash) } : {}) };
 }
 

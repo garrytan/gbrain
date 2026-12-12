@@ -1,7 +1,8 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import { promisify } from 'node:util';
+import { AbortError } from '../abort-check.ts';
+import { execFileBounded } from '../bounded-child-exec.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts } from '../../commands/sync.ts';
 import { parseMarkdown } from '../markdown.ts';
@@ -143,9 +144,17 @@ export function partialCloneTreeRefusal(gitRoot: string, sourceId: string, commi
       why: 'Fetches the commit\'s missing trees from the partial clone\'s remote, so the next sync can list its files.', verify: { argv: ['gbrain', 'sources', 'status', sourceId, '--json'] } } });
 }
 /** `syncGit` without blocking the event loop while Git runs (a level read: a synchronous spawn held timers for 200+ ms on a loaded host). */
-const execFileAsync = promisify(execFile);
-export async function syncGitAsync(root: string, args: string[]): Promise<string> {
-  return (await execFileAsync('git', ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', root, ...args], { env: gitChildEnv(NO_LAZY_FETCH_ENV), encoding: 'utf8', timeout: 30_000, maxBuffer: 32 * 1024 ** 2 })).stdout;
+export async function syncGitAsync(root: string, args: string[], opts?: { signal?: AbortSignal }): Promise<string> {
+  if (opts?.signal?.aborted) throw Object.assign(new AbortError('git was aborted'), { code: 'ABORT_ERR' });
+  const { error, stdout, stderr } = await execFileBounded('git', ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', root, ...args],
+    { env: gitChildEnv(NO_LAZY_FETCH_ENV), encoding: 'utf8', timeout: 30_000, maxBuffer: 32 * 1024 ** 2, killTree: true, ...(opts?.signal ? { signal: opts.signal } : {}) });
+  if (!error) return stdout;
+  if (opts?.signal?.aborted && error.code === 'ABORT_ERR') throw Object.assign(new AbortError(error.message), { code: 'ABORT_ERR', killed: true, signal: error.signal });
+  if (error.code === 'ETIMEDOUT') throw Object.assign(new Error(`spawn git ETIMEDOUT: ${error.message}`),
+    { code: 'ETIMEDOUT', syscall: 'spawn git', killed: true, signal: error.signal, stdout, stderr });
+  if (!('stdout' in error)) Object.assign(error, { stdout });
+  if (!('stderr' in error)) Object.assign(error, { stderr });
+  throw error;
 }
 /**
  * A sync file or root failed a confinement or identity check. These helpers
@@ -283,12 +292,12 @@ export function readManagedSyncRows(engine: BrainEngine, sourceId: string): Prom
     getWorktreeBinding(engine, sourceId)]);
 }
 /** #7973: the checkout's Git top level; a registered root with no Git checkout at or above it is a plain directory, which `gbrain sync` imports without Git. */
-function managedGitTopLevel(root: string, sourceId: string, lastCommit: string | null): string {
+async function managedGitTopLevel(root: string, sourceId: string, lastCommit: string | null, signal?: AbortSignal): Promise<string> {
   if (!belongsToGitCheckout(root) && !hasOwnGitFile(root) && !enclosingRepoHasCommit(root, lastCommit)) throw opError('sync_not_applicable', `The managed Git sync path does not apply to source ${sourceId}: ${root} is a plain directory, not a Git checkout.`,
       `Run gbrain sync --source ${sourceId} without --repo or --src-subpath; it imports the directory's files without Git (a file removed from it keeps its page). Nothing was synced.`,
       { reason: 'plain_directory', fix: { argv: ['gbrain', 'sync', '--source', sourceId], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Sync imports a plain-directory source the way gbrain import does on a repo-less brain.' } });
-  return realpathSync(syncGit(root, ['rev-parse', '--show-toplevel']).trim());
+  return realpathSync((await syncGitAsync(root, ['rev-parse', '--show-toplevel'], signal ? { signal } : undefined)).trim());
 }
 /**
  * Validate the current owner and source without enumerating a new manifest. `rows`: `readManagedSyncRows` started by a
@@ -334,9 +343,9 @@ export async function resolveManagedSyncContext(engine: BrainEngine, opts: SyncO
   if (opts.repoPath) await assertManagedRepoPathApplicable(engine, opts);
   const contentDir = await syncContentDirectory(engine, { sourceId, repoPath: root });
   if (contentDir) throw syncNotApplicableError(contentDir, opts);
-  const gitRoot = managedGitTopLevel(root, sourceId, source.last_commit);
+  const gitRoot = await managedGitTopLevel(root, sourceId, source.last_commit, opts.signal);
   const requested = realpathSync(opts.srcSubpath ? resolve(opts.repoPath ?? gitRoot, opts.srcSubpath) : opts.repoPath ?? root);
-  if (realpathSync.native(requested) !== realpathSync.native(root) || !isWriteTargetContained(realpathSync.native(root), realpathSync.native(gitRoot))) throw opError('source_changed', 'Sync path does not match this source binding.',
+  if (realpathSync(registeredRoot) !== root || realpathSync.native(requested) !== realpathSync.native(root) || !isWriteTargetContained(realpathSync.native(root), realpathSync.native(gitRoot))) throw opError('source_changed', 'Sync path does not match this source binding.',
     `The repository path or source subpath given for ${sourceId} does not resolve to its registered root. Run gbrain sync --no-pull --source ${sourceId} without --repo or --src-subpath so it uses the registered root.`,
     { fix: managedSyncFix(sourceId, 'Without a path override, sync reads the registered root of the source.') });
   if (source.config?.kind != null) throw opError('writer_coordinator_required', 'Connector sync requires its dedicated coordinator.',
