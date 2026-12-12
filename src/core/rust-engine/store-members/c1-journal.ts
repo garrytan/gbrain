@@ -9,7 +9,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import type { AdmissionRate, CounterRow } from '../../engine-sql/persistence-journal.ts';
 import type { WriteRequest } from '../../persistence/model.ts';
-import { requestRow } from '../store-codec.ts';
+import { requestRow, uuidText } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -38,9 +38,13 @@ export const readAdmissionRate: Member<'readAdmissionRate'> = async (brain, prin
   return rate;
 };
 
-/** The principal's requests admitted under any of `requestIds` (uuids), in no order; a non-uuid id refuses. */
+/**
+ * The principal's requests admitted under any of `requestIds`, in no order. An id is read in any spelling `::uuid`
+ * accepts (no hyphens, braces, upper case); other text refuses with 22P02, as the statement's `$3::uuid[]` cast does.
+ */
 export const readWriteRequestsByRequestIds: Member<'readWriteRequestsByRequestIds'> = async (brain, principalKind, principalId, requestIds) => {
+  const ids = requestIds.map(uuidText);
   const rows = await storeCall({ member: 'readWriteRequestsByRequestIds' },
-    () => brain.readWriteRequestsByRequestIds({ kind: principalKind, id: principalId }, [...requestIds])) as unknown[];
+    () => brain.readWriteRequestsByRequestIds({ kind: principalKind, id: principalId }, ids)) as unknown[];
   return rows.map(row => requestRow<WriteRequest>(row)!);
 };

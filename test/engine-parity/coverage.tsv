@@ -1267,15 +1267,15 @@ completeHousekeepingTurn	persistence_journal	yes	2	no	yes	yes	serves
 readJournalLimitRows	persistence_journal	yes	5	no	yes	yes	serves
 readSourcePurgeEpoch	persistence_journal	yes	4	no	yes	yes	refuses:pages
 readWriteRequest	persistence_journal	yes	5	no	yes	yes	serves
-readWriteRequestsByRequestIds	persistence_journal	yes	3	no	yes	yes	serves
+readWriteRequestsByRequestIds	persistence_journal	yes	4	no	yes	yes	serves
 readWriteRequestById	persistence_journal	yes	7	no	yes	yes	serves
 readOAuthClientWriteGrant	persistence_journal	no	0	no	-	-	-
 readAccessTokenWriteGrant	persistence_journal	no	0	no	-	-	-
 shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	yes	4	no	yes	yes	serves
 readAdmissionRate	persistence_journal	yes	2	no	yes	yes	serves
-lockPersistenceCounters	persistence_journal	yes	25	no	yes	yes	serves
-insertWriteRequest	persistence_journal	yes	27	no	yes	yes	serves
+lockPersistenceCounters	persistence_journal	yes	26	no	yes	yes	serves
+insertWriteRequest	persistence_journal	yes	28	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
 stampWriteClaim	persistence_journal	yes	14	no	yes	yes	serves
 lockWriteRequest	persistence_journal	yes	4	no	yes	yes	serves
@@ -1283,7 +1283,7 @@ completeWriteRow	persistence_journal	yes	8	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	36	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	37	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal

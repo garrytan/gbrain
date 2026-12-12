@@ -164,6 +164,27 @@ describe('engine parity: C1 journal reads a put_pages batch makes', () => {
     return answers;
   });
 
+  // Postgres reads a uuid in any spelling it accepts (no hyphens, braces, upper case) and refuses other text with 22P02.
+  parityTest('readWriteRequestsByRequestIds reads every uuid spelling Postgres accepts and refuses text that is not one', {
+    methods: ['readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'readWriteRequestsByRequestIds'],
+  }, async engine => {
+    const writer: Principal = { kind: 'local_cli', id: 'c1pp-spelling-writer' };
+    await seedChild(engine, writer, 0, 1);
+    const id = pageBatchChildRequestIds(BATCH, 1)[0]!;
+    const read = (requestIds: string[]) => strictly(() => engine.readWriteRequestsByRequestIds(writer.kind, writer.id, requestIds))
+      .then(rows => rows.map(row => row.request_id === id), (e: { code?: string; message?: string }) => `${e.code ?? 'no code'}: ${e.message ?? ''}`);
+    const answers = {
+      hyphenless: await read([id.replaceAll('-', '')]),
+      braced: await read([`{${id}}`]),
+      upper: await read([id.toUpperCase()]),
+      groupsOfFour: await read([id.replaceAll('-', '').replace(/(.{4})(?!$)/g, '$1-')]),
+      notUuid: await read(['nope']),
+    };
+    expect(answers).toEqual({ hyphenless: [true], braced: [true], upper: [true], groupsOfFour: [true],
+      notUuid: '22P02: invalid input syntax for type uuid: "nope"' });
+    return answers;
+  });
+
   parityTest('a put_pages poll and a resized replay read the batch of their own caller only', {
     methods: ['readWriteRequestsByRequestIds'],
   }, async engine => {
@@ -318,5 +339,5 @@ describe('engine parity: C1 journal reads a put_pages batch makes', () => {
 test('the Rust arm compares every C1 put_pages journal case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-put-pages.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 7, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 8, refused: 0, diverged: 0 });
 });
