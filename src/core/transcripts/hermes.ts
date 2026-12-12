@@ -25,6 +25,7 @@ import { Database } from 'bun:sqlite';
 import { classifyItemFailure } from '../item-failure.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { archiveMessageId } from './archive-message-id.ts';
+import { addScanOnlyTurn, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
 import type {
   FileDiagnostics,
   ParsedSession,
@@ -153,18 +154,19 @@ function stripHermesCompactionWrapper(text: string): string | null {
   return out;
 }
 
-function normalizeHermesUserBody(out: string, sessionSource: string | null, displayKind: unknown): string | null {
-  if (HERMES_ASYNC_DELEGATION_RE.test(out)) return null;
-  if (
+function isLegacyHermesNotice(out: string, displayKind: unknown): boolean {
+  return (
     (typeof displayKind !== 'string' || displayKind.trim().length === 0) &&
     (HERMES_BG_PROCESS_RE.test(out) ||
       HERMES_MODEL_SWITCH_RE.test(out) ||
       HERMES_INTERNAL_REASONING_RE.test(out) ||
       HERMES_SESSION_HANDOFF_RE.test(out) ||
       HERMES_HEARTBEAT_RE.test(out))
-  ) {
-    return null;
-  }
+  );
+}
+
+function normalizeHermesUserBody(out: string, sessionSource: string | null): string | null {
+  if (HERMES_ASYNC_DELEGATION_RE.test(out)) return null;
   if (HERMES_SKILL_SCAFFOLDING_RE.test(out)) {
     if (sessionSource === 'cron') return null;
     const instruction = extractHermesSkillUserInstruction(out);
@@ -333,6 +335,7 @@ export const hermesAdapter: TranscriptAdapter = {
           try {
             const messages: TranscriptMessage[] = [];
             const filteredMessageIds = new Set<string>();
+            const notices: { before: number; text: string }[] = [];
             const raw: Record<string, unknown> = {
               session_id: row.id,
               source: row.source ?? null,
@@ -357,14 +360,9 @@ export const hermesAdapter: TranscriptAdapter = {
               if (!role) continue;
               const text = contentToText(m.content);
               const ts = epochToIso(m.timestamp);
-              if (role === 'user' && isSyntheticHermesUserDisplayKind(m.display_kind)) {
-                filteredSyntheticRows++;
-                if (text) {
-                  recordFilteredHermesNotice(filteredMessageIds, ts, text, stripHermesCompactionWrapper(text));
-                }
-                continue;
-              }
+              const synthetic = role === 'user' && isSyntheticHermesUserDisplayKind(m.display_kind);
               if (!text) {
+                if (synthetic) { filteredSyntheticRows++; continue; }
                 if (m.content == null) continue;
                 if (typeof m.content === 'string' && !m.content.trim()) continue;
                 if (m.content instanceof Uint8Array && m.content.byteLength === 0) continue;
@@ -373,11 +371,12 @@ export const hermesAdapter: TranscriptAdapter = {
               }
               let outText = text;
               if (role === 'user') {
-                const afterCompaction = stripHermesCompactionWrapper(text);
-                const normalized = afterCompaction ? normalizeHermesUserBody(afterCompaction, row.source, m.display_kind) : null;
-                if (!normalized) {
+                const afterCompaction = stripHermesCompactionWrapper(text) ?? '';
+                const normalized = normalizeHermesUserBody(afterCompaction, row.source);
+                if (!normalized || synthetic || isLegacyHermesNotice(afterCompaction, m.display_kind)) {
                   filteredSyntheticRows++;
                   recordFilteredHermesNotice(filteredMessageIds, ts, text, afterCompaction);
+                  if (normalized) notices.push({ before: messages.length, text: normalized });
                   continue;
                 }
                 outText = normalized;
@@ -398,6 +397,11 @@ export const hermesAdapter: TranscriptAdapter = {
                 messages,
                 ...(filteredMessageIds.size ? { filteredMessageIds: [...filteredMessageIds] } : {}),
               };
+              if (notices.length) {
+                const turns: ScanOnlyTurns = new Map();
+                for (const { before, text } of notices) addScanOnlyTurn(turns, messages[before], text);
+                setScanOnlyTurns(built, turns);
+              }
             }
           } catch (err) {
             if (classifyItemFailure(err).scope === 'run') throw err;
