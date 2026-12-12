@@ -981,6 +981,50 @@ fn on_this_day_refuses_a_stored_entry_whose_date_is_not_a_day_instead_of_panicki
 }
 
 #[test]
+fn a_stored_date_that_is_not_a_day_in_a_source_out_of_scope_neither_fails_the_read_nor_names_it() {
+    // The date column is free text in the stored JSON of a record an older build left behind. A reader
+    // limited to source `a` reads its own rows; the damaged row of source `b` is not its to see.
+    let mut b = Brain::new("tq-corrupt-out-of-scope");
+    b.source("a");
+    b.source("b");
+    let in_a = b.page("life/diary/a-page", "a", json!({}));
+    let in_b = b.page("life/diary/b-page", "b", json!({}));
+    let event_a = b.event(
+        "life/events/2026-06-18-001",
+        "a",
+        "2026-06-18T09:00:00Z",
+        json!({}),
+    );
+    let event_b = b.event(
+        "life/events/2026-06-18-002",
+        "b",
+        "2026-06-18T09:00:00Z",
+        json!({}),
+    );
+    b.project(in_a, event_a, "2026-06-18", "kept");
+    b.project(in_b, event_b, "hidden-damaged-date", "damaged");
+    let only_a = chronicle(json!({"sourceIds": ["a"]}));
+    let rows = b.store.get_since("2026-01-01", &only_a).unwrap();
+    assert_eq!(field(&rows, "summary"), vec![json!("kept")]);
+    let rows = b
+        .store
+        .get_timeline_for_date("2026-06-18", &only_a)
+        .unwrap();
+    assert_eq!(field(&rows, "summary"), vec![json!("kept")]);
+    // A reader of the damaged source still gets the refusal, with its date.
+    let error = b
+        .store
+        .get_since("2026-01-01", &chronicle(json!({"sourceIds": ["b"]})))
+        .unwrap_err();
+    assert_eq!(error.code, STORE_CORRUPT);
+    assert!(
+        error.message.contains("hidden-damaged-date"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
 fn a_removal_whose_date_has_text_after_the_time_is_refused_and_nothing_goes() {
     let b = Brain::new("tq-remove-suffix");
     let page = b.page("people/prune-suffix", "default", json!({}));
