@@ -370,7 +370,7 @@ function astReads(sf: ts.SourceFile, aliasExports: ReadonlySet<string>): { posit
     } else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && ts.isIdentifier(n.initializer) && (n.initializer.text === RC || aliases.has(n.initializer.text))) {
       aliases.add(n.name.text);
     }
-    if (ts.isParameter(n) && ts.isIdentifier(n.name) && (n.parent as ts.FunctionLikeDeclaration).body && mentions(n.type)) typed.push({ name: n.name.text, scope: (n.parent as ts.FunctionLikeDeclaration).body! });
+    if (ts.isParameter(n) && ts.isIdentifier(n.name) && (n.parent as ts.FunctionLikeDeclaration).body && mentions(n.type)) typed.push({ name: n.name.text, scope: n.parent }); // the whole function: a later parameter's default value reads it too
     else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && mentions(n.type)) {
       let scope: ts.Node = n.parent;
       while (scope.parent && !ts.isBlock(scope) && !ts.isSourceFile(scope) && !ts.isModuleBlock(scope)) scope = scope.parent;
@@ -381,7 +381,7 @@ function astReads(sf: ts.SourceFile, aliasExports: ReadonlySet<string>): { posit
         const fn = ts.isPropertyAssignment(p) && propName(p.name, sf) === 'handler' && isFn(p.initializer) ? (p.initializer as ts.ArrowFunction | ts.FunctionExpression)
           : ts.isMethodDeclaration(p) && propName(p.name, sf) === 'handler' ? p : undefined;
         const first = fn?.parameters[0];
-        if (fn?.body && first && ts.isIdentifier(first.name)) typed.push({ name: first.name.text, scope: fn.body });
+        if (fn?.body && first && ts.isIdentifier(first.name)) typed.push({ name: first.name.text, scope: fn });
       }
     }
     ts.forEachChild(n, declare);
