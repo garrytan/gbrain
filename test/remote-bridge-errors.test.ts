@@ -732,4 +732,37 @@ describe('core surface bridge enforces parameter narrowing and omits request_too
       expect(r2.tools.map(t => t.name).sort()).toEqual(['recall', 'search']);
     } finally { await b.close(); }
   });
+
+  test('GST-6468 PR 1a: remote stdio bridge never auto-mints request_id on revision-less edit_page.section', async () => {
+    const forwarded: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const editTools: RemoteToolDefs = {
+      server: HOST,
+      tools: [...TOOLS.tools, { name: 'edit_page', inputSchema: { type: 'object' as const } }],
+    };
+    const b = await startBridge({
+      list: async () => editTools,
+      forward: async (_c, name, args) => {
+        forwarded.push({ name, args });
+        return { content: [{ type: 'text', text: '{"ok":true}' }] };
+      },
+    });
+    try {
+      await b.client.callTool({
+        name: 'edit_page',
+        arguments: { slug: 'notes/handoff', section: { heading: 'Status', mode: 'append', content: '- item' } },
+      });
+      await b.client.callTool({
+        name: 'edit_page',
+        arguments: { slug: 'notes/handoff', request_id: '11111111-1111-4111-8111-111111111111', section: { heading: 'Status', mode: 'append', content: '- item' } },
+      });
+      await b.client.callTool({
+        name: 'put_page',
+        arguments: { slug: 'notes/handoff', content: '# Hi' },
+      });
+      expect(forwarded[0]).toMatchObject({ name: 'edit_page' });
+      expect(forwarded[0]!.args.request_id).toBeUndefined();
+      expect(forwarded[1]!.args.request_id).toBe('11111111-1111-4111-8111-111111111111');
+      expect(typeof forwarded[2]!.args.request_id).toBe('string');
+    } finally { await b.close(); }
+  });
 });

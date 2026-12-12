@@ -27,7 +27,7 @@ import { hostIdFor, registerLocalWriter } from '../src/core/persistence/identity
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
 import { preparePageAdmission } from '../src/core/persistence/page-mutations.ts';
-import { writeResponse } from '../src/core/persistence/service.ts';
+import { disposePersistenceConsumer, writeResponse } from '../src/core/persistence/service.ts';
 import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { validateEditCliParams } from '../src/cli/edit-file-args.ts';
 import { enforcedEditTouchesLabel } from '../src/cli/enforced-member.ts';
@@ -297,6 +297,7 @@ for (const kind of testBackends()) {
           request_id: randomUUID(),
         }, { remote: false, sourceId });
         expect(seed.isError).toBe(false);
+        await disposePersistenceConsumer(engine);
 
         const reqId = randomUUID();
         const noopLogger = { info() {}, warn() {}, error() {} };
@@ -602,6 +603,23 @@ for (const kind of testBackends()) {
         expect(callErr).toBeInstanceOf(OperationError);
         expect((callErr as OperationError).code).toBe('invalid_params');
 
+        // 3e. Split OAuth grant (reads 'default', writes otherSource) MUST refuse omitted source_id so it cannot silently append to otherSource
+        const splitOauth: AuthInfo = {
+          token: 'test-split',
+          clientId: 'client-split',
+          scopes: ['read', 'write'],
+          sourceId: otherSource,
+          allowedSources: ['default'],
+          hasSourceGrant: true,
+        };
+        const splitMissing = await callMcp(engine, 'edit_page', {
+          slug: twinSlug,
+          request_id: randomUUID(),
+          section: { heading: 'Status', mode: 'append', content: '- Split grant leak' },
+        }, { remote: true, sourceId: otherSource, auth: splitOauth });
+        expect(splitMissing.isError).toBe(true);
+        expect(splitMissing.json.code).toBe('invalid_params');
+
         // 4. Single-source OAuth token CAN omit source_id (even on a multi-source brain!)
         const singleOauth: AuthInfo = {
           token: 'test-single',
@@ -638,6 +656,7 @@ for (const kind of testBackends()) {
         expect(teamSnap!.page.compiled_truth).toContain('- Single-grant line');
         expect(teamSnap!.page.compiled_truth).toContain('- Explicit CLI flag line');
         expect(teamSnap!.page.compiled_truth).toContain('- Local checkout line');
+        expect(teamSnap!.page.compiled_truth).not.toContain('Split grant leak');
       } finally {
         await engine.executeRaw(`UPDATE sources SET archived = true WHERE id = $1`, [otherSource]);
       }
@@ -651,6 +670,7 @@ for (const kind of testBackends()) {
         request_id: randomUUID(),
       }, { remote: false });
       expect(seed.isError).toBe(false);
+      await disposePersistenceConsumer(engine);
 
       // 1. Mid-flight segmented promotion: admit while inline, flip body_storage='segmented' before prepare.
       const hostId = hostIdFor(engine);

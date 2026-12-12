@@ -442,7 +442,11 @@ async function multipleEditSources(ctx: OperationContext): Promise<boolean> {
     const readable = new Set(grant.sourceIds);
     return (await ctx.engine.listAllSources()).filter(source => readable.has('*') || readable.has(source.id)).length > 1;
   }
-  if (ctx.auth?.allowedSources !== undefined) return new Set(ctx.auth.allowedSources).size > 1;
+  if (ctx.auth?.allowedSources !== undefined) {
+    const reachable = new Set(ctx.auth.allowedSources);
+    if (ctx.auth.sourceId) reachable.add(ctx.auth.sourceId);
+    return reachable.size > 1;
+  }
   const binding = ctx.explicitReadBinding?.sourceIds ?? ctx.localFederatedSourceIds;
   if (new Set(binding).size > 1) return true;
   return !ctx.auth?.sourceId && !ctx.explicitReadBinding && !ctx.localFederatedSourceIds && (await ctx.engine.listAllSources()).length > 1;
