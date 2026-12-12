@@ -11,7 +11,9 @@
  *    priority or age order, or hands one job to two workers would run work it must not run, or run it twice.
  *  - Why existing coverage misses it: test/minions*.test.ts drive `MinionQueue` on PGLite only and reach these
  *    statements through raw SQL; nothing compares the engines on one scenario, and a Rust engine has no raw SQL.
- *  - Seam: none. Real engines, typed methods only (no executeRaw). Jobs are seeded with `admitJob`. Ids are compared
+ *  - Seam: none. Real engines, typed methods only (no executeRaw), with one exception: lease-pressure bounces have no
+ *    typed writer, so the countLeasePressure case seeds them with an INSERT on the SQL arms and the store's own
+ *    insertLeasePressure on the Rust arm (harness-only). Jobs are seeded with `admitJob`. Ids are compared
  *    relative to the case's first job (sequences keep counting across resets on Postgres), and clock readings only as
  *    present or absent. Submissions are 2 ms apart, so the created_at order the claim uses never ties.
  *
@@ -24,6 +26,8 @@ import type { AdmitJobPolicy, AdmitJobSpec, ClaimJobSpec, JobInsertValues, JobRo
 import type { JobInsightSpec } from '../../src/core/engine-sql/jobs-queue.ts';
 import { NO_JOB_ACTOR } from '../../src/core/minions/types.ts';
 import { APPLICATION_AUTHORITY, coalesceDecision, parseSubmissionAuthority, type SubmissionAuthority } from '../../src/core/minions/submission-authority.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
+import { TTL_REASON_PREFIX } from '../../src/core/minions/admission.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -32,6 +36,7 @@ const reached = new Set<string>();
 const MEMBERS = [
   'listUnreviewedJobs', 'promoteDelayedJobs', 'hasOverdueWatchdogSuspect', 'deleteTerminalJob', 'getJob', 'claimNextJob', 'renewJobLease',
   'completeJob', 'failJob', 'cancelJobs', 'pauseJob', 'resumeJob', 'listJobs', 'readJobInsight', 'readJobSpendTree', 'readJobStats', 'readQueueFamilyStats',
+  'countTtlCancelledByName', 'readWaitingScopeState', 'countLeasePressure', 'countRecentCompletedJobs', 'listRecentFailedJobErrors',
 ] as const;
 
 /** The engine, with each member call recorded as reached on success and a typed refusal turned into a failure (transactions included). */
@@ -554,6 +559,8 @@ describe('engine parity: minion queue members', () => {
     expect((await engine.completeJob(done, 'w3:a'))?.status).toBe('completed');
     const flaky = await add(engine, 'flaky');
     await engine.claimNextJob(claimSpec('w4:a', { names: ['flaky'] }));
+    // A claim and a failure in the same millisecond give a zero duration on PGLite; the store clock is finer.
+    await Bun.sleep(5);
     expect((await engine.failJob(flaky, 'w4:a', 'boom', 'failed'))?.status).toBe('failed');
     const dropped = await add(engine, 'drop');
     await engine.cancelJobs([dropped]);
@@ -591,5 +598,122 @@ describe('engine parity: minion queue members', () => {
       const all = await engine.readQueueFamilyStats(new Date(0));
       expect(all.map(r => r.queue)).toEqual(['Zeta', 'default', 'dream-inline', 'other']);
       return { all, future: await engine.readQueueFamilyStats(new Date(Date.now() + 86_400_000)) };
+    });
+
+  // The `jobs stats` side reads.
+  parityTest('countTtlCancelledByName counts the waiting-TTL cancellations in the window by name, most first, ties by name',
+    { methods: ['admitJob', 'cancelJobs', 'countTtlCancelledByName'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const ttl = { reason: `${TTL_REASON_PREFIX}: waited past 24h` };
+      const ids: Record<string, number[]> = { beta: [], alpha: [], gamma: [], other: [] };
+      for (const name of ['beta', 'beta', 'alpha', 'alpha', 'gamma', 'other']) ids[name]!.push(await add(engine, name));
+      await engine.cancelJobs([...ids.beta!, ...ids.alpha!, ...ids.gamma!], ttl);
+      await engine.cancelJobs(ids.other!, { reason: 'operator cancel' });
+      await add(engine, 'beta');
+      await Bun.sleep(5);
+      const all = await engine.countTtlCancelledByName(`${TTL_REASON_PREFIX}%`, 86_400);
+      expect(all).toEqual([{ name: 'alpha', count: 2 }, { name: 'beta', count: 2 }, { name: 'gamma', count: 1 }]);
+      return {
+        all,
+        operator: await engine.countTtlCancelledByName('operator%', 86_400),
+        none: await engine.countTtlCancelledByName('nothing%', 86_400),
+        empty: await engine.countTtlCancelledByName(`${TTL_REASON_PREFIX}%`, 0),
+      };
+    });
+
+  parityTest('readWaitingScopeState counts the waiting jobs in the returned job\'s scope and names it while its lease is live',
+    { methods: ['admitJob', 'claimNextJob', 'readWaitingScopeState'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const target = await add(engine, 'work', { data: { sourceId: 's1' } });
+      expect(Number((await engine.claimNextJob(claimSpec('w1:a')))?.id)).toBe(target);
+      await add(engine, 'work', { data: { sourceId: 's1' } });
+      await add(engine, 'work', { data: { source_id: 's1' } });
+      await add(engine, 'work', { data: { sourceId: 's2' } });
+      await add(engine, 'work');
+      await add(engine, 'work', { queue: 'other', data: { sourceId: 's1' } });
+      const idle = await add(engine, 'solo');
+      await add(engine, 'solo');
+      const view = (s: Awaited<ReturnType<BrainEngine['readWaitingScopeState']>>) => ({ ...s, live_id: s.live_id == null ? null : s.live_id - target });
+      const live = view(await engine.readWaitingScopeState({ name: 'work', queue: 'default', jobId: target }));
+      expect(live).toEqual({ waiting: 2, live_id: 0, age_min: 0 });
+      return {
+        live,
+        waitingTarget: view(await engine.readWaitingScopeState({ name: 'solo', queue: 'default', jobId: idle })),
+        otherName: view(await engine.readWaitingScopeState({ name: 'solo', queue: 'default', jobId: target })),
+        otherQueue: view(await engine.readWaitingScopeState({ name: 'work', queue: 'other', jobId: target })),
+        missing: view(await engine.readWaitingScopeState({ name: 'work', queue: 'default', jobId: target + 1000 })),
+      };
+    });
+
+  parityTest('countLeasePressure counts the bounces that match every given field',
+    { methods: ['admitJob', 'countLeasePressure'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const a = await add(engine, 'subagent');
+      const b = await add(engine, 'subagent');
+      const bounces: Array<[number, string]> = [[a, 'anthropic:messages'], [a, 'openai:chat'], [b, 'anthropic:messages']];
+      for (const [jobId, leaseKey] of bounces) {
+        const row = { job_id: jobId, lease_key: leaseKey, active_at_bounce: 4, max_concurrent: 4, queue_name: 'default', job_name: 'subagent',
+          model: null, provider: null, root_owner_id: null };
+        if (backend === 'rust') await (raw as unknown as RustEngine).openStore('getJob').brain.insertLeasePressure(row);
+        else await raw.executeRaw(
+          `INSERT INTO minion_lease_pressure_log (job_id, lease_key, active_at_bounce, max_concurrent, queue_name, job_name)
+           VALUES ($1, $2, $3, $4, $5, $6)`, [row.job_id, row.lease_key, row.active_at_bounce, row.max_concurrent, row.queue_name, row.job_name]);
+      }
+      await Bun.sleep(5);
+      const counts = {
+        all: await engine.countLeasePressure(),
+        open: await engine.countLeasePressure({}),
+        hour: await engine.countLeasePressure({ windowMs: 3_600_000 }),
+        none: await engine.countLeasePressure({ windowMs: 0 }),
+        jobA: await engine.countLeasePressure({ jobId: a }),
+        key: await engine.countLeasePressure({ leaseKey: 'anthropic:messages' }),
+        both: await engine.countLeasePressure({ jobId: a, leaseKey: 'anthropic:messages', windowMs: 3_600_000 }),
+        nobody: await engine.countLeasePressure({ jobId: b + 1000 }),
+      };
+      expect(counts).toEqual({ all: 3, open: 3, hour: 3, none: 0, jobA: 2, key: 2, both: 1, nobody: 0 });
+      return counts;
+    });
+
+  parityTest('countRecentCompletedJobs counts the jobs of one name that completed in the window',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'failJob', 'countRecentCompletedJobs'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const finish = async (name: string, how: 'completed' | 'failed') => {
+        const id = await add(engine, name);
+        expect(Number((await engine.claimNextJob(claimSpec(`w:${id}`, { names: [name] })))?.id)).toBe(id);
+        if (how === 'completed') await engine.completeJob(id, `w:${id}`);
+        else await engine.failJob(id, `w:${id}`, 'boom', 'failed');
+      };
+      await finish('subagent', 'completed');
+      await finish('subagent', 'completed');
+      await finish('subagent', 'failed');
+      await finish('other', 'completed');
+      await add(engine, 'subagent');
+      await Bun.sleep(5);
+      const counts = {
+        subagent: await engine.countRecentCompletedJobs('subagent', 3600),
+        other: await engine.countRecentCompletedJobs('other', 3600),
+        none: await engine.countRecentCompletedJobs('nobody', 3600),
+        empty: await engine.countRecentCompletedJobs('subagent', 0),
+      };
+      expect(counts).toEqual({ subagent: 2, other: 1, none: 0, empty: 0 });
+      return counts;
+    });
+
+  parityTest('listRecentFailedJobErrors lists the dead and failed jobs updated in the window with their error text, by id',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'failJob', 'listRecentFailedJobErrors'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const ids: number[] = [];
+      for (const [status, error] of [['dead', 'rate limit 429'], ['completed', ''], ['failed', 'timeout after 30s'], ['delayed', 'retry me'], ['failed', 'ECONNRESET']] as const) {
+        const id = await add(engine, 'work');
+        ids.push(id);
+        expect(Number((await engine.claimNextJob(claimSpec(`w:${id}`)))?.id)).toBe(id);
+        if (status === 'completed') await engine.completeJob(id, `w:${id}`);
+        else await engine.failJob(id, `w:${id}`, error, status, 0);
+      }
+      await Bun.sleep(5);
+      const base = ids[0]!;
+      const all = (await engine.listRecentFailedJobErrors(86_400)).map(r => ({ ...r, id: r.id - base }));
+      expect(all.map(r => r.id)).toEqual([0, 2, 4]);
+      return { all, empty: await engine.listRecentFailedJobErrors(0) };
     });
 });

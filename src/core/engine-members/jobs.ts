@@ -1,6 +1,6 @@
 import type {OauthClientInsert,OauthClientPatch,OauthClientPatchGuard,OauthClientPatched} from '../engine-sql/oauth-clients.ts';
 import type { AdmitJobPolicy, AdmitJobResult, AdmitJobSpec, ClaimJobSpec, JobRow } from '../engine-sql/jobs.ts';
-import type { CancelJobsSpec, JobInsightRows, JobInsightSpec, JobSpendTreeSpec, JobStatsRead, ListJobsFilter, QueueFamilyRow, SpendTreeRow } from '../engine-sql/jobs-queue.ts';
+import type { CancelJobsSpec, FailedJobError, JobInsightRows, JobInsightSpec, JobSpendTreeSpec, JobStatsRead, LeasePressureFilter, ListJobsFilter, QueueFamilyRow, SpendTreeRow, TtlCancelledCount, WaitingScopeState } from '../engine-sql/jobs-queue.ts';
 import type * as JobsWake from '../engine-sql/jobs-wake.ts';
 
 import type { OauthClientRow } from '../engine-sql/oauth-clients.ts';
@@ -39,6 +39,17 @@ export interface JobsMembers {
   readJobStats(since: Date, queue: string): Promise<JobStatsRead>;
   /** The `jobs stats` per-queue lines: private `dream-inline-*` queues fold into one family; families bytewise. */
   readQueueFamilyStats(since: Date): Promise<QueueFamilyRow[]>;
+  // The `jobs stats` side reads (engine-sql/jobs-queue.ts). SELECTs only.
+  /** Cancelled jobs whose error text matches the LIKE pattern, finished within `withinSeconds`, by name: most first, ties by name. */
+  countTtlCancelledByName(reasonLike: string, withinSeconds: number): Promise<TtlCancelledCount[]>;
+  /** The waiting jobs in the scope of the job `jobId` (of this name and queue), and its id and age while its lease is live. */
+  readWaitingScopeState(spec: { name: string; queue: string; jobId: number }): Promise<WaitingScopeState>;
+  /** The lease-pressure bounces that match every given field (none given counts them all). */
+  countLeasePressure(filter?: LeasePressureFilter): Promise<number>;
+  /** Jobs named `name` that completed within the last `withinSeconds`. */
+  countRecentCompletedJobs(name: string, withinSeconds: number): Promise<number>;
+  /** The id and error text of every dead or failed job updated within the last `withinSeconds`, by id. */
+  listRecentFailedJobErrors(withinSeconds: number): Promise<FailedJobError[]>;
   // The worker's job lifecycle (engine-sql/jobs.ts). Rows come back raw; the queue maps them with `rowToMinionJob`.
   /** One job by id, or null. */
   getJob(id: number): Promise<JobRow | null>;

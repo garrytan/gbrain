@@ -332,6 +332,9 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listJobs', 'readJobInsight', 'readJobSpendTree',
   // The `jobs stats` reads (engine-sql/jobs-queue.ts readJobStats, readQueueFamilyStats): SELECTs only.
   'readJobStats', 'readQueueFamilyStats',
+  // The `jobs stats` side reads (engine-sql/jobs-queue.ts countTtlCancelledByName, readWaitingScopeState, countLeasePressure,
+  // countRecentCompletedJobs, listRecentFailedJobErrors): SELECTs only.
+  'countTtlCancelledByName', 'readWaitingScopeState', 'countLeasePressure', 'countRecentCompletedJobs', 'listRecentFailedJobErrors',
   'readOldestWaitingAge', 'readQueueDivergence', 'readWedgeSignals',
   // The core-edit notice read (engine-sql/trust-tier-reads.ts): a SELECT only, closed to remote callers like the other trust-tier reads.
   'listPendingCoreEditNotices',

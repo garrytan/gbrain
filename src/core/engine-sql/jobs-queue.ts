@@ -452,3 +452,98 @@ export async function readQueueFamilyStats(tx: Raw, since: Date): Promise<QueueF
   return rows.map(r => ({ queue: r.queue!, queues: Number(r.queues), waiting_now: Number(r.waiting_now), active_now: Number(r.active_now),
     total: Number(r.total), completed: Number(r.completed), failed: Number(r.failed), dead: Number(r.dead) }));
 }
+
+// The `jobs stats` side reads: waiting-TTL cancellations, the backpressure hint's scope state, lease pressure, recent
+// subagent completions and the `--cluster-errors` input. SELECTs only.
+
+/** Waiting-TTL cancellations of one job name in the window. */
+export interface TtlCancelledCount { name: string; count: number }
+
+/**
+ * Cancelled jobs whose `error_text` matches the LIKE pattern `reasonLike` and that finished within the last
+ * `withinSeconds`, counted by job name, most first (ties by name, bytewise). The waiting-TTL sweep writes the reason
+ * prefix.
+ */
+export async function countTtlCancelledByName(tx: Raw, reasonLike: string, withinSeconds: number): Promise<TtlCancelledCount[]> {
+  const rows = await tx.executeRaw<{ name: string; count: number | string }>(
+    `SELECT name, count(*)::int AS count FROM minion_jobs
+      WHERE status = 'cancelled' AND error_text LIKE $1
+        AND finished_at > now() - ($2::float8 * interval '1 second')
+      GROUP BY name ORDER BY count(*) DESC, name COLLATE "C"`,
+    [reasonLike, withinSeconds]);
+  return rows.map(r => ({ name: String(r.name), count: num(r.count) }));
+}
+
+/** The scope state behind a returned job: waiting jobs in its scope, and its id and age when its lease is live. */
+export interface WaitingScopeState { waiting: number; live_id: number | null; age_min: number | null }
+
+/**
+ * The scope state behind a returned job (`gbrain jobs stats` backpressure hints). The target is the job `jobId` when
+ * it has this name and queue; its scope is its `sourceId` (or `source_id`). `waiting` counts the waiting jobs of the
+ * name and queue in that scope (0 when there is no target); `live_id` and `age_min` are set only when the target is
+ * active with a live lease: its id and its age in whole minutes (null without a start time).
+ */
+export async function readWaitingScopeState(tx: Raw, spec: { name: string; queue: string; jobId: number }): Promise<WaitingScopeState> {
+  const [row] = await tx.executeRaw<{ waiting: number | string; live_id: number | string | null; age_min: number | string | null }>(
+    `WITH target AS (
+           SELECT id, started_at, status, lock_until,
+                  COALESCE(data->>'sourceId', data->>'source_id') AS scope
+             FROM minion_jobs WHERE id = $3 AND name = $1 AND queue = $2
+         )
+         SELECT (SELECT count(*)::int FROM minion_jobs m, target t
+                  WHERE m.name = $1 AND m.queue = $2 AND m.status = 'waiting'
+                    AND COALESCE(m.data->>'sourceId', m.data->>'source_id') IS NOT DISTINCT FROM t.scope) AS waiting,
+                (SELECT id FROM target WHERE status = 'active' AND lock_until > now()) AS live_id,
+                (SELECT floor(EXTRACT(EPOCH FROM (now() - started_at)) / 60)::int FROM target
+                  WHERE status = 'active' AND lock_until > now()) AS age_min`,
+    [spec.name, spec.queue, spec.jobId]);
+  return {
+    waiting: num(row?.waiting),
+    live_id: row?.live_id == null ? null : Number(row.live_id),
+    age_min: row?.age_min == null ? null : Number(row.age_min),
+  };
+}
+
+/** Which bounces `countLeasePressure` counts: those that match every field given (none given counts them all). */
+export interface LeasePressureFilter {
+  /** Bounced within the last this many milliseconds. */
+  windowMs?: number;
+  jobId?: number;
+  leaseKey?: string;
+}
+
+/** The lease-pressure bounces (minion_lease_pressure_log) that match `filter`. */
+export async function countLeasePressure(tx: Raw, filter: LeasePressureFilter = {}): Promise<number> {
+  const where: SqlFragment[] = [];
+  if (filter.windowMs !== undefined) where.push(sqlFragment`bounced_at > now() - (${filter.windowMs}::double precision * interval '1 millisecond')`);
+  if (filter.jobId !== undefined) where.push(sqlFragment`job_id = ${filter.jobId}`);
+  if (filter.leaseKey !== undefined) where.push(sqlFragment`lease_key = ${filter.leaseKey}`);
+  const filtered = where.length > 0 ? sqlFragment` WHERE ${joinFragments(where, ' AND ')}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS n FROM minion_lease_pressure_log${filtered}`);
+  const [row] = await tx.executeRaw<{ n: number | string }>(text, params);
+  return num(row?.n);
+}
+
+/** Jobs named `name` that completed within the last `withinSeconds`. */
+export async function countRecentCompletedJobs(tx: Raw, name: string, withinSeconds: number): Promise<number> {
+  const [row] = await tx.executeRaw<{ count: number | string }>(
+    `SELECT count(*)::int AS count FROM minion_jobs
+      WHERE finished_at > now() - ($2::float8 * interval '1 second')
+        AND status = 'completed' AND name = $1::text`,
+    [name, withinSeconds]);
+  return num(row?.count);
+}
+
+/** One dead or failed job's id and failure text. */
+export interface FailedJobError { id: number; last_error: string | null }
+
+/** The id and failure text of every dead or failed job updated within the last `withinSeconds`, by id. */
+export async function listRecentFailedJobErrors(tx: Raw, withinSeconds: number): Promise<FailedJobError[]> {
+  const rows = await tx.executeRaw<{ id: number | string; last_error: string | null }>(
+    `SELECT id, error_text AS last_error FROM minion_jobs
+      WHERE status IN ('dead', 'failed')
+        AND updated_at > now() - ($1::float8 * interval '1 second')
+      ORDER BY id`,
+    [withinSeconds]);
+  return rows.map(r => ({ id: Number(r.id), last_error: r.last_error }));
+}

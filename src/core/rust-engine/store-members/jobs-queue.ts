@@ -5,7 +5,7 @@
  * ISO strings and come back as `Date`s, as PGLite returns them.
  */
 import type { ClaimJobSpec, JobRow } from '../../engine-sql/jobs.ts';
-import type { CancelJobsSpec, JobInsightRows, JobInsightSpec, JobSpendTreeSpec, JobStatsRead, ListJobsFilter, QueueFamilyRow, SpendTreeRow } from '../../engine-sql/jobs-queue.ts';
+import type { CancelJobsSpec, FailedJobError, JobInsightRows, JobInsightSpec, JobSpendTreeSpec, JobStatsRead, LeasePressureFilter, ListJobsFilter, QueueFamilyRow, SpendTreeRow, TtlCancelledCount, WaitingScopeState } from '../../engine-sql/jobs-queue.ts';
 import { DREAM_INLINE_PRIVATE_QUEUE_PREFIX } from '../../minions/queue-families.ts';
 import { WATCHDOG_SUSPECT_MARK } from '../../minions/watchdog-attribution.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -92,3 +92,23 @@ export const readJobStats: StoreMember<[since: Date, queue: string], JobStatsRea
 /** `readQueueFamilyStats`: the private `dream-inline-*` queues fold into one family; families bytewise. */
 export const readQueueFamilyStats: StoreMember<[since: Date], QueueFamilyRow[]> = (brain, since) =>
   call('readQueueFamilyStats', () => brain.readQueueFamilyStats(since.toISOString(), DREAM_INLINE_PRIVATE_QUEUE_PREFIX));
+
+/** `countTtlCancelledByName`: the store counts by name, most first, then by name bytewise. */
+export const countTtlCancelledByName: StoreMember<[reasonLike: string, withinSeconds: number], TtlCancelledCount[]> = (brain, reasonLike, withinSeconds) =>
+  call('countTtlCancelledByName', () => brain.countTtlCancelledByName(reasonLike, withinSeconds));
+
+/** `readWaitingScopeState`: the target's age in whole minutes against the store clock. */
+export const readWaitingScopeState: StoreMember<[spec: { name: string; queue: string; jobId: number }], WaitingScopeState> = (brain, spec) =>
+  call('readWaitingScopeState', () => brain.readWaitingScopeState({ name: spec.name, queue: spec.queue, jobId: spec.jobId }));
+
+/** `countLeasePressure`: every given field must match; the window reads the store clock. */
+export const countLeasePressure: StoreMember<[filter?: LeasePressureFilter], number> = (brain, filter = {}) =>
+  call('countLeasePressure', () => brain.countLeasePressure({ windowMs: filter.windowMs, jobId: filter.jobId, leaseKey: filter.leaseKey }));
+
+/** `countRecentCompletedJobs`: completed rows of the name finished inside the window. */
+export const countRecentCompletedJobs: StoreMember<[name: string, withinSeconds: number], number> = (brain, name, withinSeconds) =>
+  call('countRecentCompletedJobs', () => brain.countRecentCompletedJobs(name, withinSeconds));
+
+/** `listRecentFailedJobErrors`: dead and failed rows updated inside the window, by id. */
+export const listRecentFailedJobErrors: StoreMember<[withinSeconds: number], FailedJobError[]> = (brain, withinSeconds) =>
+  call('listRecentFailedJobErrors', () => brain.listRecentFailedJobErrors(withinSeconds));
