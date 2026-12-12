@@ -17,7 +17,7 @@ import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { remoteMemberPolicy } from '../../src/core/rust-engine/served/remote-member-policy.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { createMember, createSource, parityArms } from './harness.ts';
+import { createMember, createSource, parityArms, type EngineMethod } from './harness.ts';
 
 const { parityTest } = parityArms(testBackends());
 const PAGE = (title: string, readableBy: string[]) => ({ type: 'note', title, compiled_truth: `${title}.`, timeline: '', frontmatter: { readable_by: readableBy } });
@@ -67,7 +67,7 @@ const setup = async (engine: BrainEngine, backend: string) => {
 };
 
 const SINCE = new Date(0).toISOString();
-const GUARDED: Array<[keyof BrainEngine & string, (id: number) => unknown[]]> = [
+const GUARDED: Array<[EngineMethod & keyof BrainEngine, (id: number) => unknown[]]> = [
   ['readPageFeedbackWeights', id => [[id]]],
   ['readPageDateFieldsByIds', id => [[id]]],
   ['readSegmentedPageHead', id => [id]],
