@@ -45,9 +45,15 @@ export const claimNextJob: StoreMember<[spec: ClaimJobSpec], JobRow | null> = as
   return jobRow(await call('claimNextJob', () => brain.claimNextJob({ ...spec, suspectMark: WATCHDOG_SUSPECT_MARK })));
 };
 
-/** The store's write is not interrupted, as a renewal already sent to the database is not; a signal is ignored. */
+/**
+ * An already-aborted signal rejects before the write, as the SQL engines do; a write already
+ * sent to the store is not interrupted, as a renewal already sent to the database is not.
+ */
 export const renewJobLease: StoreMember<[id: number, lockToken: string, lockDurationMs: number, opts?: { signal?: AbortSignal }], boolean> =
-  (brain, id, lockToken, lockDurationMs) => call('renewJobLease', () => brain.renewJobLease(id, lockToken, lockDurationMs));
+  async (brain, id, lockToken, lockDurationMs, opts) => {
+    if (opts?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    return call('renewJobLease', () => brain.renewJobLease(id, lockToken, lockDurationMs));
+  };
 
 export const completeJob: StoreMember<[id: number, lockToken: string, result?: Record<string, unknown>], JobRow | null> =
   async (brain, id, lockToken, result) => jobRow(await call('completeJob', () => brain.completeJob(id, lockToken, result ?? null)));

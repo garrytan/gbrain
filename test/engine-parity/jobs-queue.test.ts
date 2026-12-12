@@ -224,7 +224,7 @@ describe('engine parity: minion queue members', () => {
     });
 
   parityTest('renewJobLease renews only an active job its token holds',
-    { methods: ['admitJob', 'claimNextJob', 'renewJobLease', 'completeJob'] }, async (raw, backend) => {
+    { methods: ['admitJob', 'claimNextJob', 'renewJobLease', 'completeJob', 'getJob'] }, async (raw, backend) => {
       const engine = strict(raw, backend);
       const id = await add(engine, 'work');
       const waiting = await engine.renewJobLease(id, 'w1:a', 30_000);
@@ -232,9 +232,16 @@ describe('engine parity: minion queue members', () => {
       const holder = await engine.renewJobLease(id, 'w1:a', 30_000);
       const stranger = await engine.renewJobLease(id, 'w2:a', 30_000);
       const missing = await engine.renewJobLease(id + 1000, 'w1:a', 30_000);
+      // An already-aborted renewal rejects before it writes: the lease keeps the deadline it had.
+      const before = (await engine.getJob(id))?.lock_until;
+      const controller = new AbortController();
+      controller.abort();
+      const aborted = await engine.renewJobLease(id, 'w1:a', 999_999_999, { signal: controller.signal })
+        .then(r => ({ resolved: r }), (e: unknown) => ({ name: (e as Error).name, message: (e as Error).message, abortError: e instanceof DOMException }));
+      const leaseKept = String((await engine.getJob(id))?.lock_until) === String(before);
       await engine.completeJob(id, 'w1:a');
       const finished = await engine.renewJobLease(id, 'w1:a', 30_000);
-      return { waiting, holder, stranger, missing, finished };
+      return { waiting, holder, stranger, missing, aborted, leaseKept, finished };
     });
 
   parityTest('completeJob finishes a held job, wakes the parent after its last child, and deletes a remove_on_complete row',
