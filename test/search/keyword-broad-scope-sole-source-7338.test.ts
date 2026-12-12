@@ -338,9 +338,17 @@ describe('#7338: PGLite broadScopeCheck execution plans and result parity', () =
       // 5 live pages + 1 future-gen pair = 6 distinct (page_id, body_generation) rows, plus <= 3 final output reads; far below 101 raw chunks.
       expect(pagesIndexLookups).toBeLessThanOrEqual(20);
 
+      const all = await engine.searchKeywordPages('narrowmultichunk7338', narrowOpts, { limit: 10, offset: 0 });
       const p1 = await engine.searchKeywordPages('narrowmultichunk7338', narrowOpts, { limit: 3, offset: 0 });
-      const p2 = await engine.searchKeywordPages('narrowmultichunk7338', narrowOpts, { limit: 3, offset: 3 });
-      expect([...p1, ...p2].map(r => r.slug).sort()).toEqual(['side-multi/p-1', 'side-multi/p-2', 'side-multi/p-3', 'side-multi/p-4', 'side-multi/p-5']);
+      const last = p1[p1.length - 1]!;
+      const p2 = await engine.searchKeywordPages('narrowmultichunk7338', narrowOpts, { limit: 3, after: { score: last.score, page_id: last.page_id } });
+      expect([...p1, ...p2].map(r => [r.slug, r.chunk_id, r.score])).toEqual(all.map(r => [r.slug, r.chunk_id, r.score]));
+      expect(all.length).toBe(5);
+      // Winning chunk on every page must be one of the higher-TF live gen-1 chunks (c % 3 === 2), never future gen-5 (chunk_index 99).
+      for (const row of all) {
+        expect(row.chunk_text).not.toContain('future');
+        expect((row.chunk_text.match(/narrowmultichunk7338/g) ?? []).length).toBe(3);
+      }
       expect(await engine.countKeywordPages('narrowmultichunk7338', narrowOpts)).toBe(5);
     } finally {
       await engine.executeRaw("UPDATE pages SET deleted_at = NULL WHERE slug = 'bench/p-1'");
