@@ -75,5 +75,6 @@ test('the answers keep the SQL members row shapes: numbers for counts and ids, n
   expect(await (adapters.listProvenAttributionTargets as Adapter)(recording(['7', 9]).brain, 'pages', ['src'])).toEqual([7, 9]);
   const { brain, calls } = recording([{ id: 1 }]);
   expect(await (adapters.listAccessReaderDrift as Adapter)(brain, ['src'], 0)).toEqual([]);
-  expect(calls).toEqual([]);
+  // The store has nothing to read here, but the member still fails on a closed store (610951bc40): one liveness ping for the named sources, not a read-only transaction.
+  expect(calls).toEqual([{ member: 'pingStoreWith', args: [['src'], false] }]);
 });
