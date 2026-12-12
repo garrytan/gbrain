@@ -44,10 +44,19 @@ export const PAGE_FIELDS = [
 ] as const;
 const BODY_FIELDS = new Set<string>(['compiled_truth', 'timeline']);
 
+/**
+ * Creates `key` as an own data property. Plain assignment is wrong for JSON member names that are also accessors or
+ * members of Object.prototype: `out['__proto__'] = v` sets the prototype (and drops a non-object value) instead of
+ * creating the member JSON.parse made, so a canonical form built by assignment loses that member.
+ */
+function setOwn<V>(out: Record<string, V>, key: string, value: V): void {
+  Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 /** The page part without the body fields, for a comparison where either side keeps its body in segments. */
 function withoutBody(page: Record<string, Plain>): Record<string, Plain> {
   const out: Record<string, Plain> = {};
-  for (const [k, v] of Object.entries(page)) if (!BODY_FIELDS.has(k) && k !== 'segmented') out[k] = v;
+  for (const [k, v] of Object.entries(page)) if (!BODY_FIELDS.has(k) && k !== 'segmented') setOwn(out, k, v);
   return out;
 }
 
@@ -113,7 +122,7 @@ function plain(value: unknown): Plain {
     const out: Record<string, Plain> = {};
     for (const k of Object.keys(value as object).sort()) {
       const v = (value as Record<string, unknown>)[k];
-      if (v !== undefined) out[k] = plain(v);
+      if (v !== undefined) setOwn(out, k, plain(v));
     }
     return out;
   }
@@ -147,7 +156,7 @@ export function pick(row: object, fields: readonly string[]): Record<string, Pla
   const out: Record<string, Plain> = {};
   for (const f of fields) {
     const v = (row as Record<string, unknown>)[f];
-    out[f] = INSTANT_FIELDS.has(f) ? instant(v) : DAY_FIELDS.has(f) ? day(v) : NUM_FIELDS.has(f) ? num(v) : plain(v);
+    setOwn(out, f, INSTANT_FIELDS.has(f) ? instant(v) : DAY_FIELDS.has(f) ? day(v) : NUM_FIELDS.has(f) ? num(v) : plain(v));
   }
   return out;
 }

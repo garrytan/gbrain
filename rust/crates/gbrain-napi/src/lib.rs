@@ -16,6 +16,7 @@ mod boundary_props;
 pub mod error;
 #[cfg_attr(test, allow(dead_code))]
 mod families;
+mod own_json;
 pub mod pool;
 #[cfg(test)]
 mod statement_panic_tests;

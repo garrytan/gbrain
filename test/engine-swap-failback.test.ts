@@ -18,13 +18,15 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { primaryFenced } from '../src/core/engine-swap/fence.ts';
-import { readSwapRecord, writeSwapRecord } from '../src/commands/engine-swap-world/record.ts';
+import { readSwapRecord, REAL_FS, writeSwapRecord } from '../src/commands/engine-swap-world/record.ts';
 import { readGraduationRow, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import {
   FAILBACK_ACCEPTED_LOSSES, planFailback, runFailback, verifyFailback, type FailbackDeps,
 } from '../src/core/engine-swap/failback.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { canonical } from '../src/core/engine-swap/failback-read.ts';
+import { alignTimestamps } from './helpers/failback-world.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { openFailbackWorld, openPglite, RUN, writeAfterSwap, type FailbackArm, type FailbackWorld } from './helpers/failback-world.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -41,6 +43,20 @@ if (URL_) {
 
 const inHome = <T>(w: FailbackWorld, fn: () => Promise<T>): Promise<T> => withEnv({ GBRAIN_HOME: w.home }, fn);
 const configEngine = (w: FailbackWorld): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+
+/** The Rust stand-in with a seam on its page-ref listing, the first read of every full comparison. */
+interface RefsHook { calls: number; onRefs: ((call: number) => Promise<void>) | null }
+function tapped(rust: BrainEngine, hook: RefsHook): BrainEngine {
+  return new Proxy(rust, { get(target, prop) {
+    if (prop === 'listAllPageRefs') {
+      return async (...args: unknown[]) => { hook.calls++; await hook.onRefs?.(hook.calls); return (target.listAllPageRefs as (...a: unknown[]) => unknown)(...args); };
+    }
+    const value = Reflect.get(target, prop, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+}
+const refsHook = (): RefsHook => ({ calls: 0, onRefs: null });
+const armed = (hook: RefsHook, onRefs: (call: number) => Promise<void>): void => { hook.calls = 0; hook.onRefs = onRefs; };
 
 async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
   const error = await p.then(() => null, (e: unknown) => e);
@@ -122,6 +138,122 @@ for (const arm of arms) {
       await w.primary.putPage('notes/after-failback', { type: 'note', title: 'After', compiled_truth: 'Writes work again.', timeline: '' });
     }, 180_000);
 
+    // MIG-10: JSON member names that are also Object.prototype names are ordinary own data and must survive comparison and replay.
+    scenario('raw JSON with a __proto__ member is compared, copied back and verified as own data', undefined, async w => {
+      const special = JSON.parse('{"__proto__":"example","n":1,"nested":{"__proto__":{"deep":true},"constructor":"c","toString":"t"}}');
+      await w.rust.putRawData('people/alice-example', 'test-feed', special);
+      await alignTimestamps(w.primary, w.rust);
+      // The primary holds {a:1}; the only difference is data the old normalization could not represent.
+      const before = await verifyFailback(w.rust, w.primary);
+      expect(before.mismatches).toContainEqual({ part: 'pages.raw', key: 'default/people/alice-example' });
+      // A sole-property difference: the primary holds the same object without the __proto__ member.
+      const sole = JSON.parse('{"__proto__":"example"}');
+      await w.rust.putRawData('companies/widget-co', 'sole-feed', sole);
+      await withGraduationRun(w.primary, RUN, tx => tx.putRawData('companies/widget-co', 'sole-feed', {}));
+      await alignTimestamps(w.primary, w.rust);
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toContainEqual({ part: 'pages.raw', key: 'default/companies/widget-co' });
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      // Independent of the comparison's own normalization: the destination's stored JSON text, read by SQL.
+      const stored = await w.primary.executeRaw<{ slug: string; source: string; data: string }>(
+        `SELECT p.slug, r.source, r.data::text AS data FROM raw_data r JOIN pages p ON p.id = r.page_id WHERE r.source IN ('test-feed', 'sole-feed') ORDER BY p.slug, r.source`);
+      const byKey = new Map(stored.map(r => [`${r.slug}/${r.source}`, JSON.parse(r.data)]));
+      expect(Object.hasOwn(byKey.get('people/alice-example/test-feed'), '__proto__')).toBe(true);
+      const alice = byKey.get('people/alice-example/test-feed') as Record<string, any>;
+      expect(Object.getOwnPropertyDescriptor(alice, '__proto__')!.value).toBe('example');
+      expect(alice.n).toBe(1);
+      expect(Object.getOwnPropertyDescriptor(alice.nested, '__proto__')!.value).toEqual({ deep: true });
+      expect([alice.nested.constructor, alice.nested.toString]).toEqual(['c', 't']);
+      expect(Object.hasOwn(byKey.get('companies/widget-co/sole-feed'), '__proto__')).toBe(true);
+      expect((byKey.get('companies/widget-co/sole-feed') as Record<string, unknown>)['__proto__']).toBe('example');
+    }, 180_000);
+
+    // MIG-07: the copy writes the diff the plan approved; a write that lands on Rust after the approval never replays.
+    const windowFact = refsHook();
+    scenario('a fact added on Rust after the plan was approved is not replayed', ({ rust }) => ({ rust: tapped(rust, windowFact) }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      // The 2nd full comparison after approval is the one a reread-before-copy would copy from.
+      armed(windowFact, async call => {
+        if (call === 2) await w.rust.insertFact({ fact: 'Added in the window', entity_slug: 'companies/acme-example', source: 'test' }, { source_id: 'default' });
+      });
+      await expectRefused(inHome(w, () => runFailback(w.deps, plan.plan_hash)), 'failback_mismatch');
+      const facts = await w.primary.listFactsKeyset('default', null, { activeOnly: false });
+      expect(facts.map(f => f.fact)).not.toContain('Added in the window');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    }, 180_000);
+
+    const windowPage = refsHook();
+    scenario('a page changed on Rust after the plan was approved is not replayed', ({ rust }) => ({ rust: tapped(rust, windowPage) }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      armed(windowPage, async call => {
+        if (call === 2) await w.rust.putPage('companies/widget-co', { type: 'note', title: 'companies/widget-co', compiled_truth: 'Changed in the window.', timeline: '', frontmatter: { tags: [] } });
+      });
+      await expectRefused(inHome(w, () => runFailback(w.deps, plan.plan_hash)), 'failback_mismatch');
+      expect((await w.primary.getPage('companies/widget-co'))!.compiled_truth).toBe('A company.');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    }, 180_000);
+
+    // MIG-08: a stop after the route was restored leaves a state the run itself can resume.
+    const finalRead = refsHook();
+    scenario('a final comparison that throws after the route was restored resumes to succeeded', ({ rust }) => ({ rust: tapped(rust, finalRead) }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      armed(finalRead, async () => { if (configEngine(w) === arm.previous.engine) throw new Error('final read failed'); });
+      const stopped = await inHome(w, () => runFailback(w.deps, plan.plan_hash)).then(() => null, (e: unknown) => e);
+      expect((stopped as Error).message).toBe('final read failed');
+      // The old engine is configured and still fenced: the state the run must be able to resume from.
+      expect(configEngine(w)).toBe(arm.previous.engine);
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      expect(readSwapRecord(w.deps.recordPath)!.failback!.state).not.toBe('succeeded');
+      finalRead.onRefs = null;
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      expect(configEngine(w)).toBe(arm.previous.engine);
+      expect(await primaryFenced(w.primary, RUN)).toBe(false);
+      expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+    }, 180_000);
+
+    const journal = { failSwitched: false };
+    scenario('a journal write that fails after the route was restored resumes to succeeded', () => ({
+      fs: { ...REAL_FS, write: (fd: number, data: string | Uint8Array) => {
+        if (journal.failSwitched && String(data).includes('"state": "switched"')) throw new Error('disk full');
+        REAL_FS.write(fd, data);
+      } },
+    }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      journal.failSwitched = true;
+      const stopped = await inHome(w, () => runFailback(w.deps, plan.plan_hash)).then(() => null, (e: unknown) => e);
+      expect((stopped as Error).message).toBe('disk full');
+      expect(configEngine(w)).toBe(arm.previous.engine);
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      journal.failSwitched = false;
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      expect(await primaryFenced(w.primary, RUN)).toBe(false);
+      expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+    }, 180_000);
+
+    scenario('a run stopped before the route was restored resumes and reverifies before it releases the fence', ({ rust }) => ({ rust: tapped(rust, finalRead) }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      armed(finalRead, async () => { if (configEngine(w) === arm.previous.engine) throw new Error('final read failed'); });
+      await inHome(w, () => runFailback(w.deps, plan.plan_hash)).then(() => null, () => null);
+      // A write that reached Rust while the old route was configured: the resume must refuse it, not release the fence.
+      finalRead.onRefs = null;
+      await w.rust.setConfig('example.setting', 'written-after-restore');
+      await expectRefused(inHome(w, () => runFailback(w.deps, plan.plan_hash)), 'failback_mismatch');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      expect(configEngine(w)).toBe('rust');
+    }, 180_000);
+
     scenario('verification fails when a changed page is not copied back, and authority stays on Rust', ({ rust }) => ({
       // A write that lands on Rust after the copy and before the verification: the copy never saw it.
       beforeVerify: async () => {
@@ -196,3 +328,19 @@ for (const arm of arms) {
     }, 180_000);
   });
 }
+
+// MIG-10: the canonical form keeps JSON members named like Object.prototype members as own data, at every depth.
+describe('failback canonical form keeps special JSON member names', () => {
+  test('__proto__, constructor and toString round-trip as own properties, nested and in arrays', () => {
+    const raw = '{"__proto__":{"x":1},"constructor":{"prototype":2},"toString":"s","list":[{"__proto__":"a","n":1}],"n":1}';
+    const text = canonical(JSON.parse(raw));
+    const back = JSON.parse(text);
+    expect(Object.keys(back).sort()).toEqual(['__proto__', 'constructor', 'list', 'n', 'toString']);
+    expect(Object.hasOwn(back, '__proto__')).toBe(true);
+    expect(Object.hasOwn(back.list[0], '__proto__')).toBe(true);
+    expect(back.list[0]['__proto__']).toBe('a');
+    // Two values that differ only in a __proto__ member have different canonical forms.
+    expect(canonical(JSON.parse('{"__proto__":"example"}'))).not.toBe(canonical({}));
+    expect(canonical(JSON.parse('{"__proto__":{"a":1},"n":1}'))).not.toBe(canonical(JSON.parse('{"__proto__":{"a":2},"n":1}')));
+  });
+});

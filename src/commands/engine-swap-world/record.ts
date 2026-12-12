@@ -60,7 +60,7 @@ export interface SwapRecord {
   failback?: FailbackRecord;
 }
 
-export const FAILBACK_STATES = ['planned', 'copied', 'verified', 'switched', 'succeeded'] as const;
+export const FAILBACK_STATES = ['planned', 'copied', 'verified', 'switching', 'switched', 'succeeded'] as const;
 export type FailbackState = typeof FAILBACK_STATES[number];
 
 export interface FailbackRecord {

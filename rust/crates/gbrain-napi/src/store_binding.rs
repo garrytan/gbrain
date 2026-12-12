@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use crate::binding::{Pool, spawn};
 use crate::error::TaskError;
+use crate::own_json::Encoded;
 use crate::pool;
 use crate::store_bind::bind_into;
 
@@ -174,7 +175,8 @@ impl Brain {
             let store = store.ok_or_else(|| {
                 TaskError::new(gbrain_store::error::STORE_CLOSED, "the brain is not open")
             })?;
-            call(&store, work)
+            // `Encoded` keeps a `__proto__` member of stored JSON as the own data property it is.
+            call(&store, work).map(Encoded)
         })
     }
 
