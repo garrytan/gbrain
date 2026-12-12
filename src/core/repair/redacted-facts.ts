@@ -152,8 +152,7 @@ async function pageTexts(db: BrainEngine, sourceId: string, slug: string): Promi
     fenceBody = snapshot.page.compiled_truth ?? '';
     texts.push({ label: slug, text: [snapshot.page.compiled_truth ?? '', snapshot.page.timeline ?? ''].join('\n') });
   }
-  const versions = await db.executeRaw<{ id: number | string; compiled_truth: string }>(`SELECT id, compiled_truth FROM page_versions
-    WHERE page_id=$1 AND compiled_truth IS NOT NULL ORDER BY id DESC LIMIT ${VERSIONS_PER_PAGE}`, [snapshot.page.id]);
+  const versions = await db.listRetainedVersionBodies(snapshot.page.id, VERSIONS_PER_PAGE);
   for (const v of versions) texts.push({ label: `${slug}@version:${v.id}`, text: v.compiled_truth });
   const activeRows = (parsed: ReturnType<typeof parseFactsFence> | null) => new Map((parsed?.facts ?? []).filter(row => row.active).map(row => [row.rowNum, row.claim.trim()]));
   const fence = fenceBody === null ? null : parseFactsFenceFor(fenceBody, { slug });

@@ -49,6 +49,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt',
   // part7b-74-c2
   'readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds',
+  // part7b-74-d
+  'listSegmentedPageSlugs', 'listLivePageIdsBySlugs', 'listLiveSlugSources', 'listRetainedVersionBodies', 'readPageSourcePath', 'readPageInlineBody',
   // part7b-76
   'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests',
   'readDoctorSources',
@@ -379,6 +381,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'lockFactRows', 'expireFactWithNote', 'expirePageFactsBySource', 'restoreRedactedFactTexts',
   // part7b-74-c1
   // part7b-74-c2
+  // part7b-74-d
+  'restoreUnwithdrawnFact', 'deleteOrphanedFenceHoldRow',
   // part7b-76
   'upsertTakeHorizon', 'deleteTakeHorizon',
   'pruneHoldingPageVersions', 'insertFactWithdrawal', 'insertWriteRequest',
