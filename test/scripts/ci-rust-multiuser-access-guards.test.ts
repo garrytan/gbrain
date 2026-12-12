@@ -111,7 +111,8 @@ describe('the access-guards job', () => {
   const job = wf.jobs['access-guards'];
 
   test('runs on every push to the multi-user trunk, with no path filter that could skip one', () => {
-    expect(Object.keys(wf.on)).toEqual(['push']);
+    // Pull requests and dispatch are pinned in rust-multiuser-selfcheck-triggers.test.ts.
+    expect(Object.keys(wf.on).sort()).toEqual(['pull_request', 'push', 'workflow_dispatch']);
     expect(wf.on.push?.branches).toEqual(['rust-engine/multiuser']);
     expect(wf.on.push?.paths).toBeUndefined();
     expect(wf.on.push?.['paths-ignore']).toBeUndefined();

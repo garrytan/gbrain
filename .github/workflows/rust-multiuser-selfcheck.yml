@@ -18,15 +18,22 @@ name: Rust multi-user access self-check
 #           (scripts/ci-rust-multiuser-access-guards.sh). These units pin who may read what on a multi-user Rust
 #           brain. Every file runs even after one fails; the job is red on any failed or missing file.
 #
-# Event parity (docs/TESTING.md#event-parity), named exception: this workflow runs only on pushes to the
-# multi-user trunk branch rust-engine/multiuser, on Linux only. It is a development gate for a feature that
-# is off by default; master, pull requests and the schedule do not run it. The default-off code paths are
-# covered by the Rust engine workflow (rust-engine.yml) on every push to master.
+# Event parity (docs/TESTING.md#event-parity), named exception: this workflow runs on Linux only, on every push to the
+# multi-user trunk branch rust-engine/multiuser (no path filter), on every pull request that changes more than
+# documentation (a change to multi-user access or transactions is reviewed on its pull request, whatever branch it
+# targets), and by dispatch on any ref. It is a development gate for a feature that is off by default; master pushes and
+# the schedule do not run it. The default-off code paths are covered by the Rust engine workflow (rust-engine.yml) on
+# every push to master.
 
 on:
   push:
     branches:
       - rust-engine/multiuser
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+  workflow_dispatch:
 
 permissions:
   contents: read
