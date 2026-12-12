@@ -173,7 +173,7 @@ async function runTransaction<T>(engine: object, connection: ServedConnection, f
     const outcome = await runTransactionOnce(engine, connection, fn, opts, parent, parentHeld, { rerunOf, begun: runRef })
       .then(value => ({ value }), (error: unknown) => ({ error }));
     if (!('error' in outcome)) return outcome.value;
-    if (!lostCommit(outcome.error) || rollbackFailures.has(outcome.error as object)) throw outcome.error;
+    if (!(lostCommit(outcome.error) || lostRuns.has(outcome.error as object)) || rollbackFailures.has(outcome.error as object)) throw outcome.error;
     if (attempt > SERVED_TRANSACTION_RETRIES) throw servedTransactionContention(attempt);
     // A run over the wire holds its snapshot for round trips, so writers that lost together would meet again at once:
     // wait a random, growing pause first (up to 5, 10, 20 ... 160 ms), so the next run starts after the winner's commit.
@@ -197,6 +197,12 @@ function rolledBackLost(error: unknown): boolean {
 }
 /** Rollback failures this client raised: never run again, whatever their code. */
 const rollbackFailures = new WeakSet<object>();
+/**
+ * Errors a callback ended with after the server answered its rollback as a lost commit: the run kept nothing, whatever the
+ * callback made of the doomed call's error (it may have wrapped it), so the call runs again as in process, where the store
+ * is asked whether the transaction was doomed (optimistic-transaction.ts).
+ */
+const lostRuns = new WeakSet<object>();
 
 async function runTransactionOnce<T>(engine: object, connection: ServedConnection, fn: (tx: BrainEngine) => Promise<T>,
   opts: TransactionOptions | undefined, parent?: string, parentHeld: HeldPageKeys | null = null,
@@ -222,6 +228,7 @@ async function runTransactionOnce<T>(engine: object, connection: ServedConnectio
     // A lost commit is a known outcome (nothing was kept), so the callback's error stands and a doomed run runs again.
     try { await connection.txn('rollback', { txn: ref }); } catch (rollback) {
       if (!rolledBackLost(rollback)) { const failure = rollbackFailure(rollback, error); if (failure && typeof failure === 'object') rollbackFailures.add(failure); throw failure; }
+      if (error && typeof error === 'object') lostRuns.add(error);
     }
     throw error;
   }
