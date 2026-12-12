@@ -13,7 +13,8 @@
  * to the caller's own member page, and with lineage to a provenance page that names it) and a member's lineage read
  * (`provenanceLineage`: the first form's lineage case judges the provenance page by the member's lineage; the second form's
  * provenance part is the plain one, so lineage changes only its labelled-only conjunct and its entity gate; RUST_ENGINE.md row
- * 32e-b-4). Any other caller (an audience, an owner's lineage read, a relaxed remote read) refuses with `engine_capability_missing`.
+ * 32e-b-4). An audience of several identities is served only where the member opts in (`audience`, GBRA-231). Any other caller (an
+ * audience elsewhere, an owner's lineage read, a relaxed remote read) refuses with `engine_capability_missing`.
  *
  * A page read under `excludePrivate` (pageReadFilter, src/core/search/read-policy-sql.ts) adds the page policy
  * `privatePagesFilterForCaller('p')` instead, which the entity gate of the fact policy applies to its entity page;
@@ -243,7 +244,7 @@ export function storePrivacyPolicy(
 ): StorePrivacyPolicy | undefined {
   if (!accessDerivationOn()) return storePrivacyPolicyRendered(member, excludePrivate, rendered, opts);
   checkFragment(member, 'fact', rendered, opts.fragment ? FACT_FRAGMENTS[opts.fragment] : undefined);
-  return selfChecked(member, { mode: 'fact', excludePrivate: excludePrivate === true, fragment: opts.fragment!, callerReaders: opts.callerReaders === true },
+  return selfChecked(member, { mode: 'fact', excludePrivate: excludePrivate === true, fragment: opts.fragment!, callerReaders: opts.callerReaders === true, ...(opts.audience ? { audience: true } : {}) },
     () => storePrivacyPolicyRendered(member, excludePrivate, rendered, opts));
 }
 
@@ -263,9 +264,9 @@ function storePrivacyPolicyRendered(
       const baseline = renderForStoreCaller(base, () => form.sql('facts'));
       if (text === normalizeConceptInputs(baseline)) return { ...factPolicyFlags(baseline), ...recordRenderingFlag(base) };
     }
-    // The store's derivation (access_derive.rs) does not model an audience yet: with it on, the audience refuses here as the
-    // store refuses it, so the self-check and a principal session agree; with it off this is main's audience read.
-    if (opts.audience && !accessDerivationOn()) {
+    // An audience of several identities, for a member that judges the policy through `PrivacyPolicy.audience` (access_derive.rs
+    // `audience_fact_policy` derives the same policy, so the self-check and a principal session agree).
+    if (opts.audience) {
       const audience = audienceFactPolicyRendered(text, readers, open);
       if (audience) return audience;
     }
@@ -639,7 +640,7 @@ export function storePageTextPolicy(
     ? () => withoutCallerAccess(() => at.record ? withCallerAccess(at.record, labelled) : labelled())
     : labelled);
   const renderedIn = at ? { renderedIn: { record: at.record ? JSON.parse(JSON.stringify(at.record)) : null } } : {};
-  return selfChecked(member, { mode: 'page_text', fragment: opts.fragment!, callerReaders: opts.callerReaders === true, noReaders: opts.noReaders === true, ...renderedIn },
+  return selfChecked(member, { mode: 'page_text', fragment: opts.fragment!, callerReaders: opts.callerReaders === true, noReaders: opts.noReaders === true, ...renderedIn, ...(opts.audience ? { audience: true } : {}) },
     () => storePageTextPolicyRendered(member, rendered, opts));
 }
 function storePageTextPolicyRendered(
@@ -710,9 +711,9 @@ function storePageTextPolicyRendered(
         };
       }
     }
-    // The store's derivation (access_derive.rs) does not model an audience yet: with it on, the audience refuses here as the
-    // store refuses it, so the self-check and a principal session agree; with it off this is main's audience read.
-    if (opts.audience && !accessDerivationOn()) {
+    // An audience of several identities, for a member that judges the policy through `PrivacyPolicy.audience` (access_derive.rs
+    // `audience_page_policy` derives the same policy, so the self-check and a principal session agree).
+    if (opts.audience) {
       const audience = audiencePagePolicyRendered(text, callerReaders, open);
       if (audience) return audience;
     }

@@ -1274,6 +1274,9 @@ pub enum DeriveRequest {
         /// text is then fixed: countOpenPages renders it before it enters the empty-identity record).
         #[serde(default, rename = "renderedIn")]
         rendered_in: Option<Box<RenderedIn>>,
+        /// The member judges the page policy through `PrivacyPolicy.audience`, so an audience of several identities is served.
+        #[serde(default)]
+        audience: bool,
     },
     /// `storePrivacyPolicy(member, excludePrivate, rendered, opts)`.
     Fact {
@@ -1282,6 +1285,9 @@ pub enum DeriveRequest {
         fragment: FactFragment,
         #[serde(default, rename = "callerReaders")]
         caller_readers: bool,
+        /// The member judges the fact policy through `PrivacyPolicy.audience`, so an audience of several identities is served.
+        #[serde(default)]
+        audience: bool,
     },
     /// `storeFloorPolicy(member)`.
     FloorPolicy {},
@@ -1540,15 +1546,146 @@ fn merge_flags(m: &mut Map<String, Value>, flags: &Map<String, Value>) {
     }
 }
 
+/// `audienceReference()` (GBRA-231, `PrivacyPolicy.audience`): the fresh record an audience of several identities is compared
+/// with (the audience, its labelled-only grant and nothing else of the caller) and the flags its policy carries. None for a
+/// caller the store does not model as an audience, which then refuses: fewer than two identities, an owner read, an attested
+/// actor, a lineage read, the owner's opt-in or audience-kind members. The identity is empty, as the text reads it, and the
+/// labelled-only terms hold the union of the entries with no member, so a labelled-only audience reads no fact.
+fn audience_reference(cur: &Cur, s: &AccessSettings) -> Option<CallerReference> {
+    let a = eff(cur, s);
+    if a.audience_identities.len() < 2 {
+        return None;
+    }
+    if a.owner
+        || a.actor.is_some()
+        || a.lineage
+        || a.owner_reads_restricted
+        || !a.audience_kind_members.is_empty()
+    {
+        return None;
+    }
+    let mut flags = Map::new();
+    flags.insert("identity".into(), json!([]));
+    flags.insert("audience".into(), json!(a.audience_identities));
+    if a.labelled_only {
+        let terms = labelled(&a);
+        let mut t = Map::new();
+        t.insert("identity".into(), json!(terms.identity));
+        t.insert("satisfiedRuleIds".into(), json!(terms.satisfied));
+        flags.insert("labelledOnly".into(), Value::Object(t));
+    }
+    Some(CallerReference {
+        record: Patch {
+            identity: Some(vec![]),
+            audience: Some(a.audience.clone()),
+            audience_identities: Some(a.audience_identities.clone()),
+            labelled_only: a.labelled_only.then_some(true),
+            ..Patch::default()
+        },
+        flags,
+    })
+}
+
+/// The fresh record an audience's text is rendered for (`{ ...reference.record, privateReadableSources, ...callerFolders(),
+/// hidePrivate: true, restricted: !open }`), and the flags its policy carries besides the text's own (`readers`,
+/// `audienceFolders()`, `reference.flags`, `callerRecord`). None when the caller is no audience the store models.
+fn audience_record(
+    cur: &Cur,
+    s: &AccessSettings,
+    readers: &Readers,
+    open: bool,
+) -> Option<(Cur, Map<String, Value>)> {
+    let reference_flags = audience_reference(cur, s)?;
+    let a = eff(cur, s);
+    let mut patch = reference_flags.record;
+    patch.private_readable_sources = Some(readers.private_readable_sources.clone());
+    patch.satisfied_rule_ids = Some(a.satisfied_rule_ids.clone());
+    patch.folder_coverage = Some(a.folder_coverage.clone());
+    patch.hide_private = Some(true);
+    patch.restricted = Some(!open);
+    let record = reference(cur, patch, false, s);
+    let mut flags = Map::new();
+    with_readers(&mut flags, readers);
+    // `audienceFolders()`: the satisfied set only when every id is valid, as the text renders it.
+    if !a.satisfied_rule_ids.is_empty() && a.satisfied_rule_ids.iter().all(|r| valid_rule_id(r)) {
+        flags.insert("satisfiedRuleIds".into(), json!(a.satisfied_rule_ids));
+    }
+    if !a.folder_coverage.is_empty() {
+        flags.insert(
+            "folderCoverage".into(),
+            serde_json::to_value(&a.folder_coverage).unwrap_or(Value::Null),
+        );
+    }
+    merge_flags(&mut flags, &reference_flags.flags);
+    flags.insert("callerRecord".into(), json!(true));
+    Some((record, flags))
+}
+
+/// `audiencePagePolicyRendered(text, readers, open)`: the page policy of an audience of several identities when `text` is
+/// `privatePagesFilterForCaller('p')` rendered for its fresh record; the store judges every page by each entry.
+fn audience_page_policy(
+    text: &PageKey,
+    cur: &Cur,
+    s: &AccessSettings,
+    readers: &Readers,
+    open: bool,
+    cx: Cx,
+) -> Option<Map<String, Value>> {
+    let (record, flags) = audience_record(cur, s, readers, open)?;
+    let canonical = page_caller(&record, cx);
+    if *text != canonical {
+        return None;
+    }
+    let mut m = page_flags(&canonical, s);
+    merge_flags(&mut m, &flags);
+    Some(m)
+}
+
+/// `audienceFactPolicyRendered(text, readers, open)`: the fact policy of an audience of several identities when `text` equals
+/// either fact form rendered for its fresh record (the provenance page judged by the empty identity, as the text does).
+fn audience_fact_policy(
+    text: &FactKey,
+    cur: &Cur,
+    s: &AccessSettings,
+    readers: &Readers,
+    open: bool,
+    cx: Cx,
+    forms: &[(FactFragment, bool)],
+) -> Option<Map<String, Value>> {
+    let (record, flags) = audience_record(cur, s, readers, open)?;
+    for (form, _) in forms {
+        let canonical = fact_fragment(*form, &record, cx);
+        if *text != canonical {
+            continue;
+        }
+        let mut m = fact_flags(&canonical, s);
+        merge_flags(&mut m, &flags);
+        return Some(m);
+    }
+    None
+}
+
+/// The options of a page-text request (`PagePolicyOpts`) that change which callers are served.
+#[derive(Clone, Copy)]
+struct PageTextOpts {
+    caller_readers: bool,
+    no_readers: bool,
+    audience: bool,
+}
+
 /// `storePageTextPolicy`.
 fn derive_page_text(
     cur: &Cur,
     s: &AccessSettings,
     fragment: PageFragment,
-    caller_readers: bool,
-    no_readers: bool,
+    opts: PageTextOpts,
     rendered_in: Option<&RenderedIn>,
 ) -> Derived {
+    let PageTextOpts {
+        caller_readers,
+        no_readers,
+        audience,
+    } = opts;
     let open_flag = !eff(cur, s).restricted;
     let cx = Cx { s, norm: true };
     let fixed = rendered_in.map(|r| page_fragment(fragment, &r.record, cx));
@@ -1646,6 +1783,12 @@ fn derive_page_text(
                 }
                 return Some(m);
             }
+        }
+        // GBRA-231: an audience of several identities, for a member that judges the page policy through `PrivacyPolicy.audience`.
+        if audience
+            && let Some(m) = audience_page_policy(&text, cur2, s, caller_readers_rec, open, cx)
+        {
+            return Some(m);
         }
         if !caller_readers && !no_readers {
             return None;
@@ -1771,6 +1914,7 @@ fn derive_fact(
     exclude_private: bool,
     fragment: FactFragment,
     caller_readers: bool,
+    audience: bool,
 ) -> Derived {
     if !exclude_private {
         return Derived::None;
@@ -1804,6 +1948,12 @@ fn derive_fact(
                 }
                 return Some(m);
             }
+        }
+        // GBRA-231: an audience of several identities, for a member that judges the fact policy through `PrivacyPolicy.audience`.
+        if audience
+            && let Some(m) = audience_fact_policy(&text, cur2, s, readers, open, cx, &forms)
+        {
+            return Some(m);
         }
         if !caller_readers {
             return None;
@@ -2991,19 +3141,31 @@ pub fn derive(ctx: &AccessContext) -> Derived {
             caller_readers,
             no_readers,
             rendered_in,
+            audience,
         } => derive_page_text(
             cur,
             s,
             *fragment,
-            *caller_readers,
-            *no_readers,
+            PageTextOpts {
+                caller_readers: *caller_readers,
+                no_readers: *no_readers,
+                audience: *audience,
+            },
             rendered_in.as_deref(),
         ),
         DeriveRequest::Fact {
             exclude_private,
             fragment,
             caller_readers,
-        } => derive_fact(cur, s, *exclude_private, *fragment, *caller_readers),
+            audience,
+        } => derive_fact(
+            cur,
+            s,
+            *exclude_private,
+            *fragment,
+            *caller_readers,
+            *audience,
+        ),
         DeriveRequest::FloorPolicy {} => derive_floor_policy(cur, s),
         DeriveRequest::MemberRead {
             owner,
