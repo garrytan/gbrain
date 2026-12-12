@@ -31,8 +31,8 @@ import { spendBasis, type JobSpendContext, type SpendAuthorization } from './spe
 
 export * from './spend-record.ts';
 
-/** Pre-upgrade rows of these producers get a `legacy_default` record when a worker claims them. */
-export const LEGACY_SPEND_KEY_PREFIXES = { subagent: ['book-mirror:'], enrich: ['enrich:', 'cli:enrich:'] } as const;
+/** `LEGACY_SPEND_KEY_PREFIXES` and the claim's SET items live with the claim statement (engine-sql/jobs.ts). */
+export { LEGACY_SPEND_KEY_PREFIXES, legacyDefaultClaimSetSql } from '../engine-sql/jobs.ts';
 
 /** A queued spend-authorized row waiting longer than this while workers run is flagged by doctor. */
 export const FENCED_ROW_WAIT_MS = 10 * 60 * 1000;
@@ -61,25 +61,6 @@ export function jobSpendAuthorization(
     return { ...base, cap_usd: null, uncapped: true, cap_source: ('uncapped' in auth ? null : auth.cap_source) ?? 'user', via: auth.via };
   }
   return { ...base, cap_usd: auth.cap_usd, cap_source: auth.cap_source ?? 'default', via: auth.via };
-}
-
-/**
- * The claim UPDATE's SET items: the per-acquisition fence token, and the
- * `legacy_default` record for a NULL row of a consent-gated producer
- * (`$groupParam` is a fresh uuid per claim, `$capParam` the default cap).
- */
-export function legacyDefaultClaimSetSql(groupParam: string, capParam: string): string {
-  const legacy = Object.entries(LEGACY_SPEND_KEY_PREFIXES)
-    .map(([name, prefixes]) => `(name = '${name}' AND (${prefixes.map(p => `idempotency_key LIKE '${p}%'`).join(' OR ')}))`)
-    .join(' OR ');
-  return `spend_claim_token = claim_generation + 1,
-        spend_authorization = CASE WHEN spend_authorization IS NULL AND (${legacy}) THEN jsonb_build_object(
-          'version', 1, 'kind', 'legacy_default', 'group_id', ${groupParam}::text,
-          'cap_usd', CASE WHEN name = 'enrich' AND jsonb_typeof(data->'maxCostUsd') = 'number'
-                          THEN CASE WHEN (data->>'maxCostUsd')::numeric > 0 THEN data->'maxCostUsd' ELSE to_jsonb(${capParam}::numeric) END
-                          ELSE to_jsonb(${capParam}::numeric) END,
-          'cap_source', 'default', 'command', CASE WHEN name = 'enrich' THEN 'enrich' ELSE 'book-mirror' END,
-          'authorized_at', to_jsonb(to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) ELSE spend_authorization END`;
 }
 
 /** Fresh claim parameters for `legacyDefaultClaimSetSql`. */

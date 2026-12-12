@@ -831,6 +831,16 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     insertCanonicalTimelineRows(pageId: number, rows: readonly timelineImpl.CanonicalTimelineRow[]) { return timelineImpl.insertCanonicalTimelineRows(this.engineSql, pageId, rows); }
     admitJob(spec: jobsAdmission.AdmitJobSpec, policy: jobsAdmission.AdmitJobPolicy) { return this.transaction(tx => jobsAdmission.admitJob(tx, spec, policy)); }
     listUnreviewedJobs() { return jobsQueue.listUnreviewedJobs(this); }
+    promoteDelayedJobs() { return jobsQueue.promoteDelayedJobs(this); }
+    hasOverdueWatchdogSuspect(queue: string, names: readonly string[], waitMs: number) { return jobsQueue.hasOverdueWatchdogSuspect(this, queue, names, waitMs); }
+    deleteTerminalJob(id: number) { return jobsQueue.deleteTerminalJob(this, id); }
+    getJob(id: number) { return jobsAdmission.getJob(this, id); }
+    claimNextJob(spec: jobsAdmission.ClaimJobSpec) { return jobsAdmission.claimNextJob(this, spec); }
+    renewJobLease(id: number, lockToken: string, lockDurationMs: number, opts?: { signal?: AbortSignal }) { return jobsAdmission.renewJobLease(this, id, lockToken, lockDurationMs, opts); }
+    completeJob(id: number, lockToken: string, result?: Record<string, unknown>) { return this.transaction(tx => jobsAdmission.completeJob(tx, id, lockToken, result)); }
+    failJob(id: number, lockToken: string, errorText: string, newStatus: 'delayed' | 'failed' | 'dead', backoffMs?: number, result?: Record<string, unknown>) {
+      return this.transaction(tx => jobsAdmission.failJob(tx, id, lockToken, errorText, newStatus, backoffMs, result));
+    }
     listSourceIds() { return sourcesImpl.listSourceIds(unscopedExecutor(this.engineSql, 'sources: get_backlinks read it unscoped through executeRaw')); }
     isSourceClaimed(sourceId: string) { return sourcesImpl.isSourceClaimed(unscopedExecutor(this.engineSql, 'sources: sync-authority read the claim unscoped through executeRaw'), sourceId); }
     listQuarantinedSlugs(sourceId: string) { return sourcesImpl.listQuarantinedSlugs(unscopedExecutor(this.engineSql, 'sources: the link and timeline walk read quarantined slugs unscoped through executeRaw'), sourceId); }

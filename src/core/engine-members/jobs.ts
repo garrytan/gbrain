@@ -1,5 +1,5 @@
 import type {OauthClientInsert,OauthClientPatch,OauthClientPatchGuard,OauthClientPatched} from '../engine-sql/oauth-clients.ts';
-import type { AdmitJobPolicy, AdmitJobResult, AdmitJobSpec } from '../engine-sql/jobs.ts';
+import type { AdmitJobPolicy, AdmitJobResult, AdmitJobSpec, ClaimJobSpec, JobRow } from '../engine-sql/jobs.ts';
 import type * as JobsWake from '../engine-sql/jobs-wake.ts';
 
 import type { OauthClientRow } from '../engine-sql/oauth-clients.ts';
@@ -16,6 +16,23 @@ export interface JobsMembers {
   // Minion queue statements beyond admission (engine-sql/jobs-queue.ts). The queue keeps the policy around them.
   /** Live jobs whose authority is not exactly the application authority, by id (the claim gate's review read). */
   listUnreviewedJobs(): Promise<Array<{ id: number; submission_authority: unknown }>>;
+  /** Every `delayed` job whose delay has passed, moved back to `waiting`; the promoted rows. */
+  promoteDelayedJobs(): Promise<JobRow[]>;
+  /** Whether a waiting job of `names` in `queue` carries the watchdog mark and was requeued at least `waitMs` ago. */
+  hasOverdueWatchdogSuspect(queue: string, names: readonly string[], waitMs: number): Promise<boolean>;
+  /** Deletes a job in a terminal status; false when it is live or gone. */
+  deleteTerminalJob(id: number): Promise<boolean>;
+  // The worker's job lifecycle (engine-sql/jobs.ts). Rows come back raw; the queue maps them with `rowToMinionJob`.
+  /** One job by id, or null. */
+  getJob(id: number): Promise<JobRow | null>;
+  /** Claims the next waiting job (priority, then age; two claimers never take one row); null when nothing is claimable. */
+  claimNextJob(spec: ClaimJobSpec): Promise<JobRow | null>;
+  /** Extends the lease of an active job this token still holds; false when the claim moved on. */
+  renewJobLease(id: number, lockToken: string, lockDurationMs: number, opts?: { signal?: AbortSignal }): Promise<boolean>;
+  /** Completes an active job this token holds, with the parent bookkeeping, in one transaction; null on a stale token. */
+  completeJob(id: number, lockToken: string, result?: Record<string, unknown>): Promise<JobRow | null>;
+  /** Fails (or delays) an active job this token holds, with the parent policy, in one transaction; null on a stale token. */
+  failJob(id: number, lockToken: string, errorText: string, newStatus: 'delayed' | 'failed' | 'dead', backoffMs?: number, result?: Record<string, unknown>): Promise<JobRow | null>;
   /** One `access_tokens` row at grant revision 1; its generated id. A repeated token hash is a constraint error (23505). */
   insertAccessToken(row: AccessTokenInsert): Promise<{ id: string }>;
   insertOauthClient(row: OauthClientInsert): Promise<void>;

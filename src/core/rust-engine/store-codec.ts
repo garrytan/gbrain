@@ -136,6 +136,14 @@ export function requestRow<R extends object>(row: unknown): R | null {
   return row === null || row === undefined ? null : withDates(row as R, REQUEST_DATES);
 }
 
+/** The `timestamptz` columns of `minion_jobs`. */
+const JOB_DATES = ['lock_until', 'delay_until', 'timeout_at', 'private_queue_lease_until', 'created_at', 'started_at', 'finished_at', 'updated_at'];
+
+/** A stored `minion_jobs` row as PGLite returns it: the timestamps as Dates, every other column as stored. */
+export function minionJobRow<R extends object>(row: R): R {
+  return withDates(row, JOB_DATES);
+}
+
 /** A stored topology change row as PGLite returns it: created_at and updated_at as Dates. */
 export function topologyRow<R extends object>(row: unknown): R | null {
   return row === null || row === undefined ? null : withDates(row as R, ['created_at', 'updated_at']);

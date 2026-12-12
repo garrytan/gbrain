@@ -1,11 +1,45 @@
 /**
- * Minion queue members beyond admission (engine-sql/jobs-queue.ts): the claim gate's review read, the sweeps and the
- * worker loop's writes, served from the store's `minion_jobs` rows (rust/docs/store/jobs.md). Timestamps cross the
- * binding as ISO strings and come back as `Date`s, as PGLite returns them.
+ * Minion queue members beyond admission (engine-sql/jobs-queue.ts and the lifecycle in engine-sql/jobs.ts): the claim
+ * gate's review read, delayed promotion, the worker's read, claim, renewal, completion and failure, and the delete of a
+ * finished job, served from the store's `minion_jobs` rows (rust/docs/store/jobs.md). Timestamps cross the binding as
+ * ISO strings and come back as `Date`s, as PGLite returns them.
  */
+import type { ClaimJobSpec, JobRow } from '../../engine-sql/jobs.ts';
+import { WATCHDOG_SUSPECT_MARK } from '../../minions/watchdog-attribution.ts';
 import { storeCall, type StoreMember } from './common.ts';
+import { minionJobRow } from '../store-codec.ts';
 
+const jobRow = (row: JobRow | null | undefined): JobRow | null => (row ? minionJobRow(row) : null);
 const call = <T>(member: string, run: () => Promise<T>): Promise<T> => storeCall({ member }, run);
 
 export const listUnreviewedJobs: StoreMember<[], Array<{ id: number; submission_authority: unknown }>> = (brain) =>
   call('listUnreviewedJobs', () => brain.listUnreviewedJobs());
+
+export const promoteDelayedJobs: StoreMember<[], JobRow[]> = async (brain) =>
+  (await call<JobRow[]>('promoteDelayedJobs', () => brain.promoteDelayedJobs())).map(r => jobRow(r)!);
+
+export const hasOverdueWatchdogSuspect: StoreMember<[queue: string, names: readonly string[], waitMs: number], boolean> = async (brain, queue, names, waitMs) => {
+  if (names.length === 0) return false;
+  return call('hasOverdueWatchdogSuspect', () => brain.hasOverdueWatchdogSuspect({ queue, names: [...names], mark: WATCHDOG_SUSPECT_MARK, waitMs }));
+};
+
+export const deleteTerminalJob: StoreMember<[id: number], boolean> = (brain, id) => call('deleteTerminalJob', () => brain.deleteTerminalJob(id));
+
+export const getJob: StoreMember<[id: number], JobRow | null> = async (brain, id) => jobRow(await call('getJob', () => brain.getJob(id)));
+
+/** The store marks nothing itself: the adapter names the watchdog mark the SQL claim binds. */
+export const claimNextJob: StoreMember<[spec: ClaimJobSpec], JobRow | null> = async (brain, spec) => {
+  if (spec.names.length === 0) return null;
+  return jobRow(await call('claimNextJob', () => brain.claimNextJob({ ...spec, suspectMark: WATCHDOG_SUSPECT_MARK })));
+};
+
+/** The store's write is not interrupted, as a renewal already sent to the database is not; a signal is ignored. */
+export const renewJobLease: StoreMember<[id: number, lockToken: string, lockDurationMs: number, opts?: { signal?: AbortSignal }], boolean> =
+  (brain, id, lockToken, lockDurationMs) => call('renewJobLease', () => brain.renewJobLease(id, lockToken, lockDurationMs));
+
+export const completeJob: StoreMember<[id: number, lockToken: string, result?: Record<string, unknown>], JobRow | null> =
+  async (brain, id, lockToken, result) => jobRow(await call('completeJob', () => brain.completeJob(id, lockToken, result ?? null)));
+
+export const failJob: StoreMember<[id: number, lockToken: string, errorText: string, newStatus: 'delayed' | 'failed' | 'dead', backoffMs?: number, result?: Record<string, unknown>], JobRow | null> =
+  async (brain, id, lockToken, errorText, newStatus, backoffMs, result) =>
+    jobRow(await call('failJob', () => brain.failJob(id, lockToken, errorText, newStatus, backoffMs ?? null, result ?? null)));

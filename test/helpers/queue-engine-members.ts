@@ -1,16 +1,21 @@
 /**
- * The queue engine members (engine-sql/jobs-queue.ts) and queue-health reads (engine-sql/jobs-health.ts) for a
+ * The queue engine members (engine-sql/jobs-queue.ts, the lifecycle in engine-sql/jobs.ts) and queue-health reads (engine-sql/jobs-health.ts) for a
  * hand-built fake engine.
  *
  * Hermetic queue, worker, doctor and supervisor tests script a fake `executeRaw`. Since these statements moved into
- * engine members, the queue and the checks call `engine.listUnreviewedJobs()`, `engine.readQueueHealthSignals()` and the
- * rest; this adds each member the fake does not define, running the shared statement on the fake itself, as PGLite and
+ * engine members, the queue and the checks call `engine.listUnreviewedJobs()`, `engine.claimNextJob()`,
+ * `engine.readQueueHealthSignals()` and the rest; this adds each member the fake does not define, running the shared statement on the fake itself, as PGLite and
  * Postgres do, so the fake still sees the same SQL text.
  */
 import * as jobsQueue from '../../src/core/engine-sql/jobs-queue.ts';
+import * as jobs from '../../src/core/engine-sql/jobs.ts';
 import * as jobsHealth from '../../src/core/engine-sql/jobs-health.ts';
 
-const QUEUE_MEMBERS = ['listUnreviewedJobs'] as const satisfies ReadonlyArray<keyof typeof jobsQueue>;
+const QUEUE_MEMBERS = ['listUnreviewedJobs', 'promoteDelayedJobs', 'hasOverdueWatchdogSuspect', 'deleteTerminalJob'] as const satisfies ReadonlyArray<keyof typeof jobsQueue>;
+
+/** The worker's job lifecycle (engine-sql/jobs.ts); completion and failure run in the fake's transaction when it has one. */
+const LIFECYCLE_MEMBERS = ['getJob', 'claimNextJob', 'renewJobLease'] as const satisfies ReadonlyArray<keyof typeof jobs>;
+const TRANSACTION_MEMBERS = ['completeJob', 'failJob'] as const satisfies ReadonlyArray<keyof typeof jobs>;
 
 const HEALTH_MEMBERS = [
   'readQueueHealthSignals', 'listWaitingByQueue', 'readQueueDivergence', 'listQueueWedgeCounts', 'listPrivateQueueHealth',
@@ -24,6 +29,19 @@ export function withQueueMembers<T extends object>(fake: T): T {
     if (name in target) continue;
     const member = jobsQueue[name] as (tx: unknown, ...args: unknown[]) => unknown;
     target[name] = (...args: unknown[]) => member(fake, ...args);
+  }
+  for (const name of LIFECYCLE_MEMBERS) {
+    if (name in target) continue;
+    const member = jobs[name] as (tx: unknown, ...args: unknown[]) => unknown;
+    target[name] = (...args: unknown[]) => member(fake, ...args);
+  }
+  for (const name of TRANSACTION_MEMBERS) {
+    if (name in target) continue;
+    const member = jobs[name] as (tx: unknown, ...args: unknown[]) => unknown;
+    const transaction = target.transaction as ((run: (tx: unknown) => unknown) => unknown) | undefined;
+    target[name] = (...args: unknown[]) => (typeof transaction === 'function'
+      ? transaction.call(fake, (tx: unknown) => member(tx, ...args))
+      : member(fake, ...args));
   }
   for (const name of HEALTH_MEMBERS) {
     if (name in target) continue;

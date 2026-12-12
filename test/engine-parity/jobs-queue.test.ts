@@ -20,14 +20,17 @@
  */
 import { afterAll, describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { AdmitJobPolicy, AdmitJobSpec, JobInsertValues, JobRow } from '../../src/core/engine-sql/jobs.ts';
+import type { AdmitJobPolicy, AdmitJobSpec, ClaimJobSpec, JobInsertValues, JobRow } from '../../src/core/engine-sql/jobs.ts';
 import { APPLICATION_AUTHORITY, coalesceDecision, parseSubmissionAuthority, type SubmissionAuthority } from '../../src/core/minions/submission-authority.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
-const MEMBERS = ['listUnreviewedJobs'] as const;
+const MEMBERS = [
+  'listUnreviewedJobs', 'promoteDelayedJobs', 'hasOverdueWatchdogSuspect', 'deleteTerminalJob', 'getJob', 'claimNextJob', 'renewJobLease',
+  'completeJob', 'failJob',
+] as const;
 
 /** The engine, with each member call recorded as reached on success and a typed refusal turned into a failure (transactions included). */
 function strict(engine: BrainEngine, backend: string): BrainEngine {
@@ -98,7 +101,8 @@ function rowView(base: number) {
       id: rel(r.id), name: r.name, queue: r.queue, status: r.status, priority: r.priority, data: r.data, depth: r.depth,
       parent_job_id: rel(r.parent_job_id), on_child_fail: r.on_child_fail, max_children: r.max_children,
       attempts_made: r.attempts_made, attempts_started: Number(r.attempts_started), stalled_counter: r.stalled_counter,
-      max_stalled: r.max_stalled, claim_generation: Number(r.claim_generation), lock_token: r.lock_token,
+      max_stalled: r.max_stalled, claim_generation: Number(r.claim_generation),
+      spend_claim_token: r.spend_claim_token == null ? null : Number(r.spend_claim_token), lock_token: r.lock_token,
       lock_duration_ms: r.lock_duration_ms, timeout_ms: r.timeout_ms, error_text: r.error_text, stacktrace: r.stacktrace,
       result: r.result, idempotency_key: r.idempotency_key, submission_authority: r.submission_authority,
       remove_on_complete: r.remove_on_complete, remove_on_fail: r.remove_on_fail,
@@ -106,6 +110,24 @@ function rowView(base: number) {
     };
   };
 }
+
+function claimSpec(token: string, extra: Partial<ClaimJobSpec> = {}): ClaimJobSpec {
+  return {
+    lockToken: token, lockDurationMs: 30_000, queue: 'default', names: ['work'], handlerTimeouts: {},
+    handlerLockDurations: {}, legacySpend: { groupId: '00000000-0000-4000-8000-000000000001', capUsd: 5 }, ...extra,
+  };
+}
+
+/** The legacy spend record a claim stamps, minus its clock reading. */
+function spendView(raw: unknown) {
+  const value = typeof raw === 'string' ? JSON.parse(raw) as Record<string, unknown> : raw as Record<string, unknown> | null;
+  if (!value) return null;
+  const { authorized_at, ...rest } = value;
+  return { ...rest, authorized_at: typeof authorized_at === 'string' };
+}
+
+const PAST = '2000-01-01T00:00:00.000Z';
+const FUTURE = '2099-01-01T00:00:00.000Z';
 
 describe('engine parity: minion queue members', () => {
   parityTest('listUnreviewedJobs returns the live jobs whose authority is not the application authority, by id',
@@ -119,5 +141,174 @@ describe('engine parity: minion queue members', () => {
       const rows = await engine.listUnreviewedJobs();
       expect(rows.length).toBe(2);
       return { empty, rows: rows.map(r => ({ id: Number(r.id) - base, submission_authority: r.submission_authority })) };
+    });
+
+  parityTest('promoteDelayedJobs moves only the delayed jobs that are due back to waiting',
+    { methods: ['admitJob', 'promoteDelayedJobs', 'getJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const due = await add(engine, 'work', { status: 'delayed', delay_until: PAST });
+      const later = await add(engine, 'work', { status: 'delayed', delay_until: FUTURE });
+      const waiting = await add(engine, 'work');
+      const view = rowView(due);
+      const promoted = (await engine.promoteDelayedJobs()).map(view);
+      const again = await engine.promoteDelayedJobs();
+      return { promoted, again, due: view(await engine.getJob(due)), later: view(await engine.getJob(later)), waiting: view(await engine.getJob(waiting)) };
+    });
+
+  parityTest('hasOverdueWatchdogSuspect is false for unmarked waiting jobs and for no names',
+    { methods: ['admitJob', 'hasOverdueWatchdogSuspect'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      await add(engine, 'work');
+      return {
+        unmarked: await engine.hasOverdueWatchdogSuspect('default', ['work'], 0),
+        noNames: await engine.hasOverdueWatchdogSuspect('default', [], 0),
+        otherQueue: await engine.hasOverdueWatchdogSuspect('side', ['work'], 0),
+      };
+    });
+
+  parityTest('deleteTerminalJob deletes a finished job and keeps a live one',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'deleteTerminalJob', 'getJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const done = await add(engine, 'work');
+      const live = await add(engine, 'work');
+      await engine.claimNextJob(claimSpec('w1:a'));
+      await engine.completeJob(done, 'w1:a');
+      return {
+        live: await engine.deleteTerminalJob(live), done: await engine.deleteTerminalJob(done), again: await engine.deleteTerminalJob(done),
+        missing: await engine.deleteTerminalJob(done + 1000), liveAfter: (await engine.getJob(live))?.status ?? null, doneAfter: await engine.getJob(done),
+      };
+    });
+
+  parityTest('getJob reads one row by id and null for a missing id', { methods: ['admitJob', 'getJob'] }, async (raw, backend) => {
+    const engine = strict(raw, backend);
+    const id = await add(engine, 'work', { data: { a: [1, 'two', { three: true }] } });
+    return { row: rowView(id)(await engine.getJob(id)), missing: await engine.getJob(id + 1000) };
+  });
+
+  parityTest('claimNextJob takes the highest priority, then the oldest, of the named jobs and stamps the claim',
+    { methods: ['admitJob', 'claimNextJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const low = await add(engine, 'work', { priority: 5 });
+      await add(engine, 'work', { priority: 1 });
+      await add(engine, 'work', { priority: 1 });
+      await add(engine, 'skip', { priority: 0 });
+      await add(engine, 'work', { priority: 0, queue: 'side' });
+      const view = rowView(low);
+      const order: unknown[] = [];
+      for (let i = 0; i < 4; i++) order.push(view(await engine.claimNextJob(claimSpec(`w${i}:a`))));
+      return {
+        order, unnamed: await engine.claimNextJob(claimSpec('w9:a', { names: [] })),
+        excluded: await engine.claimNextJob(claimSpec('w9:a', { names: ['skip'], excludeNames: ['skip'] })),
+        unsuspected: view(await engine.claimNextJob(claimSpec('w9:a', { names: ['skip'], excludeWatchdogSuspects: true, suspectWaitMs: 60_000 }))),
+      };
+    });
+
+  parityTest('claimNextJob resolves the lease and timeout from the row, then the handler maps, and stamps the legacy spend fence',
+    { methods: ['admitJob', 'claimNextJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const base = await add(engine, 'work', { lock_duration_ms: 6_000, timeout_ms: 9_000 });
+      await add(engine, 'mapped');
+      await add(engine, 'short');
+      await add(engine, 'plain');
+      await add(engine, 'enrich', { idempotency_key: 'enrich:page-a', data: { maxCostUsd: 2 } });
+      await add(engine, 'subagent', { idempotency_key: 'book-mirror:b' });
+      await add(engine, 'subagent', { idempotency_key: 'other:c' });
+      const view = rowView(base);
+      const take = async (name: string) => {
+        const row = await engine.claimNextJob(claimSpec('w1:a', { names: [name], handlerTimeouts: { mapped: 7_000 }, handlerLockDurations: { mapped: 999_999_999, short: 1_000 } }));
+        return { row: view(row), spend: spendView(row?.spend_authorization) };
+      };
+      return { row: await take('work'), mapped: await take('mapped'), short: await take('short'), plain: await take('plain'), enrich: await take('enrich'), mirror: await take('subagent'), unrelated: await take('subagent') };
+    });
+
+  parityTest('renewJobLease renews only an active job its token holds',
+    { methods: ['admitJob', 'claimNextJob', 'renewJobLease', 'completeJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const id = await add(engine, 'work');
+      const waiting = await engine.renewJobLease(id, 'w1:a', 30_000);
+      await engine.claimNextJob(claimSpec('w1:a'));
+      const holder = await engine.renewJobLease(id, 'w1:a', 30_000);
+      const stranger = await engine.renewJobLease(id, 'w2:a', 30_000);
+      const missing = await engine.renewJobLease(id + 1000, 'w1:a', 30_000);
+      await engine.completeJob(id, 'w1:a');
+      const finished = await engine.renewJobLease(id, 'w1:a', 30_000);
+      return { waiting, holder, stranger, missing, finished };
+    });
+
+  parityTest('completeJob finishes a held job, wakes the parent after its last child, and deletes a remove_on_complete row',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'getJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const parent = await add(engine, 'parent');
+      const view = rowView(parent);
+      const a = await add(engine, 'work', { parent_job_id: parent });
+      const b = await add(engine, 'work', { parent_job_id: parent, remove_on_complete: true });
+      await engine.claimNextJob(claimSpec('w1:a'));
+      await engine.claimNextJob(claimSpec('w2:a'));
+      const stale = await engine.completeJob(a, 'w9:a');
+      const first = await engine.completeJob(a, 'w1:a', { ok: 1 });
+      const between = view(await engine.getJob(parent));
+      const second = await engine.completeJob(b, 'w2:a');
+      const twice = await engine.completeJob(a, 'w1:a');
+      return { stale: view(stale), first: view(first), between, second: view(second), twice, removed: await engine.getJob(b), parent: view(await engine.getJob(parent)) };
+    });
+
+  parityTest('failJob retries delayed, fails or kills a held job and applies on_child_fail to the parent',
+    { methods: ['admitJob', 'claimNextJob', 'failJob', 'getJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const p1 = await add(engine, 'parent');
+      const view = rowView(p1);
+      const failing = await add(engine, 'work', { parent_job_id: p1, on_child_fail: 'fail_parent' });
+      const p2 = await add(engine, 'parent');
+      const removing = await add(engine, 'work', { parent_job_id: p2, on_child_fail: 'remove_dep' });
+      const p3 = await add(engine, 'parent');
+      const ignoring = await add(engine, 'work', { parent_job_id: p3, on_child_fail: 'ignore', remove_on_fail: true });
+      const retrying = await add(engine, 'work');
+      for (const w of ['w1', 'w2', 'w3', 'w4']) await engine.claimNextJob(claimSpec(`${w}:a`));
+      const stale = await engine.failJob(failing, 'w9:a', 'boom', 'failed');
+      const failed = await engine.failJob(failing, 'w1:a', 'boom', 'failed', undefined, { partial: true });
+      const removed = await engine.failJob(removing, 'w2:a', 'gone', 'dead');
+      const ignored = await engine.failJob(ignoring, 'w3:a', 'meh', 'failed');
+      const delayed = await engine.failJob(retrying, 'w4:a', 'later', 'delayed', 60_000);
+      const p1Row = await engine.getJob(p1);
+      return {
+        stale: view(stale), failed: view(failed), removed: view(removed), ignored: view(ignored), delayed: view(delayed),
+        p1: { ...view(p1Row), error_text: null }, p1Error: p1Row?.error_text === `child job ${failing} failed: boom`,
+        p2: view(await engine.getJob(p2)), removingAfter: view(await engine.getJob(removing)),
+        p3: view(await engine.getJob(p3)), ignoringAfter: await engine.getJob(ignoring),
+      };
+    });
+
+  parityTest('claimNextJob from eight workers at once, while jobs keep arriving, hands each job to exactly one worker',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'getJob'] }, async (raw, backend) => {
+      // The engines serialize this differently (row locks with SKIP LOCKED, one writer, or optimistic commits that
+      // rerun on a conflict); what must match is the outcome: no job claimed twice, none lost, one claim each.
+      const engine = strict(raw, backend);
+      const base = await add(engine, 'work');
+      for (let i = 1; i < 24; i++) await add(engine, 'work', { priority: i % 3 });
+      const total = 32;
+      const claimed: number[] = [];
+      const refusedCompletes: number[] = [];
+      let idlePolls = 0;
+      const submitter = (async () => { for (let i = 0; i < total - 24; i++) await add(engine, 'work', { priority: i % 2 }); })();
+      const worker = async (w: number) => {
+        while (claimed.length < total && idlePolls < 5_000) {
+          const row = await engine.claimNextJob(claimSpec(`w${w}:a`));
+          if (!row) { idlePolls++; await Bun.sleep(1); continue; }
+          const id = Number(row.id);
+          claimed.push(id - base);
+          if (!(await engine.completeJob(id, `w${w}:a`))) refusedCompletes.push(id - base);
+        }
+      };
+      await Promise.all([submitter, ...Array.from({ length: 8 }, (_, w) => worker(w))]);
+      const rows = await Promise.all(Array.from({ length: total }, (_, i) => engine.getJob(base + i)));
+      const tally = (list: unknown[]) => Object.fromEntries([...new Set(list.map(String))].sort().map(v => [v, list.filter(x => String(x) === v).length]));
+      return {
+        claimed: [...claimed].sort((a, b) => a - b),
+        twice: claimed.length - new Set(claimed).size,
+        refusedCompletes,
+        status: tally(rows.map(r => r?.status)),
+        claimGeneration: tally(rows.map(r => Number(r?.claim_generation))),
+        attemptsStarted: tally(rows.map(r => Number(r?.attempts_started))),
+      };
     });
 });

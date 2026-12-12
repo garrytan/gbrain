@@ -1,14 +1,17 @@
 /**
- * Minion job admission: the `minion_jobs` submission statements, SQL once for every engine.
+ * Minion jobs: the `minion_jobs` submission and lifecycle statements (admit, read, claim, renew, complete, fail), SQL
+ * once for every engine.
  *
- * `MinionQueue.add` (minions/queue.ts) keeps the policy that runs before and after the statements: validation, the
- * admission policy lookup, the parameter hash, the coalesce audit flush and spend adoption. The statements, and the
- * order they run in inside the transaction, live here, so a store that is not SQL can serve the same member.
+ * `MinionQueue` (minions/queue.ts) keeps the policy that runs before and after the statements: validation, the
+ * admission policy lookup, the parameter hash, the unreviewed-job gate, stale-plan retries, the coalesce audit flush
+ * and spend adoption. The statements, and the order they run in inside each transaction, live here, so a store that is
+ * not SQL can serve the same members.
  * Rows come back raw; the queue maps them with `rowToMinionJob`.
  */
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 import { QueueQuotaExceededError } from '../minions/admission.ts';
+import { WATCHDOG_SUSPECT_MARK, markedJobSql, unmarkedJobSql } from '../minions/watchdog-attribution.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 export type JobRow = Record<string, unknown>;
@@ -277,4 +280,240 @@ export async function admitJobInTransaction(engine: BrainEngine, spec: AdmitJobS
       return await tx.admitJob(spec, policy);
     }
   });
+}
+
+// ---------------------------------------------------------------- the worker's job lifecycle
+
+type Direct = Pick<BrainEngine, 'executeRawDirect'>;
+
+/** One job by id, or null. */
+export async function getJob(tx: Raw, id: number): Promise<JobRow | null> {
+  const rows = await tx.executeRaw<JobRow>('SELECT * FROM minion_jobs WHERE id = $1', [id]);
+  return rows[0] ?? null;
+}
+
+/** Pre-upgrade rows of these producers get a `legacy_default` spend record when a worker claims them. */
+export const LEGACY_SPEND_KEY_PREFIXES = { subagent: ['book-mirror:'], enrich: ['enrich:', 'cli:enrich:'] } as const;
+
+/**
+ * The claim UPDATE's SET items: the per-acquisition fence token, and the `legacy_default` record for a NULL row of a
+ * consent-gated producer (`$groupParam` is a fresh uuid per claim, `$capParam` the default cap).
+ */
+export function legacyDefaultClaimSetSql(groupParam: string, capParam: string): string {
+  const legacy = Object.entries(LEGACY_SPEND_KEY_PREFIXES)
+    .map(([name, prefixes]) => `(name = '${name}' AND (${prefixes.map(p => `idempotency_key LIKE '${p}%'`).join(' OR ')}))`)
+    .join(' OR ');
+  return `spend_claim_token = claim_generation + 1,
+        spend_authorization = CASE WHEN spend_authorization IS NULL AND (${legacy}) THEN jsonb_build_object(
+          'version', 1, 'kind', 'legacy_default', 'group_id', ${groupParam}::text,
+          'cap_usd', CASE WHEN name = 'enrich' AND jsonb_typeof(data->'maxCostUsd') = 'number'
+                          THEN CASE WHEN (data->>'maxCostUsd')::numeric > 0 THEN data->'maxCostUsd' ELSE to_jsonb(${capParam}::numeric) END
+                          ELSE to_jsonb(${capParam}::numeric) END,
+          'cap_source', 'default', 'command', CASE WHEN name = 'enrich' THEN 'enrich' ELSE 'book-mirror' END,
+          'authorized_at', to_jsonb(to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) ELSE spend_authorization END`;
+}
+
+/** SQL true for a job with the watchdog mark (`mark`) whose last requeue is at least `waitMs` milliseconds old (GST-2529). */
+export function overdueSuspectSql(mark: string, waitMs: string): string {
+  return `(${markedJobSql(mark)} AND updated_at <= now() - (${waitMs}::double precision * interval '1 millisecond'))`;
+}
+
+/** What `claimNextJob` claims, and the defaults it stamps. */
+export interface ClaimJobSpec {
+  lockToken: string;
+  /** The worker's lease, used when neither the row nor the handler map names one (not clamped: operator-configured). */
+  lockDurationMs: number;
+  queue: string;
+  names: readonly string[];
+  /** Skip these job names (the worker's long-job lane reservation). */
+  excludeNames?: readonly string[] | null;
+  /** Skip jobs carrying the watchdog mark (a worker with other jobs in flight). */
+  excludeWatchdogSuspects?: boolean;
+  /** A marked job requeued at least this long ago leads the order, or blocks a busy worker's claim. */
+  suspectWaitMs?: number;
+  /** Handler default timeouts and leases by job name, bound as JSON objects. */
+  handlerTimeouts: Readonly<Record<string, number>>;
+  handlerLockDurations: Readonly<Record<string, number>>;
+  /** The `legacy_default` spend record's fresh group id and default cap. */
+  legacySpend: { groupId: string; capUsd: number };
+}
+
+/**
+ * Claims the next waiting job of `names` in `queue` (priority, then age; `FOR UPDATE SKIP LOCKED`, so two workers
+ * never take one row) on the direct session pool the renewal heartbeat also uses. The lease resolves row, then handler
+ * map, then the worker default, and is stamped onto the row; the stamp and `lock_until` clamp a row or map lease to
+ * [5s, 1h] in SQL, so a bypass-written row cannot grant a 24-day lease. Null when nothing is claimable.
+ */
+export async function claimNextJob(direct: Direct, spec: ClaimJobSpec): Promise<JobRow | null> {
+  if (spec.names.length === 0) return null;
+  const excludeNames = spec.excludeNames?.length ? spec.excludeNames : null;
+  const params: unknown[] = [spec.lockToken, spec.lockDurationMs, spec.queue, spec.names, spec.handlerTimeouts, spec.handlerLockDurations,
+    spec.legacySpend.groupId, spec.legacySpend.capUsd];
+  const param = (value: unknown) => `$${params.push(value)}`;
+  const mark = spec.excludeWatchdogSuspects || spec.suspectWaitMs !== undefined ? param(WATCHDOG_SUSPECT_MARK) : '';
+  const overdue = spec.suspectWaitMs === undefined ? null : overdueSuspectSql(mark, param(spec.suspectWaitMs));
+  const suspects = !spec.excludeWatchdogSuspects ? '' : ` AND ${unmarkedJobSql(mark)}${overdue ? ` AND NOT EXISTS (SELECT 1 FROM minion_jobs s WHERE s.queue = $3
+           AND s.status = 'waiting' AND s.submission_authority IS NOT NULL AND s.name = ANY($4) AND ${overdue})` : ''}`;
+  const names = excludeNames ? ` AND NOT (name = ANY(${param(excludeNames)}))` : '';
+  const rows = await direct.executeRawDirect<JobRow>(
+    `UPDATE minion_jobs SET
+        status = 'active',
+        claim_generation = claim_generation + 1,
+        ${legacyDefaultClaimSetSql('$7', '$8')},
+        lock_token = $1,
+        lock_until = now() + ((CASE WHEN COALESCE(lock_duration_ms, ($6::jsonb ->> name)::int) IS NULL THEN $2
+                                    ELSE LEAST(GREATEST(COALESCE(lock_duration_ms, ($6::jsonb ->> name)::int), 5000), 3600000) END)::double precision * interval '1 millisecond'),
+        lock_duration_ms = CASE WHEN COALESCE(lock_duration_ms, ($6::jsonb ->> name)::int) IS NULL THEN NULL
+                                ELSE LEAST(GREATEST(COALESCE(lock_duration_ms, ($6::jsonb ->> name)::int), 5000), 3600000) END,
+        timeout_ms = COALESCE(timeout_ms, ($5::jsonb ->> name)::int),
+        timeout_at = CASE WHEN COALESCE(timeout_ms, ($5::jsonb ->> name)::int) IS NOT NULL
+                          THEN now() + (COALESCE(timeout_ms, ($5::jsonb ->> name)::int)::double precision * interval '1 millisecond')
+                          ELSE NULL END,
+        attempts_started = attempts_started + 1,
+        started_at = COALESCE(started_at, now()),
+        updated_at = now()
+       WHERE id = (
+         SELECT id FROM minion_jobs
+         WHERE queue = $3 AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY($4)${suspects}${names}
+         ORDER BY ${overdue && !spec.excludeWatchdogSuspects ? `${overdue} DESC, ` : ''}priority ASC, created_at ASC
+         FOR UPDATE SKIP LOCKED
+         LIMIT 1
+       )
+       RETURNING *`,
+    params,
+  );
+  return rows[0] ?? null;
+}
+
+/** Extends the lease of an active job this token still holds, on the direct pool; false when the claim moved on. */
+export async function renewJobLease(direct: Direct, id: number, lockToken: string, lockDurationMs: number, opts?: { signal?: AbortSignal }): Promise<boolean> {
+  const rows = await direct.executeRawDirect<JobRow>(
+    `UPDATE minion_jobs SET lock_until = now() + ($1::double precision * interval '1 millisecond'), updated_at = now()
+       WHERE id = $2 AND lock_token = $3 AND status = 'active'
+       RETURNING id`,
+    [lockDurationMs, id, lockToken],
+    opts
+  );
+  return rows.length > 0;
+}
+
+/** Posts `child_done` into a parent's inbox unless the parent is gone or finished. */
+const CHILD_DONE_SQL = `INSERT INTO minion_inbox (job_id, sender, payload)
+           SELECT $1, 'minions', $2::jsonb
+           WHERE EXISTS (
+             SELECT 1 FROM minion_jobs
+             WHERE id = $1 AND status NOT IN ('completed','failed','dead','cancelled')
+           )`;
+
+/** Flips a `waiting-children` parent to `waiting` once every child is in a terminal state. */
+const RESOLVE_PARENT_SQL = `UPDATE minion_jobs SET status = 'waiting', started_at = NULL, updated_at = now()
+           WHERE id = $1 AND status = 'waiting-children'
+             AND NOT EXISTS (
+               SELECT 1 FROM minion_jobs
+               WHERE parent_job_id = $1
+                 AND status NOT IN ('completed', 'failed', 'dead', 'cancelled')
+             )`;
+
+/** Locks the parent of job `id` (if any) before the child changes, so sibling completions serialize on the parent. */
+async function lockParentOf(tx: Raw, id: number): Promise<void> {
+  const peek = await tx.executeRaw<{ parent_job_id: number | null }>(
+    `SELECT parent_job_id FROM minion_jobs WHERE id = $1`,
+    [id]
+  );
+  const parentId = peek[0]?.parent_job_id ?? null;
+  if (parentId) {
+    await tx.executeRaw(
+      `SELECT id FROM minion_jobs WHERE id = $1 FOR UPDATE`,
+      [parentId]
+    );
+  }
+}
+
+/**
+ * Completes an active job this token holds, in the caller's transaction: stores the result, rolls its token counts up
+ * to a live parent, posts `child_done` to the parent's inbox, wakes a `waiting-children` parent whose children all
+ * finished, then deletes the row when `remove_on_complete`. Returns the completed row (before any delete), or null when
+ * the token is stale.
+ */
+export async function completeJob(tx: Raw, id: number, lockToken: string, result?: Record<string, unknown>): Promise<JobRow | null> {
+  await lockParentOf(tx, id);
+  const rows = await tx.executeRaw<JobRow>(
+    `UPDATE minion_jobs SET status = 'completed', result = $1::jsonb,
+          finished_at = now(), lock_token = NULL, lock_until = NULL, updated_at = now()
+         WHERE id = $2 AND status = 'active' AND lock_token = $3
+         RETURNING *`,
+    [result ?? null, id, lockToken]
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const parentId = row.parent_job_id ?? null;
+  if (parentId) {
+    const [input, output, cacheRead] = [row.tokens_input ?? 0, row.tokens_output ?? 0, row.tokens_cache_read ?? 0] as number[];
+    if (input > 0 || output > 0 || cacheRead > 0) {
+      await tx.executeRaw(
+        `UPDATE minion_jobs SET
+              tokens_input = tokens_input + $1,
+              tokens_output = tokens_output + $2,
+              tokens_cache_read = tokens_cache_read + $3,
+              updated_at = now()
+             WHERE id = $4 AND status NOT IN ('completed', 'failed', 'dead', 'cancelled')`,
+        [input, output, cacheRead, parentId]
+      );
+    }
+    const childDone = { type: 'child_done', child_id: row.id, job_name: row.name, result: result ?? null, outcome: 'complete' };
+    await tx.executeRaw(CHILD_DONE_SQL, [parentId, childDone]);
+    await tx.executeRaw(RESOLVE_PARENT_SQL, [parentId]);
+  }
+  if (row.remove_on_complete === true) await tx.executeRaw(`DELETE FROM minion_jobs WHERE id = $1`, [row.id]);
+  return row;
+}
+
+/**
+ * Fails an active job this token holds, in the caller's transaction: `delayed` (a retry after `backoffMs`), `failed` or
+ * `dead`, appending the error to its stack trace and keeping a handler `result`. A terminal failure posts `child_done`
+ * to the parent, then applies the job's `on_child_fail` (fail the parent, drop the dependency, or leave it), and deletes
+ * the row when `remove_on_fail`. Null when the token is stale.
+ */
+export async function failJob(
+  tx: Raw, id: number, lockToken: string, errorText: string, newStatus: 'delayed' | 'failed' | 'dead', backoffMs?: number, result?: Record<string, unknown>,
+): Promise<JobRow | null> {
+  await lockParentOf(tx, id);
+  const rows = await tx.executeRaw<JobRow>(
+    `UPDATE minion_jobs SET
+          status = $1, error_text = $2, attempts_made = attempts_made + 1,
+          stacktrace = COALESCE(stacktrace, '[]'::jsonb) || to_jsonb($3::text),
+          delay_until = CASE WHEN $1 = 'delayed' THEN now() + ($4::double precision * interval '1 millisecond') ELSE NULL END,
+          finished_at = CASE WHEN $1 IN ('failed', 'dead') THEN now() ELSE NULL END,
+          started_at = CASE WHEN $1 = 'delayed' THEN NULL ELSE started_at END,
+          result = COALESCE($7::jsonb, result),
+          lock_token = NULL, lock_until = NULL, updated_at = now()
+         WHERE id = $5 AND status = 'active' AND lock_token = $6
+         RETURNING *`,
+    [newStatus, errorText, errorText, backoffMs ?? 0, id, lockToken, result ?? null]
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const terminal = newStatus === 'failed' || newStatus === 'dead';
+  const parentId = row.parent_job_id ?? null;
+  if (terminal && parentId) {
+    // child_done goes in before any parent-terminal update: the inbox write skips a parent that is already 'failed'.
+    const childDone = { type: 'child_done', child_id: row.id, job_name: row.name, result: null, outcome: newStatus === 'dead' ? 'dead' : 'failed', error: errorText };
+    await tx.executeRaw(CHILD_DONE_SQL, [parentId, childDone]);
+    if (row.on_child_fail === 'fail_parent') {
+      await tx.executeRaw(
+        `UPDATE minion_jobs SET status = 'failed', lock_token = NULL, lock_until = NULL,
+              error_text = $1, finished_at = now(), updated_at = now()
+             WHERE id = $2 AND status = 'waiting-children'`,
+        [`child job ${String(row.id)} failed: ${errorText}`, parentId]
+      );
+    } else {
+      if (row.on_child_fail === 'remove_dep') {
+        await tx.executeRaw(`UPDATE minion_jobs SET parent_job_id = NULL, updated_at = now() WHERE id = $1`, [row.id]);
+      }
+      // 'remove_dep', 'ignore' and 'continue': the last child to finish through this path still wakes the parent.
+      await tx.executeRaw(RESOLVE_PARENT_SQL, [parentId]);
+    }
+  }
+  if (terminal && row.remove_on_fail === true) await tx.executeRaw(`DELETE FROM minion_jobs WHERE id = $1`, [row.id]);
+  return row;
 }

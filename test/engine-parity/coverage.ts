@@ -406,8 +406,11 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // jobs_health: the queue health reads of doctor, the advisor and the submit probe (engine-sql/jobs-health.ts)
   jobs_health: ['readQueueHealthSignals', 'listWaitingByQueue', 'readQueueDivergence', 'listQueueWedgeCounts', 'listPrivateQueueHealth',
     'readWedgeSignals', 'readOldestWaitingAge', 'listStuckActiveJobsByName'],
-  // jobs_queue: the queue members a worker and `gbrain jobs smoke` reach beyond admission (engine-sql/jobs-queue.ts)
-  jobs_queue: ['listUnreviewedJobs'],
+  // jobs_queue: the queue members a worker and `gbrain jobs smoke` reach beyond admission (engine-sql/jobs-queue.ts, jobs.ts)
+  jobs_queue: [
+    'listUnreviewedJobs', 'promoteDelayedJobs', 'hasOverdueWatchdogSuspect', 'deleteTerminalJob', 'getJob', 'claimNextJob',
+    'renewJobLease', 'completeJob', 'failJob',
+  ],
   // trust_tier_reads: the stamped-tier reads of core memory, the trust scan, belief history and page history (engine-sql/trust-tier-reads.ts)
   trust_tier_reads: ['pageAwaitsRederive', 'readCursorEdition', 'readPageVersionEdition', 'listAmendmentsNotApplied', 'pickValidTimeEdition', 'listValidTimeIdentities', 'lockLivePagesByKey', 'listPageTrustTiersByKey', 'listPageRefsByIds', 'listVisibleBeliefLifetimes', 'readBeliefHistoryRows', 'readTrustScanCeilings', 'listClaimPendingSourceIds', 'writeTrustScanCursor', 'readTrustScanCursor', 'countUnscannedTrustRows', 'listTrustScanRows', 'listCorePageRows', 'listVersionTrustTiers', 'listVersionReasonWriters'],
   // withdrawal_discovery: the reads of a fact withdrawal's discovery pass (engine-sql/withdrawal-discovery.ts)
