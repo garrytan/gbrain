@@ -41,8 +41,7 @@ import { observationDateLine, observationDateRule, resolveObservationDate, type 
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import { BaseCyclePhase, CYCLE_DEADLINE_RESERVE_MS, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
-import { backgroundChatPermittedSql, checkBackgroundChatSource, withBackgroundChatPreflight } from '../background-chat-policy.ts';
+import { BackgroundChatRefusedError, backgroundChatPermittedSql, checkBackgroundChatSource, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { locateOutsideCode, unclosedCodeFenceStart } from '../fence-scan.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { defaultTimeoutMsFor } from '../minions/handler-timeouts.ts';
@@ -806,7 +805,7 @@ async function guardedProposeExtract(
     const proposals = await withBackgroundChatPreflight(engine, [{ sourceId, expectedIncarnation: verdict.incarnation }], () => extractor(input));
     return { kind: 'ok', proposals };
   } catch (err) {
-    if (isAIInvocationPolicyError(err)) {
+    if (err instanceof BackgroundChatRefusedError) {
       refundBudget(budget.estimatedCostUsd, `propose_takes:${input.pagePath}`, 'source_background_chat_off');
       return { kind: 'withheld' };
     }

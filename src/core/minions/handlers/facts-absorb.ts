@@ -1,7 +1,7 @@
 /**
  * `facts-absorb` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
-import { isAIInvocationPolicyError, withAIAttribution } from '../../ai/invocation-guard.ts';
+import { withAIAttribution } from '../../ai/invocation-guard.ts';
 import { BackgroundChatRefusedError, checkBackgroundChatSource, invalidSourceConfigHint, isExplicitBackgroundChatOptOut } from '../../background-chat-policy.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
@@ -115,8 +115,8 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         deadlineAtMs: job.deadlineAtMs,
       },
     ).catch(async (err) => {
-      if (isAIInvocationPolicyError(err)) {
-        if (err instanceof BackgroundChatRefusedError && !isExplicitBackgroundChatOptOut(err.reason)) {
+      if (err instanceof BackgroundChatRefusedError) {
+        if (!isExplicitBackgroundChatOptOut(err.reason)) {
           throw new JobDeferredError(err.reason, err.lookupError ?? err.message, FACTS_ABSORB_KEYLESS_RETRY_MS);
         }
         return { mode: 'inline' as const, inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'source_background_chat_off' as const };

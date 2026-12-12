@@ -53,8 +53,7 @@ import { factReadsToReadersOfSql } from '../core/access/member-facts.ts';
 import { serializeMarkdown } from '../core/markdown.ts';
 import { listSources } from '../core/sources-ops.ts';
 import { resolveOwnerContactAnchor, type OwnerContactAnchor } from '../core/enrich/owner-contact.ts';
-import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
-import { checkBackgroundChatSource, withBackgroundChatPreflight, type BackgroundChatSourceRef } from '../core/background-chat-policy.ts';
+import { BackgroundChatRefusedError, checkBackgroundChatSource, withBackgroundChatPreflight, type BackgroundChatSourceRef } from '../core/background-chat-policy.ts';
 import {
   loadOpCheckpoint,
   recordCompleted,
@@ -521,7 +520,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
       ? withBackgroundChatPreflight(engine, [ctx.bgSourceRef], () => ctx.synthesizeFn({ system, user, model: ctx.model, abortSignal: ctx.signal }))
       : ctx.synthesizeFn({ system, user, model: ctx.model, abortSignal: ctx.signal }));
   } catch (err) {
-    if (isAIInvocationPolicyError(err)) return;
+    if (err instanceof BackgroundChatRefusedError) return;
     throw err;
   }
   const parsed = parseSynthesis(raw);

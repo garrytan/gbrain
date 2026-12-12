@@ -44,8 +44,7 @@ export {
 };
 import { canonicalLookup } from '../model-pricing.ts';
 import { chat as gatewayChat, probeChatModel } from '../ai/gateway.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
-import { checkBackgroundChatSource, isExplicitBackgroundChatOptOut, withBackgroundChatPreflight, type BackgroundChatSourceRef, type BackgroundChatWithholdReason } from '../background-chat-policy.ts';
+import { BackgroundChatRefusedError, checkBackgroundChatSource, isExplicitBackgroundChatOptOut, withBackgroundChatPreflight, type BackgroundChatSourceRef, type BackgroundChatWithholdReason } from '../background-chat-policy.ts';
 import { classifyLlmCallFailure } from '../think/index.ts';
 import { PINNED_QUESTION_MARKER, normalizeQuestion, sentenceId } from './identity.ts';
 import { entityAnchoredPages, prefixAnchoredPages } from '../search/entity-anchor.ts';
@@ -539,7 +538,7 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
     return { status: 'published', mode: full ? 'full' : 'incremental', cost_usd: spend, sentences: ownerSentences.length + modelSentences.length,
       dropped_uncited: parsed.dropped, gaps: parsed.gaps };
   } catch (e) {
-    if (isAIInvocationPolicyError(e)) {
+    if (e instanceof BackgroundChatRefusedError) {
       if (retryMeterCharge > 0) opts.meter?.refundCall(retryMeterCharge, `standing_questions:${pinId(pin)}:retry`, 'source_background_chat_off');
       else if (initialMeterCharge > 0) opts.meter?.refundCall(initialMeterCharge, `standing_questions:${pinId(pin)}`, 'source_background_chat_off');
       await releaseLease(engine, pin.id, token, { error: leased.last_error, spendUsd: spend });

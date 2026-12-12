@@ -30,8 +30,8 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { resolveOwnerHolders } from '../owner-holder.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { chat as gatewayChat, getChatModel } from '../ai/gateway.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 import {
+  BackgroundChatRefusedError,
   checkBackgroundChatSource,
   intersectBackgroundChatScope,
   listPermittedBackgroundChatSources,
@@ -520,7 +520,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
     try {
       gated = await withBackgroundChatPreflight(engine, provenanceRefs, () => gateVoice<PatternStatementSlots>(gateInput));
     } catch (err) {
-      if (isAIInvocationPolicyError(err)) {
+      if (err instanceof BackgroundChatRefusedError) {
         this.refundBudget(budget.estimatedCostUsd, `calibration_profile:${holder}`, 'source_background_chat_off');
         return {
           summary: `calibration_profile: skipped — background_chat withheld mid-flight`,
@@ -545,7 +545,7 @@ class CalibrationProfilePhase extends BaseCyclePhase {
     try {
       result.active_bias_tags = await withBackgroundChatPreflight(engine, provenanceRefs, () => biasTagsGenerator(result.pattern_statements));
     } catch (err) {
-      if (isAIInvocationPolicyError(err)) {
+      if (err instanceof BackgroundChatRefusedError) {
         return {
           summary: `calibration_profile: skipped — background_chat withheld before bias tagging`,
           details: { ...result, reason: 'source_background_chat_off' },

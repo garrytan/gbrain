@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,9 +17,9 @@ import {
   listPermittedBackgroundChatSources,
   withBackgroundChatPreflight,
 } from '../src/core/background-chat-policy.ts';
-import { registerGuardrailProvider, unregisterGuardrailProvider, type GuardrailInput } from '../src/core/guardrails.ts';
+import { __resetGuardrailProvidersForTests, registerGuardrailProvider, unregisterGuardrailProvider, type GuardrailInput } from '../src/core/guardrails.ts';
 import { importCodeFile, importFromContent } from '../src/core/import-file.ts';
-import { runSourceScopedImageOcr } from '../src/core/import-background-chat.ts';
+import { runImportGuardrails, runSourceScopedImageOcr } from '../src/core/import-background-chat.ts';
 import { embedStaleImages, planStaleImageWork } from '../src/core/embed-stale-images.ts';
 import { extractIncrementalF6ForSync } from '../src/core/facts/f6-incremental.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
@@ -34,8 +34,16 @@ import { invokeSubagentLegacyTurn } from '../src/core/minions/handlers/subagent-
 import { guardDelegatedTools } from '../src/core/minions/delegated-tools.ts';
 import { runSkillOptWithBackgroundChat } from '../src/core/skillopt/background-chat.ts';
 import { buildWriteCaptureRegistry } from '../src/core/skillopt/write-capture.ts';
-import { __setChatTransportForTests, chat } from '../src/core/ai/gateway.ts';
+import { __setChatTransportForTests, chat, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { withAIInvocationGuard } from '../src/core/ai/invocation-guard.ts';
+import { markAIInvocationRefused } from '../src/core/ai/invocation-guard-scope.ts';
 import { runPhaseGradeTakes } from '../src/core/cycle/grade-takes.ts';
+import { runGuardedGrounding } from '../src/core/cycle/synthesize-background-chat.ts';
+import { chronicleSettings } from '../src/core/chronicle/config.ts';
+import { CHRONICLE_EXTRACTOR_VERSION } from '../src/core/chronicle/contract.ts';
+import { recordChronicleDecision } from '../src/core/chronicle/ledger.ts';
+import { executeChronicleRow, claimChronicleRow } from '../src/core/chronicle/execute.ts';
+import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
 import { ALL_SOURCES } from '../src/core/source-id.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import type { MinionJobContext, ToolDef } from '../src/core/minions/types.ts';
@@ -106,7 +114,14 @@ for (const backend of testBackends() as TestBackend[]) {
       }
     }, 180_000);
 
+    afterEach(() => {
+      __setChatTransportForTests(null);
+      resetGateway();
+    });
+
     afterAll(async () => {
+      __setChatTransportForTests(null);
+      resetGateway();
       if (closePostgres) await closePostgres();
       else await engine.disconnect();
       rmSync(tmpDir, { recursive: true, force: true });
@@ -116,7 +131,7 @@ for (const backend of testBackends() as TestBackend[]) {
       if (backend === 'pglite') {
         await resetPgliteState(engine as PGLiteEngine);
       } else {
-        await engine.executeRaw(`TRUNCATE pages, content_chunks, sources, minion_jobs, subagent_messages, subagent_tool_executions, budget_ledger, budget_reservations, config RESTART IDENTITY CASCADE`);
+        await engine.executeRaw(`TRUNCATE pages, content_chunks, sources, minion_jobs, subagent_messages, subagent_tool_executions, budget_ledger, budget_reservations, chronicle_page_state, take_grade_cache, config RESTART IDENTITY CASCADE`);
         await engine.executeRaw(`INSERT INTO sources (id, name, config, archived) VALUES ('default', 'default', '{}'::jsonb, false) ON CONFLICT DO NOTHING`);
       }
       await seedSource(engine, 'source-a', { background_chat: true });
@@ -585,6 +600,162 @@ for (const backend of testBackends() as TestBackend[]) {
         require_writes: true,
       })));
       expect(remoteSub.stop_reason).toBe('source_background_chat_off');
+    });
+
+    test('non-BackgroundChat policy refusals propagate in facts-absorb, grade_takes, and runGuardedGrounding (Pass 1 red-team)', async () => {
+      const pageA = await engine.putPage(
+        'notes/spend-refusal',
+        {
+          type: 'note',
+          title: 'Spend Refusal',
+          compiled_truth: 'Alice Example joined Acme Example as VP of Engineering on 2026-06-01 to lead the distributed storage infrastructure team across San Francisco and New York. '.repeat(4),
+        },
+        { sourceId: 'source-a' },
+      );
+
+      class SyntheticSpendGroupRefusal extends Error {
+        readonly code = 'spend_group_refused';
+        constructor() {
+          super('synthetic spend group cap exceeded');
+          markAIInvocationRefused(this);
+        }
+      }
+
+      // 1. facts-absorb must NOT swallow a non-BackgroundChatRefusedError AIInvocationPolicyError as source_background_chat_off.
+      const absorb = makeFactsAbsorbHandler(engine);
+      await withEnv({ OPENAI_API_KEY: 'sk-synthetic-test-only' }, async () => {
+        configureGateway({ env: { OPENAI_API_KEY: 'sk-synthetic-test-only' }, chat_model: 'openai:gpt-5-mini' });
+        __setChatTransportForTests(async () => { throw new Error('transport must not fire before invocation guard'); });
+        try {
+          await expect(
+            withAIInvocationGuard(async () => { throw new SyntheticSpendGroupRefusal(); }, () =>
+              absorb(makeJobCtx(202, { slug: 'notes/spend-refusal', sourceId: 'source-a', model: 'openai:gpt-5-mini' })),
+            ),
+          ).rejects.toThrow('synthetic spend group cap exceeded');
+        } finally {
+          __setChatTransportForTests(null);
+          resetGateway();
+        }
+      });
+
+      // 2. runGuardedGrounding must rethrow non-BackgroundChatRefusedError policy errors and only fall back on BackgroundChatRefusedError.
+      await expect(
+        runGuardedGrounding(engine, 'source-a', ['fallback'], async () => {
+          throw new SyntheticSpendGroupRefusal();
+        }),
+      ).rejects.toThrow('synthetic spend group cap exceeded');
+      const bgFallback = await runGuardedGrounding(engine, 'source-b', ['fallback'], async () => ['should-not-run']);
+      expect(bgFallback).toEqual(['fallback']);
+
+      // 3. grade_takes must count a non-BackgroundChatRefusedError judge refusal as judge_calls_failed, not silently skip.
+      await engine.addTakesBatch([
+        { page_id: pageA.id, row_num: 1, kind: 'bet', holder: 'world', claim: 'Spend-refusal test take', weight: 0.7, since_date: '2019-01-01' },
+      ]);
+      const gradeRes = await runPhaseGradeTakes(
+        { engine, sourceId: 'source-a', config: {} as never, logger: { info() {}, warn() {}, error() {} }, remote: false, dryRun: false },
+        {
+          model: 'anthropic:claude-sonnet-4-6',
+          evidenceRetriever: async () => '',
+          judge: async () => { throw new SyntheticSpendGroupRefusal(); },
+        },
+      );
+      expect(gradeRes.details?.judge_calls_failed).toBe(1);
+    });
+
+    test('chronicle opt-out is reversible when background_chat is toggled back on (Pass 1 red-team)', async () => {
+      await engine.setConfig('auto_chronicle', 'on');
+      const page = await engine.putPage(
+        'meetings/toggle-test',
+        {
+          type: 'meeting',
+          title: 'Toggle Test Meeting',
+          compiled_truth: '# Meeting\n\nDiscussed quarterly roadmap milestones with alice-example on 2026-06-01.\n'.repeat(6),
+        },
+        { sourceId: 'source-b' },
+      );
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const afterSettle = () => new Date(Date.now() + 10 * 60_000);
+      // Seed effective_date & content_hash so chronicle considers the page eligible.
+      await engine.executeRaw(
+        `UPDATE pages SET effective_date = $2, effective_date_source = 'frontmatter',
+          content_hash = 'hash-toggle-1', body_bytes = length(compiled_truth)
+         WHERE id = $1`,
+        [page.id, todayIso],
+      );
+      const snapshot = await engine.readPageSnapshot('meetings/toggle-test', { sourceId: 'source-b' });
+      expect(snapshot).not.toBeNull();
+
+      // 1. Write-time recordChronicleDecision while source-b background_chat is off must NOT write a terminal skipped row.
+      const outcome: Record<string, unknown> = {};
+      await recordChronicleDecision(
+        engine,
+        { id: 'req-toggle-1', source_id: 'source-b', slug: 'meetings/toggle-test', operation: 'put_page', intent: {} },
+        snapshot!,
+        outcome,
+      );
+      expect((outcome.chronicle_backstop as { skipped?: string })?.skipped).toBe('source_background_chat_off');
+      const rowsAfterOff = await engine.executeRaw<{ state: string }>(
+        `SELECT state FROM chronicle_page_state WHERE source_id = 'source-b' AND page_id = $1`,
+        [page.id],
+      );
+      expect(rowsAfterOff).toHaveLength(0);
+
+      // 2. A pre-queued pending row executed while source-b is off stays pending (not terminal skipped) with 0 judge calls.
+      await engine.executeRaw(
+        `INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, trigger, state, reason, attempts)
+         VALUES ('source-b', $1, 'hash-toggle-1', $2, 'meetings/toggle-test', 'auto', 'pending', NULL, 0)`,
+        [page.id, CHRONICLE_EXTRACTOR_VERSION],
+      );
+      const [pendingRow] = await engine.executeRaw<Record<string, unknown>>(
+        `SELECT * FROM chronicle_page_state WHERE source_id = 'source-b' AND page_id = $1`,
+        [page.id],
+      );
+      const claimed = await claimChronicleRow(engine, pendingRow as never);
+      expect(claimed).not.toBeNull();
+      let judgeCalls = 0;
+      const settings = await chronicleSettings(engine);
+      const execOff = await executeChronicleRow({
+        engine,
+        settings,
+        gate: { enforceCap: false },
+        tz: 'UTC',
+        maintenance: null,
+        now: afterSettle,
+        judge: async () => { judgeCalls++; return { events: [] }; },
+      }, claimed!);
+      expect(execOff).toEqual({ kind: 'waiting', reason: 'source_background_chat_off' });
+      expect(judgeCalls).toBe(0);
+      const [afterExecOff] = await engine.executeRaw<{ state: string; next_attempt_at: string | null }>(
+        `SELECT state, next_attempt_at FROM chronicle_page_state WHERE source_id = 'source-b' AND page_id = $1`,
+        [page.id],
+      );
+      expect(afterExecOff?.state).toBe('pending');
+      expect(afterExecOff?.next_attempt_at).toBeNull();
+
+      // 3. Re-enable background_chat on source-b -> runPhaseChronicle immediately revives and judges the pending row.
+      await engine.executeRaw(`UPDATE sources SET config = '{"background_chat": true}'::jsonb WHERE id = 'source-b'`);
+      configureGateway({ env: { OPENAI_API_KEY: 'sk-synthetic-test-only' }, chat_model: 'anthropic:claude-sonnet-4-6' });
+      try {
+        const phaseRes = await runPhaseChronicle(engine, {
+          now: afterSettle,
+          judge: async () => { judgeCalls++; return { events: [] }; },
+        });
+        expect(phaseRes.details?.candidates).toBeGreaterThanOrEqual(1);
+        expect(judgeCalls).toBeGreaterThanOrEqual(1);
+        expect(phaseRes.details?.judged).toBeGreaterThanOrEqual(1);
+      } finally {
+        resetGateway();
+      }
+    });
+
+    test('runImportGuardrails short-circuits with zero DB queries when no guardrails are registered (Pass 1 red-team)', async () => {
+      __resetGuardrailProvidersForTests();
+      let dbCalls = 0;
+      const spyEngine = {
+        executeRaw: async () => { dbCalls++; return []; },
+      } as unknown as BrainEngine;
+      await runImportGuardrails(spyEngine, 'source-a', { hook: 'file_storage.markdown', content: 'hello', metadata: {} });
+      expect(dbCalls).toBe(0);
     });
   });
 }

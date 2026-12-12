@@ -9,8 +9,7 @@ import type { BrainEngine, NewFact } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { observationDateFrom, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
-import { checkBackgroundChatSource, withBackgroundChatPreflight, type BackgroundChatSourceRef } from '../background-chat-policy.ts';
+import { BackgroundChatRefusedError, checkBackgroundChatSource, withBackgroundChatPreflight, type BackgroundChatSourceRef } from '../background-chat-policy.ts';
 import { deriveDateContext } from '../conversation-parser/parse.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
 import { emptySaveTimeResolutionCounts, mergeSaveTimeResolutionCounts, resolveExtractedEntitiesForSave, unbackedEntityKeysEnabled, type SaveTimeResolutionCounts } from '../entities/resolve-on-save.ts';
@@ -45,7 +44,7 @@ export function runWithConversationFactsBgPreflight<T>(
   return bgSourceRef ? withBackgroundChatPreflight(engine, [bgSourceRef], run) : run();
 }
 
-export { isAIInvocationPolicyError as isConversationFactsBgPolicyRefusal };
+export function isConversationFactsBgPolicyRefusal(err: unknown): err is BackgroundChatRefusedError { return err instanceof BackgroundChatRefusedError; }
 
 export interface ConversationWindowRun {
   engine: BrainEngine;

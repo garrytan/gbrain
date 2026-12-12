@@ -208,13 +208,15 @@ export async function recordChronicleDecision(tx: BrainEngine, row: DecidingRequ
   const decisionPage: ChronicleDecisionPage = isSegmentedPage(page) ? { type: page.type, slug: page.slug, frontmatter: page.frontmatter,
     effective_date: page.effective_date, effective_date_source: page.effective_date_source, body_storage: page.body_storage, body_bytes: page.body_bytes,
     compiled_truth: (await tx.executeRaw<{ truth_lead: string | null }>('SELECT truth_lead FROM pages WHERE id=$1', [page.id]))[0]?.truth_lead } : page;
-  const bgVerdict = await checkBackgroundChatSource(tx, base.sourceId);
-  const decision: ChronicleDecision = !bgVerdict.permitted && isExplicitBackgroundChatOptOut(bgVerdict.reason)
-    ? { state: 'skipped', reason: 'source_background_chat_off', nextAttemptAt: null }
-    : decideChronicle({ page: decisionPage, authority: row.authority ?? null, noExtract,
-      enabled: setting === 'on', invalidSetting: setting === 'invalid', settings, now });
   const receiptCtx: ChronicleReasonContext = { sourceId: base.sourceId, since: now.toISOString().slice(0, 10),
     dailyLimit: settings.dailyLimit, recentDays: settings.recentDays };
+  const bgVerdict = await checkBackgroundChatSource(tx, base.sourceId);
+  if (!bgVerdict.permitted && isExplicitBackgroundChatOptOut(bgVerdict.reason)) {
+    outcome.chronicle_backstop = chronicleReceipt({ state: 'skipped', reason: 'source_background_chat_off' }, receiptCtx);
+    return;
+  }
+  const decision: ChronicleDecision = decideChronicle({ page: decisionPage, authority: row.authority ?? null, noExtract,
+    enabled: setting === 'on', invalidSetting: setting === 'invalid', settings, now });
   if (decision.state === 'skipped') await recordSkip(tx, { ...base, noExtract }, String(decision.reason));
   else if (!(await upsertChronicleRow(tx, { ...base, noExtract, state: 'pending', reason: decision.reason, nextAttemptAt: decision.nextAttemptAt }))) {
     // The content's current generation is already extracted (or queued by backfill): say so, not "pending".

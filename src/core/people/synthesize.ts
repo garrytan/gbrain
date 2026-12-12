@@ -29,8 +29,7 @@ import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { evidenceHash, listCandidates, readCandidateFacts, type PeopleCandidate } from './candidates.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
-import { evaluateBackgroundChatConfig, withBackgroundChatPreflight } from '../background-chat-policy.ts';
+import { BackgroundChatRefusedError, evaluateBackgroundChatConfig, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 
 export const PEOPLE_LABELS_ENABLED_KEY = 'cycle.synthesize_people.enabled';
 export const PEOPLE_LABELS_MAX_USD_KEY = 'cycle.synthesize_people.max_daily_cost_usd';
@@ -198,7 +197,7 @@ async function labelOne(engine: BrainEngine, sourceRef: { sourceId: string; expe
       return { value: result, actualUsd: chatCallUsd(model, { inputTokens: result.usage.input_tokens, outputTokens: result.usage.output_tokens }, overrides).usd };
     });
   } catch (err) {
-    if (isAIInvocationPolicyError(err)) return { kind: 'withheld' };
+    if (err instanceof BackgroundChatRefusedError) return { kind: 'withheld' };
     throw err;
   }
   if (!metered.ok) return { kind: 'stop', reason: metered.reason };

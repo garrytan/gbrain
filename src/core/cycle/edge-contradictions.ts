@@ -36,8 +36,8 @@ import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } 
 import { resolveModel } from '../model-config.ts';
 import { closeContradiction, parseMultirange, utcToday, dateKey, type Stint } from '../link-validity.ts';
 import { declaredSingleValueTypes, planSingleValueClosures } from '../link-single-value.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 import {
+  BackgroundChatRefusedError,
   backgroundChatPermittedSql,
   checkBackgroundChatSource,
   listPermittedBackgroundChatSources,
@@ -354,7 +354,7 @@ export async function runPhaseEdgeContradictions(engine: BrainEngine, opts: Edge
     try {
       verdict = await withBackgroundChatPreflight(engine, groupRefs, () => judge({ subject: g, relationships, modelHint: model, maxOutputTokens: JUDGE_MAX_OUTPUT_TOKENS }));
     } catch (e) {
-      if (isAIInvocationPolicyError(e)) {
+      if (e instanceof BackgroundChatRefusedError) {
         meter.refundCall(check.estimatedCostUsd, label, 'source_background_chat_off');
         policyRefused = true;
       } else {

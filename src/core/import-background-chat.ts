@@ -1,6 +1,6 @@
 import type { BrainEngine } from './engine.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
-import { runGuardrails, type GuardrailInput } from './guardrails.ts';
+import { hasGuardrails, runGuardrails, type GuardrailInput } from './guardrails.ts';
 import {
   BackgroundChatRefusedError,
   checkBackgroundChatSource,
@@ -17,6 +17,7 @@ export async function runImportGuardrails(
   sourceId: string | undefined,
   input: GuardrailInput,
 ): Promise<void> {
+  if (!hasGuardrails()) return;
   const target = sourceId ?? 'default';
   const decision = await checkBackgroundChatSource(engine, target);
   if (!decision.permitted) return;

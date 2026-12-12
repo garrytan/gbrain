@@ -45,7 +45,7 @@ import type { SearchResult } from '../types.ts';
 import { chat as gatewayChat, getChatModel, thinkingOffOutputCap } from '../ai/gateway.ts';
 import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 import {
-  checkBackgroundChatSource, checkBackgroundChatSources, intersectBackgroundChatScope,
+  BackgroundChatRefusedError, checkBackgroundChatSource, checkBackgroundChatSources, intersectBackgroundChatScope,
   listPermittedBackgroundChatSources, resolvePageSourceRefs, withBackgroundChatPreflight,
   type BackgroundChatSourceRef,
 } from '../background-chat-policy.ts';
@@ -750,7 +750,7 @@ async function evidenceForTake(engine: BrainEngine, take: Take, ref: BackgroundC
       ? { text: await retriever(take, { sourceIds }), evidenceSourceRefs: [] }
       : retrieveGradeEvidence(engine, take, sourceIds));
   } catch (err) {
-    if (isAIInvocationPolicyError(err)) return null;
+    if (err instanceof BackgroundChatRefusedError) return null;
     throw err;
   }
 }
@@ -948,7 +948,7 @@ class GradeTakesPhase extends BaseCyclePhase {
         try {
           verdict = await withBackgroundChatPreflight(engine, sources, () => judge({ take, evidence, modelHint: judgeModelFull }));
         } catch (err) {
-          if (isAIInvocationPolicyError(err)) {
+          if (err instanceof BackgroundChatRefusedError) {
             this.meter?.refundCall(budget.estimatedCostUsd, 'grade_takes', 'invocation_refused');
             continue;
           }
@@ -990,7 +990,7 @@ class GradeTakesPhase extends BaseCyclePhase {
           opts.ensembleJudges.map(j => withBackgroundChatPreflight(engine, sources,
             async () => j.fn({ take, evidence, modelHint: j.modelId }))),
         );
-        if (ensembleResults.some(r => r.status === 'rejected' && isAIInvocationPolicyError(r.reason))) continue;
+        if (ensembleResults.some(r => r.status === 'rejected' && r.reason instanceof BackgroundChatRefusedError)) continue;
 
         // #3044: Promise.allSettled flattens judge rejections into null
         // verdicts below, so a whole-run condition (revoked key, exhausted

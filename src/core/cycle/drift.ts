@@ -34,8 +34,7 @@ import { OperationError } from '../ops/contract.ts';
 import { DRIFT_REPORT_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
 import { publishOrHold, type PublicationHold } from '../persistence/accepted-pending.ts';
 import { declareDerivation, deriveTrust } from '../trust/taint.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
-import { backgroundChatPermittedSql, checkBackgroundChatSource, withBackgroundChatPreflight } from '../background-chat-policy.ts';
+import { BackgroundChatRefusedError, backgroundChatPermittedSql, checkBackgroundChatSource, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 
 export interface DriftPhaseOpts {
   brainDir?: string;
@@ -371,7 +370,7 @@ export async function runPhaseDrift(
       const verdict = await withBackgroundChatPreflight(engine, [sourceRef], () => judge({ candidate, evidence, modelHint: modelId, maxOutputTokens }));
       judged.push({ candidate, verdict, evidenceIds });
     } catch (e) {
-      if (isAIInvocationPolicyError(e)) {
+      if (e instanceof BackgroundChatRefusedError) {
         meter.refundCall(check.estimatedCostUsd, label, 'source_background_chat_off');
         continue;
       }

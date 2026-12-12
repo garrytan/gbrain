@@ -40,7 +40,6 @@ import {
 } from './extract-events.ts';
 import { endedInviteProposal, markInviteEvents } from './invite-projection.ts';
 import { RETIRE_REASONS, releaseChronicleSlot, reserveChronicleSlot } from './ledger.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 import {
   BackgroundChatRefusedError,
   checkBackgroundChatSource,
@@ -321,8 +320,8 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     if (!bgVerdict.permitted) {
       const restoredAttempts = campaignAttempt(row) ? await undoAttempt() : row.attempts;
       if (isExplicitBackgroundChatOptOut(bgVerdict.reason)) {
-        await finish(engine, row, restoredAttempts, { state: 'skipped', reason: 'source_background_chat_off', nextAttemptAt: null });
-        return done('skipped', 'source_background_chat_off');
+        await setNextAttempt(engine, row, null);
+        return { kind: 'waiting', reason: 'source_background_chat_off' };
       }
       await setNextAttempt(engine, row, backoff(restoredAttempts + 1, now, rowMaxAttempts(row) + 1));
       return { kind: 'waiting', reason: bgVerdict.reason };
@@ -361,15 +360,15 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   } finally {
     propagateSpend(parent, tracker);
   }
-  if (thrown && isAIInvocationPolicyError(thrown)) {
+  if (thrown instanceof BackgroundChatRefusedError) {
     if (reservationId !== null) await releaseChronicleSlot(engine, reservationId);
     const restoredAttempts = await undoAttempt();
-    if (thrown instanceof BackgroundChatRefusedError && isExplicitBackgroundChatOptOut(thrown.reason)) {
-      await finish(engine, row, restoredAttempts, { state: 'skipped', reason: 'source_background_chat_off', nextAttemptAt: null });
-      return done('skipped', 'source_background_chat_off');
+    if (isExplicitBackgroundChatOptOut(thrown.reason)) {
+      await setNextAttempt(engine, row, null);
+      return { kind: 'waiting', reason: 'source_background_chat_off' };
     }
     await setNextAttempt(engine, row, backoff(restoredAttempts + 1, now, maxAttempts + 1));
-    return { kind: 'waiting', reason: thrown instanceof BackgroundChatRefusedError ? thrown.reason : 'source_background_chat_off' };
+    return { kind: 'waiting', reason: thrown.reason };
   }
   const models = tracker.snapshot().models;
   const unpriced = models.some((m) => m.cost_usd === null && m.calls > 0);

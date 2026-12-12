@@ -27,8 +27,7 @@ import type { ProgressReporter } from '../progress.ts';
 import { writeReceipt } from '../extract/receipt-writer.ts';
 import { providerHaltReason, upsertExtractRollup } from '../extract/rollup-writer.ts';
 import { chat as gatewayChat, isThinkingModel, THINKING_MODEL_MAX_OUTPUT_TOKENS } from '../ai/gateway.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
-import { checkBackgroundChatSource, isExplicitBackgroundChatOptOut, withBackgroundChatPreflight } from '../background-chat-policy.ts';
+import { BackgroundChatRefusedError, checkBackgroundChatSource, isExplicitBackgroundChatOptOut, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { createGlobalLlmHaltTracker, haltedClassOf, type GlobalLlmErrorClass } from '../ai/errors.ts';
 import { canonicalLookup, type ModelPricing } from '../model-pricing.ts';
 import { priceFor, type PricingOverrides } from '../budget/reservation-cost.ts';
@@ -500,7 +499,7 @@ export async function runPhaseSynthesizeConcepts(
           }
         } catch (err) {
           await stopIfAborted();
-          if (isAIInvocationPolicyError(err)) { keptExistingNarrative.push(conceptSlug); continue; }
+          if (err instanceof BackgroundChatRefusedError) { keptExistingNarrative.push(conceptSlug); continue; }
           const msg = err instanceof Error ? err.message : String(err);
           // #3044 adoption: a whole-run LLM outage must not overwrite
           // existing concept pages with error_fallback stub narratives.

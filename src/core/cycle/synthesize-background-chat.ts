@@ -2,6 +2,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 import {
+  BackgroundChatRefusedError,
   checkBackgroundChatSource,
   isExplicitBackgroundChatOptOut,
   withBackgroundChatPreflight,
@@ -60,7 +61,7 @@ export async function runGuardedGrounding<T>(
       run,
     );
   } catch (err) {
-    if (isAIInvocationPolicyError(err)) return fallback;
+    if (err instanceof BackgroundChatRefusedError) return fallback;
     throw err;
   }
 }

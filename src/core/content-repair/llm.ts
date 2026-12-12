@@ -33,7 +33,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { providerItemRefusal } from '../ai/errors.ts';
 import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
-import { withBackgroundChatPreflight } from '../background-chat-policy.ts';
+import { BackgroundChatRefusedError, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { chat, isThinkingModel, THINKING_MODEL_MAX_OUTPUT_TOKENS, type ChatResult } from '../ai/gateway.ts';
 import { thinkingOffControl, thinkingOffMaxOutputTokens } from '../ai/thinking-off.ts';
 import { mergedProviderEnv } from '../ai/provider-env.ts';
@@ -215,7 +215,7 @@ export async function callJudgment(engine: BrainEngine, model: string, input: Ju
   try {
     answer = opts.unattended ? await withBackgroundChatPreflight(engine, [opts.sourceId], runJudge) : await runJudge();
   } catch (error) {
-    if (isAIInvocationPolicyError(error)) {
+    if (error instanceof BackgroundChatRefusedError) {
       await ledger.settle(reserved.reservation.id, 0);
       await store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
       await store.transient(claim, 'source_background_chat_off');

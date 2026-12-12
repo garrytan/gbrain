@@ -17,8 +17,7 @@
  * numbers only.
  */
 import type { BrainEngine } from '../engine.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
-import { withBackgroundChatPreflight } from '../background-chat-policy.ts';
+import { BackgroundChatRefusedError, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
 import { chatCallUsd, estimateChatCallUsd, type DailyLedger } from '../budget/daily-ledger.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
@@ -265,7 +264,7 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
       try {
         answer = deps.unattended && deps.engine ? await withBackgroundChatPreflight(deps.engine, [target.sourceId], runTail) : await runTail();
       } catch (error) {
-        if (isAIInvocationPolicyError(error)) {
+        if (error instanceof BackgroundChatRefusedError) {
           await deps.ledger.settle(reserved.reservation.id, 0);
           await deps.store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
           await deps.store.transient(claim, 'source_background_chat_off');
@@ -333,7 +332,7 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
       try {
         answer = deps.unattended && deps.engine ? await withBackgroundChatPreflight(deps.engine, [target.sourceId], runCall) : await runCall();
       } catch (error) {
-        if (isAIInvocationPolicyError(error)) {
+        if (error instanceof BackgroundChatRefusedError) {
           await deps.ledger.settle(reserved.reservation.id, 0);
           await deps.store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
           await deps.store.transient(claim, 'source_background_chat_off');

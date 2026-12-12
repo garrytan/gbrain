@@ -64,8 +64,7 @@ import { ALLOWED_TYPES, type AllowedType } from '../facts/conversation-types.ts'
 import { conversationFactsCostCap } from '../facts/conversation-budget.ts';
 import { noPricingMessage } from '../budget/no-pricing.ts';
 import { OperationError } from '../ops/contract.ts';
-import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
-import { listPermittedBackgroundChatSources } from '../background-chat-policy.ts';
+import { BackgroundChatRefusedError, listPermittedBackgroundChatSources } from '../background-chat-policy.ts';
 
 /** Per-phase wrapper opts. */
 export interface ConversationFactsBackfillPhaseOpts {
@@ -370,7 +369,7 @@ export async function runPhaseConversationFactsBackfill(
           // is still cycle-runner control flow — propagate it rather than
           // downgrading it to a per-source failure record.
           throw err;
-        } else if (isAIInvocationPolicyError(err)) {
+        } else if (err instanceof BackgroundChatRefusedError) {
           perSourceResults[src.id] = committed();
         } else if (err instanceof OperationError && err.code === 'owner_unavailable') {
           sourcesNotOwned.push(src.id); // its owner host extracts it (as fence_repair skips); reported, not a failure
