@@ -1,0 +1,14 @@
+test	base9_4d5be9199d	part8_829c63a036	merge	owner	evidence
+test/canonical-writer-inventory.test.ts	fail	pass	pass after 0184bc7b9d	part 9 (Batch 1 setPageDeletedAt raised failback-copy.ts writes 8->9; green at cdc650b99d)	attr/*/test_canonical-writer-inventory*.log
+test/page-row-deleters-guard-6712.test.ts	fail	pass	fail	part 9 (src/core/engine-swap/failback-copy.ts deleter, red already at cdc650b99d)	attr/cdc-page-row-deleters-guard-6712.test.ts.log
+test/scripts/serial-files.test.ts	fail	pass	fail	part 9 (test/google-status-linked-sources-refusal.serial.test.ts from 2ddd8ff497 has no row)	attr/*/test_scripts_serial-files*.log
+test/test-sprawl-ratchet-registry.test.ts	fail	pass	fail	part 9 (test/engine-gateway.serial.test.ts from 708ec1e451 is identical to test/engine-gateway.test.ts)	attr/*/test_test-sprawl*.log
+test/remediation-command-resolution.test.ts	2 fail	1 fail	2 fail	part 8 (vorflux-part7b.md: gbrain engine-swap); part 9 (vorflux-refusal-swallow-sites.md code-blast/code-flow; engine-swap-world/route.ts:92 misread as gbrain config --resume)	attr/*/test_remediation*.log
+test/migration-host-work-owed.test.ts	fail	pass(PGLite) fail(PG)	pass(PGLite) fail(PG)	part 8 (PG case config get search.mode exit 1, same at 829c63a036)	attr/pg-mhwo-*.log
+test/eval-contradictions/no-valid-until-write.test.ts	fail	fail	fail	part 8	attr/
+test/refresh-barrier-state-audit.test.ts	fail	fail	fail	part 8 (names part7b-76.ts, part7b-7375-text.ts: 7b code)	attr/
+test/schema-error-write-paths.test.ts	fail	fail	fail	part 8	attr/
+test/write-attribution-legacy.test.ts	fail	fail	fail	part 8	attr/
+typecheck (test/ops-error-fixes-g3.test.ts duplicate key)	pass	pass	fail at 488cc15e7e, pass at 7d62068ddd	merge (fixed 7d62068ddd)	attr/*/typecheck.log
+test/cli-contract.test.ts setup --json	fail	-	fail	master (WI 8af6fdf9)	sweep2/
+test/engine-parity/raw-sql.test.ts (Rust arm)	fail	-	fail	pre-existing at cdc650b99d (preparationRead)	extra/
