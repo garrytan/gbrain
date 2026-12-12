@@ -190,6 +190,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readOpCheckpointDoc',
   'listSourceIds',
   'isSourceClaimed',
+  'readSourceState',
   'listQuarantinedSlugs',
   'readReasonPurgeTombstones',
   'readSyncDispatchRow',
