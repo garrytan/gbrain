@@ -159,7 +159,28 @@ for (const kind of testBackends()) {
       test('control: carol\'s own key, and an audience of just carol, read her default core page', async () => {
         expect(await packAs('carol-key')).toMatchObject(kept);
         expect(await packAs('shared', { obo: `member:${OTHER}` })).toMatchObject(kept);
-        expect(await packAs('bob-key', { obo: `member:${OTHER}` })).toMatchObject(kept);
+      }, 60_000);
+
+      // Carbon round 7 K1: an audience never widens the credential's own floor. bob's key reads no personal source of carol's
+      // (dispatch narrows its grant by the key's bound member, memberFloorScope), so acting for carol must not pack hers.
+      // This was pinned as `kept`, which was the bug.
+      test('bob\'s key acting for carol packs no core page of carol\'s personal source (the key\'s own floor still applies)', async () => {
+        expect(await packAs('bob-key', { obo: `member:${OTHER}` })).toMatchObject(dropped);
+      }, 60_000);
+
+      test('with the owner owning default, bob\'s key acting for the owner packs no core page of the owner\'s personal source; the owner\'s key does', async () => {
+        await engine.executeRaw(`DELETE FROM access_member_sources WHERE source_id = 'default'`);
+        __resetPrivateVisibilityCacheForTests();
+        try {
+          await bindMemberSource(engine, OWNER, 'default');
+          __resetPrivateVisibilityCacheForTests();
+          expect({ bob: await packAs('bob-key', { obo: `member:${OWNER}` }), owner: await packAs('owner-key', { obo: `member:${OWNER}` }), ownerKey: await packAs('owner-key') })
+            .toMatchObject({ bob: dropped, owner: kept, ownerKey: kept });
+        } finally {
+          await engine.executeRaw(`DELETE FROM access_member_sources WHERE source_id = 'default'`);
+          await bindMemberSource(engine, OTHER, 'default');
+          __resetPrivateVisibilityCacheForTests();
+        }
       }, 60_000);
 
       for (const [label, obo] of [
