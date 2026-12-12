@@ -23,6 +23,14 @@ export function checkPgInteger(type: PgIntegerType, value: number): void {
 
 /** Each value in order, as Postgres reads the bound parameters (the first failing one answers). */
 export function checkPgIntegers(type: PgIntegerType, ...values: readonly number[]): void {
+  checkPgIntegerList(type, values);
+}
+
+/**
+ * Each element of a list bound as one array parameter, in order (the first failing one answers). Takes the list itself:
+ * spreading a long list into a call's arguments throws a RangeError, and the SQL engines take a list of any length.
+ */
+export function checkPgIntegerList(type: PgIntegerType, values: readonly number[]): void {
   for (const value of values) checkPgInteger(type, value);
 }
 

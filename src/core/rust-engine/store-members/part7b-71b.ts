@@ -5,7 +5,7 @@ import { privateFactFilterForCaller, privatePagesFilterFragment, remoteReadFloor
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { withDates } from '../store-codec.ts';
 import { FACTS_FENCE_BEGIN } from '../../facts-fence.ts';
-import { checkPgIntegers } from './pg-integer.ts';
+import { checkPgIntegerList, checkPgIntegers } from './pg-integer.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { refuseUnmodelledLineage, storePageTextPolicy, storePagePolicy, storePrivacyPolicy } from './private-provenance.ts';
 
@@ -36,7 +36,7 @@ export const readFenceRowNumHint: Member<'readFenceRowNumHint'> = async (brain, 
 export const listFenceRowSupersession: Member<'listFenceRowSupersession'> = async (brain, sourceId, slug) =>
   dated(await call('listFenceRowSupersession', sourceId, () => brain.listFenceRowSupersession({ sourceId, slug })), ['expired_at']);
 export const listHeldWideningFactIds: Member<'listHeldWideningFactIds'> = (brain, sourceId, ids) => {
-  checkPgIntegers('int8', ...ids);
+  checkPgIntegerList('int8', ids);
   return call('listHeldWideningFactIds', sourceId, () => brain.listHeldWideningFactIds({ sourceId, ids: ids.map(Number) }));
 };
 export const listExpirableFactIdsOfDeletedPage: Member<'listExpirableFactIdsOfDeletedPage'> = (brain, sourceId, slug, pageId) =>
@@ -91,19 +91,19 @@ export const listContestedProposalPairs: Member<'listContestedProposalPairs'> = 
 };
 export const listFactSourcePages: Member<'listFactSourcePages'> = async (brain, ids) => {
   if (!ids.length) return [];
-  checkPgIntegers('int8', ...ids);
+  checkPgIntegerList('int8', ids);
   return call('listFactSourcePages', undefined, () => brain.listFactSourcePages([...ids]));
 };
 export const listTypedClaimFactsAtPages: Member<'listTypedClaimFactsAtPages'> = async (brain, pageSlugs, entitySlugs) =>
   dated(await call('listTypedClaimFactsAtPages', undefined, () => brain.listTypedClaimFactsAtPages([...pageSlugs], [...entitySlugs])), ['valid_from']);
 export const listFactHoldingRefs: Member<'listFactHoldingRefs'> = async (brain, ids) => {
   if (!ids.length) return [];
-  checkPgIntegers('int8', ...ids);
+  checkPgIntegerList('int8', ids);
   return call('listFactHoldingRefs', undefined, () => brain.listFactHoldingRefs([...ids]));
 };
 export const readFactWrittenDates: Member<'readFactWrittenDates'> = async (brain, ids) => {
   if (!ids.length) return [];
-  checkPgIntegers('int8', ...ids);
+  checkPgIntegerList('int8', ids);
   return call('readFactWrittenDates', undefined, () => brain.readFactWrittenDates([...ids]));
 };
 /** `pageReadFilter(.., live = true)`: the page privacy policy, the trust floor and flag suppression; the scope's sources are not read. */
@@ -122,7 +122,7 @@ export const listExistingPageFacts: Member<'listExistingPageFacts'> = async (bra
   dated(await call('listExistingPageFacts', sourceId, () => brain.listFactsForPage({ sourceId, slug })), EXISTING_FACT_DATES);
 /** `id = ANY($1::int[])`: an element that is not an int4 is the cast's 22P02 or 22003 with its message, before any read. */
 export const listPageDateFields: Member<'listPageDateFields'> = async (brain, ids) => {
-  checkPgIntegers('int4', ...ids);
+  checkPgIntegerList('int4', ids);
   return call('listPageDateFields', undefined, () => brain.readPageDateFieldsByIds([...ids]));
 };
 /** The page read scope the store applies for `pageReadFilter(.., live = true)`: its sources (the list wins over the single id), the privacy policy, the trust floor and flag suppression. */

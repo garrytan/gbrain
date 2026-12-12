@@ -7,7 +7,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { FileTombstone, PurgedCandidateRow, SourceDeleteImpact, VersionReasonRow } from '../../engine-members/part7b-7375-p.ts';
-import { checkPgIntegers, checkPgLimit } from './pg-integer.ts';
+import { checkPgIntegerList, checkPgIntegers, checkPgLimit } from './pg-integer.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { resolveRegclassName } from './regclass-names.ts';
 
@@ -30,7 +30,7 @@ export const countPurgedPageFacts: Member<'countPurgedPageFacts'> = async (brain
 
 /** `purged` reads the store's page-purge ledger, which `replayPagePurges` writes. */
 export const listPurgedPageFactCandidates: Member<'listPurgedPageFactCandidates'> = async (brain, sourceIds, ids) => {
-  checkPgIntegers('int8', ...(ids ?? []));
+  checkPgIntegerList('int8', ids ?? []);
   return storeCall({ member: 'listPurgedPageFactCandidates' }, async () => (await brain.listPurgedPageFactCandidates({ sourceIds, ids })) as PurgedCandidateRow[]);
 };
 
@@ -70,7 +70,7 @@ export const readPurgeReplaySchema: Member<'readPurgeReplaySchema'> = async (bra
 };
 
 export const listActivePositionedFactIds: Member<'listActivePositionedFactIds'> = async (brain, ids) => {
-  checkPgIntegers('int8', ...ids);
+  checkPgIntegerList('int8', ids);
   return (await storeCall({ member: 'listActivePositionedFactIds' }, () => brain.listActivePositionedFactIds([...ids]))) as number[];
 };
 

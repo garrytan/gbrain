@@ -4,12 +4,12 @@ import type { WriteRequest } from '../../persistence/model.ts';
 import { requestRow, uuidText, withDates } from '../store-codec.ts';
 import { refusing } from './constraint-errors.ts';
 import { dateOutOfRange, storeCall, type StoreMember } from './common.ts';
-import { checkPgIntegers } from './pg-integer.ts';
+import { checkPgIntegerList, checkPgIntegers } from './pg-integer.ts';
 
 type Member<K extends keyof Part7b76Members> = Part7b76Members[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 /** Take ids bind as `bigint` (`takes.id`, `take_horizons.take_id`, `take_grade_cache.take_id`). */
 const ints = (values: readonly number[]): number[] => {
-  checkPgIntegers('int8', ...values);
+  checkPgIntegerList('int8', values);
   return [...values];
 };
 
