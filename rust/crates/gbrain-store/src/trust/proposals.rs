@@ -217,6 +217,14 @@ fn read_record(read: &dyn KvRead, id: u64) -> Result<Option<ProposalRecord>> {
     get_json(read, &by_id(id))
 }
 
+/// The `(target_table, target_id)` of proposal `id`, none for no such proposal.
+pub(crate) fn target_of(read: &dyn KvRead, id: i64) -> Result<Option<(String, i64)>> {
+    let Ok(id) = u64::try_from(id) else {
+        return Ok(None);
+    };
+    Ok(read_record(read, id)?.map(|r| (r.target_table, r.target_id)))
+}
+
 /// The ids of the proposals that name `(table, row_id)` as target or related, ascending.
 fn ids_naming(read: &dyn KvRead, table: &str, row_id: i64) -> Result<Vec<u64>> {
     let prefix = row_prefix(table, row_id);

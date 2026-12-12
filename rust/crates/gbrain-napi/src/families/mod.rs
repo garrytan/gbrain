@@ -178,6 +178,7 @@ mod page_purge_holds;
 mod page_purge_journal;
 mod page_purge_sweep;
 mod page_spend;
+mod page_version_reads;
 mod persistence_upkeep;
 mod purge_effects;
 mod purge_plan;
