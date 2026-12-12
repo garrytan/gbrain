@@ -146,6 +146,18 @@ export function priceUsageEvent(input: UsageEventPricingInput): UsageEventPricin
   const promptTokens = inputTokens + cacheReadTokens + cacheWriteTokens;
 
   const effective = priceAtPromptSize(row, promptTokens);
+  if (cacheWriteTokens > 0 && effective.cache_write === undefined) {
+    return {
+      pricing_version: CANONICAL_PRICING_VERSION,
+      pricing_status: 'unknown',
+      rates_per_mtok: null,
+      input_cost_usd: null,
+      output_cost_usd: null,
+      cache_read_cost_usd: null,
+      cache_write_cost_usd: null,
+      cost_usd: null,
+    };
+  }
   const effectiveCacheRead = effective.cache_read ?? effective.input;
   const effectiveCacheWrite = effective.cache_write ?? effective.input;
 
