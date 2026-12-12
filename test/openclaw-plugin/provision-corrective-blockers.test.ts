@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -21,8 +21,7 @@ import {
 import { normalizePluginConfig } from '../../packages/openclaw-plugin/src/types.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '../..');
-const DIST_PROVISION = join(REPO_ROOT, 'packages/openclaw-plugin/dist/provision.js');
-const DIST_TYPES = join(REPO_ROOT, 'packages/openclaw-plugin/dist/types.js');
+const TSC_BIN = join(REPO_ROOT, 'node_modules/.bin/tsc');
 
 const temps: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -645,14 +644,27 @@ srv.listen(${port}, '127.0.0.1');
       updatedAt: new Date().toISOString(),
     });
 
+    // Compile packages/openclaw-plugin into an isolated temp dir so this test works on fresh CI checkouts
+    // where packages/openclaw-plugin/dist/ has not been prebuilt yet and stays isolated across stress iterations.
+    const pluginDistDir = join(home, 'plugin-dist');
+    const build = spawnSync(
+      TSC_BIN,
+      ['-p', join(REPO_ROOT, 'packages/openclaw-plugin/tsconfig.json'), '--outDir', pluginDistDir],
+      { encoding: 'utf8' },
+    );
+    expect(build.status, build.stdout + build.stderr).toBe(0);
+    writeFileSync(join(pluginDistDir, 'package.json'), JSON.stringify({ type: 'module' }));
+    const distProvision = join(pluginDistDir, 'provision.js');
+    const distTypes = join(pluginDistDir, 'types.js');
+
     // Helper script that runs a real Node gateway using compiled dist/provision.js (production defaultSpawnChild!),
     // waits for "stop\n" on stdin, calls prov.stop(), closes stdin, and exits ONLY via natural event-loop drain!
     const gwScript = join(home, 'gateway-runner.mjs');
     writeFileSync(gwScript, `
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-const { createProvisioner } = await import(pathToFileURL(${JSON.stringify(DIST_PROVISION)}).href);
-const { normalizePluginConfig } = await import(pathToFileURL(${JSON.stringify(DIST_TYPES)}).href);
+const { createProvisioner } = await import(pathToFileURL(${JSON.stringify(distProvision)}).href);
+const { normalizePluginConfig } = await import(pathToFileURL(${JSON.stringify(distTypes)}).href);
 const stateDir = process.env.GW_STATE_DIR;
 const configPath = stateDir + '/openclaw.json';
 const port = Number(process.env.GW_PORT);
