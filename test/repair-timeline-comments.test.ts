@@ -107,8 +107,8 @@ test('preview counts junk rows and bullets; apply cleans them; a second apply is
 }, 120_000);
 
 test('two rows that clean to the same tuple keep one: the first is rewritten, the second is then its twin and is deleted', async () => {
-  const twinA = { date: '2026-10-06', source: 'Slack import', summary: 'Met bob-example. <!-- a -->' };
-  const twinB = { date: '2026-10-06', source: 'Slack import', summary: 'Met bob-example. <!-- b -->' };
+  const twinA = { date: '2026-10-06', source: 'Chat import', summary: 'Met bob-example. <!-- a -->' };
+  const twinB = { date: '2026-10-06', source: 'Chat import', summary: 'Met bob-example. <!-- b -->' };
   for (const engine of engines) {
     const dir = mkdtempSync(join(dataDir, 'twin-'));
     const root = join(dir, 'brain'); mkdirSync(root);
@@ -128,7 +128,7 @@ test('two rows that clean to the same tuple keep one: the first is rewritten, th
         const scope = await resolveRepairScope(engine, sourceId);
         const applied = await (await repairRunner(engine, { apply: true, logger })).run('timeline-comments', scope, { explicit: true, sourceFlag: sourceId });
         expect(applied).toMatchObject({ applied: 1, complete: true });
-        expect(await rows()).toEqual(['2026-10-06 Slack import — Met bob-example.']);
+        expect(await rows()).toEqual(['2026-10-06 Chat import — Met bob-example.']);
       });
     } finally {
       await disposePersistenceConsumer(engine);
