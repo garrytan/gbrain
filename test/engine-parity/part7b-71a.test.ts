@@ -182,7 +182,10 @@ parityTest('listClearedRelinkedFacts returns the prior relinked rows of the aske
     noCandidates: await view({ candidates: ['unknown claim'] }), emptyCandidates: await view({ candidates: [] }),
     otherPage: (await e.listClearedRelinkedFacts('default', 'conversations/p71a-cleared-control', { candidates: claims })).length,
   };
-  expect(out.unscoped).toEqual(['claim ghost|people/p71a-ghost|false', 'claim expired|people/p71a-linked|true', 'claim other|people/p71a-linked|false'].sort((x, y) => out.unscoped.indexOf(x) - out.unscoped.indexOf(y)));
+  // ORDER BY (retiring first), f.id DESC: the exact order, with ids ascending in claim order (expired=1, active=2, ghost=3, windowed=4, other=5).
+  expect(out.unscoped).toEqual(['claim other|people/p71a-linked|false', 'claim ghost|people/p71a-ghost|false', 'claim expired|people/p71a-linked|true']);
+  expect(out.all).toEqual(['claim windowed|people/p71a-linked|true', 'claim active|people/p71a-linked|true', 'claim other|people/p71a-linked|false', 'claim ghost|people/p71a-ghost|false', 'claim expired|people/p71a-linked|true']);
+  expect(out.replaceW1).toEqual(['claim windowed|people/p71a-linked|true', 'claim other|people/p71a-linked|false', 'claim ghost|people/p71a-ghost|false', 'claim active|people/p71a-linked|false', 'claim expired|people/p71a-linked|true']);
   expect(out.unscoped).toHaveLength(3); expect(out.all.some(r => r === 'claim active|people/p71a-linked|true')).toBe(true); expect(out.none.some(r => r === 'claim active|people/p71a-linked|false')).toBe(true);
   expect(out.noCandidates).toEqual([]); expect(out.emptyCandidates).toEqual([]); expect(out.otherPage).toBe(0);
   return out;
@@ -190,9 +193,12 @@ parityTest('listClearedRelinkedFacts returns the prior relinked rows of the aske
 
 parityTest('the relink planners list pages by unlinked rows, skip tried claims, and read the unlinked and unbacked rows with the master filters', { methods: ['listConversationRelinkPages', 'listUnlinkedConversationRows', 'listUnbackedConversationRows', 'upsertFactRelinkAttempt', 'factRelinkAttemptsTableExists'] }, async (e, b) => strict(b, ['listConversationRelinkPages', 'listUnlinkedConversationRows', 'listUnbackedConversationRows', 'upsertFactRelinkAttempt', 'factRelinkAttemptsTableExists'], async () => {
   const [big, small, tried, unbacked, linked] = ['conversations/p71a-rl-big', 'conversations/p71a-rl-small', 'conversations/p71a-rl-tried', 'conversations/p71a-rl-unbacked', 'conversations/p71a-rl-linked'];
-  const ids = await seed(e, [row(big, 1, 'big a'), row(big, 2, 'big b'), row(big, 3, 'big c'), row(small, 1, 'small a'), row(small, 2, 'speaker', { context: 'speaker unknown' }), row(small, 3, 'agent said', { attributed_to: 'assistant' }),
-    row(tried, 1, 'tried a'), row('conversations/p71a-rl-assistant', 1, 'assistant only', { attributed_to: 'assistant' }), row(unbacked, 1, 'unbacked a', { entity_slug: 'zed-nobody' }), row(linked, 1, 'linked', { entity_slug: 'people/someone' }), row(big, 4, 'outcome', { source: TERMINAL })]);
-  const triedId = ids[6]!;
+  // Inserted out of (slug, id) order on purpose, so only the ORDER BY puts the rows in the order asserted below.
+  const earlyUnbacked = 'conversations/p71a-rl-a-unbacked';
+  const ids = await seed(e, [row(small, 1, 'small a'), row(small, 2, 'speaker', { context: 'speaker unknown' }), row(big, 1, 'big a'), row(tried, 1, 'tried a'), row(big, 2, 'big b'), row(small, 3, 'agent said', { attributed_to: 'assistant' }),
+    row('conversations/p71a-rl-assistant', 1, 'assistant only', { attributed_to: 'assistant' }), row(unbacked, 1, 'unbacked a', { entity_slug: 'zed-nobody' }), row(linked, 1, 'linked', { entity_slug: 'people/someone' }), row(big, 3, 'big c'),
+    row(big, 4, 'outcome', { source: TERMINAL }), row(earlyUnbacked, 1, 'unbacked b', { entity_slug: 'zed-nobody' }), row(unbacked, 2, 'unbacked c', { entity_slug: 'zed-nobody' })]);
+  const triedId = ids[3]!;
   const assistantOnly = 'conversations/p71a-rl-assistant';
   expect(await e.factRelinkAttemptsTableExists()).toBe(true);
   const before = await e.listConversationRelinkPages('default', { limit: 10, unbacked: false, skipTried: true });
@@ -201,11 +207,13 @@ parityTest('the relink planners list pages by unlinked rows, skip tried claims, 
   const untriedFilter = await e.listConversationRelinkPages('default', { limit: 10, unbacked: false, skipTried: false });
   const limited = await e.listConversationRelinkPages('default', { limit: 1, unbacked: false, skipTried: false });
   const unbackedPages = await e.listConversationRelinkPages('default', { limit: 10, unbacked: true, skipTried: false });
-  const unlinkedRows = (await e.listUnlinkedConversationRows('default', [big, small, tried, linked])).map(r => ({ fact: r.fact, slug: r.slug, visibility: r.visibility, attributed_to: r.attributed_to, context: r.context })).sort((x, y) => x.fact.localeCompare(y.fact));
-  const unbackedRows = (await e.listUnbackedConversationRows('default', [unbacked, linked])).map(r => ({ fact: r.fact, slug: r.slug, entity_slug: r.entity_slug })).sort((x, y) => x.fact.localeCompare(y.fact));
+  const unlinkedRows = (await e.listUnlinkedConversationRows('default', [big, small, tried, linked])).map(r => ({ fact: r.fact, slug: r.slug, visibility: r.visibility, attributed_to: r.attributed_to, context: r.context }));
+  const unbackedRows = (await e.listUnbackedConversationRows('default', [unbacked, linked, earlyUnbacked])).map(r => ({ fact: r.fact, slug: r.slug, entity_slug: r.entity_slug }));
   expect(before).toContain(tried); expect(before).not.toContain(assistantOnly); expect(before).not.toContain(linked); expect(afterTried).not.toContain(tried); expect(untriedFilter).toContain(tried);
   expect(before[0]).toBe(big); expect(limited).toEqual([big]); expect(unbackedPages).toContain(unbacked); expect(unbackedPages).not.toContain(linked);
-  expect(unlinkedRows.map(r => r.fact)).toEqual(['agent said', 'big a', 'big b', 'big c', 'small a', 'tried a']); expect(unbackedRows.map(r => r.fact)).toEqual(['unbacked a']);
+  // ORDER BY f.source_markdown_slug, f.id: slugs ascending, then ids (insertion order) within a slug.
+  expect(unlinkedRows.map(r => r.fact)).toEqual(['big a', 'big b', 'big c', 'small a', 'agent said', 'tried a']);
+  expect(unbackedRows.map(r => r.fact)).toEqual(['unbacked b', 'unbacked a', 'unbacked c']);
   return { before, afterTried, untriedFilter, limited, unbackedPages, unlinkedRows, unbackedRows };
 }));
 
