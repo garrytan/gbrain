@@ -1044,6 +1044,11 @@ export function readerSourceIds(ctx: OperationContext): string[] | null {
   return scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : null);
 }
 
+/** The member's floor under a local --as preview; null for the trusted CLI and a remote caller, which keep their own rule. */
+export function previewSourceIds(ctx: OperationContext): string[] | null {
+  return ctx.applyRemoteReadPolicy === true || currentCallerAccess().applyRemoteReadPolicy === true ? readerSourceIds(ctx) : null;
+}
+
 /**
  * #4620 — the #1712 rule on the op path: an EXPLICIT per-call `source_id`
  * that names no live (unarchived) source fails loudly instead of silently
