@@ -1620,12 +1620,8 @@ src/core/remediation/context.ts#loadRecommendationContext	catch_empty	1
 src/core/remediation/run.ts#manualOnlySkips>withoutManualOnly	capability_refusal_swallowed	1
 src/core/remediation/run.ts#manualOnlySkips>withoutManualOnly	promise_catch_empty	1
 src/core/remote-token-cache.ts#readCachedToken	catch_empty	1
-src/core/repair/agent-session-facts.ts#brainId	promise_catch_empty	1
 src/core/repair/captured-facts.ts#codexSessionIds>walk	catch_empty	1
 src/core/repair/captured-facts.ts#harnessSessionIds	catch_empty	1
-src/core/repair/captured-facts.ts#plan	promise_catch_empty	1
-src/core/repair/captured-facts.ts#plan>emptyHash	promise_catch_empty	1
-src/core/repair/core.ts#resolveRepairScope	promise_catch_empty	1
 src/core/repair/failed-writes.ts#previewTimeoutRefusal	promise_catch_empty	1
 src/core/repair/fences.ts#settings	promise_catch_empty	1
 src/core/repair/fences.ts#tier3	promise_catch_empty	1
@@ -1639,7 +1635,6 @@ src/core/repair/open-facts.ts#countReasons	capability_refusal_swallowed	1
 src/core/repair/origin-twins-heal.ts#healOriginTwinsAfterManagedSync	capability_refusal_swallowed	1
 src/core/repair/origin-twins.ts#originFileId	catch_empty	1
 src/core/repair/orphan-children.ts#probeTornPages	capability_refusal_swallowed	2
-src/core/repair/redacted-facts.ts#hashParts	promise_catch_empty	1
 src/core/repair/redacted-facts.ts#pageTexts	promise_catch_empty	1
 src/core/repair/registry.ts#repairRunner	catch_empty	1
 src/core/repair/rotation.ts#rotationBrain	capability_refusal_swallowed	1

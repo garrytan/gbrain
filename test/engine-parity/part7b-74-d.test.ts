@@ -11,6 +11,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
+import { rejectionOf } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -110,6 +111,33 @@ parityTest('listRetainedVersionBodies lists a page\'s inline version bodies newe
     return { all: view(all), limited: view(await e.listRetainedVersionBodies(Number(first.id), 1)) };
   }));
 
+/** The SQLSTATE a rejected call carries, or null when it answered; a panic-derived `internal_error` is a failure, not an answer. */
+const sqlstate = async (run: () => Promise<unknown>): Promise<string | null> => {
+  try { await run(); return null; } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    expect(code, `an error with no SQLSTATE: ${String((error as Error)?.message)}`).not.toBe('internal_error');
+    expect(typeof code).toBe('string');
+    return code as string;
+  }
+};
+
+parityTest('listRetainedVersionBodies rejects a negative limit as SQL does (2201W), whatever the page, and answers a zero limit with nothing', { methods: ['listRetainedVersionBodies', 'putPage', 'createVersion'] }, async (e, b) =>
+  strict(b, ['listRetainedVersionBodies'], async () => {
+    const first = await page(e, 'notes/d-limit', 'first body');
+    await page(e, 'notes/d-limit', 'second body');
+    await e.createVersion('notes/d-limit');
+    const out = {
+      negativeExisting: await sqlstate(() => e.listRetainedVersionBodies(Number(first.id), -1)),
+      negativeMissing: await sqlstate(() => e.listRetainedVersionBodies(999_999, -1)),
+      negativeLarge: await sqlstate(() => e.listRetainedVersionBodies(Number(first.id), -5_000)),
+      zero: await e.listRetainedVersionBodies(Number(first.id), 0),
+      zeroMissing: await e.listRetainedVersionBodies(999_999, 0),
+      one: (await e.listRetainedVersionBodies(Number(first.id), 1)).map(r => r.compiled_truth),
+    };
+    expect(out).toEqual({ negativeExisting: '2201W', negativeMissing: '2201W', negativeLarge: '2201W', zero: [], zeroMissing: [], one: ['second body'] });
+    return out;
+  }));
+
 parityTest('readPageSourcePath reads the source path of a live page, null for a page that has none and nothing for a deleted, other-source or missing page', { methods: ['readPageSourcePath', 'putPage', 'softDeletePage'] }, async (e, b) =>
   strict(b, ['readPageSourcePath'], async () => {
     await createSource(e, b, 'other-d');
@@ -168,6 +196,14 @@ async function seedRetirement(e: BrainEngine, b: ParityBackend, slug: string, pr
     [generation!.id, `fact:${preimage.id}`, JSON.stringify(preimage)]);
 }
 
+/** The retirement instant one microsecond away (the listing gives six fraction digits before `Z`). */
+function oneMicrosecondOff(instant: string): string {
+  const m = /^(.*\.)(\d{6})Z$/.exec(instant);
+  expect(m, `a six-digit retirement instant: ${instant}`).not.toBeNull();
+  const us = Number(m![2]);
+  return `${m![1]}${String(us === 999_999 ? us - 1 : us + 1).padStart(6, '0')}Z`;
+}
+
 parityTest('restoreUnwithdrawnFact gives a retired fact its recorded lifecycle and row number back, or the next free number, and refuses a fact that changed', { methods: ['restoreUnwithdrawnFact', 'listUnwithdrawnFacts', 'listFactRowsByIds', 'insertFacts', 'expireAndDetachFact', 'putPage', 'transaction'] }, async (e, b) =>
   strict(b, ['restoreUnwithdrawnFact'], async () => {
     const slug = 'notes/d-restore';
@@ -176,11 +212,12 @@ parityTest('restoreUnwithdrawnFact gives a retired fact its recorded lifecycle a
       fact('Retired one', { row_num: 1, source_markdown_slug: slug }), fact('Retired two', { row_num: 2, source_markdown_slug: slug }), fact('Retired three', { row_num: 3, source_markdown_slug: slug }),
       fact('Retired four', { row_num: 4, source_markdown_slug: slug }), fact('Kept active', { row_num: 5, source_markdown_slug: slug }),
       fact('Superseder', { source_markdown_slug: 'notes/d-restore-other' }), fact('Retired five', { row_num: 6, source_markdown_slug: slug }),
+      fact('Consolidator', { source_markdown_slug: 'notes/d-restore-other' }),
     ] as never, { source_id: 'default' })).ids.map(Number);
-    const [one, two, three, four, kept, superseder, five] = ids as [number, number, number, number, number, number, number];
+    const [one, two, three, four, kept, superseder, five, consolidator] = ids as [number, number, number, number, number, number, number, number];
     const preimage = (id: number, row: number, text: string, extra: Record<string, unknown> = {}) => ({ id, row_num: row, fact: text, visibility: 'world', expired_at: null, valid_until: null,
       superseded_by: null, consolidated_at: null, consolidated_into: null, entity_slug: 'people/d', attributed_to: 'user', ...extra });
-    const lifecycle = { valid_until: '2027-05-01T00:00:00.250000+00:00', consolidated_at: '2026-06-01T12:00:00+00:00', consolidated_into: superseder };
+    const lifecycle = { valid_until: '2027-05-01T00:00:00.250000+00:00', consolidated_at: '2026-06-01T12:00:00+00:00', consolidated_into: consolidator };
     await seedRetirement(e, b, slug, [preimage(one, 1, 'Retired one'), preimage(two, 1, 'Retired two'), preimage(three, 3, 'Retired three', { ...lifecycle, superseded_by: null }),
       preimage(four, 4, 'Retired four', { superseded_by: superseder }), preimage(five, 6, 'Retired five')]);
     for (const id of [one, two, three, four, five]) await e.expireAndDetachFact('default', id);
@@ -191,13 +228,16 @@ parityTest('restoreUnwithdrawnFact gives a retired fact its recorded lifecycle a
       sourceId: 'default', slug, id, retiredAt: retiredAt.get(id) ?? '2020-01-01T00:00:00.000000Z', ...over,
       preimage: { ...(listed.find(r => Number(r.id) === id)?.preimage ?? preimage(id, 5, 'Kept active')), ...preimageOver } } as never));
     const rowOf = async (id: number) => (await e.listFactRowsByIds(['default'], [id]))[0]!;
+    // A lifecycle reference reads as the fact it names, so a wrong target id fails the case; ids differ across engines, the roles do not.
+    const role = (id: unknown) => id === null || id === undefined ? null : Number(id) === superseder ? 'superseder' : Number(id) === consolidator ? 'consolidator' : `unexpected:${String(id)}`;
     const state = async (id: number) => { const r = await rowOf(id) as unknown as Record<string, unknown>; return { row_num: r.row_num, expired: r.expired_at !== null, valid_until: r.valid_until ? new Date(r.valid_until as never).toISOString() : null,
-      superseded_by: r.superseded_by === null ? null : '<id>', consolidated_at: r.consolidated_at ? new Date(r.consolidated_at as never).toISOString() : null, consolidated_into: r.consolidated_into === null ? null : '<id>' }; };
+      superseded_by: role(r.superseded_by), consolidated_at: r.consolidated_at ? new Date(r.consolidated_at as never).toISOString() : null, consolidated_into: role(r.consolidated_into) }; };
 
     // Controls first: a changed claim, another source, another page's name, a stale instant and an unknown id all refuse, and change nothing.
     expect(await restore(one, {}, { fact: 'Retired one, edited' })).toBe(false);
     expect(await restore(one, { sourceId: 'elsewhere' })).toBe(false);
     expect(await restore(one, { retiredAt: '2020-01-01T00:00:00.000000Z' })).toBe(false);
+    expect(await restore(one, { retiredAt: oneMicrosecondOff(retiredAt.get(one)!) })).toBe(false);
     expect(await restore(999_999)).toBe(false);
     expect((await state(one)).row_num).toBeNull();
     // Positive: the recorded row number is free, so it comes back, the fact active again.
@@ -209,14 +249,110 @@ parityTest('restoreUnwithdrawnFact gives a retired fact its recorded lifecycle a
     expect((await state(two)).row_num).toBe(6); // the recorded number 1 is taken: one above the highest number on the page (5, the kept fact)
     // The recorded lifecycle returns with the fact: validity, consolidation and supersession.
     expect(await restore(three)).toBe(true);
-    expect(await state(three)).toEqual({ row_num: 3, expired: false, valid_until: '2027-05-01T00:00:00.250Z', superseded_by: null, consolidated_at: '2026-06-01T12:00:00.000Z', consolidated_into: '<id>' });
+    expect(await state(three)).toEqual({ row_num: 3, expired: false, valid_until: '2027-05-01T00:00:00.250Z', superseded_by: null, consolidated_at: '2026-06-01T12:00:00.000Z', consolidated_into: 'consolidator' });
     expect(await restore(four)).toBe(true);
-    expect(await state(four)).toEqual({ row_num: 4, expired: false, valid_until: null, superseded_by: '<id>', consolidated_at: null, consolidated_into: null });
+    expect(await state(four)).toEqual({ row_num: 4, expired: false, valid_until: null, superseded_by: 'superseder', consolidated_at: null, consolidated_into: null });
     // A fact that was never retired is left alone.
     expect(await restore(kept, { retiredAt: '2020-01-01T00:00:00.000000Z' })).toBe(false);
     expect(await state(kept)).toMatchObject({ row_num: 5, expired: false });
     expect(await state(five)).toMatchObject({ row_num: null, expired: true });
     return { one: await state(one), two: await state(two), three: await state(three), four: await state(four), five: await state(five) };
+  }));
+
+parityTest('restoreUnwithdrawnFact fails with the integer overflow error, and changes nothing, when the next free row number does not fit', { methods: ['restoreUnwithdrawnFact', 'listUnwithdrawnFacts', 'listFactRowsByIds', 'insertFacts', 'expireFact', 'expireAndDetachFact', 'putPage', 'transaction'] }, async (e, b) =>
+  strict(b, ['restoreUnwithdrawnFact'], async () => {
+    const out: Record<string, unknown> = {};
+    for (const expiredMax of [false, true]) {
+      const slug = `notes/d-overflow-${expiredMax ? 'expired' : 'live'}`;
+      await page(e, slug);
+      const [retired, taker, top] = (await e.insertFacts([fact('Retired overflow', { row_num: 1, source_markdown_slug: slug }), fact('Holds the number', { row_num: 2, source_markdown_slug: slug }),
+        fact('At the integer limit', { row_num: 2_147_483_647, source_markdown_slug: slug })] as never, { source_id: 'default' })).ids.map(Number) as [number, number, number];
+      if (expiredMax) expect(await e.expireFact(top)).toBe(true);
+      await seedRetirement(e, b, slug, [{ id: retired, row_num: 2, fact: 'Retired overflow', visibility: 'world', expired_at: null, valid_until: null, superseded_by: null, consolidated_at: null, consolidated_into: null, entity_slug: 'people/d', attributed_to: 'user' }]);
+      await e.expireAndDetachFact('default', retired);
+      const listed = (await e.listUnwithdrawnFacts(['default'], slug, 'fact_fence')).find(r => Number(r.id) === retired)!;
+      const snapshot = async () => (await e.listFactRowsByIds(['default'], [retired, taker, top])).map(r => ({ id: Number(r.id) === retired ? 'retired' : Number(r.id) === taker ? 'taker' : 'top', row_num: (r as unknown as { row_num: number | null }).row_num, expired: r.expired_at !== null }));
+      const before = await snapshot();
+      const code = await sqlstate(() => e.transaction(tx => tx.restoreUnwithdrawnFact({ sourceId: 'default', slug, id: retired, retiredAt: listed.expired_at, preimage: listed.preimage } as never)));
+      expect(code).toBe('22003');
+      expect(await snapshot()).toEqual(before);
+      expect(before.find(r => r.id === 'retired')).toMatchObject({ row_num: null, expired: true });
+      out[expiredMax ? 'expiredMax' : 'liveMax'] = { code, after: await snapshot() };
+    }
+    return out;
+  }));
+
+/** An ordinary rejection as its SQLSTATE and the exact message the SQL engines give (the strict F13 oracle refuses a panic or a refusal). */
+const rejectionText = (error: unknown) => ({ ...rejectionOf(error), message: error instanceof Error ? error.message : String(error) });
+
+parityTest('restoreUnwithdrawnFact reads each recorded lifecycle id from its text as the SQL casts do, and a spelling the casts refuse changes nothing', { methods: ['restoreUnwithdrawnFact', 'listUnwithdrawnFacts', 'listFactRowsByIds', 'insertFacts', 'expireAndDetachFact', 'putPage', 'transaction'] }, async (e, b) =>
+  strict(b, ['restoreUnwithdrawnFact'], async () => {
+    const slug = 'notes/d-spelling';
+    await page(e, slug);
+    const [superseder, consolidator] = (await e.insertFacts([fact('Spelling superseder', { source_markdown_slug: 'notes/d-spelling-other' }),
+      fact('Spelling consolidator', { source_markdown_slug: 'notes/d-spelling-other' })] as never, { source_id: 'default' })).ids.map(Number) as [number, number];
+    const spaced = (n: number) => ` \t${n}\n`;
+    const underscored = (n: number) => String(n).length > 1 ? `${String(n)[0]}_${String(n).slice(1)}` : `0_${n}`;
+    // [label, the preimage fields (and the restore's id) the call sends]: accepted spellings first, then the ones a cast refuses.
+    const CASES: Array<[string, Record<string, unknown>]> = [
+      ['numbers', { superseded_by: superseder, consolidated_into: consolidator, row_num: 101 }],
+      ['decimal text', { superseded_by: String(superseder), consolidated_into: String(consolidator), row_num: '102' }],
+      ['spaces, signs and underscores', { superseded_by: spaced(superseder), consolidated_into: `+${underscored(consolidator)}`, row_num: ' +1_03 ' }],
+      ['hex, octal and binary', { superseded_by: `0x${superseder.toString(16)}`, consolidated_into: `0O${consolidator.toString(8)}`, row_num: '0b1101000' }],
+      ['a prefix underscore and a negative id with no fact', { superseded_by: `0x_${superseder.toString(16)}`, consolidated_into: '-9223372036854775808', row_num: '-0' }],
+      ['exponent text', { superseded_by: '1e2' }],
+      ['empty text', { consolidated_into: '' }],
+      ['a fraction', { superseded_by: 1.5 }],
+      ['fraction text', { row_num: '2.0' }],
+      ['an exponent number', { consolidated_into: 1e21 }],
+      ['a leading underscore', { row_num: '_1' }],
+      ['a doubled underscore', { superseded_by: '1__0' }],
+      ['a trailing underscore', { consolidated_into: '0x1_' }],
+      ['a bare prefix', { superseded_by: '0x' }],
+      ['a no-break space', { consolidated_into: '\u00a07' }],
+      ['fullwidth digits', { row_num: '\uff11' }],
+      ['a bigint past the top', { consolidated_into: '9223372036854775808' }],
+      ['a bigint past the top with trailing junk', { superseded_by: '99999999999999999999x' }],
+      ['an integer past the top', { row_num: 2_147_483_648 }],
+      ['an integer past the bottom', { row_num: '-2147483649' }],
+      ['two refused fields: the first bound reports', { superseded_by: 'first', row_num: 'second' }],
+      ['a fraction id', { id: 1.5 }],
+      ['a NaN id', { id: Number.NaN }],
+      ['an id past the top', { id: 2 ** 63 }],
+    ];
+    const ids = (await e.insertFacts(CASES.map(([label], i) => fact(`Spelling ${label}`, { row_num: i + 1, source_markdown_slug: slug })) as never, { source_id: 'default' })).ids.map(Number);
+    const base = (id: number, i: number) => ({ id, row_num: i + 1, fact: `Spelling ${CASES[i]![0]}`, visibility: 'world', expired_at: null, valid_until: null,
+      superseded_by: null, consolidated_at: null, consolidated_into: null, entity_slug: 'people/d', attributed_to: 'user' });
+    await seedRetirement(e, b, slug, ids.map(base));
+    for (const id of ids) await e.expireAndDetachFact('default', id);
+    const listed = new Map((await e.listUnwithdrawnFacts(['default'], slug, 'fact_fence')).map(r => [Number(r.id), r]));
+    const role = (id: unknown) => id === null || id === undefined ? null : Number(id) === superseder ? 'superseder' : Number(id) === consolidator ? 'consolidator' : String(id);
+    const state = async (id: number) => { const r = (await e.listFactRowsByIds(['default'], [id]))[0] as unknown as Record<string, unknown>;
+      return { row_num: r.row_num, expired: r.expired_at !== null, superseded_by: role(r.superseded_by), consolidated_into: role(r.consolidated_into) }; };
+    const out: Record<string, unknown> = {};
+    for (const [i, [label, fields]] of CASES.entries()) {
+      const id = ids[i]!;
+      const { id: sentId = id, ...preimageFields } = fields;
+      const before = await state(id);
+      const answer = await e.transaction(tx => tx.restoreUnwithdrawnFact({ sourceId: 'default', slug, id: sentId, retiredAt: listed.get(id)!.expired_at,
+        preimage: { ...base(id, i), ...preimageFields } } as never)).then(changed => ({ changed }), rejectionText);
+      const after = await state(id);
+      if (!('changed' in answer)) expect(after, `${label}: a refused restore changes nothing`).toEqual(before);
+      out[label] = { answer, after };
+    }
+    // Positive: every accepted spelling names the same facts and row numbers the plain numbers do.
+    expect(out['numbers']).toEqual({ answer: { changed: true }, after: { row_num: 101, expired: false, superseded_by: 'superseder', consolidated_into: 'consolidator' } });
+    expect(out['hex, octal and binary']).toEqual({ answer: { changed: true }, after: { row_num: 104, expired: false, superseded_by: 'superseder', consolidated_into: 'consolidator' } });
+    expect(out['a prefix underscore and a negative id with no fact']).toEqual({ answer: { changed: true },
+      after: { row_num: 0, expired: false, superseded_by: 'superseder', consolidated_into: '-9223372036854775808' } });
+    // Controls: the casts' own errors, input text included.
+    expect(out['exponent text']).toMatchObject({ answer: { code: '22P02', message: 'invalid input syntax for type bigint: "1e2"' } });
+    expect(out['an exponent number']).toMatchObject({ answer: { code: '22P02', message: 'invalid input syntax for type bigint: "1e+21"' } });
+    expect(out['a bigint past the top with trailing junk']).toMatchObject({ answer: { code: '22003', message: 'value "99999999999999999999x" is out of range for type bigint' } });
+    expect(out['an integer past the top']).toMatchObject({ answer: { code: '22003', message: 'value "2147483648" is out of range for type integer' } });
+    expect(out['two refused fields: the first bound reports']).toMatchObject({ answer: { code: '22P02', message: 'invalid input syntax for type bigint: "first"' } });
+    expect(out['a NaN id']).toMatchObject({ answer: { code: '22P02', message: 'invalid input syntax for type bigint: "NaN"' } });
+    return out;
   }));
 
 const hold = (e: BrainEngine, kind: string, owner: string, holdId: string, sourceId = 'default') =>

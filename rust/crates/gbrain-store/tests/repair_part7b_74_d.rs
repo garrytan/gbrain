@@ -92,6 +92,49 @@ fn the_sources_of_a_slug_are_the_live_ones_in_byte_order() {
     assert!(b.list_live_slug_sources(&q(&[])).unwrap().is_empty());
 }
 
+fn retained(
+    b: &Brain,
+    page_id: i64,
+    limit: i64,
+) -> gbrain_store::Result<Vec<gbrain_store::repair_versions::RetainedBody>> {
+    b.list_retained_version_bodies(&args(json!({ "pageId": page_id, "limit": limit })))
+}
+
+#[test]
+fn a_negative_retained_body_limit_is_refused_as_postgres_refuses_it() {
+    // SQL: `LIMIT -1` raises invalid_row_count_in_limit_clause (2201W) before it looks at any page, so a page that
+    // does not exist is refused too. A zero limit is an empty answer, not an error.
+    let b = brain("p74d-retained-limit");
+    let mut page_id = 0;
+    for body in ["first body", "second body"] {
+        let input: gbrain_store::pages::PageInput =
+            args(json!({ "type": "note", "title": "v", "compiled_truth": body }));
+        page_id = b
+            .put_page("notes/versions", &input, &args(json!({})))
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        b.create_version("notes/versions", None).unwrap();
+    }
+    let code = |r: gbrain_store::Result<Vec<gbrain_store::repair_versions::RetainedBody>>| {
+        r.expect_err("a negative limit must be refused").code
+    };
+    for limit in [-1, -5_000, i64::MIN] {
+        assert_eq!(
+            code(retained(&b, page_id, limit)),
+            gbrain_store::error::INVALID_ROW_COUNT_IN_LIMIT_CLAUSE
+        );
+        assert_eq!(
+            code(retained(&b, 999_999, limit)),
+            gbrain_store::error::INVALID_ROW_COUNT_IN_LIMIT_CLAUSE
+        );
+    }
+    assert!(retained(&b, page_id, 0).unwrap().is_empty());
+    assert!(retained(&b, 999_999, 0).unwrap().is_empty());
+    assert_eq!(retained(&b, page_id, 1).unwrap().len(), 1);
+    assert_eq!(retained(&b, page_id, 50).unwrap().len(), 2);
+}
+
 const SLUG: &str = "people/restored";
 
 fn fact(b: &Brain, text: &str, row_num: i32) -> u64 {
@@ -128,8 +171,8 @@ fn retire(b: &Brain, id: u64) -> String {
 
 fn restore(b: &Brain, id: u64, fact_text: &str, row_num: Option<i32>, retired_at: &str) -> bool {
     b.restore_unwithdrawn_fact(&args::<UnwithdrawnRestoreArgs>(json!({
-        "sourceId": "default", "slug": SLUG, "id": id as f64, "retiredAt": retired_at,
-        "preimage": { "fact": fact_text, "row_num": row_num, "expired_at": null, "valid_until": null,
+        "sourceId": "default", "slug": SLUG, "id": id.to_string(), "retiredAt": retired_at,
+        "preimage": { "fact": fact_text, "row_num": row_num.map(|n| n.to_string()), "expired_at": null, "valid_until": null,
                       "superseded_by": null, "consolidated_at": null, "consolidated_into": null },
     })))
     .unwrap()
@@ -163,6 +206,57 @@ fn a_taken_row_number_moves_the_fact_one_past_the_highest_of_the_page() {
         "one past the highest, an expired row's number counted"
     );
     assert_eq!(row(&b, top)["row_num"], json!(7));
+}
+
+/// `restore` with the raw result, for a restore that must fail.
+fn try_restore(
+    b: &Brain,
+    id: u64,
+    fact_text: &str,
+    row_num: Option<i32>,
+    retired_at: &str,
+) -> gbrain_store::Result<bool> {
+    b.restore_unwithdrawn_fact(&args::<UnwithdrawnRestoreArgs>(json!({
+        "sourceId": "default", "slug": SLUG, "id": id.to_string(), "retiredAt": retired_at,
+        "preimage": { "fact": fact_text, "row_num": row_num.map(|n| n.to_string()), "expired_at": null, "valid_until": null,
+                      "superseded_by": null, "consolidated_at": null, "consolidated_into": null },
+    })))
+}
+
+fn every_row(b: &Brain, ids: &[u64]) -> Vec<Value> {
+    ids.iter().map(|id| row(b, *id)).collect()
+}
+
+#[test]
+fn a_taken_row_number_with_the_highest_at_the_integer_limit_fails_as_postgres_does() {
+    // SQL: `max(row_num) + 1` over an integer column raises numeric_value_out_of_range (22003). A wrapped
+    // i32::MIN, or a panic that reaches the caller as internal_error, is the wrong answer.
+    for expired_max in [false, true] {
+        let b = brain(&format!("p74d-restore-overflow-{expired_max}"));
+        let id = fact(&b, "Alice lives in Paris", 2);
+        let at = retire(&b, id);
+        let taker = fact(&b, "Alice lives in Lyon", 2);
+        let top = fact(&b, "Alice owns a boat", i32::MAX);
+        if expired_max {
+            b.expire_fact(&args(json!({ "id": top }))).unwrap();
+        }
+        let before = every_row(&b, &[id, taker, top]);
+        let err = try_restore(&b, id, "Alice lives in Paris", Some(2), &at)
+            .expect_err("one past i32::MAX does not fit the integer column");
+        assert_eq!(
+            err.code,
+            gbrain_store::error::NUMERIC_VALUE_OUT_OF_RANGE,
+            "expired_max={expired_max}: {err}"
+        );
+        assert_eq!(
+            every_row(&b, &[id, taker, top]),
+            before,
+            "nothing changed (expired_max={expired_max})"
+        );
+        // The same fact still restores at a free row number: the refusal left no half-written state.
+        assert!(try_restore(&b, id, "Alice lives in Paris", Some(3), &at).unwrap());
+        assert_eq!(row(&b, id)["row_num"], json!(3));
+    }
 }
 
 #[test]
@@ -208,8 +302,8 @@ fn the_restore_only_applies_while_the_fact_is_as_the_retirement_left_it() {
     );
     let other: bool = b
         .restore_unwithdrawn_fact(&args::<UnwithdrawnRestoreArgs>(json!({
-            "sourceId": "other", "slug": SLUG, "id": id as f64, "retiredAt": at,
-            "preimage": { "fact": "Alice lives in Paris", "row_num": 1, "expired_at": null, "valid_until": null,
+            "sourceId": "other", "slug": SLUG, "id": id.to_string(), "retiredAt": at,
+            "preimage": { "fact": "Alice lives in Paris", "row_num": "1", "expired_at": null, "valid_until": null,
                           "superseded_by": null, "consolidated_at": null, "consolidated_into": null },
         })))
         .unwrap();

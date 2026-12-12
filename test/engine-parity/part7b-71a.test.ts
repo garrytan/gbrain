@@ -82,6 +82,25 @@ parityTest('countConversationPagesToExtract counts pages with no outcome row, al
   return out;
 }));
 
+parityTest('countConversationPagesToExtract keeps SQL three-valued cron logic: an absent or null harness drops a cron-shaped page that no allowed job names, a different harness keeps it', { methods: ['countConversationPagesToExtract'] }, async (e, b) => strict(b, ['countConversationPagesToExtract'], async () => {
+  const cronSlug = (label: string) => `conversations/openclaw/2026-05-01/cron-${label}-0123abcd`;
+  await page(e, cronSlug('alpha'));                                                              // cron slug, no metadata at all
+  await page(e, cronSlug('bravo'), { transcript_archive: { harness: null } });                  // JSON-null harness
+  await page(e, cronSlug('charlie'), { transcript_archive: {} });                               // archive without a harness
+  await page(e, cronSlug('delta'), { transcript_archive: { harness: 'claude' } });              // a different explicit harness
+  await page(e, 'conversations/p71a-cron-plain');                                               // no cron shape, no metadata
+  await page(e, 'conversations/p71a-cron-job-unharnessed', { transcript_archive: { cron_job: 'Job One' } }); // a cron_job without a harness
+  await page(e, 'conversations/p71a-cron-job-other-harness', { transcript_archive: { harness: 'claude', cron_job: 'job-two' } });
+  await page(e, cronSlug('echo'), { transcript_archive: { harness: 'openclaw' } });             // the explicit openclaw control
+  const types = ['conversation'];
+  const count = (excludeCron: boolean, allow: string[]) => e.countConversationPagesToExtract('default', types, false, excludeCron, allow);
+  const out = { all: await count(false, []), noAllow: await count(true, []), noAllowIgnored: await count(false, ['alpha', 'job-one']), alpha: await count(true, ['alpha']),
+    jobOne: await count(true, ['job-one']), several: await count(true, ['bravo', 'charlie', 'echo']), unrelated: await count(true, ['no-such-job']), force: await e.countConversationPagesToExtract('default', types, true, true, []) };
+  // Missing harness is UNKNOWN in SQL: a cron-shaped page nobody allows is dropped (NOT NULL is NULL), everything else stays.
+  expect(out).toEqual({ all: 8, noAllow: 3, noAllowIgnored: 8, alpha: 4, jobOne: 4, several: 6, unrelated: 3, force: 3 });
+  return out;
+}));
+
 parityTest('countEmbeddedFactsAmong counts only the named facts that carry an embedding', { methods: ['countEmbeddedFactsAmong'] }, async (e, b) => strict(b, ['countEmbeddedFactsAmong'], async () => {
   await e.setConfig('embedding_model', 'p71a-model'); await e.setConfig('embedding_dimensions', '1536');
   const source = await e.readSourceIncarnation('default'); expect(source).not.toBeNull();

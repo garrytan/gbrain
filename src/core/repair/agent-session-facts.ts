@@ -67,6 +67,7 @@ import { stripPastedContent } from '../transcripts/pasted-content.ts';
 import { wholeBodySnapshot } from '../persistence/segmented-apply.ts';
 import { shellQuote } from '../shell-quote.ts';
 import { pruneDir } from '../sync.ts';
+import { nullUnlessCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { CAPTURE_LANES, captureSessionId } from './captured-facts.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairPlanOptions,
   type RepairScope } from './core.ts';
@@ -324,7 +325,7 @@ async function activeSources(engine: BrainEngine): Promise<string[]> {
 }
 
 async function brainId(engine: BrainEngine): Promise<string> {
-  return (await engine.readRepairBrainId().catch(() => null)) ?? 'host';
+  return (await engine.readRepairBrainId().catch(nullUnlessCapabilityRefusal)) ?? 'host';
 }
 
 /**

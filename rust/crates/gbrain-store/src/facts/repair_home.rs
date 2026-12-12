@@ -10,7 +10,10 @@
 //! - `readFactSnapshots(sourceId, ids)`: the 27 columns of each named fact as the `jsonb_build_object` the SQL builds.
 //!
 //! Text ordering is byte order, as for the other facts reads (the same for the lowercase slugs these columns hold).
-//! `days` counts 24-hour days from the store's clock (the SQL's `interval '30 days'` is the same on a UTC session).
+//! `days` is the text the SQL casts as `(days || ' days')::interval`, read as Postgres reads it (`held_cutoff`): whole
+//! 24-hour days from the store's clock (a UTC session), then the fraction as microseconds. The cast and the
+//! subtraction run once a row is produced, as the SQL's per-row expression does: a source with no held rows answers
+//! an empty list whatever the text.
 //! Timestamps in a snapshot are the text a `timestamptz` gives `jsonb`: `2026-02-03T10:11:12.345678+00:00`, no
 //! fraction zeros.
 
@@ -20,13 +23,87 @@ use super::{FactRecord, real, source_rows};
 use crate::Store;
 use crate::cli_reads::pg_text::timestamptz_text;
 use crate::env::iso;
-use crate::error::Result;
+use crate::error::{
+    INTERVAL_FIELD_OVERFLOW, INTERVAL_OUT_OF_RANGE, INVALID_DATETIME_FORMAT, Result, StoreError,
+    TIMESTAMP_OUT_OF_RANGE,
+};
 use crate::links::no_nul;
 use crate::pages::read_page;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-const DAY_US: i64 = 86_400_000_000;
+const DAY_US: i128 = 86_400_000_000;
+/// Postgres' first valid timestamp (4714-11-24 BC), inclusive, in Unix microseconds.
+const MIN_TIMESTAMP_US: i128 = -211_813_488_000_000_000 + 946_684_800_000_000;
+/// Postgres' first timestamp past the valid range (294277 AD), exclusive, in Unix microseconds (beyond `i64`).
+const END_TIMESTAMP_US: i128 = 9_223_371_331_200_000_000 + 946_684_800_000_000;
+
+/// `now() - (days || ' days')::interval` as Postgres (PGLite's 17 for the messages) reads it, in Unix microseconds.
+///
+/// `days` is the text JavaScript's `String(number)` gives. For those spellings the interval cast takes an optional `-`, the whole days (an `int4`) and an optional `.digits` fraction; any other
+/// text fails with 22007 and a whole part outside `int4` with 22015, both naming the text. The fraction is
+/// `strtod(".digits")` (negated after a `-`) times a day, truncated, then rounded off at more than half a
+/// microsecond, ties toward zero (`AdjustFractMicroseconds`). The subtraction negates the day count (the most
+/// negative one overflows: "interval out of range"), moves by whole days, then by the microseconds; a step that
+/// leaves the timestamp range fails with "timestamp out of range" (all 22008).
+fn held_cutoff(now_us: i64, days: &str) -> Result<i128> {
+    let shown = format!("\"{days} days\"");
+    let (negative, body) = match days.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, days),
+    };
+    let (whole, fraction) = match body.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (body, None),
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole) || fraction.is_some_and(|f| !digits(f)) {
+        return Err(StoreError::new(
+            INVALID_DATETIME_FORMAT,
+            format!("invalid input syntax for type interval: {shown}"),
+        ));
+    }
+    let overflow = || {
+        StoreError::new(
+            INTERVAL_FIELD_OVERFLOW,
+            format!("interval field value out of range: {shown}"),
+        )
+    };
+    let magnitude: i64 = whole.parse().map_err(|_| overflow())?;
+    let day =
+        i32::try_from(if negative { -magnitude } else { magnitude }).map_err(|_| overflow())?;
+    let mut usec: i64 = 0;
+    if let Some(fraction) = fraction {
+        let mut frac: f64 = format!("0.{fraction}").parse().map_err(|_| overflow())?;
+        if negative {
+            frac = -frac;
+        }
+        let scaled = frac * 86_400_000_000.0;
+        // `as` truncates toward zero, as C's `(int64)` does; the product is at most one day.
+        usec = scaled as i64;
+        let rest = scaled - usec as f64;
+        if rest > 0.5 {
+            usec += 1;
+        } else if rest < -0.5 {
+            usec -= 1;
+        }
+    }
+    let negated = day
+        .checked_neg()
+        .ok_or_else(|| StoreError::new(INTERVAL_OUT_OF_RANGE, "interval out of range"))?;
+    let in_range = |t: i128| {
+        if (MIN_TIMESTAMP_US..END_TIMESTAMP_US).contains(&t) {
+            Ok(t)
+        } else {
+            Err(StoreError::new(
+                TIMESTAMP_OUT_OF_RANGE,
+                "timestamp out of range",
+            ))
+        }
+    };
+    let by_days = in_range(i128::from(now_us) + i128::from(negated) * DAY_US)?;
+    in_range(by_days - i128::from(usec))
+}
 
 /// `listFactsHomeCandidates(sourceId)` and `listOrphanedFenceRows(sourceId)`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -40,7 +117,8 @@ pub struct HomeSourceArgs {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct HeldHomeArgs {
     pub source_id: String,
-    pub days: i64,
+    /// The `days` text the SQL concatenates with `' days'` (JavaScript's `String(days)`).
+    pub days: String,
 }
 
 /// `readFactSnapshots(sourceId, ids)`.
@@ -122,7 +200,12 @@ impl Store {
         }
         rows.sort_by(|a, b| a.entity_slug.cmp(&b.entity_slug).then(a.id.cmp(&b.id)));
         let mut out = Vec::with_capacity(rows.len());
+        let mut held_before = None;
         for r in &rows {
+            let cutoff = match held_before {
+                Some(cutoff) => cutoff,
+                None => *held_before.insert(held_cutoff(now, &a.days)?),
+            };
             let entity = r.entity_slug.as_deref().unwrap_or_default();
             let live =
                 read_page(&*read, &r.source_id, entity)?.is_some_and(|p| p.deleted_at_us.is_none());
@@ -133,10 +216,7 @@ impl Store {
                 "held_since".into(),
                 json!(format!("{}Z", &iso(r.created_at_us)[..19])),
             );
-            row.insert(
-                "old".into(),
-                json!(r.created_at_us < now.saturating_sub(a.days.saturating_mul(DAY_US))),
-            );
+            row.insert("old".into(), json!(i128::from(r.created_at_us) < cutoff));
             out.push(Value::Object(row));
         }
         Ok(out)
@@ -191,5 +271,80 @@ impl Store {
                     "attributed_to": r.attributed_to } })
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2026-12-12 00:00:00 UTC.
+    const NOW: i64 = 1_797_033_600_000_000;
+    const HOUR: i128 = 3_600_000_000;
+
+    fn cutoff(days: &str) -> i128 {
+        held_cutoff(NOW, days).unwrap()
+    }
+
+    fn refusal(days: &str) -> (&'static str, String) {
+        let error = held_cutoff(NOW, days).unwrap_err();
+        (error.code, error.message)
+    }
+
+    #[test]
+    fn whole_and_fractional_days_move_the_cutoff_as_the_interval_cast_does() {
+        let now = i128::from(NOW);
+        assert_eq!(cutoff("0"), now);
+        assert_eq!(cutoff("-0"), now);
+        assert_eq!(cutoff("30"), now - 30 * DAY_US);
+        assert_eq!(cutoff("0.5"), now - 12 * HOUR); // '12:00:00'
+        assert_eq!(cutoff("1.5"), now - DAY_US - 12 * HOUR); // '1 day 12:00:00'
+        assert_eq!(cutoff("-0.5"), now + 12 * HOUR); // '-12:00:00'
+        assert_eq!(cutoff("13.5"), now - 13 * DAY_US - 12 * HOUR);
+        assert_eq!(cutoff("1.9999999999999"), now - 2 * DAY_US); // '1 day 24:00:00': the fraction rounds up a microsecond
+        assert_eq!(cutoff("0.30000000000000004"), now - 25_920_000_000); // '07:12:00'
+        assert_eq!(cutoff("-100000000"), now + 100_000_000 * DAY_US); // year 275817 is in range
+        assert_eq!(cutoff("2000000"), now - 2_000_000 * DAY_US); // 3450 BC is in range
+    }
+
+    #[test]
+    fn a_text_the_cast_cannot_read_fails_with_the_cast_error() {
+        // Every spelling JavaScript's `String(number)` gives that is not plain digits (each probed on Postgres 16 and PGLite).
+        for days in ["NaN", "Infinity", "-Infinity", "1e+21", "1e-7", "-1e-7"] {
+            assert_eq!(
+                refusal(days),
+                (
+                    INVALID_DATETIME_FORMAT,
+                    format!("invalid input syntax for type interval: \"{days} days\"")
+                ),
+                "{days:?}"
+            );
+        }
+        for days in ["2147483648", "-2147483649", "100000000000000000000"] {
+            assert_eq!(
+                refusal(days),
+                (
+                    INTERVAL_FIELD_OVERFLOW,
+                    format!("interval field value out of range: \"{days} days\"")
+                ),
+                "{days:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cutoff_outside_the_timestamp_range_fails_as_postgres_does() {
+        for days in ["2147483647", "2500000", "-2147483647"] {
+            assert_eq!(
+                refusal(days),
+                (TIMESTAMP_OUT_OF_RANGE, "timestamp out of range".into()),
+                "{days:?}"
+            );
+        }
+        // The most negative day count does not negate (PGLite's Postgres 17 message; Postgres 16 says "timestamp").
+        assert_eq!(
+            refusal("-2147483648"),
+            (INTERVAL_OUT_OF_RANGE, "interval out of range".into())
+        );
     }
 }
