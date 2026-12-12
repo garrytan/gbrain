@@ -45,10 +45,8 @@ export const readDeletedPageBody: Member<'readDeletedPageBody'> = (brain, source
 export const listOntologyObservationSlugs: Member<'listOntologyObservationSlugs'> = (brain, sourceId) => call('listOntologyObservationSlugs', sourceId, () => brain.listOntologyObservationSlugs(sourceId));
 export const listDeletedPageSlugsWithActiveFacts: Member<'listDeletedPageSlugsWithActiveFacts'> = (brain, sourceId) =>
   call('listDeletedPageSlugsWithActiveFacts', sourceId, () => brain.listDeletedPageSlugsWithActiveFacts(sourceId));
-/** A `days` text the SQL appends ` days` to: the store reads a signed decimal number and refuses any other interval text. */
-const PLAIN_DAYS = /^[+-]?\d{1,6}(\.\d{1,6})?$/;
+/** The `days` text reaches the store as written: it casts and subtracts it per held row, as the SQL does, so a source with no held row answers an empty list whatever the text. */
 export const listHeldFactRows: Member<'listHeldFactRows'> = async (brain, sourceId, days) => {
-  if (!PLAIN_DAYS.test(days)) refuseMember('listHeldFactRows', 'a days text that is not a plain number');
   return dated(await call('listHeldFactRows', sourceId, () => brain.listHeldFactRows({ sourceId, days })), FENCE_DATES);
 };
 export const listFencedFactsOfMissingPages: Member<'listFencedFactsOfMissingPages'> = (brain, sourceId) =>

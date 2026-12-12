@@ -1,0 +1,74 @@
+/**
+ * Part 7b review fixes, reads and writes of the repair and purge paths: strict parity with the SQL engines for the
+ * inputs they refuse. Every rejection is compared as `{ code, message }`, never as a code alone, and every answer is
+ * compared as the bytes the SQL arms return.
+ */
+import { afterAll, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { rejectionOf } from '../helpers/parity-rejections.ts';
+
+const { parityTest, selected } = parityArms(testBackends());
+const reached = new Set<string>();
+const MEMBERS = ['readReplayedPage', 'listHeldFactRows'] as const;
+
+/** Runs one call: its value, or the rejection as `{ code, message }` (a panic, a typed refusal or a JavaScript runtime error fails the case). */
+async function settle<T>(b: string, member: (typeof MEMBERS)[number], run: () => Promise<T>): Promise<{ value: T } | { code: string | null; message: string }> {
+  try {
+    const value = await run();
+    reached.add(`${b}:${member}`);
+    return { value };
+  } catch (error) {
+    const { code } = rejectionOf(error);
+    reached.add(`${b}:${member}`);
+    return { code, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+afterAll(() => { for (const backend of selected()) for (const member of MEMBERS) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
+
+const note = (title: string) => ({ type: 'note' as const, title, compiled_truth: title, timeline: '' });
+
+parityTest('readReplayedPage casts every recorded lifetime to a uuid whatever the scope, and refuses a NUL byte as the SQL engines do', { methods: ['readReplayedPage', 'putPage'] }, async (e, b) => {
+  const stored = await e.putPage('notes/a', note('A'));
+  const hash = (await e.getPage('notes/a'))!.content_hash!;
+  const ask = (intent: { source_id: string; content_hashes: string[]; lifetimes: string[]; slug?: string }, ledger: boolean) =>
+    settle(b, 'readReplayedPage', () => e.readReplayedPage(intent, ledger));
+  const out = {
+    // Positive: a hash that names the page finds it, with and without a ledger.
+    byHash: await ask({ source_id: 'default', content_hashes: [hash], lifetimes: [], slug: 'notes/a' }, false),
+    byHashWithLedger: await ask({ source_id: 'default', content_hashes: [hash], lifetimes: [], slug: 'notes/a' }, true),
+    // Controls: a well-formed lifetime that names nothing is no error.
+    goodLifetimeNoLedger: await ask({ source_id: 'default', content_hashes: ['h1'], lifetimes: ['00000000-0000-4000-8000-000000000001'], slug: 'notes/a' }, false),
+    // The cast is in the statement whatever the scope: a bad lifetime is 22P02 with or without a ledger.
+    badLifetimeNoLedger: await ask({ source_id: 'default', content_hashes: ['h1'], lifetimes: ['not-a-uuid'], slug: 'notes/a' }, false),
+    badLifetimeLedger: await ask({ source_id: 'default', content_hashes: ['h1'], lifetimes: ['not-a-uuid'], slug: 'notes/a' }, true),
+    badSecondLifetime: await ask({ source_id: 'default', content_hashes: [], lifetimes: ['00000000-0000-4000-8000-000000000001', '1234'], slug: 'notes/a' }, false),
+    nulSlug: await ask({ source_id: 'default', content_hashes: ['h1'], lifetimes: [], slug: 'notes/a\u0000b' }, false),
+    nulHash: await ask({ source_id: 'default', content_hashes: ['h\u00001'], lifetimes: [], slug: 'notes/a' }, false),
+    nulSource: await ask({ source_id: 'de\u0000fault', content_hashes: ['h1'], lifetimes: [], slug: 'notes/a' }, false),
+  };
+  expect(Number((out.byHash as { value: { id: unknown } }).value.id)).toBe(Number(stored.id));
+  expect(out.byHashWithLedger).toEqual(out.byHash);
+  expect(out.goodLifetimeNoLedger).toEqual({ value: null });
+  for (const label of ['badLifetimeNoLedger', 'badLifetimeLedger'] as const) expect(out[label], label).toEqual({ code: '22P02', message: 'invalid input syntax for type uuid: "not-a-uuid"' });
+  expect(out.badSecondLifetime).toEqual({ code: '22P02', message: 'invalid input syntax for type uuid: "1234"' });
+  for (const label of ['nulSlug', 'nulHash', 'nulSource'] as const) expect(out[label], label).toMatchObject({ code: '22021' });
+  // Page ids differ across the arms, so the found pages are compared by slug.
+  const slugOf = (found: unknown) => (found as { value: { slug: string } }).value.slug;
+  return { ...out, byHash: slugOf(out.byHash), byHashWithLedger: slugOf(out.byHashWithLedger) };
+});
+
+parityTest('listHeldFactRows casts the days text only for a row it produces, so a source with no held row answers an empty list whatever the text', { methods: ['listHeldFactRows', 'putPage', 'insertFacts'] }, async (e, b) => {
+  const ask = (days: string) => settle(b, 'listHeldFactRows', () => e.listHeldFactRows('default', days));
+  // No held row: the cast and the subtraction never run, whatever the text.
+  const empty = { huge: await ask('1000000'), fraction: await ask('0.1234567'), nan: await ask('NaN'), word: await ask('soon') };
+  for (const label of Object.keys(empty) as Array<keyof typeof empty>) expect(empty[label], label).toEqual({ value: [] });
+  // One held row: the first row is where a bad text fails, with the SQL engines' own message.
+  await e.putPage('memory/unattributed', note('Held'));
+  await e.insertFacts([{ fact: 'held', row_num: 1, source_markdown_slug: 'memory/unattributed', entity_slug: 'people/live', kind: 'fact', visibility: 'world', source: 'fence', embedding: null }] as never, { source_id: 'default' });
+  const held = { nan: await ask('NaN'), word: await ask('soon'), plain: await ask('30'), wide: await ask('1000000') };
+  expect(held.nan).toMatchObject({ code: '22007' });
+  expect(held.word).toMatchObject({ code: '22007' });
+  expect((held.plain as { value: Array<{ old: boolean }> }).value.map(r => r.old)).toEqual([false]);
+  return { empty, held: { ...held, plain: (held.plain as { value: unknown[] }).value.length, wide: (held.wide as { value: unknown[] }).value?.length ?? held.wide } };
+});
