@@ -97,3 +97,4 @@ Capabilities with no member in the table, so never reported: `postgres_admin`, `
 | PR 10877 (merged) | 5 | Named deferrals carried forward: legacy slug spelling on edits, undated facts, vector window signal, derivation refusal count, older Rust backup restore |
 | PR 10934 (open) | 116 | Pre-landing review: 126 issues, 116 need a fix the PR does not hold yet, 10 below the blocking bar; fixes are to arrive through one refresh |
 | C1 carry (named Rust loss) | 1 | Held rows on a Rust brain are read by page: a timeline row stored under an earlier id of a republished page is not held; a held-rows call with no page refuses |
+| C1 carry (named, every engine) | 1 | A reimport after a failed timeline retraction leaves the page stale on PGLite, Postgres and Rust, as on master: the rows are kept, a second import does not retract them, and `gbrain extract --stale` does |
