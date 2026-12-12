@@ -84,6 +84,15 @@ pub const INVALID_ROW_COUNT_IN_LIMIT_CLAUSE: &str = "invalid_row_count_in_limit_
 /// A date or time the store computes is outside the range Postgres stores (SQLSTATE 22008, `datetime_field_overflow`,
 /// "timestamp out of range"). Nothing was written; the engine raises the SQL error code.
 pub const TIMESTAMP_OUT_OF_RANGE: &str = "timestamp_out_of_range";
+/// An interval the store computes is outside the range Postgres stores (SQLSTATE 22008, "interval out of range").
+/// Nothing was written; the engine raises the SQL error code.
+pub const INTERVAL_OUT_OF_RANGE: &str = "interval_out_of_range";
+/// A text an interval cast cannot read (Postgres SQLSTATE 22007, `invalid_datetime_format`). The message is the one
+/// Postgres gives, the text included; the engine raises the SQL error code with it.
+pub const INVALID_DATETIME_FORMAT: &str = "invalid_datetime_format";
+/// An interval field that does not fit its integer (Postgres SQLSTATE 22015, `interval_field_overflow`). The message is
+/// the one Postgres gives, the text included; the engine raises the SQL error code with it.
+pub const INTERVAL_FIELD_OVERFLOW: &str = "interval_field_overflow";
 
 /// A store snapshot was cancelled (`snapshot.rs`). It removed what it had written and released
 /// its read before this error returned.

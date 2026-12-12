@@ -391,6 +391,41 @@ parityTest('listHeldHomeRows lists the rows a holding page holds about another e
   return { now: view(now), month: view(month), century: view(century), otherSource: view(otherSource), unknown };
 }));
 
+/**
+ * The SQL reads `days` as `(days || ' days')::interval` in the row's `old` column: a fraction counts as hours, a spelling with an
+ * exponent, `NaN` or `Infinity` fails (22007), whole days outside int4 fail (22015), and a cutoff outside the timestamp range fails
+ * (22008; Postgres 16 and PGLite word the most negative count differently, so only that code is compared). The cast is a per-row
+ * expression: with no held row nothing fails.
+ */
+parityTest('listHeldHomeRows casts the day count as the SQL casts it: fractions count, and a bad count fails only once a row is held', { methods: ['listHeldHomeRows'] }, tracked(async (e, _b) => {
+  const DAYS = [0, 0.5, -0.5, 1.5, 2_000_000, NaN, Infinity, 1e21, 1e-7, 2_147_483_648, 2_147_483_647, 2_500_000, -2_147_483_648];
+  const answer = async (days: number): Promise<unknown> => {
+    try {
+      return (await e.listHeldHomeRows(SRC, days)).map(r => r.old);
+    } catch (error) {
+      const { code, message } = error as { code?: unknown; message?: unknown };
+      return code === '22008' ? { code } : { code, message };
+    }
+  };
+  const answers = async () => { const out: Record<string, unknown> = {}; for (const days of DAYS) out[String(days)] = await answer(days); return out; };
+  await e.putPage(HOLDING, note('Holding'));
+  await e.putPage('people/alice', note('Alice', {}, 'person'));
+  const empty = await answers();
+  await fenced(e, [{ fact: 'held for alice', entity_slug: 'people/alice', source_markdown_slug: HOLDING, row_num: 1 }]);
+  const held = await answers();
+  expect(empty).toEqual(Object.fromEntries(DAYS.map(days => [String(days), []])));
+  expect(held).toEqual({
+    '0': [true], '0.5': [false], '-0.5': [true], '1.5': [false], '2000000': [false],
+    NaN: { code: '22007', message: 'invalid input syntax for type interval: "NaN days"' },
+    Infinity: { code: '22007', message: 'invalid input syntax for type interval: "Infinity days"' },
+    '1e+21': { code: '22007', message: 'invalid input syntax for type interval: "1e+21 days"' },
+    '1e-7': { code: '22007', message: 'invalid input syntax for type interval: "1e-7 days"' },
+    '2147483648': { code: '22015', message: 'interval field value out of range: "2147483648 days"' },
+    '2147483647': { code: '22008' }, '2500000': { code: '22008' }, '-2147483648': { code: '22008' },
+  });
+  return { empty, held };
+}));
+
 parityTest('listOrphanedFenceRows lists the live fence rows whose page is gone or deleted, in id order, for one source', { methods: ['listOrphanedFenceRows'] }, tracked(async (e, b) => {
   await createSource(e, b, 'other');
   await e.putPage('people/live', note('Live', {}, 'person'));

@@ -82,24 +82,12 @@ export const listFactsFromQuotedPages: Member<'listFactsFromQuotedPages'> = (bra
   ids: [...new Set(q.ids.map(Number))], pageTypes: [...q.pageTypes], backstop: q.backstop.map(([source, prefix]) => [source, prefix]) }));
 
 /**
- * The day count reaches SQL as the text `${days} days` cast to an interval, so a fraction counts (`0.5` is twelve hours) and a number
- * that prints with an exponent (`1e-7`, `1e+21`), `NaN` or `Infinity` does not parse. The store reads the same text; the two refusals
- * Postgres gives before a row is looked at are raised here, with its codes.
+ * `days` goes to the store as the text the SQL concatenates (`String(days)`), and the store casts it as `(days || ' days')::interval`
+ * does: the fraction as microseconds, 22007 for a spelling with an exponent, `NaN` or `Infinity`, 22015 for whole days outside `int4`,
+ * 22008 for a cutoff outside the timestamp range. As the SQL's per-row expression, the cast runs only once a held row is produced.
  */
-const HELD_DAYS_TEXT = /^-?\d+(\.\d+)?$/;
-const INT4_MIN = -2_147_483_648n;
-const INT4_MAX = 2_147_483_647n;
-function heldDaysText(days: number): string {
-  const text = String(days);
-  const shown = `"${text} days"`;
-  if (!HELD_DAYS_TEXT.test(text)) throw Object.assign(new Error(`invalid input syntax for type interval: ${shown}`), { code: '22007' });
-  const whole = BigInt(text.split('.')[0]!);
-  if (whole < INT4_MIN || whole > INT4_MAX) throw Object.assign(new Error(`interval field value out of range: ${shown}`), { code: '22015' });
-  return text;
-}
 export const listHeldHomeRows: Member<'listHeldHomeRows'> = async (brain, sourceId, days) => {
-  const text = heldDaysText(days);
-  return (await call('listHeldHomeRows', () => brain.listHeldHomeRows({ sourceId, days: text })) as Row[]).map(row => withDates(row, FENCE_DATES)) as never;
+  return (await call('listHeldHomeRows', () => brain.listHeldHomeRows({ sourceId, days: String(days) })) as Row[]).map(row => withDates(row, FENCE_DATES)) as never;
 };
 /** The store answers the held fence rows whose page is gone, `id` a number and `created_at` the `timestamptz::text`, as master's statement reads them. */
 export const listOrphanedFenceHoldRows: Member<'listOrphanedFenceHoldRows'> = async (brain, sourceIds, kinds, filter = {}) => {
