@@ -131,6 +131,23 @@ export interface RedactedSession {
 
 export type ImportRedactionPattern = { regex: RegExp; source: string };
 
+export type ScanOnlyTurns = Map<TranscriptMessage | undefined, string[]>;
+let contexts: WeakMap<ParsedSession, ScanOnlyTurns> | undefined;
+
+export function scanOnlyTurns(session: ParsedSession): ScanOnlyTurns | undefined {
+  return contexts?.get(session);
+}
+
+export function setScanOnlyTurns(session: ParsedSession, turns: ScanOnlyTurns): void {
+  if (turns.size) (contexts ??= new WeakMap()).set(session, turns);
+}
+
+export function addScanOnlyTurn(turns: ScanOnlyTurns, next: TranscriptMessage | undefined, text: string): void {
+  const preceding = turns.get(next);
+  if (preceding) preceding.push(text);
+  else turns.set(next, [text]);
+}
+
 /**
  * Compile the import-lane redaction pattern set ONCE per run. The harvest
  * defaults include a slack-channel pattern that also matches issue/PR refs
@@ -218,17 +235,24 @@ export function redactSession(
 
   // Phase 1: plan every field.
   const imperativeFlags: boolean[] = [];
-  const planned = session.messages.map((m, i) => {
+  const turns = scanOnlyTurns(session);
+  let leading: DanglingForm | null = null;
+  const planMessage = (text: string) => {
+    const planned = plan(text, leading);
+    leading = trailingDanglingLabel(planned.text, TRANSCRIPT_LANE_SCAN_OPTS);
+    return planned;
+  };
+  const planned = session.messages.map(m => {
+    for (const text of turns?.get(m) ?? []) planMessage(text);
     const imperative = IMPERATIVE_RES.some((re) => re.test(m.text));
     imperativeFlags.push(imperative);
     if (imperative) imperativesFlagged++;
     // Speaker labels are persisted into the anchor line, so they get the
     // same redaction as bodies (a secret or private name in a display name
     // must not bypass the scan).
-    // Cross-message join: a label the previous message left dangling reads this message's first line as its value.
-    const leading = i > 0 ? trailingDanglingLabel(sanitizeForJsonb(session.messages[i - 1]!.text), TRANSCRIPT_LANE_SCAN_OPTS) : null;
-    return { m, text: plan(m.text, leading), speaker: m.speaker ? plan(m.speaker) : undefined };
+    return { m, text: planMessage(m.text), speaker: m.speaker ? plan(m.speaker) : undefined };
   });
+  for (const text of turns?.get(undefined) ?? []) planMessage(text);
   const titlePlan = session.meta.title ? plan(session.meta.title) : undefined;
   // Flatness is ENFORCED, not assumed: strings are planned; primitive
   // scalars pass; anything nested (arrays/objects an adapter let through
