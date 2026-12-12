@@ -340,6 +340,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-71a
   'upsertFactRelinkAttempt', 'deleteFactRelinkMemos',
   // part7b-71b
+  'lockFactEmbeddingConfig',
   // part7b-72
   // part7b-7375
   // part7b-74

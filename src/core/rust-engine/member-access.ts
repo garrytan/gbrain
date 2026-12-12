@@ -32,6 +32,9 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readStoredConversationEntry', 'readNewestConversationFactId', 'readReextractOutcomeRow', 'readFactContext',
   'factRelinkAttemptsTableExists', 'listFactRelinkOutcomes',
   // part7b-71b
+  'listOversizedStaleFacts',
+  'listExistingPageFacts', 'listPageDateFields', 'listSlugHolderSourceIds', 'listAdmittedPageDateFields', 'listReadableEntityPages',
+  'countClaimConflictPairs', 'countLegacyFactsPending', 'findBulkFactDays', 'listAllUnarchivedSourceIds', 'listClaimConflictPairs', 'listContestedProposalPairs', 'listDeletedPageSlugsWithActiveFacts', 'listExpirableFactIdsOfDeletedPage', 'listFactHoldingRefs', 'listFactSourcePages', 'listFactsReconcileBacklog', 'listFenceRowGroups', 'listFenceRowSupersession', 'listFencedFactsOfMissingPages', 'listFreshExtractionOutcomes', 'listHeldFactRows', 'listHeldMoveRows', 'listHeldWideningFactIds', 'listOntologyObservationSlugs', 'listReadablePageSlugs', 'listStruckHeldRows', 'listTypedClaimFactsAtPages', 'listUnarchivedSourceRows', 'readDeletedPageBody', 'readFactWrittenDates', 'readFenceRowNumHint', 'readFenceRowOccupant', 'readHeldAccessState', 'readHeldConfigValue', 'readHeldPageLocation', 'readHeldRowVisibility', 'readHeldVersionsEdited', 'readLiveFactEntityPage',
   // part7b-72
   'countRelinkCandidates', 'countSegmentedFencePages', 'countSegmentedVersionsOfPage', 'countUnfencedFactGroups', 'hasActiveFactText', 'hasBodylessPageVersion',
   'hasTakeClaim', 'listCaptureDuplicateCandidates', 'listFactsFromQuotedPages', 'listFenceFactRowNums', 'listFenceRowClaims', 'listFenceVersionBodies',
@@ -411,6 +414,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-71a
   'upsertFactRelinkAttempt', 'deleteFactRelinkMemos',
   // part7b-71b
+  'lockFactEmbeddingConfig',
   // part7b-72
   // part7b-7375
   // part7b-74

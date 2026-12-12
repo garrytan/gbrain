@@ -16,7 +16,6 @@
  * Relationships with no remaining evidence lose their state row (and then read
  * as live, the same as an unrefreshed relationship).
  */
-import { sqlEngineKind } from './sql-engine-kind.ts';
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { executeRawJsonb } from './sql-query.ts';
@@ -301,20 +300,28 @@ export async function staleRelationshipKeys(exec: RawExec, limit = 500): Promise
 }
 
 
+/** refreshRelationships through the engine's typed members (evidence read, then state write), so it also runs on a Rust brain. */
+export async function refreshRelationshipsTyped(
+  engine: Pick<BrainEngine, 'readLinkRelationshipEvidence' | 'writeLinkRelationshipState'>, keys: Iterable<RelationshipKey>,
+): Promise<number> {
+  const rows = temporalKeys(keys);
+  if (rows.length === 0) return 0;
+  return engine.writeLinkRelationshipState(buildRelationshipStateWrite(rows, await engine.readLinkRelationshipEvidence(rows)));
+}
+
 /**
  * Extract-phase sweep: relationships whose state is missing, older than their
  * newest evidence, or orphaned converge here, bounded per cycle. Zero LLM.
- * Returns details for the phase result; Rust throws a typed maintenance refusal before any work.
+ * Returns details for the phase result; every engine (Rust included) runs it through typed members, so the details are the same bytes.
  */
 export async function sweepStaleRelationships(engine: BrainEngine, limit = 2000): Promise<Record<string, unknown>> {
-  sqlEngineKind(engine.kind, 'sweepStaleRelationships (periodic repair of stale relationship state is unavailable)');
   try {
     const { primeRelationSemantics } = await import('./link-semantics-pack.ts');
     await primeRelationSemantics(engine);
-    const keys = await staleRelationshipKeys(engine, limit);
+    const keys = await engine.staleLinkRelationshipKeys(limit);
     if (!keys.length) return {};
     const { maintenanceTransaction } = await import('./persistence/attribution.ts');
-    const changed = await maintenanceTransaction(engine, tx => refreshRelationships(tx, keys));
+    const changed = await maintenanceTransaction(engine, tx => refreshRelationshipsTyped(tx, keys));
     return { relationships_swept: keys.length, relationships_changed: changed };
   } catch (e) {
     return { relationship_sweep_error: e instanceof Error ? e.message : String(e) };
