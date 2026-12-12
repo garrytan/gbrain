@@ -25,6 +25,7 @@ import { OperationError } from './ops/contract.ts';
 import { clientRequestIdOf, parseWriteRequestId } from './persistence/preconditions.ts';
 import { CLAIM_PARAM_KEYS, claimColumns } from './facts/typed-claim.ts';
 import { withRefreshFenceBudget } from './persistence/admission-retry.ts';
+import { parseWireWriteWaitMs } from './persistence/write-wait.ts';
 
 export const REMEMBER_BATCH_MAX = 20;
 const CLAIM_KEYS: readonly string[] = CLAIM_PARAM_KEYS;
@@ -68,8 +69,14 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
     throw verbError('invalid_params', `${sharedClaim.join(', ')} describe one fact, so they cannot apply to a whole batch.`,
       'Put the typed claim on the item it belongs to: items: [{ "fact": "...", "claim_metric": "mrr", "claim_value": 50000 }].');
   }
-  // #6280: an unusable request_id refuses the batch before any write (F6 accepts a UUID or a printable client id).
+  // #6280: an unusable request_id or wait_ms refuses the batch before any write (F6 accepts a UUID or a printable client id).
   if (p.request_id !== undefined) parseWriteRequestId(p.request_id);
+  const arrived = performance.now();
+  let wireWaitMs: number | undefined;
+  try { wireWaitMs = parseWireWriteWaitMs(p.wait_ms); } catch (e) {
+    if (e instanceof OperationError && e.code === 'invalid_write_wait') throw Object.assign(verbError('invalid_params', e.message, e.suggestion ?? ''), { canonical: 'invalid_write_wait', docs: e.docs });
+    throw e;
+  }
   const shared: Record<string, unknown> = {};
   for (const key of SHARED_KEYS) if (p[key] !== undefined) shared[key] = p[key];
   const normalized = items.map((raw, index) => {
@@ -99,10 +106,12 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
   const hints = new Set<string>();
   const failures: Array<{ index: number; error: OperationError }> = [];
   // GST-1387: the items share one refresh-fence wait, so a fenced checkout delays the batch once, not once per item.
+  const remainingWait = () => wireWaitMs !== undefined ? Math.max(0, Math.floor(wireWaitMs - (performance.now() - arrived))) : undefined;
   await withRefreshFenceBudget(async () => { for (const [index, item] of normalized.entries()) {
     const child = childRequestId(rootId, index);
+    const itemWait = remainingWait();
     try {
-      const out = await single(ctx, { ...item, request_id: child }) as Record<string, unknown>;
+      const out = await single(ctx, { ...item, request_id: child, ...(itemWait !== undefined ? { wait_ms: itemWait } : {}) }) as Record<string, unknown>;
       // Compact per-item receipt: a batch lands in the agent's context, so it carries what the agent acts on, not the full single-fact envelope.
       if (typeof out?.hint === 'string') hints.add(out.hint);
       results.push({
@@ -128,7 +137,7 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
       failures.push({ index, error: e });
       results.push({ index, request_id: child, status: 'failed', error: { code: e.code, message: e.message, ...(e.canonical ? { canonical: e.canonical } : {}), ...(e.retryable !== undefined ? { retryable: e.retryable } : {}), ...(e.writeError ? { write_error: e.writeError } : {}), ...(e.detail ? { detail: e.detail } : {}), ...(e.suggestion ? { suggestion: e.suggestion } : {}), ...(e.withdrawn ? { withdrawn: e.withdrawn } : {}) } });
     }
-  } });
+  } }, remainingWait());
   const failed = results.filter(r => r.status === 'failed').length;
   const pending = results.filter(r => r.status === 'pending').length;
   // GST-1387: a batch that saved nothing is a refusal on every surface (CLI exit non-zero, MCP isError), never a success
@@ -161,6 +170,8 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
     partial: failed > 0 && failed < results.length,
     ...(hints.size ? { hints: [...hints] } : {}),
     ...(failed > 0 ? { next: 'Fix each failed item as its error says, then send only the failed items in a new remember call with a new request_id; the saved items are already stored.' }
-      : pending > 0 ? { next: 'Pending items are accepted and still publishing: poll get_write_request with each pending item\'s request_id; do not send them again.' } : {}),
+      : pending > 0 ? { next: ctx.isCallable?.('get_write_request') === false
+        ? `Pending items are accepted and still publishing under request_id ${clientRequestId ?? requestId}: this surface has no receipt-status tool, so replay this exact remember call with identical items and request_id ${clientRequestId ?? requestId} after retry_after_ms (never a new request_id), or ask the brain host to check gbrain write-request.`
+        : 'Pending items are accepted and still publishing: poll get_write_request with each pending item\'s request_id; do not send them again.' } : {}),
   };
 }

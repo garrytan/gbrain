@@ -216,11 +216,13 @@ async function resolveCaptureFile(ctx: OperationContext, sourceId: string, p: Re
   return resolveSlugForPath(scannerSourcePath(canonicalRoot, join(canonicalRoot, capturePath), await scannerSlugRootMode(ctx.engine, sourceId, canonicalRoot)));
 }
 
-export function pendingAwareResponse(ctx: OperationContext, row: WriteRequest): Record<string, unknown> {
+export function pendingAwareResponse(ctx: OperationContext, row: WriteRequest, opts: { callerSuppliedRequestId?: boolean } = {}): Record<string, unknown> {
   try { return writeResponse(row, { retryAfterMs: estimatedRetryAfterMs(ctx.engine, 1), waiterOnlyOwner: waiterOnlyOwner(ctx.engine) }); } catch (error) {
     // #5929: a trusted local caller is told when an owner on another build ran the failed attempt.
     const mismatch = ctx.remote === false ? ownerBuildMismatch(row.error_detail, VERSION) : null;
     if (mismatch && error instanceof OperationError) { error.why = mismatch.why; error.fix = mismatch.fix; }
+    // Without a caller-supplied request_id, automatic retry of the caller's original request would mint a new id and can duplicate non-idempotent appends/captures.
+    if (opts.callerSuppliedRequestId === false && error instanceof OperationError && error.code === 'write_pending') error.retryable = false;
     throw error;
   }
 }
@@ -266,6 +268,7 @@ export async function submitPageMutation(ctx: OperationContext,
   const arrived = performance.now();
   const arrivedEpochMs = Date.now();
   const { wait_ms: wireWait, ...params } = input.params;
+  const callerSuppliedRequestId = typeof params.request_id === 'string' && params.request_id.trim().length > 0;
   const wireWaitMs = parseWireWriteWaitMs(wireWait);
   const waitMs = () => wireWaitMs !== undefined ? Math.max(0, wireWaitMs - (performance.now() - arrived)) : input.waitMs ?? ctx.writeWaitMs;
   // Phase 4.2: pre-admission reads that admission rechecks come from this process's cache; a refusal the
@@ -277,7 +280,7 @@ export async function submitPageMutation(ctx: OperationContext,
   const isInternalPut = input.operation === 'put_page'
     && (input.managedFileImport === true || Object.hasOwn(params, 'fence_repair') || typeof params.kind === 'string');
   const finishSettled = async (settledRow: WriteRequest, replayed = false): Promise<Record<string, unknown>> => {
-    const searchable = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, settledRow), false));
+    const searchable = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, settledRow, { callerSuppliedRequestId }), false));
     if (!input.includeDanglingLinks) return searchable;
     return withLiveDanglingLinks(ctx, settledRow, searchable, { internal: isInternalPut, replayed });
   };

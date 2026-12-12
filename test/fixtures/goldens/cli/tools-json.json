@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 352361,
-    "stdoutSha256": "ff63fbfbb0c43894236b966485dd21af991b9db163bd9dfa789ce4d8c637dd6e",
+    "stdoutBytes": 353136,
+    "stdoutSha256": "3bc2a07e5a0a9450ee746441b1c3f967e7bfa4c6b8bb4da043d572b2ee77b5b1",
     "toolNames": [
       "remember",
       "entity",
@@ -265,7 +265,8 @@
           "source_id": "string?",
           "ttl": "string?",
           "valid_from": "string?",
-          "visibility": "string?"
+          "visibility": "string?",
+          "wait_ms": "number?"
         },
         "required_scopes": [],
         "schema": {
@@ -372,6 +373,10 @@
                 "private"
               ],
               "type": "string"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             }
           },
           "required": [],
@@ -474,7 +479,8 @@
           "id": "string?",
           "reason": "string?",
           "request_id": "string?",
-          "semantic_review": "boolean?"
+          "semantic_review": "boolean?",
+          "wait_ms": "number?"
         },
         "required_scopes": [],
         "schema": {
@@ -498,6 +504,10 @@
             "semantic_review": {
               "description": "false: skip overnight rewording review.",
               "type": "boolean"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             }
           },
           "required": [],
@@ -1036,6 +1046,7 @@
           "source_kind": "string?",
           "source_uri": "string?",
           "type": "string?",
+          "wait_ms": "number?",
           "what": "string?",
           "where": "string?",
           "who": "string?"
@@ -1103,6 +1114,10 @@
             "type": {
               "description": "Page type (default note).",
               "type": "string"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             },
             "what": {
               "description": "Event.",
@@ -1228,6 +1243,7 @@
           "section": "object?",
           "slug": "string",
           "source_id": "string?",
+          "wait_ms": "number?",
           "within": "object?"
         },
         "required_scopes": [],
@@ -1319,6 +1335,10 @@
             "source_id": {
               "description": "Write source.",
               "type": "string"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             },
             "within": {
               "additionalProperties": false,
@@ -3036,7 +3056,8 @@
           "request_id": "string?",
           "slug": "string",
           "source": "string?",
-          "summary": "string"
+          "summary": "string",
+          "wait_ms": "number?"
         },
         "required_scopes": [],
         "schema": {
@@ -3072,6 +3093,10 @@
             "summary": {
               "description": "One line.",
               "type": "string"
+            },
+            "wait_ms": {
+              "description": "Commit wait ms (0-30000, default 5000).",
+              "type": "number"
             }
           },
           "required": [

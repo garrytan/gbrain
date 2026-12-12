@@ -39,6 +39,7 @@ Append an entry to the canonical Markdown timeline and structured timeline store
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 | `expected_revision` | string | full only | Revision read; omit to merge onto the current page. |
 | `force` | boolean | full only | Ignore the revision. |
 | `slug` (required) | string | starter | Slug of the page whose timeline to append to. |
@@ -92,6 +93,7 @@ Capture a quick note into the brain — the "just remember this" write. Auto-der
 | `local_file` | string | full only | Trusted local CLI only (--file): the absolute path of the captured file. Recorded as the page origin only when it lies inside the source and names the slug; the path itself is never stored. Remote callers are refused. |
 | `slug` | string | starter | Target slug. Default: `inbox/YYYY-MM-DD-<sha8-of-content>` (stable per content — recapturing identical text hits the same slug); type diary/event routes under life/. Fenced clients: the default lands under your first bound prefix. |
 | `type` | string | starter | Page type for the stamped frontmatter. Omitted: the content's frontmatter `type:` when present, else 'note'. An explicit type (this param or a frontmatter `type:`) must be declared by the active schema pack; undeclared types are rejected before writing, naming the declared vocabulary. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 
 ## `context_pack`
 
@@ -171,6 +173,7 @@ Change part of an existing page without resending it: prefer this over put_page 
 | `within` | object { byte_start, byte_end } | starter (callable) | Match only in this stored-body range: edit_target's byte_start/byte_end from a get_page window read. |
 | `source_id` | string | starter | Source to mutate. Defaults to the selected source. Remote callers may only use their current write source. |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 | `reason` | string | full only | Why this change, one line (max 500 chars); kept in page history. |
 | `refuse_lowering` | boolean | full only | Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written. |
 
@@ -240,6 +243,7 @@ MEMORY VERB (v1): expire a remembered fact by id — the protocol delete verb. `
 | `id` | string | starter | Opaque fact id from remember/recall (facts[].fact_id; pass one or identical values). Never a page slug. |
 | `reason` | string | starter | Optional reason, written to the fact's audit trail. Default: "forgotten". |
 | `semantic_review` | boolean | full only | false: skip overnight rewording review. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 
 ## `get_agent_job`
 
@@ -531,6 +535,7 @@ MEMORY VERB (v1): save one fact to durable agent memory — the protocol write v
 | `claim_unit` | string | full only | Typed claim unit, e.g. USD. |
 | `claim_period` | string | full only | Typed claim period, e.g. monthly. |
 | `facet` | string | starter (callable) | Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile. |
+| `wait_ms` | number | starter (callable) | Commit wait ms (0-30000, default 5000). |
 
 ## `request_tools`
 

@@ -590,10 +590,12 @@ function deferredPendingReceipt(parsed: unknown): WriteReceipt | null {
  */
 export function deferredWriteResult(e: unknown, notices: Notice[], opts: DispatchOpts): ToolResult | null {
   if (opts.pendingAsError || !(e instanceof OperationError) || (e.code !== 'write_pending' && e.writeError !== 'write_pending') || !e.writeRequest?.deferred) return null;
-  const receipt = publicWriteReceipt(e.writeRequest);
-  return toolResultWithNotices({ status: 'pending', request_id: receipt.request_id, receipt, deferred: e.writeRequest.deferred,
-    next: { tool: 'get_write_request', arguments: { request_id: receipt.request_id }, cli: `gbrain write-request ${receipt.request_id}`, retry_after_ms: receipt.retry_after_ms } },
-  admitNotices(notices, opts), dispatchRenderContext(opts));
+  const receipt = publicWriteReceipt(e.writeRequest), render = dispatchRenderContext(opts);
+  const base = { cli: `gbrain write-request ${receipt.request_id}`, retry_after_ms: receipt.retry_after_ms };
+  const next = render.isCallable('get_write_request')
+    ? { tool: 'get_write_request', arguments: { request_id: receipt.request_id }, ...base }
+    : { action: 'replay_same_request_id', request_id: receipt.request_id, ...base };
+  return toolResultWithNotices({ status: 'pending', request_id: receipt.request_id, receipt, deferred: e.writeRequest.deferred, next }, admitNotices(notices, opts), render);
 }
 
 /**

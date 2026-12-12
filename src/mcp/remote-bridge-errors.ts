@@ -112,19 +112,36 @@ function reasonFix(e: RemoteMcpError, opts: { clientId?: string; timeoutMs: numb
 }
 
 /** What a lost acknowledgment allows before any replay, by what the operation is. */
-function writeIdentity(e: RemoteMcpError, name: string, op: OperationMeta | undefined): Partial<ReasonFix> & { extra: Record<string, unknown> } | null {
+function writeIdentity(e: RemoteMcpError, name: string, op: OperationMeta | undefined, render: RenderContext): Partial<ReasonFix> & { extra: Record<string, unknown> } | null {
   const status = e.detail?.submission_status;
   const mutating = op ? op.mutating === true : true;
   if (!mutating || !status) return null;
   const requestId = e.detail?.request_id;
   const extra: Record<string, unknown> = { submission_status: status, ...(requestId ? { request_id: requestId } : {}) };
   if (status === 'not_sent') return { extra: { ...extra, side_effects: 'none' }, retryable: true, recovery: 'Nothing reached the brain host, so resending the same call is safe.' };
-  if (requestId && isPersistenceIpcMutation(name)) {
+  if (isPersistenceIpcMutation(name)) {
+    const surfaceAllowsReceipts = render.surface !== 'verbs';
+    const hostListKnown = render.isCallable(name);
+    if (requestId) {
+      const canReadReceipt = surfaceAllowsReceipts && (render.isCallable('get_write_request') || !hostListKnown);
+      return { code: 'write_outcome_unknown', retryable: false, extra: { ...extra, detail: 'delivery_unknown' },
+        why: `${name} reached the brain host, but its answer was lost, so whether the write was accepted is unknown.`,
+        recovery: canReadReceipt
+          ? `Retry the same call with the same request_id (${requestId}), or check get_write_request first; do not generate a new ID.`
+          : `This tool surface has no receipt-status tool: replay the exact same call with identical arguments and request_id ${requestId} (never a new ID, never changed arguments), or ask the brain host to run gbrain write-request -- ${requestId}.`,
+        fix: action({ ...(canReadReceipt ? { mcp: { tool: 'get_write_request', arguments: { request_id: requestId } } } : {}), argv: ['gbrain', 'write-request', '--', requestId], actor: 'agent',
+          why: 'Read-only: the receipt says whether the write committed; a resend with the same request_id returns that receipt instead of writing twice.' }) };
+    }
+    // Persistence mutations without a request_id are NOT safe to blindly resend (can duplicate appends/captures/facts).
+    const canList = surfaceAllowsReceipts && (render.isCallable('list_write_requests') || !hostListKnown);
     return { code: 'write_outcome_unknown', retryable: false, extra: { ...extra, detail: 'delivery_unknown' },
-      why: `${name} reached the brain host, but its answer was lost, so whether the write was accepted is unknown.`,
-      recovery: `Retry the same call with the same request_id (${requestId}), or check get_write_request first; do not generate a new ID.`,
-      fix: action({ mcp: { tool: 'get_write_request', arguments: { request_id: requestId } }, argv: ['gbrain', 'write-request', '--', requestId], actor: 'agent',
-        why: 'Read-only: the receipt says whether the write committed; a resend with the same request_id returns that receipt instead of writing twice.' }) };
+      why: `${name} reached the brain host without a client request_id and its answer was lost, so whether the write committed is unknown.`,
+      recovery: canList
+        ? 'Do not blindly resend without a request_id: call list_write_requests to check whether the write landed first.'
+        : 'Do not blindly resend without a request_id: ask the brain host owner to check gbrain write-requests before sending again.',
+      fix: canList
+        ? action({ mcp: { tool: 'list_write_requests', arguments: {} }, argv: ['gbrain', 'write-requests', '--json'], actor: 'agent', why: 'Read-only: lists recent write receipts for this credential before anything is resubmitted.' })
+        : action({ argv: DOCTOR, actor: 'host_admin', why: 'The brain host can tell whether the call took effect; this client has no request_id or receipt list.', user_message: `A ${name} call to the gbrain brain host lost its answer without a request_id, so it is unknown whether it took effect. Can you check on the brain host before it is sent again?` }) };
   }
   if (op && op.idempotent !== false) {
     return { extra, retryable: true, recovery: `${name} is idempotent, so resending the same call once gives one effect.` };
@@ -154,7 +171,7 @@ function envelope(e: RemoteMcpError, row: ReasonFix, extra: Record<string, unkno
 /** A `tools/call` transport failure as the v1 `isError` result the agent reads. */
 export function bridgeCallFailure(e: RemoteMcpError, name: string, op: OperationMeta | undefined, ctx: BridgeErrorContext): ToolResultShape {
   const row = reasonFix(e, { clientId: ctx.clientId, timeoutMs: ctx.timeoutMs, read: op ? op.mutating !== true : false });
-  const identity = writeIdentity(e, name, op);
+  const identity = writeIdentity(e, name, op, ctx.render);
   const merged: ReasonFix = identity ? { ...row, ...Object.fromEntries(Object.entries(identity).filter(([k]) => k !== 'extra')) } as ReasonFix : row;
   const message = `gbrain bridge could not relay ${name} to ${endpointLabel(ctx.mcpUrl)}: ${e.message}`;
   return toolErrorResult(envelope(e, merged, { stage: 'call', tool: name, ...(identity?.extra ?? {}) }, ctx, message) as never);
