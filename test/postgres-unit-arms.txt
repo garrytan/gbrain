@@ -55,7 +55,13 @@ test/adopt-local-edit.test.ts
 test/agent-noise-scrubber-extraction.test.ts
 test/agent-policy.test.ts
 test/alias-source-cascade-5094.test.ts
+test/as-preview-cross-source-search-reads.test.ts
+test/as-preview-helper-clusters.test.ts
+test/as-preview-operator-diagnostics.test.ts
+test/as-preview-pack-core-sources.test.ts
 test/as-preview-rank-duplicates.test.ts
+test/as-preview-read-scope-floor.test.ts
+test/as-preview-secret-learned-review.test.ts
 test/as-preview-source-scope.test.ts
 test/atom-retirement-keeps-trust-9456.test.ts
 test/attribution-backfill-history.test.ts
@@ -194,6 +200,7 @@ test/engine-parity/admin-unowned-http.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
 test/engine-parity/alias-trust.test.ts
 test/engine-parity/apple-contacts-connector-sync-end-to-end.test.ts
+test/engine-parity/as-preview-grep-own-entity-timeline.test.ts
 test/engine-parity/as-preview-takes-holders-questions.test.ts
 test/engine-parity/attendance-pages.test.ts
 test/engine-parity/attest-rights.test.ts

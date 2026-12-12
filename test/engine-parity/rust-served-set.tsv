@@ -13,6 +13,7 @@ test/engine-parity/admin-counts.test.ts	served
 test/engine-parity/admin-http.test.ts	served
 test/engine-parity/admin-unowned-http.test.ts	served
 test/engine-parity/alias-trust.test.ts	served
+test/engine-parity/as-preview-grep-own-entity-timeline.test.ts	served
 test/engine-parity/as-preview-takes-holders-questions.test.ts	served
 test/engine-parity/attest-rights.test.ts	served
 test/engine-parity/belief-ledger.test.ts	served

@@ -16,6 +16,7 @@ test/engine-parity/admin-unowned-http.test.ts	8	0
 test/engine-parity/alias-fanout-reads.test.ts	11	0
 test/engine-parity/alias-trust.test.ts	6	0
 test/engine-parity/apple-contacts-connector-sync-end-to-end.test.ts	2	0
+test/engine-parity/as-preview-grep-own-entity-timeline.test.ts	7	1
 test/engine-parity/as-preview-takes-holders-questions.test.ts	5	0
 test/engine-parity/attendance-pages.test.ts	2	0
 test/engine-parity/attest-rights.test.ts	1	0
