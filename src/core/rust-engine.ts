@@ -89,6 +89,8 @@ export interface OpenRustEngineOptions {
   databasePath: string;
   /** How long `connect` waits to become the owner or reach it (owner-ipc/election.ts); tests shorten it. */
   ownerWaitMs?: number;
+  /** False: the store must already be there; the open never creates it and rejects `store_missing` (the engine swap's store fence). */
+  createStore?: boolean;
   /**
    * Runs before EVERY election this engine starts: the first `connect` and each takeover after the owner went away. It
    * returns the release the engine calls once that election and the store open it led to have ended. A throw refuses the
@@ -256,10 +258,14 @@ export class RustEngine implements BrainEngine {
   private _reservations = 0;
   private _reservationChanged: { promise: Promise<void>; resolve: () => void } | null = null;
 
+  /** `OpenRustEngineOptions.createStore`. */
+  private readonly _createStore: boolean;
+
   constructor(opts: OpenRustEngineOptions) {
     this.addon = opts.addon;
     this.databasePath = opts.databasePath;
     this._ownerWaitMs = opts.ownerWaitMs;
+    this._createStore = opts.createStore !== false;
     this._openAdmission = opts.admit;
     this._verifyStore = opts.verifyStore;
   }
@@ -398,7 +404,8 @@ export class RustEngine implements BrainEngine {
    */
   private async _openVerified(): Promise<RustStore> {
     const verify = this._verifyStore;
-    if (!verify) return openRustStore(this.addon, this.databasePath);
+    const create = this._createStore ? {} : { createMissing: false };
+    if (!verify) return openRustStore(this.addon, this.databasePath, create);
     const opened = (store: RustStore): Promise<RustStore> => verify(store).then(() => store, async (refusal) => {
       // silent-read-ok: a failed close of the refused store must not hide the refusal that is rethrown next
       await store.close().catch(() => undefined);
@@ -407,14 +414,14 @@ export class RustEngine implements BrainEngine {
     const held = await storedSeedIdAt(this.addon, this.databasePath);
     if (held.read) await verify({ storedSeedId: async () => held.seedId });
     else {
-      const kept = await openRustStore(this.addon, this.databasePath, { keepSeedFormat: true }).catch((error: unknown) => {
+      const kept = await openRustStore(this.addon, this.databasePath, { keepSeedFormat: true, ...create }).catch((error: unknown) => {
         throw held.transient && storeErrorCode(error) === 'format_upgrade_refused'
           ? mapStoreError(Object.assign(new Error('the read-only ask of the store seed failed, so this refusal is not final'), { code: 'store_locked' }), { member: 'connect' })
           : error;
       });
       await (await opened(kept)).close();
     }
-    return opened(await openRustStore(this.addon, this.databasePath));
+    return opened(await openRustStore(this.addon, this.databasePath, create));
   }
 
   async disconnect(): Promise<void> {

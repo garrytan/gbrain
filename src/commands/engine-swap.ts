@@ -285,9 +285,10 @@ export function defaultStoreFence(
     const addon = await loadRustAddon(deps.env ? { env: deps.env } : undefined);
     const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
     const once = async (): Promise<SwapFenceMarker | null> => {
-      // The fence never creates a store: a missing one is a refusal, and nothing is made on disk.
-      if (!existsSync(rustStore)) throw opError('brain_missing', `There is no Rust store at ${rustStore}, so nothing was fenced.`, 'Restore the store or run the swap again from a seeded shadow.', { reason: 'missing_brain' });
-      const engine = openRustEngine({ addon, databasePath: rustStore });
+      // The fence never creates a store: a directory without one (absent, an empty mount point, stray files) is a refusal, and nothing is made on disk.
+      const { holdsRustStore } = await import('./doctor/missing-brain.ts');
+      if (!holdsRustStore(rustStore)) throw opError('brain_missing', `There is no Rust store at ${rustStore}, so nothing was fenced.`, 'Restore the store or run the swap again from a seeded shadow.', { reason: 'missing_brain' });
+      const engine = openRustEngine({ addon, databasePath: rustStore, createStore: false });
       try {
         await engine.connect({ engine: 'rust', database_path: rustStore } as never);
         return await (forwardWholeOperation<SwapFenceMarker | null>(engine, 'engineSwapFence', [op, runId]) ?? engineSwapFence(engine, op, runId));

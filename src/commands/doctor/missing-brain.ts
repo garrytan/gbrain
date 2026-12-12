@@ -28,6 +28,16 @@ function connectWouldCreate(dir: string): boolean {
   return st.isDirectory() && !existsSync(join(dir, 'PG_VERSION'));
 }
 
+/**
+ * True when `dir` holds a Rust store: a directory with its `FORMAT` file or its record file
+ * (rust/crates/gbrain-store/src/format.rs). A folder with neither is what the store's open would turn into a new empty
+ * store (an empty mount point, a folder of stray files). One stat, so a path that cannot be read counts as missing.
+ */
+export function holdsRustStore(dir: string): boolean {
+  try { if (!statSync(dir).isDirectory()) return false; } catch { return false; }
+  return existsSync(join(dir, 'FORMAT')) || existsSync(join(dir, 'records.redb'));
+}
+
 /** The folder the connector opens for this engine config, or undefined when it opens no local folder (Postgres). A leftover `database_url` does not change that. */
 function localFolder(engine: string | undefined, databasePath: string | undefined, fallback?: string): string | undefined {
   return engine === 'pglite' ? databasePath ?? fallback : undefined;
