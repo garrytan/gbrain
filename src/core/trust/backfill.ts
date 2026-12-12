@@ -619,11 +619,6 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
   const ceilings = await readLegacyCeilings(engine).catch(() => null);
   const { forTable, claimed: claimedExpr } = classifier(cols, ended, ceilings, true);
   const eligibleTables = BACKFILL_ORDER.filter(table => cols.table(table) && cols.has(table, 'write_origin'));
-  const liftedByTable = new Map<TrustTable, number>();
-  for (const table of eligibleTables) {
-    const lifted = await engine.countClaimLiftedRows(table);
-    liftedByTable.set(table, lifted);
-  }
   const candidatesSql = (table: TrustTable) => {
     const { from, rule, src } = forTable(table);
     return `SELECT x.id, ${src} AS source_id, ${table === 'pages' ? 'x.slug' : 'NULL::text'} AS slug, ${projectionSlugSql(cols, table)} AS proj_slug,
@@ -646,7 +641,6 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
     const nextFrontier: Array<{ table: TrustTable; id: number }> = [];
     const passDirectPages = new Map<number, number>();
     for (const table of eligibleTables) {
-      if (liftedByTable.get(table) === 0) continue;
       if (pass > 0 && table === 'facts' && !cols.has('facts', 'source_markdown_slug')) continue;
       if (pass > 0 && table === 'pages' && !hasChronicle) continue;
       let query: string;
@@ -737,7 +731,6 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
     for (let pass = 0; pass < MAX_RELOWER_PROPAGATION_PASSES; pass++) {
       const passLowered: Array<{ table: TrustTable; id: number }> = [];
       for (const table of eligibleTables) {
-        if (liftedByTable.get(table) === 0) continue;
         if (pass > 0 && table === 'facts' && !cols.has('facts', 'source_markdown_slug')) continue;
         if (pass > 0 && table === 'pages' && !hasChronicle) continue;
         const changed = await withTrustBackfill(tx, () => tx.executeRaw<{ id: number | string; source_id: string; slug: string | null; proj_slug: string | null; from_tier: string; to_tier: string }>(
