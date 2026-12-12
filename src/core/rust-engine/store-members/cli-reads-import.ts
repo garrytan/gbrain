@@ -69,12 +69,13 @@ export const insertCanonicalTimelineRows: StoreMember<[pageId: number, rows: Can
  * Trust tier, write origin, activation and guest flags of pages by id and by (source, slug). A store the shadow seed
  * wrote refuses (`suppress_flagged_unseeded`), the comparison-only copy too: the seed copies no write-gate receipts
  * (seed/not_copied.rs), which `flagged` is computed from, so a page flagged on the primary would read unflagged.
+ * A negative id names no page on the SQL engines; it is dropped here, since the store reads ids as unsigned.
  */
 export const readPageTrustRows: StoreMember<[lookup: PageTrustLookup], PageTrustRow[]> = async (brain, lookup) => {
   if ((await storeNativeCached(brain)) !== true) {
     refuseMember('readPageTrustRows', 'flagged: the store holds no write-gate receipts of a seeded brain', 'suppress_flagged_unseeded');
   }
   return storeCall({ member: 'readPageTrustRows' }, () => brain.readPageTrustRows({
-    ids: [...(lookup.ids ?? [])], keys: [...(lookup.keys ?? [])], includeDeleted: lookup.includeDeleted === true,
+    ids: (lookup.ids ?? []).filter(id => !(id < 0)), keys: [...(lookup.keys ?? [])], includeDeleted: lookup.includeDeleted === true,
   }));
 };
