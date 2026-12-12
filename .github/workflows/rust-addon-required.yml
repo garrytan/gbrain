@@ -151,6 +151,17 @@ jobs:
           lane rust-engine-addon-loader all:19 test/rust-engine-addon-loader.test.ts "$t"
           # Every arm (PGLite, Postgres, the real addon); the unit suite runs only the arms that need no addon.
           lane rust-engine-aborted-transaction all:38 test/rust-engine-aborted-transaction.test.ts "$pg $t"
+          # Part 9: the engine swap and the Rust owner files that load the real addon (each skips without it; the proof fails a skip).
+          lane engine-swap-kill all:10 test/engine-swap-kill.serial.test.ts "$t"
+          lane engine-swap-run all:26 test/engine-swap-run.serial.test.ts "$t"
+          lane engine-swap-run-postgres all:2 test/engine-swap-run-postgres.serial.test.ts "$pg $t"
+          lane engine-swap-store-fence-owner all:3 test/engine-swap-store-fence-owner.test.ts "$t"
+          lane rust-owner-failover all:1 test/rust-owner-failover.test.ts "$t"
+          lane rust-raw-read-refusal all:2 test/rust-raw-read-refusal.serial.test.ts "$t"
+          lane rust-seed-gap-gate-rederive-guest all:3 test/rust-seed-gap-gate-rederive-guest.test.ts "$t"
+          lane rust-store-newer-format-refusal all:1 test/rust-store-newer-format-refusal.test.ts "$t"
+          lane shadow-rechunk-chunk-ids all:1 test/shadow-rechunk-chunk-ids.test.ts "$t"
+          lane serve-transport-application-name all:2 test/serve-transport-application-name.test.ts "$pg $t"
           lane part6-owner-ipc "test:1:a remote client transports every permitted Part 6 read through a live owner store" test/rust-owner-ipc-remote.test.ts "$t"
           lane remote-mcp-access all:9 test/rust-remote-mcp-access.test.ts "$t"
           lane part6-facade-atomic "suite:facade multi-statement atomicity (rust)" test/facade-member-atomic.test.ts "env GBRAIN_TEST_RUST_ARM=1 $pg $t"
