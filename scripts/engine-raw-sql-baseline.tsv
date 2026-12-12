@@ -41,7 +41,6 @@ src/commands/doctor/checks/access-pages-read-by-nobody.ts	execute_raw	5	GBRA-582
 src/commands/doctor/checks/access-reach.ts	execute_raw	6	reads sources, access_member_sources, pages, access_members, access_tokens and oauth_clients for the read-only doctor reach checks (access_shared_source_unread, access_disabled_member_credentials; GST-2994, #9586, open before this ratchet landed); no typed engine method exists yet
 src/commands/doctor/checks/agent-session-facts.ts	execute_raw	1
 src/commands/doctor/checks/atom-body-recheck.ts	execute_raw	4	#10886: counts managed atoms whose source page has a current reused managed-atoms completion (atomsContentHash) before the bounded page_versions re-check
-src/commands/doctor/checks/atom-fence-rows.ts	execute_raw	1
 src/commands/doctor/checks/atom-retirements.ts	execute_raw	2
 src/commands/doctor/checks/attest-read-access.ts	execute_raw	1
 src/commands/doctor/checks/calibration.ts	execute_raw	10
@@ -1019,9 +1018,9 @@ src/core/repair/captured-facts.ts	execute_raw	6
 src/core/repair/consolidate-ties.ts	execute_raw	3
 src/core/repair/contextual-mode.ts	execute_raw	1
 src/core/repair/conversation-labels.ts	execute_raw	14
-src/core/repair/core.ts	execute_raw	6	+1 #11105: repairRequestId probes (request_id, state) in lightweight batches without loading full TOASTed intent payloads; no state-only typed engine method exists yet
+src/core/repair/core.ts	execute_raw	5	+1 #11105: repairRequestId probes (request_id, state) in lightweight batches without loading full TOASTed intent payloads; no state-only typed engine method exists yet
 src/core/repair/duplicate-facts.ts	execute_raw	2
-src/core/repair/extractor-facts.ts	execute_raw	6
+src/core/repair/extractor-facts.ts	execute_raw	5
 src/core/repair/fact-claim-dates.ts	execute_raw	2
 src/core/repair/facts-rehome.ts	execute_raw	3
 src/core/repair/failed-writes.ts	execute_raw	15
@@ -1047,7 +1046,7 @@ src/core/repair/provenance.ts	execute_raw	3
 src/core/repair/prune-noisy-mentions.ts	execute_raw	11	GST-5451 batched prune of derived plain-text auto-mention links via idx_links_to, REPEATABLE READ snapshot planning, in-tx lockPageKeys/FOR SHARE TOCTOU and source locks, and active-source-fenced single-token mention_gazetteer_entries cleanup; follows sibling repairs in src/core/repair/ until typed repair store methods land with the Rust store
 src/core/repair/readers.ts	execute_raw	3
 src/core/repair/receipt-compaction.ts	execute_raw	3
-src/core/repair/redacted-facts.ts	execute_raw	4
+src/core/repair/redacted-facts.ts	execute_raw	3
 src/core/repair/rename-identity.ts	execute_raw	6
 src/core/repair/rotation.ts	execute_raw	3
 src/core/repair/rows-behind.ts	execute_raw	1
