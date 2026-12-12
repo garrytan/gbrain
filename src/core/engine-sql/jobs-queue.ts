@@ -10,9 +10,9 @@
  * Every function takes the transaction (or the engine, for a single statement) it runs on. Rows come back raw.
  */
 import type { BrainEngine } from '../engine.ts';
-import { WATCHDOG_SUSPECT_MARK } from '../minions/watchdog-attribution.ts';
-import { jobOwnedSql, jobOwnerParams, type ChildDoneMessage, type JobOwner } from '../minions/types.ts';
-import { CHILD_DONE_SQL, RESOLVE_PARENT_SQL, overdueSuspectSql, type JobRow } from './jobs.ts';
+import type { ChildDoneMessage, JobActor, JobOwner } from '../minions/types.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { CHILD_DONE_SQL, RESOLVE_PARENT_SQL, overdueSuspectFragment, type JobRow } from './jobs.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -24,7 +24,7 @@ export const LIVE_JOB_STATUSES = ['waiting', 'active', 'delayed', 'waiting-child
  * check so their counts can never drift (both re-exported from minions/submission-authority.ts). Callers keep the rows
  * `parseSubmissionAuthority` rejects.
  */
-export const UNREVIEWED_LIVE_JOBS_WHERE = `status IN (${LIVE_JOB_STATUSES.map(s => `'${s}'`).join(',')})
+export const UNREVIEWED_LIVE_JOBS_WHERE = `status IN ('waiting','active','delayed','waiting-children','paused')
         AND submission_authority IS DISTINCT FROM '{"version":1,"kind":"application"}'::jsonb`;
 
 /** Live jobs whose authority is not exactly the application authority, by id (the caller keeps the unparsable ones). */
@@ -52,11 +52,9 @@ export async function promoteDelayedJobs(tx: Raw): Promise<JobRow[]> {
  */
 export async function hasOverdueWatchdogSuspect(tx: Raw, queue: string, names: readonly string[], waitMs: number): Promise<boolean> {
   if (names.length === 0) return false;
-  const rows = await tx.executeRaw<{ overdue: boolean }>(
-    `SELECT EXISTS (SELECT 1 FROM minion_jobs WHERE queue = $1 AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY($2)
-         AND ${overdueSuspectSql('$3', '$4')}) AS overdue`,
-    [queue, names, WATCHDOG_SUSPECT_MARK, waitMs],
-  );
+  const { text, params } = renderFragment(sqlFragment`SELECT EXISTS (SELECT 1 FROM minion_jobs WHERE queue = ${queue} AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY(${names})
+         AND ${overdueSuspectFragment(waitMs)}) AS overdue`);
+  const rows = await tx.executeRaw<{ overdue: boolean }>(text, params);
   return rows[0]?.overdue === true;
 }
 
@@ -67,6 +65,27 @@ export async function deleteTerminalJob(tx: Raw, id: number): Promise<boolean> {
     [id]
   );
   return rows.length > 0;
+}
+
+/**
+ * True when the job's accepted actor and audience equal `actor`: `jobActorSql` (minions/types.ts) as a fragment, so
+ * the values are bound and the placeholders numbered by `renderFragment`.
+ */
+function jobActorFragment(actor: JobActor) {
+  const [system, externalId, member, audience] = actor;
+  const grant = trustedSql(`submission_authority->'grant'`);
+  return sqlFragment`COALESCE(${grant}->'actor'->>'system', '') = ${system}::text AND COALESCE(${grant}->'actor'->>'external_id', '') = ${externalId}::text AND COALESCE(${grant}->'actor'->>'member', '') = ${member}::text AND COALESCE(CASE WHEN jsonb_typeof(${grant}->'actingFor') = 'array' THEN (SELECT string_agg(DISTINCT e COLLATE "C", ',' ORDER BY e COLLATE "C") FROM jsonb_array_elements_text(${grant}->'actingFor') e) WHEN ${grant}->'actingFor' IS NOT NULL THEN '!' END, '') = ${audience}::text`;
+}
+
+/**
+ * True when the job belongs to `owner`: `jobOwnedSql` (minions/types.ts) as a fragment. A job with a recorded principal
+ * matches on that principal only; a job with none matches only its `__owner_client_id` stamp. Either way its actor and
+ * audience must equal the caller's.
+ */
+function jobOwnedFragment(owner: JobOwner) {
+  const principal = trustedSql(`submission_authority->'principal'`);
+  return sqlFragment`((${principal}->>'kind' = ${owner.principal?.kind ?? null}::text AND ${principal}->>'id' = ${owner.principal?.id ?? null}::text)
+      OR (${principal} IS NULL AND data->>'__owner_client_id' = ${owner.clientId}::text)) AND ${jobActorFragment(owner.actor)}`;
 }
 
 /** `cancelJobs` options; each is optional. */
@@ -86,13 +105,14 @@ export interface CancelJobsSpec {
  */
 export async function cancelJobs(tx: Raw, ids: readonly number[], spec: CancelJobsSpec = {}): Promise<JobRow[]> {
   if (ids.length === 0) return [];
-  const owner = spec.owner ?? null;
-  const rows = await tx.executeRaw<JobRow>(
-    `WITH RECURSIVE descendants AS (
+  const idList = [...ids];
+  const statusFence = spec.rootStatuses ? sqlFragment`
+             AND status = ANY(${[...spec.rootStatuses]}::text[])` : sqlFragment``;
+  const ownerFence = spec.owner ? sqlFragment`
+             AND ${jobOwnedFragment(spec.owner)}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`WITH RECURSIVE descendants AS (
           SELECT id, 0 AS d FROM minion_jobs
-           WHERE id = ANY($1::int[])
-             AND ($3::text[] IS NULL OR status = ANY($3::text[]))
-             ${owner ? `AND ${jobOwnedSql(4)}` : ''}
+           WHERE id = ANY(${idList}::int[])${statusFence}${ownerFence}
           UNION ALL
           SELECT m.id, descendants.d + 1
             FROM minion_jobs m
@@ -108,14 +128,13 @@ export async function cancelJobs(tx: Raw, ids: readonly number[], spec: CancelJo
           -- reason (e.g. a waiting-TTL child would otherwise carry a factually
           -- false 'waited > Nh' text AND inflate the LIKE-prefix stats the
           -- alerting surfaces count).
-          error_text = CASE WHEN id = ANY($1::int[]) THEN COALESCE($2, error_text) ELSE error_text END,
+          error_text = CASE WHEN id = ANY(${idList}::int[]) THEN COALESCE(${spec.reason ?? null}::text, error_text) ELSE error_text END,
           finished_at = now(),
           updated_at = now()
          WHERE id IN (SELECT id FROM descendants)
            AND status IN ('waiting','active','delayed','waiting-children','paused')
-         RETURNING *`,
-    [[...ids], spec.reason ?? null, spec.rootStatuses ? [...spec.rootStatuses] : null, ...(owner ? jobOwnerParams(owner) : [])]
-  );
+         RETURNING *`);
+  const rows = await tx.executeRaw<JobRow>(text, params);
   if (rows.length === 0) return [];
   // A child whose parent was cancelled in the same statement still posts: the EXISTS guard in CHILD_DONE_SQL skips a
   // finished parent, and the wake below only moves a parent still in waiting-children.

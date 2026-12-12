@@ -17,6 +17,7 @@ import {
   jobSpendAuthorization, parseSpendAuthorization, runWithJobSpend, spendBasis, spendSubmitSummary, SpendGroupRefusedError,
   type SpendAuthorization,
 } from '../src/core/minions/spend-authorization.ts';
+import { LEGACY_SPEND_KEY_PREFIXES, LEGACY_SPEND_PREDICATE_SQL } from '../src/core/engine-sql/jobs.ts';
 import type { MinionJob, MinionJobContext } from '../src/core/minions/types.ts';
 import type { Authorization } from '../src/core/consent.ts';
 
@@ -94,6 +95,13 @@ describe('spend authorization record', () => {
 });
 
 describe('claim-time legacy_default', () => {
+  test('the claim predicate spells out exactly the legacy producer prefixes', () => {
+    const derived = Object.entries(LEGACY_SPEND_KEY_PREFIXES)
+      .map(([name, prefixes]) => `(name = '${name}' AND (${prefixes.map(p => `idempotency_key LIKE '${p}%'`).join(' OR ')}))`)
+      .join(' OR ');
+    expect(LEGACY_SPEND_PREDICATE_SQL).toBe(derived);
+  });
+
   test('stamps only NULL rows of the consent-gated producers, with the job-type cap', async () => {
     const rows = [
       ['subagent', 'book-mirror:a-book:ch-1', {}],

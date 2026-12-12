@@ -11,7 +11,7 @@
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 import { QueueQuotaExceededError } from '../minions/admission.ts';
-import { WATCHDOG_SUSPECT_MARK, markedJobSql, unmarkedJobSql } from '../minions/watchdog-attribution.ts';
+import { WATCHDOG_SUSPECT_MARK } from '../minions/watchdog-attribution.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 export type JobRow = Record<string, unknown>;
@@ -313,9 +313,32 @@ export function legacyDefaultClaimSetSql(groupParam: string, capParam: string): 
           'authorized_at', to_jsonb(to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) ELSE spend_authorization END`;
 }
 
-/** SQL true for a job with the watchdog mark (`mark`) whose last requeue is at least `waitMs` milliseconds old (GST-2529). */
-export function overdueSuspectSql(mark: string, waitMs: string): string {
-  return `(${markedJobSql(mark)} AND updated_at <= now() - (${waitMs}::double precision * interval '1 millisecond'))`;
+/**
+ * The rows `legacyDefaultClaimSetSql` stamps: `LEGACY_SPEND_KEY_PREFIXES` spelled out as constant text, so the claim
+ * fragment splices no computed SQL (test/minions-spend-authorization.test.ts pins it to the prefixes).
+ */
+export const LEGACY_SPEND_PREDICATE_SQL = "(name = 'subagent' AND (idempotency_key LIKE 'book-mirror:%')) OR (name = 'enrich' AND (idempotency_key LIKE 'enrich:%' OR idempotency_key LIKE 'cli:enrich:%'))";
+
+/** `legacyDefaultClaimSetSql` as a fragment: the claim's fence-token and `legacy_default` SET items, values bound. */
+function legacyDefaultClaimSetFragment(groupId: string, capUsd: number) {
+  return sqlFragment`spend_claim_token = claim_generation + 1,
+        spend_authorization = CASE WHEN spend_authorization IS NULL AND (${trustedSql(LEGACY_SPEND_PREDICATE_SQL)}) THEN jsonb_build_object(
+          'version', 1, 'kind', 'legacy_default', 'group_id', ${groupId}::text,
+          'cap_usd', CASE WHEN name = 'enrich' AND jsonb_typeof(data->'maxCostUsd') = 'number'
+                          THEN CASE WHEN (data->>'maxCostUsd')::numeric > 0 THEN data->'maxCostUsd' ELSE to_jsonb(${capUsd}::numeric) END
+                          ELSE to_jsonb(${capUsd}::numeric) END,
+          'cap_source', 'default', 'command', CASE WHEN name = 'enrich' THEN 'enrich' ELSE 'book-mirror' END,
+          'authorized_at', to_jsonb(to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) ELSE spend_authorization END`;
+}
+
+/** SQL true for a job with the watchdog mark (`markedJobSql`, minions/watchdog-attribution.ts, as a fragment). */
+function markedJobFragment() {
+  return sqlFragment`(COALESCE(stacktrace, '[]'::jsonb) @> jsonb_build_array(${WATCHDOG_SUSPECT_MARK}::text))`;
+}
+
+/** SQL true for a job with the watchdog mark whose last requeue is at least `waitMs` milliseconds old (GST-2529). */
+export function overdueSuspectFragment(waitMs: number) {
+  return sqlFragment`(${markedJobFragment()} AND updated_at <= now() - (${waitMs}::double precision * interval '1 millisecond'))`;
 }
 
 /** What `claimNextJob` claims, and the defaults it stamps. */
@@ -346,42 +369,41 @@ export interface ClaimJobSpec {
  */
 export async function claimNextJob(direct: Direct, spec: ClaimJobSpec): Promise<JobRow | null> {
   if (spec.names.length === 0) return null;
-  const excludeNames = spec.excludeNames?.length ? spec.excludeNames : null;
-  const params: unknown[] = [spec.lockToken, spec.lockDurationMs, spec.queue, spec.names, spec.handlerTimeouts, spec.handlerLockDurations,
-    spec.legacySpend.groupId, spec.legacySpend.capUsd];
-  const param = (value: unknown) => `$${params.push(value)}`;
-  const mark = spec.excludeWatchdogSuspects || spec.suspectWaitMs !== undefined ? param(WATCHDOG_SUSPECT_MARK) : '';
-  const overdue = spec.suspectWaitMs === undefined ? null : overdueSuspectSql(mark, param(spec.suspectWaitMs));
-  const suspects = !spec.excludeWatchdogSuspects ? '' : ` AND ${unmarkedJobSql(mark)}${overdue ? ` AND NOT EXISTS (SELECT 1 FROM minion_jobs s WHERE s.queue = $3
-           AND s.status = 'waiting' AND s.submission_authority IS NOT NULL AND s.name = ANY($4) AND ${overdue})` : ''}`;
-  const names = excludeNames ? ` AND NOT (name = ANY(${param(excludeNames)}))` : '';
-  const rows = await direct.executeRawDirect<JobRow>(
-    `UPDATE minion_jobs SET
+  const lease = sqlFragment`COALESCE(lock_duration_ms, (${spec.handlerLockDurations}::jsonb ->> name)::int)`;
+  const clamped = sqlFragment`LEAST(GREATEST(${lease}, 5000), 3600000)`;
+  const timeout = sqlFragment`COALESCE(timeout_ms, (${spec.handlerTimeouts}::jsonb ->> name)::int)`;
+  const overdue = spec.suspectWaitMs === undefined ? null : overdueSuspectFragment(spec.suspectWaitMs);
+  const suspects = !spec.excludeWatchdogSuspects ? sqlFragment``
+    : overdue ? sqlFragment` AND NOT ${markedJobFragment()} AND NOT EXISTS (SELECT 1 FROM minion_jobs s WHERE s.queue = ${spec.queue}
+           AND s.status = 'waiting' AND s.submission_authority IS NOT NULL AND s.name = ANY(${spec.names}) AND ${overdue})`
+      : sqlFragment` AND NOT ${markedJobFragment()}`;
+  const names = spec.excludeNames?.length ? sqlFragment` AND NOT (name = ANY(${spec.excludeNames}))` : sqlFragment``;
+  const order = overdue && !spec.excludeWatchdogSuspects ? sqlFragment`${overdue} DESC, ` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`UPDATE minion_jobs SET
         status = 'active',
         claim_generation = claim_generation + 1,
-        ${legacyDefaultClaimSetSql('$7', '$8')},
-        lock_token = $1,
-        lock_until = now() + ((CASE WHEN COALESCE(lock_duration_ms, ($6::jsonb ->> name)::int) IS NULL THEN $2
-                                    ELSE LEAST(GREATEST(COALESCE(lock_duration_ms, ($6::jsonb ->> name)::int), 5000), 3600000) END)::double precision * interval '1 millisecond'),
-        lock_duration_ms = CASE WHEN COALESCE(lock_duration_ms, ($6::jsonb ->> name)::int) IS NULL THEN NULL
-                                ELSE LEAST(GREATEST(COALESCE(lock_duration_ms, ($6::jsonb ->> name)::int), 5000), 3600000) END,
-        timeout_ms = COALESCE(timeout_ms, ($5::jsonb ->> name)::int),
-        timeout_at = CASE WHEN COALESCE(timeout_ms, ($5::jsonb ->> name)::int) IS NOT NULL
-                          THEN now() + (COALESCE(timeout_ms, ($5::jsonb ->> name)::int)::double precision * interval '1 millisecond')
+        ${legacyDefaultClaimSetFragment(spec.legacySpend.groupId, spec.legacySpend.capUsd)},
+        lock_token = ${spec.lockToken},
+        lock_until = now() + ((CASE WHEN ${lease} IS NULL THEN ${spec.lockDurationMs}
+                                    ELSE ${clamped} END)::double precision * interval '1 millisecond'),
+        lock_duration_ms = CASE WHEN ${lease} IS NULL THEN NULL
+                                ELSE ${clamped} END,
+        timeout_ms = ${timeout},
+        timeout_at = CASE WHEN ${timeout} IS NOT NULL
+                          THEN now() + (${timeout}::double precision * interval '1 millisecond')
                           ELSE NULL END,
         attempts_started = attempts_started + 1,
         started_at = COALESCE(started_at, now()),
         updated_at = now()
        WHERE id = (
          SELECT id FROM minion_jobs
-         WHERE queue = $3 AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY($4)${suspects}${names}
-         ORDER BY ${overdue && !spec.excludeWatchdogSuspects ? `${overdue} DESC, ` : ''}priority ASC, created_at ASC
+         WHERE queue = ${spec.queue} AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY(${spec.names})${suspects}${names}
+         ORDER BY ${order}priority ASC, created_at ASC
          FOR UPDATE SKIP LOCKED
          LIMIT 1
        )
-       RETURNING *`,
-    params,
-  );
+       RETURNING *`);
+  const rows = await direct.executeRawDirect<JobRow>(text, params);
   return rows[0] ?? null;
 }
 

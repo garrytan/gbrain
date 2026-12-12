@@ -1792,7 +1792,7 @@ deleteTerminalJob	jobs_queue	yes	1	no	yes	yes	serves
 cancelJobs	jobs_queue	yes	2	no	yes	yes	serves
 pauseJob	jobs_queue	yes	1	no	yes	yes	serves
 resumeJob	jobs_queue	yes	1	no	yes	yes	serves
-getJob	jobs_queue	yes	9	no	yes	yes	serves
+getJob	jobs_queue	yes	10	no	yes	yes	serves
 claimNextJob	jobs_queue	yes	10	no	yes	yes	serves
 renewJobLease	jobs_queue	yes	1	no	yes	yes	serves
 completeJob	jobs_queue	yes	6	no	yes	yes	serves
