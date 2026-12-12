@@ -74,7 +74,7 @@ async function settle<T>(run: () => Promise<T>): Promise<T | string> {
 
 /** Code units of a string, so a lone surrogate or a lost BOM shows in the diff instead of vanishing. */
 const units = (text: string | null | undefined) =>
-  text == null ? text : Array.from(text, (c) => c.charCodeAt(0).toString(16)).join(' ');
+  text == null ? text : Array.from({ length: text.length }, (_, i) => text.charCodeAt(i).toString(16)).join(' ');
 
 function page(title: string, extra: Partial<PageInput> = {}): PageInput {
   return { type: 'note', title, compiled_truth: `${title} body`, timeline: '', ...extra };
