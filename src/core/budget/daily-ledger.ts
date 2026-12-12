@@ -22,7 +22,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { CANONICAL_PRICING, type ModelPricing } from '../model-pricing.ts';
+import { CANONICAL_PRICING, priceAtPromptSize, type ModelPricing } from '../model-pricing.ts';
 import type { CapSource } from '../consent.ts';
 import { priceFor, type PricingOverrides, type PricingSource } from './reservation-cost.ts';
 import { noPricingGuidance, type NoPricingGuidance } from './no-pricing.ts';
@@ -232,7 +232,7 @@ export interface ChatCostQuote {
 /** USD for a chat call's token counts: operator overrides, then the shipped tables, else the ceiling rate. */
 export function chatCallUsd(model: string, tokens: { inputTokens: number; outputTokens: number }, overrides?: PricingOverrides): ChatCostQuote {
   const priced = priceFor(model, 'chat', overrides);
-  const rate = priced?.pricing ?? unpricedChatCeiling();
+  const rate = priced ? priceAtPromptSize(priced.pricing, tokens.inputTokens) : unpricedChatCeiling();
   const usd = (tokens.inputTokens / 1_000_000) * rate.input + (tokens.outputTokens / 1_000_000) * rate.output;
   return { usd, estimated: !priced, source: priced?.source ?? 'ceiling' };
 }

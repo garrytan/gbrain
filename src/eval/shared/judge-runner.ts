@@ -24,7 +24,7 @@
  */
 
 import type { ChatOpts, ChatResult } from '../../core/ai/gateway.ts';
-import { canonicalLookup } from '../../core/model-pricing.ts';
+import { canonicalLookup, priceAtPromptSize } from '../../core/model-pricing.ts';
 
 /** The judge chat seam: the gateway's `chat` in production, a canned fn in tests. */
 export type JudgeChatFn = (opts: ChatOpts) => Promise<ChatResult>;
@@ -107,7 +107,8 @@ export function classifyJudgeTransportError(err: unknown): Extract<JudgeErrorCla
 export function judgeCallCostUsd(model: string, usage: JudgeUsage): number | null {
   const p = canonicalLookup(model);
   if (!p) return null;
-  return (usage.input_tokens / 1_000_000) * p.input + (usage.output_tokens / 1_000_000) * p.output;
+  const effective = priceAtPromptSize(p, usage.input_tokens);
+  return (usage.input_tokens / 1_000_000) * effective.input + (usage.output_tokens / 1_000_000) * effective.output;
 }
 
 /** Pre-call estimate from token counts; null when unpriced. */

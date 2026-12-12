@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,13 +7,21 @@ import { rankOpenAIChatModels } from '../src/core/ai/openai-latest.ts';
 import { openai } from '../src/core/ai/recipes/openai.ts';
 import { BudgetExhausted, BudgetTracker, type PricingOverrides } from '../src/core/budget/budget-tracker.ts';
 import { normalizeChatSdkUsage, priceChatUsage } from '../src/core/budget/chat-pricing.ts';
-import { isModelPriceable, usageCostUsd } from '../src/core/budget/reservation-cost.ts';
+import { chatCallUsd, dailyLedger, estimateChatCallUsd, meteredCall } from '../src/core/budget/daily-ledger.ts';
+import { isModelPriceable, reservationCostUsd, usageCostUsd } from '../src/core/budget/reservation-cost.ts';
 import { BudgetMeter, buildBatchSubmitEstimate } from '../src/core/cycle/budget-meter.ts';
+import { actualCents, maximumInvocationCents } from '../src/core/minions/delegated-spend.ts';
 import { DEFAULT_ALIASES, openaiStaticTierFallback } from '../src/core/model-config.ts';
 import {
   CANONICAL_PRICING, CANONICAL_PRICING_VERSION, canonicalLookup, priceAtPromptSize,
 } from '../src/core/model-pricing.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { estimateCost as takesEstimateCost } from '../src/core/takes-quality-eval/pricing.ts';
+import { judgeCallCostUsd as takesJudgeCallCostUsd } from '../src/core/takes-quality-eval/runner.ts';
 import { priceUsageEvent } from '../src/core/usage-ledger/pricing.ts';
+import { judgeRow, JUDGE_MAX_TOKENS } from '../src/eval/longmemeval/judge.ts';
+import { makeJudgeConfigHasher } from '../src/eval/longmemeval/judge-lane.ts';
+import { BudgetLedger, estimateJudgeCallUsd, judgeCallCostUsd, runJudge } from '../src/eval/shared/judge-runner.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'gbrain-gpt6-sol-gst6613-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -130,15 +138,24 @@ for (const { prompt, rates, uncachedUsd, cachedUsd } of boundaries) {
       }
     });
 
-    test('chat uses the input rate for cache writes and holds 1× with the 5m hint', () => {
+    test('unpriced cache writes stay unknown in chat pricing and refuse capped reservations without penalizing zero-write calls', () => {
+      for (const ttl of [undefined, '5m', '1h'] as const) {
+        expect(priceChatUsage({
+          modelId, uncachedInputTokens: 0, cacheWriteTokens: prompt, cacheWriteTtl: ttl, outputTokens: 1_000,
+        })).toBeNull();
+        expect(estimateChatCostUsd(modelId, {
+          input_tokens: 0, output_tokens: 1_000, cache_write_tokens: prompt, cache_write_ttl: ttl,
+        })).toBeNull();
+      }
+      for (const ttl of ['5m', '1h'] as const) {
+        expect(reservationCostUsd(modelId, 'chat', prompt, 1_000, undefined, { cacheWriteTtl: ttl })).toBeNull();
+        exhausted(() => tracker(10).reserve({ ...estimate, cacheWriteTtl: ttl }), 'no_pricing');
+      }
+      // Zero-write controls keep full exact pricing without penalty
+      expect(reservationCostUsd(modelId, 'chat', prompt, 1_000)).toBeCloseTo(uncachedUsd, 10);
       expect(priceChatUsage({
-        modelId, uncachedInputTokens: 0, cacheWriteTokens: prompt, cacheWriteTtl: '5m', outputTokens: 1_000,
-      })).toBeCloseTo(uncachedUsd, 10);
-      const budget = tracker(uncachedUsd + 0.001);
-      const reservation = budget.reserve({ ...estimate, cacheWriteTtl: '5m' });
-      const denial = exhausted(() => budget.reserve(estimate), 'cost');
-      expect(denial.outstanding).toBeCloseTo(uncachedUsd, 10);
-      budget.release(reservation);
+        modelId, uncachedInputTokens: prompt - reads, cacheReadTokens: reads, cacheWriteTokens: 0, outputTokens: 1_000,
+      })).toBeCloseTo(cachedUsd, 10);
     });
 
     test('user caps admit both spellings, hold the full projection and settle cached and uncached calls', () => {
@@ -208,6 +225,140 @@ test('a user cap still refuses routers and unpriced models', () => {
       modelId: id, kind: 'chat', estimatedInputTokens: 1_000, maxOutputTokens: 100,
     }), 'no_pricing');
   }
+});
+
+test('unexpected measured cache writes on a user-capped BudgetTracker keep ledger cost null and refuse further capped calls', () => {
+  const budget = tracker(1.0);
+  const reservation = budget.reserve({ modelId, kind: 'chat', estimatedInputTokens: 100_000, maxOutputTokens: 1_000 });
+  exhausted(() => budget.record({
+    modelId, reservation, inputTokens: 100_000, cacheWriteTokens: 100_000, outputTokens: 1_000,
+  }), 'no_pricing');
+  const entries = budget.snapshot().models;
+  expect(entries).toHaveLength(1);
+  expect(entries[0]!.cost_usd).toBeNull();
+  // Even after swallowing the record() throw (as recordOnTracker does), the next reserve() and admitReservation() refuse.
+  exhausted(() => budget.reserve({ modelId, kind: 'chat', estimatedInputTokens: 1_000, maxOutputTokens: 100 }), 'no_pricing');
+  return expect(
+    budget.admitReservation({ modelId, kind: 'chat', estimatedInputTokens: 1_000, maxOutputTokens: 100 }, { allowSplit: true }),
+  ).rejects.toMatchObject({ reason: 'no_pricing', capSource: 'user' });
+});
+
+test('$1 user cap rejects a 300k uncached input + 1k output call ($1.215) in BudgetTracker', () => {
+  const failure = exhausted(() => tracker(1.0).reserve({
+    modelId, kind: 'chat', estimatedInputTokens: 300_000, maxOutputTokens: 1_000,
+  }), 'cost');
+  expect(failure.projected).toBeCloseTo(1.215, 10);
+});
+
+test('delegated spend keeps finite zero-write holds while leaving unpriced measured cache writes unknown', () => {
+  const call = { operation: 'test', kind: 'chat' as const, model: modelId, maxInputTokens: 300_000, maxOutputTokens: 1_000 };
+  expect(maximumInvocationCents(call)).toBeGreaterThan(0);
+  expect(actualCents(call, { inputTokens: 300_000, outputTokens: 1_000 })).toBeCloseTo(121.5, 6);
+  expect(actualCents(call, { inputTokens: 0, outputTokens: 1_000, cacheWriteTokens: 100_000 })).toBeNull();
+  const overrides = { [modelId]: { input: 2, output: 10, cache_write: 2.5 } };
+  expect(actualCents(call, { inputTokens: 0, outputTokens: 1_000, cacheWriteTokens: 100_000 }, overrides)).toBeCloseTo(26, 6);
+});
+
+describe('Option B: shared per-request tier selection across daily-ledger, takes-quality, and judge-runner', () => {
+  let engine: PGLiteEngine;
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  });
+  afterAll(() => engine.disconnect());
+
+  test('daily-ledger prices 272k vs 272k+1, rejects 300k+1k ($1.215) under $1 cap, and preserves overrides', async () => {
+    expect(chatCallUsd(modelId, { inputTokens: 272_000, outputTokens: 1_000 }).usd).toBeCloseTo(0.554, 10);
+    expect(chatCallUsd(modelId, { inputTokens: 272_001, outputTokens: 1_000 }).usd).toBeCloseTo(1.103004, 10);
+    const quote300k = estimateChatCallUsd({ model: modelId, inputTokens: 300_000, maxOutputTokens: 1_000, capSource: 'user' });
+    expect(quote300k.ok).toBe(true);
+    expect(quote300k.ok && quote300k.quote.usd).toBeCloseTo(1.215, 10);
+
+    const overrides = { [modelId]: { input: 1, output: 6 } };
+    expect(chatCallUsd(modelId, { inputTokens: 300_000, outputTokens: 1_000 }, overrides)).toEqual({
+      usd: 0.306, estimated: false, source: 'override',
+    });
+
+    const ledger = dailyLedger(engine, { scope: 'gst6613', resolver: 'tier' }, { now: () => new Date('2026-12-12T12:00:00Z') });
+    let providerCalls = 0;
+    const denied = await meteredCall(
+      ledger,
+      { estimateUsd: quote300k.ok ? quote300k.quote.usd : 0, capUsd: 1.0 },
+      async () => { providerCalls++; return { value: 'unexpected', actualUsd: 1.215 }; },
+    );
+    expect(denied).toMatchObject({ ok: false, reason: 'budget_exhausted' });
+    expect(providerCalls).toBe(0);
+
+    const quote272k = estimateChatCallUsd({ model: modelId, inputTokens: 272_000, maxOutputTokens: 1_000, capSource: 'user' });
+    const admitted = await meteredCall(
+      ledger,
+      { estimateUsd: quote272k.ok ? quote272k.quote.usd : 0, capUsd: 1.0 },
+      async () => {
+        providerCalls++;
+        return { value: 'ok', actualUsd: chatCallUsd(modelId, { inputTokens: 272_000, outputTokens: 1_000 }).usd };
+      },
+    );
+    expect(admitted).toMatchObject({ ok: true, value: 'ok' });
+    expect(providerCalls).toBe(1);
+  });
+
+  test('takes-quality pricing applies long_prompt per request, preserves output ceiling and explicit overrides', () => {
+    expect(takesEstimateCost(modelId, 272_000, 1_000)).toBeCloseTo(0.554, 10);
+    expect(takesEstimateCost(modelId, 272_001, 1_000)).toBeCloseTo(1.103004, 10);
+    expect(takesEstimateCost(modelId, 300_000, 1_000)).toBeCloseTo(1.215, 10);
+    // 2000-token output ceiling preserved under long tier: (300k * 4 + 2k * 15) / 1M = $1.23
+    expect(takesJudgeCallCostUsd(modelId, undefined, 300_000)).toBeCloseTo(1.23, 10);
+    expect(takesJudgeCallCostUsd(modelId, undefined, 272_000)).toBeCloseTo(0.564, 10);
+    expect(takesJudgeCallCostUsd(modelId, undefined, 272_001)).toBeCloseTo(1.118004, 10);
+    const overrides = { [modelId]: { input: 1, output: 6 } };
+    expect(takesEstimateCost(modelId, 300_000, 1_000, overrides)).toBeCloseTo(0.306, 10);
+    expect(takesJudgeCallCostUsd(modelId, overrides, 300_000)).toBeCloseTo(0.312, 10);
+  });
+
+  test('judge-runner applies long_prompt per request and rejects 300k+16 ($1.20024) under $1 cap', async () => {
+    expect(estimateJudgeCallUsd(modelId, 272_000, JUDGE_MAX_TOKENS)).toBeCloseTo(0.54416, 10);
+    expect(estimateJudgeCallUsd(modelId, 272_001, JUDGE_MAX_TOKENS)).toBeCloseTo(1.088244, 10);
+    expect(estimateJudgeCallUsd(modelId, 300_000, JUDGE_MAX_TOKENS)).toBeCloseTo(1.20024, 10);
+    expect(judgeCallCostUsd(modelId, { input_tokens: 300_000, output_tokens: 16 })).toBeCloseTo(1.20024, 10);
+
+    let clientCalls = 0;
+    const client = async () => {
+      clientCalls++;
+      return {
+        text: 'yes',
+        blocks: [{ type: 'text' as const, text: 'yes' }],
+        stopReason: 'end' as const,
+        usage: { input_tokens: 300_000, output_tokens: 16, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        model: modelId,
+        providerId: 'openai',
+      };
+    };
+    const hashFor = makeJudgeConfigHasher(modelId, {
+      model: modelId, prompt_sha: 'sha', max_tokens: 64, k: 1,
+    });
+    const hugeQ = {
+      question_id: 'gst6613-300k',
+      question_type: 'single-session-user',
+      question: 'What was decided?',
+      answer: 'yes',
+      hypothesis: 'a'.repeat(1_200_000), // ~300k tokens
+    };
+    const ledger = new BudgetLedger(1.0, null);
+    const skipped = await judgeRow(hugeQ, { client, model: modelId, ledger, configHashFor: hashFor });
+    expect(skipped.judge_skipped).toBe('budget');
+    expect(clientCalls).toBe(0);
+    expect(ledger.skipped).toBe(1);
+
+    // Settled cost on a runJudge call above 272k uses long tier ($1.20024)
+    const outcome = await runJudge({
+      client, model: modelId, prompt: 'synthetic', maxTokens: JUDGE_MAX_TOKENS, temperature: 0,
+      parse: raw => raw.toLowerCase().includes('yes') ? 'correct' : null,
+      retries: 0,
+    });
+    expect(outcome.kind).toBe('verdict');
+    expect(outcome.cost_usd).toBeCloseTo(1.20024, 10);
+  });
 });
 
 test('cycle meter evaluates the threshold per request, never on batch totals', () => {

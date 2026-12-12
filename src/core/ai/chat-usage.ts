@@ -15,8 +15,8 @@
  *     blocks the record.
  *   - prices the call from CANONICAL_PRICING (`estimateChatCostUsd`),
  *     including cache_read/cache_write tokens at the provider's cache rates
- *     when the table carries them (Anthropic), falling back to the input
- *     rate otherwise; the engine sink applies the operator's
+ *     when the table carries them. Only reads fall back to the input rate;
+ *     unpriced writes leave cost unknown. The engine sink applies the operator's
  *     `pricing.overrides` on top, as the budget meter does. Unknown models
  *     record cost_usd = NULL (never a fake 0).
  *   - forwards the record to the registered sink FIRE-AND-FORGET. Accounting
@@ -158,9 +158,9 @@ export function setChatUsageSink(sink: ChatUsageSink | null): void {
 }
 
 /**
- * Price a chat call in USD from the canonical table. Cache tokens use the
- * table's cache_read/cache_write rates when present, else the input rate
- * (documented best-effort — see module doc). Unknown model → null.
+ * Price a chat call in USD from the canonical table. Missing cache_read
+ * falls back conservatively to the input rate. An unknown model or a
+ * positive cache-write count without a known write rate returns null.
  */
 export function estimateChatCostUsd(
   model: string,
