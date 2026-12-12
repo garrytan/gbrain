@@ -53,8 +53,9 @@ import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
 import { rustRefusal } from './engine-parity/rust-arm.ts';
-import { classifyRustRun, parseJson, sameAnswer, staleOptionRefusals, type PathMarks, type Run } from './rust-cli-parity-compare.ts';
+import { classifyRustRun, parseJson, sameAnswer, staleOptionRefusals, staleUnsupportedRefusals, type PathMarks, type Run } from './rust-cli-parity-compare.ts';
 import { OPTION_REFUSALS } from './rust-cli-parity-option-refusals.ts';
+import { UNSUPPORTED_REFUSALS } from './rust-cli-parity-unsupported-refusals.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const CLI = join(ROOT, 'src', 'cli.ts');
@@ -189,7 +190,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       const [pg, rust] = await Promise.all([cli(brains.pglite, args), cli(brains.rust, args)]);
       if (pg.exitCode !== 0) throw new Error(`PGLite setup ${label(args)} failed (${pg.exitCode}): ${pg.stdout}\n${pg.stderr}`);
       // A setup write ends in one of three ways: it ran, it stopped on a typed refusal of a member Rust does not serve, or it fails.
-      const verdict = classifyRustRun(rust, { setupSelectedRust: false, isUnsupportedMember, command: label(args), optionRefusals: OPTION_REFUSALS });
+      const verdict = classifyRustRun(rust, { setupSelectedRust: false, isUnsupportedMember, command: label(args), optionRefusals: OPTION_REFUSALS, unsupportedRefusals: UNSUPPORTED_REFUSALS });
       if (verdict.state === 'no-engine') { rustArm = 'no-engine'; setupRows.push({ command: label(args), state: 'no-engine', note: 'the CLI has no rust engine value' }); continue; }
       if (rust.exitCode === 0) {
         const mirror = await cli(brains.mirror, args);
@@ -197,7 +198,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       } else {
         useMirror = true;
       }
-      setupRows.push({ command: label(args), state: rust.exitCode === 0 ? 'equal' : verdict.member ? 'refused' : 'diverged', note: rust.exitCode === 0 ? 'ran' : verdict.member ?? rust.stdout.slice(0, 300) + rust.stderr.slice(0, 300) });
+      setupRows.push({ command: label(args), state: rust.exitCode === 0 ? 'equal' : verdict.member ? 'refused' : 'diverged', note: rust.exitCode === 0 ? 'ran' : verdict.member ?? rust.stdout.slice(0, 300) + rust.stderr.slice(0, 300), member: verdict.member, option: verdict.option });
       if (verdict.failure) setupFailures.push(`${label(args)}: ${verdict.failure}`);
     }
   }, 600_000);
@@ -228,7 +229,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
         table.push({ command: label(args), state: 'no-engine', note: '' });
         return;
       }
-      const verdict = classifyRustRun(rust, { setupSelectedRust: rustArm === 'on', isUnsupportedMember, command: label(args), optionRefusals: OPTION_REFUSALS });
+      const verdict = classifyRustRun(rust, { setupSelectedRust: rustArm === 'on', isUnsupportedMember, command: label(args), optionRefusals: OPTION_REFUSALS, unsupportedRefusals: UNSUPPORTED_REFUSALS });
       if (verdict.state === 'no-engine') {
         table.push({ command: label(args), state: 'no-engine', note: verdict.failure ?? '' });
         if (verdict.failure) throw new Error(`${label(args)}: ${verdict.failure}`);
@@ -255,6 +256,11 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
     // Without a Rust engine no command refused anything, so the list cannot be judged; the engine test above already failed.
     if (rustArm !== 'on') return;
     expect(staleOptionRefusals(OPTION_REFUSALS, table)).toEqual([]);
+  });
+
+  test('every entry of the unsupported-refusal list is still raised by exactly the command it names', () => {
+    if (rustArm !== 'on') return;
+    expect(staleUnsupportedRefusals(UNSUPPORTED_REFUSALS, [...setupRows, ...table])).toEqual([]);
   });
 });
 

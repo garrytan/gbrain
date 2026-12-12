@@ -12,6 +12,8 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { classifyRustRun, staleUnsupportedRefusals, type Run, type UnsupportedRefusal } from './rust-cli-parity-compare.ts';
+import { UNSUPPORTED_REFUSALS } from './rust-cli-parity-unsupported-refusals.ts';
+import { rustRefusal } from './engine-parity/rust-arm.ts';
 
 const run = (stdout: string, exitCode = 0): Run => ({ exitCode, stdout, stderr: '' });
 
@@ -69,5 +71,32 @@ describe('what the CLI parity test does with a refusal that names a member', () 
     const verdict = classifyRustRun(refusal('member=getPage'), options);
     expect(verdict.state).toBe('refused');
     expect(verdict.failure).not.toBeNull();
+  });
+});
+
+describe('the unsupported-refusal list itself', () => {
+  test('it holds the two setup writes and nine commands the serial CLI test finds refused on this build', () => {
+    expect(UNSUPPORTED_REFUSALS.map((e) => `${e.command} -> ${e.member}`).sort()).toEqual([
+      'entity "Alice Example" --json -> executeRaw',
+      'extract all --source db --json -> executeRaw',
+      'extraction-pending --json -> executeRaw',
+      'import <fixture> --no-embed --json -> replaceDerivedAliases',
+      'orphans --json -> executeRaw',
+      'rank-entities --json -> executeRaw',
+      'recall people/alice-example --json -> executeRaw',
+      'search-exact "graph memory" --json -> executeRaw',
+      'sources list --json -> executeRaw',
+      'wanted --json -> executeRaw',
+      'whois alice --json -> executeRaw',
+    ]);
+  });
+
+  test('every entry names its command, member and reason, once, for a member the store does not serve', () => {
+    const commands = UNSUPPORTED_REFUSALS.map((e) => e.command);
+    expect(new Set(commands).size).toBe(commands.length);
+    for (const e of UNSUPPORTED_REFUSALS) {
+      for (const text of [e.command, e.member, e.reason]) expect(text.trim().length).toBeGreaterThan(0);
+      expect(rustRefusal(e.member)).not.toBeNull();
+    }
   });
 });

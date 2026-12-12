@@ -178,6 +178,19 @@ export interface OptionRefusal {
   reason: string;
 }
 
+/**
+ * A member the Rust engine does not serve (`executeRaw`, `replaceDerivedAliases`), refused for one CLI command. Such a
+ * member refuses wherever a command reaches it, so this list (test/rust-cli-parity-unsupported-refusals.ts) is exact too:
+ * a command that is not on it must not end on the refusal, and an entry that no run raises any more fails.
+ */
+export interface UnsupportedRefusal {
+  /** The CLI command and form, as the parity table prints it (setup writes too). */
+  command: string;
+  /** The member the engine does not serve. */
+  member: string;
+  reason: string;
+}
+
 /** One row of the parity table, as far as the stale-entry check needs it. */
 export interface TableRow { command: string; state: string; member?: string | null; option?: string | null }
 
@@ -194,6 +207,19 @@ export function staleOptionRefusals(list: readonly OptionRefusal[], rows: readon
   return stale;
 }
 
+/** The entries of `list` that no row of `rows` raised as a refusal of the entry's member, each with why. */
+export function staleUnsupportedRefusals(list: readonly UnsupportedRefusal[], rows: readonly TableRow[]): string[] {
+  const stale: string[] = [];
+  for (const entry of list) {
+    const mine = rows.filter((row) => row.command === entry.command);
+    if (mine.length === 0) { stale.push(`${entry.command} -> ${entry.member}: no case runs this command, so the entry is stale`); continue; }
+    if (mine.some((row) => row.state === 'refused' && row.member === entry.member)) continue;
+    const seen = mine.map((row) => (row.state === 'refused' ? `refused ${row.member ?? 'with no member'}` : row.state)).join(', ');
+    stale.push(`${entry.command} -> ${entry.member}: the command no longer refuses it (${seen}), so the entry is stale`);
+  }
+  return stale;
+}
+
 /** What `refusedMember` reports for a capability refusal that names no member. */
 export const UNNAMED_MEMBER = 'unknown member';
 
@@ -202,11 +228,12 @@ export const UNNAMED_MEMBER = 'unknown member';
  *
  * Nothing that did not answer passes quietly:
  *  - after setup selected the Rust engine, a command that reports there is no Rust engine fails;
- *  - a typed capability refusal must name its member, and that member must be one the documented unsupported list holds,
- *    or one the option-refusal list holds for this exact command (test/rust-cli-parity-option-refusals.ts).
- *    Any other refusal means a command the engine claims was newly refused.
+ *  - a typed capability refusal must name its member, and the pair must be on a list for this exact command: a member the
+ *    engine does not serve on the unsupported-refusal list (test/rust-cli-parity-unsupported-refusals.ts), a member it
+ *    serves on the option-refusal list (test/rust-cli-parity-option-refusals.ts). Any other refusal means a command the
+ *    engine claims was newly refused, and a member that is unsupported everywhere does not excuse a command by itself.
  */
-export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean; isUnsupportedMember: (member: string) => boolean; command?: string; optionRefusals?: readonly OptionRefusal[]; unsupportedRefusals?: readonly UnsupportedRefusal[] }): RustRunVerdict {
+export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean; isUnsupportedMember: (member: string) => boolean; command?: string; optionRefusals?: readonly OptionRefusal[]; unsupportedRefusals: readonly UnsupportedRefusal[] }): RustRunVerdict {
   if (engineMissing(rust)) {
     return {
       state: 'no-engine', member: null,
@@ -216,25 +243,13 @@ export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean
   const member = refusedMember(rust);
   const option = refusedOption(rust);
   if (member === null) return { state: 'ran', member: null, failure: null };
-  if (member === UNNAMED_MEMBER) return { state: 'refused', member, option, failure: 'the capability refusal names no member, so it cannot be matched to the documented unsupported list' };
-  if (!options.isUnsupportedMember(member)) {
-    const listed = options.command !== undefined && (options.optionRefusals ?? []).some((e) => e.command === options.command && e.member === member && optionMatches(e, option));
+  if (member === UNNAMED_MEMBER) return { state: 'refused', member, option, failure: 'the capability refusal names no member, so it cannot be matched to a list' };
+  if (options.isUnsupportedMember(member)) {
+    const listed = options.command !== undefined && options.unsupportedRefusals.some((e) => e.command === options.command && e.member === member);
     if (listed) return { state: 'refused', member, option, failure: null };
-    return { state: 'refused', member, option, failure: `the capability refusal names ${member}${option ? ` (option ${option})` : ''}, which neither the documented unsupported list nor the option-refusal list holds for ${options.command ?? 'this run'} (a member the engine serves, or an unknown one: a claimed command was newly refused)` };
+    return { state: 'refused', member, option, failure: `the capability refusal names ${member}, a member the engine does not serve, but the unsupported-refusal list does not hold it for ${options.command ?? 'this run'} (a command that was claimed now ends on the refusal)` };
   }
-  return { state: 'refused', member, option, failure: null };
-}
-
-/** A member the Rust engine does not serve, refused for one CLI command (test/rust-cli-parity-unsupported-refusals.ts). */
-export interface UnsupportedRefusal {
-  /** The CLI command and form, as the parity table prints it. */
-  command: string;
-  /** The member the engine does not serve. */
-  member: string;
-  reason: string;
-}
-
-/** Not written yet: the entries of `list` that no row of `rows` raised. */
-export function staleUnsupportedRefusals(_list: readonly UnsupportedRefusal[], _rows: readonly TableRow[]): string[] {
-  return [];
+  const listed = options.command !== undefined && (options.optionRefusals ?? []).some((e) => e.command === options.command && e.member === member && optionMatches(e, option));
+  if (listed) return { state: 'refused', member, option, failure: null };
+  return { state: 'refused', member, option, failure: `the capability refusal names ${member}${option ? ` (option ${option})` : ''}, which neither the unsupported-refusal list nor the option-refusal list holds for ${options.command ?? 'this run'} (a member the engine serves, or an unknown one: a claimed command was newly refused)` };
 }
