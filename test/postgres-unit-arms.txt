@@ -472,6 +472,7 @@ test/engine-parity/sync-routing-job-admission-direct.test.ts
 test/engine-parity/sync-routing-notifier-direct.test.ts
 test/engine-parity/sync-routing-reads-direct.test.ts
 test/engine-parity/take-fence-direct.test.ts
+test/engine-parity/take-nudges-backdated.test.ts
 test/engine-parity/take-nudges.test.ts
 test/engine-parity/take-proposals.test.ts
 test/engine-parity/take-reads-direct.test.ts

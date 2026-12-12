@@ -1623,8 +1623,8 @@ listWaveAppliedTakeIds	takes	yes	1	no	yes	yes	serves
 revertWaveTakeResolutions	takes	yes	1	no	yes	yes	serves
 unapplyWaveTakeGrades	takes	yes	1	no	yes	yes	serves
 purgeTakeNudgesByWave	takes	yes	1	no	yes	yes	serves
-insertTakeNudge	takes	yes	3	no	yes	yes	serves
-listTakeNudges	takes	yes	2	no	yes	yes	serves
+insertTakeNudge	takes	yes	4	no	yes	yes	serves
+listTakeNudges	takes	yes	3	no	yes	yes	serves
 listPendingTakeProposals	takes	yes	9	no	yes	yes	serves
 readTakeProposal	takes	yes	5	no	yes	yes	serves
 claimTakeProposal	takes	yes	3	no	yes	yes	serves
