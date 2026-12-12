@@ -818,6 +818,8 @@ export class FollowChild {
         // The engine swap (S5b) raises each counter to at least the primary's high-water mark before it compares.
         const checks = await store.allocatorAdvance(id, a.primaryFloor as Record<string, string | null>);
         file.allocators = { verified: checks.every((c) => c.ok), checked_at: new Date(this.now()).toISOString() };
+        // A failed advance is on disk, durably, before it is acknowledged, as a failed check is.
+        if (!file.allocators.verified) this.recorded();
         return checks;
       }
       case 'probe': {
