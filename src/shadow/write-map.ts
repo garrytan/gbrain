@@ -330,6 +330,7 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'planFactPurgeTakes',
   'probeIdleWork',
   'purgeSubjectPageLive',
+  'rankEntities',
   'relationExists',
   'scanExactBatch',
   'selectClaimableLaneHead',

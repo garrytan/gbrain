@@ -9,7 +9,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
-  ["members/content.ts", "c7126f91d0370cab8783ed6242dc598deb41910776d3dcb9e39e15cf80bd7f87"],
+  ["members/content.ts", "1461549b9886755d8968b1d7ceee98dc4861e0330081ccc124784c047f0d1f77"],
 
   ["members/cycle.ts", "c5cfaa888685605924cf45218ab86c2d0ac87b70ff2b6cee0910da5aa071c1c1"],
 
@@ -23,7 +23,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/ledgers.ts", "ae60f70c0ea81fafcbea6e784e4734b32dd4b77e70c7cd1c247b1df5e4f22e63"],
 
-  ["members/pages.ts", "e2d292947591b9932d0f04e4031dcb06bb759f55f35fe5a7fca75920b21411dc"],
+  ["members/pages.ts", "218c6bee39c46d53225df7e9a2b2209673a791dca0934226f03b9a04d73f80b7"],
 
   ["members/part7b.ts", "6f3c478610dae3f8fa6ed105fcfecfd5de3c26e4c607d7813093bfda3c9a3133"],
 
@@ -85,7 +85,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/cli-reads-import.ts", "8609b799cc521769a6cf57d4806e595a822f9a74a86a952988cf71933b022f5a"],
 
-  ["store-members/cli-reads-ops.ts", "2174548b2a29d40d5b664b11eddd3c8fe8f28e00d0fc359d93aef64fd6fa8237"],
+  ["store-members/cli-reads-ops.ts", "0e1dc7ba1a80792a31d64092db7c16c9be42561852b18f1f123b8c4493901a86"],
 
   ["store-members/cli-reads-search-pages.ts", "ce46bbca2974b1bcf2df7440eec58a3519949dc089fee04e6b647415f7b2bf17"],
 

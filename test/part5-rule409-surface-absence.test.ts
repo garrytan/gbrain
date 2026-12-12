@@ -70,6 +70,13 @@ const PART7B_CARRIED_ALLOWED = [
   'readLatestTakeGrades',
   'readPredictionLedgerEvents',
 ];
+// The identity and ranking reads the whois, rank_entities and owner-identity ops call (they ran through executeRaw), each
+// served on all three engines and checked by test/engine-parity/rank-identity-members.test.ts.
+const RANK_IDENTITY_ALLOWED = [
+  'listExactIdentityCandidates',
+  'rankEntities',
+  'readRankCoverage',
+];
 // Part 8 carries these historical names back, each with a three-engine implementation, for the part 8 callers that
 // call them (managed sync, sources and topology); each is reached on PGLite, Postgres and Rust by
 // test/engine-parity/part8-83-served.test.ts.
@@ -137,5 +144,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART8_84_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART8_84_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED, ...RANK_IDENTITY_ALLOWED])].sort());
 });

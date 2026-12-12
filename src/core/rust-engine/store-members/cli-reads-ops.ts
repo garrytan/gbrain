@@ -1,6 +1,10 @@
 import type { PrivateOnlySlugScope } from '../../engine-sql/page-visibility.ts';
-import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, ExtractionPendingRow, WantedPageRow } from '../../engine-sql/cli-reads-ops.ts';
+import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, ExtractionPendingRow, RankCoverageRow, WantedPageRow } from '../../engine-sql/cli-reads-ops.ts';
+import type { ExactIdentityRow, ExactIdentityStatementOpts } from '../../engine-sql/exact-identity.ts';
+import type { RankCoverageStatementOpts, RankEntitiesStatementOpts, RankEntityRow } from '../../engine-sql/graph-rank.ts';
+import { ALIAS_DERIVATION_VERSION, MENTION_EXTRACTOR_VERSION } from '../../mentions/versions.ts';
 import type { ExactScanOpts, ExactBatchRow } from '../../search/exact-scan.ts';
+import type { StoreBrain } from '../store.ts';
 import { takeOptions } from './common.ts';
 import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -37,6 +41,48 @@ export const listExactRescanChunks: StoreMember<[pageIds: readonly number[], opt
   const excludePrivate = await storePagePolicy(brain, 'listExactRescanChunks', opts?.excludePrivate, { callerReaders: true });
   await refuseUnmodelledLineage(brain, 'listExactRescanChunks', excludePrivate);
   return storeCall({ member: 'listExactRescanChunks' }, () => brain.listExactRescanChunks({ pageIds, excludePrivate: excludePrivate ?? null }));
+};
+
+/**
+ * A remote caller's `remote` option as the store takes it: `excludePrivate` stays, and the caller's page policy rides along
+ * as `remote.policy` (the store never guesses the caller). An option the SQL statement has no such key for refuses by name.
+ */
+async function remoteWithPolicy(brain: StoreBrain, member: string, remote: { excludePrivate: boolean } | undefined): Promise<{ excludePrivate: boolean; policy: unknown } | undefined> {
+  if (remote === undefined) return undefined;
+  const taken = takeOptions(member, remote, ['excludePrivate']);
+  const policy = await storePagePolicy(brain, member, taken.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, member, policy);
+  return { excludePrivate: taken.excludePrivate === true, policy: policy ?? null };
+}
+
+/**
+ * whois: the live pages whose title, slug basename, page alias, email or phone digits equal a probe, by `(source_id, slug)`.
+ * `includeMarked` (the contact write path, which reads pages marked for re-derivation) is not served and refuses by name.
+ */
+export const listExactIdentityCandidates: StoreMember<[opts: ExactIdentityStatementOpts], ExactIdentityRow[]> = async (brain, opts) => {
+  const taken = takeOptions('listExactIdentityCandidates', opts, ['probes', 'sourceIds', 'types', 'remote', 'emailsOnly', 'limit']);
+  const remote = await remoteWithPolicy(brain, 'listExactIdentityCandidates', taken.remote as { excludePrivate: boolean } | undefined);
+  return storeCall({ member: 'listExactIdentityCandidates' }, () =>
+    brain.listExactIdentityCandidates({ ...taken, ...(remote ? { remote } : {}) })) as Promise<ExactIdentityRow[]>;
+};
+
+/** rank_entities: the ranked rows; a remote caller's page policy rides along as `remote.policy`. `timeoutMs` is the statement deadline SQL engines set; the store has none. */
+export const rankEntities: StoreMember<[opts: RankEntitiesStatementOpts, timeoutMs: number], RankEntityRow[]> = async (brain, opts) => {
+  const taken = takeOptions('rankEntities', opts, ['direction', 'types', 'sourceIds', 'linkType', 'includeMentions', 'limit', 'foldedCap', 'remote']);
+  const remote = await remoteWithPolicy(brain, 'rankEntities', taken.remote as { excludePrivate: boolean } | undefined);
+  return storeCall({ member: 'rankEntities' }, () =>
+    brain.rankEntities({ ...taken, ...(remote ? { remote } : {}) })) as Promise<RankEntityRow[]>;
+};
+
+/** rank_entities' remote coverage of one source; the mention and alias version stamps ride along, since the store keeps the page state and not the versions. */
+export const readRankCoverage: StoreMember<[opts: RankCoverageStatementOpts, timeoutMs: number], RankCoverageRow> = async (brain, opts) => {
+  const taken = takeOptions('readRankCoverage', opts, ['sourceId', 'versionTs', 'mentionTypes', 'excludePrivate']);
+  const excludePrivate = await storePagePolicy(brain, 'readRankCoverage', taken.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, 'readRankCoverage', excludePrivate);
+  return storeCall({ member: 'readRankCoverage', sourceId: taken.sourceId as string }, () => brain.readRankCoverage({
+    sourceId: taken.sourceId, versionTs: taken.versionTs, mentionTypes: taken.mentionTypes,
+    excludePrivate: excludePrivate ?? null, mentionVersion: MENTION_EXTRACTOR_VERSION, aliasVersion: ALIAS_DERIVATION_VERSION,
+  })) as Promise<RankCoverageRow>;
 };
 
 type WantedPagesOptions = { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number };
