@@ -202,6 +202,63 @@ describe('race hunt plan', () => {
     expect(plan.unrun.every(f => extras.includes(f))).toBe(true);
     for (const f of list(20)) expect(plan.files.map(x => x.file)).toContain(f);
   });
+
+  function fastArmsDir(n: number): { root: string; names: string[] } {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-stress-race-'));
+    dirs.push(root);
+    const names = Array.from({ length: n }, (_, i) => `test/arm-${String(i).padStart(4, '0')}.test.ts`);
+    mkdirSync(join(root, 'test'), { recursive: true });
+    writeFileSync(join(root, 'test/postgres-unit-arms.txt'), `${names.join('\n')}\n`);
+    const body = "for (const b of testBackends()) describe(b, () => { test('x', () => {}); });\n";
+    for (const f of names) writeFileSync(join(root, f), body);
+    return { root, names };
+  }
+
+  test('warm 1,250-arm nightly replay preserves slow-DC headroom below the 65-minute job cutoff (run 48736990463)', () => {
+    const { root, names } = fastArmsDir(1250);
+    const stress = new Map(names.map((f, i) => [f, 10_000 + (i % 15) * 1_000]));
+    const plan = planRaceHunt(root, { day: 0 }, { ...weights(), stress });
+    expect(plan.unrun).toEqual([]);
+    expect(plan.files.length).toBe(1250);
+    expect(plan.files.every(f => f.iterations === RACE_MIN_ITERATIONS)).toBe(true);
+    expect(plan.shards.length).toBeLessThanOrEqual(RACE_FLOOR_MAX_SHARDS);
+    const maxRawMs = Math.max(...plan.shards.map(s => s.items.reduce((a, it) => a + (it.estimateMs - it.count * 3_000), 0)));
+    // gstack-timing-ok: projected Dec 11 slow-DC (1.41x) and worst observed (1.90x) durations from planned weights, not elapsed time
+    expect(maxRawMs * 1.41 + 2 * 60_000).toBeLessThan(65 * 60_000);
+    // gstack-timing-ok: projected worst observed slow-DC (1.90x) duration from planned weights, not elapsed time
+    expect(maxRawMs * 1.9 + 2 * 60_000).toBeLessThan(65 * 60_000);
+    // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
+    expect(plan.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
+    // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
+    // pregate-literal: RACE_FLOOR_MAX_SHARDS=36 36 is the 36-minute shard budget, not the old 36-shard ceiling
+    expect(RACE_SHARD_BUDGET_MS).toBeLessThanOrEqual(36 * 60_000);
+  });
+
+  test('evicted stress cache with live pg-arms fallback still fits the 1,980 shard-minute floor with zero unrun files', () => {
+    const { root, names } = fastArmsDir(1250);
+    const arms = Object.fromEntries(names.map((f, i) => [f, 18_000 + (i % 15) * 1_000]));
+    const plan = planRaceHunt(root, { day: 0 }, { ...weights(arms), stress: new Map() });
+    expect(RACE_FLOOR_MAX_SHARDS * RACE_SHARD_BUDGET_MS).toBe(1980 * 60_000);
+    expect(plan.unrun).toEqual([]);
+    expect(plan.files.length).toBe(1250);
+    expect(plan.files.every(f => f.iterations === RACE_MIN_ITERATIONS)).toBe(true);
+    expect(plan.shards.length).toBeGreaterThan(48);
+    expect(plan.shards.length).toBeLessThanOrEqual(RACE_FLOOR_MAX_SHARDS);
+    // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
+    expect(plan.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
+  });
+
+  test('all weight caches empty stays explicitly over budget without dropping files silently', () => {
+    const { root } = fastArmsDir(1250);
+    const plan = planRaceHunt(root, { day: 0 }, { ...weights(), stress: new Map() });
+    expect(plan.unrun.length).toBeGreaterThan(0);
+    expect(plan.shards.length).toBeLessThanOrEqual(RACE_FLOOR_MAX_SHARDS);
+    // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
+    expect(plan.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
+    const report = buildReport({ plan, planResult: 'success', shardsResult: 'success', manifests: [], exemptions: { exemptions: [], openIssues: [] }, today: '2026-12-11', artifact: '' });
+    expect(report.exit).toBe(1);
+    expect(report.errors.join('\n')).toContain('race hunt over budget');
+  });
 });
 
 const failure = (over: Partial<StressFailure> = {}): StressFailure => ({
