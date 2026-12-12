@@ -14,6 +14,7 @@ import type {
   TimelineVersionBody, TimelineVersionWitness,
 } from '../../engine-sql/timeline-repair-reads.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refusing } from './constraint-errors.ts';
 
 function integer(member: string, what: string, n: number): number {
   if (!Number.isSafeInteger(n)) refuseMember(member, `${what} that is not an integer`);
@@ -42,7 +43,7 @@ export const listTimelineVersionWitnesses: StoreMember<[sourceId: string, slug: 
 export const readTimelineVersionBody: StoreMember<[pageId: number, versionId: number], TimelineVersionBody | null> = async (brain, pageId, versionId) => {
   const member = 'readTimelineVersionBody';
   const ids = [integer(member, 'a page id', pageId), integer(member, 'a version id', versionId)] as const;
-  const body: TimelineVersionBody | null = await storeCall({ member }, () => brain.readTimelineVersionBody(...ids));
+  const body: TimelineVersionBody | null = await refusing(member, () => brain.readTimelineVersionBody(...ids));
   return body ?? null;
 };
 
@@ -65,7 +66,7 @@ export const listMaterializedMarkerPages: StoreMember<[sourceIds: readonly strin
 export const rewriteTimelineRow: StoreMember<[pageId: number, row: TimelineRowRewrite], void> = async (brain, pageId, row) => {
   const member = 'rewriteTimelineRow';
   const wire = { id: integer(member, 'a row id', row.id), source: row.source, summary: row.summary, detail: row.detail };
-  await storeCall({ member }, () => brain.rewriteTimelineRow(integer(member, 'a page id', pageId), wire));
+  await refusing(member, () => brain.rewriteTimelineRow(integer(member, 'a page id', pageId), wire));
 };
 
 export const listDateBulletPages: StoreMember<[sourceIds: readonly string[], afterId: number, slugs: readonly string[], limit: number], TimelineRepairPage[]> =

@@ -113,3 +113,42 @@ fn finish_refuses_a_state_the_ledger_does_not_have_and_changes_no_column() {
         assert_eq!(read(&b, 1).state, ok);
     }
 }
+
+fn finish_failures(failures: i64) -> ChronicleFinish {
+    de(
+        json!({ "state": "failed", "reason": null, "nextAttemptAt": null, "unpriced": null, "eventSlugs": null,
+        "eventHashes": null, "attempt": 0, "judgeInputHash": null, "judgeWindowChars": null,
+        "judgeWindowHash": null, "keepJudged": true, "failures": failures }),
+    )
+}
+
+#[test]
+fn finish_keeps_the_failure_total_between_zero_and_int4_and_changes_nothing_when_it_refuses() {
+    let b = brain("chronicle-inputs-failures");
+    pages(&b, 1);
+    assert!(b.upsert_chronicle_row(&row(1, None)).unwrap());
+    // Below zero breaks the column's CHECK (23514 as the SQL engines raise it).
+    let err = b
+        .chronicle_finish(&tuple(1), &finish_failures(-1))
+        .unwrap_err();
+    assert_eq!(err.code, "constraint_violation", "{err}");
+    assert_eq!(
+        err.message,
+        "new row for relation \"chronicle_page_state\" violates check constraint \"chronicle_page_state_judge_input_failures_check\""
+    );
+    let kept = read(&b, 1);
+    assert_eq!((kept.state.as_str(), kept.judge_input_failures), ("pending", 0));
+    b.chronicle_finish(&tuple(1), &finish_failures(i64::from(i32::MAX)))
+        .unwrap();
+    assert_eq!(read(&b, 1).judge_input_failures, i32::MAX);
+    // Past int4 is `integer out of range` (22003); the row stays at the maximum.
+    let err = b
+        .chronicle_finish(&tuple(1), &finish_failures(1))
+        .unwrap_err();
+    assert_eq!(err.code, "invalid_argument", "{err}");
+    assert_eq!(err.message, "integer out of range");
+    assert_eq!(read(&b, 1).judge_input_failures, i32::MAX);
+    b.chronicle_finish(&tuple(1), &finish_failures(-i64::from(i32::MAX)))
+        .unwrap();
+    assert_eq!(read(&b, 1).judge_input_failures, 0);
+}

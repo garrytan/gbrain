@@ -14,9 +14,22 @@ const PG_REFUSALS: ReadonlyArray<{ re: RegExp; code: string; names: (m: RegExpEx
   { re: /^update or delete on table "[^"]+" violates foreign key constraint "([^"]+)" on table "([^"]+)"$/, code: '23503', names: m => [m[2]!, m[1]!] },
 ];
 
+/**
+ * An integer the store refused as Postgres refuses an `integer` bind or sum: `value "N" is out of range for type integer`
+ * (a page or version id past int4) and `integer out of range` (a sum past int4), SQLSTATE 22003.
+ */
+const INTEGER_OUT_OF_RANGE: readonly RegExp[] = [/^value "[^"]*" is out of range for type integer$/, /^integer out of range$/];
+/** SQLSTATE `numeric_value_out_of_range`. */
+const NUMERIC_VALUE_OUT_OF_RANGE = '22003';
+
 /** A `constraint_violation` of the store as the error PGLite (`constraint`, `table`) and postgres.js (`constraint_name`, `table_name`) raise. */
 function asSqlConstraintError(error: unknown): unknown {
-  if (!(error instanceof Error) || (error as { code?: unknown }).code !== 'constraint_violation') return error;
+  if (!(error instanceof Error)) return error;
+  const stored = (error as { code?: unknown }).code;
+  if (stored === 'invalid_argument' && INTEGER_OUT_OF_RANGE.some(re => re.test(error.message))) {
+    return Object.assign(error, { code: NUMERIC_VALUE_OUT_OF_RANGE });
+  }
+  if (stored !== 'constraint_violation') return error;
   for (const { re, code, names } of PG_REFUSALS) {
     const m = re.exec(error.message);
     if (!m) continue;

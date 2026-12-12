@@ -25,6 +25,20 @@ use crate::families::takes::whole;
 use crate::store_binding::{Brain, arg, required};
 use gbrain_store::timeline_queries;
 
+/// A page or version id bound to an `integer` column: a whole number (`whole`) inside `int4`. One
+/// outside it is refused as Postgres refuses the bind (SQLSTATE 22003, `value "N" is out of range
+/// for type integer`; the TypeScript adapter reads the message), never read as an id that names no
+/// row, which would answer `[]` or `null`.
+fn int4_id(v: f64, what: &str) -> Result<i64, gbrain_store::error::StoreError> {
+    let id = whole(v, what)?;
+    if i32::try_from(id).is_err() {
+        return Err(gbrain_store::error::StoreError::invalid(format!(
+            "value \"{id}\" is out of range for type integer"
+        )));
+    }
+    Ok(id)
+}
+
 #[napi]
 impl Brain {
     /// `getTimelineForDate(date, { week?, limit?, sourceId?, sourceIds? }?)`:
@@ -106,7 +120,7 @@ impl Brain {
         self.run(env, move |s| {
             let rows: Vec<timeline_queries::TimelineRowRemoval> =
                 required(rows, "removeTimelineRows rows")?;
-            s.remove_timeline_rows(whole(page_id, "pageId")?, &rows)
+            s.remove_timeline_rows(int4_id(page_id, "pageId")?, &rows)
         })
     }
 
@@ -121,7 +135,7 @@ impl Brain {
         self.run(env, move |s| {
             let rows: Vec<timeline_queries::TimelineDetailRefresh> =
                 required(rows, "updateTimelineDetails rows")?;
-            s.update_timeline_details(whole(page_id, "pageId")?, &rows)
+            s.update_timeline_details(int4_id(page_id, "pageId")?, &rows)
         })
     }
 
@@ -136,7 +150,7 @@ impl Brain {
         self.run(env, move |s| {
             let rows: Vec<timeline_queries::CanonicalTimelineRow> =
                 required(rows, "insertCanonicalTimelineRows rows")?;
-            s.insert_canonical_timeline_rows(whole(page_id, "pageId")?, &rows)
+            s.insert_canonical_timeline_rows(int4_id(page_id, "pageId")?, &rows)
         })
     }
 
@@ -278,7 +292,7 @@ impl Brain {
         version_id: f64,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_timeline_version_body(whole(page_id, "pageId")?, whole(version_id, "versionId")?)
+            s.read_timeline_version_body(int4_id(page_id, "pageId")?, int4_id(version_id, "versionId")?)
         })
     }
 
@@ -321,7 +335,7 @@ impl Brain {
         self.run(env, move |s| {
             let row: timeline_queries::TimelineRowRewrite =
                 required(row, "rewriteTimelineRow row")?;
-            s.rewrite_timeline_row(whole(page_id, "pageId")?, &row)
+            s.rewrite_timeline_row(int4_id(page_id, "pageId")?, &row)
         })
     }
 

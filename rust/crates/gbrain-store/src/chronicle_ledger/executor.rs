@@ -11,7 +11,7 @@ use super::{LedgerRecord, decode, page_prefix, row_key, row_prefix};
 use crate::chronicle_state::ChronicleLedgerRow;
 use crate::cli_reads::entities::arrow_text;
 use crate::env::iso;
-use crate::error::{PAGE_NOT_FOUND, Result, SOURCE_NOT_FOUND, StoreError};
+use crate::error::{CONSTRAINT_VIOLATION, PAGE_NOT_FOUND, Result, SOURCE_NOT_FOUND, StoreError};
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
 use crate::persistence::projection_queue::parse_timestamptz;
@@ -638,7 +638,18 @@ impl Store {
                 r.judge_window_chars = f.judge_window_chars;
                 r.judge_window_hash = f.judge_window_hash.clone();
             }
-            r.judge_input_failures += f.failures;
+            // `judge_input_failures + $16::int`: a sum past int4 is `integer out of range` (22003), and a
+            // total below zero breaks the column's CHECK (23514); either refuses the call and the row stays.
+            r.judge_input_failures = r
+                .judge_input_failures
+                .checked_add(f.failures)
+                .ok_or_else(|| StoreError::invalid("integer out of range"))?;
+            if r.judge_input_failures < 0 {
+                return Err(StoreError::new(
+                    CONSTRAINT_VIOLATION,
+                    "new row for relation \"chronicle_page_state\" violates check constraint \"chronicle_page_state_judge_input_failures_check\"",
+                ));
+            }
             r.updated_at = now;
             Ok(true)
         })

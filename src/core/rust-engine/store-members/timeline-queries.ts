@@ -22,6 +22,7 @@ import type {
   TimelineRowDeletion,
 } from '../../engine-sql/timeline-reads.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { refusing } from './constraint-errors.ts';
 import { callerPolicy } from './caller-page-policy.ts';
 import { storePagePolicy } from './private-provenance.ts';
 
@@ -73,14 +74,14 @@ export const upsertEventProjection: StoreMember<[opts: EventProjection], { proje
 };
 
 export const removeTimelineRows: StoreMember<[pageId: number, rows: TimelineRowRemoval[]], Array<{ date: string; removed: boolean }>> = (brain, pageId, rows) =>
-  storeCall({ member: 'removeTimelineRows' }, () => brain.removeTimelineRows(pageId, rows));
+  refusing('removeTimelineRows', () => brain.removeTimelineRows(pageId, rows));
 
 export const updateTimelineDetails: StoreMember<[pageId: number, rows: TimelineDetailRefresh[]], void> = async (brain, pageId, rows) => {
-  await storeCall({ member: 'updateTimelineDetails' }, () => brain.updateTimelineDetails(pageId, rows));
+  await refusing('updateTimelineDetails', () => brain.updateTimelineDetails(pageId, rows));
 };
 
 export const insertCanonicalTimelineRows: StoreMember<[pageId: number, rows: CanonicalTimelineRow[]], void> = async (brain, pageId, rows) => {
-  await storeCall({ member: 'insertCanonicalTimelineRows' }, () => brain.insertCanonicalTimelineRows(pageId, rows));
+  await refusing('insertCanonicalTimelineRows', () => brain.insertCanonicalTimelineRows(pageId, rows));
 };
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -6,6 +6,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import type { ChronicleLedgerRow } from '../../chronicle/contract.ts';
 import { storeCall, type StoreMember } from './common.ts';
+import { refusing } from './constraint-errors.ts';
 import type { ChronicleStore } from '../../engine-sql/chronicle-executor.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 
@@ -109,7 +110,8 @@ export const chronicleStore: Member<'chronicleStore'> = async (brain) => {
     },
     setNextAttempt: async (key, at) => { await call('setNextAttempt', key, at); },
     addAttemptCost: async (key, costUsd, attempt) => { await call('addAttemptCost', key, costUsd, attempt); },
-    finish: async (key, f) => { await call('finish', key, f); },
+    // The failure total's CHECK (23514) and its int4 sum (22003) refuse as the SQL engines refuse them.
+    finish: async (key, f) => { await refusing('chronicleStore', () => brain.chronicleExecutor('finish', [key, f])); },
     latestJudged: async (...args) => opt(await call('latestJudged', ...args)),
     inputFailures: async (...args) => opt(await call('inputFailures', ...args)),
     liveEventSlugs: (...args) => call('liveEventSlugs', ...args),
