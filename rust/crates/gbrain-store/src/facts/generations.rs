@@ -89,7 +89,10 @@ impl Store {
                 {
                     continue;
                 }
-                let text = field(pre, "id").unwrap_or_default();
+                // A null id casts to NULL in SQL and joins no fact: skip it, as the SQL rows do.
+                let Some(text) = field(pre, "id") else {
+                    continue;
+                };
                 let fact_id = pg_int(&text, 64, "bigint")?;
                 // DISTINCT ON (fact id) ORDER BY g.id DESC: the newest generation wins.
                 if retired.get(&fact_id).is_none_or(|r| r.generation.id < g.id) {

@@ -308,6 +308,30 @@ parityTest('listUnwithdrawnFacts lists an expired unnumbered fact a fence genera
     preimage: { ...r.preimage, id: at(r.preimage.id) }, generation: Number(r.generation) }));
 }));
 
+// A retirement whose preimage holds `"id": null` reads `(preimage->>'id')::bigint` as NULL: it joins no fact and adds no candidate, and the
+// valid retirement beside it still lists. An id the cast refuses (`"abc"`) still fails the whole scan with the SQL cast error.
+parityTest('listUnwithdrawnFacts skips a retirement whose preimage id is null and still lists the valid one, and a malformed id still fails the scan', { methods: ['listUnwithdrawnFacts', 'expireAndDetachFact', 'putPage'] }, async (e, b) => strict(b, 'listUnwithdrawnFacts', async () => {
+  const kept = 'notes/a2-null-id', nullOnly = 'notes/a2-null-id-only';
+  await e.putPage(kept, page(kept));
+  await e.putPage(nullOnly, page(nullOnly));
+  const ids = await insert(e, [fact('Retired beside a null id', { row_num: 1, source_markdown_slug: kept } as Partial<NewFact>)]);
+  const preimage = (id: unknown, text: string, slug: string) => ({ id, row_num: 1, fact: text, visibility: 'world', expired_at: null, valid_until: null,
+    superseded_by: null, consolidated_at: null, consolidated_into: null, entity_slug: 'people/a2', attributed_to: 'user', source_markdown_slug: slug });
+  await seedRetirement(e, b, kept, [preimage(null, 'Retired beside a null id', kept), preimage(ids[0]!, 'Retired beside a null id', kept)]);
+  await seedRetirement(e, b, nullOnly, [preimage(null, 'Retired with a null id alone', nullOnly)]);
+  await e.expireAndDetachFact('default', ids[0]!);
+  const rows = await e.listUnwithdrawnFacts(['default'], null, 'fact_fence');
+  expect(rows.map(r => Number(r.id))).toEqual([ids[0]!]);
+  expect(await e.listUnwithdrawnFacts(['default'], nullOnly, 'fact_fence')).toEqual([]);
+  const at = label(ids);
+  const listed = rows.map(r => ({ id: at(Number(r.id)), slug: r.slug, withdrawn: r.withdrawn }));
+  // A text the bigint cast refuses is still the error of the whole scan, as the statement's cast is.
+  await seedRetirement(e, b, 'notes/a2-bad-id', [preimage('abc', 'Retired with a malformed id', 'notes/a2-bad-id')]);
+  const refused = await e.listUnwithdrawnFacts(['default'], null, 'fact_fence').then(() => null, (error: unknown) => ({ code: (error as { code?: unknown }).code ?? null, message: error instanceof Error ? error.message : String(error) }));
+  expect(refused).toEqual({ code: '22P02', message: 'invalid input syntax for type bigint: "abc"' });
+  return { listed, refused };
+}));
+
 // A page that lost history (a version prune stamps `pages.version_history_gap_at`) reads `history_gap` true beside a page that did not, and a fence
 // with no page row at all reads false for both page flags (`IS NOT NULL` over the LEFT JOIN is never null).
 parityTest('listUnwithdrawnFacts reports history_gap for a page whose versions were pruned, and not for a page that kept them', { methods: ['listUnwithdrawnFacts', 'pruneHoldingPageVersions', 'createVersion', 'expireAndDetachFact', 'putPage'], timeout: 180_000 }, async (e, b) => strict(b, 'listUnwithdrawnFacts', async () => {
