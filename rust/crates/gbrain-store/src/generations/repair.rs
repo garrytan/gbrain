@@ -18,7 +18,7 @@ use super::{
 use crate::env::parse_iso;
 use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::facts::page_rows;
-use crate::kv::collect_prefix;
+use crate::kv::{KvRead, collect_prefix};
 use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::{Store, keys};
@@ -98,6 +98,43 @@ impl Checked<'_> {
     }
 }
 
+/// What a list refuses before it reads: a NUL in a source id or a kind, then the filter.
+fn check_selection<'a>(
+    op: &str,
+    source_ids: &[String],
+    kinds: &[&str],
+    filter: &'a RepairFilter,
+) -> Result<Checked<'a>> {
+    for text in source_ids
+        .iter()
+        .map(String::as_str)
+        .chain(kinds.iter().copied())
+    {
+        no_nul(op, &[("argument", text)])?;
+    }
+    filter.check(op)
+}
+
+/// The rows of `kind` in `state` across `source_ids` that pass the checked filter, in id order,
+/// read from `read`.
+fn selected_in(
+    read: &dyn KvRead,
+    source_ids: &[String],
+    kind: &str,
+    state: &str,
+    checked: &Checked<'_>,
+) -> Result<Vec<GenerationRecord>> {
+    let sources: BTreeSet<&str> = source_ids.iter().map(String::as_str).collect();
+    let mut rows = Vec::new();
+    for source in sources {
+        rows.extend(source_records(read, source)?.into_iter().filter(|record| {
+            record.kind == kind && record.state == state && checked.matches(record)
+        }));
+    }
+    rows.sort_by_key(|record| record.id);
+    Ok(rows)
+}
+
 /// The rows of `kind` in `state` across `source_ids` that pass `filter`, in id order.
 fn selected(
     store: &Store,
@@ -107,24 +144,9 @@ fn selected(
     state: &str,
     filter: &RepairFilter,
 ) -> Result<Vec<GenerationRecord>> {
-    for text in source_ids.iter().map(String::as_str).chain([kind]) {
-        no_nul(op, &[("argument", text)])?;
-    }
-    let checked = filter.check(op)?;
+    let checked = check_selection(op, source_ids, &[kind], filter)?;
     let read = store.read()?;
-    let sources: BTreeSet<&str> = source_ids.iter().map(String::as_str).collect();
-    let mut rows = Vec::new();
-    for source in sources {
-        rows.extend(
-            source_records(&*read, source)?
-                .into_iter()
-                .filter(|record| {
-                    record.kind == kind && record.state == state && checked.matches(record)
-                }),
-        );
-    }
-    rows.sort_by_key(|record| record.id);
-    Ok(rows)
+    selected_in(&*read, source_ids, kind, state, &checked)
 }
 
 impl Store {
@@ -199,12 +221,13 @@ impl Store {
         filter: &RepairFilter,
     ) -> Result<Vec<Value>> {
         const OP: &str = "listRestorableGenerationRows";
-        let live = selected(self, OP, source_ids, kind, "live", filter)?;
+        let checked = check_selection(OP, source_ids, &[kind], filter)?;
+        // One snapshot for the live rows and the predecessors the join matches in any source or kind.
+        let read = self.read()?;
+        let live = selected_in(&*read, source_ids, kind, "live", &checked)?;
         if live.is_empty() {
             return Ok(Vec::new());
         }
-        // The join matches a predecessor in any source or kind, so every row is read once.
-        let read = self.read()?;
         let live_ids: BTreeSet<u64> = live.iter().map(|record| record.id).collect();
         let mut previous: Vec<GenerationRecord> = Vec::new();
         for (_, v) in collect_prefix(
@@ -300,11 +323,19 @@ impl Store {
         filter: &RepairFilter,
     ) -> Result<Vec<Value>> {
         const OP: &str = "listOrphanedFenceHoldRows";
-        let mut held = Vec::new();
-        for kind in kinds.iter().map(String::as_str).collect::<BTreeSet<_>>() {
-            held.extend(selected(self, OP, source_ids, kind, "held", filter)?);
-        }
+        // Every argument is checked first, even with no kinds, and one snapshot serves the whole scan.
+        let kinds: BTreeSet<&str> = kinds.iter().map(String::as_str).collect();
+        let checked = check_selection(
+            OP,
+            source_ids,
+            &kinds.iter().copied().collect::<Vec<_>>(),
+            filter,
+        )?;
         let read = self.read()?;
+        let mut held = Vec::new();
+        for kind in kinds {
+            held.extend(selected_in(&*read, source_ids, kind, "held", &checked)?);
+        }
         let mut orphans = Vec::new();
         for record in held {
             let Some(slug) = record.owner_key.strip_prefix("page:") else {
