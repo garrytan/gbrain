@@ -76,8 +76,11 @@ for (const kind of testBackends()) {
       return result.revision as string;
     }
 
+    // Read the URL before withEnv clears it: reading it inside the callback gave the postgres arm no URL, so it ran PGLite.
+    const databaseUrl = kind === 'postgres' ? process.env.DATABASE_URL : undefined;
     beforeAll(async () => withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined }, async () => {
-      const isolated = await isolatedSharedSkillsEngine(kind === 'postgres' ? process.env.DATABASE_URL : undefined);
+      if (kind === 'postgres' && !databaseUrl) throw new Error('the postgres arm needs DATABASE_URL');
+      const isolated = await isolatedSharedSkillsEngine(databaseUrl);
       engine = isolated.engine; close = isolated.close;
       // A page in the default source, before shared-skill persistence is active, so the call's source resolves to default and not to the one other source.
       await engine.putPage('notes/zq-anchor', { type: 'note', title: 'Zq anchor', compiled_truth: 'Keeps the default source populated.', timeline: '' });
@@ -263,8 +266,9 @@ for (const kind of testBackends()) {
     });
 
     // Last in the file: the skill in the federated source would widen the trusted local caller's catalog the cases above pin.
-    const fedKeys: Caller[] = [];
-    test('a federated owner-only source is listed to the owner and to neither a member key with a grant nor one with no grant', async () => {
+    // Each of the two cases below calls fedFixture() itself, so either runs alone; the first call builds it, the second reuses it.
+    let fedFixtureOnce: Promise<Caller[]> | undefined;
+    const fedFixture = (): Promise<Caller[]> => fedFixtureOnce ??= (async () => {
       await withEnv({ GBRAIN_HOME: home }, async () => {
         await approvePolicy({ ...local, sourceId: 'fedowner' }, 'fedowner', policy, null);
         await put('fedowner', 'zq-fed-owner', [prose('zq-fed-owner', 'In a federated owner-only source')]);
@@ -276,14 +280,20 @@ for (const kind of testBackends()) {
           ...(grant ? { allowedSources: grant, hasSourceGrant: true } : { hasSourceGrant: false }), scopes: ['read'], readsUnscoped: false,
           createdAt: Math.floor(Date.now() / 1000) + 60 } as unknown as Caller;
       };
-      fedKeys.push(await key('as-skills-bob-fed', ['default', 'fedowner']), await key('as-skills-bob-floor', undefined));
+      return [await key('as-skills-bob-fed', ['default', 'fedowner']), await key('as-skills-bob-floor', undefined)];
+    })();
+    test('a federated owner-only source is listed to the owner and to neither a member key with a grant nor one with no grant', async () => {
+      const fedKeys = await fedFixture();
       // The owner reads it, so the skill exists and each exclusion is the read policy, not a missing head.
       expect(await withEnv({ GBRAIN_HOME: home }, async () => asText(await asCliCall(engine, OWNER, 'list_skills', { schema_version: 2 })))).toContain('zq-fed-owner');
       for (const params of [{}, { schema_version: 2 }]) for (const k of fedKeys) expect(await bobCall(k, 'list_skills', params)).not.toContain('zq-fed-owner');
     });
 
     test('the preview leaves a federated owner-only source out of the catalog when the member floor holds one source', async () => {
+      const fedKeys = await fedFixture();
       expect(fedKeys.length).toBe(2);
+      // The owner reads it, so the skill exists and the preview's exclusion is the read policy, not a missing head.
+      expect(await withEnv({ GBRAIN_HOME: home }, async () => asText(await asCliCall(engine, OWNER, 'list_skills', { schema_version: 2 })))).toContain('zq-fed-owner');
       for (const params of [{}, { schema_version: 2 }]) expect(await as('list_skills', params)).not.toContain('zq-fed-owner');
       const get = { schema_version: 2, name: 'zq-fed-owner', source_id: 'fedowner' };
       expect(code(await as('get_skill', get))).toBe(code(await bobCall(fedKeys[0]!, 'get_skill', get)));
