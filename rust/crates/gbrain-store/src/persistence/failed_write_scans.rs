@@ -54,6 +54,14 @@ fn set(values: &[String]) -> BTreeSet<&str> {
     values.iter().map(String::as_str).collect()
 }
 
+/// Every text of the given lists, to check them for a NUL byte together.
+fn texts_of<'a>(lists: &[&'a [String]]) -> Vec<&'a str> {
+    lists
+        .iter()
+        .flat_map(|l| l.iter().map(String::as_str))
+        .collect()
+}
+
 impl Store {
     /// `listFactExtractionRequests(sourceIds, digests)`: the uncompacted `extract_facts` requests of the sources whose
     /// intent is a managed fact entity with one of the input digests, by sequence, as `{ source_id, input_digest, slug,
@@ -63,6 +71,7 @@ impl Store {
         source_ids: &[String],
         digests: &[String],
     ) -> Result<Value> {
+        no_nul_pg(&texts_of(&[source_ids, digests]))?;
         let (scope, digests) = (set(source_ids), set(digests));
         let read = self.read()?;
         Ok(Value::Array(
@@ -101,6 +110,7 @@ impl Store {
         source_ids: &[String],
         replayable: &[String],
     ) -> Result<Value> {
+        no_nul_pg(&texts_of(&[source_ids, replayable]))?;
         let (scope, replayable) = (set(source_ids), set(replayable));
         let read = self.read()?;
         let mut rows = Vec::new();
@@ -167,6 +177,7 @@ impl Store {
         slugs: &[String],
         removals: &[String],
     ) -> Result<Value> {
+        no_nul_pg(&texts_of(&[source_ids, slugs, removals]))?;
         let (scope, slugs, removals) = (set(source_ids), set(slugs), set(removals));
         let read = self.read()?;
         let mut spans: BTreeMap<(&str, &str), (Option<u64>, u64)> = BTreeMap::new();
@@ -205,6 +216,7 @@ impl Store {
         slugs: &[String],
         digests: &[String],
     ) -> Result<Value> {
+        no_nul_pg(&texts_of(&[source_ids, slugs, digests]))?;
         let (scope, slugs, digests) = (set(source_ids), set(slugs), set(digests));
         let read = self.read()?;
         let mut spans: BTreeMap<(&str, &str, &str), u64> = BTreeMap::new();
@@ -236,6 +248,7 @@ impl Store {
     /// `listLaterRequestCounts(ids)`: per (source, slug) of the requests `ids` name, how many requests of that page came
     /// after the earliest of them, in (source, slug) order; a page nothing came after is left out.
     pub fn list_later_request_counts(&self, ids: &[String]) -> Result<Value> {
+        no_nul_pg(&texts_of(&[ids]))?;
         let ids = ids
             .iter()
             .map(|id| uuid_param(id, "listLaterRequestCounts id"))
@@ -281,6 +294,7 @@ impl Store {
     /// operation, same_intent }` of the first such request (the same digest committed first, then the same digest, then
     /// the lowest sequence), by the named request's sequence.
     pub fn list_superseding_requests(&self, ids: &[String]) -> Result<Value> {
+        no_nul_pg(&texts_of(&[ids]))?;
         let ids = ids
             .iter()
             .map(|id| uuid_param(id, "listSupersedingRequests id"))

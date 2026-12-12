@@ -880,6 +880,7 @@ impl Store {
 
     /// `readFactContext(sourceId, id)`: `{ context }` of the fact `id` of the source, null for none.
     pub fn read_fact_context(&self, a: &FactContextArgs) -> Result<Value> {
+        crate::pg_input::no_nul_pg(&[a.source_id.as_str()])?;
         let id = super::bigint("readFactContext", "id", a.id)?;
         let read = self.read()?;
         let Ok(id) = u64::try_from(id) else {

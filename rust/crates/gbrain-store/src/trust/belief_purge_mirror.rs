@@ -223,6 +223,7 @@ impl Store {
 
     /// `hasPurgeTombstoneForRequest(requestId)`: whether a fact, take or page purge tombstone carries the request.
     pub fn has_purge_tombstone_for_request(&self, request_id: &str) -> Result<bool> {
+        no_nul_pg(&[request_id])?;
         let request = request_uuid("hasPurgeTombstoneForRequest", request_id)?;
         let read = self.read()?;
         let named = |rows: Vec<Value>| rows.iter().any(|r| r["request"] == request.as_str());
