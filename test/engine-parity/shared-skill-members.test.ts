@@ -70,13 +70,25 @@ async function answer(engine: BrainEngine, name: string, params: Record<string, 
   catch (error) { return { code: (error as { code?: string }).code ?? String(error) }; }
 }
 
-/** A sync or join result reduced to what does not vary between runs. */
+/** A skill entry of a sync or join result, whole, with the ids that vary between runs reduced to whether they are what they must be. */
+function skillShape(s: any) {
+  return { ...s, brain_id: UUID.test(s.brain_id), source_incarnation: UUID.test(s.source_incarnation),
+    qualified_id: s.qualified_id === `skill:${s.brain_id}:${s.source_id}:${s.source_incarnation}:${s.pack_id}:${s.name}` };
+}
+
+/** A sync or join result reduced to what does not vary between runs. The skill and blocked-skill entries are kept whole, not counted. */
 function shape(r: any) {
   if (!r.ok) return r;
   const o = r.ok;
-  return { status: o.status, complete: o.complete, epoch: o.enrollment_epoch, sequence: o.sequence, skills: o.skills.length,
-    blocked: o.blocked_skills.length, installation: o.delivery.installation, ack: o.acknowledgment ?? null,
+  return { status: o.status, complete: o.complete, epoch: o.enrollment_epoch, sequence: o.sequence, skills: o.skills.map(skillShape),
+    blocked: o.blocked_skills, installation: o.delivery.installation, ack: o.acknowledgment ?? null,
     ids: UUID.test(o.installation_id) && UUID.test(o.batch_token) && UUID.test(o.brain_id) };
+}
+
+/** A row as the engine returned it, with timestamps, bigints and the source incarnation reduced by shape only; every other value stays. */
+function wholeRow(row: Record<string, unknown>, incarnation: string): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(row).map(([key, value]) => [key,
+    value instanceof Date ? 'date' : typeof value === 'bigint' ? Number(value) : key === 'source_incarnation' ? value === incarnation : value]));
 }
 
 /** Fixture: the arm reset empties the shared_skill_state singleton a brain gets at schema install; put it back. */
@@ -345,18 +357,18 @@ describe('engine parity: shared-skill membership', () => {
     const result = {
       visible: visible.map((h: any) => h.name),
       hidden: hidden.map((h: any) => h.name),
-      head: hidden.map((h: any) => ({ source: h.source_id, incarnation: h.source_incarnation === incarnation, pack: h.pack_id, name: h.name, revision: h.revision,
-        deleted: h.deleted, policyEpoch: h.policy_epoch === POLICY_EPOCH, current: h.current_policy, currentEpoch: h.current_epoch === POLICY_EPOCH,
-        updated: h.updated_at instanceof Date, description: h.metadata?.description })),
+      // The whole head rows of both lists, not a projection of one.
+      head: hidden.map((h: any) => wholeRow(h, incarnation)),
+      headsAll: visible.map((h: any) => wholeRow(h, incarnation)),
       filtered: [
-        (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, name: 'notes' })).length,
-        (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, name: 'missing' })).length,
-        (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, sourceId: 'other' })).length,
-        (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, sourceIds: ['other'] })).length,
-        (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, sourceIncarnation: UNKNOWN })).length,
-        (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, limit: 1 })).length,
+        (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, name: 'notes' })).map((h: any) => h.name),
+        (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, name: 'missing' })).map((h: any) => h.name),
+        (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, sourceId: 'other' })).map((h: any) => h.name),
+        (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, sourceIds: ['other'] })).map((h: any) => h.name),
+        (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, sourceIncarnation: UNKNOWN })).map((h: any) => h.name),
+        (await engine.listSharedSkillCatalogHeads({ ...NO_QUERY, hidePrivate: false, limit: 1 })).map((h: any) => h.name),
       ],
-      stored: stored && { revision: stored.revision, deleted: stored.deleted, files: stored.files.map(f => f.path), description: stored.metadata.description },
+      stored: stored && wholeRow(stored as unknown as Record<string, unknown>, incarnation),
       otherRevision: await engine.readSharedSkillRevision({ ...key, revision: UNKNOWN }) ?? null,
       otherSource: await engine.readSharedSkillRevision({ ...key, sourceId: 'missing' }) ?? null,
       leased: { created: leased.created, revisions: JSON.stringify((await engine.readSharedSkillDeliveryBatch(leased.batch.token, A, 1))?.revisions) === JSON.stringify([item]) },
@@ -365,6 +377,8 @@ describe('engine parity: shared-skill membership', () => {
     expect(result.visible).toEqual(['notes', 'secret']);
     expect(result.hidden).toEqual(['notes']);
     expect(result.head).toHaveLength(1);
+    expect(result.filtered).toEqual([['notes'], [], [], [], [], ['notes']]);
+    expect(result.stored).toMatchObject({ revision: REVISION, deleted: false, request_id: REQUEST, source_incarnation: true });
     expect(result.unknown).toBe('23503');
     return result;
   });
@@ -519,7 +533,7 @@ describe('shared-skill membership operations on the SQL arms', () => {
       const narrowed = await answer(engine, 'join_brain', { adapter: 'generic', follow_policy: { approved: true, source_ids: ['default'] } });
       const widened = await answer(engine, 'join_brain', { adapter: 'generic', follow_policy: { approved: true } });
       const visible = (epoch: number, sequence: number, installation: string, ackState: string | null) => ({ status: 'catalog_visible', complete: true, epoch, sequence,
-        skills: 0, blocked: 0, installation, ack: ackState, ids: true });
+        skills: [], blocked: [], installation, ack: ackState, ids: true });
       expect({
         join1: shape(join1), sync1: shape(sync1), sameBatch: sync1.ok?.batch_token === join1.ok.batch_token, replay: shape(replay),
         downgrade, unknown, wrongView, unapproved, staleLeave,
@@ -538,6 +552,7 @@ describe('shared-skill membership operations on the SQL arms', () => {
   }), 120_000);
 
   test('a published skill is followed by a join, read by get_skill and leased by the new batch', () => inFreshHome(async () => {
+    const joined: Record<string, unknown> = {};
     for (const arm of arms().filter(a => a.backend !== 'rust')) {
       await resetArm(arm);
       const engine = arm.engine;
@@ -547,11 +562,18 @@ describe('shared-skill membership operations on the SQL arms', () => {
       await seedSkill(engine, arm.backend, 'notes', REVISION, false);
       const join = await answer(engine, 'join_brain', { adapter: 'generic', follow_policy: { approved: true } });
       const detail = await getSharedSkill(local(engine), { source_id: 'default', name: 'notes' });
-      expect(shape(join), arm.backend).toMatchObject({ status: 'catalog_visible', epoch: 1, sequence: 1, skills: 1, blocked: 0 });
+      expect(shape(join), arm.backend).toMatchObject({ status: 'catalog_visible', epoch: 1, sequence: 1, blocked: [], skills: [{ brain_id: true, source_id: 'default',
+        source_incarnation: true, pack_id: 'pack', name: 'notes', private: false, audience: ['readers'], mutating: false, triggers: [], description: 'Take notes.',
+        requirements: [], writes_pages: false, qualified_id: true, revision: REVISION, policy_epoch: POLICY_EPOCH, allow_follow: true, delivery: 'complete', usable: true,
+        unavailable_tools: [], unavailable_requirements: [] }] });
+      expect(join.ok.skills[0].usable_tools, arm.backend).toEqual([...join.ok.skills[0].usable_tools].sort());
+      joined[arm.backend] = shape(join);
       expect(join.ok.skills.map((s: any) => `${s.source_id}/${s.pack_id}/${s.name}@${s.revision}`), arm.backend).toEqual([`default/pack/notes@${REVISION}`]);
       expect({ revision: (detail as any).revision, files: (detail as any).files.map((f: any) => f.path) }, arm.backend)
         .toEqual({ revision: REVISION, files: ['skills/notes/SKILL.md'] });
     }
+    // The two SQL engines answer the whole join result alike, not only the fields pinned above.
+    if (joined.pglite && joined.postgres) expect(joined.postgres).toEqual(joined.pglite);
   }), 120_000);
 
   test('a batch older than 24 hours is outside the replay window and the next issue drops it', async () => {
@@ -573,7 +595,7 @@ describe('shared-skill membership operations on the SQL arms', () => {
 test('the Rust arm compares every case of this file, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/shared-skill-members.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 8, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 16, refused: 0, diverged: 0 });
 });
 
 // afterAll keeps the unused import honest on arms that run no Rust case.
