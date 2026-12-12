@@ -75,9 +75,21 @@ for (const kind of testBackends()) {
     const asBob = async () => asText(await asCliCall(engine, MEMBER, 'sources_status', { id: TEAM }));
 
     test('sources_status: a --as preview reads no checkout, so reports no commits or files behind, as the member\'s key does', async () => {
-      const view = (text: string) => { const pending = json(text).watermark?.pending; return { commits: pending?.commits_behind ?? null, files: pending?.files_behind ?? null }; };
+      // The watermark must be there with its pending block, and the checkout counts must be present as explicit nulls (or counts):
+      // a reply that omits the watermark, or a failed reply, never reads as "no checkout".
+      const view = (text: string) => {
+        const watermark = json(text).watermark;
+        expect(watermark?.source_id).toBe(TEAM);
+        expect(typeof watermark.indexed_through?.commit).toBe('string');
+        const pending = watermark.pending;
+        expect(typeof pending).toBe('object');
+        expect(pending).not.toBeNull();
+        expect('commits_behind' in pending).toBe(true);
+        expect('files_behind' in pending).toBe(true);
+        return { commits: pending.commits_behind, files: pending.files_behind, indexed: watermark.indexed_through.commit };
+      };
       const seen = { remote: view(await remote()), as: view(await asBob()), local: view(await local()) };
-      expect(seen.remote).toEqual({ commits: null, files: null });
+      expect(seen.remote).toEqual({ commits: null, files: null, indexed: seen.local.indexed });
       expect(seen.as).toEqual(seen.remote);
       expect(seen.local.commits).toMatchObject({ count: 1 });
       expect(seen.local.files).toBe(1);
