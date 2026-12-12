@@ -21,8 +21,6 @@ function engine(managed = false, rows: unknown[] = []) {
       return readReadableFileForUrl(((sql: string, params?: unknown[]) => this.executeRaw(sql, params)) as EngineRawRead, storagePath, excludePrivate);
     },
     getConfig: async () => null,
-    // file_url reads its row through this member; null is a storage_path with no file row.
-    readReadableFileForUrl: async () => null,
   } as unknown as OperationContext['engine'];
 }
 
