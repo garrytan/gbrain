@@ -100,7 +100,7 @@ describe('rust-addon-required tests the commit under review', () => {
       }
     };
 
-    const OTHER = '0123456789abcdef0123456789abcdef01234567';
+    const OTHER = 'fedcba9876543210fedcba9876543210fedcba98';
 
     test('passes on a pull request when HEAD is the pull request head', () => {
       expect(run('pull_request', 'HEAD', OTHER).status).toBe(0);
