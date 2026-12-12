@@ -19,7 +19,7 @@ import { opTransport, paramUse, readFix } from './op-fix.ts';
 import { readHolders, readPolicyOpts } from './context.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { storedTrustTier, type TrustTier, type WriteOrigin } from '../trust/tier.ts';
-import { worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
 import type { RowAttributionTarget } from '../engine-sql/write-attribution.ts';
 
 const DOCS = 'docs/mcp/ADMIN.md#write-attribution';
@@ -52,7 +52,7 @@ const iso = (value: Date | string | null | undefined): string | null =>
 
 /** Trusted local callers and `admin` holders see who wrote what; plain readers never do. */
 export function canReadWriteAttribution(ctx: OperationContext): boolean {
-  return ctx.remote === false || hasScope(ctx.auth?.scopes ?? [], 'admin');
+  return !appliesHiddenCitationPolicy(ctx) || hasScope(ctx.auth?.scopes ?? [], 'admin');
 }
 
 /** Resolve stored snapshots to views: one query per joined table, whatever the input size. */
@@ -200,7 +200,7 @@ const get_write_attribution: Operation = {
     return {
       target, created: createdView, last: lastView,
       // CEO-1: the stored tier and its origin record (for a derived row, a bounded sample of the inputs that set it).
-      trust_tier: storedTrustTier(trust.trust_tier), write_origin: originObject(trust.write_origin, ctx.remote !== false),
+      trust_tier: storedTrustTier(trust.trust_tier), write_origin: originObject(trust.write_origin, appliesHiddenCitationPolicy(ctx)),
       live_revision: { knowledge_revision: live?.revision ?? null, written_by: liveView },
       ...(versions ? { versions } : {}),
     };
