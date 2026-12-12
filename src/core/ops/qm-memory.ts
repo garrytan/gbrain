@@ -24,6 +24,7 @@ import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './sea
 import type { FactRow } from '../engine.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { appliesHiddenCitationPolicy, currentCallerAccess, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
+import { withoutHiddenCitationFacts } from '../search/saved-fact-citations.ts';
 import { currentReadMode, scopeReadAccess } from '../access/scope-read.ts';
 import { callerMember, memberPageSlug, ownMemberFactIds, SCOPE_PAGE_SLUG } from '../access/member-facts.ts';
 import { markedScopeSources, sourceNotAttested, withoutScopeSources } from '../access/attest-sources.ts';
@@ -130,14 +131,16 @@ type ReadPolicy = { excludePrivate: boolean; eligibility: Awaited<ReturnType<typ
 
 /** The caller's own facts written in the last 24 hours on its member page, newest first; none outside a member caller. */
 async function ownRecentFacts(ctx: OperationContext, sources: string[], read: ReadPolicy): Promise<FactRow[]> {
-  const member = ctx.remote === false ? null : callerMember();
+  const member = appliesHiddenCitationPolicy(ctx) ? callerMember() : null; // a --as preview reads its member's page too
   if (!member) return [];
   const since = new Date(Date.now() - OWN_RECENT_WINDOW_HOURS * 3_600_000);
   const lists = await Promise.all(sources.map(src => ctx.engine.listFactsSince(src, since, {
     sourceMarkdownSlug: memberPageSlug(member), visibility: ['world'], excludePrivate: read.excludePrivate, eligibility: read.eligibility,
     excludeAuditRows: true, limit: MEMORY_RECALL_ARM_LIMIT,
   })));
-  return lists.flat().sort((a, b) => b.created_at.getTime() - a.created_at.getTime() || b.id - a.id).slice(0, MEMORY_RECALL_ARM_LIMIT);
+  const rows = lists.flat().sort((a, b) => b.created_at.getTime() - a.created_at.getTime() || b.id - a.id).slice(0, MEMORY_RECALL_ARM_LIMIT);
+  // A citation bullet of a page the member cannot read is cut here too; a failed check throws (SavedFactsWithheld).
+  return withoutHiddenCitationFacts(ctx.engine, rows);
 }
 
 /** The sources a recall reads and whether it names them; a named recall whose sources intersect to none reads nothing. */
@@ -194,7 +197,7 @@ const memory_recall: Operation = {
     const { sources, named } = await recallSources(ctx, p);
     const mode = currentReadMode();
     const cut = queryTruncated === undefined ? {} : { query_truncated: queryTruncated };
-    if (!named || ctx.remote === false || mode) return { ...await recallFacts(ctx, query, maxChars, sources, named && mode !== 'person'), ...cut };
+    if (!named || !appliesHiddenCitationPolicy(ctx) || mode) return { ...await recallFacts(ctx, query, maxChars, sources, named && mode !== 'person'), ...cut };
     return { ...await withCallerAccess(await scopeReadAccess(ctx.engine), () => recallFacts(ctx, query, maxChars, sources, true)), ...cut };
   },
 };
