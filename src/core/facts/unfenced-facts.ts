@@ -62,8 +62,8 @@ import { factsFenceHeld } from '../generations/fence-evidence.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { fenceCellReadBackProblem, formatFenceDate, hasRepeatedSectionFactsFence, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, type FactAttribution, type ParsedFact } from '../facts-fence.ts';
 import { fenceRefusal, scanCanonicalFences } from '../fence-repair/refusal.ts';
-import { FENCE_SOURCE_DEFAULT, parseValidDate } from './extract-from-fence.ts';
-import { typedClaimObservationKey } from './typed-claim.ts';
+import { FENCE_SOURCE_DEFAULT, pageFactDate, parseValidDate } from './extract-from-fence.ts';
+import { canonicalMetricLabel, typedClaimObservationKey } from './typed-claim.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { withPageLock } from '../page-lock.ts';
@@ -463,11 +463,27 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
   // earlier row of this group plans, is not adopted a second time. A private
   // and a world row with one text are two facts and both adopt, as before.
   // GST-2492: on a holding page a row also names its entity, and two entities' rows with one claim are two facts.
+  let pageEffectiveDate: Date | null = null;
+  try { pageEffectiveDate = pageFactDate({ slug: entitySlug, frontmatter: parseMarkdown(body, entitySlug).frontmatter }); } catch { /* unparseable frontmatter has no stated page date */ }
   const cellEntity = (entity: string | null | undefined) => isHoldingSlug(entitySlug) && entity && entity !== entitySlug ? entity : '';
+  const fenceDate = (f: ParsedFact) => parseValidDate(f.validFrom) ?? pageEffectiveDate;
   const fenceObs = (f: ParsedFact) => typedClaimObservationKey({ row_num: f.rowNum, claim_metric: f.claimMetric, claim_value: f.claimValue,
-    claim_unit: f.claimUnit, claim_period: f.claimPeriod, valid_from: parseValidDate(f.validFrom) ?? null });
+    claim_unit: f.claimUnit, claim_period: f.claimPeriod, valid_from: fenceDate(f) });
   const rowObs = (row: UnfencedFactRow) => typedClaimObservationKey({ id: row.id, claim_metric: row.claim_metric, claim_value: row.claim_value,
-    claim_unit: row.claim_unit, claim_period: row.claim_period, valid_from: row.valid_from });
+    claim_unit: row.claim_unit, claim_period: row.claim_period, valid_from: row.valid_from ?? pageEffectiveDate });
+  const sameAdoptableObs = (f: ParsedFact, row: UnfencedFactRow, obs: string) => {
+    const fMetric = canonicalMetricLabel(f.claimMetric);
+    const rMetric = canonicalMetricLabel(row.claim_metric);
+    if (!fMetric && !rMetric) return true;
+    if (!fMetric || !rMetric) return false;
+    const fDate = fenceDate(f);
+    const rDate = row.valid_from ?? pageEffectiveDate;
+    if (fDate && rDate) return fenceObs(f) === obs;
+    if (fDate || rDate) return false;
+    const rVal = row.claim_value == null ? null : Number(row.claim_value);
+    return fMetric === rMetric && (f.claimValue ?? null) === rVal
+      && (f.claimUnit ?? null) === (row.claim_unit ?? null) && (f.claimPeriod ?? null) === (row.claim_period ?? null);
+  };
   const dupKey = (claim: string, source: string | undefined, visibility: string, entity: string, obs: string) =>
     `${claim}\u0000${source || FENCE_SOURCE_DEFAULT}\u0000${visibility}\u0000${entity}${obs ? `\u0000${obs}` : ''}`;
   const planned = new Set<string>();
@@ -497,7 +513,7 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
       const owner = occupied.get(f.rowNum);
       return f.active && !claimed.has(f.rowNum) && f.claim === oracle.claim && (f.entity ?? '') === cellEntity(row.entity_slug) &&
         (f.source ?? '') === (row.source ?? '') && (f.visibility === row.visibility || row.visibility === 'private') &&
-        fenceObs(f) === obs && (!owner || owner.fact !== f.claim || (owner.source ?? '') !== (f.source ?? ''));
+        sameAdoptableObs(f, row, obs) && (!owner || owner.fact !== f.claim || (owner.source ?? '') !== (f.source ?? ''));
     });
     if (existingAt >= 0) {
       const at = existingFence.facts[existingAt].rowNum;

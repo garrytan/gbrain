@@ -35,7 +35,7 @@ import { corpusFileSessionId } from '../context/corpus-segments.ts';
 import { writeHeartbeat } from '../context/hook-heartbeat.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { cosineSimilarity } from './classify.ts';
-import { canonicalMetricLabel, claimBucket, typedClaimObservationKey } from './typed-claim.ts';
+import { canonicalMetricLabel, canonicalMetricSql, claimBucket, claimBucketForPeriodSql, claimBucketForTimestampSql, claimBucketSql, typedClaimObservationKey } from './typed-claim.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import {
   evaluateDedupVeto, readDedupVetoMode,
@@ -255,15 +255,37 @@ function typedClaimCompatibleForCaptureDedup(
 /** The exact-fingerprint drop rule (one bounded indexed read). */
 export async function findCaptureDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<CaptureMatch | null> {
   const visibilities = candidate.visibility === 'world' ? ['world'] : ['world', 'private'];
+  const params: unknown[] = [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null];
+  const candMetric = canonicalMetricLabel(candidate.claimMetric);
+  let typedFilter = '';
+  if (candMetric) {
+    const mIdx = params.push(candMetric);
+    const vIdx = params.push(candidate.claimValue === undefined || candidate.claimValue === null ? null : Number(candidate.claimValue));
+    const uIdx = params.push(candidate.claimUnit ?? null);
+    const pIdx = params.push(candidate.claimPeriod ?? null);
+    let typedBucket = '';
+    let untypedBucket = '';
+    if (candidate.validFrom != null) {
+      const bIdx = params.push(claimBucket(candidate.claimPeriod, candidate.validFrom));
+      typedBucket = ` AND ${claimBucketSql('facts')} = $${bIdx}::text`;
+      untypedBucket = ` AND ${claimBucketForPeriodSql(candidate.claimPeriod, 'COALESCE(valid_from, created_at)')} = $${bIdx}::text`;
+    }
+    typedFilter = ` AND ((claim_metric IS NOT NULL AND ${canonicalMetricSql('claim_metric')} = $${mIdx}::text
+      AND claim_value IS NOT DISTINCT FROM $${vIdx}::float8 AND claim_unit IS NOT DISTINCT FROM $${uIdx}::text
+      AND claim_period IS NOT DISTINCT FROM $${pIdx}::text${typedBucket}) OR (claim_metric IS NULL${untypedBucket}))`;
+  } else if (candidate.validFrom != null) {
+    const dIdx = params.push(new Date(candidate.validFrom).toISOString());
+    typedFilter = ` AND (claim_metric IS NULL OR ${claimBucketSql('facts')} = ${claimBucketForTimestampSql('facts', `$${dIdx}::timestamptz`)} )`;
+  }
   const rows = await scope.engine.executeRaw<{ id: number; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string;
     claim_metric: string | null; claim_value: number | string | null; claim_unit: string | null; claim_period: string | null; valid_from: Date | string | null }>(
     `SELECT id,entity_slug,source,source_session,created_at,claim_metric,claim_value,claim_unit,claim_period,valid_from FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
       AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until>now())
       AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)
       AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
-      AND NOT ${onOwnedMemoryPageSql('facts')}
+      AND NOT ${onOwnedMemoryPageSql('facts')}${typedFilter}
       ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
-    [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]);
+    params);
   const compatible = rows.filter(row => typedClaimCompatibleForCaptureDedup(row, candidate));
   const conversation = canonicalConversationKey(scope.sessionId);
   const anchor = scope.anchor;

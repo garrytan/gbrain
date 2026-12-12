@@ -650,7 +650,16 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
         ${canonicalMetricSql('t.claim_metric')} AS claim_metric, t.claim_value, t.claim_unit, t.claim_period,
         (t.expired_at IS NOT NULL AND t.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND t.source_markdown_slug=$6) AS on_replaced_page,
         ((t.expired_at IS NULL AND (t.valid_until IS NULL OR t.valid_until > now())
-            AND gbrain_fact_fingerprint(t.fact) <> n.fact_hash)
+            AND (gbrain_fact_fingerprint(t.fact) <> n.fact_hash
+              OR ((n.claim_metric IS NOT NULL OR t.claim_metric IS NOT NULL) AND (
+                ${canonicalMetricSql('t.claim_metric')} IS DISTINCT FROM n.claim_metric
+                OR t.claim_value IS DISTINCT FROM n.claim_value
+                OR t.claim_unit IS DISTINCT FROM n.claim_unit
+                OR t.claim_period IS DISTINCT FROM n.claim_period
+                OR (n.valid_from IS NOT NULL AND t.claim_metric IS NOT NULL
+                  AND ${claimBucketSql('t')} <> ${claimBucketForTimestampSql('t', 'n.valid_from')})
+                OR (n.valid_from IS NOT NULL AND n.claim_metric IS NOT NULL
+                  AND ${claimBucketForTimestampSql('n', 'COALESCE(t.valid_from, t.created_at)')} <> ${claimBucketForTimestampSql('n', 'n.valid_from')})))))
           OR (t.expired_at IS NOT NULL AND EXISTS (
             SELECT 1 FROM fact_withdrawals w WHERE w.source_id=t.source_id AND w.visibility=t.visibility
               AND w.fact_hash IN (gbrain_fact_fingerprint(t.fact), gbrain_fact_fingerprint_v1(t.fact))
@@ -733,7 +742,17 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
           AND inc.claim_unit IS NOT DISTINCT FROM t.claim_unit
           AND inc.claim_period IS NOT DISTINCT FROM t.claim_period
         WHERE t.ord=n.ord AND t.on_replaced_page
-          AND (n.visibility='private' OR inc.visibility='world') AND inc.fact_hash <> n.fact_hash
+          AND (n.visibility='private' OR inc.visibility='world')
+          AND (inc.fact_hash <> n.fact_hash
+            OR ((n.claim_metric IS NOT NULL OR inc.claim_metric IS NOT NULL) AND (
+              inc.claim_metric IS DISTINCT FROM n.claim_metric
+              OR inc.claim_value IS DISTINCT FROM n.claim_value
+              OR inc.claim_unit IS DISTINCT FROM n.claim_unit
+              OR inc.claim_period IS DISTINCT FROM n.claim_period
+              OR (n.valid_from IS NOT NULL AND inc.claim_metric IS NOT NULL
+                AND ${claimBucketForTimestampSql('inc', 'COALESCE(inc.valid_from, now())')} <> ${claimBucketForTimestampSql('inc', 'n.valid_from')})
+              OR (n.valid_from IS NOT NULL AND n.claim_metric IS NOT NULL
+                AND ${claimBucketForTimestampSql('n', 'COALESCE(inc.valid_from, now())')} <> ${claimBucketForTimestampSql('n', 'n.valid_from')}))))
       ) AS is_superseded
     FROM db_status n`,
   [sourceId, rowFacts, rowVis, rowEntities, rowSources, slug, rowValidFrom, rowAttributedTo,

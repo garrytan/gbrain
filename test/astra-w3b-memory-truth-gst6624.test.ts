@@ -464,11 +464,11 @@ for (const kind of testBackends()) {
         expect([janDup.facts_inserted, janDup.duplicates_skipped]).toEqual([0, 1]);
       });
 
-      test('unfenced adoption keeps distinct monthly typed observations and rejects same-month duplicates', async () => {
-        const mkRow = (id: string, day: string) => ({
+      test('unfenced adoption keeps distinct monthly typed observations, reuses undated leftover cell with id !== rowNum, and honors page effective date', async () => {
+        const mkRow = (id: string, day: string | null) => ({
           id, source_id: src, entity_slug: ACME, fact: monthly.fact, kind: 'fact' as const,
           visibility: 'world' as const, notability: 'medium' as const, confidence: 1, context: null,
-          source: 'ledger', valid_from: new Date(day), valid_until: null, expired_at: null,
+          source: 'ledger', valid_from: day ? new Date(day) : null, valid_until: null, expired_at: null,
           claim_metric: 'mrr', claim_value: 40000, claim_unit: 'USD', claim_period: 'monthly', attributed_to: null,
         });
         const planned = await planFence(engine, src, ACME, '# Acme Example\n', [
@@ -481,6 +481,65 @@ for (const kind of testBackends()) {
           expect(planned.assignments.map(a => a.id)).toEqual(['101', '102']);
           expect(planned.rejected.map(r => [r.fact_id, r.class])).toEqual([[103, 'duplicate_claim']]);
         }
+        const leftoverBody = '# Acme Example\n\n## Facts\n\n' + renderFactsTable([{
+          rowNum: 1, active: true, claim: monthly.fact, kind: 'fact', confidence: 1, visibility: 'world',
+          notability: 'medium', source: 'ledger', claimMetric: 'mrr', claimValue: 40000, claimUnit: 'USD', claimPeriod: 'monthly',
+        }]) + '\n';
+        const reused = await planFence(engine, src, ACME, leftoverBody, [mkRow('42', null)]);
+        expect('warnings' in reused).toBe(false);
+        if (!('warnings' in reused)) {
+          expect(reused.assignments).toHaveLength(1);
+          expect(reused.assignments[0]!.row_num).toBe(1);
+        }
+        await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num, valid_from, claim_metric, claim_value, claim_unit, claim_period)
+          VALUES ($1, $2, $3, 'fact', 'world', 'ledger', $2, 1, '2026-03-15T00:00:00Z', 'mrr', 40000, 'USD', 'monthly')`, [src, ACME, monthly.fact]);
+        const datedBody = '---\ntype: company\ntitle: Acme Example\ndate: 2026-03-15\n---\n\n' + leftoverBody;
+        const datedDup = await planFence(engine, src, ACME, datedBody, [mkRow('99', '2026-03-20T00:00:00Z')]);
+        expect('warnings' in datedDup).toBe(false);
+        if (!('warnings' in datedDup)) {
+          expect(datedDup.assignments).toEqual([]);
+          expect(datedDup.rejected.map(r => [r.fact_id, r.class])).toEqual([[99, 'duplicate_claim']]);
+        }
+      });
+
+      test('undated conversation rows on different pages sharing row_num 0 are never grouped by duplicate repair', async () => {
+        await engine.executeRaw(`INSERT INTO facts
+          (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num, valid_from, claim_metric, claim_value, claim_unit, claim_period)
+          VALUES
+            ($1, $2, $3, 'fact', 'private', $4, 'conversations/u-a', 0, NULL, 'mrr', 40000, 'USD', 'monthly'),
+            ($1, $2, $3, 'fact', 'private', $4, 'conversations/u-b', 0, NULL, 'mrr', 40000, 'USD', 'monthly')`,
+          [src, ACME, monthly.fact, CONV_SRC]);
+        expect(await findDuplicateFacts(engine, [src])).toEqual([]);
+      });
+
+      test('replacing January MRR with same-text February MRR still blocks replay of retired January', async () => {
+        const jan = await remember({ ...monthly, entity: ACME, valid_from: '2026-01-13' });
+        const feb = await remember({ ...monthly, entity: ACME, valid_from: '2026-02-13', replaces: jan.id });
+        expect([jan.status, feb.status]).toEqual(['inserted', 'superseded']);
+        const slug = 'conversations/jan-replay-same-text';
+        await seedPage(slug, 'conversation', 'Jan Replay Same Text');
+        const pub = await publishConversationFacts(engine, src, slug, [{
+          ...monthly, entity_slug: ACME, kind: 'fact', source: CONV_SRC,
+          visibility: 'private', confidence: 1, notability: 'medium', valid_from: new Date('2026-01-13T00:00:00Z'),
+        }], { scope: 'full' });
+        expect(pub.facts_inserted).toBe(0);
+      });
+
+      test('capture dedup matches an older daily typed observation even past the 50-row scan limit', async () => {
+        await engine.executeRaw(`INSERT INTO facts
+          (source_id, entity_slug, fact, kind, visibility, source, valid_from, created_at, claim_metric, claim_value, claim_unit, claim_period)
+          SELECT $1, $2, $3, 'fact', 'private', 'ledger',
+            TIMESTAMPTZ '2026-01-01T00:00:00Z' + (i || ' days')::interval,
+            TIMESTAMPTZ '2026-01-01T00:00:00Z' + (i || ' days')::interval,
+            'mrr', 40000, 'USD', 'daily'
+          FROM generate_series(0, 54) i`, [src, ACME, monthly.fact]);
+        const slug = 'conversations/day0-replay';
+        await seedPage(slug, 'conversation', 'Day 0 Replay');
+        const pub = await publishConversationFacts(engine, src, slug, [{
+          ...monthly, claim_period: 'daily', entity_slug: ACME, kind: 'fact', source: CONV_SRC,
+          visibility: 'private', confidence: 1, notability: 'medium', valid_from: new Date('2026-01-01T12:00:00Z'),
+        }], { scope: 'full' });
+        expect([pub.facts_inserted, pub.duplicates_skipped]).toEqual([0, 1]);
       });
 
       test('duplicate repair keeps a fenced copy edited to February immediately before the revision snapshot', async () => {

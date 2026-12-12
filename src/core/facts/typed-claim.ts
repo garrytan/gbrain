@@ -220,6 +220,12 @@ export function claimBucketSql(alias: string): string {
   return claimBucketForTimestampSql(alias, `COALESCE(${alias}.valid_from, ${alias}.created_at)`);
 }
 
+export function claimBucketForPeriodSql(period: string | null | undefined, tsExpr: string): string {
+  const cadence = CADENCE[(period ?? '').trim().toLowerCase()];
+  const fmt = cadence ? SQL_FORMAT[cadence] : 'YYYY-MM-DD';
+  return `to_char((${tsExpr} AT TIME ZONE 'UTC'), '${fmt}')`;
+}
+
 export function claimBucketForTimestampSql(alias: string, tsExpr: string): string {
   const period = "lower(btrim(COALESCE(" + alias + ".claim_period, '')))";
   const at = `(${tsExpr} AT TIME ZONE 'UTC')`;
@@ -269,9 +275,10 @@ export function typedClaimObservationKey(row: {
   if (!metric) return '';
   const val = row.claim_value === undefined || row.claim_value === null ? null : Number(row.claim_value);
   if (row.valid_from == null) {
-    const undatedId = row.row_num ?? row.id;
-    return JSON.stringify([metric, val, row.claim_unit ?? null, row.claim_period ?? null,
-      undatedId != null ? `undated:${undatedId}` : claimBucket(row.claim_period, row.created_at ?? new Date())]);
+    const undatedTag = row.id != null ? `undated:id:${row.id}`
+      : row.row_num != null ? `undated:row:${row.row_num}`
+        : claimBucket(row.claim_period, row.created_at ?? new Date());
+    return JSON.stringify([metric, val, row.claim_unit ?? null, row.claim_period ?? null, undatedTag]);
   }
   return JSON.stringify([metric, val, row.claim_unit ?? null, row.claim_period ?? null, claimBucket(row.claim_period, row.valid_from)]);
 }

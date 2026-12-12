@@ -53,7 +53,7 @@ export function parseTtlShorthand(raw: unknown): TtlParseResult {
 
   const ms = parseDurationShorthandMs(s);
   if (ms !== null) {
-    const validUntil = new Date(Date.now() + ms);
+    const validUntil = new Date(Math.ceil((Date.now() + ms) / 1000) * 1000);
     // #8913: a duration past the Date range would be an Invalid Date.
     return Number.isFinite(validUntil.getTime()) ? { ok: true, validUntil } : { ok: false, code: 'unparseable', input: s };
   }
