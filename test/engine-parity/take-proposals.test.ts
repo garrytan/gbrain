@@ -111,14 +111,30 @@ const noIds = (r: { code: number | null; stdout: string; stderr: string }, ids: 
   return { code: r.code, stdout: swap(r.stdout), stderr: swap(r.stderr) };
 };
 
+/** `member/capability` of a typed refusal, read off its `detail` (`member=<m> capability=<c> outcome=...`). */
+function refusalLabel(error: unknown): string {
+  const match = /member=(.+?) capability=(\w+) outcome=/.exec((error as { detail?: string } | null)?.detail ?? '');
+  return match ? `${match[1]}/${match[2]}` : `unlabelled: ${(error as Error | null)?.message}`;
+}
+
 /**
- * Rust arm only: run the case on an engine that keeps every typed refusal a member raised, and end the case on the
- * first one, even when the code under test caught it and carried on. The cycle cases reach page-state/projections.ts
- * through the extract receipt write (resealSafeChunks, planProjectionKeep) and supersedeStalePendingProposals (take-proposals.ts),
- * whose raw SQL the Rust engine refuses until lane 3 cut 1 (7f1ee5198e + resealSafeChunks :467, Nov 23); this pins them to that refusal. The other arms run
- * the case as written.
+ * How a Rust case ends, pinned per case: `caught` is each distinct typed refusal (member/capability, in order) the code under
+ * test caught and carried on from; `terminal` is `returned`, `refused <member>/<capability>` or `failed <code or name>: <message>`.
  */
-async function stopAtCaughtRefusal<T>(engine: BrainEngine, backend: ParityBackend, run: (engine: BrainEngine) => Promise<T>): Promise<T> {
+interface RustStop { caught: string[]; terminal: string }
+
+/**
+ * Rust arm only: run the case on an engine that keeps every typed refusal a member raised, and end the case on the first one
+ * (`caught[0]`) only when the case ends exactly as `expected` pins: the same distinct refusals, in order, and the same terminal
+ * outcome. The cycle cases reach page-state/projections.ts through the extract receipt write (resealSafeChunks, planProjectionKeep)
+ * and supersedeStalePendingProposals (take-proposals.ts), whose raw SQL the Rust engine refuses until lane 3 cut 1
+ * (7f1ee5198e + resealSafeChunks :467, Nov 23); the extract receipt writer catches the held member's refusal and carries on, so these
+ * cases END normally after it. That is pinned in `expected` (an expected `returned` terminal after a caught refusal is a stop, not a
+ * pass). A later failure, a success where a failure is pinned, another stopping member or another terminal refusal is never hidden:
+ * it fails the case with the observed stop beside the pinned one. `expected: { caught: [], terminal: 'returned' }` pins a case that
+ * is compared. The other arms run the case as written.
+ */
+async function stopAtCaughtRefusal<T>(engine: BrainEngine, backend: ParityBackend, expected: RustStop, run: (engine: BrainEngine) => Promise<T>): Promise<T> {
   if (backend !== 'rust') return run(engine);
   const caught: unknown[] = [];
   const watch = (e: BrainEngine): BrainEngine => new Proxy(e, {
@@ -133,18 +149,43 @@ async function stopAtCaughtRefusal<T>(engine: BrainEngine, backend: ParityBacken
         const result = (value as (...a: unknown[]) => unknown).apply(target, args);
         if (!(result instanceof Promise)) return result;
         return result.catch((error: unknown) => {
-          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') caught.push(error);
+          // One refusal passes up through each transaction wrapper: it counts once.
+          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing' && !caught.includes(error)) caught.push(error);
           throw error;
         });
       };
     },
   });
-  // A case that carried on past a caught refusal may fail later on a value the refused call would have produced: end it on
-  // the refusal, not on that later failure.
-  const result = await run(watch(engine)).catch((error: unknown) => { throw caught[0] ?? error; });
+  let outcome: { value: T } | { error: unknown };
+  try {
+    outcome = { value: await run(watch(engine)) };
+  } catch (error) {
+    outcome = { error };
+  }
+  const terminalError = 'error' in outcome ? outcome.error : undefined;
+  const terminal = !('error' in outcome) ? 'returned'
+    : (terminalError as { code?: unknown } | null)?.code === 'engine_capability_missing' ? `refused ${refusalLabel(terminalError)}`
+      : `failed ${(terminalError as { code?: string } | null)?.code ?? (terminalError as Error | null)?.name}: ${(terminalError as Error | null)?.message}`;
+  // The terminal refusal also passed the proxy; it is the terminal outcome, not a refusal the case caught.
+  const observed: RustStop = { caught: [...new Set(caught.filter(c => c !== terminalError).map(refusalLabel))], terminal };
+  try {
+    expect(observed).toEqual(expected);
+  } catch (mismatch) {
+    // The case ended some other way than pinned: surface that, with the real terminal error when it was one.
+    if (terminalError instanceof Error && !(terminalError as { code?: unknown }).code?.toString().startsWith('engine_capability')) {
+      (mismatch as Error).message += `\n(terminal error: ${terminalError.stack ?? terminalError.message})`;
+    }
+    throw mismatch;
+  }
+  // Pinned: a case that caught a refusal, or ended on one, stops there; a case that caught none returns its value to be compared.
   if (caught.length > 0) throw caught[0];
-  return result;
+  if ('error' in outcome) throw outcome.error;
+  return outcome.value;
 }
+
+const HELD_PAGE_READ = 'readPageIndexingState/pages';
+/** The cycle's extract receipt writer caught the held page-indexing read and finished the run. */
+const CAUGHT_PAGE_READ: RustStop = { caught: [HELD_PAGE_READ], terminal: 'returned' };
 
 /**
  * Rust arm only: an accept's takes_add goes through the persistence coordinator, whose raw SQL
@@ -165,7 +206,7 @@ describe('engine parity: the propose_takes cycle step fills the take proposal qu
     methods: ['putPage', 'listProposeTakesCandidatePages', 'takeProposalCached', 'listRejectedTakeProposalClaims', 'insertTakeProposal',
       'readOpCheckpointDoc', 'listPendingTakeProposals'],
     timeout: 120_000,
-  }, async (engine, backend) => stopAtCaughtRefusal(engine, backend, async engine => {
+  }, async (engine, backend) => stopAtCaughtRefusal(engine, backend, CAUGHT_PAGE_READ, async engine => {
     await createSource(engine, backend, 'other');
     await putPages(engine, [
       { slug: 'notes/p-a', body: 'Two claims live in this note.' },
@@ -196,7 +237,7 @@ describe('engine parity: the propose_takes cycle step fills the take proposal qu
   parityTest('a rejected claim is not proposed again on the same page; reject and accept refuse a proposal acted on, missing or in another source', {
     methods: ['putPage', 'insertTakeProposal', 'listRejectedTakeProposalClaims', 'listPendingTakeProposals', 'readTakeProposal', 'rejectTakeProposal'],
     timeout: 120_000,
-  }, async (engine, backend) => stopAtCaughtRefusal(engine, backend, async engine => {
+  }, async (engine, backend) => stopAtCaughtRefusal(engine, backend, CAUGHT_PAGE_READ, async engine => {
     await createSource(engine, backend, 'other');
     await putPages(engine, [{ slug: 'notes/r-a', body: 'Version one.' }, { slug: 'notes/r-other', body: 'Elsewhere.', sourceId: 'other' }]);
     await phase(engine, extractorOf({ 'notes/r-a': ['Keep this claim', 'Reject this claim'] }));
@@ -232,7 +273,7 @@ describe('engine parity: the propose_takes cycle step fills the take proposal qu
     methods: ['putPage', 'insertTakeProposal', 'readTakeProposal', 'claimTakeProposal', 'listWriteRequestsByRequestId', 'setTakeProposalPromotedRow',
       'listPendingTakeProposals', 'listTakes'],
     timeout: 120_000,
-  }, async (engine, backend) => stopAtCaughtRefusal(engine, backend, async engine => {
+  }, async (engine, backend) => stopAtCaughtRefusal(engine, backend, { caught: [HELD_PAGE_READ], terminal: 'refused executeRaw/raw_sql' }, async engine => {
     await putPages(engine, [{ slug: 'companies/acme-example', body: 'About acme-example.', type: 'company' }]);
     await phase(engine, extractorOf({ 'companies/acme-example': ['Acme-example hires a CFO this year', 'Acme-example opens a second office'] }));
     const first = await idOf(engine, 'Acme-example hires a CFO this year');
@@ -430,7 +471,7 @@ describe('engine parity: a page propose_takes keeps failing is held, listed and 
   parityTest('three counted failed runs hold the page; takes propose --failed lists it and --retry-failed releases it', {
     methods: ['putPage', 'readOpCheckpointDoc', 'writeOpCheckpointDoc', 'insertTakeProposal', 'listTakeProposalTombstones', 'deleteTakeProposalTombstones'],
     timeout: 120_000,
-  }, async (engine, backend) => stopAtCaughtRefusal(engine, backend, async engine => {
+  }, async (engine, backend) => stopAtCaughtRefusal(engine, backend, CAUGHT_PAGE_READ, async engine => {
     await putPages(engine, [{ slug: 'notes/f-bad', body: 'A page the model cannot read.' }, { slug: 'notes/f-good', body: 'A healthy page.' }]);
     let healthy = 0;
     const extractor: ProposeTakesExtractor = async ({ pagePath }) => {
@@ -464,7 +505,7 @@ describe('engine parity: a page propose_takes keeps failing is held, listed and 
   parityTest('a ledger record dropped by --retry-failed without --slug releases every held page and keeps the ledger', {
     methods: ['putPage', 'readOpCheckpointDoc', 'writeOpCheckpointDoc', 'deleteTakeProposalTombstones'],
     timeout: 120_000,
-  }, async (engine, backend) => stopAtCaughtRefusal(engine, backend, async engine => {
+  }, async (engine, backend) => stopAtCaughtRefusal(engine, backend, { caught: [], terminal: 'returned' }, async engine => {
     await putPages(engine, [{ slug: 'notes/g-bad', body: 'Unreadable.' }, { slug: 'notes/g-good', body: 'Readable.' }]);
     const extractor: ProposeTakesExtractor = async ({ pagePath }) => {
       if (pagePath === 'notes/g-bad') throw tooLong();
@@ -487,7 +528,7 @@ describe('engine parity: a nudge at a take proposal', () => {
   parityTest('a nudge at a stored proposal is logged; one at a missing proposal fails its foreign key; releasing the proposal deletes its nudges', {
     methods: ['putPage', 'insertTakeProposal', 'listPendingTakeProposals', 'insertTakeNudge', 'deleteTakeProposalTombstones', 'purgeTakeNudgesByWave'],
     timeout: 120_000,
-  }, async (engine, backend) => stopAtCaughtRefusal(engine, backend, async engine => {
+  }, async (engine, backend) => stopAtCaughtRefusal(engine, backend, CAUGHT_PAGE_READ, async engine => {
     await putPages(engine, [{ slug: 'notes/n-a', body: 'A nudged claim.' }]);
     await phase(engine, extractorOf({ 'notes/n-a': ['A nudged claim'] }));
     const [pending] = await engine.listPendingTakeProposals({ sourceId: 'default', limit: 5 });
@@ -525,7 +566,8 @@ describe('engine parity: a nudge at a take proposal', () => {
 
 // Part 8.6 pin (after part 8.1 is merged): the cycle and command cases that still stop do so in the extract receipt writer's
 // page indexing read (readPageIndexingState) or the journal's topology probe (assertPageRequestIdentity), never in a take
-// proposal member; four cases compare. A case that starts refusing, or stops refusing, fails here.
+// proposal member; four cases compare. A case that starts refusing, or stops refusing, fails here. WHICH member each wrapped case stops
+// in, and how it ends, is pinned per case at its stopAtCaughtRefusal call (a different stop or a later failure fails that case).
 test('the Rust arm compares 4 cases and stops on a typed refusal in 6', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/take-proposals.test.ts');
