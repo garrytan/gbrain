@@ -41,6 +41,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import postgres from '#postgres';
 import { startMockProviders } from './mock-providers.ts';
+import { buildCliRequests, buildToolRequests } from './requests.ts';
 
 const argv = process.argv.slice(2);
 const flag = (name: string, fallback?: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : fallback; };
@@ -117,18 +118,8 @@ async function main() {
   // Each op reads its own slice of the query set, so no op reuses another's per-process query embedding.
   const opBase = (op: string) => ops.indexOf(op) * 7 + 1;
   const pk = (i: number) => picks[i % picks.length]!;
-  const cli: Record<string, (i: number) => string[]> = {
-    search: i => ['search', q(i + opBase('search')), '--json'],
-    query: i => ['query', q(i + opBase('query')), '--json'],
-    get: i => ['get', pk(i).slug, '--source', pk(i).source_id],
-    recall: i => ['recall', q(i + opBase('recall')), '--json'],
-  };
-  const tool: Record<string, (i: number) => [string, Record<string, unknown>]> = {
-    search: i => ['search', { query: q(i + opBase('search')) }],
-    query: i => ['query', { query: q(i + opBase('query')) }],
-    get: i => ['get_page', { slug: pk(i).slug, source_id: pk(i).source_id }],
-    recall: i => ['recall', { query: q(i + opBase('recall')) }],
-  };
+  const cli = buildCliRequests({ q, opBase, pk });
+  const tool = buildToolRequests({ q, opBase, pk });
 
   const rows: Array<Record<string, unknown>> = [];
   const add = (op: string, mode: string, s: Sample[]) => {
