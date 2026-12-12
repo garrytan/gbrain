@@ -11,6 +11,7 @@ import * as beliefLedger from './belief-ledger.ts';
 import * as factsTrust from './facts-trust.ts';
 import * as retrievalFeedback from './retrieval-feedback.ts';
 import * as takesReads from './takes-reads.ts';
+import * as trustFlaggedPages from './trust-flagged-pages.ts';
 import * as trustProposals from './trust-proposals.ts';
 import * as trustWithdrawals from './trust-withdrawals.ts';
 import * as trustWriteGate from './trust-write-gate.ts';
@@ -34,6 +35,8 @@ export class Part885SqlMembers {
   listBeliefBaselinePending(sourceId: string, runId: string, after: string, skip: readonly string[], limit: number) { return beliefLedger.listBeliefBaselinePending(unscopedExecutor(this._part885Sql, 'belief: the ledger activation ran this read through executeRaw unscoped'), sourceId, runId, after, skip, limit); }
   listBeliefDriftCandidates(sourceId: string, incarnation: string) { return beliefLedger.listBeliefDriftCandidates(unscopedExecutor(this._part885Sql, 'belief: the ledger activation ran this read through executeRaw unscoped'), sourceId, incarnation); }
   mintBeliefLifetime(mint: beliefLedger.BeliefLifetimeMint) { return beliefLedger.mintBeliefLifetime(this._part885Sql, mint); }
+  listActivationSuppressedPageIds(ids: readonly number[]) { return trustFlaggedPages.listActivationSuppressedPageIds(this._part885Raw, ids); }
+  listFlaggedPages(opts: { sourceId?: string; since?: Date }) { return trustFlaggedPages.listFlaggedPages(this._part885Raw, opts); }
   listPendingContradictions(filter: trustProposals.PendingContradictionFilter = {}) { return trustProposals.listPendingContradictions(unscopedExecutor(this._part885Sql, 'trust: the trust review contradiction read ran through executeRaw unscoped'), filter); }
   listSegmentedPagesBySlug(sourceId: string, slugs: readonly string[]) { return trustWithdrawals.listSegmentedPagesBySlug(unscopedExecutor(this._part885Sql, 'trust: the withdrawal and purge ledger read ran through executeRaw unscoped'), sourceId, slugs); }
   listStandingPreferences(opts: { sourceId?: string; since?: Date }) { return factsTrust.listStandingPreferences(this._part885Raw, opts); }

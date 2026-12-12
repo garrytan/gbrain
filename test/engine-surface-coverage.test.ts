@@ -256,7 +256,7 @@ const INTERFACE_METHODS: readonly string[] = [
   'countPageTrustTiers', 'countRowTrustTiers', 'decideWriteGateHold', 'deleteChunksForPages',
   'deleteStalePageWriteGateReceipts', 'deleteStaleWriteGateReceipts', 'expireSupersededFact', 'hasBeliefBaseline',
   'insertBeliefRedaction', 'listBeliefBaselinePending', 'listBeliefDriftCandidates', 'listFactWithdrawalDates',
-  'listOrphanLifetimes', 'listPendingContradictions', 'listSegmentedPagesBySlug', 'listStandingPreferences',
+  'listActivationSuppressedPageIds', 'listFlaggedPages', 'listOrphanLifetimes', 'listPendingContradictions', 'listSegmentedPagesBySlug', 'listStandingPreferences',
   'listTrustColumns', 'listWithdrawalChunks', 'pendingTrustProposalsFor', 'queueWithdrawalReview',
   'readBeliefCoverageEvents', 'readFactForOwnerAction', 'readFactWithdrawnBacking', 'readFactWithdrawnRow',
   'readLatestBeliefCoverage', 'readMovedBeliefLifetimes', 'readNewestBeliefEvent', 'readPageFeedbackWeights',

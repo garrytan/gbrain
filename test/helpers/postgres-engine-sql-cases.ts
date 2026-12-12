@@ -255,6 +255,8 @@ export const DOMAIN_OF: Record<string, string> = {
   'listBeliefDriftCandidates': OOS.part8_85,
   'listFactWithdrawalDates': OOS.part8_85,
   'listOrphanLifetimes': OOS.part8_85,
+  'listActivationSuppressedPageIds': OOS.part8_85,
+  'listFlaggedPages': OOS.part8_85,
   'listPendingContradictions': OOS.part8_85,
   'listSegmentedPagesBySlug': OOS.part8_85,
   'listStandingPreferences': OOS.part8_85,

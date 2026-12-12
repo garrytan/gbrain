@@ -5,6 +5,7 @@ import type { PendingContradictionFilter, PendingContradictionRow, TrustProposal
 import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type * as RetrievalFeedbackSql from '../engine-sql/retrieval-feedback.ts';
 import type { TakeTrustRef } from '../engine-sql/takes-reads.ts';
+import type { FlaggedPageRow } from '../engine-sql/trust-flagged-pages.ts';
 
 export interface Part885Members {
   /** Opens `mint.lifetime` at the (incarnation, slug) pair; when a lifetime is already open there, returns that one instead. */
@@ -29,6 +30,10 @@ export interface Part885Members {
   listBeliefBaselinePending(sourceId: string, runId: string, after: string, skip: readonly string[], limit: number): Promise<string[]>;
   /** The slugs the drift scan may check in the source's incarnation (pages, page-less fact subjects, open lifetimes), most recently touched first and in byte order within a tie. */
   listBeliefDriftCandidates(sourceId: string, incarnation: string): Promise<string[]>;
+  /** The live pages the write gate withholds until the owner confirms them, oldest update first (at most 1000): not quarantined, not an unknown page of a claim still being lifted, and not already listed by a pending proposal. */
+  listFlaggedPages(opts: { sourceId?: string; since?: Date }): Promise<FlaggedPageRow[]>;
+  /** Which of `ids` name a page (deleted or not) the write gate withholds, by id, once each. */
+  listActivationSuppressedPageIds(ids: readonly number[]): Promise<number[]>;
   /** The contradictions `trust review` lists: pending decide proposals whose two facts are both active, by source and creation time, oldest first (at most 1000). */
   listPendingContradictions(filter?: PendingContradictionFilter): Promise<PendingContradictionRow[]>;
   /** The segmented pages among `slugs` in the source (id, slug). */

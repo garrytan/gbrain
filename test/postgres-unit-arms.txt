@@ -475,6 +475,7 @@ test/engine-parity/token-rows-direct.test.ts
 test/engine-parity/topology-receipts-direct.test.ts
 test/engine-parity/topology-store-direct.test.ts
 test/engine-parity/traversal-cache.test.ts
+test/engine-parity/trust-flagged-pages.test.ts
 test/engine-parity/trust-floor-refusal.test.ts
 test/engine-parity/trust-proposals.test.ts
 test/engine-parity/trust-reads.test.ts

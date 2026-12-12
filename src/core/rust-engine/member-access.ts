@@ -420,7 +420,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // Part 8.5 served reads
   'countBeliefBaselineSlugs', 'countClaimLiftedRows', 'countPageTrustTiers', 'countRowTrustTiers',
   'hasBeliefBaseline', 'listBeliefBaselinePending', 'listBeliefDriftCandidates', 'listFactWithdrawalDates',
-  'listOrphanLifetimes', 'listPendingContradictions', 'listSegmentedPagesBySlug', 'listStandingPreferences',
+  'listActivationSuppressedPageIds', 'listFlaggedPages', 'listOrphanLifetimes', 'listPendingContradictions', 'listSegmentedPagesBySlug', 'listStandingPreferences',
   'listTrustColumns', 'listWithdrawalChunks', 'pendingTrustProposalsFor', 'readBeliefCoverageEvents',
   'readFactForOwnerAction', 'readFactWithdrawnBacking', 'readFactWithdrawnRow', 'readLatestBeliefCoverage',
   'readMovedBeliefLifetimes', 'readNewestBeliefEvent', 'readPageFeedbackWeights', 'readPairFactRow',

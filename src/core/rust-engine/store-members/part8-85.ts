@@ -102,6 +102,23 @@ export const listPendingContradictions: Member<'listPendingContradictions'> = as
   return rows.map(row => ({ ...row, created_at: new Date(row.created_at as string).toISOString() }));
 };
 
+/** The activation-suppressed pages awaiting review, from the store; `updated_at` is the millisecond ISO string the SQL engines return. */
+export const listFlaggedPages: Member<'listFlaggedPages'> = async (brain, opts) => {
+  const rows: Array<Record<string, unknown>> = await storeCall({ member: 'listFlaggedPages', sourceId: opts.sourceId }, () => brain.listFlaggedPages({
+    sourceId: opts.sourceId ?? null, since: opts.since?.toISOString() ?? null,
+    ownerFloor: OWNER_TIER_FLOOR, connectorKinds: [...CONNECTOR_SOURCE_KINDS],
+  }));
+  return rows.map(r => withDates(r, ['updated_at'])) as never;
+};
+
+export const listActivationSuppressedPageIds: Member<'listActivationSuppressedPageIds'> = async (brain, ids) => {
+  const member = 'listActivationSuppressedPageIds';
+  if (ids.length === 0) return [];
+  for (const id of ids) requireInteger(member, 'page id', id);
+  const got: number[] = await storeCall({ member }, () => brain.listActivationSuppressedPageIds({ ids: [...ids] }));
+  return got.map(Number);
+};
+
 export const listSegmentedPagesBySlug: Member<'listSegmentedPagesBySlug'> = (brain, sourceId, slugs) =>
   storeCall({ member: 'listSegmentedPagesBySlug', sourceId }, () => brain.listSegmentedPagesBySlug(sourceId, [...slugs]));
 

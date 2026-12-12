@@ -15,6 +15,8 @@ export const PART885_MEMBERS = {
   insertBeliefRedaction: 'belief_ledger',
   listBeliefBaselinePending: 'belief_ledger',
   listBeliefDriftCandidates: 'belief_ledger',
+  listActivationSuppressedPageIds: 'pages',
+  listFlaggedPages: 'pages',
   listPendingContradictions: 'eval_capture',
   listSegmentedPagesBySlug: 'facts',
   listStandingPreferences: 'facts',

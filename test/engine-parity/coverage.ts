@@ -296,7 +296,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // the belief ledger's orphan lifetimes (engine-sql/cycle-reads.ts)
   cycle_reads: ['listOrphanLifetimes'],
   // part 8.5 trust tiers, withdrawals, write gate and proposals (engine-sql/trust-withdrawals.ts, trust-write-gate.ts, trust-proposals.ts and others)
-  trust_85: ['appendFactForgetReason', 'bumpWithdrawnPageRevisions', 'decideWriteGateHold', 'deleteStaleWriteGateReceipts', 'expireSupersededFact', 'listPendingContradictions',
+  trust_85: ['appendFactForgetReason', 'listActivationSuppressedPageIds', 'listFlaggedPages', 'bumpWithdrawnPageRevisions', 'decideWriteGateHold', 'deleteStaleWriteGateReceipts', 'expireSupersededFact', 'listPendingContradictions',
     'listSegmentedPagesBySlug', 'listStandingPreferences', 'queueWithdrawalReview', 'readFactWithdrawnBacking', 'readFactWithdrawnRow', 'readPageFeedbackWeights', 'readPairFactRow',
     'readTakeTrustRef', 'restoreSupersededFact', 'transitionTrustProposal', 'updatePendingTrustProposalAfter'],
   // carried 5/6 members the 8.5 trust callers use

@@ -236,7 +236,7 @@ describe('engine parity: the trust reads and sweeps', () => {
     methods: ['putPage', 'getPage', 'upsertWriteGateReceipt', 'deleteStalePageWriteGateReceipts', 'listWriteGateReceiptsFor'],
   }, async (engine) => {
     const receipt = (hash: string, id: number) => ({
-      target_table: 'pages', target_id: String(id), source_id: SRC, content_hash: hash, tier: 'agent_written', detector_version: 1, verdict: 'flag' as const,
+      target_table: 'pages' as const, target_id: String(id), source_id: SRC, content_hash: hash, tier: 'agent_written', detector_version: 1, verdict: 'flag' as const,
       reason_families: ['override'], reasons: ['override found'], detector_error: false, request_id: null,
     });
     const idOf = async (slug: string) => {
