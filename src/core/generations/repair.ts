@@ -39,7 +39,7 @@ import { RELEASABLE_HELD_REASONS, type GenerationAdapter, type GenerationKey, ty
 import { listOrphanCandidates, listPendingMembers, planManagedGeneration, requestUuid } from './managed.ts';
 import { admitInPlaceGeneration } from './managed-retire.ts';
 import { SYNTHESIS_CLEANUP_RETIRED_BY } from './adapters/synthesis.ts';
-import { deleteOrphanedFenceHoldRow, listOrphanedFenceHoldRows, lockGenerationKey } from '../engine-sql/fence-holds.ts';
+import { deleteOrphanedFenceHoldRow, lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { fenceSlugOf } from './fence.ts';
 import { applyFenceRestore, planFenceRestore } from './fence-restore.ts';
 import { activateGeneration, assertItemsLive, generationKeyLock, itemSetHash, lockGeneration, publishGeneration, readLiveGeneration, type LedgerItem } from './publish.ts';
@@ -166,7 +166,7 @@ async function selectEntries(db: BrainEngine, adapter: GenerationAdapter<unknown
     const orphans = selection.generation !== undefined ? [] : (await listOrphanCandidates(db, sources, adapter.kind)).filter(keyed)
       .filter(row => since === null || Date.parse(row.created_at) >= since);
     const orphanedFences = adapter.fence
-      ? (await listOrphanedFenceHoldRows(db.executeRaw.bind(db), sources, [adapter.kind], {
+      ? (await db.listOrphanedFenceHoldRows(sources, [adapter.kind], {
           ownerKey: selection.key, runId: selection.run, since: selection.since, id: selection.generation,
         })).map(row => ({
           source_id: row.source_id,
