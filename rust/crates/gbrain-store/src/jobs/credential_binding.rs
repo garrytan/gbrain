@@ -17,9 +17,11 @@
 use super::access_tokens::{TokenRecord, all_tokens, any_token, token_key};
 use super::oauth_clients::{all_clients, any_client, load_client, put_client};
 use super::*;
-use crate::access_members::any_member;
+use crate::access_members::{all_group_members, any_member, read_member};
+use crate::config::read_config;
 use crate::env::transaction_clock;
 use crate::error::INVALID_STATE;
+use crate::facts::privacy::EDGE_SPACE;
 
 /// Which credential a binding names: an access token (by id text) or an OAuth client (by client_id).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -52,6 +54,11 @@ pub struct CredentialLookup {
 
 fn load_token(read: &dyn KvRead, id: &str) -> Result<Option<TokenRecord>> {
     get_json(read, &token_key(id))
+}
+
+/// `edgeTrimSql('value')`: the config value with the JavaScript `trim` whitespace stripped at both edges.
+fn edge_trim(text: &str) -> &str {
+    text.trim_matches(EDGE_SPACE)
 }
 
 /// `now()` of the write transaction.
@@ -187,6 +194,71 @@ impl Store {
                 .map(|c| json!({ "member_id": c.member_id, "may_act_for": c.may_act_for }))),
             other => Err(StoreError::invalid(format!(
                 "read_live_credential: \"{other}\" is not legacy_token or oauth_client"
+            ))),
+        }
+    }
+
+    /// `readLiveMember(via, key)`: `{ id, groups }` of the live (enabled, not removed) member `key` names through
+    /// `via` (`member` the id itself; `stdio_config` the edge-trimmed config value of `key`; `legacy_token` the
+    /// member of the token whose id text is exactly `key`, not revoked; `oauth_client` the member of the client
+    /// with this client id, not deleted), its group ids in byte order (`COLLATE "C"`); None when `via` names no
+    /// member (absent, disabled, removed, unbound, revoked, deleted or unset), as the SQL join over
+    /// `access_members` reads no row. Mirrors `liveMemberStatement`
+    /// (`src/core/engine-sql/access-control.ts`), whose config read trims the value (`edgeTrimSql`).
+    pub fn read_live_member(&self, via: &str, key: &str) -> Result<Option<Value>> {
+        let read = self.read()?;
+        let member_id: Option<String> = match via {
+            "member" => Some(key.to_owned()),
+            "stdio_config" => read_config(&*read, key)?.map(|v| edge_trim(&v).to_owned()),
+            "legacy_token" => load_token(&*read, key)?
+                .filter(|t| t.revoked_at.is_none())
+                .and_then(|t| t.member_id),
+            "oauth_client" => load_client(&*read, key)?
+                .filter(|c| c.deleted_at.is_none())
+                .and_then(|c| c.member_id),
+            other => {
+                return Err(StoreError::invalid(format!(
+                    "readLiveMember: \"{other}\" is not member, stdio_config, legacy_token or oauth_client"
+                )));
+            }
+        };
+        let Some(id) = member_id else {
+            return Ok(None);
+        };
+        let Some(member) = read_member(&*read, &id)? else {
+            return Ok(None);
+        };
+        if member.disabled_at_us.is_some() || member.tombstoned_at_us.is_some() {
+            return Ok(None);
+        }
+        let mut groups: Vec<String> = all_group_members(&*read)?
+            .into_iter()
+            .filter(|(_, member_id)| member_id == &id)
+            .map(|(group, _)| group)
+            .collect();
+        groups.sort();
+        Ok(Some(json!({ "id": id, "groups": groups })))
+    }
+
+    /// `readMayActFor(via, key)`: the stored `may_act_for` of the token (`legacy_token`, its id text exactly `key`)
+    /// or client (`oauth_client`, this client id) that is live, null when the row is revoked, deleted or absent or
+    /// holds no list; the stdio config text as stored (null when the key is unset), which the caller parses
+    /// (`mayActForOf` reads it untrimmed). Mirrors `MAY_ACT_FOR_SQL`
+    /// (`src/core/engine-sql/access-control.ts`).
+    pub fn read_may_act_for(&self, via: &str, key: &str) -> Result<Value> {
+        let read = self.read()?;
+        match via {
+            "stdio_config" => Ok(read_config(&*read, key)?.map_or(Value::Null, Value::String)),
+            "legacy_token" => Ok(load_token(&*read, key)?
+                .filter(|t| t.revoked_at.is_none())
+                .and_then(|t| t.may_act_for)
+                .map_or(Value::Null, |list| json!(list))),
+            "oauth_client" => Ok(load_client(&*read, key)?
+                .filter(|c| c.deleted_at.is_none())
+                .and_then(|c| c.may_act_for)
+                .map_or(Value::Null, |list| json!(list))),
+            other => Err(StoreError::invalid(format!(
+                "readMayActFor: \"{other}\" is not stdio_config, legacy_token or oauth_client"
             ))),
         }
     }

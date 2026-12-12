@@ -63,4 +63,24 @@ describe('remote dispatch on an engine without access control', () => {
       ? body(result as { content: Array<{ text: string }> }).reason : undefined;
     expect(reason).not.toBe('access_control');
   });
+
+  // Part 6b: the Rust engine's store serves the access-control members, so a real Rust engine reports
+  // `access_control` and the gate must RESOLVE rather than be deleted: such an engine is not refused here, and the
+  // call proceeds into the engine — on this fake it is answered (or refused) by the engine's own members, never by
+  // the pre-execution gate.
+  test('an engine whose capabilities include access_control is not refused: the call proceeds and touches the engine', async () => {
+    const { engine, touched } = untouchableEngine(new Set(['pages', 'keyword_search', 'access_control']));
+    const result = await dispatchToolCall(engine, 'get_page', { slug: 'people/alice-example' }, { remote: true });
+    const answer = body(result);
+    expect({ reason: answer.reason, code: answer.code ?? answer.error }).toEqual({ reason: undefined, code: expect.not.stringContaining('engine_capability_missing') });
+    expect(touched.length).toBeGreaterThan(0);
+  });
+
+  test('the same engine keeps the refusal when its capability set drops access_control again (fail closed both ways)', async () => {
+    const { engine, touched } = untouchableEngine(new Set(['pages', 'keyword_search']));
+    const result = await dispatchToolCall(engine, 'get_page', { slug: 'people/alice-example' }, { remote: true });
+    expect(result.isError).toBe(true);
+    expect(body(result).reason).toBe('access_control');
+    expect(touched).toEqual([]);
+  });
 });

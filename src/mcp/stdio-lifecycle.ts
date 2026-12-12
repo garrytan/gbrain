@@ -12,6 +12,7 @@
  * This module imports no engine, dispatch or operation module, so the bridge
  * can use it without loading a brain.
  */
+import { readFileSync } from 'node:fs';
 import { spawnSync } from '../core/spawn.ts';
 import type { Readable, Writable } from 'node:stream';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -35,9 +36,9 @@ export function mcpStdioTransport(stdin: Readable = process.stdin, stdout: Writa
 // helper's comment). We don't receive a signal when our parent dies (the
 // kernel just re-parents us to init / launchd / a subreaper-PID), so
 // polling is the only reliable way to detect "parent went away without
-// closing stdin". 5s matches the cadence in the concurrent #591 PR;
-// faster polling has no benefit, slower would extend the lock-leak window.
-export const PARENT_WATCHDOG_INTERVAL_MS = 5_000;
+// closing stdin". Linux uses 1s because reading /proc/self/stat spawns no
+// subprocess; other platforms keep 5s so ps/OpenProcess checks stay cheap.
+export const PARENT_WATCHDOG_INTERVAL_MS = process.platform === 'linux' && readLinuxProcParentPid() !== null ? 1_000 : 5_000;
 
 // #4409: stdin-EOF drain bound. Long enough for a real tool call (a query
 // with embedding + LLM expansion) to finish; short enough that a genuinely
@@ -108,6 +109,8 @@ export interface StdioShutdownTriggerOpts {
   onDrainExpired?: () => void;
   /** Prefix of this server's own stderr lines. */
   logPrefix?: string;
+  /** Process-birth PPID (process.ppid) to detect a parent that died during boot before triggers installed. */
+  launchParentPid?: number;
 }
 
 /**
@@ -116,7 +119,7 @@ export interface StdioShutdownTriggerOpts {
  * their own, such as a transport close) and a stop for the watchdog, which
  * the shutdown calls first so it cannot fire a second one.
  */
-export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioShutdownTriggerOpts): { drainThenShutdown: (reason: string) => void; stopWatchdog: () => void } {
+export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioShutdownTriggerOpts): { drainThenShutdown: (reason: string) => void; stopWatchdog: () => void; alreadyClosing: boolean } {
   let parentWatchdog: unknown = null;
   const stopWatchdog = (): void => {
     if (parentWatchdog === null) return;
@@ -132,6 +135,7 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
   deps.signals.on('SIGTERM', () => o.beginShutdown('SIGTERM'));
   deps.signals.on('SIGINT', () => o.beginShutdown('SIGINT'));
   deps.signals.on('SIGHUP', () => o.beginShutdown('SIGHUP'));
+  if (process.platform !== 'win32') deps.signals.on('SIGPIPE', () => o.beginShutdown('SIGPIPE'));
 
   // Stdin EOF — the parent closes the pipe but the MCP SDK's
   // StdioServerTransport only listens for 'data'/'error', not 'end' or
@@ -184,9 +188,15 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
       o.beginShutdown(reason);
     })();
   };
+  let alreadyClosing = false;
   if (!deps.stdin.isTTY && !o.mcpStdio) {
     deps.stdin.once('end', () => drainThenShutdown('stdin-end'));
     deps.stdin.once('close', () => drainThenShutdown('stdin-close'));
+    const s = deps.stdin as { readableEnded?: boolean; destroyed?: boolean };
+    if (s.readableEnded || s.destroyed) {
+      alreadyClosing = true;
+      queueMicrotask(() => drainThenShutdown('stdin-closed'));
+    }
   }
 
   // Parent-process watchdog. Some hosts (launchd, cron, certain MCP
@@ -226,6 +236,17 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
   // compares 0 to 0 forever would be a phantom watchdog, and stdin
   // 'close' already covers a parent that died before we booted.
   const initialParentPid = deps.getParentPid();
+  const bootParentGone =
+    o.launchParentPid !== undefined &&
+    o.launchParentPid > 1 &&
+    (deps.getParentPid === readLiveParentPid
+      ? process.ppid !== o.launchParentPid || !isPidAlive(o.launchParentPid)
+      : initialParentPid !== o.launchParentPid);
+  if (bootParentGone) {
+    alreadyClosing = true;
+    queueMicrotask(() => o.beginShutdown('parent-died-during-boot'));
+    return { drainThenShutdown, stopWatchdog, alreadyClosing };
+  }
   if (initialParentPid > 1) {
     if (!deps.probeWatchdog()) {
       deps.log(
@@ -234,14 +255,14 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
     } else {
       parentWatchdog = deps.setInterval(() => {
         if (deps.getParentPid() !== initialParentPid) {
-          o.beginShutdown('parent-died');
+          drainThenShutdown('parent-died');
         }
       }, PARENT_WATCHDOG_INTERVAL_MS);
       (parentWatchdog as { unref?: () => void } | null)?.unref?.();
     }
   }
 
-  return { drainThenShutdown, stopWatchdog };
+  return { drainThenShutdown, stopWatchdog, alreadyClosing };
 }
 
 /**
@@ -287,7 +308,7 @@ export function isPidAlive(pid: number): boolean {
  * and the watchdog stays the backstop, same posture as POSIX.
  *
  * Cost: ~10ms per ps spawn on POSIX, effectively free on Windows.
- * Called every 5s (PARENT_WATCHDOG_INTERVAL_MS), so amortized < 0.5%
+ * Called on PARENT_WATCHDOG_INTERVAL_MS (1s on Linux /proc, 5s on ps fallback), so amortized < 0.5%
  * CPU. Falls back to `process.ppid` if `ps` fails (best-effort safety
  * net for stripped-down containers, etc.); the startup probe at
  * watchdog-install time loud-logs and skips the interval entirely when
@@ -297,9 +318,26 @@ export function isPidAlive(pid: number): boolean {
  * `platform` is a test seam (defaults to the real platform) so CI on
  * any OS can exercise both branches — signal-0 works everywhere.
  */
+function readLinuxProcParentPid(): number | null {
+  try {
+    const stat = readFileSync('/proc/self/stat', 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen < 0) return null;
+    const fields = stat.slice(closeParen + 2).split(' ');
+    const ppid = parseInt(fields[1] ?? '', 10);
+    return Number.isInteger(ppid) && ppid >= 0 ? ppid : null;
+  } catch { // silent-read-ok: fall back to ps when /proc is unavailable
+    return null;
+  }
+}
+
 export function readLiveParentPid(platform: NodeJS.Platform = process.platform): number {
   if (platform === 'win32') {
     return isPidAlive(process.ppid) ? process.ppid : 0;
+  }
+  if (platform === 'linux') {
+    const procPpid = readLinuxProcParentPid();
+    if (procPpid !== null) return procPpid;
   }
   try {
     const r = spawnSync('ps', ['-o', 'ppid=', '-p', String(process.pid)], {
@@ -336,6 +374,9 @@ export function readLiveParentPid(platform: NodeJS.Platform = process.platform):
 export function probeWatchdogAvailable(platform: NodeJS.Platform = process.platform): boolean {
   if (platform === 'win32') {
     return isPidAlive(process.pid);
+  }
+  if (platform === 'linux' && readLinuxProcParentPid() !== null) {
+    return true;
   }
   try {
     const r = spawnSync('ps', ['-o', 'ppid=', '-p', String(process.pid)], {

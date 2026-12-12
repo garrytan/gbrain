@@ -101,6 +101,7 @@ const sync_brain: Operation = {
       noPull: (p.no_pull as boolean) || false,
       full: (p.full as boolean) || false,
       drainHolder: { kind: 'mcp', id: null },
+      remote: ctx.remote !== false,
       ...sourceOpts,
     });
   },

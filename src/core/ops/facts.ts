@@ -812,6 +812,7 @@ const context_pack: Operation = {
         // #5575 ENG-15: same rule as get_page: quarantined cards only on an authorized explicit ask.
         includeQuarantined,
         untrusted: ctx.remote !== false,
+        fallbackToKeyword: true,
       });
     // Always-loaded core tier (core-memory.ts): owner-designated pages of
     // `default` plus this source, inside the caller's grant; it packs first.

@@ -15,7 +15,7 @@ export const scanExactBatch: StoreMember<[opts: ExactScanOpts, afterPageId: numb
     const words = String(taken.phrase ?? '').trim().split(/\s+/).filter(Boolean);
     if (words.length === 0) return null;
     const longest = words.reduce((a, b) => (b.length > a.length ? b : a));
-    const excludePrivate = storePagePolicy('scanExactBatch', taken.excludePrivate, { callerReaders: true });
+    const excludePrivate = await storePagePolicy(brain, 'scanExactBatch', taken.excludePrivate, { callerReaders: true });
     await refuseUnmodelledLineage(brain, 'scanExactBatch', excludePrivate);
     return storeCall({ member: 'scanExactBatch' }, () => brain.scanExactBatch({
       words, longest, caseSensitive: taken.caseSensitive === true,
@@ -26,14 +26,16 @@ export const scanExactBatch: StoreMember<[opts: ExactScanOpts, afterPageId: numb
   };
 
 /** search_exact's held-snippet check: per key, its visible stored chunk when it holds the snippet; `excludePrivate` sends the caller's page policy. */
-export const readExactSnippetChunks: StoreMember<[keys: readonly ExactSnippetKey[], opts: { excludePrivate: boolean }], ExactSnippetChunkRow[]> = (brain, keys, opts) => {
-  const excludePrivate = storePagePolicy('readExactSnippetChunks', opts?.excludePrivate, { callerReaders: true });
+export const readExactSnippetChunks: StoreMember<[keys: readonly ExactSnippetKey[], opts: { excludePrivate: boolean }], ExactSnippetChunkRow[]> = async (brain, keys, opts) => {
+  const excludePrivate = await storePagePolicy(brain, 'readExactSnippetChunks', opts?.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, 'readExactSnippetChunks', excludePrivate);
   return storeCall({ member: 'readExactSnippetChunks' }, () => brain.readExactSnippetChunks({ keys, excludePrivate: excludePrivate ?? null }));
 };
 
 /** search_exact's rescan: the visible chunks past the safe-chunk fence of `pageIds`; `excludePrivate` sends the caller's page policy. */
-export const listExactRescanChunks: StoreMember<[pageIds: readonly number[], opts: { excludePrivate: boolean }], ExactRescanChunkRow[]> = (brain, pageIds, opts) => {
-  const excludePrivate = storePagePolicy('listExactRescanChunks', opts?.excludePrivate, { callerReaders: true });
+export const listExactRescanChunks: StoreMember<[pageIds: readonly number[], opts: { excludePrivate: boolean }], ExactRescanChunkRow[]> = async (brain, pageIds, opts) => {
+  const excludePrivate = await storePagePolicy(brain, 'listExactRescanChunks', opts?.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, 'listExactRescanChunks', excludePrivate);
   return storeCall({ member: 'listExactRescanChunks' }, () => brain.listExactRescanChunks({ pageIds, excludePrivate: excludePrivate ?? null }));
 };
 
@@ -41,7 +43,7 @@ type WantedPagesOptions = { sourceId?: string; sourceIds?: string[]; excludePriv
 
 export const listWantedPages: StoreMember<[opts: WantedPagesOptions], { total: number; rows: WantedPageRow[] }> = async (brain, opts) => {
   const query = takeOptions('listWantedPages', opts, ['sourceId', 'sourceIds', 'limit', 'offset', 'excludePrivate']);
-  const excludePrivate = storePagePolicy('listWantedPages', query.excludePrivate, { callerReaders: true }) ?? null;
+  const excludePrivate = await storePagePolicy(brain, 'listWantedPages', query.excludePrivate, { callerReaders: true }) ?? null;
   await refuseUnmodelledLineage(brain, 'listWantedPages', excludePrivate ?? undefined);
   return storeCall({ member: 'listWantedPages' }, () => brain.listWantedPages({ ...query, excludePrivate }));
 };
@@ -51,7 +53,7 @@ export const readPrivateOnlySlugs: StoreMember<[slugs: readonly string[], scope?
     const taken = takeOptions('readPrivateOnlySlugs', scope, ['sourceId', 'sourceIds']);
     const { includeDeleted } = takeOptions('readPrivateOnlySlugs', opts, ['includeDeleted']);
     if (slugs.length === 0 || Array.isArray(taken.sourceIds) && taken.sourceIds.length === 0) return [];
-    const policy = storePagePolicy('readPrivateOnlySlugs', true, { callerReaders: true })!;
+    const policy = await storePagePolicy(brain, 'readPrivateOnlySlugs', true, { callerReaders: true })!;
     await refuseUnmodelledLineage(brain, 'readPrivateOnlySlugs', policy);
     const sourceIds = Array.isArray(taken.sourceIds) && taken.sourceIds.length > 0 ? [...taken.sourceIds as string[]] : null;
     const sourceId = sourceIds === null && typeof taken.sourceId === 'string' && taken.sourceId !== '' ? taken.sourceId : null;
