@@ -96,8 +96,8 @@ export const deleteTakeProposalTombstones: StoreMember<[sourceId: string, prefix
 
 export const listProposeTakesCandidatePages: StoreMember<[scope: ProposeTakesCandidateScope], ProposeTakesPageRow[]> = (brain, scope) => {
   const spec: Record<string, unknown> = { types: scope.types ? [...scope.types] : null, limit: int('listProposeTakesCandidatePages', scope.limit) };
-  // An explicit empty `sourceIds` names no source: the store reads `[]` as matching no page.
-  if (scope.sourceIds) spec.sourceIds = [...scope.sourceIds];
+  // As the SQL does: an empty `sourceIds` names no federated scope, so the scalar `sourceId` still limits the read.
+  if (scope.sourceIds && scope.sourceIds.length > 0) spec.sourceIds = [...scope.sourceIds];
   else if (scope.sourceId) spec.sourceId = scope.sourceId;
   return storeCall({ member: 'listProposeTakesCandidatePages' }, () => brain.listProposeTakesCandidatePages(spec));
 };
