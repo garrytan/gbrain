@@ -327,11 +327,7 @@ fn insert_facts_warnings_spell_a_huge_target_row_as_javascript_does() {
     };
     let out = batch(
         &b,
-        json!([
-            row(3, 1e21),
-            row(4, 123456789012345680000.0),
-            row(5, 1e20),
-        ]),
+        json!([row(3, 1e21), row(4, 123456789012345680000.0), row(5, 1e20),]),
     );
     let absent = "names a row absent from the fence — leaving superseded_by NULL";
     assert_eq!(

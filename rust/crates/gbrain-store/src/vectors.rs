@@ -37,7 +37,7 @@ use crate::embeddings::{
     StoredVector, scan_chunk_vectors, scan_take_vectors, text_hash, vector_generation,
 };
 use crate::error::{Result, StoreError};
-use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
+use crate::facts::{OwnerOnlyCache, PrivacyPolicy, js_number};
 use crate::generations::needs_rederive::page_marked;
 use crate::keyword::{DateBound, DateWindow, frontmatter_holds, parse_trust_floor};
 use crate::kv::{KvRead, KvWrite};
@@ -428,23 +428,6 @@ fn score_desc(a: f64, b: f64) -> Ordering {
 
 // ---------------------------------------------------------------------------------------------
 // Refusals PGLite raises before it reads a row.
-
-/// The text JavaScript gives a number, for a message that names one.
-fn js_number(value: f64) -> String {
-    if value.is_nan() {
-        "NaN".to_string()
-    } else if value.is_infinite() {
-        if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string()
-    } else if value != 0.0 && (value.abs() < 1e-6 || value.abs() >= 1e21) {
-        let text = format!("{value:e}");
-        match text.split_once('e') {
-            Some((mantissa, exp)) if !exp.starts_with('-') => format!("{mantissa}e+{exp}"),
-            _ => text,
-        }
-    } else {
-        format!("{value}")
-    }
-}
 
 /// pgvector's parse of the query vector: at least one dimension, every value finite and within float4 range (pgvector
 /// reads each value as a float4 and refuses one out of range; a plain cast would turn it into an infinity).
