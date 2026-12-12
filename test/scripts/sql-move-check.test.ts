@@ -146,10 +146,10 @@ describe('sql-move-check', () => {
 // moves each row's origin to the engine-sql text it now calls, or drops the row with the inline statement.
 const REPO = resolve(import.meta.dir, '..', '..');
 const COPIED: { module: string; start: string; origin: string }[] = [
-  { module: 'code-traversal-cache', start: 'SELECT response_json, computed_at', origin: 'code-intel/traversal-cache.ts' },
-  { module: 'code-traversal-cache', start: 'INSERT INTO code_traversal_cache', origin: 'code-intel/traversal-cache.ts' },
-  { module: 'code-traversal-cache', start: 'WITH deleted AS (DELETE FROM code_traversal_cache RETURNING 1)', origin: 'code-intel/traversal-cache.ts' },
-  { module: 'code-traversal-cache', start: 'WITH deleted AS (\n       DELETE FROM code_traversal_cache WHERE source_id', origin: 'code-intel/traversal-cache.ts' },
+  { module: 'code-traversal-cache', start: 'SELECT response_json, computed_at', origin: 'engine-sql/code-traversal-cache.ts' },
+  { module: 'code-traversal-cache', start: 'INSERT INTO code_traversal_cache', origin: 'engine-sql/code-traversal-cache.ts' },
+  { module: 'code-traversal-cache', start: 'WITH deleted AS (DELETE FROM code_traversal_cache RETURNING 1)', origin: 'engine-sql/code-traversal-cache.ts' },
+  { module: 'code-traversal-cache', start: 'WITH deleted AS (\n       DELETE FROM code_traversal_cache WHERE source_id', origin: 'engine-sql/code-traversal-cache.ts' },
   { module: 'wanted-links', start: 'SELECT id FROM sources WHERE id = ANY', origin: 'wanted-links-store.ts' },
   { module: 'wanted-links', start: 'DELETE FROM wanted_links w', origin: 'wanted-links-store.ts' },
   { module: 'wanted-links', start: 'INSERT INTO wanted_links\n', origin: 'wanted-links-store.ts' },
