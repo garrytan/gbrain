@@ -270,6 +270,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'probeTargetRows', 'projectionRebuildProgress', 'maxFenceRowNum', 'probeNoopEmbeddingSettle', 'selectClaimableEffect', 'lockNoopEmbeddingWindow',
   // Part 6 diagnostics: these probes do not change stored rows.
   'edgeValidityCounts', 'linkRelationshipKeysForPages', 'probePageTypes', 'staleLinkRelationshipKeys',
+  // Part 8.6: whether the propose_takes cache holds a page key (a SELECT; the name carries no read prefix).
+  'takeProposalCached',
   'probePurgeDerivations', 'lockLivePagesByKey', 'pickValidTimeEdition', 'pageAwaitsRederive',
   'activeEmbeddingColId', 'aliasCanonicalRefs', 'generatedPagesIn', 'livePageIdsAt', 'pageCollapseFacts', 'pagesLinkingTo',
   'slugsEndingIn', 'supersedingPageSlugs',
@@ -321,6 +323,10 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74
   // part7b-76
   // Track 2 preserves fail-closed invalidation for converted caller writes and transaction guards.
+  // Part 8.6: the take grade cache, a calibration wave's undo, the nudge log and the take proposal queue write through their own statements.
+  'claimTakeProposal', 'deleteTakeGrade', 'deleteTakeProposalTombstones', 'insertTakeGrade', 'insertTakeNudge', 'insertTakeProposal',
+  'purgeTakeNudgesByWave', 'rejectTakeProposal', 'releaseTakeProposalClaim', 'revertWaveTakeResolutions', 'setTakeProposalPromotedRow',
+  'supersedeStaleTakeProposals', 'unapplyWaveTakeGrades', 'writeOpCheckpointDoc',
   'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
   'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById',
   'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact', 'setFactSupersededBy',
