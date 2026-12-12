@@ -1142,7 +1142,7 @@ readGitImageHoldCountRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readSyncConversionRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 recordSyncConversion	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readSyncPassRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
-readLiveSyncPassRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+readLiveSyncPassRows	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
 writeSyncPassRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 runSyncStatement	named_sync_statements	yes	2	no	yes	yes	serves
 topologyStore	source_topology_store	yes	1	no	yes	yes	serves

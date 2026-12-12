@@ -30,6 +30,9 @@ import { APPLICATION_AUTHORITY } from '../../src/core/minions/submission-authori
 import { LIVE_SYNC_JOB_SQL, MOVEMENT_HEAD_SQL, MOVEMENT_HOLD_SQL, MOVEMENT_WATERMARK_SQL } from '../../src/core/engine-sql/applied-watermark-reads.ts';
 import { SOURCE_BINDINGS_MOVEMENT_SQL } from '../../src/core/engine-sql/doctor-persistence.ts';
 import { liveSyncJob, readSourceMovement } from '../../src/core/persistence/sync-movement.ts';
+import { readLivePassRows } from '../../src/core/persistence/sync-pass-row.ts';
+import { readPassReadings } from '../../src/core/persistence/sync-pass-readers.ts';
+import { readLiveSyncPassRows } from '../../src/core/engine-sql/sync-hold-store.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { seedSource, seedSourceBinding, seedWorktree } from './persistence-fixtures.ts';
@@ -193,6 +196,43 @@ describe('engine parity: C1 journal source movement', () => {
     return answers;
   });
 
+  parityTest('the live pass rows are each source\'s pass row at its current incarnation', {
+    methods: ['readLiveSyncPassRows'],
+    timeout: 60000,
+  }, async (engine, backend) => {
+    const alpha = await seedSource(engine, backend, 'c1pr-alpha');
+    await seedSource(engine, backend, 'c1pr-beta');
+    const gamma = await seedSource(engine, backend, 'c1pr-gamma');
+    await seedSource(engine, backend, 'c1pr-delta');
+    const pass = (sourceId: string, incarnation: string, outcome: string, stopReason: string | null) => ({
+      source_id: sourceId, incarnation, lease_token: 'c1000000-0000-4000-8000-00000000b0d1',
+      obligations: { baseline_commit: null, mismatch: {}, not_converged_streak: 0, faults: {} },
+      telemetry: { pass_id: `pass-${sourceId}`, target: 'HEAD', started_at: '2026-01-01T00:00:00.000Z', ended_at: '2026-01-01T00:01:00.000Z', kind: 'full', round: 2,
+        outcome, stop_reason: stopReason, candidates: 4, settled: 3, remaining: 1, counts: {}, duration_ms: null, timings_ms: {} },
+    });
+    // alpha and gamma hold a row at their current incarnation; beta's row names an earlier incarnation; delta has none.
+    await engine.insertOpCheckpointIfAbsent('managed-sync-pass', `c1pr-alpha:${alpha}`, [pass('c1pr-alpha', alpha, 'synced', null)]);
+    await engine.insertOpCheckpointIfAbsent('managed-sync-pass', 'c1pr-beta:00000000-0000-4000-8000-0000000000aa', [pass('c1pr-beta', 'earlier', 'synced', null)]);
+    await engine.insertOpCheckpointIfAbsent('managed-sync-pass', `c1pr-gamma:${gamma}`, [pass('c1pr-gamma', gamma, 'blocked', 'git_hold')]);
+    const ids = ['c1pr-alpha', 'c1pr-beta', 'c1pr-gamma', 'c1pr-delta'];
+    const shape = (rows: Awaited<ReturnType<typeof readLivePassRows>>) => [...rows].filter(([id]) => id.startsWith('c1pr-')).sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, row]) => ({ id, pass_id: row.value.telemetry.pass_id, outcome: row.value.telemetry.outcome, stop_reason: row.value.telemetry.stop_reason,
+        incarnation: row.value.incarnation === (id === 'c1pr-alpha' ? alpha : gamma), stamped: !Number.isNaN(Date.parse(row.updated_at)) && !Number.isNaN(Date.parse(row.read_at ?? '')) }));
+    const answers = {
+      narrowed: shape(await strictly(() => readLivePassRows(engine, ids))),
+      all: shape(await strictly(() => readLivePassRows(engine))),
+      none: (await strictly(() => readLivePassRows(engine, []))).size,
+      readings: (await strictly(() => readPassReadings(engine, { sourceIds: ids, head: false }))).map(r => ({ source_id: r.source_id, nothing_pending: r.health.nothing_pending, reason: r.health.reason ?? null })),
+    };
+    const rows = [
+      { id: 'c1pr-alpha', pass_id: 'pass-c1pr-alpha', outcome: 'synced', stop_reason: null, incarnation: true, stamped: true },
+      { id: 'c1pr-gamma', pass_id: 'pass-c1pr-gamma', outcome: 'blocked', stop_reason: 'git_hold', incarnation: true, stamped: true },
+    ];
+    expect(answers).toMatchObject({ narrowed: rows, all: rows, none: 0 });
+    expect(answers.readings.map(r => r.source_id)).toEqual(['c1pr-alpha', 'c1pr-gamma']);
+    return answers;
+  });
+
   parityTest('the live sync job is the active sync job with a live lock that names the source, or drains its checkout', {
     methods: ['readLiveSyncJobId'],
     timeout: 60000,
@@ -243,6 +283,17 @@ test('the per-binding movement statements are the ones sync-movement.ts ran', ()
       FROM op_checkpoints WHERE op='sync-hold-summary' AND completed_keys->0->>'source_id'=$1 AND completed_keys->0->>'incarnation'=$2 LIMIT 1`);
 });
 
+// The live pass row read moved behind the engine member readLiveSyncPassRows; its text and binds must stay the ones sync-pass-row.ts sent.
+test('the live pass row read is the statement readLivePassRows ran', async () => {
+  const calls: Array<{ sql: string; params: unknown }> = [];
+  await readLiveSyncPassRows({ executeRaw: async (sql: string, params?: unknown[]) => { calls.push({ sql, params }); return []; } } as never, ['a', 'b']);
+  await readLiveSyncPassRows({ executeRaw: async (sql: string, params?: unknown[]) => { calls.push({ sql, params }); return []; } } as never, null);
+  const sql = `SELECT s.id AS source_id, c.completed_keys->0 AS value, c.updated_at, now() AS read_at FROM sources s
+       JOIN op_checkpoints c ON c.op=$1 AND c.fingerprint=s.id||':'||s.incarnation::text
+      WHERE ($2::text[] IS NULL OR s.id=ANY($2::text[]))`;
+  expect(calls).toEqual([{ sql, params: ['managed-sync-pass', ['a', 'b']] }, { sql, params: ['managed-sync-pass', null] }]);
+});
+
 // The live sync job read moved behind the engine member; its text must stay the statement liveSyncJob ran.
 test('the live sync job read is the statement liveSyncJob ran', () => {
   expect(LIVE_SYNC_JOB_SQL).toBe(`SELECT id FROM minion_jobs WHERE name='sync' AND status='active' AND lock_until > now() AND queue <> 'gbrain-drain-lease'
@@ -254,5 +305,5 @@ test('the live sync job read is the statement liveSyncJob ran', () => {
 test('the Rust arm compares every C1 journal movement case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-movement.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
 });
