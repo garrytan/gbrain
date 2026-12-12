@@ -202,8 +202,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
   let hello!: ServedConnection['hello'];
   let caps = new Set<string>();
   let floorRemote = false; // the hello said this credential allows only remote callers (a member key, served/auth.ts)
-  let closedByUser = false;
-  let replacement: Socket | null = null; // a reconnect's transport before its hello is answered; an explicit close destroys it
+  let closedByUser = false; let replacement: Socket | null = null; // a reconnect's transport before its hello is answered; close destroys it
   let lastPosition: CommitPositionWire | null = null;
   let reconnecting: Promise<void> | null = null;
   let write: (frame: object) => boolean = () => false;
@@ -214,8 +213,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
   /** One transport and its hello; on success the session's frames route to `onFrame`. */
   const establish = async (): Promise<void> => {
     const s = await openSocket(endpoint, opts);
-    if (closedByUser) { s.destroy(); throw servedUnreachable('server_unreachable', 'phase=connect closed=true'); }
-    replacement = s;
+    if (closedByUser) { s.destroy(); throw servedUnreachable('server_unreachable', 'phase=connect closed=true'); } else replacement = s;
     const helloFrame = { t: 'hello', v: OWNER_IPC_VERSION_V3, version: OWNER_IPC_VERSION_V3, caps: offered,
       ...(opts.token ? { auth: { scheme: 'bearer', token: opts.token } } : {}) };
     await new Promise<void>((resolve, reject) => {
@@ -228,9 +226,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
           if (frame.t === 'refused') {
             let error: unknown;
             try { error = decodeError(frame.error as Wire); } catch { error = servedUnreachable('server_unreachable', 'phase=hello refused=undecodable'); }
-            s.destroy();
-            reject(error);
-            return;
+            s.destroy(); reject(error); return;
           }
           if (frame.t !== 'hello' || frame.version !== OWNER_IPC_VERSION_V3) {
             s.destroy();
@@ -295,8 +291,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
         await new Promise(r => setTimeout(r, wait));
       }
     }
-    if (closedByUser) { failAll(); return; } // closed during the handshake: nothing is resent
-    for (const call of pending.values()) sendCall(call);
+    if (closedByUser) failAll(); else for (const call of pending.values()) sendCall(call); // closed during the handshake: nothing is resent
   })().finally(() => { reconnecting = null; }));
 
   /** Set when the connection dropped with no call waiting: the next call reconnects first. */
@@ -505,8 +500,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
     request,
     txn,
     pending: () => pending.size,
-    // Terminal: destroys the transport and any replacement mid-handshake, and ends every waiting call now.
-    close: () => { closedByUser = true; socket?.destroy(); replacement?.destroy(); failAll(); },
+    close: () => { closedByUser = true; socket?.destroy(); replacement?.destroy(); failAll(); }, // terminal, even mid-handshake
   };
   return connection;
 }
