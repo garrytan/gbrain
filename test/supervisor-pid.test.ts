@@ -5,10 +5,10 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { readSupervisorPid } from '../src/core/minions/supervisor-pid.ts';
+import { pidFileFromEarlierBoot, readSupervisorPid } from '../src/core/minions/supervisor-pid.ts';
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'gbrain-suppid-')); });
@@ -31,6 +31,15 @@ describe('readSupervisorPid', () => {
     expect(r.running).toBe(false);
   });
 
+  test('alive pid in a file from an earlier boot → pid set, not running (recycled pid)', () => {
+    const f = join(dir, 'sup.pid');
+    writeFileSync(f, `${process.pid}\n`);
+    utimesSync(f, 1, 1);
+    const r = readSupervisorPid(f);
+    expect(r.pid).toBe(process.pid);
+    expect(r.running).toBe(false);
+  });
+
   test('missing file → null, not running', () => {
     const r = readSupervisorPid(join(dir, 'nope.pid'));
     expect(r.pid).toBeNull();
@@ -43,5 +52,33 @@ describe('readSupervisorPid', () => {
     const r = readSupervisorPid(f);
     expect(r.pid).toBeNull();
     expect(r.running).toBe(false);
+  });
+});
+
+describe('pidFileFromEarlierBoot', () => {
+  const t0 = 1_800_000_000_000;
+
+  test('last written before boot → true', () => {
+    const f = join(dir, 'sup.pid');
+    writeFileSync(f, '1\n');
+    utimesSync(f, t0 / 1000, t0 / 1000);
+    expect(pidFileFromEarlierBoot(f, t0 + 10_000, 5)).toBe(true);
+  });
+
+  test('last written since boot → false', () => {
+    const f = join(dir, 'sup.pid');
+    writeFileSync(f, '1\n');
+    utimesSync(f, t0 / 1000, t0 / 1000);
+    expect(pidFileFromEarlierBoot(f, t0 + 10_000, 20)).toBe(false);
+  });
+
+  test('freshly written, real clock → false', () => {
+    const f = join(dir, 'sup.pid');
+    writeFileSync(f, '1\n');
+    expect(pidFileFromEarlierBoot(f)).toBe(false);
+  });
+
+  test('missing file → false', () => {
+    expect(pidFileFromEarlierBoot(join(dir, 'nope.pid'))).toBe(false);
   });
 });

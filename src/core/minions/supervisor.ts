@@ -52,7 +52,7 @@ import { autopilotOperatorPauseMarkerPath, autopilotPaused } from '../autopilot-
 import { gbrainPath } from '../config.ts';
 import { registerSignalOwner, triggerCleanupAndExit } from '../process-cleanup.ts';
 import { resolveEnvNumber } from '../env-number.ts';
-import { pidFileContents, processStartStamp } from './supervisor-pid.ts';
+import { pidFileContents, pidFileFromEarlierBoot, processStartStamp } from './supervisor-pid.ts';
 
 export type SupervisorEvent =
   | 'started'
@@ -1091,7 +1091,7 @@ export class MinionSupervisor {
           existingPid = parseInt(contents, 10);
         } catch { /* corrupt file */ }
 
-        if (!isNaN(existingPid) && existingPid > 0 && isProcessAlive(existingPid)) {
+        if (!isNaN(existingPid) && existingPid > 0 && isProcessAlive(existingPid) && !pidFileFromEarlierBoot(this.opts.pidFile)) {
           console.error(`Supervisor already running (PID: ${existingPid}). Exiting.`);
           return 'held';
         }

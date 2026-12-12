@@ -18,7 +18,7 @@
  * written by the test into a temp GBRAIN_AUDIT_DIR.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
@@ -51,7 +51,7 @@ const WEEK_MS = 7 * 86_400_000;
 let caseNo = 0;
 
 /** Writes `weeks[i]` (oldest first, the last entry is this week) to the audit dir and runs stop. */
-async function runStop(supervisorPid: number, weeks: Array<Array<Record<string, unknown>>>, pidFileBody = String(supervisorPid)) {
+async function runStop(supervisorPid: number, weeks: Array<Array<Record<string, unknown>>>, pidFileBody = String(supervisorPid), fromEarlierBoot = false) {
   const auditDir = join(home, `audit-${++caseNo}`);
   mkdirSync(auditDir, { recursive: true });
   const now = Date.now();
@@ -63,6 +63,7 @@ async function runStop(supervisorPid: number, weeks: Array<Array<Record<string, 
   });
   const pidFile = join(home, `sup-${caseNo}.pid`);
   writeFileSync(pidFile, pidFileBody);
+  if (fromEarlierBoot) utimesSync(pidFile, 1, 1);
   const result = await runCli(['jobs', 'supervisor', 'stop', '--json', '--pid-file', pidFile],
     { home, timeoutMs: 60_000, env: { GBRAIN_AUDIT_DIR: auditDir } });
   const line = result.stdout.split('\n').find(l => l.startsWith('{'));
@@ -142,5 +143,15 @@ linuxOnly('jobs supervisor stop identity and run scope (W9F item 7)', () => {
     expect(out.payload?.reason, out.stderr).toBe('drained');
     expect(out.payload?.warnings).toEqual(['legacy_exit_pairing']);
     expect(out.exitCode).toBe(0);
+  }, 90_000);
+});
+
+describe('jobs supervisor stop, PID file from an earlier boot', () => {
+  test('a live pid named by a PID file from before this boot is never signaled (no start time needed)', async () => {
+    const unrelated = sleeper();
+    const out = await runStop(unrelated, [[{ event: 'started', queue: 'default' }]], String(unrelated), true);
+    expect(out.payload?.reason, out.stderr).toBe('stale_pid_file');
+    expect(out.payload?.stopped).toBe(false);
+    expect(alive(unrelated)).toBe(true);
   }, 90_000);
 });
