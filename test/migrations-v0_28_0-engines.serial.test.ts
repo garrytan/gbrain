@@ -124,8 +124,8 @@ const RECHUNK = { name: 'rechunk-todo', status: 'complete', detail: 'queued re-c
 const QUEUED = { name: 'rechunk-todo', status: 'complete', detail: 'already queued' };
 const TAKES = [{ page_slug: 'harbor-plan', row_num: 1, claim: 'the harbor opens in spring', kind: 'bet', holder: 'system', weight: 0.6 }];
 const EDITED_TAKES = [{ page_slug: 'harbor-plan', row_num: 2, claim: 'the harbor opens in summer', kind: 'bet', holder: 'system', weight: 0.7 }];
-const SQL_SCHEMA = { name: 'schema', status: 'complete', detail: 'schema v38 applied; takes + synthesis_evidence present' };
-const RUST_SCHEMA = { name: 'schema', status: 'complete', detail: 'schema v38 applied; the takes keyspace holds takes + synthesis evidence' };
+/** One schema result on every engine: the Rust phase reports the SQL phase's exact detail. */
+const SCHEMA = { name: 'schema', status: 'complete', detail: 'schema v38 applied; takes + synthesis_evidence present' };
 const expected = (schema: unknown) => ({
   first: { status: 'complete', phases: [schema, BACKFILL, RECHUNK], takes: TAKES },
   second: { status: 'complete', phases: [schema, BACKFILL, QUEUED], takes: EDITED_TAKES },
@@ -152,14 +152,14 @@ describe('v0.28.0 on each engine', () => {
   }, 120_000);
 
   test('a PGLite brain finds both tables, indexes the fenced take, and follows an edit of the fence', async () => {
-    expect(await runArm('pglite')).toEqual(expected(SQL_SCHEMA));
+    expect(await runArm('pglite')).toEqual(expected(SCHEMA));
   }, 120_000);
 
   test.skipIf(!BACKENDS.includes('postgres'))('a Postgres brain finds both tables, indexes the fenced take, and follows an edit of the fence', async () => {
-    expect(await runArm('postgres')).toEqual(expected(SQL_SCHEMA));
+    expect(await runArm('postgres')).toEqual(expected(SCHEMA));
   }, 120_000);
 
   test.skipIf(!HAVE_ADDON)('a Rust brain finds the takes keyspace by its typed catalog, with no raw_sql refusal, and indexes and re-indexes the same takes', async () => {
-    expect(await runArm('rust')).toEqual(expected(RUST_SCHEMA));
+    expect(await runArm('rust')).toEqual(expected(SCHEMA));
   }, 120_000);
 });
