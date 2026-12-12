@@ -127,9 +127,12 @@ export interface ParityCaseOpts {
   /**
    * Rust only: the case ends write_pending because the coordinator refused one typed capability inside the write and
    * released it to queued (the scenario sees no refusal to throw). It counts as stopped only while the case recorded
-   * exactly this refusal: `capability`, and `member` as the refusal names it (`member=<member> capability=...`), and
-   * `frame` in its stack when given. Any other outcome fails and says to update or remove the pin; `site`, `owner` and
-   * `due` name the code and the lane whose fix removes it. PGLite and Postgres ignore it.
+   * exactly this refusal and nothing else: every refusal it recorded (at least one) names `capability`, and `member` as
+   * the refusal names it (`member=<member> capability=...`), and has `frame` in its stack when given; the terminal outcome
+   * is the write_pending result itself (an error with that code, or an assertion rendering `code: "write_pending"`), not
+   * another failure that mentions the word. `due` is an ISO date (YYYY-MM-DD) and the pin fails once it has passed. Any other
+   * outcome fails and says to update or remove the pin; `site`, `owner` and `due` name the code and the lane whose fix
+   * removes it. PGLite and Postgres ignore it.
    */
   rustPendingStop?: { capability: string; member: string; site: string; frame?: string; owner: string; due: string };
   /**
@@ -1432,16 +1435,31 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   tally.diverged++;
 }
 
-/** A pinned Rust case passes only when it ended write_pending and recorded exactly the pinned typed refusal. */
+/** A terminal outcome that is the write_pending result itself: an error with that code, or the scenario's own assertion rendering it (`code: "write_pending"`). A message that only mentions the word is not one. */
+function endedWritePending(error: unknown): boolean {
+  if ((error as { code?: unknown } | null)?.code === 'write_pending') return true;
+  return /\bcode"?:\s*["']write_pending["']/.test(String((error as Error | null)?.message ?? ''));
+}
+
+/**
+ * A pinned Rust case passes only when its terminal outcome is write_pending, every typed refusal it recorded is the pinned
+ * one (at least one), and the pin's due date (ISO YYYY-MM-DD) has not passed.
+ */
 function checkPendingStop(name: string, pin: NonNullable<ParityCaseOpts['rustPendingStop']>, pinText: string, error: unknown,
   refusals: unknown[]): void {
   const message = String((error as Error | null)?.message ?? error);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(pin.due) || Number.isNaN(Date.parse(`${pin.due}T00:00:00Z`))) {
+    throw new Error(`[rust] "${name}": the rustPendingStop pin for ${pin.member} has a due date that is not an ISO date (${JSON.stringify(pin.due)}); write YYYY-MM-DD`);
+  }
+  if (pin.due < today()) throw new Error(`[rust] "${name}": the rustPendingStop pin for ${pin.member} (${pin.owner}) was due ${pin.due} and has passed; fix the member or move the date`);
   const detail = (e: unknown) => String((e as { detail?: unknown } | null)?.detail ?? '');
-  const named = refusals.some((e) => isCapabilityRefusal(e, pin.capability as EngineCapability) && detail(e).includes(`member=${pin.member} capability=${pin.capability}`)
-    && (pin.frame === undefined || String((e as Error).stack ?? '').includes(pin.frame)));
-  if (message.includes('write_pending') && named) return;
+  const isPinned = (e: unknown) => isCapabilityRefusal(e, pin.capability as EngineCapability) && detail(e).includes(`member=${pin.member} capability=${pin.capability}`)
+    && (pin.frame === undefined || String((e as Error).stack ?? '').includes(pin.frame));
+  const pending = endedWritePending(error);
+  const exact = refusals.length > 0 && refusals.every(isPinned);
+  if (pending && exact) return;
   throw new Error(`[rust] "${name}" does not stop as its rustPendingStop pin says (${pinText}); update or remove the pin. `
-    + `write_pending: ${message.includes('write_pending')}; typed refusals: ${JSON.stringify([...new Set(refusals.map(detail))])}; error: ${message}`);
+    + `write_pending: ${pending}; only the pinned refusal: ${exact}; typed refusals: ${JSON.stringify([...new Set(refusals.map(detail))])}; error: ${message}`);
 }
 
 // ---- multi-writer conformance cases (multi-writer-cases.ts) ----------------------------------------------------
