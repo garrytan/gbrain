@@ -112,9 +112,11 @@ export function _setRepairRefreshWaitForTests(ms: number | null): void { repairR
  * at the first fence refusal, so time spent publishing earlier items never uses it. `capMs` lowers it to a caller's
  * explicit reply deadline (`wait_ms`).
  */
-const refreshFenceDeadline = new AsyncLocalStorage<{ capMs: number; until?: number }>();
-export function withRefreshFenceBudget<T>(fn: () => Promise<T>, capMs?: number): Promise<T> {
-  return refreshFenceDeadline.getStore() ? fn() : refreshFenceDeadline.run({ capMs: Math.min(refreshFenceWaitMs, capMs ?? Infinity) }, fn);
+const refreshFenceDeadline = new AsyncLocalStorage<{ capMs: number; deadlineAt?: number; until?: number }>();
+export function withRefreshFenceBudget<T>(fn: () => Promise<T>, capMs?: number, deadlineAt?: number): Promise<T> {
+  return refreshFenceDeadline.getStore()
+    ? fn()
+    : refreshFenceDeadline.run({ capMs: Math.min(refreshFenceWaitMs, capMs ?? Infinity), ...(deadlineAt !== undefined ? { deadlineAt } : {}) }, fn);
 }
 
 /**
@@ -144,7 +146,7 @@ export async function waitOutRefreshFence<T>(interactive: boolean, admit: () => 
         const hinted = Number(/retry_after_ms=(\d+)/.exec(error.detail ?? '')?.[1]);
         const pause = Math.min(REFRESH_FENCE_BACKOFF_MS[Math.min(attempt, REFRESH_FENCE_BACKOFF_MS.length - 1)]!,
           Number.isFinite(hinted) && hinted > 0 ? Math.max(hinted, REFRESH_FENCE_BACKOFF_MS[0]) : Infinity);
-        budget.until ??= performance.now() + budget.capMs;
+        budget.until ??= Math.min(performance.now() + budget.capMs, budget.deadlineAt ?? Infinity);
         if (budget.until - performance.now() < pause) {
           if (waited > 0) error.message = `${error.message} This call waited ${Math.round(waited)} ms for the refresh to finish.`;
           throw error;

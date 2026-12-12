@@ -38,6 +38,7 @@ import { operations, operationsByName } from '../src/core/operations.ts';
 import { OperationError, type AuthInfo } from '../src/core/ops/contract.ts';
 import { renderToolDescription } from '../src/core/operations-descriptions.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { withRefreshFenceBudget, waitOutRefreshFence } from '../src/core/persistence/admission-retry.ts';
 import { acquireWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
 import { mkdirSync } from 'node:fs';
@@ -271,44 +272,17 @@ for (const kind of testBackends()) {
       expect(Number(count[0]?.n ?? 0)).toBe(1);
     });
 
-    test('pending guidance is truthful per surface (core/starter omit applied: true and put_pages; full keeps both; verbs omits get_write_request)', async () => {
-      // Force deterministic pending with wait_ms: 0 via a quick put_page on each surface (retry until pending or verify via writeWaitMs: 0 on fresh slug)
-      const pendingCore = await call(authPlain, 'core', 'put_page', {
-        slug: 'projects/pending-core-example',
-        content: '# Pending Core\n',
-        request_id: 'wc-pend-core-1',
-        wait_ms: 0,
-      });
-      if (pendingCore.isError && pendingCore.body.code === 'write_pending') {
-        expect(pendingCore.body.retryable).toBe(true); // caller supplied request_id
-        expect(pendingCore.body.fix?.mcp?.tool).toBe('get_write_request');
-        expect(pendingCore.body.suggestion).toContain('get_write_request');
-        expect(pendingCore.body.suggestion).not.toContain('applied: true');
-        expect(pendingCore.body.suggestion).not.toContain('put_pages');
-      }
-
-      // Un-keyed append_page (no request_id) must NOT label pending retryable: true (resending without request_id duplicates!)
-      const unkeyedPending = await call(authPlain, 'full', 'append_page', {
-        slug: 'projects/acme-wait-example',
-        content: '\nAppended line without request_id.\n',
-        wait_ms: 0,
-      });
-      if (unkeyedPending.isError && unkeyedPending.body.code === 'write_pending') {
-        expect(unkeyedPending.body.retryable).toBe(false);
-        expect(unkeyedPending.body.fix?.mcp?.tool).toBe('get_write_request');
-        expect(unkeyedPending.body.suggestion).toContain('applied: true');
-        // Poll the durable receipt until committed and verify applied visibility separates storage from embeddings
-        const rid = unkeyedPending.body.write_request.request_id as string;
-        let receipt: Record<string, any> = {};
-        for (let i = 0; i < 40; i++) {
-          const r = await call(authPlain, 'full', 'get_write_request', { request_id: rid, applied: true });
-          receipt = r.body;
-          if (receipt.state === 'committed') break;
-          // gstack-timing-ok: bounded receipt poll waiting for background persistence consumer to commit
-          await new Promise(res => setTimeout(res, 50));
-        }
-        expect(receipt.state).toBe('committed');
-        expect(receipt.applied?.searchable).toBe('keyword');
+    test('deferred write results stay truthful per surface and dry_run validates wait_ms consistently', async () => {
+      // dry_run fails closed on out-of-range wait_ms across put_page, capture, edit_page, and add_timeline_entry
+      for (const [op, args] of [
+        ['put_page', { slug: 'projects/dry-wait', content: '# Dry', dry_run: true, wait_ms: 99_999 }],
+        ['capture', { content: '# Dry Capture', dry_run: true, wait_ms: 99_999 }],
+        ['edit_page', { slug: 'projects/dry-wait', expected_revision: '00000000-0000-4000-8000-000000000001', edits: [{ old_text: 'a', new_text: 'b' }], dry_run: true, wait_ms: 99_999 }],
+        ['add_timeline_entry', { slug: 'projects/dry-wait', date: '2026-01-01', summary: 'Dry', dry_run: true, wait_ms: 99_999 }],
+      ] as Array<[string, Record<string, unknown>]>) {
+        const dryRes = await call(authPlain, 'starter', op, args);
+        expect(dryRes.isError).toBe(true);
+        expect(dryRes.body.code).toBe('invalid_write_wait');
       }
 
       // Deferred write on verbs never emits next.tool = get_write_request
@@ -338,16 +312,21 @@ for (const kind of testBackends()) {
     });
 
     test('concurrent edit_page preserves winner and refuses stale revision; exact source and member privacy boundaries hold with wait_ms', async () => {
-      const latest = await call(authAlice, 'starter', 'get_page', { slug: 'projects/acme-wait-example' });
-      expect(latest.isError).toBe(false);
-      const rev = latest.body.revision as string;
+      const concSeed = await call(authPlain, 'core', 'put_page', {
+        slug: 'projects/acme-conc-example',
+        content: '---\ntype: project\ntitle: Acme Conc Example\n---\n\nBeta line.\n',
+        request_id: 'wc-conc-seed',
+        wait_ms: 15_000,
+      });
+      expect(concSeed.isError).toBe(false);
+      const rev = concSeed.body.revision as string;
       const [e1, e2] = await Promise.all([
         call(authPlain, 'starter', 'edit_page', {
-          slug: 'projects/acme-wait-example', expected_revision: rev,
+          slug: 'projects/acme-conc-example', expected_revision: rev,
           edits: [{ old_text: 'Beta line.', new_text: 'Winner A.' }], request_id: 'wc-conc-a', wait_ms: 15_000,
         }),
         call(authPlain, 'starter', 'edit_page', {
-          slug: 'projects/acme-wait-example', expected_revision: rev,
+          slug: 'projects/acme-conc-example', expected_revision: rev,
           edits: [{ old_text: 'Beta line.', new_text: 'Winner B.' }], request_id: 'wc-conc-b', wait_ms: 15_000,
         }),
       ]);
@@ -521,7 +500,7 @@ describe('deterministic delayed commit and forced pending guidance (pglite with 
       expect(pendCore.body.suggestion).not.toContain('applied: true');
       expect(pendCore.body.suggestion).not.toContain('put_pages');
 
-      // Assert full un-keyed append_page pending unconditionally: retryable MUST be false!
+      // Assert full un-keyed capture pending unconditionally: retryable MUST be false!
       expect(pendUnkeyedFull.isError).toBe(true);
       expect(pendUnkeyedFull.body.code).toBe('write_pending');
       expect(pendUnkeyedFull.body.retryable).toBe(false);
@@ -541,7 +520,7 @@ describe('deterministic delayed commit and forced pending guidance (pglite with 
       const cnt = await lockEngine.executeRaw<{ n: string }>("SELECT COUNT(*)::text AS n FROM facts WHERE fact = 'Forced pending verbs fact'");
       expect(Number(cnt[0]?.n ?? 0)).toBe(1);
 
-      // Settle un-keyed append_page via get_write_request(applied: true) -> committed + applied visibility
+      // Settle un-keyed capture via get_write_request(applied: true) -> committed + applied visibility
       const unkeyedRid = pendUnkeyedFull.body.write_request.request_id as string;
       let receipt: Record<string, any> = {};
       for (let i = 0; i < 60; i++) {
@@ -554,7 +533,66 @@ describe('deterministic delayed commit and forced pending guidance (pglite with 
       expect(receipt.state).toBe('committed');
       expect(receipt.applied).toBeDefined();
 
-      // 3. Failed write NEVER falsely reports saved on status or same-request_id replay
+      // 3. Batch remember under worktree lock:
+      //    (a) uppercase UUID rootId is preserved verbatim in verbs replay guidance (zero duplicates on replay);
+      //    (b) mixed pending + failed sibling reports saved/pending/failed separately and keeps pending recovery guidance!
+      const upperRoot = 'ABCD0123-ABCD-4000-8ABC-ABCDEF012345';
+      const lockBatch = (await acquireWorktree(binding!))!;
+      let upperBatchPend: { isError: boolean; body: Record<string, any> };
+      let mixedBatch: { isError: boolean; body: Record<string, any> };
+      try {
+        upperBatchPend = await runCall('verbs', 'remember', {
+          items: [{ fact: 'Uppercase root batch fact', entity: 'projects/lock-seed' }],
+          provenance: 'lock upper uuid batch',
+          request_id: upperRoot,
+          wait_ms: 150,
+        });
+        mixedBatch = await runCall('core', 'remember', {
+          items: [
+            { fact: 'Mixed batch pending item zero', entity: 'projects/lock-seed' },
+            { fact: 'Mixed batch failing item one', entity: 'projects/lock-seed', replaces: '999999' },
+          ],
+          provenance: 'lock mixed batch',
+          request_id: 'wc-lock-mixed-batch',
+          wait_ms: 150,
+        });
+      } finally {
+        await lockBatch.release();
+      }
+      expect(upperBatchPend.isError).toBe(false);
+      expect(upperBatchPend.body.pending).toBe(1);
+      expect(upperBatchPend.body.next).toContain(upperRoot);
+      expect(upperBatchPend.body.next).not.toContain('get_write_request');
+      const upperReplay = await runCall('verbs', 'remember', {
+        items: [{ fact: 'Uppercase root batch fact', entity: 'projects/lock-seed' }],
+        provenance: 'lock upper uuid batch',
+        request_id: upperRoot,
+        wait_ms: 15_000,
+      });
+      expect(upperReplay.isError).toBe(false);
+      expect(upperReplay.body.saved).toBe(1);
+      const upperCnt = await lockEngine.executeRaw<{ n: string }>("SELECT COUNT(*)::text AS n FROM facts WHERE fact = 'Uppercase root batch fact'");
+      expect(Number(upperCnt[0]?.n ?? 0)).toBe(1);
+
+      expect(mixedBatch.body.saved).toBe(0);
+      expect(mixedBatch.body.pending).toBe(1);
+      expect(mixedBatch.body.failed).toBe(1);
+      expect(mixedBatch.body.message).toContain('pending');
+      expect(mixedBatch.body.message).not.toContain('Items not marked failed are stored');
+      expect(mixedBatch.body.next).toContain('get_write_request');
+      expect(mixedBatch.body.next).toContain('failed items');
+
+      // 4. Shared refresh-fence budget clamps to caller's absolute wait_ms deadline (never sleeps past deadline)
+      let fenceAttempts = 0;
+      await expect(withRefreshFenceBudget(async () => {
+        return waitOutRefreshFence(true, async () => {
+          fenceAttempts++;
+          throw Object.assign(new OperationError('worktree_refreshing', 'refreshing', 'retry'), { detail: 'retry_after_ms=500' });
+        });
+      }, 10_000, performance.now() - 10)).rejects.toThrow('refreshing');
+      expect(fenceAttempts).toBe(1);
+
+      // 5. Failed write NEVER falsely reports saved on status or same-request_id replay (dispose consumer BEFORE releasing lock so row stays genuinely queued)
       const lock3 = (await acquireWorktree(binding!))!;
       let pendFail: { isError: boolean; body: Record<string, any> };
       try {
@@ -564,12 +602,12 @@ describe('deterministic delayed commit and forced pending guidance (pglite with 
           request_id: 'wc-lock-will-fail',
           wait_ms: 150,
         });
+        await disposePersistenceConsumer(lockEngine);
       } finally {
         await lock3.release();
       }
       expect(pendFail.isError).toBe(true);
       const failRid = pendFail.body.write_request.request_id as string;
-      await disposePersistenceConsumer(lockEngine);
       await lockEngine.executeRaw("UPDATE persistence_requests SET state='failed', error_code='storage_error' WHERE request_id=$1::uuid", [failRid]);
       const failStatus = await runCall('core', 'get_write_request', { request_id: failRid });
       expect(failStatus.isError).toBe(false);
@@ -581,7 +619,10 @@ describe('deterministic delayed commit and forced pending guidance (pglite with 
         wait_ms: 5_000,
       });
       expect(failReplay.isError).toBe(true);
-      expect(failReplay.body.state).not.toBe('committed');
+      expect(failReplay.body.code).toBe('storage_error');
+      const missingPage = await runCall('core', 'get_page', { slug: 'projects/lock-will-fail' });
+      expect(missingPage.isError).toBe(true);
+      expect(missingPage.body.code).toBe('page_not_found');
     });
   }, 60_000);
 });
@@ -636,6 +677,127 @@ describe('remote bridge lost-response safety and surface truthfulness', () => {
       expect(env.fix?.mcp).toBeUndefined();
       expect(env.fix?.argv).toEqual(['gbrain', 'write-request', '--', sentId]);
       await client.close().catch(() => {});
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('bridge rewrites received pending results for bridge-minted IDs and narrowed surfaces, keeps printable IDs, and keeps dry_run lost responses retryable', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-wc-bridge-2-'));
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const hostTools: RemoteToolDefs = {
+      server: { name: 'gbrain', version: '9.0.0.0' },
+      tools: ['capture', 'remember', 'put_page', 'get_write_request', 'put_pages', 'recall', 'entity', 'synthesize', 'forget', 'context_pack', 'delta'].map(name => ({ name, inputSchema: { type: 'object' as const } })),
+    };
+    const bridgeCfg = {
+      engine: 'postgres',
+      remote_mcp: { issuer_url: 'https://brain.example', mcp_url: 'https://brain.example/mcp', oauth_client_id: 'c1', oauth_client_secret: 's1' },
+    } as unknown as GBrainConfig;
+    try {
+      // A: Full bridge relays host write_pending for UNKEYED capture -> bridge forced retryable: false!
+      await withEnv({ GBRAIN_HOME: home, GBRAIN_SURFACE: undefined }, () => startRemoteStdioBridge(bridgeCfg, {
+        installFatalHandlers: false, mcpStdio: false, eofDrainMs: 0, surface: 'full',
+        transport: () => serverSide,
+        lifecycle: { stdin: Object.assign(new EventEmitter(), { isTTY: true }) as never, signals: new EventEmitter() as never, log: () => {}, exit: () => {}, getParentPid: () => 1, probeWatchdog: () => false },
+        list: (async () => hostTools) as never,
+        forward: (async (_c: unknown, name: string, args: Record<string, unknown>) => {
+          if (args.dry_run === true) {
+            throw new RemoteMcpError('network', 'reset', { mcp_url: 'https://brain.example/mcp', kind: 'unreachable', submission_status: 'unknown' });
+          }
+          if (args.request_id === 'wc-printable-1') {
+            // Simulate a transport error whose detail omitted non-UUID request_id
+            throw new RemoteMcpError('network', 'reset', { mcp_url: 'https://brain.example/mcp', kind: 'unreachable', submission_status: 'unknown' });
+          }
+          return {
+            isError: true,
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                error: 'write_pending',
+                code: 'write_pending',
+                retryable: true,
+                suggestion: 'Poll get_write_request with applied: true.',
+                write_request: { request_id: args.request_id, state: 'queued', retry_after_ms: 1000, created_at: new Date().toISOString(), updated_at: new Date().toISOString() },
+              }),
+            }],
+          } as CallToolResult;
+        }) as never,
+      }));
+      const client = new Client({ name: 'wc-bridge-full', version: '1' }, { capabilities: {} });
+      await client.connect(clientSide);
+      await client.listTools();
+
+      // Unkeyed capture: bridge minted request_id -> relayed pending MUST have retryable: false!
+      const unkeyedCap = await client.callTool({ name: 'capture', arguments: { content: '# Bridge unkeyed' } }) as CallToolResult;
+      expect(unkeyedCap.isError).toBe(true);
+      expect(JSON.parse((unkeyedCap.content[0] as { text: string }).text).retryable).toBe(false);
+
+      // Dry-run lost response -> retryable: true, side_effects: none (NOT write_outcome_unknown!)
+      const dryLost = await client.callTool({ name: 'remember', arguments: { fact: 'Dry lost', dry_run: true } }) as CallToolResult;
+      const dryEnv = JSON.parse((dryLost.content[0] as { text: string }).text);
+      expect(dryEnv.retryable).toBe(true);
+      expect(dryEnv.side_effects).toBe('none');
+      expect(dryEnv.code).not.toBe('write_outcome_unknown');
+
+      // Printable non-UUID client request_id preserved on lost response
+      const printLost = await client.callTool({ name: 'remember', arguments: { fact: 'Printable lost', request_id: 'wc-printable-1' } }) as CallToolResult;
+      const printEnv = JSON.parse((printLost.content[0] as { text: string }).text);
+      expect(printEnv.code).toBe('write_outcome_unknown');
+      expect(printEnv.request_id).toBe('wc-printable-1');
+      await client.close().catch(() => {});
+
+      // B: Narrowed verbs bridge relaying wider host's write_pending and deferred pending strips uncallable get_write_request
+      const [vClientSide, vServerSide] = InMemoryTransport.createLinkedPair();
+      await withEnv({ GBRAIN_HOME: home, GBRAIN_SURFACE: undefined }, () => startRemoteStdioBridge(bridgeCfg, {
+        installFatalHandlers: false, mcpStdio: false, eofDrainMs: 0, surface: 'verbs',
+        transport: () => vServerSide,
+        lifecycle: { stdin: Object.assign(new EventEmitter(), { isTTY: true }) as never, signals: new EventEmitter() as never, log: () => {}, exit: () => {}, getParentPid: () => 1, probeWatchdog: () => false },
+        list: (async () => hostTools) as never,
+        forward: (async (_c: unknown, _name: string, args: Record<string, unknown>) => {
+          const rid = randomUUID();
+          if (args.fact === 'deferred') {
+            return {
+              content: [{
+                type: 'text',
+                text: JSON.stringify({
+                  status: 'pending',
+                  request_id: rid,
+                  receipt: { request_id: rid, state: 'queued', retry_after_ms: 1000, created_at: new Date().toISOString(), updated_at: new Date().toISOString() },
+                  next: { tool: 'get_write_request', arguments: { request_id: rid }, cli: `gbrain write-request ${rid}`, retry_after_ms: 1000 },
+                }),
+              }],
+            } as CallToolResult;
+          }
+          return {
+            isError: true,
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                error: 'unavailable',
+                write_error: 'write_pending',
+                retryable: false,
+                suggestion: 'Poll get_write_request with applied: true.',
+                fix: { mcp: { tool: 'get_write_request', arguments: { request_id: rid } }, argv: ['gbrain', 'write-request', '--', rid], next: 'run' },
+                write_request: { request_id: rid, state: 'queued', retry_after_ms: 1000, created_at: new Date().toISOString(), updated_at: new Date().toISOString() },
+              }),
+            }],
+          } as CallToolResult;
+        }) as never,
+      }));
+      const vClient = new Client({ name: 'wc-bridge-verbs', version: '1' }, { capabilities: {} });
+      await vClient.connect(vClientSide);
+      await vClient.listTools();
+
+      const vPend = await vClient.callTool({ name: 'remember', arguments: { fact: 'Host pending on verbs bridge', request_id: 'wc-v-pend-1' } }) as CallToolResult;
+      const vPendEnv = JSON.parse((vPend.content[0] as { text: string }).text);
+      expect(vPendEnv.suggestion).not.toContain('get_write_request');
+      expect(vPendEnv.fix?.mcp).toBeUndefined();
+
+      const vDef = await vClient.callTool({ name: 'remember', arguments: { fact: 'deferred', request_id: 'wc-v-def-1' } }) as CallToolResult;
+      const vDefBody = JSON.parse((vDef.content[0] as { text: string }).text);
+      expect(vDefBody.next?.tool).toBeUndefined();
+      expect(vDefBody.next?.action).toBe('replay_same_request_id');
+      await vClient.close().catch(() => {});
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

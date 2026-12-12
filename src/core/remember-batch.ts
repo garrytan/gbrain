@@ -137,9 +137,15 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
       failures.push({ index, error: e });
       results.push({ index, request_id: child, status: 'failed', error: { code: e.code, message: e.message, ...(e.canonical ? { canonical: e.canonical } : {}), ...(e.retryable !== undefined ? { retryable: e.retryable } : {}), ...(e.writeError ? { write_error: e.writeError } : {}), ...(e.detail ? { detail: e.detail } : {}), ...(e.suggestion ? { suggestion: e.suggestion } : {}), ...(e.withdrawn ? { withdrawn: e.withdrawn } : {}) } });
     }
-  } }, remainingWait());
+  } }, remainingWait(), wireWaitMs !== undefined ? arrived + wireWaitMs : undefined);
   const failed = results.filter(r => r.status === 'failed').length;
   const pending = results.filter(r => r.status === 'pending').length;
+  const saved = results.length - failed - pending;
+  const pendingNext = pending > 0
+    ? (ctx.isCallable?.('get_write_request') === false
+      ? `Pending items are accepted and still publishing under request_id ${rootId}: this surface has no receipt-status tool, so replay this exact remember call with identical items and request_id ${rootId} after retry_after_ms (never a new request_id), or ask the brain host to check gbrain write-request.`
+      : 'Pending items are accepted and still publishing: poll get_write_request with each pending item\'s request_id; do not send them again.')
+    : undefined;
   // GST-1387: a batch that saved nothing is a refusal on every surface (CLI exit non-zero, MCP isError), never a success
   // envelope; its first item's error keeps that item's code and fix. An item with a receipt (accepted, or its outcome
   // unknown) keeps the per-item envelope so its child request_id is never lost.
@@ -159,19 +165,22 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
   }
   return {
     ...(failures.length ? { status: 'error', error: failures[0]!.error.code, code: failures[0]!.error.code,
-      message: `${failed} of ${results.length} item(s) failed (first: items[${failures[0]!.index}] ${failures[0]!.error.code}); see items[].error. Items not marked failed are stored.` } : {}),
+      message: pending > 0
+        ? `${failed} of ${results.length} item(s) failed (first: items[${failures[0]!.index}] ${failures[0]!.error.code}); ${saved} saved, ${pending} pending (still publishing, not confirmed stored yet); see items[].error and items[].status.`
+        : `${failed} of ${results.length} item(s) failed (first: items[${failures[0]!.index}] ${failures[0]!.error.code}); see items[].error. Items not marked failed are stored.` } : {}),
     protocol_version: 1,
     request_id: requestId,
     ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
     items: results,
-    saved: results.length - failed - pending,
+    saved,
     failed,
     ...(pending ? { pending } : {}),
     partial: failed > 0 && failed < results.length,
     ...(hints.size ? { hints: [...hints] } : {}),
-    ...(failed > 0 ? { next: 'Fix each failed item as its error says, then send only the failed items in a new remember call with a new request_id; the saved items are already stored.' }
-      : pending > 0 ? { next: ctx.isCallable?.('get_write_request') === false
-        ? `Pending items are accepted and still publishing under request_id ${clientRequestId ?? requestId}: this surface has no receipt-status tool, so replay this exact remember call with identical items and request_id ${clientRequestId ?? requestId} after retry_after_ms (never a new request_id), or ask the brain host to check gbrain write-request.`
-        : 'Pending items are accepted and still publishing: poll get_write_request with each pending item\'s request_id; do not send them again.' } : {}),
+    ...(failed > 0 && pendingNext
+      ? { next: `Fix each failed item as its error says, then send only the failed items in a new remember call with a new request_id (do not resend saved or pending items). ${pendingNext}` }
+      : failed > 0
+        ? { next: 'Fix each failed item as its error says, then send only the failed items in a new remember call with a new request_id; the saved items are already stored.' }
+        : pendingNext ? { next: pendingNext } : {}),
   };
 }

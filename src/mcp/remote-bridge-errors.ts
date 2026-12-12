@@ -18,6 +18,8 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { buildEnvelope, toolErrorResult, type Action, type RenderContext, type ToolResultShape } from '../core/agent-output.ts';
 import type { OperationMeta } from '../core/ops/contract.ts';
 import { isPersistenceIpcMutation } from '../core/persistence/ipc.ts';
+import { pendingWriteHint } from '../core/persistence/health.ts';
+import { isTerminalWriteState, isWriteReceipt } from '../core/persistence/types.ts';
 import type { RemoteMcpError } from '../core/remote-mcp-error.ts';
 import { stripUrlSecrets, stripUrlSecretsDeep } from '../core/url-redact.ts';
 import { VERSION } from '../version.ts';
@@ -112,13 +114,16 @@ function reasonFix(e: RemoteMcpError, opts: { clientId?: string; timeoutMs: numb
 }
 
 /** What a lost acknowledgment allows before any replay, by what the operation is. */
-function writeIdentity(e: RemoteMcpError, name: string, op: OperationMeta | undefined, render: RenderContext): Partial<ReasonFix> & { extra: Record<string, unknown> } | null {
+export interface BridgeCallMeta { dryRun?: boolean; sentRequestId?: string }
+
+function writeIdentity(e: RemoteMcpError, name: string, op: OperationMeta | undefined, render: RenderContext, call?: BridgeCallMeta): Partial<ReasonFix> & { extra: Record<string, unknown> } | null {
   const status = e.detail?.submission_status;
   const mutating = op ? op.mutating === true : true;
   if (!mutating || !status) return null;
-  const requestId = e.detail?.request_id;
+  const requestId = e.detail?.request_id ?? call?.sentRequestId;
   const extra: Record<string, unknown> = { submission_status: status, ...(requestId ? { request_id: requestId } : {}) };
   if (status === 'not_sent') return { extra: { ...extra, side_effects: 'none' }, retryable: true, recovery: 'Nothing reached the brain host, so resending the same call is safe.' };
+  if (call?.dryRun === true) return { extra: { ...extra, side_effects: 'none' }, retryable: true, recovery: `${name} ran with dry_run: true (no writes performed), so resending the same call is safe.` };
   if (isPersistenceIpcMutation(name)) {
     const surfaceAllowsReceipts = render.surface !== 'verbs';
     const hostListKnown = render.isCallable(name);
@@ -169,12 +174,64 @@ function envelope(e: RemoteMcpError, row: ReasonFix, extra: Record<string, unkno
 }
 
 /** A `tools/call` transport failure as the v1 `isError` result the agent reads. */
-export function bridgeCallFailure(e: RemoteMcpError, name: string, op: OperationMeta | undefined, ctx: BridgeErrorContext): ToolResultShape {
+export function bridgeCallFailure(e: RemoteMcpError, name: string, op: OperationMeta | undefined, ctx: BridgeErrorContext, call?: BridgeCallMeta): ToolResultShape {
   const row = reasonFix(e, { clientId: ctx.clientId, timeoutMs: ctx.timeoutMs, read: op ? op.mutating !== true : false });
-  const identity = writeIdentity(e, name, op, ctx.render);
+  const identity = writeIdentity(e, name, op, ctx.render, call);
   const merged: ReasonFix = identity ? { ...row, ...Object.fromEntries(Object.entries(identity).filter(([k]) => k !== 'extra')) } as ReasonFix : row;
   const message = `gbrain bridge could not relay ${name} to ${endpointLabel(ctx.mcpUrl)}: ${e.message}`;
   return toolErrorResult(envelope(e, merged, { stage: 'call', tool: name, ...(identity?.extra ?? {}) }, ctx, message) as never);
+}
+
+/**
+ * Adjust a relayed host pending write result for bridge-level invariants:
+ * - if the bridge auto-minted request_id because the caller omitted it, force retryable=false so resending the original unkeyed call cannot mint a second UUID and duplicate the write;
+ * - if the bridge's session surface is narrower than the host, keep pending hints, fix.mcp, and deferred next truthful to this bridge's callable tools.
+ */
+export function rewriteBridgePendingResult<T extends { isError?: boolean; content: Array<{ type: string; text?: string; [k: string]: unknown }> }>(
+  result: T,
+  name: string,
+  opts: { bridgeMintedId: boolean; narrowed: boolean; render: RenderContext },
+): T {
+  if (!isPersistenceIpcMutation(name) || (!opts.bridgeMintedId && !opts.narrowed)) return result;
+  const first = result.content?.[0];
+  if (!first || first.type !== 'text' || typeof first.text !== 'string' || !first.text.startsWith('{')) return result;
+  let body: Record<string, unknown>;
+  try { body = JSON.parse(first.text) as Record<string, unknown>; } catch { return result; }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return result;
+  const hostListKnown = opts.render.isCallable(name);
+  const surfaceAllowsReceipts = opts.render.surface !== 'verbs';
+  const canReadReceipt = surfaceAllowsReceipts && (opts.render.isCallable('get_write_request') || !hostListKnown);
+  let changed = false;
+
+  if (result.isError && isWriteReceipt(body.write_request) && !isTerminalWriteState(body.write_request.state)) {
+    if (opts.bridgeMintedId && body.retryable !== false) { body.retryable = false; changed = true; }
+    if (opts.narrowed) {
+      const canReadApplied = canReadReceipt && (opts.render.surface === 'full' || (hostListKnown && opts.render.isCallable('get_write_request', { request_id: body.write_request.request_id, applied: true })));
+      const canBatchPages = opts.render.surface === 'full' && (opts.render.isCallable('put_pages') || !hostListKnown);
+      const nextHint = pendingWriteHint(body.write_request, name, { transport: 'stdio', canReadReceipt, canReadApplied, canBatchPages });
+      if (body.suggestion !== nextHint) { body.suggestion = nextHint; changed = true; }
+      const fix = body.fix as Record<string, unknown> | undefined;
+      if (!canReadReceipt && fix && typeof fix === 'object' && (fix.mcp as { tool?: unknown } | undefined)?.tool === 'get_write_request') {
+        const cleaned = { ...fix };
+        delete cleaned.mcp;
+        if (cleaned.argv) { cleaned.next = 'tell_user_to_run'; body.fix = cleaned; } else delete body.fix;
+        changed = true;
+      }
+    }
+  } else if (!result.isError && body.status === 'pending' && isWriteReceipt(body.receipt)) {
+    const nextObj = body.next as Record<string, unknown> | undefined;
+    if (!canReadReceipt && nextObj && typeof nextObj === 'object' && nextObj.tool === 'get_write_request') {
+      body.next = {
+        action: 'replay_same_request_id',
+        request_id: body.receipt.request_id,
+        cli: `gbrain write-request ${body.receipt.request_id}`,
+        retry_after_ms: body.receipt.retry_after_ms ?? null,
+      };
+      changed = true;
+    }
+  }
+  if (!changed) return result;
+  return { ...result, content: [{ ...first, text: JSON.stringify(body) }, ...result.content.slice(1)] };
 }
 
 /** The stage a `tools/list` failure stopped at. */
