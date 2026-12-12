@@ -60,7 +60,7 @@ const ISO_SECOND = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
  * A file row in full, its generated id and instant as shapes (ids come from a per-engine sequence, instants from the clock) and its
  * byte size as a number (a bigint column answers a bigint on Postgres and a number elsewhere).
  */
-const fileShape = (r: { id: unknown; created_at: unknown; size_bytes: unknown }) => ({
+const fileShape = (r: Record<string, unknown>) => ({
   ...r, size_bytes: Number(r.size_bytes), id: typeof r.id === 'number' || typeof r.id === 'string' ? 'id' : r.id, created_at: !Number.isNaN(Date.parse(String(r.created_at))) ? 'instant' : r.created_at,
 });
 
