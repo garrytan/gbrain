@@ -529,7 +529,7 @@ src/core/learning/read.ts	execute_raw	4	nightly learning PR 1: the learning_item
 src/core/learning/stats.ts	execute_raw	1	nightly learning PR 1: the learning_items ledger (v334) is a new table with no typed engine methods yet; learned --stats reads ledger rows by night
 src/core/ledger/store.ts	execute_raw	1	GST-3824 L2 follow-up: policy_reserve waits while an action ledger write is still publishing (unfinished persistence_requests under actions/), which no engine read answers
 src/core/line-grammar-config.ts	execute_raw	2
-src/core/link-reconciliation.ts	execute_raw	5
+src/core/link-reconciliation.ts	execute_raw	3
 src/core/link-relationship-notes.ts	execute_raw	1
 src/core/link-relationships.ts	execute_raw	10
 src/core/link-single-value.ts	execute_raw	2
@@ -1094,7 +1094,7 @@ src/core/takes-write.ts	execute_raw	5
 src/core/think/index.ts	execute_raw	2
 src/core/think/persist-take.ts	execute_raw	1
 src/core/timeline-dedup-repair.ts	execute_raw	11
-src/core/timeline-extract.ts	execute_raw	11
+src/core/timeline-extract.ts	execute_raw	10
 src/core/timeline-write-through.ts	execute_raw	1
 src/core/token-mint.ts	execute_raw	3
 src/core/token-mint.ts	sql_template	1
@@ -1145,7 +1145,7 @@ src/core/wakeshift/drain.ts	execute_raw	11	GST-4023: one live read at delivery (
 src/core/wakeshift/forget.ts	sql_template	6
 src/core/wakeshift/spool.ts	execute_raw	3
 src/core/wakeshift/terms.ts	execute_raw	2
-src/core/wanted-links-store.ts	execute_raw	6
+src/core/wanted-links-store.ts	execute_raw	5
 src/core/write-gate-binding.ts	execute_raw	6	the identity carry of holds (merge identical twins, move, mark differing twins, repoint candidates) and the purge's removal of a purged page from candidate-marked holds (update, then delete the emptied ones), one statement each; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/write-gate-recheck.ts	execute_raw	10	the maintenance sweep of held writes a purge kept for another page: the notes-table and row-security preflights, one bounded read of notes, and per held write the row_security=off setting, a locked read, the reached-slugs read, a page-and-rename lookup and the deletes of the hold, its receipts and its notes; raw SQL like the other hold sweeps (write-gate-binding.ts, purge-slug-stores.ts) until holds have a typed engine method (on the Rust engine it reports skipped, engine_capability_missing)
 src/core/write-gate-scan.ts	execute_raw	2
