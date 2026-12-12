@@ -3574,6 +3574,7 @@ export async function chatOnBatchLane(opts: ChatOpts, laneFetch: typeof fetch): 
 /** One admitted chat attempt: the provider call plus its budget record. */
 function resolveChatCachePolicy(opts: ChatOpts, model: string, cfg?: AIGatewayConfig | null) {
   let resolved: ReturnType<typeof resolveRecipe> | undefined;
+  // silent-read-ok: custom test transport may supply an unconfigured model id
   try { resolved = resolveRecipe(model); } catch { /* custom transport */ }
   const recipe = resolved?.recipe;
   const modelId = resolved?.parsed.modelId ?? model;

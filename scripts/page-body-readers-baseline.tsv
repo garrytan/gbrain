@@ -208,8 +208,8 @@ src/core/eligibility/fence-overlay.ts	loadFenceChunkOverlay	field	STREAM
 src/core/eligibility/fence-overlay.ts	worldLinkContexts	field	INLINE	segmented from page: body never read, its link contexts are emptied for world-only callers (fail closed)
 src/core/eligibility/scan.ts	SELECT	sql	STREAM	
 src/core/eligibility/scan.ts	assess	field	STREAM	
-src/core/embed-consent.ts	estimateEmbedBackfillUsd	sql	META	
-src/core/embed-stale-images.ts	embedStaleImages	sql	INLINE	
+src/core/embed-consent.ts	textWork	sql	META	
+src/core/embed-stale-images.ts	planStaleImageWork	sql	INLINE	
 src/core/embedding-migration-worst-case.ts	REPROJECTED_PAGE	sql	META	
 src/core/embedding-readiness.ts	countArchivedEmbeddingWork	sql	META	
 src/core/engine-sql/belief-state.ts	readBeliefStateRows	sql	META	size only (the over-1 MiB creation rule); a segmented page counts as large by body_storage

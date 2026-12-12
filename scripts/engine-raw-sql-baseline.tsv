@@ -439,6 +439,7 @@ src/core/eligibility/generation.ts	execute_raw	1
 src/core/eligibility/scan.ts	execute_raw	7
 src/core/eligibility/stamp.ts	execute_raw	1	came from master #9574 (held private restatements), which landed before this ratchet
 src/core/embed-backfill-stall.ts	execute_raw	1
+src/core/embed-backfill-spend.ts	execute_raw	4	GST-6560: advisory-locked 24h real-USD ledger and attempt progress extracted from embed-backfill-submit.ts and handlers/embed-backfill.ts
 src/core/embed-backfill-submit.ts	execute_raw	2
 src/core/embed-consent.ts	execute_raw	2
 src/core/embed-facts.ts	execute_raw	5
