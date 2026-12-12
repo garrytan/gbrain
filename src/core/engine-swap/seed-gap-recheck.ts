@@ -95,3 +95,15 @@ export async function seedBlock(engine: BrainEngine, seed: { seed_id?: string | 
   }
   return { completion, gaps, named_losses: (await holdsSharedSkillState(engine)) ? [SHARED_SKILL_TOKEN_LOSS] : [] };
 }
+
+/**
+ * The status criterion 1 judges: the seed's gap number is replaced by this plan's own count, so the verdict, the
+ * criterion's text, the plan hash and the `seed` block all read one piece of evidence. A fresh count stands in for the
+ * seed's number; a count that failed (or was never wired) removes the number, so criterion 1 is `missing`, never a pass on a
+ * number that may be stale. A status without a seed record is returned as it is (no seed has finished: still `missing`).
+ */
+export function statusWithFreshGaps<S extends { seed?: { unseeded_gap_rows_total?: number } }>(status: S | null, block: SwapSeedBlock): S | null {
+  if (!status?.seed) return status;
+  const { unseeded_gap_rows_total: _stale, ...rest } = status.seed;
+  return { ...status, seed: block.gaps.source === 'fresh' && block.gaps.total !== null ? { ...rest, unseeded_gap_rows_total: block.gaps.total } : rest };
+}

@@ -261,7 +261,9 @@ export function differingParts(a: PageImage | null, b: PageImage | null): PagePa
   const out = PAGE_PARTS.filter(p => (p === 'page' && segmented
     ? canonical(withoutBody(a.parts.page)) !== canonical(withoutBody(b.parts.page))
     : canonical(a.parts[p]) !== canonical(b.parts[p])));
-  if (!out.includes('chunks') && a.embeddings.some((e, i) => !embeddingsAgree(e, b.embeddings[i] ?? null))) out.push('chunks');
+  // Chunk projection freshness (sealed: the page's text projection is current) decides whether ordinary reads see its chunks, so
+  // identical chunks with opposite freshness differ too; the copy rewrites the chunks and seals them as the Rust page is.
+  if (!out.includes('chunks') && (a.sealed !== b.sealed || a.embeddings.some((e, i) => !embeddingsAgree(e, b.embeddings[i] ?? null)))) out.push('chunks');
   return out;
 }
 

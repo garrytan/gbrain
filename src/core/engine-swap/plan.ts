@@ -18,7 +18,7 @@ import { readManagedMode } from '../persistence/managed-mode.ts';
 import { isRustBrain } from '../shared-skills/rust-publication.ts';
 import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
 import { evaluateReadiness, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
-import { seedBlock, type GapEvidenceReader, type SwapSeedBlock } from './seed-gap-recheck.ts';
+import { seedBlock, statusWithFreshGaps, type GapEvidenceReader, type SwapSeedBlock } from './seed-gap-recheck.ts';
 import { servedCapabilities } from '../rust-engine/store-capabilities.ts';
 import type { SeedPlan } from '../rust-engine/store.ts';
 import type { Rpc } from './verify.ts';
@@ -52,7 +52,8 @@ export interface SwapPlan {
   shadow: boolean;
   criteria: ReadinessVerdict['criteria'];
   missing_fields: string[];
-  refreshes: { unsettled: 0; checked: true };
+  /** The unfinished refreshes the final check (after the settled-status wait) read: always 0 in a plan, since any refuses. */
+  refreshes: { unsettled: number; checked: true };
   routes: { env: string[]; services: ServiceDefinition[] };
   disk: { path: string; free_bytes: number | null };
   /** The readiness policy in force for this brain (criterion 1's minimum shadow duration), its hash, the dated
@@ -306,6 +307,9 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
   const write_pause = await estimateWritePause(engine);
   const blockers = await swapBlockers(engine, { remoteMcpConfigured: !!deps.remoteMcpConfigured, rustServes: deps.rustServes });
   const way_back = await wayBack(engine);
+  // The refresh journal again after the settled-status wait (a refresh can start while unresolved comparisons settle), before the last storage-mode read.
+  const unfinished = await readUnsettledRefreshes(engine);
+  if (unfinished.length) throw refreshUnsettledError(unfinished);
   const managedNow = await assertNotManaged(engine, deps.managedSwapEnv);
   // No await from here to the return: the storage mode just read and the epoch id below hold at the verdict.
   if (deps.readEpochId) {
@@ -316,7 +320,8 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
   const now = deps.now ?? new Date();
   // The minimum in force for this brain, from the managed mode just read: the override never applies to a managed brain.
   const inForce = policyInForce(deps.policy ?? READINESS_POLICY, brainId, now, { managed: managedNow !== null });
-  const readiness = evaluateReadiness(status, now, inForce);
+  // Criterion 1 judges the plan's fresh gap count (statusWithFreshGaps), the one evidence the seed block reports.
+  const readiness = evaluateReadiness(statusWithFreshGaps(status, seed), now, inForce);
   const base: Omit<SwapPlan, 'plan_hash' | 'seed'> = {
     schema_version: 1,
     to: 'rust',
@@ -326,7 +331,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
     shadow: status !== null,
     criteria: readiness.criteria,
     missing_fields: readiness.missing_fields,
-    refreshes: { unsettled: 0, checked: true },
+    refreshes: { unsettled: unfinished.length, checked: true },
     routes: { env: [...(deps.envNames ?? [])], services: [...(deps.services ?? [])] },
     disk: deps.disk ?? { path: '', free_bytes: null },
     policy: { text: inForce.text, hash: inForce.hash, override: inForce.override, brain_ref: inForce.brain_ref },

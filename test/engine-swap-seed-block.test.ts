@@ -66,13 +66,52 @@ describe('the plan JSON keeps its bytes, and the seed block is not bound by the 
   });
 });
 
-// Waiting on a decision (DECISION: fresh gap count as a criterion 1 input): master's readiness keeps reading the seed's own gap number,
-// so the donor cases that make criterion 1 fail or go missing on the fresh count, and the byte fixture of the donor's plan, are not ported.
-describe('criterion 1 keeps the seed number; the plan reports the fresh gap count beside it', () => {
+// MIG-13: the verdict, criterion 1, the explanation and the plan hash all come from the one fresh gap count, never from the seed's own number.
+describe('criterion 1 reads the plan\'s fresh gap count, and the text and the plan hash agree with it', () => {
+  const crit1 = (p: Awaited<ReturnType<typeof planEngineSwap>>) => p.criteria[0]!;
+  const withSeedGap = (n: number) => async () => { const s = readinessReadyFor(); return { ...s, seed: { ...s.seed!, unseeded_gap_rows_total: n } }; };
+
+  test('a clean seed with a positive fresh count fails criterion 1, flips the verdict and the hash, and the text plan names the same count', async () => {
+    const clean = await planEngineSwap(engine, inputs(noSeedGaps));
+    const dirty = await planEngineSwap(engine, inputs(gapsOf({ belief_events: 3 })));
+    expect(crit1(clean).state).toBe('pass');
+    expect(clean.verdict).toBe('READY');
+    expect(crit1(dirty).state).toBe('fail');
+    expect(crit1(dirty).detail).toBe('3 unseeded gap rows');
+    expect(dirty.verdict).toBe('NOT READY');
+    expect(dirty.plan_hash).not.toBe(clean.plan_hash);
+    const text = renderPlanText(dirty);
+    expect(text).toContain('Seed gaps: 3 row(s) with no home in the Rust store');
+    expect(text).toContain('[fail] ');
+    expect(text).toContain('3 unseeded gap rows');
+  });
+
+  test('a seed that recorded gaps, now cleared on the primary, passes criterion 1 on the fresh zero', async () => {
+    const p = await planEngineSwap(engine, { ...inputs(noSeedGaps), readShadowStatus: withSeedGap(5) });
+    expect(crit1(p).state).toBe('pass');
+    expect(p.verdict).toBe('READY');
+    expect(p.plan_hash).toBe((await planEngineSwap(engine, inputs(noSeedGaps))).plan_hash);
+  });
+
+  test('a fresh count that fails makes criterion 1 missing on a historically clean seed, never a pass on the seed\'s number', async () => {
+    const p = await planEngineSwap(engine, inputs(async () => { throw new Error('no addon'); }));
+    expect(p.seed.gaps.source).toBe('seed');
+    expect(crit1(p).state).toBe('missing');
+    expect(p.missing_fields).toContain('seed.unseeded_gap_rows_total');
+    expect(p.verdict).toBe('NOT READY');
+    expect(renderPlanText(p)).toContain('so criterion 1 has no evidence');
+  });
+
+  test('no fresh reader wired is the same missing, not the seed\'s number', async () => {
+    const p = await planEngineSwap(engine, inputs());
+    expect(crit1(p).state).toBe('missing');
+    expect(p.verdict).toBe('NOT READY');
+  });
+
   test('a status with no seed record stays missing whatever the fresh count says', async () => {
     const { seed: _gone, ...noSeed } = readinessReadyFor();
     const p = await planEngineSwap(engine, { ...inputs(noSeedGaps), readShadowStatus: async () => noSeed });
-    expect(p.criteria[0]!.state).toBe('missing');
+    expect(crit1(p).state).toBe('missing');
     expect(p.missing_fields).toContain('seed.unseeded_gap_rows_total');
   });
 });
