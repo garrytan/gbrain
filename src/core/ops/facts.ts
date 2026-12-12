@@ -60,7 +60,7 @@ import { withDecideContested, type ContestedLookup } from '../facts/contested-cl
 import type { TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { parseSinceParam } from '../facts/since-parse.ts';
-import { callerSessionKey } from '../access/member-facts.ts';
+import { readerSessionNamespace } from './caller-session.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsOrWithhold, recallVisibleFacts, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
 
@@ -1048,12 +1048,10 @@ const delta: Operation = {
       cursorPos = decoded.pos;
     }
     const sessionId = typeof p.session_id === 'string' && p.session_id.trim() ? p.session_id : null;
-    // Cursor namespace (pre-landing review, fail-closed): 'local' is RESERVED
-    // for the trusted CLI/hook lane, gated on STRICT ctx.remote === false —
-    // anything else (true, undefined via cast bypass) is remote. Remote callers
-    // use their auth client id; an auth-LESS or blank-id remote (stdio MCP)
-    // gets the shared 'remote' sentinel — never collapsed into 'local'. GST-359: plus the person an attested or audience call serves.
-    const clientId = ctx.remote === false ? null : callerSessionKey(ctx.auth?.clientId?.trim() || 'remote');
+    // Cursor namespace (fail-closed): 'local' is RESERVED for the trusted CLI/hook lane; a remote key uses its client id,
+    // a keyless remote (stdio MCP) the shared 'remote' sentinel, a --as preview its own as:<member> (readerSessionNamespace).
+    // GST-359: plus the person an attested or audience call serves.
+    const clientId = readerSessionNamespace(ctx);
     const includePrivate = p.include_private === true && !(await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx);
     const budgetTokens = typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0 ? Math.floor(p.budget_tokens) : null;
     const explicitSlug = typeof p.since_slug === 'string' ? p.since_slug : undefined;
