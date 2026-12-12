@@ -116,10 +116,13 @@ describe('engine parity: C1 journal effect worker probes', () => {
     const held = await seed('b0000000-0000-4000-8000-0000000000c4');
     const heldOrder = await settle(engine, { mirror: 'hold', code: WITHHELD_BY_MIRROR });
     answers.held = await probe([held]);
+    // The member itself answers for the code it is asked about.
+    const direct = { mirrorCode: await engine.hasRearmableTargets([withheld], WITHHELD_BY_MIRROR), otherCode: await engine.hasRearmableTargets([withheld], 'git_busy') };
+    expect(direct).toEqual({ mirrorCode: true, otherCode: false });
     expect(heldOrder).toEqual(['withdrawal-mirror']);
     expect(answers).toMatchObject({ none: false, unknown: false, parkedNothing: false, otherCode: false, withheld: true, withheldAmongOthers: true, held: false });
     expect(answers.settled.withheld).toContain('git');
-    return { ...answers, heldOrder };
+    return { ...answers, heldOrder, direct };
   });
 });
 

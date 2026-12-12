@@ -76,7 +76,9 @@ describe('engine parity: C1 journal notifier lease', () => {
     await new Promise(resolve => setTimeout(resolve, 25));
     const takenOver = await claim(HOST_B, 'owner-3', 'autopilot', 303, 60_000);
     const afterTakeover = shape(await claim(HOST_B, 'owner-2', 'serve', 202, 60_000));
-    const answers = { won, renewed, lost, otherHost, takenOver, afterTakeover };
+    // The member itself renews the live owner's lease without a new fence.
+    const directRenew = await engine.claimNotifierLease({ hostId: HOST_B, ownerId: 'owner-3', kind: 'autopilot', pid: 303, leaseMs: 60_000 });
+    const answers = { won, renewed, lost, otherHost, takenOver, afterTakeover, directRenew };
     expect(answers).toEqual({
       won: { owner: true, fence: 1 },
       renewed: { owner: true, fence: 1 },
@@ -84,6 +86,7 @@ describe('engine parity: C1 journal notifier lease', () => {
       otherHost: { owner: true, fence: 1 },
       takenOver: { owner: true, fence: 2 },
       afterTakeover: { owner: false, holder: { owner_id: 'owner-3', fence: 2, resident_kind: 'autopilot', pid: 303, live: true } },
+      directRenew: { owner: true, fence: 2 },
     });
     return answers;
   });
@@ -104,8 +107,9 @@ describe('engine parity: C1 journal notifier lease', () => {
       otherOwner: await holds(HOST_A, 'owner-2', 1),
       otherHost: await holds(HOST_B, 'owner-1', 1),
       expired: await holds(HOST_B, 'owner-2', 1),
+      direct: await engine.holdsNotifierLease(HOST_A, 'owner-1', 1),
     };
-    expect(answers).toEqual({ none: false, owner: true, staleFence: false, otherOwner: false, otherHost: false, expired: false });
+    expect(answers).toEqual({ none: false, owner: true, staleFence: false, otherOwner: false, otherHost: false, expired: false, direct: true });
     return answers;
   });
 
@@ -126,8 +130,11 @@ describe('engine parity: C1 journal notifier lease', () => {
     const otherHostKept = await holds(HOST_B, 'owner-4', 1);
     await release('c1000000-0000-4000-8000-00000000a0ff', 'owner-1');
     const takeover = await claim(HOST_A, 'owner-2', 202);
-    const answers = { afterOtherOwner, afterOwn, otherHostKept, takeover };
-    expect(answers).toEqual({ afterOtherOwner: true, afterOwn: false, otherHostKept: true, takeover: { owner: true, fence: 2 } });
+    // The member itself expires the new owner's lease.
+    await engine.releaseNotifierLease(HOST_A, 'owner-2');
+    const afterDirect = await holds(HOST_A, 'owner-2', 2);
+    const answers = { afterOtherOwner, afterOwn, otherHostKept, takeover, afterDirect };
+    expect(answers).toEqual({ afterOtherOwner: true, afterOwn: false, otherHostKept: true, takeover: { owner: true, fence: 2 }, afterDirect: false });
     return answers;
   });
 
@@ -149,6 +156,8 @@ describe('engine parity: C1 journal notifier lease', () => {
     const answers = {
       sources: listed.sources.filter(s => ours(s.sourceId)).map(s => ({ ...s, gitDir: (s.gitDir ?? '').startsWith(CHECKOUT), commonDir: (s.commonDir ?? '').startsWith(CHECKOUT) })),
       skipped: listed.skipped.filter(s => ours(s.sourceId)),
+      // The member itself lists every non-archived source in id order.
+      rowIds: (await engine.listNotifierHostSourceRows()).map(r => r.id).filter(ours),
     };
     const classic = (sourceId: string, extra: { syncDisabled?: true } = {}) =>
       ({ sourceId, root: CHECKOUT, gitDir: true, commonDir: true, lastCommit: null as string | null, kind: 'classic' as const, ...extra });
@@ -160,6 +169,7 @@ describe('engine parity: C1 journal notifier lease', () => {
         { sourceId: 'c1-plain-dir', reason: `${PLAIN_DIR} is not a git checkout on this host` },
         { sourceId: 'c1-unrecorded', reason: 'classic source with no recorded syncer host; run gbrain sync --source c1-unrecorded once on the host that syncs it, or set GBRAIN_NOTIFIER_CLASSIC_SOURCES=c1-unrecorded' },
       ],
+      rowIds: ['c1-bound-here', 'c1-elsewhere', 'c1-mine', 'c1-no-path', 'c1-paused', 'c1-plain-dir', 'c1-unrecorded'],
     });
     return answers;
   });
