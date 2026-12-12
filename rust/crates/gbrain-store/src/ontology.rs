@@ -87,6 +87,12 @@ fn status_active(r: &FactRecord) -> bool {
     r.dim_status.as_deref().is_none_or(|s| s == ACTIVE)
 }
 
+/// A time in whole milliseconds, floored: the SQL engines read the current stint's `valid_from` back as a JavaScript
+/// `Date` and compare with `getTime()` (`isBackdatedObservation`), so two instants inside one millisecond are equal.
+fn millis(us: i64) -> i64 {
+    us.div_euclid(1000)
+}
+
 /// `ORDER BY valid_from DESC NULLS LAST, confidence DESC, id DESC`: `Greater` sorts first.
 fn newest(a: &FactRecord, b: &FactRecord) -> Ordering {
     a.valid_from_us
@@ -240,13 +246,13 @@ impl Store {
             };
             if let Some(cur) = &current
                 && cur.value_hash.as_deref() == Some(&obs.value_hash)
-                && valid_from.is_none_or(|from| from >= cur.valid_from_us)
+                && valid_from.is_none_or(|from| millis(from) >= millis(cur.valid_from_us))
             {
                 let seen = rows.iter().filter(same_dimension).any(|r| {
                     r.value_hash.as_deref() == Some(&obs.value_hash)
                         && r.source_markdown_slug.as_deref() == Some(&obs.source)
                         && !r.conversation_slot()
-                        && r.valid_from_us >= cur.valid_from_us
+                        && r.valid_from_us >= millis(cur.valid_from_us) * 1000
                 });
                 if seen {
                     return Ok(noop.clone());
@@ -268,7 +274,7 @@ impl Store {
             let mut superseded = None;
             if let Some(cur) = &current
                 && obs.status == ACTIVE
-                && valid_from.is_none_or(|from| from >= cur.valid_from_us)
+                && valid_from.is_none_or(|from| millis(from) >= millis(cur.valid_from_us))
                 && let Some(old) = crate::facts::read_fact(tx, cur.id)?
                 && old.valid_until_us.is_none()
                 // ONTOLOGY_SUPERSEDE_GUARD: a writer closes only a row no more trusted than it
