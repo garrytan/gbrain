@@ -137,16 +137,43 @@ function renewPins(bound: BoundPolicy, current: BoundPolicy, sourceIds: string[]
   return { source_ids: sourceIds, sources, requirements };
 }
 
-function filtered(member: Member, skills: SkillDeliveryEntry[]) {
+/**
+ * #9062: whether a declared skill requirement cannot be served by the MCP surface at all
+ * (non-tool preconditions such as `source` / `dir:...`, host-only tools absent from the
+ * GBrain operation registry such as `tool:shell` / `tool:exec` / `tool:read`, or local-only
+ * CLI operations such as `tool:sync_brain` / `tool:file_upload`).
+ */
+export function isSurfaceUnservableRequirement(req: string, opsByName: Readonly<Record<string, { localOnly?: boolean }>>): boolean {
+  if (!req.startsWith('tool:')) return true;
+  const op = opsByName[req.slice(5)];
+  return !op || op.localOnly === true;
+}
+
+function filtered(member: Member, skills: SkillDeliveryEntry[], opsByName: Readonly<Record<string, { localOnly?: boolean }>>) {
   const accepted: SkillDeliveryEntry[] = [];
   const blocked: SkillDeliveryEntry[] = [];
   for (const skill of skills) {
     const policy = member.follow_policy;
     if (policy.source_ids && !policy.source_ids.includes(skill.source_id)) continue;
     const requirement = policy.requirements[`${skill.source_id}/${skill.source_incarnation}`];
-    if (skill.usable !== true || skill.delivery !== 'complete' || skill.allow_follow !== true || policy.sources[skill.source_id] !== skill.source_incarnation || !requirement ||
-      requirement.policy_epoch !== skill.policy_epoch || !Array.isArray(skill.requirements) || skill.requirements.some(r => !requirement.capabilities.includes(String(r)))) blocked.push(skill);
-    else accepted.push(skill);
+    const policyApproved =
+      skill.delivery === 'complete' &&
+      skill.allow_follow === true &&
+      policy.sources[skill.source_id] === skill.source_incarnation &&
+      requirement !== undefined &&
+      requirement.policy_epoch === skill.policy_epoch &&
+      Array.isArray(skill.requirements) &&
+      skill.requirements.every(r => requirement.capabilities.includes(String(r)));
+    if (policyApproved && skill.usable === true) {
+      accepted.push(skill);
+      continue;
+    }
+    const unavailable = Array.isArray(skill.unavailable_requirements) ? skill.unavailable_requirements.map(String) : [];
+    const surfaceUnservableOnly =
+      policyApproved &&
+      unavailable.length > 0 &&
+      unavailable.every(r => requirement.capabilities.includes(r) && isSurfaceUnservableRequirement(r, opsByName));
+    blocked.push({ ...skill, block_reason: surfaceUnservableOnly ? 'surface_unservable' : 'requirements_changed' });
   }
   return { accepted, blocked };
 }
@@ -165,7 +192,8 @@ async function issue(ctx: OperationContext, member: Member, authorityDigest: str
   if (snapshot.brain_id !== member.brain_id) fail('membership_inactive', 'The persistent brain identity changed; this enrollment cannot be reused.',
     `This brain now has identity ${snapshot.brain_id}, not the ${member.brain_id} installation ${member.installation_id} enrolled with. Leave locally, then join again after the user approves following this brain.`,
     { docs: 'docs/guides/shared-brain-skills.md#recover-the-same-brain-identity' });
-  const { accepted, blocked } = filtered(member, snapshot.skills);
+  const { operationsByName } = await import('../operations.ts');
+  const { accepted, blocked } = filtered(member, snapshot.skills, operationsByName);
   const view = digest([snapshot.view_token, member.epoch, member.follow_policy]);
   const revisions = accepted.map(revisionKey).sort();
   await ctx.engine.executeRaw(`DELETE FROM shared_skill_delivery_batches WHERE installation_id=$1::uuid
@@ -192,7 +220,8 @@ async function issue(ctx: OperationContext, member: Member, authorityDigest: str
     (SELECT token FROM shared_skill_delivery_batches WHERE installation_id=$1::uuid AND epoch=$2 ORDER BY sequence DESC LIMIT $3)`,
   [member.installation_id, member.epoch, SHARED_SKILLS_DELIVERY_LIMITS.retainedBatches]);
   await ctx.engine.executeRaw(`UPDATE shared_skill_members SET last_seen_at=now() WHERE installation_id=$1::uuid AND last_seen_at<now()-interval '1 minute'`, [member.installation_id]);
-  return { schema_version: 2, status: blocked.length ? 'requirements_changed' : 'catalog_visible', complete: true, brain_id: member.brain_id,
+  const hasPolicyOrGrantBlock = blocked.some(skill => skill.block_reason !== 'surface_unservable');
+  return { schema_version: 2, status: hasPolicyOrGrantBlock ? 'requirements_changed' : 'catalog_visible', complete: true, brain_id: member.brain_id,
     installation_id: member.installation_id, enrollment_epoch: Number(member.epoch), view_token: view, batch_token: batch.token,
     sequence: Number(batch.sequence), skills: accepted, blocked_skills: blocked, ...(acknowledgment ? { acknowledgment } : {}),
     delivery: { transport: 'verified', installation: Number(member.acknowledged_sequence) === Number(member.issued_sequence) && member.issued_sequence > 0 ? 'self_reported' : 'unverified', native: 'unverified', freshness: 'advisory_refresh' } };

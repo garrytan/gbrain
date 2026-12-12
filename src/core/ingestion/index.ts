@@ -10,10 +10,12 @@
  * test/public-exports.test.ts.
  *
  * The daemon itself is intentionally NOT exported — it's gbrain-internal.
- * Publishers run their sources via either:
- *   - the test harness (gbrain/ingestion/test-harness, for unit tests)
- *   - the CLI (`gbrain ingest test`, for hot-iteration dry-run)
- *   - the production daemon (`gbrain ingest`, which composes everything)
+ * Note (#8812): the IngestionSource contract and test harness
+ * (gbrain/ingestion/test-harness) are library/test-only primitives today —
+ * stock GBrain does not wire a `gbrain ingest` CLI/daemon runner, autopilot
+ * skillpack-source loader, or `gbrain doctor ingestion_health` check yet.
+ * For custom feeds in production, run an external scheduler (cron/launchd)
+ * calling `gbrain import`, `gbrain sync`, `gbrain capture`, or `put_page`.
  */
 
 export type {

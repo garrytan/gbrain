@@ -2580,6 +2580,14 @@ On Windows, a PGLite brain with history returns `graduation_unsupported_platform
 3. **Rebuild (required for catalog corruption / 58P01):** `gbrain reinit-pglite` wipes and recreates the PGLite brain from your synced sources, or move `brain.pglite` aside and run `gbrain init --pglite`, `gbrain sync`, `gbrain embed`.
 4. **Switch to Postgres:** `gbrain init --supabase` or self-hosted Postgres (below). `gbrain doctor` (`pglite_data_dir`) flags recurring repairs so you know when to switch.
 
+<a id="windows-native-lock-addon"></a>
+### Windows native writer-lock addon and Smart App Control
+
+GBrain uses a platform native addon (`native/locks/prebuilds/win32-*.node`) for OS-level file locking. On Windows 11 systems with **Smart App Control** or another **Application Control** code-integrity policy in enforcement mode, Windows may block loading the unsigned `.node` binary with `ERR_DLOPEN_FAILED` (`An Application Control policy has blocked this file`). That is an OS policy block rather than a corrupt install — reinstalling the same GBrain version produces the identical binary and fails the same way.
+
+- **What requires the native lock addon:** every `PGLiteEngine` open (single-writer lock in `src/core/pglite-lock.ts`), plus local filesystem-locked operations on any engine (managed worktree ownership/claiming, `gbrain export`, `gbrain git commit-push`, local IPC socket mutexes, and local shared-skills/hook locking).
+- **What avoids the PGLite lock:** an unmanaged `PostgresEngine` brain (Supabase or self-hosted Postgres) does not open `pglite-lock`, so database reads/writes and non-owner Postgres `gbrain serve` work without loading the native lock addon as long as those local-lock commands are not invoked. Alternatively, run GBrain inside WSL2/Linux or against a hosted GBrain MCP server.
+
 <a id="pglite-live-serve"></a>
 ### PGLite while `gbrain serve` runs (`pglite_busy` reason `live_serve`)
 

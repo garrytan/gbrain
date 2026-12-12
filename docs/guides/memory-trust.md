@@ -53,7 +53,16 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   a write-gate receipt and carries the flag "unconfirmed, agent-written" or
   its external label wherever it is read. External content is flagged too
   (`write_gate.external_mode` is `flag`; `write_gate.agent_mode` is `flag`).
-  `gbrain trust review` lists flagged items; confirming one clears its flag.
+  `gbrain trust review` lists flagged items; confirming one records
+  `user_confirmed` on the database row and clears its flag for unchanged syncs.
+  On a sync-managed page whose Markdown file still carries provenance keys that
+  lower its tier below owner level (such as `trust_tier: external_untrusted` or
+  `ingested_via: put_page`), editing and re-syncing that file derives the
+  write-gate tier from those frontmatter keys rather than the database
+  confirmation, which drops a `quarantine clear --force` override and can
+  re-flag the page; remove or update those frontmatter provenance keys in the
+  file (or use `gbrain trust allow` for matching source URIs) so future edits
+  stay unflagged.
 - **Flagged items still reach proactive context, labeled**
   (`trust.agent_activation` is `allow`).
 - **A restated private fact stays private.** When a remote `remember`, or

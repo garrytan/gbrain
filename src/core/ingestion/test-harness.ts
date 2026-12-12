@@ -22,10 +22,10 @@
  *     await harness.stop();
  *   });
  *
- * The harness deliberately does NOT spin up a PGLite brain — that's what
- * `gbrain ingest test --watch` is for (CLI-side ephemeral brain for the
- * full daemon-roundtrip iteration loop). The harness is for fast unit
- * tests against the source contract in isolation.
+ * The harness deliberately does NOT spin up a PGLite brain — it is for fast
+ * unit tests against the IngestionSource contract in isolation. Stock GBrain
+ * does not wire a `gbrain ingest` CLI command or production daemon runner yet
+ * (#8812).
  */
 
 import type {

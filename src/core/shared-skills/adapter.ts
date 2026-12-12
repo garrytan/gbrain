@@ -128,7 +128,10 @@ export function createSharedSkillsAdapter(options: SharedSkillsAdapterOptions) {
       receipt.desired_view = snapshot.view_token;
       const files = new Map<string, Uint8Array | string>();
       const references: Record<string, { revision: string; files: Record<string, string> }> = {};
-      const blocked = snapshot.blocked_skills.map(skill => ({ key: sharedSkillKey(skill), reason: 'requirements_changed' }));
+      const blocked = snapshot.blocked_skills.map(skill => ({
+        key: sharedSkillKey(skill),
+        reason: skill.block_reason === 'surface_unservable' ? 'surface_unservable' : 'requirements_changed',
+      }));
       let partiallyInstalled = false;
       let total = 0;
       for (const skill of snapshot.skills) {
@@ -200,12 +203,17 @@ export function createSharedSkillsAdapter(options: SharedSkillsAdapterOptions) {
         delete receipt.pending_files[path];
         save(receipt);
       }
+      const hasBlockingChanges = snapshot.status === 'requirements_changed' || blocked.some(entry => entry.reason !== 'surface_unservable');
+      const surfaceUnservableCount = blocked.filter(entry => entry.reason === 'surface_unservable').length;
       receipt.installed_view = snapshot.view_token;
       receipt.blocked_skills = blocked;
-      receipt.status = blocked.length ? 'requirements_changed' : receipt.freshness === 'session_refresh' ? 'restart_required' : 'advisory_refresh';
-      receipt.next_action = blocked.length ? 'Usable skills are installed. Review blocked skills’ source policy and missing requirements before attempting those skills.'
-        : receipt.native_registration === 'installed' ? `${adapter.reload} The owned native router is installed; native use remains unverified.`
-          : `Register or load the owned router at ${receipt.router_path} using this harness’s supported skill controls, then ${adapter.reload} Native registration and use are not verified.`;
+      receipt.status = hasBlockingChanges ? 'requirements_changed' : receipt.freshness === 'session_refresh' ? 'restart_required' : 'advisory_refresh';
+      const surfaceNote = !hasBlockingChanges && surfaceUnservableCount > 0
+        ? ` ${surfaceUnservableCount} skill(s) require host tools, local-only operations, or preconditions unavailable on this surface and stay blocked.`
+        : '';
+      receipt.next_action = hasBlockingChanges ? 'Usable skills are installed. Review blocked skills’ source policy and missing requirements before attempting those skills.'
+        : (receipt.native_registration === 'installed' ? `${adapter.reload} The owned native router is installed; native use remains unverified.`
+          : `Register or load the owned router at ${receipt.router_path} using this harness’s supported skill controls, then ${adapter.reload} Native registration and use are not verified.`) + surfaceNote;
       save(receipt);
       const ack = await options.call<MembershipSnapshot>('sync_brain_skills', { installation_id: receipt.installation_id, enrollment_epoch: receipt.enrollment_epoch,
         acknowledgment: { batch_token: snapshot.batch_token, view_token: snapshot.view_token, evidence: { stage: partiallyInstalled ? 'fetched' : 'installed', revisions: snapshot.skills.map(({ brain_id, source_id, source_incarnation, pack_id, name, revision }) => ({ brain_id, source_id, source_incarnation, pack_id, name, revision })) } } });

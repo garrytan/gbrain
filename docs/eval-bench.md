@@ -1325,11 +1325,13 @@ score for your brain. It answers the 10 committed questions in
 benchmark brain, with your search mode, reranker and model routes, and has
 three judges grade the answers. It uses the direct reader (`--reader-mode
 direct`, 512-token budget) with a probe-specific directness instruction
-(`PROBE_READER_SYSTEM_TEXT`) that leads with the factual answer without
-retrieval-session provenance preambles unless provenance is requested or the
-evidence is uncertain or conflicting, because the judges grade directness and
-the default notes reader's notes and reasoning would be graded as the answer
-(#6627). Standalone `gbrain eval longmemeval` runs keep the frozen baseline
+(`PROBE_READER_SYSTEM_TEXT`) that leads with only the factual answer asked for
+— omitting retrieval-session provenance preambles, superseded history, itemized
+lists, and scope disclaimers unless requested or genuinely uncertain — and
+passes each fixture's `question_date` to the batch judges so relative dates are
+evaluated against the question date rather than today's clock (#6627, #7501;
+`buildRow` and `eval cross-modal --batch` also forward `question_date` when a
+dataset row includes it). Standalone `gbrain eval longmemeval` runs keep the frozen baseline
 prompts and
 the notes default. A PASS says the retrieval-plus-answer
 pipeline and the judges work end to end tonight; it says nothing about the
