@@ -1623,6 +1623,114 @@ pub(crate) fn write_state(tx: &mut dyn KvWrite, input: &StateWrite, now: i64) ->
     Ok(input.changed + removed)
 }
 
+/// The checks `applyLinkTemporalRows` runs before its write: the transition text and CHECK values.
+pub(crate) fn check_temporal_rows(transitions: &[DerivedTransitionRow]) -> Result<()> {
+    for t in transitions {
+        check_no_nul("link_type", &t.link_type)?;
+        check_transition(&t.kind, &t.occurred_on, &t.date_precision, &t.producer)?;
+    }
+    Ok(())
+}
+
+/// The write of `applyLinkTemporalRows` (`applyTemporalEvidence` of link-temporal-apply.ts) inside the
+/// caller's write transaction, after `check_temporal_rows`.
+pub(crate) fn apply_temporal_rows(
+    tx: &mut dyn KvWrite,
+    input: &ApplyTemporalInput,
+    now: i64,
+) -> Result<ApplyTemporalResult> {
+    let page_id = input.page_id;
+    for row in &input.tense_rows {
+        let (Some(from), Some(to)) = (
+            read_page(&*tx, &row.from_source_id, &row.from_slug)?,
+            read_page(&*tx, &row.to_source_id, &row.to_slug)?,
+        ) else {
+            continue;
+        };
+        for mut link in out_links(&*tx, from.id)? {
+            let owned = link.origin_page_id == Some(page_id)
+                || (link.origin_page_id.is_none() && link.from_page_id == page_id);
+            if link.to_page_id == to.id
+                && link.link_type == row.link_type
+                && link.link_source.as_deref() == Some(row.link_source.as_str())
+                && owned
+                && link.assertion_tense != row.tense
+            {
+                link.assertion_tense = row.tense.clone();
+                put_link(tx, &link)?;
+            }
+        }
+    }
+    let mut doomed = Vec::new();
+    for (key, t) in transitions_of_origin(&*tx, page_id)? {
+        if t.origin_page_id == Some(page_id) && input.producers.contains(&t.producer) {
+            doomed.push(key);
+        }
+    }
+    for key in doomed {
+        tx.delete(&key)?;
+    }
+    let mut inserted = Vec::new();
+    // `origin_page_id REFERENCES pages(id)`: an inserted row needs its origin page to exist (in any deletion
+    // state), read once, when the first row reaches the insert.
+    let mut origin_exists = None;
+    for t in &input.transitions {
+        let (Some(from), Some(to)) = (
+            live_page(&*tx, &input.source_id, &t.from_slug)?,
+            live_page(&*tx, &input.source_id, &t.to_slug)?,
+        ) else {
+            continue;
+        };
+        let exists = match origin_exists {
+            Some(known) => known,
+            None => *origin_exists.insert(read_page_by_id(&*tx, page_id)?.is_some()),
+        };
+        if !exists {
+            return Err(crate::takes::fk_failed(
+                "link_transitions",
+                "link_transitions_origin_page_id_fkey",
+            ));
+        }
+        let record = TransitionRecord {
+            id: 0,
+            source_id: input.source_id.clone(),
+            from_page_id: from.id,
+            to_page_id: to.id,
+            link_type: t.link_type.clone(),
+            kind: t.kind.clone(),
+            occurred_on: t.occurred_on.clone(),
+            date_precision: t.date_precision.clone(),
+            producer: t.producer.clone(),
+            origin_page_id: Some(page_id),
+            line_hash: t.line_hash.clone(),
+            link_source: None,
+            created_at_us: now,
+        };
+        let key = record.key();
+        if insert_transition(tx, record)? {
+            inserted.push(key);
+        }
+    }
+    let mut live_targets = Vec::new();
+    for slug in input.explicit_targets.iter().collect::<BTreeSet<_>>() {
+        if live_page(&*tx, &input.source_id, slug)?.is_some() {
+            live_targets.push(slug.clone());
+        }
+    }
+    // The keyed lookup of this statement's own new transitions is written when the statement
+    // ends (`keyed_index.rs`), so the rows inserted above are added here; a row it deleted
+    // reads back as gone.
+    let mut keys_after = keys_for_origin(&*tx, page_id, &input.link_types)?;
+    keys_after.extend(inserted.iter().cloned());
+    keys_after.sort();
+    keys_after.dedup();
+    Ok(ApplyTemporalResult {
+        inserted,
+        live_targets,
+        keys_after,
+    })
+}
+
 impl Store {
     /// `readLinkRelationshipEvidence`: the assertions, transitions and state rows of the keys.
     pub fn read_link_relationship_evidence(
@@ -1861,103 +1969,9 @@ impl Store {
         &self,
         input: &ApplyTemporalInput,
     ) -> Result<ApplyTemporalResult> {
-        for t in &input.transitions {
-            check_no_nul("link_type", &t.link_type)?;
-            check_transition(&t.kind, &t.occurred_on, &t.date_precision, &t.producer)?;
-        }
+        check_temporal_rows(&input.transitions)?;
         let now = self.env.now_micros();
-        let page_id = input.page_id;
-        self.write(|tx| {
-            for row in &input.tense_rows {
-                let (Some(from), Some(to)) = (
-                    read_page(&*tx, &row.from_source_id, &row.from_slug)?,
-                    read_page(&*tx, &row.to_source_id, &row.to_slug)?,
-                ) else {
-                    continue;
-                };
-                for mut link in out_links(&*tx, from.id)? {
-                    let owned = link.origin_page_id == Some(page_id)
-                        || (link.origin_page_id.is_none() && link.from_page_id == page_id);
-                    if link.to_page_id == to.id
-                        && link.link_type == row.link_type
-                        && link.link_source.as_deref() == Some(row.link_source.as_str())
-                        && owned
-                        && link.assertion_tense != row.tense
-                    {
-                        link.assertion_tense = row.tense.clone();
-                        put_link(tx, &link)?;
-                    }
-                }
-            }
-            let mut doomed = Vec::new();
-            for (key, t) in transitions_of_origin(&*tx, page_id)? {
-                if t.origin_page_id == Some(page_id) && input.producers.contains(&t.producer) {
-                    doomed.push(key);
-                }
-            }
-            for key in doomed {
-                tx.delete(&key)?;
-            }
-            let mut inserted = Vec::new();
-            // `origin_page_id REFERENCES pages(id)`: an inserted row needs its origin page to exist (in any deletion
-            // state), read once, when the first row reaches the insert.
-            let mut origin_exists = None;
-            for t in &input.transitions {
-                let (Some(from), Some(to)) = (
-                    live_page(&*tx, &input.source_id, &t.from_slug)?,
-                    live_page(&*tx, &input.source_id, &t.to_slug)?,
-                ) else {
-                    continue;
-                };
-                let exists = match origin_exists {
-                    Some(known) => known,
-                    None => *origin_exists.insert(read_page_by_id(&*tx, page_id)?.is_some()),
-                };
-                if !exists {
-                    return Err(crate::takes::fk_failed(
-                        "link_transitions",
-                        "link_transitions_origin_page_id_fkey",
-                    ));
-                }
-                let record = TransitionRecord {
-                    id: 0,
-                    source_id: input.source_id.clone(),
-                    from_page_id: from.id,
-                    to_page_id: to.id,
-                    link_type: t.link_type.clone(),
-                    kind: t.kind.clone(),
-                    occurred_on: t.occurred_on.clone(),
-                    date_precision: t.date_precision.clone(),
-                    producer: t.producer.clone(),
-                    origin_page_id: Some(page_id),
-                    line_hash: t.line_hash.clone(),
-                    link_source: None,
-                    created_at_us: now,
-                };
-                let key = record.key();
-                if insert_transition(tx, record)? {
-                    inserted.push(key);
-                }
-            }
-            let mut live_targets = Vec::new();
-            for slug in input.explicit_targets.iter().collect::<BTreeSet<_>>() {
-                if live_page(&*tx, &input.source_id, slug)?.is_some() {
-                    live_targets.push(slug.clone());
-                }
-            }
-            // The keyed lookup of this statement's own new transitions is written when the statement
-            // ends (`keyed_index.rs`), so the rows inserted above are added here; a row it deleted
-            // reads back as gone.
-            let mut keys_after = keys_for_origin(&*tx, page_id, &input.link_types)?;
-            keys_after.extend(inserted.iter().cloned());
-            keys_after.sort();
-            keys_after.dedup();
-            Ok(ApplyTemporalResult {
-                inserted,
-                live_targets,
-                keys_after,
-            })
-        })
+        self.write(|tx| apply_temporal_rows(tx, input, now))
     }
 
     /// `writeManualLinkTransitions`: manual dated statements for one relationship. Returns the

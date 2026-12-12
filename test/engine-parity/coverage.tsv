@@ -946,7 +946,7 @@ readPageHiddenFromCaller	page_guards_direct	yes	5	no	yes	yes	serves
 isFactWithdrawn	withdrawal_match_direct	yes	2	no	yes	yes	serves
 readPrivateOnlySlugs	private_only_slugs_direct	yes	2	no	yes	yes	serves
 continueDerivationSweep	derivation_sweep_direct	yes	2	no	yes	yes	serves
-listWantedPages	wanted_pages_direct	yes	6	no	yes	yes	serves
+listWantedPages	wanted_pages_direct	yes	9	no	yes	yes	serves
 relationExists	relation_probe_direct	yes	6	no	yes	yes	serves
 probeIdleWork	idle_probe_direct	yes	1	no	yes	yes	serves
 stampEffectClaim	effect_claim_stamp_direct	yes	6	no	yes	yes	serves
@@ -1444,9 +1444,9 @@ slugsEndingIn	search_reads	yes	2	no	yes	yes	serves
 generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
-upsertChunks	chunks	yes	30	yes	yes	yes	serves
-sealChunks	chunks	yes	45	no	yes	yes	serves
-getChunks	chunks	yes	36	yes	yes	yes	serves
+upsertChunks	chunks	yes	31	yes	yes	yes	serves
+sealChunks	chunks	yes	46	no	yes	yes	serves
+getChunks	chunks	yes	37	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
 countStaleChunks	chunks	yes	7	no	yes	yes	serves
@@ -1494,8 +1494,8 @@ readExtractReceiptSeal	extraction	yes	1	no	yes	yes	serves
 upsertExtractRollupDay	extraction	yes	2	no	yes	yes	serves
 addLink	links	yes	44	yes	yes	yes	serves
 addLinksBatch	links	yes	6	yes	yes	yes	serves
-replaceDerivedLinks	links	yes	8	no	yes	yes	serves
-replaceDerivedLinksBatch	links	yes	7	no	yes	yes	serves
+replaceDerivedLinks	links	yes	16	no	yes	yes	serves
+replaceDerivedLinksBatch	links	yes	9	no	yes	yes	serves
 removeLink	links	yes	3	no	yes	yes	serves
 removeLinksByPagesAndSource	links	yes	3	yes	yes	yes	serves
 getLinks	links	yes	18	yes	yes	yes	serves

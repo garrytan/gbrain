@@ -79,7 +79,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/chunk-queries.ts", "9c1cb3639e394c9cd0ac2e68e4927ae829bf23d997063e7c891d2cf610a75a4c"],
 
-  ["store-members/chunks.ts", "6c3f11ae1dd080b04a2a7024f253df61217d59d73e857a956fd64826ab739f85"],
+  ["store-members/chunks.ts", "0d41035d6f4760a74ad4d75248d2260ca7d338b89106c6470d2d81bb51aff27c"],
 
   ["store-members/cli-entities.ts", "423bf8ca750415f1dacef10fc590cabc63dbac80bdd39b49b63ebd13185658c9"],
 
@@ -211,13 +211,13 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/link-evidence.ts", "8f4bcd8ce422bed63f67fd84625b6b19aa06ebed734758ff225f7c1160b05d1d"],
 
-  ["store-members/link-queries.ts", "e21ac8bf974ce5c897ea19671e1b6d25224109e9549cde7a9393dc5b5a60ed0c"],
+  ["store-members/link-queries.ts", "9722cf753f4b20f4c2c33f3ff91e83643dfe864d68a00746be38b9bb9d735670"],
 
   ["store-members/link-temporal-producers6a.ts", "0034670cf1f1d114dc20db13c100e2d64f53e44a3c21d1b5634af2888acd9740"],
 
   ["store-members/link-temporal.ts", "f43bf08f8d893578350f7be6203dd1943a4a6317fb22f47dfd2dd4c7dfd4fdeb"],
 
-  ["store-members/links.ts", "3dca6645fe58b2e5ce72683223e6dad4904e38fa54e052eb029f8a1cd3e6a241"],
+  ["store-members/links.ts", "1289e4be178b5b3ab6fd3bcde84cbcce25e5e4abde2faa8db009b7ad706d719f"],
 
   ["store-members/list-reads.ts", "77038b1e530cfc873023ad02e2f3086250d53a85ee62fb9e451beb21166261e4"],
 

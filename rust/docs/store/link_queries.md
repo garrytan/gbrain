@@ -207,7 +207,14 @@ alone unless the statement also applies `pageReadFilter(.., live)`.
 - Link temporal state is served by the link_temporal family ([link_temporal.md](link_temporal.md)): a derived-link
   publication takes `snapshot`, `lineGrammar`, `wanted` and `temporalBody`. The link write, wanted rows, temporal
   evidence and relationship state share one transaction, including every origin in a batch. Relation semantics are
-  primed before publication unless `semanticsPrimed` is true for every item.
+  primed before publication unless `semanticsPrimed` is true for every item. The TypeScript member checks the
+  line-grammar generation once (`DerivedLinkSettingsChangedError`), reads each origin (or takes the caller's
+  `snapshot`) and computes its temporal rows (`temporalRowsFor` of link-temporal-apply.ts); the store writes the
+  wanted rows after the origin checks (a name row with no `readAt` is `wanted_read_at`; a foreign target whose source
+  is not registered is dropped), then the links, then the temporal rows (`apply_temporal_rows`), and refreshes every
+  relationship key the origin touched once. With a caller `snapshot`, the store checks the revision against the live
+  origin, not the snapshot: the two differ only when the caller wrote the origin after reading it in the same
+  transaction. `lockTimeoutMs` still refuses.
 - `lockPageKeys` is not needed: the store's write transaction is serial.
 - `PageSourceMissingError` and the `REVISION_BACKFILL_PENDING` path do not occur: every store page has a source and a
   revision.

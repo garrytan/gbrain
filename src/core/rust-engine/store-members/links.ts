@@ -1,7 +1,7 @@
 /** Link members (BrainEngine addLink, addLinksBatch, removeLink, getLinks, getBacklinks). */
 import { relationshipRefreshContext } from '../relationship-refresh.ts';
 import type { LinkBatchInput } from '../../engine.ts';
-import type { LinkReadScope } from '../../link-validity.ts';
+import { annotateTemporalRow, type LinkReadScope } from '../../link-validity.ts';
 import type { Link } from '../../types.ts';
 import { storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
@@ -44,22 +44,30 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
  * to both endpoints and the origin page (engine-sql/links.ts `privatePagesFilterForCaller` on `f` and `t`,
  * `privateLinkOriginFilterForCaller` on `l`, all the same page policy). A caller whose policy is wider than the
  * store's refuses (private-provenance.ts). `requireSafeChunks` and `takesHoldersAllowList` (readPolicyOpts) are never
- * read by the link SQL, so they change nothing here either. The keyset page and the temporal policy still refuse.
+ * read by the link SQL, so they change nothing here either. A temporal read returns each row's relationship columns
+ * (`temporalLinkJoinSql` under the read's page policy), annotated here as `finishTemporal` of engine-sql/links.ts does.
+ * The keyset page still refuses.
  */
 async function linkScope(brain: StoreBrain, member: 'getLinks' | 'getBacklinks', opts: LinkReadScope | undefined): Promise<Record<string, unknown>> {
-  const scope = takeOptions(member, opts, ['sourceId', 'sourceIds'], ['excludePrivate', 'requireSafeChunks', 'takesHoldersAllowList']);
+  const scope = takeOptions(member, opts, ['sourceId', 'sourceIds', 'temporal'], ['excludePrivate', 'requireSafeChunks', 'takesHoldersAllowList']);
   const excludePrivate = await storePagePolicy(brain, member, opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
   return { ...scope, ...(excludePrivate ? { excludePrivate } : {}) };
+}
+
+/** `finishTemporal` of engine-sql/links.ts: a temporal read annotates each row with its relationship status at `asOf`. */
+function finishTemporal(rows: Link[], opts: LinkReadScope | undefined): Link[] {
+  const t = opts?.temporal;
+  return t ? rows.map(row => annotateTemporalRow(row, t.asOf)) : rows;
 }
 
 export const getLinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = async (brain, slug, opts) => {
   const scope = await linkScope(brain, 'getLinks', opts);
   await refuseUnmodelledLineage(brain, 'getLinks', scope.excludePrivate as StorePrivacyPolicy | undefined, { slug });
-  return storeCall({ member: 'getLinks', slug }, () => brain.getLinks(slug, scope));
+  return finishTemporal(await storeCall({ member: 'getLinks', slug }, () => brain.getLinks(slug, scope)), opts);
 };
 
 export const getBacklinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = async (brain, slug, opts) => {
   const scope = await linkScope(brain, 'getBacklinks', opts);
   await refuseUnmodelledLineage(brain, 'getBacklinks', scope.excludePrivate as StorePrivacyPolicy | undefined, { slug });
-  return storeCall({ member: 'getBacklinks', slug }, () => brain.getBacklinks(slug, scope));
+  return finishTemporal(await storeCall({ member: 'getBacklinks', slug }, () => brain.getBacklinks(slug, scope)), opts);
 };
