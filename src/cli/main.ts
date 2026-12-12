@@ -1850,8 +1850,8 @@ function thinRefusalSubcommand(command: string): string[] {
 const ENGINE_CONNECT_HOOKS: EngineConnectHooks = { SELECTED_CONFIG_BY_ENGINE, completeStartup: completeEngineStartup };
 /** Dispatcher-owned pieces the command modules under src/cli/commands/ receive (see CliDispatchContext). */
 const CLI_DISPATCH_CONTEXT: CliDispatchContext = {
-  connectEngine,
-  completeStartup: completeEngineStartup,
+  connectEngine, completeStartup: completeEngineStartup,
+  hydrateDbPlaneConfig: async (engine) => { const cfg = SELECTED_CONFIG_BY_ENGINE.get(engine); if (cfg && !MOUNT_ENGINES.has(engine)) await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, cfg, MERGED_CONFIG_BY_ENGINE); },
   dbMarkerBrainId,
   SELECTED_CONFIG_BY_ENGINE,
   cliModuleUrl: new URL('../cli.ts', import.meta.url).href,
@@ -2785,7 +2785,7 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
   // #5628: drop this host's markers of a retired managed epoch before any filesystem guard check. A one-shot read runs no guard check.
   if (!opts.oneShotRead) try { await (await import('../core/persistence/deactivation.ts')).cleanupRetiredManagedMarkers(engine); } catch { /* status reports pending markers */ }
 
-  await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, config, MERGED_CONFIG_BY_ENGINE);
+  await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, config, MERGED_CONFIG_BY_ENGINE, { allowInvalidModels: dispatchedCommand === 'config' || dispatchedCommand === 'models' || dispatchedCommand === 'doctor' });
 
   // The one-time behavior-change disclosure on the CLI channel (stderr). `serve`
   // delivers it per MCP channel; `doctor` reads it without marking it shown.
