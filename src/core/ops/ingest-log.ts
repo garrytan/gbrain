@@ -8,7 +8,8 @@
 
 import type { Operation } from './contract.ts';
 import { clampSearchLimit } from '../engine.ts';
-import { linkReadScopeOpts } from './context.ts';
+import { federatedSearchScope, linkReadScopeOpts } from './context.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { remotePageAccess } from '../persistence/page-visibility.ts';
 
 /** Row kinds whose source_ref and summary name one page while pages_updated stays empty. */
@@ -68,16 +69,19 @@ const get_ingest_log: Operation = {
   handler: async (ctx, p) => {
     // Source-scope the log for remote callers (scalar grant → single-element
     // array; federated grant → the granted array — linkReadScopeOpts collapse
-    // rule). Trusted local callers (remote === false) keep the whole-brain
+    // rule). A local `--as <member>` preview scopes as the member's own key
+    // does (federatedSearchScope: the member's readable sources, never another
+    // member's personal source). The trusted local caller keeps the whole-brain
     // view, matching every other read op's local posture. Ingest summaries
-    // can carry another source's private context, so an unscoped remote read
-    // is a cross-source leak.
-    const scope = ctx.remote !== false ? linkReadScopeOpts(ctx) : {};
+    // can carry another source's private context, so an unscoped read by a
+    // member is a cross-source leak.
+    const restricted = appliesHiddenCitationPolicy(ctx);
+    const scope = !restricted ? {} : ctx.remote === false ? federatedSearchScope(ctx) : linkReadScopeOpts(ctx);
     const rows = await ctx.engine.getIngestLog({
       limit: clampSearchLimit(p.limit as number | undefined, 20, 50),
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),
     });
-    if (ctx.remote === false) return rows;
+    if (!restricted) return rows;
     // GBRA-431: a remote reader sees a row only when every page it names is a live page the reader can read (its
     // summary may describe any of them), with no host filesystem path (a sync row's source_ref names the checkout).
     // A row that names its page in source_ref alone is checked on that page; one whose ref names a page the reader
