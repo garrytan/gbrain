@@ -24,6 +24,8 @@ import { temporalLinkTypes } from '../../link-validity.ts';
 import { readsAsRemoteCaller } from '../../search/private-visibility.ts';
 import { BACKFILL_BATCH_SIZE, BACKFILL_RANGE, type VectorBackfillOpts } from '../../search-vector-backfill.ts';
 import { checkpointKey } from '../../backfill-base.ts';
+import { sanitizeRemoteBody } from '../../remote-body.ts';
+import type { RustEngine } from '../../rust-engine.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { coverageScope } from './coverage-scope.ts';
@@ -202,8 +204,9 @@ export const replaceSearchVectorTriggerFunction: StoreMember<[target: 'pages' | 
   storeLanguage('replaceSearchVectorTriggerFunction', lang);
 };
 
-export const backfillSearchVectors: StoreMember<[target: 'pages' | 'chunks', opts: Pick<VectorBackfillOpts, 'lang' | 'checkpoint' | 'range' | 'tick'>], number> =
-  async (brain, target, opts) => {
+type BackfillPage = { id: number; slug: string; sourceId: string; timeline: string | null; knowledgeRevision: string; withdrawn: boolean };
+
+export const backfillSearchVectors = async function backfillSearchVectors(this: RustEngine, brain: StoreBrain, target: 'pages' | 'chunks', opts: Pick<VectorBackfillOpts, 'lang' | 'checkpoint' | 'range' | 'tick'>): Promise<number> {
     storeLanguage('backfillSearchVectors', opts.lang);
     // A window that does not move the cursor (range 0) would never end, and a fraction or a non-number names no id window.
     const range = opts.range ?? BACKFILL_RANGE;
@@ -220,7 +223,20 @@ export const backfillSearchVectors: StoreMember<[target: 'pages' | 'chunks', opt
     for (;;) {
       const end = cursor + range;
       // SQL compares `id > cursor AND id <= end` as numbers, and ids are whole, so a fractional saved cursor (0.5) selects the same ids as its floor.
-      const batch: { hi: number; n: number; last: number } = await storeCall({ member: 'backfillSearchVectors' }, () => brain.searchVectorBackfillBatch(target, Math.floor(cursor), Math.floor(end)));
+      const batch: { hi: number; n: number; last: number; pages?: BackfillPage[] } = await storeCall({ member: 'backfillSearchVectors' }, () => brain.searchVectorBackfillBatch(target, Math.floor(cursor), Math.floor(end)));
+      // The page vector's timeline is the seal's: sanitizeRemoteBody (TypeScript only) of the timeline, a withdrawn or purged
+      // page's read through its snapshot overlay. The store keeps it under the page's seal and drops it on any later write.
+      const rows: { id: number; revision: string; timeline: string }[] = [];
+      for (const page of batch.pages ?? []) {
+        let timeline = page.timeline ?? '';
+        if (page.withdrawn) {
+          const snapshot = await this.readPageSnapshot(page.slug, { sourceId: page.sourceId, includeDeleted: true });
+          if (!snapshot) continue;
+          timeline = snapshot.page.timeline ?? '';
+        }
+        rows.push({ id: page.id, revision: page.knowledgeRevision, timeline: sanitizeRemoteBody(timeline) });
+      }
+      if (rows.length > 0) await storeCall({ member: 'backfillSearchVectors' }, () => brain.recordSearchTimelines(rows));
       hi ??= batch.hi;
       total += batch.n;
       if (batch.n > 0) opts.tick?.(batch.n);
