@@ -1,5 +1,5 @@
 import type { PrivateOnlySlugScope } from '../../engine-sql/page-visibility.ts';
-import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, WantedPageRow } from '../../engine-sql/cli-reads-ops.ts';
+import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, ExtractionPendingRow, WantedPageRow } from '../../engine-sql/cli-reads-ops.ts';
 import type { ExactScanOpts, ExactBatchRow } from '../../search/exact-scan.ts';
 import { takeOptions } from './common.ts';
 import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
@@ -47,6 +47,21 @@ export const listWantedPages: StoreMember<[opts: WantedPagesOptions], { total: n
   await refuseUnmodelledLineage(brain, 'listWantedPages', excludePrivate ?? undefined);
   return storeCall({ member: 'listWantedPages' }, () => brain.listWantedPages({ ...query, excludePrivate }));
 };
+
+/**
+ * The unverified auto-extracted pages, newest first. `excludePrivate` sends the caller's page policy, as the SQL
+ * statement adds `privatePagesFilterForCaller`; an explicit empty `sourceIds` names no source and reads no page.
+ */
+export const listExtractionPendingPages: StoreMember<[opts: { sourceIds?: string[]; sourceId?: string; excludePrivate?: boolean; limit: number; offset: number }], ExtractionPendingRow[]> =
+  async (brain, opts) => {
+    const taken = takeOptions('listExtractionPendingPages', opts, ['sourceIds', 'sourceId', 'excludePrivate', 'limit', 'offset']);
+    const excludePrivate = await storePagePolicy(brain, 'listExtractionPendingPages', taken.excludePrivate, { callerReaders: true });
+    await refuseUnmodelledLineage(brain, 'listExtractionPendingPages', excludePrivate);
+    if (Array.isArray(taken.sourceIds) && taken.sourceIds.length === 0) return [];
+    return storeCall({ member: 'listExtractionPendingPages' }, () => brain.listExtractionPendingPages({
+      sourceIds: taken.sourceIds, sourceId: taken.sourceId, limit: taken.limit, offset: taken.offset, excludePrivate: excludePrivate ?? null,
+    })) as Promise<ExtractionPendingRow[]>;
+  };
 
 export const readPrivateOnlySlugs: StoreMember<[slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }], string[]> =
   async (brain, slugs, scope, opts) => {

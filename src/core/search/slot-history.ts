@@ -23,7 +23,6 @@
  * (deriveSlotEnds) group every key of one entity as that entity.
  */
 import type { BrainEngine } from '../engine.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { PageReadScope } from '../types.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
@@ -1304,7 +1303,6 @@ export async function readSlotHistory(
  * readable unslotted conversation transitions on the same entity (plus shown cross-entity mentions for scoped lead/vendor).
  */
 export async function slotWindows(engine: BrainEngine, scope: FactPoolScope, readScope: PageReadScope, facts: readonly FactCandidate[], known: EntityKeys | null): Promise<Map<number, Date>> {
-  if (lacksRawSql(engine)) return new Map();
   const slotted = facts.filter(f => f.entity_slug && f.dimension && f.value_hash && isSlotDimension(f.dimension));
   if (!slotted.length) return new Map();
   const entities = [...new Map(slotted.map(f => [f.source_id + '\u0000' + f.entity_slug, f])).values()];

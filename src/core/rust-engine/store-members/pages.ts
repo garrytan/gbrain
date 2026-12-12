@@ -85,8 +85,8 @@ async function refuseLegacyOriginScope(brain: StoreBrain, sourceId: string): Pro
   if (scope?.scope) refuseMember('putPage', 'source_path in a source-root source below its repository root');
 }
 
-export const deletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], void> = async (brain, slug, opts) => {
-  await storeCall({ member: 'deletePage', slug }, () => brain.deletePage(slug, takeOptions('deletePage', opts, ['sourceId'])));
+export const deletePage: StoreMember<[slug: string, opts?: { sourceId?: string; ifUnchanged?: { revision: string | null; contentHash: string | null } }], void> = async (brain, slug, opts) => {
+  await storeCall({ member: 'deletePage', slug }, () => brain.deletePage(slug, takeOptions('deletePage', opts, ['sourceId', 'ifUnchanged'])));
 };
 
 export const softDeletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], { slug: string } | null> = (brain, slug, opts) =>

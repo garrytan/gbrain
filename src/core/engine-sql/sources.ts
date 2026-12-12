@@ -16,6 +16,7 @@ import { renderFragment } from './fragment.ts';
 import { ANY_OWNER_ONLY_SQL, OWNER_ONLY_LINEAGE_PRESENT_SQL } from '../access/owner-only.ts';
 import { scrubCapturedSource } from '../persistence/capture-scrub.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
+import { remoteReadFloorSql } from '../search/private-visibility.ts';
 
 function parseSourceConfig(raw: unknown): Record<string, unknown> {
   if (typeof raw === 'string') {
@@ -205,12 +206,29 @@ export async function countDefaultSourceSplit(exec: RawQuery): Promise<DefaultSo
 }
 
 /**
- * Sets the source's last sync time to the database clock (`now()`): the stamp a clean `gbrain import` of a folder
- * source makes (#1691). Returns whether a source was stamped; an unknown source changes nothing. One statement: the
- * sync paths that also stamp an incarnation or newest_content_at keep their own writes until they move here.
+ * `markSourceSynced` options. `incarnation` stamps only while the source is still that incarnation (a managed sync
+ * run's guard). `newestContentAt` (a timestamptz text) also sets `newest_content_at`; null keeps the stored value
+ * (`COALESCE`), as a connector run that saw nothing newer does.
  */
-export async function markSourceSynced(exec: SqlExecutor, sourceId: string): Promise<boolean> {
-  const rows = await exec.executeRaw<{ id: string }>('UPDATE sources SET last_sync_at = now() WHERE id = $1 RETURNING id', [sourceId]);
+export interface SourceSyncStampOptions { incarnation?: string; newestContentAt?: string | null }
+
+/**
+ * Sets the source's last sync time to the database clock (`now()`): the stamp a clean `gbrain import` of a folder
+ * source makes (#1691) and a connector's clean run. With `incarnation`, only a source still of that incarnation is
+ * stamped. Returns whether a source was stamped; an unknown source (or another incarnation) changes nothing.
+ */
+export async function markSourceSynced(exec: SqlExecutor, sourceId: string, opts: SourceSyncStampOptions = {}): Promise<boolean> {
+  const newest = opts.newestContentAt;
+  let rows: Array<{ id: string }>;
+  if (newest === undefined) {
+    rows = opts.incarnation === undefined
+      ? await exec.executeRaw<{ id: string }>('UPDATE sources SET last_sync_at = now() WHERE id = $1 RETURNING id', [sourceId])
+      : await exec.executeRaw<{ id: string }>('UPDATE sources SET last_sync_at = now() WHERE id = $1 AND incarnation = $2::uuid RETURNING id', [sourceId, opts.incarnation]);
+  } else {
+    rows = opts.incarnation === undefined
+      ? await exec.executeRaw<{ id: string }>('UPDATE sources SET last_sync_at = now(), newest_content_at = COALESCE($2::timestamptz, newest_content_at) WHERE id = $1 RETURNING id', [sourceId, newest])
+      : await exec.executeRaw<{ id: string }>('UPDATE sources SET last_sync_at = now(), newest_content_at = COALESCE($3::timestamptz, newest_content_at) WHERE id = $1 AND incarnation = $2::uuid RETURNING id', [sourceId, opts.incarnation, newest]);
+  }
   return rows.length > 0;
 }
 
@@ -509,4 +527,101 @@ export async function listQuarantinedSlugs(exec: LegacyUnscopedRead, sourceId: s
   const { rows } = await exec.run<{ slug: string }>(
     sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND NOT ${trustedSql(quarantineFilterFragment('pages'))}`);
   return rows.map(row => row.slug);
+}
+
+/** The 0-change sync heartbeat statement (src/core/sync-upstream.ts), verbatim. */
+export const SOURCE_SYNC_HEARTBEAT_SQL = 'UPDATE sources SET last_sync_at = now() WHERE id = $1';
+
+/**
+ * The 0-change sync heartbeat: stamps `last_sync_at` with the database clock and leaves `last_commit` alone, so doctor's
+ * sync freshness sees a quiet source as synced. An unknown source changes nothing.
+ */
+export async function writeSourceSyncHeartbeat(exec: SqlExecutor, sourceId: string): Promise<void> {
+  await exec.executeRaw(SOURCE_SYNC_HEARTBEAT_SQL, [sourceId]);
+}
+
+/** `default` when it exists, else the lowest id in byte order, else null (doctor origin_twins). Unscoped on master. */
+export async function readFirstSourceId(exec: LegacyUnscopedRead): Promise<string | null> {
+  const [row] = await exec.executeRaw<{ id: string }>(`SELECT id FROM sources ORDER BY (id = 'default') DESC, id LIMIT 1`);
+  return row?.id ?? null;
+}
+
+/** A source id and its local path (`listSourcePathRows`). */
+export interface SourcePathRow { id: string; local_path: string }
+
+/** Every source with a local path, archived ones included, as `{ id, local_path }`, in no particular order: the other
+ * sources' directories `sources add` checks an API-backed kind's --dir against (sources-ops.ts insertApiSource). */
+export async function listSourcePathRows(exec: LegacyUnscopedRead): Promise<SourcePathRow[]> {
+  return exec.executeRaw<SourcePathRow>('SELECT id,local_path FROM sources WHERE local_path IS NOT NULL');
+}
+
+/** The live (not archived) source a plain-directory sync reads (`plainDirectorySyncRoot`). */
+export interface PlainSyncSourceRow { local_path: string | null; last_commit: string | null; config: { kind?: unknown } | null }
+
+/** The registered path, last commit and config of a source that is not archived, or null. */
+export async function readPlainSyncSource(exec: LegacyUnscopedRead, sourceId: string): Promise<PlainSyncSourceRow | null> {
+  const [row] = await exec.executeRaw<PlainSyncSourceRow>('SELECT local_path,last_commit,config FROM sources WHERE id=$1 AND NOT archived', [sourceId]);
+  return row ?? null;
+}
+
+/**
+ * Adds one to the source's purge epoch and returns the new value as stored, or null for an unknown source: the bump a
+ * fact, page or replayed purge makes in its transaction, so a request prepared under the old epoch is refused
+ * (belief/purge.ts `bumpPurgeEpoch`) and a cached sync reason scan is not reused (reason-trailers.ts).
+ */
+export async function advanceSourcePurgeEpoch(exec: SqlExecutor, sourceId: string): Promise<string | number | null> {
+  const [row] = await exec.executeRaw<{ purge_epoch: string | number }>('UPDATE sources SET purge_epoch = purge_epoch + 1 WHERE id = $1 RETURNING purge_epoch', [sourceId]);
+  return row?.purge_epoch ?? null;
+}
+
+/** A live page with a file origin (`listSourcePathPages`). */
+export interface SourcePathPageRow { slug: string; source_path: string }
+
+/** The live pages of one source that have a `source_path`, in no set order: the pages a full sync reconciles (sync/full.ts). */
+export async function listSourcePathPages(exec: LegacyUnscopedRead, sourceId: string): Promise<SourcePathPageRow[]> {
+  return exec.executeRaw<SourcePathPageRow>(
+    `SELECT slug, source_path FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`,
+    [sourceId],
+  );
+}
+
+/** What `readSourcesNotReadable` counts (sources-not-readable.ts): world facts too (recall, query), and the remote read floor. */
+export interface SourcesNotReadableOpts { facts: boolean; excludePrivate: boolean }
+
+/**
+ * Whether an unscoped remote read over `readable` reads nothing while other sources hold pages: no live, unquarantined
+ * page in `readable` (with `facts`, no active world fact either) and such a page in some other source that is not
+ * archived. `excludePrivate` adds the remote read floor (`remoteReadFloorSql('p')`) for the caller in context to both
+ * sides. Unscoped on master.
+ */
+export async function readSourcesNotReadable(exec: LegacyUnscopedRead, readable: readonly string[], opts: SourcesNotReadableOpts): Promise<boolean> {
+  const ids = [...readable];
+  const visible = opts.excludePrivate
+    ? sqlFragment` AND ${trustedSql(quarantineFilterFragment('p'))} AND ${trustedSql(remoteReadFloorSql('p'))}`
+    : sqlFragment` AND ${trustedSql(quarantineFilterFragment('p'))}`;
+  const facts = opts.facts
+    ? sqlFragment` OR EXISTS (SELECT 1 FROM facts WHERE source_id = ANY(${ids}::text[]) AND visibility = 'world'
+                       AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))`
+    : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT CASE WHEN EXISTS (SELECT 1 FROM pages p WHERE p.source_id = ANY(${ids}::text[]) AND p.deleted_at IS NULL${visible})${facts} THEN false
+                   ELSE EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id
+                                 WHERE p.deleted_at IS NULL AND s.archived IS NOT TRUE AND NOT (p.source_id = ANY(${ids}::text[]))${visible})
+              END AS refuse`);
+  const [row] = await exec.executeRaw<{ refuse: boolean }>(text, params);
+  return row?.refuse === true;
+}
+
+/** A live page a rename's identity check compares (`readRenameIdentityRows`). */
+export interface RenameIdentityRow { slug: string; source_path: string | null; title: string | null }
+
+/**
+ * The live pages of one source whose source_path is in `paths` or whose slug is in `slugs`, in no set order
+ * (sync-rename-identity.ts). A value the database cannot encode throws the driver's error (22021/22P05), which the
+ * caller retries path by path.
+ */
+export async function readRenameIdentityRows(exec: LegacyUnscopedRead, sourceId: string, paths: readonly string[], slugs: readonly string[]): Promise<RenameIdentityRow[]> {
+  return exec.executeRaw<RenameIdentityRow>(
+    `SELECT slug, source_path, title FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND (source_path = ANY($2::text[]) OR slug = ANY($3::text[]))`,
+    [sourceId, [...paths], [...slugs]],
+  );
 }

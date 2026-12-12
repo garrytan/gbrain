@@ -6,6 +6,8 @@ import type * as DoctorPersistenceSql from '../engine-sql/doctor-persistence.ts'
 import type { CandidateRecord } from '../fence-repair/census-store.ts';
 import type { DerivedOriginPark } from '../persistence/derived-origin-hold.ts';
 import type * as FenceCensusSql from '../engine-sql/fence-census.ts';
+import type * as AtomBacklogSql from '../engine-sql/atom-backlog.ts';
+import type { ExtractKindRollupRow } from '../engine-sql/doctor-derived.ts';
 import type { FileFinding, PageFinding, ScanRecord } from '../fence-repair/census-store.ts';
 
 export interface DoctorMembers {
@@ -38,4 +40,8 @@ export interface DoctorMembers {
   upsertFenceCandidatePart(op: string, fingerprint: string, ids: { sourceId: string; incarnation: string; key: string }, part: 'page' | 'file', finding: PageFinding | FileFinding): Promise<void>;
   clearFenceCandidateParts(op: string, fingerprints: readonly string[], part: 'page' | 'file'): Promise<void>;
   readFenceTrendRecords(op: string, sourceIds: readonly string[], fromDay: string): Promise<FenceCensusSql.FenceTrendRecord[]>;
+  /** `extract --explain <kind>`: that kind's 7-day extract rollup aggregate (null columns when it has none). */
+  readExtractKindRollup7d(kind: string): Promise<ExtractKindRollupRow | null>;
+  /** Pages awaiting atom extraction (no atom of their current content yet, no held or tombstoned disposition) in the query's source scope; `opts.signal` cancels the count on the SQL engines. */
+  countAtomExtractionBacklog(query: AtomBacklogSql.AtomBacklogQuery, opts?: { signal?: AbortSignal }): Promise<number>;
 }

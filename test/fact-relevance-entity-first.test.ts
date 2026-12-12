@@ -17,17 +17,20 @@ import {
 } from '../src/core/search/fact-relevance.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { valueHash } from '../src/core/chronicle/ontology.ts';
+import * as factsRecall from '../src/core/engine-sql/facts-recall.ts';
 
 function spyEngine(engine: PGLiteEngine): { proxy: PGLiteEngine; queries: Array<{ sql: string; params: unknown[] }> } {
   const queries: Array<{ sql: string; params: unknown[] }> = [];
   const proxy = new Proxy(engine, {
     get(target, prop) {
-      if (prop === 'executeRaw') {
-        return (sql: string, params: unknown[] = []) => {
-          queries.push({ sql, params });
-          return target.executeRaw(sql, params);
-        };
-      }
+      const spied = (sql: string, params: unknown[] = []) => {
+        queries.push({ sql, params });
+        return target.executeRaw(sql, params);
+      };
+      if (prop === 'executeRaw') return spied;
+      // The slot readers are typed members (engine-sql/facts-recall.ts); run their statement through the spy.
+      if (prop === 'listSlotRows') return (scope: FactPoolScope, slots: Parameters<typeof factsRecall.listSlotRows>[2], opts?: factsRecall.SlotRowsOptions) => factsRecall.listSlotRows(spied as never, scope, slots, opts);
+      if (prop === 'readUnslottedTransitionRows') return (q: factsRecall.UnslottedTransitionQuery) => factsRecall.readUnslottedTransitionRows(spied as never, q);
       const value = Reflect.get(target, prop, target);
       return typeof value === 'function' ? value.bind(target) : value;
     },

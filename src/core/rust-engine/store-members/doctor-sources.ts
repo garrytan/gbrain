@@ -74,6 +74,17 @@ export const countDefaultSourceFiles: Member<'countDefaultSourceFiles'> = async 
   return { live: Number(counts.live), file_backed: Number(counts.file_backed) };
 };
 
+/**
+ * The live pages of `sourceId` whose recorded source path a live page of `otherSourceId` records too: each source's
+ * live, file-backed pages by origin path (the store's `listPagesByOriginPath`), counted over the first source's pages.
+ */
+export const countSharedSourcePaths: Member<'countSharedSourcePaths'> = async (brain, sourceId, otherSourceId) => {
+  const member = { member: 'countSharedSourcePaths' };
+  const held = async (id: string) => await storeCall(member, () => brain.listPagesByOriginPath(id)) as Array<{ source_path: string }>;
+  const other = new Set((await held(otherSourceId)).map((page) => page.source_path));
+  return (await held(sourceId)).filter((page) => other.has(page.source_path)).length;
+};
+
 /** Every head of a pack: the store takes the limit as an i64, and a JS number past 2^31 reaches it as a float. */
 const HEAD_SCAN_LIMIT = 2_147_483_647;
 

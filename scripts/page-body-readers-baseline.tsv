@@ -11,10 +11,24 @@
 # A new whole-body reader never gets a row: use the segment reader, a bounded
 # lead (boundedBodyPrefixSql), body_bytes or content_hash instead.
 # docs/ci-guards.md#page-body-readers
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL	sql	STREAM	moved from extract-atoms.ts countExtractAtomsBacklog (minCompiledTruthChars): octet_length of a NULL body is not true, so a segmented page is never counted (skip until per-segment extraction)
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_ALL_SQL	sql	STREAM	moved from extract-atoms.ts countExtractAtomsBacklog (minCompiledTruthChars): octet_length of a NULL body is not true, so a segmented page is never counted (skip until per-segment extraction)
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL	sql	STREAM	moved from extract-atoms.ts countExtractAtomsBacklog (minCompiledTruthChars): octet_length of a NULL body is not true, so a segmented page is never counted (skip until per-segment extraction)
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_SCOPED_SQL	sql	STREAM	moved from extract-atoms.ts countExtractAtomsBacklog (minCompiledTruthChars): octet_length of a NULL body is not true, so a segmented page is never counted (skip until per-segment extraction)
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL	sql	STREAM	sync 21: the doctor policy_excluded count variant of the sibling ATOM_BACKLOG_*_SQL row above; same minCompiledTruthChars octet_length predicate (a NULL segmented body is not counted), no body read
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL	sql	STREAM	sync 21: the doctor policy_excluded count variant of the sibling ATOM_BACKLOG_*_SQL row above; same minCompiledTruthChars octet_length predicate (a NULL segmented body is not counted), no body read
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_ALL_POLICY_OFF_SQL	sql	STREAM	sync 21: the doctor policy_excluded count variant of the sibling ATOM_BACKLOG_*_SQL row above; same minCompiledTruthChars octet_length predicate (a NULL segmented body is not counted), no body read
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL	sql	STREAM	sync 21: the doctor policy_excluded count variant of the sibling ATOM_BACKLOG_*_SQL row above; same minCompiledTruthChars octet_length predicate (a NULL segmented body is not counted), no body read
 src/core/engine-sql/belief-purge-ledger.ts	listPageVersionFenceBodies	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body and the caller keeps scanning events
 src/core/engine-sql/belief-purge-ledger.ts	listPurgeCarrierVersions	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body to the carrier scan
 src/core/engine-sql/chronicle-executor.ts	CHRONICLE_EXECUTOR_SQL	sql	STREAM	the chronicle executor's discovery batch; a segmented page answers its truth_lead, and the whole-body column still waits for the segment reader
 src/core/engine-sql/chronicle-reads.ts	CHRONICLE_BACKFILL_BATCH_SQL	sql	STREAM	the reviewed backfill batch of src/core/chronicle/backfill.ts, moved into the typed read; a segmented page answers its truth_lead, and the whole-body column still waits for the segment reader
+src/core/engine-sql/dream-cycle.ts	listDreamAtomPages	sql	INLINE	dream-cycle statements: moved from synthesize-concepts.ts runPhaseSynthesizeConcepts unchanged
+src/core/engine-sql/dream-cycle.ts	listSynthesisPageBodies	sql	INLINE	dream-cycle statements: moved from synthesize-generations.ts unchanged; segmented pages are excluded in SQL, so a segmented earlier output is never compared and stays live as an unreadable unmatched predecessor
+src/core/engine-sql/mention-reads.ts	readExplainScanPage	sql	STREAM	moved from src/commands/extract-mentions-explain.ts explainMention, same statement
+src/core/engine-sql/mention-reads.ts	readPageNameText	sql	STREAM	moved from src/commands/extract-mentions-explain.ts pageNames, same statement
+src/core/engine-sql/take-proposals.ts	listProposeTakesCandidatePages	sql	STREAM	moved from cycle/propose-takes.ts listCandidatePages unchanged
+src/core/engine-sql/mention-reads.ts	listRejectedDeclarationPages	sql	STREAM	moved from src/commands/extract-mentions-explain.ts rejectedDeclaration, same statement
 src/core/engine-sql/page-purge.ts	listPageVersionBodiesForPurge	sql	STREAM	pure move from the page purge reader; segmented versions return no inline body to the purge claim scan
 src/core/engine-sql/page-purge.ts	countPageCascadeRows	sql	META	pure move; only cascade row counts are read, never a page body
 src/core/engine-sql/page-purge.ts	countPageCascadeRows	field	META	pure move; timeline is the cascade count field, not page body text
@@ -54,9 +68,6 @@ src/commands/enrich.ts	enrichOneLocked	call:serializeMarkdown	SEGW
 src/commands/enrich.ts	enrichOneLocked	field	SEGW	
 src/commands/enrich.ts	readableEvidence	field	INLINE	segmented holding page: body never read, so its facts stay out of a labelled page's evidence (fail closed)
 src/commands/extract-mentions-explain.ts	explainMention	field	STREAM	
-src/commands/extract-mentions-explain.ts	explainMention	sql	STREAM	
-src/commands/extract-mentions-explain.ts	pageNames	sql	STREAM	
-src/commands/extract-mentions-explain.ts	rejectedDeclaration	sql	STREAM	
 src/commands/extract-timeline-db.ts	extractTimelineFromDB	field	STREAM	
 src/commands/extract-timeline-db.ts	plannedTimeline	field	STREAM	
 src/commands/extract.ts	extractFromDB	field	STREAM	
@@ -150,7 +161,6 @@ src/core/cycle/extract-atoms-page-state.ts	withdrawnQuoteAtoms	sql	INLINE	page_v
 src/core/cycle/extract-atoms.ts	minCompiledTruthChars	sql	STREAM	false for a segmented page (NULL body): skip
 src/core/cycle/extract-atoms.ts	runPhaseExtractAtoms	call:serializeMarkdown	SEGW	
 src/core/cycle/extract-facts.ts	canonicalCacheState	field	INLINE	inline arm; a segmented page compares its stored regions with the canonical file by length and SHA-256 (segmentedBodyMatchesFile)
-src/core/engine-sql/part7b-71b.ts	readDeletedPageBody	sql	INLINE	reads the deleted page's stored fence through readFenceBlocks, which reads a segmented page as segmented: no fence proof, so its rows expire only when a live generation recorded them (GBRA-161 PR 2); statement moved from src/core/cycle/extract-facts.ts expireDeletedPageFacts (part 7b typed member)
 src/core/cycle/extract-facts.ts	planFenceReconcile	field	NONE	view.timeline is the parsed facts fence of the timeline section (FactsFenceView); a segmented page reads it from its marker segments (segmentedFactsFenceView)
 src/core/cycle/extract-facts.ts	sameBody	field	INLINE	inline arm; segmented pages compare content_hash and body_bytes
 src/core/cycle/extract-takes.ts	readPageTakes	field	INLINE	inline arm; a segmented page streams through parseTakesFenceBlocks (page-body/segment-takes.ts)
@@ -181,14 +191,11 @@ src/core/cycle/phantom-redirect.ts	phantomHasResidue	field	SEGW	phantom stubs ar
 src/core/cycle/phantom-redirect.ts	tryRedirectPhantom	field	SEGW	canonical target asserted inline before the disk fence append; per-phantom throw is logged and the walk continues
 src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	call:contentHash	META	legacy full-body fallback hash for unchanged pre-upgrade rows
 src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	field	STREAM	
-src/core/cycle/propose-takes.ts	listCandidatePages	sql	STREAM	
 src/core/cycle/propose-takes.ts	proposalKey	call:contentHash	META	prose-only cache key over publicBody(body).trim()
 src/core/cycle/synthesize-child-verify.ts	readTranscript	field	INLINE	a segmented conversation transcript is skipped: the child writes unverified and postprocessing verifies
 src/core/cycle/synthesize-child-verify.ts	verifyChildPages	call:serializeMarkdown	INLINE	serializes the child's own model output, never a stored body
 src/core/cycle/synthesize-child-verify.ts	verifyChildPages	field	INLINE	a segmented page it would replace skips child verification: postprocessing verifies
 src/core/cycle/synthesize-concepts.ts	runPhaseSynthesizeConcepts	field	INLINE	
-src/core/cycle/synthesize-concepts.ts	runPhaseSynthesizeConcepts	sql	INLINE	
-src/core/cycle/synthesize-generations.ts	pages	sql	INLINE	reads the synthesis outputs of one re-synthesized transcript for the predecessor coverage match (generations/synthesis-coverage.ts); segmented pages are excluded in SQL, so a segmented earlier output is never compared and stays live as an unreadable unmatched predecessor
 src/core/cycle/synthesize-postprocess.ts	postprocessManagedSynthesis	call:serializePageToMarkdown	INLINE	
 src/core/cycle/synthesize-postprocess.ts	postprocessManagedSynthesis	field	INLINE	
 src/core/cycle/synthesize-postprocess.ts	sameBody	field	INLINE	
@@ -280,6 +287,7 @@ src/core/engine-sql/trust-tier-reads.ts	pickValidTimeEdition	sql	META	moved from
 src/core/engine-sql/trust-tier-reads.ts	readPageVersionEdition	field	INLINE	moved from valid-time-read.ts loadEdition: passes an inline version's body columns through; a segmented version's are NULL and its generation goes to the segment reader in editionView
 src/core/engine-sql/trust-tier-reads.ts	readPageVersionEdition	sql	INLINE	moved from valid-time-read.ts loadEdition: a segmented version's body columns are NULL; it is read by generation through the segment reader in editionView
 src/core/engine-sql/trust-tier-reads.ts	scanFrom	sql	STREAM	moved from eligibility/scan.ts SELECT: the scan assesses inline text; a segmented page's body columns are NULL
+src/core/engine-sql/part7b-71b.ts	readDeletedPageBody	sql	INLINE	moved from cycle/extract-facts.ts expireDeletedPageFacts, same statement; reads the deleted page's stored fence through readFenceBlocks, which reads a segmented page as segmented: no fence proof, so its rows expire only when a live generation recorded them (GBRA-161 PR 2)
 src/core/enrichment-service.ts	planEntity	call:putPage	INLINE	
 src/core/enrichment-service.ts	planEntity	call:serializeMarkdown	INLINE	
 src/core/enrichment-service.ts	stubMarkdown	call:serializeMarkdown	INLINE	G6: a new stub's markdown built from its own short template, never read from a stored body
@@ -676,9 +684,6 @@ src/core/repair/contact-rows.ts	plannedChange	call:serializePageToMarkdown	SEGW	
 src/core/repair/contact-rows.ts	plannedChange	field	SEGW	SQL exclusion in scan: body_storage='inline' only; the read-back compares the re-rendered body
 src/core/engine-sql/part7b-74-b.ts	listLabelFactCandidates	sql	STREAM	statement moved from src/core/repair/conversation-labels.ts classifyLabelFacts (part 7b typed member)
 src/core/engine-sql/part7b-74-b.ts	countLabelFacts	sql	STREAM	statement moved from src/core/repair/conversation-labels.ts countLabelFacts (part 7b typed member)
-src/core/repair/duplicate-facts.ts	strikeFencedCopies	call:serializePageToMarkdown	INLINE	inline pages only: a segmented page returns before the read, and its fenced copies stay active (listed as segmented_page)
-src/core/repair/duplicate-facts.ts	strikeFencedCopies	field	INLINE	inline pages only: a segmented page returns before the read, and its fenced copies stay active (listed as segmented_page)
-src/core/repair/extractor-facts.ts	restorePageFacts	field	STREAM	
 src/core/engine-sql/part7b-74-a2.ts	readFactRestorePage	sql	STREAM	statement moved from src/core/repair/extractor-facts.ts restorePageFacts (part 7b typed member)
 src/core/engine-sql/part7b-74-a2.ts	readFactRestorePage	field	STREAM	part 7b: maps the compiled_truth column its own statement reads (restorePageFacts' live-page row on master) into the typed row; a segmented page maps null, as master's row did
 src/core/engine-sql/part7b-74-d.ts	listRetainedVersionBodies	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL); a segmented version has none and is not read; statement moved from src/core/repair/redacted-facts.ts pageTexts (part 7b typed member)
@@ -687,6 +692,9 @@ src/core/engine-sql/part7b-74-d.ts	readPageInlineBody	sql	INLINE	reads compiled_
 src/core/engine-sql/part7b-74-d.ts	readPageInlineBody	field	INLINE	part 7b: maps the compiled_truth and timeline columns its own statement reads (NULL for a segmented page) into the typed row
 src/core/rust-engine/store-members/part7b-74-d.ts	listRetainedVersionBodies	field	INLINE	part 7b: the Rust arm of engine-sql/part7b-74-d.ts listRetainedVersionBodies; maps the store rows (page_versions that hold a body copy, compiled_truth IS NOT NULL); a segmented version is not returned
 src/core/rust-engine/store-members/part7b-74-d.ts	readPageInlineBody	field	INLINE	part 7b: the Rust arm of engine-sql/part7b-74-d.ts readPageInlineBody; maps the store row (compiled_truth and timeline NULL for a segmented page)
+src/core/repair/duplicate-facts.ts	strikeFencedCopies	call:serializePageToMarkdown	INLINE	inline pages only: a segmented page returns before the read, and its fenced copies stay active (listed as segmented_page)
+src/core/repair/duplicate-facts.ts	strikeFencedCopies	field	INLINE	inline pages only: a segmented page returns before the read, and its fenced copies stay active (listed as segmented_page)
+src/core/repair/extractor-facts.ts	restorePageFacts	field	STREAM	
 src/core/repair/fact-claim-dates.ts	movePage	call:serializePageToMarkdown	SEGW	refuses a segmented page: the plan lists it segmented_page and movePage keeps one as changed_since_preview
 src/core/repair/fences.ts	afterBytes	field	STREAM	
 src/core/repair/fences.ts	fencesRepair	field	STREAM	

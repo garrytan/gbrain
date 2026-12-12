@@ -17,8 +17,9 @@
  *    nothing compares two engines on the statements themselves.
  *  - Seam: none. Real engines, typed methods only (no executeRaw: D18).
  */
-import { describe, expect } from 'bun:test';
-import { createSource, parityArms, pick } from './harness.ts';
+import { describe, expect, test } from 'bun:test';
+import { createSource, parityArms, pick, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -221,4 +222,11 @@ describe('engine parity: import-path writes', () => {
       return { first, second, gone: gone.source_path ?? null };
     },
   );
+});
+
+// The import members must be served by the Rust store: a typed refusal on any of them fails here and in the cases.
+test('the Rust arm compares every import write case, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/import-writes.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 8, refused: 0, diverged: 0 });
 });

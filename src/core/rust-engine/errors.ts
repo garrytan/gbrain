@@ -53,6 +53,14 @@ export function isCapabilityMissing(e: unknown): e is OperationError {
   return e instanceof Error && (e as { code?: unknown }).code === 'engine_capability_missing';
 }
 
+/**
+ * The named refusal of a step that works on SQL relations, called when `listCatalogRelations` answered
+ * `store: 'keyspaces'` (the Rust engine). PGLite and Postgres answer `store: 'sql'` and never reach it.
+ */
+export function refuseKeyspaceStore(step: string, why: string): never {
+  throw capabilityMissing('raw_sql', `${step} (${why})`);
+}
+
 /** Rethrow a capability refusal; any other error returns so the caller's fail-soft path runs. */
 export function rethrowCapabilityMissing(e: unknown): void {
   if (isCapabilityMissing(e)) throw e;

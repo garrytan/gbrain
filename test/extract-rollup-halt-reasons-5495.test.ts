@@ -24,6 +24,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { upsertExtractRollupDay as rollupDaySql } from '../src/core/engine-sql/extract-bookkeeping.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { classifyRunStop, haltReasonsWithUnknown, HALT_REASONS, providerHaltReason, topHaltReason, upsertExtractRollup } from '../src/core/extract/rollup-writer.ts';
 import { computeExtractHealthCheck } from '../src/commands/doctor/checks/extraction-sync.ts';
@@ -194,6 +195,8 @@ test('extract_atoms records a credentials abort as provider_auth; an extract_fac
       if (sql.includes('FROM persistence_brain')) return [{ enabled: false }];
       return [];
     },
+    // The rollup upsert is a typed member; it runs the engine-sql statement through this stub's executeRaw.
+    async upsertExtractRollupDay(d: never, o?: { preV141?: boolean }) { return rollupDaySql(this as unknown as BrainEngine, d, o); },
     // The guest-source read moved off executeRaw onto the typed listGuestSourceIds; the raw stub answered it with no rows.
     async listGuestSourceIds() { return []; },
     // The legacy-pending count moved off executeRaw onto the typed countLegacyFactsPending; the raw stub answered it with the one row `{ n: '3' }`, so the typed stub does too.

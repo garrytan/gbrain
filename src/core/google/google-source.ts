@@ -1403,11 +1403,8 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     // frequent cron keep the gate green forever (red-team F2 bypass).
     if (gmailSweepOk && !managed) {
       try {
-        await engine.executeRaw(
-          `UPDATE sources SET last_sync_at = now(), newest_content_at = $1::timestamptz WHERE id = $2`,
-          [new Date(state.gmail_newest_ms ?? Date.now()).toISOString(), sourceId],
-        );
-      } catch { /* best-effort */ }
+        await engine.markSourceSynced(sourceId, { newestContentAt: new Date(state.gmail_newest_ms ?? Date.now()).toISOString() });
+      } catch (error) { rethrowConnectorWriteError(error); /* best-effort */ }
     }
 
     if (!opts.signal?.aborted) await import('../onboard/propose.ts').then(m => m.refreshProposalCache(engine)).catch(() => null); // lane 5 O2: the first-session job, cached off the session-start path (no-op unless armed)

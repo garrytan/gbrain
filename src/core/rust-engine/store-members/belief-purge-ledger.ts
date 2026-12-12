@@ -3,8 +3,9 @@
  * rust/crates/gbrain-store/src/trust/belief_purge_ledger.rs: the derived rows' streams, the preimage check, the
  * purged-key and carrying-field redactions, the live and version carriers, the page purge's lifetimes and claim
  * inventory, and the derived-hidden keys. The statements read an event by id and events by lifetime alone; the store
- * reads within the source the caller names. A purged claim's pre-v353 Postgres fingerprint (`legacyClaims`) matches
- * nothing here: the store has always folded the one explicit list. The version carriers' page policy is the
+ * reads within the source the caller names. A purged claim's pre-v353 Postgres fingerprint (`legacyClaims`) is matched
+ * by the store too (events a seed or restore copied under it), as engine-sql/belief-purge-ledger.ts does, and read
+ * by readLegacyClaimFingerprints with the same matcher. The version carriers' page policy is the
  * no-caller private-page policy, rendered withoutCallerAccess and sent as its flags.
  */
 import type { BrainEngine } from '../../engine.ts';
@@ -23,6 +24,10 @@ export const listMissingPreimages: Member<'listMissingPreimages'> = (brain, page
 export const redactPurgedBeliefKeys: Member<'redactPurgedBeliefKeys'> = (brain, input) =>
   storeCall({ member: 'redactPurgedBeliefKeys', sourceId: input.sourceId }, () => brain.redactPurgedBeliefKeys({ sourceId: input.sourceId,
     claimFps: [...input.claimFps], lifetimes: [...input.lifetimes], legacyClaims: [...input.legacyClaims] }));
+
+/** The claims recorded under their pre-v353 fingerprint, matched as redactPurgedBeliefKeys' legacyClaims are (engine-sql/belief-ledger.ts). */
+export const readLegacyClaimFingerprints: Member<'readLegacyClaimFingerprints'> = (brain, sourceId, claims) =>
+  storeCall({ member: 'readLegacyClaimFingerprints', sourceId }, () => brain.readLegacyClaimFingerprints({ sourceId, claims: [...claims] }));
 
 export const listBeliefCarrierEvents: Member<'listBeliefCarrierEvents'> = (brain, sourceId, after) =>
   storeCall({ member: 'listBeliefCarrierEvents', sourceId }, () => brain.listBeliefCarrierEvents(sourceId, Number(after)));

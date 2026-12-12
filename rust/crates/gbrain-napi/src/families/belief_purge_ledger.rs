@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::store_binding::{Brain, required};
 use gbrain_store::trust::belief_purge_ledger::{
-    BeliefEventRewrite, BeliefPriorRechain, CarrierVersionQuery, DerivedStreamQuery, PreimageQuery,
-    RedactPurgedKeys,
+    BeliefEventRewrite, BeliefPriorRechain, CarrierVersionQuery, DerivedStreamQuery,
+    LegacyClaimQuery, PreimageQuery, RedactPurgedKeys,
 };
 
 #[napi]
@@ -54,6 +54,19 @@ impl Brain {
         self.run(env, move |s| {
             let q: RedactPurgedKeys = required(args, "redactPurgedBeliefKeys args")?;
             s.redact_purged_belief_keys(&q)
+        })
+    }
+
+    /// `readLegacyClaimFingerprints({ sourceId, claims })`: resolves the `{ claim, fingerprint }` rows.
+    #[napi]
+    pub fn read_legacy_claim_fingerprints<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let q: LegacyClaimQuery = required(args, "readLegacyClaimFingerprints args")?;
+            s.read_legacy_claim_fingerprints(&q)
         })
     }
 

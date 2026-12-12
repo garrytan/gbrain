@@ -299,3 +299,33 @@ export async function countOnboardSignal(
   const rows = await exec.executeRaw<{ count: string | number }>(text, params, { signal: opts.signal });
   return rows.length > 0 ? Number(rows[0].count) : 0;
 }
+
+/** Live pages per source (`gbrain sources status`); a source with none has no row. */
+export interface LivePagesBySourceRow { source_id: string; n: number }
+
+/** Chunks of live pages per source and how many have a vector in the active column; a source with none has no row. */
+export interface ChunksBySourceRow { source_id: string; total: number; embedded: number }
+
+/** Live pages per source (source-health.ts pageCountsBySource). */
+export async function countLivePagesBySource(exec: LegacyUnscopedRead): Promise<LivePagesBySourceRow[]> {
+  return exec.executeRaw<LivePagesBySourceRow>(
+    `SELECT source_id, COUNT(*)::int AS n
+       FROM pages
+      WHERE deleted_at IS NULL
+      GROUP BY source_id`,
+  );
+}
+
+/** Chunks of live pages per source, and those with a vector in `column`, the active embedding column (source-health.ts chunkCountsBySource). */
+export async function countChunksBySource(exec: LegacyUnscopedRead, column: string): Promise<ChunksBySourceRow[]> {
+  const col = quoteIdentifier(column);
+  return exec.executeRaw<ChunksBySourceRow>(
+    `SELECT p.source_id,
+            COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE c.${col} IS NOT NULL)::int AS embedded
+       FROM content_chunks c
+       JOIN pages p ON p.id = c.page_id
+      WHERE p.deleted_at IS NULL
+      GROUP BY p.source_id`,
+  );
+}

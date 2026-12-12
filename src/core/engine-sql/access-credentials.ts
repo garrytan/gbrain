@@ -131,6 +131,18 @@ const OAUTH_TOKEN_COUNT_SQL = {
   after: "SELECT count(*)::int as count FROM oauth_tokens WHERE token_type = 'access' AND expires_at > $1",
 } as const;
 
+/** The restore quarantine's expiry of every OAuth token and code (shared-skills/restore.ts), byte for byte as it sent them. */
+export const OAUTH_EXPIRE_ALL_SQL = {
+  tokens: 'UPDATE oauth_tokens SET expires_at=0',
+  codes: 'UPDATE oauth_codes SET expires_at=0',
+} as const;
+
+/** Expire every OAuth token and code (`expires_at = 0`), so a restored brain honors no grant the archive carried. */
+export async function expireAllOauthCredentials(tx: Raw): Promise<void> {
+  await tx.executeRaw(OAUTH_EXPIRE_ALL_SQL.tokens);
+  await tx.executeRaw(OAUTH_EXPIRE_ALL_SQL.codes);
+}
+
 export async function countOauthAccessTokens(tx: Raw, from: number, to: number | null): Promise<number> {
   const rows = await tx.executeRaw<{ count: number | string }>(to === null ? OAUTH_TOKEN_COUNT_SQL.after : OAUTH_TOKEN_COUNT_SQL.between, to === null ? [from] : [from, to]);
   return Number(rows[0]?.count ?? 0);

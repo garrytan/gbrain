@@ -10,6 +10,7 @@ import type * as FactsCycleSql from '../engine-sql/facts-cycle.ts';
 import type * as FactsPurgePlanSql from '../engine-sql/facts-purge-plan.ts';
 import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
 import type * as FactsRecallSql from '../engine-sql/facts-recall.ts';
+import type { UnslottedTransitionRow } from '../facts/slots.ts';
 import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
 
@@ -192,6 +193,8 @@ export interface FactsStatementMembers {
   listBeliefEventsForPurgeProbe(sourceId: string, after: number): Promise<Array<{ id: number; subject_kind: string; subject_key: string; value: unknown }>>;
   /** The next 1000 live facts of the source after id `after` that have a context, in id order. Reads facts. */
   listFactContextsForPurgeProbe(sourceId: string, after: number): Promise<Array<{ id: number; context: string }>>;
+  /** The newest open stint of the dimension other than `excludeId`, with its stored trust tier (SQL in engine-sql/facts-trust.ts); `dimension` is already normalised; null for none. */
+  readOntologyRival(sourceId: string, entitySlug: string, dimension: string, excludeId: number): Promise<{ id: number; trust_tier: string } | null>;
   /** The distinct relative file paths (64 at most) of the pages and their versions, none absolute or climbing out. Reads pages and page_versions. */
   listPageSourcePathsForPurge(pageIds: number[]): Promise<Array<{ source_path: string }>>;
   /** The five same-model facts of the source nearest to the embedding, each with whether it contains the claim. Reads facts. */
@@ -258,6 +261,12 @@ export interface FactsStatementMembers {
   readChunkKeepState(pageId: number, provenanceModel: string | null, column: ProjectionRebuildSql.KeepColumn): Promise<ProjectionRebuildSql.ChunkKeepState[]>;
   /** Clears and marks pending the vector in `column` of each chunk of the page that is of another model, embedded from other text, or not in `currentIds`. */
   clearUnkeptChunkVectors(pageId: number, provenanceModel: string | null, column: ProjectionRebuildSql.KeepColumn, currentIds: readonly number[]): Promise<void>;
+  /** Every stored chunk of the page with its recorded embedding input hash (the contextual-mode proof). */
+  readChunkInputHashes(pageId: number): Promise<ProjectionRebuildSql.ChunkInputHash[]>;
+  /** Clears the vector in `column` and its embedding record on the named chunks of the page and marks them pending now. */
+  clearChunkEmbeddingsByIds(pageId: number, column: ProjectionRebuildSql.KeepColumn, ids: readonly number[]): Promise<void>;
+  /** Records `hashes[i]` as the embedding input hash of the page's chunk `ids[i]`. */
+  writeChunkInputHashes(pageId: number, ids: readonly number[], hashes: readonly string[]): Promise<void>;
   /** Stamps the chunker version a sealed projection was built with on the page. */
   setProjectionChunkerVersion(sourceId: string, slug: string, version: number): Promise<void>;
   /** Whether a queue row of a live inline page (with `media`, or a sealable image) is queued and not marked failed. */
@@ -307,7 +316,9 @@ export interface FactsStatementMembers {
   /** The columns a forget decides on, for one fact by id, or null. */
   readFactForForget(id: number): Promise<FactsTrustSql.ForgetFactRow | null>;
   /** Every active conversation slot row of the given slots under the pool read policy, by valid_from, id. */
-  listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>): Promise<FactsRecallSql.SlotFactRow[]>;
+  listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: FactsRecallSql.SlotRowsOptions): Promise<FactsRecallSql.SlotFactRow[]>;
+  /** Readable active unslotted conversation facts that can end a slot, newest `limit` per source/entity pair. */
+  readUnslottedTransitionRows(q: FactsRecallSql.UnslottedTransitionQuery): Promise<UnslottedTransitionRow[]>;
 
   /**
    * Declares persistence protocol 2 for the current transaction (`gbrain.persistence_protocol`), with the durable-write

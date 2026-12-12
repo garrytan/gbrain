@@ -15,14 +15,19 @@ import type { RelationshipKey } from "../link-relationships.ts";
 import type * as LinkTemporalSql from "../engine-sql/link-temporal.ts";
 import type { VectorBackfillOpts } from "../search-vector-backfill.ts";
 import type { ChatUsageLogRow, ChatUsageWindow } from "../engine-sql/chat-usage.ts";
+import type { LinkPageMetadataRow } from "../engine.ts";
 export interface Part6aMembers {
 listMalformedReaderPages(limit: number): Promise<DoctorAccSql.MalformedReaderPageRow[]>;
 listUnknownReaders(limit: number): Promise<DoctorAccSql.UnknownReaderRow[]>;
 listRecentReaderNarrowings(days: number, limit: number): Promise<DoctorAccSql.ReaderNarrowingRow[]>;
+/** How many pages brain-wide name readers whose stored readers differ from them (doctor `access_page_readers_backfill`). */
+countAccessReaderDrift(): Promise<number>;
 listGuestSourceRows(): Promise<DoctorSourcesSql.GuestSourceRow[]>;
 listCheckoutRoots(hostId: string | null): Promise<DoctorSourcesSql.CheckoutRootRow[]>;
 listPendingRoster(sourceIds: readonly string[] | null, hostId: string | null): Promise<DoctorSourcesSql.PendingRosterRow[]>;
 countDefaultSourceFiles(): Promise<DoctorSourcesSql.DefaultSourceFiles>;
+/** Live pages of `sourceId` that record a source path which a live page of `otherSourceId` records too (doctor `default_source_local_path`). */
+countSharedSourcePaths(sourceId: string, otherSourceId: string): Promise<number>;
 listAdoptedSkillPackSourceIds(): Promise<string[]>;
 listTrustClaimTargets(mode: DoctorFactsTrustSql.TrustClaimTargetMode, sourceIds?: readonly string[]): Promise<DoctorFactsTrustSql.TrustClaimTargetRow[]>;
 listPageAccessKeys(pageIds: readonly number[]): Promise<RepairAppliesSql.PageAccessKey[]>;
@@ -36,6 +41,10 @@ hasOAuthBoundSourceColumn(): Promise<boolean>;
 listDanglingOAuthClients(): Promise<GraduationDrainSql.DanglingOAuthClient[]>;
 countOffGridTakeWeights(): Promise<{ off_grid: number; total: number }>;
 listTakeRowsForPage(pageId: number): Promise<Array<{ row_num: number; claim: string }>>;
+/** The engine graduation inventory's relation-set read: the SQL relations of the current schema, or the Rust store's keyspace list. */
+listCatalogRelations(): Promise<GraduationCatalogSql.CatalogRelations>;
+/** The schema version the brain records (`config.version` on SQL, the store's own on Rust); null when it records none. */
+readCatalogSchemaVersion(): Promise<number | null>;
 listCatalogForeignKeys(): Promise<GraduationCatalogSql.CatalogForeignKey[]>;
 listHeldFenceTakeRows(spec: HeldFenceTakeSpec): Promise<HeldFenceTakeRow[]>;
 readTakeRowTrust(pageId: number, rowNum: number): Promise<{ id: number; claim: string; trust_tier: string } | null>;
@@ -48,6 +57,10 @@ lockAllSourceRows(mode: 'update' | 'share'): Promise<void>;
 readSourceChunkerVersion(sourceId: string): Promise<string | null>;
 setSourceChunkerVersion(sourceId: string, version: string): Promise<void>;
 writeSourceUpstreamObservation(sourceId: string, observed: SourceUpstreamObservation): Promise<void>;
+/** Every live page (of one source when given) with the metadata link resolution reads, by source then slug in byte order. */
+listLinkPageMetadata(sourceId?: string): Promise<LinkPageMetadataRow[]>;
+/** The live pages of one source whose slug is in `slugs`, by slug in byte order (a sync's link extraction). */
+listLinkPageMetadataForSlugs(sourceId: string, slugs: readonly string[]): Promise<LinkPageMetadataRow[]>;
 listAttendedOriginSlugs(sourceId: string, slugs?: readonly string[]): Promise<string[]>;
 linkRelationshipKeysForPages(pageIds: readonly number[]): Promise<RelationshipKey[]>;
 staleLinkRelationshipKeys(limit: number): Promise<RelationshipKey[]>;

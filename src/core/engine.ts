@@ -486,13 +486,14 @@ import type { DecideMembers } from './engine-members/decide.ts';
 import type { JobsMembers } from './engine-members/jobs.ts';
 import type { DoctorMembers } from './engine-members/doctor.ts';
 import type { MentionPassMembers } from './engine-members/mentions.ts';
-import type { ActiveSourceConfigRow, DefaultSourceSplit, ImportOriginDirRow, LocalPathSourceRow, SlugSampleRow, SourceCheckRow, SourceRoutingRow } from './engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, ImportOriginDirRow, LocalPathSourceRow, SlugSampleRow, SourceCheckRow, SourceRoutingRow, SourceSyncStampOptions } from './engine-sql/sources.ts';
 import type { IgnoredLabelPageRow } from './engine-sql/entity-reads.ts';
 import type * as AccessMembersSql from './engine-sql/access-members.ts';
 import type * as ContradictionsCycleSql from './engine-sql/contradictions-cycle.ts';
 import type { NewTrustProposal, TrustProposalFilter, TrustProposalRow } from './engine-sql/trust-proposals.ts';
 import type { ImportedPageSeal, PageIndexingState, PageOriginRow, PageOriginTarget } from './engine-sql/write-guards.ts';
 import type { PageEmbeddingBudgetRow, PageEmbeddingReservation, PageEmbeddingReserveInput } from './engine-sql/page-embedding-budget.ts';
+import type { PageExtractionCommit, PageExtractionPipeline, PageExtractionWatermarkRow } from './engine-sql/page-extraction-state.ts';
 import type { EmbeddingCompletionOpts, EmbeddingCompletionRow } from './engine-sql/embedding-install.ts';
 import type { WriteVisibilityProbe } from './engine-sql/page-visibility.ts';
 import type { NotifierStatusRow } from './engine-sql/notifier.ts';
@@ -998,7 +999,13 @@ export interface RowTrustLookup { table: 'facts' | 'takes' | 'timeline_entries';
 /** One fact, take or timeline row's trust fields; `flagged` marks an activation-suppressed row, `contested` its first pending supersede proposal (`tp<id>:challenger|challenged`, never set on a timeline row). */
 export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null }
 /** A live page with its frontmatter aliases and knowledge revision (`listLinkPageMetadata`). */
-export interface LinkPageMetadataRow { slug: string; source_id: string; type: string; title: string; aliases?: unknown; knowledge_revision: string }
+export interface LinkPageMetadataRow {
+  slug: string; source_id: string; type: string; title: string; aliases?: unknown; knowledge_revision: string;
+  /** `page_aliases.alias_norm` of the page as a JSON array, null when it has none. */
+  page_aliases?: unknown;
+  /** The frontmatter fields attendance linking reads: text for `email`, `subtype`, `legacy_type`, `category`, `source_type`; JSON for `emails`, `tags`. */
+  email?: string | null; emails?: unknown; subtype?: string | null; legacy_type?: string | null; category?: string | null; source_type?: string | null; tags?: unknown;
+}
 /** One stored non-event timeline row (`listStoredTimelineRows`); `date` is `YYYY-MM-DD`. */
 export interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string | null }
 /** A page and the knowledge revision `filterPagesAtRevision` checks it is still at. */
@@ -1135,7 +1142,8 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * Unlike `deletePages` it scrubs nothing else: the page purge, its main
    * caller, scrubs those stores itself and records them in its receipt.
    */
-  deletePage(slug: string, opts?: { sourceId?: string }): Promise<void>;
+  /** With `ifUnchanged` (verify's probe cleanup) the row goes only while it still holds the revision (or, with none yet, the content hash) the caller read; a null revision matches a row whose revision is null. */
+  deletePage(slug: string, opts?: { sourceId?: string; ifUnchanged?: { revision: string | null; contentHash: string | null } }): Promise<void>;
   /**
    * v0.41.19.0 — batch delete: single SQL round-trip via
    * `DELETE FROM pages WHERE slug = ANY($1::text[]) AND source_id = $2
@@ -1385,7 +1393,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** One source's id, local_path, raw config and archived flag, or null; `lockSourceRow` reads it FOR UPDATE (engine-sql/sources.ts). */
   readSourceRow(sourceId: string): Promise<SourceCheckRow | null>;
   /** Sets the source's last sync time to now; false for an unknown source, which changes nothing (engine-sql/sources.ts). */
-  markSourceSynced(sourceId: string): Promise<boolean>;
+  markSourceSynced(sourceId: string, opts?: SourceSyncStampOptions): Promise<boolean>;
   /** Every source with the columns `loadAllSources` reads, `default` first then by id; a schema without `archived`/`newest_content_at` omits them. */
   listSourceRecords(): Promise<SourceRecordRow[]>;
   /** The active sources with their raw config, by id (the read that scopes a legacy remote caller). */
@@ -1622,6 +1630,13 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   sampleEffectiveDateSources(): Promise<EffectiveDateFallbackRow[]>;
   readMaxTimelineEntryId(): Promise<number>;
   listStoredTimelineRowsOrdered(pageId: number): Promise<OwnTimelineRow[]>;
+  /** The live pages among `refs` still at the knowledge revision each names, in no particular order. */
+  filterPagesAtRevision(refs: readonly PageAtRevisionRef[]): Promise<Array<{ slug: string; source_id: string }>>;
+  /** At most two live person pages of a source an attendee name can mean: by slug, lower(title) or a lower(alias) (SQL in engine-sql/attendance-pages.ts). */
+  listAttendanceMatches(
+    sourceId: string,
+    query: import('./engine-sql/attendance-pages.ts').AttendanceMatchQuery,
+  ): Promise<import('./engine-sql/attendance-pages.ts').AttendanceMatch[]>;
   deleteTimelineRows(pageId: number, deletions: readonly TimelineRowDeletion[]): Promise<Array<{ date: string; removed: boolean }>>;
   storedTimelineRowsByPageIds(pageIds: readonly number[]): Promise<PageTimelineRow[]>;
   countSegmentedTimelinePages(sourceIds: readonly string[], limit: number): Promise<SegmentedTimelinePages>;
@@ -2963,6 +2978,12 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * at most HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE older ones, marks the history it cut; answers how many it deleted.
    */
   pruneHoldingPageVersions(pageId: number): Promise<number>;
+  /**
+   * #9737 (engine-sql/version-prune.ts): deletes exactly the named inline (not segmented) versions of the page, under the caller's
+   * page lock, marks the history it cut and answers how many it deleted. An agent_policy page, a soft-deleted page, a page no longer at
+   * `sourceId`/`slug` or of another `type`, and the page's newest `keep` versions keep every version.
+   */
+  pruneInlineVersionsById(page: { pageId: number; sourceId: string; slug: string; type?: string | null; keep?: number | null }, versionIds: readonly number[]): Promise<number>;
 
   // Stats + health
   /**
@@ -3101,6 +3122,16 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   openPageEmbeddingHold(pageId: number): Promise<void>;
   reservePageEmbedding(pageId: number, input: PageEmbeddingReserveInput): Promise<PageEmbeddingReservation>;
   settlePageEmbeddingReservation(pageId: number, settle: { window: string | null; reservedUsd: number; bookedUsd: number; unpricedCalls: number }): Promise<void>;
+  /**
+   * The extraction watermark and partial-input receipt (engine-sql/page-extraction-state.ts; extraction-watermark.ts owns
+   * the policy), one row per page and pipeline: the live page's id with its stored watermark, the commit of a successful
+   * extraction, the receipt read, the row delete and the receipt upsert. A hard page delete and a source delete remove the rows.
+   */
+  readPageExtractionWatermark(sourceId: string, slug: string, pipeline: PageExtractionPipeline): Promise<PageExtractionWatermarkRow | null>;
+  commitPageExtraction(commit: PageExtractionCommit): Promise<void>;
+  readPageExtractionReceipt(pageId: number, pipeline: PageExtractionPipeline): Promise<Record<string, unknown> | null>;
+  clearPageExtractionState(pageId: number, pipeline: PageExtractionPipeline): Promise<void>;
+  writePageExtractionReceipt(pageId: number, pipeline: PageExtractionPipeline, pipelineVersion: number, receipt: Record<string, unknown>): Promise<void>;
   /**
    * The embedding effect's install path (engine-sql/embedding-install.ts): the page's visible chunks and which carry a
    * current vector, the effect claim under its row lock, the embedding switch's share lock and one batch of the install.

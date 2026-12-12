@@ -16,7 +16,7 @@ import type { EngineRawRead } from './doctor-reads.ts';
  * src/core/statement-deadline.ts keeps that bound on them (BOUNDED_TYPED_READS).
  */
 export const DOCTOR_SRC_MEMBERS: readonly string[] = ['readDoctorSources', 'listGuestSourceRows', 'listCheckoutRoots', 'listPendingRoster',
-  'listOwnedContentRows', 'countDefaultSourceFiles'];
+  'listOwnedContentRows', 'countDefaultSourceFiles', 'countSharedSourcePaths'];
 
 /** `id, local_path, config` of a source; `config` as the driver returns it (an object, or JSON text on a historical row). */
 export interface SourceRootRow { id: string; local_path: string | null; config: unknown }
@@ -245,6 +245,19 @@ export async function countDefaultSourceFiles(raw: EngineRawRead): Promise<Defau
          FROM pages
         WHERE source_id = 'default' AND deleted_at IS NULL`);
   return { live: Number(row?.live ?? 0), file_backed: Number(row?.file_backed ?? 0) };
+}
+
+/**
+ * Live pages of `sourceId` that record a source path which a live page of `otherSourceId` records too: what an earlier
+ * write-through under another spelling of a shared checkout left behind (doctor `default_source_local_path`).
+ */
+export async function countSharedSourcePaths(raw: EngineRawRead, sourceId: string, otherSourceId: string): Promise<number> {
+  const [row] = await raw<{ n: number | string }>(
+    `SELECT COUNT(*)::int AS n FROM pages a
+      WHERE a.source_id = $1 AND a.deleted_at IS NULL AND a.source_path IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pages b WHERE b.source_id = $2 AND b.source_path = a.source_path AND b.deleted_at IS NULL)`,
+    [sourceId, otherSourceId]);
+  return Number(row?.n ?? 0);
 }
 
 /**

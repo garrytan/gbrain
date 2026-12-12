@@ -7,10 +7,11 @@
  * keeps its own meaning. Regression: an explain that reports "links" for a
  * name the gazetteer dropped, or `pending` for a policy rejection.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { explainMention } from '../src/commands/extract-mentions-explain.ts';
 import { runExtract } from '../src/commands/extract.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { mentionBrain, page, resetMentionBrain, sweep } from './helpers/mention-brain.ts';
 
 let engine: PGLiteEngine;
@@ -146,5 +147,26 @@ describe('extract mentions --explain <slug>: names, rejections and the sibling d
     await page(engine, 'support/a', 'account', 'Support record: Widget Co', 'w');
     await sweep(engine);
     expect((await explainMention(engine, 'crm/a')).siblings).toEqual({ pages: [], capped: true, verdict: 'capped' });
+  });
+});
+
+describe('extract mentions --explain <slug>: a typed capability refusal is never absorbed', () => {
+  // The frontmatter-alias read falls soft on an ordinary failure, but a brain that refuses the member must say so
+  // instead of explaining a page with its declared aliases missing.
+  test('explain rethrows a typed listFrontmatterAliasNorms refusal', async () => {
+    await page(engine, 'people/alice', 'person', 'Alice Example', 'Alice Example', { frontmatter: { aliases: ['Al'] } });
+    const member = spyOn(engine, 'listFrontmatterAliasNorms').mockRejectedValue(capabilityMissing('sources', 'listFrontmatterAliasNorms'));
+    try {
+      await expect(explainMention(engine, 'people/alice')).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    } finally { member.mockRestore(); }
+  });
+
+  test('explain still falls soft on an ordinary frontmatter-alias failure', async () => {
+    await page(engine, 'people/alice', 'person', 'Alice Example', 'Alice Example', { frontmatter: { aliases: ['Al'] } });
+    const member = spyOn(engine, 'listFrontmatterAliasNorms').mockRejectedValue(new Error('read failed'));
+    try {
+      const r = await explainMention(engine, 'people/alice');
+      expect(r.aliases?.some(a => a.origin === 'frontmatter')).toBe(false);
+    } finally { member.mockRestore(); }
   });
 });

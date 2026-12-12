@@ -50,3 +50,44 @@ export async function maxFenceRowNum(raw: EngineRawRead, sourceId: string, slug:
   const [row] = await raw<{ n: number }>('SELECT COALESCE(MAX(row_num),0)::int AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [sourceId, slug]);
   return row?.n ?? 0;
 }
+
+/** One fence-owned fact row of a page as extract_facts reconciles it. */
+export interface PageFactRow {
+  id: number | string;
+  fact: string;
+  source: string | null;
+  row_num: number | string | null;
+  superseded_by: number | string | null;
+  expired_at: Date | string | null;
+  kind: string;
+  visibility: string;
+  notability: string;
+  context: string | null;
+  valid_from: Date | string | null;
+  valid_until: Date | string | null;
+  confidence: number | string;
+  claim_metric: string | null;
+  claim_value: number | string | null;
+  claim_unit: string | null;
+  claim_period: string | null;
+  has_embedding: boolean;
+}
+
+/**
+ * extract_facts' stored side of a reconcile: the fence-owned rows of one page coordinate, by row number (rows with no
+ * row number last) then id. A `cli:` conversation row and a soft-expired legacy row (no row number) are not fence-owned.
+ */
+export async function listFactsForPage(raw: EngineRawRead, sourceId: string, slug: string): Promise<PageFactRow[]> {
+  return raw<PageFactRow>(
+    `SELECT id, fact, source, row_num, superseded_by, expired_at, kind, visibility, notability, context,
+            valid_from, valid_until, confidence, claim_metric, claim_value, claim_unit, claim_period,
+            embedding IS NOT NULL AS has_embedding
+       FROM facts
+      WHERE source_id = $1
+        AND source_markdown_slug = $2
+        AND COALESCE(source, '') NOT LIKE 'cli:%'
+        AND NOT (row_num IS NULL AND expired_at IS NOT NULL)
+      ORDER BY row_num ASC, id ASC`,
+    [sourceId, slug],
+  );
+}

@@ -1,11 +1,12 @@
 import type { PurgeVersionBodyQuery, PurgeVersionBodyRow } from '../../engine-sql/segmented-purge-writes.ts';
 import { LARGE_PAGE_VERSIONS_KEPT } from '../../page-body/limits.ts';
 
-/** Page version members (BrainEngine createVersion, getVersions). `revertToVersion` is not served: it reads pages through raw SQL. */
+/** Page version members (BrainEngine createVersion, getVersions). getVersions serves the caller's `excludePrivate` policy. `revertToVersion` is not served: it reads pages through raw SQL. */
 import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-state/version-types.ts';
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
 import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { PAGE_ROWS_CALLER, callerTiers, storeVersionPolicy } from './private-provenance.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 
 /**
@@ -23,7 +24,9 @@ export const createVersion: StoreMember<[slug: string, opts?: { sourceId?: strin
 };
 
 export const getVersions: StoreMember<[slug: string, opts?: GetVersionsOpts<boolean>], PageVersionRows<boolean>> = async (brain, slug, opts) => {
-  const scope = takeOptions('getVersions', opts, ['sourceId', 'sourceIds', 'limit', 'includeBody']);
+  // `readPolicyOpts` carries these policy keys to every page read, but get_versions' SQL never reads either one.
+  const scope = takeOptions('getVersions', opts, ['sourceId', 'sourceIds', 'limit', 'includeBody', 'excludePrivate'], ['requireSafeChunks', 'takesHoldersAllowList']);
+  scope.excludePrivate = await storeVersionPolicy(brain, 'getVersions', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER)) ?? null;
   const rows: PageVersion[] = await storeCall({ member: 'getVersions', slug }, () => brain.getVersions(slug, scope));
   return rows.map((row) => toVersion(row)) as PageVersionRows<boolean>;
 };
@@ -56,6 +59,15 @@ export const pruneHoldingPageVersions: StoreMember<[pageId: number], number> = a
   requireInteger(member, 'page id', pageId);
   throwIfRequestAborted(); // a cancelled request deletes no version, as the SQL arms' executor refuses each statement
   return storeCall({ member }, () => brain.pruneHoldingPageVersions(pageId));
+};
+
+/** #9737: the owner's `gbrain pages prune-history` delete of exactly the named inline versions (engine-sql/version-prune.ts); answers how many it deleted. */
+export const pruneInlineVersionsById: StoreMember<[page: { pageId: number; sourceId: string; slug: string; type?: string | null; keep?: number | null }, versionIds: readonly number[]], number> = async (brain, page, versionIds) => {
+  const member = 'pruneInlineVersionsById';
+  requireInteger(member, 'page id', page.pageId);
+  for (const versionId of versionIds) requireInteger(member, 'version id', versionId);
+  throwIfRequestAborted(); // a cancelled request deletes no version, as the SQL arms' executor refuses each statement
+  return storeCall({ member, sourceId: page.sourceId, slug: page.slug }, () => brain.pruneInlineVersionsById({ ...page, versionIds: [...versionIds] }));
 };
 
 /** The number of saved versions of a page (engine-sql/version-prune.ts countPageVersionRows). */

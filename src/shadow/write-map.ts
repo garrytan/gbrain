@@ -287,6 +287,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74-d
   'listSegmentedPageSlugs', 'listLivePageIdsBySlugs', 'listLiveSlugSources', 'listRetainedVersionBodies', 'readPageSourcePath', 'readPageInlineBody',
   // part7b-76
+  // part8-83
+  'markTransactionReadOnly', 'sourceIdExists', 'entityFeatureCoverage', 'probeSlugSources',
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
   'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
   // The held-move planners' page and due reads: they select rows and never write.
@@ -295,6 +297,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'probeTargetRows', 'projectionRebuildProgress', 'maxFenceRowNum', 'probeNoopEmbeddingSettle', 'selectClaimableEffect', 'lockNoopEmbeddingWindow',
   // Part 6 diagnostics: these probes do not change stored rows.
   'edgeValidityCounts', 'linkRelationshipKeysForPages', 'probePageTypes', 'staleLinkRelationshipKeys',
+  // Part 8.6: whether the propose_takes cache holds a page key (a SELECT; the name carries no read prefix).
+  'takeProposalCached',
   'probePurgeDerivations', 'lockLivePagesByKey', 'pickValidTimeEdition', 'pageAwaitsRederive',
   'activeEmbeddingColId', 'aliasCanonicalRefs', 'generatedPagesIn', 'livePageIdsAt', 'pageCollapseFacts', 'pagesLinkingTo',
   'slugsEndingIn', 'supersedingPageSlugs',
@@ -339,6 +343,8 @@ export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema'
  * changed, as for any member outside the map. The set is exact (test/shadow-follow-producer.test.ts).
  */
 export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // Cut 8.1 extraction writes: no relation plan yet, so they invalidate like the rest of the list.
+  'commitPageExtraction', 'clearPageExtractionState', 'writePageExtractionReceipt', 'upsertExtractRollupDay',
   // part7b-71a
   'upsertFactRelinkAttempt', 'deleteFactRelinkMemos',
   // part7b-71b
@@ -355,7 +361,20 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74-d
   'deleteOrphanedFenceHoldRow',
   // part7b-76
+  // part8-83
+  'advanceSourcePurgeEpoch', 'claimFilePage', 'insertReasonPurgeTombstones', 'registerFileRow', 'upsertCliFileRow',
+  'upsertOpFileRow', 'upsertRawFileRow', 'upsertSyncFileRow', 'writeConnectorDbCursor', 'writeSourceSyncHeartbeat',
+  'writeOpCheckpointRecord',
+  // part8-87
+  'acknowledgeSharedSkillDeliveryBatch', 'enrollSharedSkillMember', 'expireAllOauthCredentials', 'issueSharedSkillDeliveryBatch',
+  'leaveSharedSkillMember', 'rebindSharedSkillMember',
+  // part8-84
+  'detachPageOrigin',
   // Track 2 preserves fail-closed invalidation for converted caller writes and transaction guards.
+  // Part 8.6: the take grade cache, a calibration wave's undo, the nudge log and the take proposal queue write through their own statements.
+  'claimTakeProposal', 'deleteTakeGrade', 'deleteTakeProposalTombstones', 'insertTakeGrade', 'insertTakeNudge', 'insertTakeProposal',
+  'purgeTakeNudgesByWave', 'rejectTakeProposal', 'releaseTakeProposalClaim', 'revertWaveTakeResolutions', 'setTakeProposalPromotedRow',
+  'supersedeStaleTakeProposals', 'unapplyWaveTakeGrades', 'writeOpCheckpointDoc',
   'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
   'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById',
   'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact', 'setFactSupersededBy',
@@ -368,7 +387,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'expireFactsOfGonePages', 'lockSourceShared', 'lockAgentWritebackSetting',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
   'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates', 'detachFenceRowFacts',
-  'setTakeSupersededBy', 'pruneHoldingPageVersions', 'insertConfigIfAbsent',
+  'setTakeSupersededBy', 'pruneHoldingPageVersions', 'pruneInlineVersionsById', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'insertConfigIfAbsent',
   // The chronicle ledger writes: the store chronicleStore returns writes through the engine itself, so the call is unmapped.
   'chronicleStore', 'upsertChronicleRow', 'reserveChronicleJudgeSlot', 'pruneChronicleReservations',
   // Part 6 writes retain fail-closed invalidation until a complete relation plan exists.
@@ -411,6 +430,8 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'clearOntologySlots',
   'clearQueryCache',
   'clearTieHeldGenerationRows',
+  'activateGenerationRows', 'countGenerationAttempt', 'clearGenerationAttempts', 'bumpGenerationValve', 'scrubGenerationPageRows',
+  'scrubGenerationTextRows', 'recordGenerationActivation', 'markGenerationActivated', 'settleGenerationMember',
   'completeHousekeepingTurn',
   'completeSyncedRefresh',
   'continueDerivationSweep',

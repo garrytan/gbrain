@@ -152,12 +152,63 @@ fn extraction_queue_reads_unverified_auto_extracted_pages_as_text() {
         .map(|r| (r.slug.as_str(), r.extracted_from.as_deref()))
         .collect();
     assert_eq!(got, [("people/a", Some("5"))]);
+    let none = ExtractionPendingInput {
+        source_ids: Some(Vec::new()),
+        ..input.clone()
+    };
+    assert!(
+        store
+            .list_extraction_pending_pages(&none)
+            .unwrap()
+            .is_empty()
+    );
     assert!(rows[0].created_at.ends_with("+00"));
     let negative = ExtractionPendingInput {
         offset: -1,
         ..input
     };
     assert!(store.list_extraction_pending_pages(&negative).is_err());
+}
+
+#[test]
+fn extraction_pending_leaves_out_the_pages_the_callers_policy_hides() {
+    let dir = TempDir::new("cli-reads-ops-pending-private");
+    let store = open(&dir);
+    let pending = |extra: Value| {
+        let mut fm = json!({ "provenance": "auto-extracted", "status": "unverified" });
+        fm.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        fm
+    };
+    page(
+        &store,
+        "default",
+        "people/open",
+        "person",
+        pending(json!({})),
+    );
+    page(
+        &store,
+        "default",
+        "people/secret",
+        "person",
+        pending(json!({"visibility": "private"})),
+    );
+    let slugs = |policy: Option<PrivacyPolicy>| {
+        store
+            .list_extraction_pending_pages(&ExtractionPendingInput {
+                exclude_private: policy,
+                limit: 10,
+                ..ExtractionPendingInput::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|r| r.slug)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(slugs(Some(hide_labels())), vec!["people/open"]);
+    assert_eq!(slugs(None), vec!["people/secret", "people/open"]);
 }
 
 #[test]

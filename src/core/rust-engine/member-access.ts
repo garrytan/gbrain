@@ -18,6 +18,12 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'getChunkReuseRows',
+  // Cut 8.1 extraction reads: watermark and receipt, receipt slot and seal, lag counts, ontology rival, revision filter,
+  // attendance matches, pending pages, the kind rollup and the atom backlog count.
+  'readPageExtractionWatermark', 'readPageExtractionReceipt', 'readExtractReceiptSlot', 'readExtractReceiptSeal',
+  'readExtractionLagCounts', 'readOntologyRival', 'filterPagesAtRevision', 'listAttendanceMatches',
+  'listExtractionPendingPages', 'readExtractKindRollup7d', 'countAtomExtractionBacklog',
   // part7b-71a
   'countActiveConversationFacts', 'countConversationFactsOutsideWindows', 'countConversationPagesToExtract',
   'countConversationWindowFacts', 'countEmbeddedFactsAmong', 'countPageConversationFacts', 'findOntologyTwin', 'findSameClaimFenceRow',
@@ -63,6 +69,27 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74-d
   'listSegmentedPageSlugs', 'listLivePageIdsBySlugs', 'listLiveSlugSources', 'listRetainedVersionBodies', 'readPageSourcePath', 'readPageInlineBody',
   // part7b-76
+  // part8-83
+  'countFilesRegisteredElsewhere', 'countGitGapFactsOnPages', 'countGitGapLivePages', 'countGitGapTimelineOnPages',
+  'countGitGapUnreadFacts', 'countTakes', 'countUnreadableFilesAt', 'hasFileWithHash', 'listGitGapNewestPages',
+  'listOwnedContentRows', 'listReadableFilePaths', 'listReadableFileRows', 'listSourcePathPages',
+  'listSourcePathRows', 'readFileOwner', 'readFirstSourceId', 'readGitGapPageBatch', 'readGitGapSourceRow',
+  'readGitGapSourceRows', 'readHeadBlockerRows', 'readPlainSyncSource', 'readReadableFileForUrl',
+  'readReadableFileForVerify', 'readReadablePageId', 'readRecoveringHeadRow', 'readSourceLocalPathForVerify',
+  'readSourcesNotReadable', 'sourceIdExists', 'countDatedMeetingPages', 'countEntityPages', 'entityFeatureCoverage',
+  'listAliasTargets', 'listEmailAliasPages', 'listFactsForPage', 'listFileRowsForVerify', 'listOpenTwinRows',
+  'listPageTypePairs', 'listQualifiedSymbolNames', 'listSupportedChunkIds', 'listSymbolLanguages',
+  'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage', 'readPageIdInSource',
+  'readRetiredChunkVectors', 'readTextMentionPages',
+  // part8-87
+  'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillFollowSources',
+  'lockSharedSkillBrainId', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readSharedSkillDeliveryBatch',
+  'readSharedSkillMember', 'readSharedSkillRevision',
+  // part8-84
+  'countChunksBySource', 'countJobsByStatus', 'countLivePagesBySource', 'hasFactWithdrawalForSubject',
+  'listLiveOriginPages', 'listLiveSlugOrigins', 'listPathTwinSlugs', 'listRepairScanPages', 'listSymbolChunkIds',
+  'listWalkChunkRows', 'readEmbedBackfillBySource', 'readEmbedBacklogRows', 'readFirstDue',
+  'readFirstLiveSlugAtPath', 'readLastSyncJob', 'readRenameIdentityRows', 'readSourceJobCounts',
   'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests',
   'readDoctorSources',
   'readChronicleBackfillBatch',
@@ -71,6 +98,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'countRecentChronicleReservations',
   'readPageTruthLead',
   'countDefaultSourceFiles',
+  'countSharedSourcePaths',
+  'countAccessReaderDrift',
   'countOffGridTakeWeights',
   'countZeroWeightWithTakes',
   'edgeValidityCounts',
@@ -78,7 +107,11 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'linkRelationshipKeysForPages',
   'listAdoptedSkillPackSourceIds',
   'listAttendedOriginSlugs',
+  'listLinkPageMetadata',
+  'listLinkPageMetadataForSlugs',
   'listCatalogForeignKeys',
+  'listCatalogRelations',
+  'readCatalogSchemaVersion',
   'listCheckoutRoots',
   'listDanglingOAuthClients',
   'listGuestSourceRows',
@@ -160,6 +193,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readSegmentedRechunkPage',
   'readSegmentedLivePage',
   'listCallOffCueFacts',
+  'listSlotRows',
+  'readUnslottedTransitionRows',
   'listPooledFactRows',
   'listPoolUnbackedKeys',
   'listPoolEntityPairs',
@@ -182,6 +217,15 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readPageFileOrigin',
   'listMentionSourceIds',
   'readPageStampTimes',
+  'readPageRevisionForShare',
+  'readExplainPage',
+  'readExplainScanPage',
+  'countMentionLinksTo',
+  'readPageNameText',
+  'listFrontmatterAliasNorms',
+  'listRejectedDeclarationPages',
+  'listDreamAtomPages',
+  'listSynthesisPageBodies',
   'listStoredTimelineRows',
   'listGuardedTakeRows',
   'listHeldRows',
@@ -312,13 +356,15 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readReceiptBudget', 'listCompactableReceipts', 'listCapacityCounters',
   'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork',
   'readLiveGenerationRow', 'readGenerationRestored', 'listHeldGenerationRows',
+  'heldGenerationRowsForInput', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',
+  'readGenerationActivationState', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
   'readPageSizeRows',
   'listSourceLastCommits',
   'readBeliefRedactions',
   'listRequestsForSlugs', 'readJournalCeiling', 'sweepJournalChunk', 'readEffectBytes',
   'listStagingsHoldingClaim', 'purgeSubjectPageLive', 'listPurgePagesById', 'listPurgeMatchCandidates', 'listRequestsCarryingClaim',
   'listWriteRequestRows', 'listWriteRequestsByRequestIds',
-  'listDerivedStreamSlugs', 'listMissingPreimages', 'listBeliefCarrierEvents', 'readBeliefEventValue', 'listBeliefQuotingRows', 'listPageBeliefLifetimes', 'listPagePurgeLiveClaims', 'listPageVersionFenceBodies', 'listLifetimeClaimEvents', 'listPurgeCarrierVersions', 'listKnownBeliefSubjectKeys',
+  'listDerivedStreamSlugs', 'listMissingPreimages', 'listBeliefCarrierEvents', 'readBeliefEventValue', 'listBeliefQuotingRows', 'listPageBeliefLifetimes', 'listPagePurgeLiveClaims', 'listPageVersionFenceBodies', 'listLifetimeClaimEvents', 'listPurgeCarrierVersions', 'listKnownBeliefSubjectKeys', 'readLegacyClaimFingerprints',
   'planFactPurgeIds', 'lockPurgeSource', 'listPagesForPurgeRewrite',
   'listLocalWriters', 'readWriteRequestProgress', 'countOutstandingBySource', 'readTopologyChange', 'listTopologyRecoveries',
   'readGitHoldRow', 'countGitHolds', 'readSyncPassRow', 'readLiveSyncPassRows', 'readGitHoldRecords', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readSyncConversionRows', 'readGitHoldRetryRequest', 'readGitHoldReportInputs',
@@ -327,6 +373,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listFenceCandidateRecords', 'listDerivedOriginParks', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
   'readOpCheckpointKeys',
   'readOpCheckpointRecord', 'readOpCheckpointRecords',
+  'readChunkInputHashes',
   'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent', 'countPageChunks',
   'countDefaultSourceSplit', 'countKeywordPages', 'countOpenLoopsByCounterpartyEmail', 'countPagesBy',
   'countStaleChunks', 'countStaleFrontmatterKeyPages', 'countStalePagesForExtraction', 'countStaleTakes',
@@ -348,7 +395,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listDecideReceiptStats', 'listDecideReplayReceipts', 'listDecideResolvedModels', 'listDecideReviewProposalIds',
   'listDecideReviewProposals', 'listDecideSpendBySlot', 'listDueDecideReviewQueue', 'listDueDecideSweepDeferred',
   'listEmbeddingStateRows', 'listEnrichCandidates', 'listEvalCandidates', 'listEvalCaptureFailures',
-  'listFactsByEntity', 'listFactsBySession', 'listFactsKeyset', 'listFactsSince', 'listFilesForPage',
+  'listFactsByEntity', 'listFactsBySession', 'listFactsKeyset', 'listFactsSince', 'listFiles', 'listFilesForPage',
   'listImportOriginDirs', 'listLinkSources', 'listLocalPathSources', 'listOpenLoops', 'listPages', 'listPrefixSampledPages',
   'listPrivateQueueHealth', 'listQueueWedgeCounts', 'listSourceLocalPaths', 'listSourceRecords',
   'listSourceRoutingRows', 'listStaleChunks', 'listStaleFrontmatterKeyPages', 'listStalePagesForExtraction',
@@ -375,10 +422,20 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readPendingWriteReceipt', 'listFactsToRetireFromPage',
   'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget',
   'readFactForForget', 'readWriteRequest', 'countPageVersionRows', 'readSourceMembership',
+  // Part 8.6 served reads: the take grade cache, the nudge log, the proposal queue and the takes the generation adapter reads.
+  'listLatestTakeGrades', 'readTakeGrade', 'readLiveTakePage', 'listWaveAppliedTakeIds', 'listTakeNudges',
+  'listPendingTakeProposals', 'readTakeProposal', 'readStrandedTakeProposalClaim', 'takeProposalCached',
+  'listRejectedTakeProposalClaims', 'listTakeProposalTombstones', 'listProposeTakesCandidatePages',
+  'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'listTakePreimages', 'readTakePreimages',
+  'findTakeId', 'readLivePageIdBySlug', 'matchTakeRows',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // The import adapters (rust/docs/store/import-members.md): derived aliases, chunk moves, text seal, keep-set delete, origin refresh.
+  'replaceDerivedAliases', 'moveChunkIndexes', 'writeTextProjectionSeal', 'deleteChunksExcept', 'refreshPageOrigin',
+  // Cut 8.1 extraction writes: the watermark commit, the receipt delete and upsert, the rollup day upsert.
+  'commitPageExtraction', 'clearPageExtractionState', 'writePageExtractionReceipt', 'upsertExtractRollupDay',
   // part7b-71a
   'upsertFactRelinkAttempt', 'deleteFactRelinkMemos',
   // part7b-71b
@@ -397,8 +454,17 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74-d
   'restoreUnwithdrawnFact', 'deleteOrphanedFenceHoldRow',
   // part7b-76
+  // part8-83
+  'advanceSourcePurgeEpoch', 'claimFilePage', 'insertReasonPurgeTombstones', 'markTransactionReadOnly',
+  'registerFileRow', 'upsertCliFileRow', 'upsertOpFileRow', 'upsertRawFileRow', 'upsertSyncFileRow',
+  'writeConnectorDbCursor', 'writeSourceSyncHeartbeat', 'writeOpCheckpointRecord',
+  // part8-87
+  'acknowledgeSharedSkillDeliveryBatch', 'enrollSharedSkillMember', 'expireAllOauthCredentials', 'issueSharedSkillDeliveryBatch',
+  'leaveSharedSkillMember', 'rebindSharedSkillMember',
+  // part8-84
+  'detachPageOrigin',
+  'pruneHoldingPageVersions', 'pruneInlineVersionsById', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'insertFactWithdrawal', 'insertWriteRequest',
   'upsertTakeHorizon', 'deleteTakeHorizon',
-  'pruneHoldingPageVersions', 'insertFactWithdrawal', 'insertWriteRequest',
   'backfillSearchVectors',
   'ensureFactsKeywordIndex',
   'upsertChronicleRow',
@@ -552,6 +618,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'deletePurgedFeedbackRows', 'deletePurgedNameStoreRows',
   'writeSyncAdmissionStamp',
   'clearTieHeldGenerationRows',
+  'activateGenerationRows', 'countGenerationAttempt', 'clearGenerationAttempts', 'bumpGenerationValve', 'scrubGenerationPageRows',
+  'scrubGenerationTextRows', 'recordGenerationActivation', 'markGenerationActivated', 'settleGenerationMember',
   'holdPageEmbedding', 'insertSource', 'lockSourceForUpdate',
   'registerPurgeRedaction', 'releasePurgeRedactionsForField',
   'redactWriteRequestRow', 'releaseTerminalBytes',
@@ -607,6 +675,10 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
   'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
   'detachFenceRowFacts', 'setTakeSupersededBy',
+  // Part 8.6 served writes: the take grade cache, a calibration wave's undo, the nudge log and the proposal queue.
+  'insertTakeGrade', 'deleteTakeGrade', 'revertWaveTakeResolutions', 'unapplyWaveTakeGrades', 'purgeTakeNudgesByWave',
+  'insertTakeNudge', 'claimTakeProposal', 'releaseTakeProposalClaim', 'setTakeProposalPromotedRow', 'rejectTakeProposal',
+  'insertTakeProposal', 'supersedeStaleTakeProposals', 'deleteTakeProposalTombstones', 'writeOpCheckpointDoc', 'deleteTakeRows',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

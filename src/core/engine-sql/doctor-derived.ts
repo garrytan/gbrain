@@ -1007,6 +1007,27 @@ export function readExtractRollup7d(raw: EngineRawRead, withExpected: boolean): 
   return raw<ExtractRollupRow>(withExpected ? EXTRACT_ROLLUP_SQL : EXTRACT_ROLLUP_NO_EXPECTED_SQL, []);
 }
 
+/** One kind's 7-day extract rollup aggregate (`extract --explain`): one row, every column null when the kind has none. */
+export interface ExtractKindRollupRow {
+  cost_7d_usd: number | null; eval_pass_count: string | null; eval_fail_count: string | null; halt_count: string | null;
+  round_completed_count: string | null; last_updated_at: Date | string | null;
+}
+
+const EXTRACT_KIND_ROLLUP_SQL = `SELECT
+         SUM(cost_usd) AS cost_7d_usd,
+         SUM(eval_pass_count)::text AS eval_pass_count,
+         SUM(eval_fail_count)::text AS eval_fail_count,
+         SUM(halt_count)::text AS halt_count,
+         SUM(round_completed_count)::text AS round_completed_count,
+         MAX(updated_at) AS last_updated_at
+       FROM extract_rollup_7d
+       WHERE day >= CURRENT_DATE - 7 AND kind = $1`;
+
+/** The 7-day extract rollup of one kind, the aggregate `extract --explain <kind>` prints (sums as text: see the caller). */
+export async function readExtractKindRollup7d(raw: EngineRawRead, kind: string): Promise<ExtractKindRollupRow | null> {
+  return (await raw<ExtractKindRollupRow>(EXTRACT_KIND_ROLLUP_SQL, [kind]))[0] ?? null;
+}
+
 export interface RecordedHaltReasonRow { kind: string; reason: string; n: number | string }
 
 const RECORDED_HALT_REASONS_SQL = `SELECT r.kind, e.key AS reason, SUM(e.value::int) AS n
@@ -1017,4 +1038,26 @@ const RECORDED_HALT_REASONS_SQL = `SELECT r.kind, e.key AS reason, SUM(e.value::
 /** The recorded halt reasons of the 7-day extract rollup, summed per kind and reason (migration v239 added the column). */
 export function listRecordedHaltReasons7d(raw: EngineRawRead): Promise<RecordedHaltReasonRow[]> {
   return raw<RecordedHaltReasonRow>(RECORDED_HALT_REASONS_SQL, []);
+}
+
+export interface EmbedBacklogRow { source_id: string; pending: number; unaged: number; oldest: Date | string | null }
+
+// chunk-visibility-ok: the chunkGenerationFilter('p', 'cc') predicate is inlined as literal text (check:engine-sql-dynamic forbids composed SQL), moved verbatim from sync-pending.ts readEmbedBacklog
+const EMBED_BACKLOG_ROWS_SQL = `SELECT p.source_id, count(*)::int AS pending, count(*) FILTER (WHERE cc.embedding_pending_since IS NULL)::int AS unaged,
+            min(cc.embedding_pending_since) AS oldest
+       FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+      WHERE cc."__COL__" IS NULL AND p.deleted_at IS NULL AND p.source_id = ANY($1::text[]) AND ((cc.body_generation IS NULL AND p.body_storage <> 'segmented')
+       OR (cc.body_generation <= p.body_generation
+           AND EXISTS (SELECT 1 FROM page_body_manifest lm WHERE lm.page_id = cc.page_id AND lm.occurrence_id = cc.occurrence_id
+             AND lm.staging_id IS NULL AND lm.gen_from <= p.body_generation AND (lm.gen_to IS NULL OR lm.gen_to > p.body_generation))))
+        AND NOT jsonb_exists(COALESCE(p.frontmatter, '{}'::jsonb), 'embed_skip')
+      GROUP BY p.source_id`;
+
+/**
+ * Per source among `sourceIds`: the live-body chunks of live pages (not `embed_skip`) with no vector in `column`, how
+ * many of them carry no pending-since stamp, and the oldest stamp (`gbrain sync` pending and the doctor's managed-sync
+ * latency). A source with no such chunk has no row.
+ */
+export async function readEmbedBacklogRows(raw: EngineRawRead, column: string, sourceIds: string[]): Promise<EmbedBacklogRow[]> {
+  return raw<EmbedBacklogRow>(withEmbeddingColumn(EMBED_BACKLOG_ROWS_SQL, column), [sourceIds]);
 }

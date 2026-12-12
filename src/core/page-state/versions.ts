@@ -5,11 +5,12 @@ import { PAGE_INLINE_MAX_BYTES, isLargePageBytes } from '../page-size-policy.ts'
 import { LARGE_PAGE_VERSIONS_KEPT, readPageBodyPolicy } from '../page-body/limits.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { markPrunedHistory } from '../engine-sql/version-prune.ts';
 import { AGENT_POLICY_TYPE } from '../policy/slugs.ts';
 
 export { LARGE_PAGE_VERSIONS_KEPT };
-/** GST-2497: the most saved versions of a holding page one save removes, so a page with a long history drains over later saves. */
-export const HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE = 100;
+/** GST-2497: the holding-page prune is the typed member `pruneHoldingPageVersions` (engine-sql/version-prune.ts). */
+export { HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE } from '../engine-sql/version-prune.ts';
 
 /**
  * GBRA-217: what a sync import knows about the write a snapshot records: the reason Git gives for it
@@ -79,7 +80,8 @@ async function insertSegmentedVersion(tx: BrainEngine, snapshot: PageSnapshot, r
   [page.id, JSON.stringify(page.frontmatter), revision, page.title, page.type, JSON.stringify(tags), page.deleted_at != null, page.source_path ?? null, reason]);
   if (!row) throw new Error(`createVersion failed: page id ${page.id} is no longer segmented`);
   if ((await pruneSegmentedVersions(tx, page.id)) > 0) await tx.sweepSegments({ pageId: page.id });
-  return { ...row, snapshot_at: new Date(row.snapshot_at) };
+  // Both columns are BIGINT, which postgres.js returns as a bigint; getVersions returns numbers, so this does too.
+  return { ...row, body_generation: Number(row.body_generation), body_bytes: Number(row.body_bytes), snapshot_at: new Date(row.snapshot_at) };
 }
 
 /**
@@ -114,47 +116,14 @@ export async function pruneSegmentedVersions(tx: BrainEngine, pageId: number): P
 }
 
 /**
- * GST-2497: a save that adds a fact to a holding page keeps that page's newest LARGE_PAGE_VERSIONS_KEPT inline saved
- * versions, removing at most HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE older ones, and records the gap. It runs only from
- * the fence append, after its version is saved: writes that edit saved versions themselves (a held move, purge) never
- * prune, so the versions they count are the versions they edit. Segmented versions keep their own retention. No prune
- * touches an agent_policy page: its saved versions are the audit trail of who changed the policy.
- */
-export async function pruneHoldingPageVersions(tx: BrainEngine, pageId: number): Promise<void> {
-  const pruned = await tx.executeRaw<{ id: number }>(`DELETE FROM page_versions WHERE id IN (SELECT id FROM (SELECT id FROM page_versions
-    WHERE page_id = $1 AND body_storage IS DISTINCT FROM 'segmented' AND EXISTS (SELECT 1 FROM pages WHERE id = $1 AND type IS DISTINCT FROM $4)
-    ORDER BY id DESC OFFSET $2) excess ORDER BY id LIMIT $3) RETURNING id`,
-  [pageId, LARGE_PAGE_VERSIONS_KEPT, HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE, AGENT_POLICY_TYPE]);
-  await markPrunedHistory(tx, pageId, pruned.map(row => Number(row.id)));
-}
-
-/**
  * #9737: the owner's `gbrain pages prune-history` removes exactly the inline saved versions its approved plan named, under
- * the caller's page lock, and records the gap like every other prune. Segmented versions keep their own retention, and an
- * agent_policy page or a soft-deleted page keeps every version, and so does a page no longer at the source and slug the
- * plan named (renamed or moved since the preview) or no longer of the type a --type plan selected. Returns the versions deleted.
+ * the caller's page lock, and records the gap like every other prune (the typed member `pruneInlineVersionsById`, SQL in engine-sql/version-prune.ts). Segmented
+ * versions keep their own retention, and an agent_policy page or a soft-deleted page keeps every version, and so does a
+ * page no longer at the source and slug the plan named (renamed or moved since the preview) or no longer of the type a
+ * --type plan selected. Returns the versions deleted.
  */
 export async function pruneInlineVersionsById(tx: BrainEngine, page: { pageId: number; sourceId: string; slug: string; type?: string | null; keep?: number | null }, versionIds: readonly number[]): Promise<number> {
-  const pageId = page.pageId;
-  if (!versionIds.length) return 0;
-  const pruned = await tx.executeRaw<{ id: number }>(`DELETE FROM page_versions WHERE page_id = $1 AND id = ANY($2::int[])
-    AND body_storage IS DISTINCT FROM 'segmented' AND EXISTS (SELECT 1 FROM pages WHERE id = $1 AND source_id = $4 AND slug = $5 AND ($6::text IS NULL OR type = $6) AND deleted_at IS NULL AND type IS DISTINCT FROM $3)
-    AND ($7::int IS NULL OR id NOT IN (SELECT k.id FROM page_versions k WHERE k.page_id = $1 ORDER BY k.id DESC LIMIT $7))
-    RETURNING id`, [pageId, [...versionIds], AGENT_POLICY_TYPE, page.sourceId, page.slug, page.type ?? null, page.keep ?? null]);
-  await markPrunedHistory(tx, pageId, pruned.map(row => Number(row.id)));
-  return pruned.length;
-}
-
-/**
- * GBRA-217: after a prune, the retained snapshot just before each pruned one has lost its successor (`successor_pruned`,
- * so a remote reader is never shown its reason: the successor's visibility can no longer be checked), and the page has
- * lost history (`version_history_gap_at`, read by valid-time answers).
- */
-async function markPrunedHistory(tx: BrainEngine, pageId: number, pruned: number[]): Promise<void> {
-  if (!pruned.length) return;
-  await tx.executeRaw(`UPDATE page_versions SET successor_pruned = true WHERE page_id = $1 AND id IN (
-      SELECT (SELECT max(k.id) FROM page_versions k WHERE k.page_id = $1 AND k.id < d.id) FROM unnest($2::int[]) AS d(id))`, [pageId, pruned]);
-  await tx.executeRaw('UPDATE pages SET version_history_gap_at = now() WHERE id = $1', [pageId]);
+  return tx.pruneInlineVersionsById(page, versionIds);
 }
 
 /**

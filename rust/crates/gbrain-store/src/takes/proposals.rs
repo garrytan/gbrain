@@ -26,7 +26,7 @@
 
 use super::grades::{real, to_real};
 use super::*;
-use crate::cli_reads::pg_text::fm_text;
+use crate::cli_reads::pg_text::{btrim, fm_text, pg_lower};
 use crate::error::INVALID_ARGUMENT;
 use crate::extraction::guest_sources;
 use crate::pages::all_pages;
@@ -57,6 +57,18 @@ pub struct TakeProposalPageKey {
     pub page_slug: String,
     pub content_hash: String,
     pub prompt_version: String,
+}
+
+/// `supersedeStaleTakeProposals` input: a page's current content keys (`currentKeys`, never empty) and, when
+/// the page reverted to a body it was proposed from, the prompt version whose superseded claims come back.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TakeProposalSupersedeSpec {
+    pub source_id: String,
+    pub page_slug: String,
+    pub current_keys: Vec<String>,
+    #[serde(default)]
+    pub restore_prompt_version: Option<String>,
 }
 
 /// `insertTakeProposal` row: a pending claim, or a `rejected` tombstone.
@@ -450,6 +462,83 @@ impl Store {
                 },
             )?
             .is_some())
+        })
+    }
+
+    /// `supersedeStaleTakeProposals(spec)`: the page's pending proposals made from a body that is not among its
+    /// current content keys become `superseded` (acted now by `propose_takes`); how many. With a
+    /// `restorePromptVersion`, the page's proposals `propose_takes` superseded earlier, made from a current body
+    /// under that prompt, go back to pending unless the same claim (`lower(btrim())`) was since rejected by an
+    /// operator or accepted. The SQL does both in one statement over one snapshot; here they share one write.
+    pub fn supersede_stale_take_proposals(&self, spec: &TakeProposalSupersedeSpec) -> Result<u64> {
+        const OP: &str = "supersedeStaleTakeProposals";
+        let mut texts = vec![
+            ("source_id", spec.source_id.as_str()),
+            ("page_slug", spec.page_slug.as_str()),
+        ];
+        texts.extend(
+            spec.current_keys
+                .iter()
+                .map(|k| ("current_keys", k.as_str())),
+        );
+        if let Some(v) = &spec.restore_prompt_version {
+            texts.push(("restore_prompt_version", v));
+        }
+        no_nul(OP, &texts)?;
+        let now = self.env.now_micros();
+        self.write(|tx| {
+            let rows: Vec<ProposalRecord> = all_proposals(&*tx)?
+                .into_iter()
+                .filter(|r| r.source_id == spec.source_id && r.page_slug == spec.page_slug)
+                .collect();
+            let current = |r: &ProposalRecord| spec.current_keys.contains(&r.content_hash);
+            let same_claim = |a: &str, b: &str| pg_lower(btrim(a)) == pg_lower(btrim(b));
+            // Both halves read the rows as the statement began: a stale pending row is not a current one, so a
+            // restore never touches what was superseded just now.
+            let mut stale = Vec::new();
+            let mut restored = Vec::new();
+            for r in &rows {
+                if r.status == "pending" && !current(r) {
+                    stale.push(r.id);
+                } else if let Some(version) = &spec.restore_prompt_version
+                    && r.status == "superseded"
+                    && r.acted_by.as_deref() == Some("propose_takes")
+                    && current(r)
+                    && &r.prompt_version == version
+                    && !rows.iter().any(|o| {
+                        ((o.status == "rejected" && o.acted_at_us.is_some())
+                            || o.status == "accepted")
+                            && same_claim(&o.claim_text, &r.claim_text)
+                    })
+                {
+                    restored.push(r.id);
+                }
+            }
+            for id in &stale {
+                update_proposal(
+                    tx,
+                    *id as i64,
+                    |_| true,
+                    |r| {
+                        r.status = "superseded".into();
+                        r.acted_at_us = Some(now);
+                        r.acted_by = Some("propose_takes".into());
+                    },
+                )?;
+            }
+            for id in &restored {
+                update_proposal(
+                    tx,
+                    *id as i64,
+                    |_| true,
+                    |r| {
+                        r.status = "pending".into();
+                        r.acted_at_us = None;
+                        r.acted_by = None;
+                    },
+                )?;
+            }
+            Ok(stale.len() as u64)
         })
     }
 
@@ -938,6 +1027,82 @@ mod tests {
         })
         .unwrap();
         assert_eq!(index, 0);
+    }
+
+    fn supersede(store: &Store, slug: &str, keys: &[&str], restore: Option<&str>) -> u64 {
+        store
+            .supersede_stale_take_proposals(&TakeProposalSupersedeSpec {
+                source_id: "default".into(),
+                page_slug: slug.into(),
+                current_keys: keys.iter().map(|k| k.to_string()).collect(),
+                restore_prompt_version: restore.map(str::to_string),
+            })
+            .unwrap()
+    }
+
+    fn status_of(store: &Store, id: u64) -> (String, Option<String>) {
+        let read = store.read().unwrap();
+        let r = read_proposal(&*read, id as i64).unwrap().unwrap();
+        (r.status, r.acted_by)
+    }
+
+    #[test]
+    fn a_pending_proposal_of_an_older_body_is_superseded_and_comes_back_when_the_body_does() {
+        let store = open_store();
+        let old = store
+            .insert_take_proposal(&input("a", "Old claim", None))
+            .unwrap()
+            .unwrap();
+        let mut newer = input("a", "New claim", None);
+        newer.content_hash = "h2".into();
+        let new = store.insert_take_proposal(&newer).unwrap().unwrap();
+        let mut other = input("b", "Other page", None);
+        other.content_hash = "h9".into();
+        let other = store.insert_take_proposal(&other).unwrap().unwrap();
+        // The page is on h2 now: only the h1 proposal of this page is stale.
+        assert_eq!(supersede(&store, "a", &["h2"], None), 1);
+        assert_eq!(
+            status_of(&store, old),
+            ("superseded".into(), Some("propose_takes".into()))
+        );
+        assert_eq!(status_of(&store, new).0, "pending");
+        assert_eq!(status_of(&store, other).0, "pending");
+        assert_eq!(supersede(&store, "a", &["h2"], None), 0);
+        // Back on h1: its claim returns under the same prompt version only, and the h2 one is stale now.
+        assert_eq!(supersede(&store, "a", &["h1"], Some("p2")), 1);
+        assert_eq!(status_of(&store, old).0, "superseded");
+        assert_eq!(status_of(&store, new).0, "superseded");
+        assert_eq!(supersede(&store, "a", &["h1"], Some("p1")), 0);
+        assert_eq!(status_of(&store, old), ("pending".into(), None));
+        assert_eq!(status_of(&store, new).0, "superseded");
+    }
+
+    #[test]
+    fn a_claim_an_operator_rejected_or_accepted_does_not_come_back() {
+        let store = open_store();
+        let old = store
+            .insert_take_proposal(&input("a", "Old claim", None))
+            .unwrap()
+            .unwrap();
+        let mut twin = input("a", " OLD claim", None);
+        twin.content_hash = "h2".into();
+        let twin = store.insert_take_proposal(&twin).unwrap().unwrap();
+        assert_eq!(supersede(&store, "a", &["h2"], None), 1);
+        assert!(store.reject_take_proposal(twin as i64, "operator").unwrap());
+        assert_eq!(supersede(&store, "a", &["h1"], Some("p1")), 0);
+        assert_eq!(status_of(&store, old).0, "superseded");
+        assert!(supersede_nul_refused(&store));
+    }
+
+    fn supersede_nul_refused(store: &Store) -> bool {
+        store
+            .supersede_stale_take_proposals(&TakeProposalSupersedeSpec {
+                source_id: "default".into(),
+                page_slug: "a\0".into(),
+                current_keys: vec!["h1".into()],
+                restore_prompt_version: None,
+            })
+            .is_err()
     }
 
     #[test]

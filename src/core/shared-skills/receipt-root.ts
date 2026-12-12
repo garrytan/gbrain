@@ -8,7 +8,6 @@
  */
 import { realpathSync, statSync, type BigIntStats } from 'node:fs';
 import { resolve } from 'node:path';
-import type { SqlEngine } from '../persistence/model.ts';
 import type { ContentReceiptStore } from '../engine-sql/writer-admin.ts';
 
 export type FilesystemId = number | string;
