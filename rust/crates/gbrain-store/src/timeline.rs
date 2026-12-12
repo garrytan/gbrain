@@ -170,9 +170,10 @@ pub(crate) fn parse_date(text: &str) -> Result<String> {
             format!("invalid input syntax for type date: \"{text}\""),
         )
     };
-    let trimmed = text.trim();
-    let b = trimmed.as_bytes();
-    if b.len() < 10 || (b.len() > 10 && b[10] != b'T' && b[10] != b' ') {
+    // The cast trims ASCII whitespace only, and any of it may stand between the day and the time.
+    let b = clock::trim(text.as_bytes());
+    let time_mark = |m: u8| matches!(m, b'T' | b't') || clock::cast_space(m);
+    if b.len() < 10 || (b.len() > 10 && !time_mark(b[10])) {
         return Err(syntax());
     }
     let sep = b[4];
@@ -181,7 +182,7 @@ pub(crate) fn parse_date(text: &str) -> Result<String> {
     }
     // What follows the day is read whole, as the cast reads it: a time, then an optional zone.
     let clock = if b.len() > 10 {
-        clock::read(b[11..].trim_ascii_start())
+        clock::read(clock::trim_start(&b[11..]))
     } else {
         clock::Clock::Time
     };
