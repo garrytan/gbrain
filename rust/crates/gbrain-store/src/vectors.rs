@@ -450,7 +450,8 @@ pub(crate) fn check_query(query: &[f64]) -> Result<Vec<f32>> {
         // Rounds as strtof does: a value that rounds past f32::MAX overflows (ERANGE in pgvector).
         if (*value as f32).is_infinite() {
             return Err(StoreError::invalid(format!(
-                "\"{value}\" is out of range for type vector"
+                "\"{}\" is out of range for type vector",
+                js_number(*value)
             )));
         }
     }
