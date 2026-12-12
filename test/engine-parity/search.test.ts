@@ -544,8 +544,8 @@ describe('engine parity: search', () => {
     { methods: ['searchVector'] },
     async (engine, backend) => {
       // The legacy guard turns the index walk off, so its statement binds bigint parameters and every engine answers an
-      // empty page. (A type filter or a `where` does not: a scoped search with one still walks for some scopes, and
-      // PGLite refuses it past the limit like an unfiltered one.)
+      // empty page. (A type filter or a `where` does not: either turns the index walk off, but the scope scan still sets
+      // the int4 scan limit, and PGLite refuses it past the limit like an unfiltered one.)
       await seedScopes(engine, backend);
       const out: Record<string, string> = {};
       for (const [scopeName, sourceIds] of SCOPES) {
@@ -600,7 +600,8 @@ describe('engine parity: search', () => {
         let last: unknown;
         for (const [, sourceIds] of SCOPES) {
           for (const [limit, offset] of OFFSETS) {
-            // A type filter or a `where` (even an empty one) still walks for some scopes, so it is refused the same way.
+            // A type filter or a `where` (even an empty one) never takes the index walk, but the scope scan still sets the int4
+            // scan limit, so it is refused the same way.
             for (const opts of [{}, { type: 'note' }, { where: {} }]) {
               const error = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts }).then(() => null, (e: unknown) => e);
               expect(error).not.toBeNull();
