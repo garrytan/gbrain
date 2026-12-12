@@ -1,6 +1,6 @@
 /**
- * C1 journal parity: the effect worker's end-of-pass re-arm probe (persistence/effect-journal.ts `hasRearmableTargets`),
- * which every effect pass of a `remember` or `put_pages` write runs for the requests it touched, on every arm (PGLite
+ * C1 journal parity: the effect worker's end-of-pass re-arm probe and re-arm (persistence/effect-journal.ts
+ * `hasRearmableTargets`, `rearmWithheldTargets`), which every effect pass of a `remember` or `put_pages` write runs for the requests it touched, on every arm (PGLite
  * always; Postgres with DATABASE_URL; Rust through test/engine-parity/harness.ts).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
@@ -8,9 +8,11 @@
  *    embedding effect with no recovery that parked a target under `withdrawal_mirror_failed`, and the request's
  *    withdrawal mirror has committed. It is false for no request ids, an unknown id, an effect that parked nothing, a
  *    target parked under another code, and a parked target whose mirror has not committed (still claimed, or failed
- *    so the Git effect parked its target while the mirror never committed).
+ *    so the Git effect parked its target while the mirror never committed). `rearmWithheldTargets` queues each such
+ *    effect again in the caller's transaction: it drops the targets parked under the mirror code, keeps the others,
+ *    and returns how many effects it re-armed; a second call re-arms none.
  *  - Regression: on a Rust brain the helper sent raw SQL through `executeRaw`, which the Rust engine never serves, so
- *    the effect pass that settles a write refused at its re-arm probe.
+ *    the effect pass that settles a write refused at its re-arm probe and at its re-arm.
  *  - Why existing coverage misses it: test/helpers/effect-settle-scenarios.ts runs the helper on PGLite and Postgres
  *    only, and no parity file calls it.
  *  - Seam: none. Real engines; effects are seeded and settled through the typed journal members the worker uses.
@@ -21,7 +23,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { hasRearmableTargets } from '../../src/core/persistence/effect-journal.ts';
+import { hasRearmableTargets, rearmWithheldTargets } from '../../src/core/persistence/effect-journal.ts';
 import { WITHHELD_BY_MIRROR } from '../../src/core/persistence/effect-model.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
@@ -67,7 +69,7 @@ type Claimed = { id: string | number; kind: string; data: Record<string, unknown
  * claimed when it is 'hold'. The Git effect parks its target under `code` (or parks nothing when `code` is null), and
  * an embedding effect commits. Returns the kinds in the order they settled.
  */
-async function settle(engine: BrainEngine, opts: { mirror: 'commit' | 'hold' | 'fail'; code: string | null }): Promise<string[]> {
+async function settle(engine: BrainEngine, opts: { mirror: 'commit' | 'hold' | 'fail'; code: string | null; also?: string }): Promise<string[]> {
   const order: string[] = [];
   for (let i = 0; i < 5; i++) {
     const next = await engine.selectClaimableEffect<Claimed>(HOST, []);
@@ -81,7 +83,7 @@ async function settle(engine: BrainEngine, opts: { mirror: 'commit' | 'hold' | '
       continue;
     }
     if (claimed.kind === 'git' && opts.code) {
-      const parked = [{ slug: TARGETS[0]!.slug, error_code: opts.code }];
+      const parked = [{ slug: TARGETS[0]!.slug, error_code: opts.code }, ...(opts.also ? [{ slug: 'people/charlie-example', error_code: opts.also }] : [])];
       await engine.parkEffectRow({ id: claimed.id, token: TOKEN, dataJson: JSON.stringify({ ...(claimed.data ?? {}), parked }) });
     } else {
       await engine.completeEffectRow({ id: claimed.id, token: TOKEN, outcomeJson: '{}' });
@@ -138,11 +140,38 @@ describe('engine parity: C1 journal effect worker probes', () => {
     expect(answers.settled.withheld).toContain('git');
     return { ...answers, heldOrder, failedOrder, direct };
   });
+
+  parityTest('rearmWithheldTargets queues the withheld targets again in the caller transaction and keeps the other parks', {
+    methods: ['persistenceUpkeepStore', 'hasRearmableTargets', 'insertWithdrawalEffects', 'transaction', 'selectClaimableEffect', 'stampEffectClaim',
+      'parkEffectRow', 'completeEffectRow', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest'],
+    timeout: 60000,
+  }, async engine => {
+    const rearm = (ids: readonly string[]) => strictly(() => engine.transaction(tx => rearmWithheldTargets(tx, ids)));
+    const seed = async (requestId: string) => {
+      const id = await admit(engine, requestId);
+      await engine.transaction(tx => tx.insertWithdrawalEffects({ requestId: id, sourceId: 'default', targets: TARGETS }));
+      return id;
+    };
+    const withheld = await seed('b0000000-0000-4000-8000-0000000000d1');
+    const settled = await settle(engine, { mirror: 'commit', code: WITHHELD_BY_MIRROR, also: 'git_busy' });
+    const none = await rearm([]);
+    const unknown = await rearm([UNKNOWN]);
+    const first = await rearm([UNKNOWN, withheld, withheld]);
+    const second = await rearm([withheld]);
+    const after = await strictly(() => hasRearmableTargets(engine, [withheld]));
+    // The re-armed Git effect is claimable again, with only the other park left on it.
+    const next = await engine.selectClaimableEffect<Claimed>(HOST, []);
+    const reclaimed = next ? await engine.stampEffectClaim<Claimed>({ id: next.id, token: 'b1000000-0000-4000-8000-0000000000d2', ownerJson: '{}' }) : null;
+    const answers = { settled, none, unknown, first, second, after, reclaimed: reclaimed ? { kind: reclaimed.kind, data: reclaimed.data } : null };
+    expect(answers).toMatchObject({ none: 0, unknown: 0, first: 1, second: 0, after: false, reclaimed: { kind: 'git' } });
+    expect((reclaimed!.data as { parked?: unknown }).parked).toEqual([{ slug: 'people/charlie-example', error_code: 'git_busy' }]);
+    return answers;
+  });
 });
 
 // Every probe must run on the Rust store: a refusal in any of them fails here and in the cases.
 test('the Rust arm compares every C1 journal effect case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-effects.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });

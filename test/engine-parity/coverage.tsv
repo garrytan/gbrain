@@ -953,15 +953,15 @@ continueDerivationSweep	derivation_sweep_direct	yes	2	no	yes	yes	serves
 listWantedPages	wanted_pages_direct	yes	9	no	yes	yes	serves
 relationExists	relation_probe_direct	yes	6	no	yes	yes	serves
 probeIdleWork	idle_probe_direct	yes	1	no	yes	yes	serves
-stampEffectClaim	effect_claim_stamp_direct	yes	7	no	yes	yes	serves
-selectClaimableEffect	effect_settle_direct	yes	5	no	yes	yes	serves
+stampEffectClaim	effect_claim_stamp_direct	yes	8	no	yes	yes	serves
+selectClaimableEffect	effect_settle_direct	yes	6	no	yes	yes	serves
 advanceEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
 retryEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
 retryBusyEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
 requeueEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
-parkEffectRow	effect_settle_direct	yes	2	no	yes	yes	serves
+parkEffectRow	effect_settle_direct	yes	3	no	yes	yes	serves
 readMirrorGateRows	effect_settle_direct	yes	2	no	yes	yes	serves
-hasRearmableTargets	effect_settle_direct	yes	1	no	yes	yes	serves
+hasRearmableTargets	effect_settle_direct	yes	2	no	yes	yes	serves
 probeNoopEmbeddingSettle	embedding_noop_settle	yes	2	no	yes	yes	serves
 lockNoopEmbeddingWindow	embedding_noop_settle	yes	2	no	yes	yes	serves
 readNoopEmbeddingCandidates	embedding_noop_settle	yes	2	no	yes	yes	serves
@@ -1009,7 +1009,7 @@ listFactIdsBySourcePrefix	fact_preimages_direct	yes	1	no	yes	yes	serves
 expireFactRows	fact_preimages_direct	yes	2	no	yes	yes	serves
 expireFactSuperseded	fact_expiry_direct	yes	1	no	yes	yes	serves
 expireFactAtDate	fact_expiry_direct	yes	4	no	yes	yes	serves
-insertWithdrawalEffects	remirror_effects_direct	yes	4	no	yes	yes	serves
+insertWithdrawalEffects	remirror_effects_direct	yes	5	no	yes	yes	serves
 insertRemirrorEffects	remirror_effects_direct	yes	9	no	yes	yes	serves
 readRemirrorEffects	remirror_effects_direct	yes	5	no	yes	yes	serves
 readTopologyChangeDigest	topology_receipts_direct	yes	3	no	yes	yes	serves
@@ -1095,7 +1095,7 @@ groupPublishStore	group_publish_direct	yes	2	no	yes	yes	serves
 listWriteRequestsByRequestIds	journal_group_direct	yes	4	no	yes	yes	serves
 listWriteRequestRows	journal_group_direct	yes	1	no	yes	yes	serves
 cancelWriteRow	journal_group_direct	yes	1	no	yes	yes	serves
-persistenceUpkeepStore	persistence_upkeep_direct	yes	2	no	yes	yes	serves
+persistenceUpkeepStore	persistence_upkeep_direct	yes	3	no	yes	yes	serves
 listDerivedStreamSlugs	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listMissingPreimages	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 redactPurgedBeliefKeys	belief_purge_ledger_direct	yes	3	no	yes	yes	serves
@@ -1274,8 +1274,8 @@ readAccessTokenWriteGrant	persistence_journal	no	0	no	-	-	-
 shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	yes	4	no	yes	yes	serves
 readAdmissionRate	persistence_journal	yes	2	no	yes	yes	serves
-lockPersistenceCounters	persistence_journal	yes	29	no	yes	yes	serves
-insertWriteRequest	persistence_journal	yes	31	no	yes	yes	serves
+lockPersistenceCounters	persistence_journal	yes	30	no	yes	yes	serves
+insertWriteRequest	persistence_journal	yes	32	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
 stampWriteClaim	persistence_journal	yes	15	no	yes	yes	serves
 lockWriteRequest	persistence_journal	yes	4	no	yes	yes	serves
@@ -1283,7 +1283,7 @@ completeWriteRow	persistence_journal	yes	8	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	40	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	41	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
@@ -1291,7 +1291,7 @@ readCapacityForecastInputs	persistence_journal	yes	2	no	yes	yes	serves
 deleteProjectionJob	persistence_journal	no	0	no	-	-	-
 readRequestEffects	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 renewEffectClaim	persistence_journal	no	0	no	-	-	-
-completeEffectRow	persistence_journal	yes	2	no	yes	yes	serves
+completeEffectRow	persistence_journal	yes	3	no	yes	yes	serves
 failEffectRow	persistence_journal	yes	1	no	yes	yes	serves
 lockEffectGuard	persistence_journal	yes	1	no	yes	yes	serves
 readSegmentedGateEvidence	persistence_journal	yes	1	no	yes	yes	serves
@@ -1381,7 +1381,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	103	no	yes	yes	serves
+transaction	lifecycle	yes	104	no	yes	yes	serves
 transactionDirect	lifecycle	yes	3	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql

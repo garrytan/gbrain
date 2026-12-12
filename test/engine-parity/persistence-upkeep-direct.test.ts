@@ -19,6 +19,16 @@ async function fixtureStore(engine: BrainEngine, backend: string) {
     const rust = engine as RustEngine;
     const held = await rust.persistenceUpkeepStore();
     await expect(held.nextScanSlug('default', null)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    // The hold covers every statement but the re-arm pair, which any brain's effect pass runs.
+    const refused: string[] = [];
+    for (const [key, method] of Object.entries(held)) {
+      if (key === 'lockRearmableEffects' || key === 'rearmEffect') continue;
+      await (method as () => Promise<unknown>)().then(() => undefined, (error: { code?: string }) => { if (error.code === 'engine_capability_missing') refused.push(key); });
+    }
+    expect(refused).toEqual(Object.keys(held).filter(key => key !== 'lockRearmableEffects' && key !== 'rearmEffect'));
+    // A refusal here must fail the case, not stop it as a typed refusal.
+    const rearm = await held.lockRearmableEffects([id], 'missing').catch((error: Error) => { throw new Error(`the re-arm pair is held: ${error.message}`); });
+    expect(rearm).toEqual([]);
     Object.defineProperty(rust, 'capabilities', { value: new Set([...rust.capabilities, 'managed_persistence']), configurable: true });
   }
   return engine.persistenceUpkeepStore();
