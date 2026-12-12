@@ -142,6 +142,7 @@ for (const kind of testBackends()) {
       expect(outcome(seen.remote)).toEqual('ok');
       expect(outcome(seen.as)).toEqual('ok');
       expect(seen.as).toContain('zqDefaultLoop');
+      expect(seen.as).toContain('zqTeamLoop');
       expect(seen.remote).toContain('zqDefaultLoop');
       expect(seen.local).toContain('zqCarolLoop');
       expect(seen.local).toContain('zqTeamLoop');
