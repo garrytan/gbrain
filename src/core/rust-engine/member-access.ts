@@ -431,6 +431,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'countWakeWatches', 'findActiveAccessTokens', 'getJob', 'hasWakeCron', 'listWakeCrons',
   // Part 8.5 edge-contradictions reads
   'listEdgeContradictionCandidates', 'listEdgeProposalCliRows', 'listKnownEdgeProposals', 'listLinkContexts', 'listAppliedEdgeProposalIds', 'readEdgeProposal', 'readEdgeProposalEvidence', 'readEdgeProposalHash', 'readEdgeProposalSourceId', 'readLastContradictionsPromptVersion', 'edgeClosureLanded',
+  // Part 8.5 pinned-question reads
+  'hasNewQuestionFacts', 'hasNewQuestionPages', 'listPinnedQuestions', 'listPublishedQuestionAnswers', 'listQuestionCandidatePages', 'listQuestionEvidenceFacts', 'listQuestionEvidenceJoin', 'listQuestionEvidenceTakes', 'listQuestionEvidenceTimeline', 'lockQuestionEvidenceRows', 'readPinnedQuestion', 'readQuestionEvidenceClock', 'readQuestionPageRow',
   // @gen85b-end:reads
 ]);
 
@@ -694,6 +696,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'addWakeCron', 'recordWakeCronRun', 'removeWakeCron', 'setAccessTokenMinTrust',
   // Part 8.5 edge-proposal writes
   'deleteEdgeProposalError', 'deleteHeldEdgeProposalErrors', 'markEdgeProposalDated', 'markEdgeProposalStale', 'markEdgeProposalUndone', 'markRevertedEdgeProposals', 'recordEdgeProposal', 'rejectOpenEdgeProposal', 'setEdgeProposalStatus',
+  // Part 8.5 pinned-question write
+  'insertPinnedQuestion',
   // @gen85b-end:writes
 ]);
 

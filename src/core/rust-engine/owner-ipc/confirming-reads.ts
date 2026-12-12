@@ -384,6 +384,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'countWakeWatches', 'findActiveAccessTokens', 'getJob', 'hasWakeCron', 'listWakeCrons',
   // Part 8.5 edge-contradictions typed reads
   'listEdgeContradictionCandidates', 'listEdgeProposalCliRows', 'listKnownEdgeProposals', 'listLinkContexts', 'listAppliedEdgeProposalIds', 'readEdgeProposal', 'readEdgeProposalEvidence', 'readEdgeProposalHash', 'readEdgeProposalSourceId', 'readLastContradictionsPromptVersion', 'edgeClosureLanded',
+  // Part 8.5 pinned-question typed reads
+  'hasNewQuestionFacts', 'hasNewQuestionPages', 'listPinnedQuestions', 'listPublishedQuestionAnswers', 'listQuestionCandidatePages', 'listQuestionEvidenceFacts', 'listQuestionEvidenceJoin', 'listQuestionEvidenceTakes', 'listQuestionEvidenceTimeline', 'lockQuestionEvidenceRows', 'readPinnedQuestion', 'readQuestionEvidenceClock', 'readQuestionPageRow',
   // @gen85b-end:typed
 ]);
 
@@ -940,6 +942,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   recordEdgeProposal: 'listKnownEdgeProposals for that subject, link type and evidence hash',
   rejectOpenEdgeProposal: 'readEdgeProposal for that id',
   setEdgeProposalStatus: 'readEdgeProposal for that id',
+  insertPinnedQuestion: 'readPinnedQuestion for that source and slug',
   // @gen85b-end:confirm
 };
 

@@ -172,6 +172,9 @@ export const FAMILIES: Record<string, readonly string[]> = {
   wake_crons_direct: ['addWakeCron', 'countWakeWatches', 'hasWakeCron', 'listWakeCrons', 'recordWakeCronRun', 'removeWakeCron'],
   // part8-85b: edge proposals and the edge-contradictions phase (engine-sql/contradictions-cycle.ts)
   edge_proposals_direct: ['deleteEdgeProposalError', 'deleteHeldEdgeProposalErrors', 'edgeClosureLanded', 'listAppliedEdgeProposalIds', 'listEdgeContradictionCandidates', 'listEdgeProposalCliRows', 'listKnownEdgeProposals', 'listLinkContexts', 'markEdgeProposalDated', 'markEdgeProposalStale', 'markEdgeProposalUndone', 'markRevertedEdgeProposals', 'readEdgeProposal', 'readEdgeProposalEvidence', 'readEdgeProposalHash', 'readEdgeProposalSourceId', 'readLastContradictionsPromptVersion', 'recordEdgeProposal', 'rejectOpenEdgeProposal', 'setEdgeProposalStatus'],
+  // part8-85c: pinned questions and the question evidence reads (engine-sql/question-reads.ts, engine-sql/pinned-questions.ts)
+  question_reads: ['hasNewQuestionFacts', 'hasNewQuestionPages', 'listPublishedQuestionAnswers', 'listQuestionCandidatePages', 'listQuestionEvidenceFacts', 'listQuestionEvidenceJoin', 'listQuestionEvidenceTakes', 'listQuestionEvidenceTimeline', 'lockQuestionEvidenceRows', 'readQuestionEvidenceClock', 'readQuestionPageRow'],
+  pinned_questions: ['insertPinnedQuestion', 'listPinnedQuestions', 'readPinnedQuestion'],
   access_token_floor_job_read_direct: ['findActiveAccessTokens', 'setAccessTokenMinTrust', 'getJob'],
   oauth_refresh_direct: ['readOauthRefreshTokenForUpdate','deleteOauthRefreshToken'],
   oauth_authorization_direct: ['oauthClientHoldsAuthorization'],

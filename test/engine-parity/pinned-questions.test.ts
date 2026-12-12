@@ -23,7 +23,7 @@ const insert = (engine: BrainEngine, sourceId: string, slug: string, over: Recor
   publishMode: 'publish', createdBy: 'cli', ...over,
 });
 
-/** A row with its ids and instants named by form, so two engines' rows compare by what they hold. */
+/** A row with its id and instants named by form so two engines' rows compare by what they hold. */
 const view = (row: Record<string, unknown> | null) => row && Object.fromEntries(Object.entries(row).map(([key, value]) =>
   [key, key === 'id' ? typeof value : value instanceof Date ? 'date' : value]));
 
@@ -47,23 +47,23 @@ describe('engine parity: pinned questions', () => {
   parityTest('the listing is by source id in byte order, then creation, and leaves archived pins out unless a state or the flag names them', {
     methods: ['insertPinnedQuestion', 'listPinnedQuestions', 'executeRaw'],
   }, async (engine, backend) => {
-    for (const id of ['b-src', 'B-src', 'a-src']) await createSource(engine, backend, id);
-    // Created in this order; the listing orders by source id in byte order ('B-src' < 'a-src' < 'b-src'), then by creation.
-    for (const [src, slug] of [['b-src', 'q/one'], ['a-src', 'q/two'], ['B-src', 'q/three'], ['b-src', 'q/four'], ['a-src', 'q/five']] as const) {
+    for (const id of ['b-src', 'ab-src', 'a-z-src']) await createSource(engine, backend, id);
+    // Created in this order; the listing orders by source id in byte order ('a-z-src' < 'ab-src' < 'b-src': the hyphen sorts before a letter, which a locale collation does not do), then by creation.
+    for (const [src, slug] of [['b-src', 'q/one'], ['ab-src', 'q/two'], ['a-z-src', 'q/three'], ['b-src', 'q/four'], ['ab-src', 'q/five']] as const) {
       await insert(engine, src, slug);
     }
     const names = async (filter: Parameters<BrainEngine['listPinnedQuestions']>[0]) => (await engine.listPinnedQuestions(filter)).map(r => `${r.source_id}:${r.slug}`);
     const everything = await names({});
-    expect(everything).toEqual(['B-src:q/three', 'a-src:q/two', 'a-src:q/five', 'b-src:q/one', 'b-src:q/four']);
+    expect(everything).toEqual(['a-z-src:q/three', 'ab-src:q/two', 'ab-src:q/five', 'b-src:q/one', 'b-src:q/four']);
     // Archive one pin; the listing reads the state the row holds. This statement is raw SQL, so the Rust arm has no writer for it yet.
     await engine.executeRaw(`UPDATE pinned_questions SET state = 'archived', archived_at = now() WHERE source_id = 'b-src' AND slug = 'q/one'`);
     const out = {
       everything: await names({}),
       withArchived: await names({ includeArchived: true }),
-      sources: await names({ sourceIds: ['a-src', 'b-src'] }),
+      sources: await names({ sourceIds: ['ab-src', 'b-src'] }),
       sourcesArchived: await names({ sourceIds: ['b-src'], includeArchived: true }),
       states: await names({ states: ['archived'] }),
-      sourcesStates: await names({ sourceIds: ['a-src', 'B-src'], states: ['active', 'archived'] }),
+      sourcesStates: await names({ sourceIds: ['ab-src', 'a-z-src'], states: ['active', 'archived'] }),
       none: await names({ sourceIds: ['nobody'] }),
       emptyStates: await names({ states: [] }),
     };

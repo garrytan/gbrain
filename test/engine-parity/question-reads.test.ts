@@ -159,7 +159,8 @@ describe('engine parity: pinned-question page reads', () => {
     const factId = (await engine.listQuestionEvidenceFacts(SRC, ['companies/acme-example']))[0]!.id;
     const fact = await engine.lockQuestionEvidenceRows('fact', [factId]);
     expect(await engine.lockQuestionEvidenceRows('take', [])).toEqual([]);
-    const norm = (rows: Array<Record<string, unknown>>) => rows.map(r => ({ ...r, id: typeof r.id }));
+    // A page's knowledge revision is a fresh uuid on every engine: it compares by form.
+    const norm = (rows: Array<Record<string, unknown>>) => rows.map(r => ({ ...r, id: typeof r.id, ...('revision' in r ? { revision: /^[0-9a-f-]{36}$/.test(String(r.revision)) } : {}) }));
     return {
       timeline: timeline.map(t => ({ summary: t.summary, detail: t.detail, slug: t.slug, hash: t.hash, date: String(t.date).slice(0, 10), gen: typeof t.generation })),
       takes: takes.map(t => ({ claim: t.claim, holder: t.holder, weight: t.weight, slug: t.slug, hash: t.hash })),
@@ -178,7 +179,7 @@ describe('engine parity: pinned-question evidence records', () => {
     const acme = Number(await engine.readPageIdInSource('companies/acme-example', SRC));
     // The first read on the Rust engine stops on the typed refusal (it keeps no answer records); the SQL engines write the answer and its evidence.
     expect(await engine.listPublishedQuestionAnswers(SRC)).toEqual([]);
-    await engine.executeRaw(`UPDATE pinned_questions SET answer = $2::jsonb, answer_revision = 1, last_refresh_at = now() WHERE id = $1`,
+    await engine.executeRaw(`UPDATE pinned_questions SET answer = $2, answer_revision = 1, last_refresh_at = now() WHERE id = $1`,
       [pin.id, JSON.stringify([{ id: 's1', text: 'Acme builds widgets.' }])]);
     await engine.executeRaw(`INSERT INTO question_evidence (question_id, answer_revision, sentence_id, kind, source_id, page_id, page_slug, page_generation, page_revision, content_hash)
       VALUES ($1, 1, 's1', 'page', $2, $3, 'companies/acme-example', 1, NULL, 'h')`, [pin.id, SRC, acme]);

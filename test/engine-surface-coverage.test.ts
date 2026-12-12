@@ -269,6 +269,9 @@ const INTERFACE_METHODS: readonly string[] = [
   'recordWakeCronRun', 'removeWakeCron', 'setAccessTokenMinTrust',
   // Part 8.5 edge-contradictions typed engine members.
   'deleteEdgeProposalError', 'deleteHeldEdgeProposalErrors', 'edgeClosureLanded', 'listAppliedEdgeProposalIds', 'listEdgeContradictionCandidates', 'listEdgeProposalCliRows', 'listKnownEdgeProposals', 'listLinkContexts', 'markEdgeProposalDated', 'markEdgeProposalStale', 'markEdgeProposalUndone', 'markRevertedEdgeProposals', 'readEdgeProposal', 'readEdgeProposalEvidence', 'readEdgeProposalHash', 'readEdgeProposalSourceId', 'readLastContradictionsPromptVersion', 'recordEdgeProposal', 'rejectOpenEdgeProposal', 'setEdgeProposalStatus',
+  // Part 8.5 pinned-question typed engine members.
+  'hasNewQuestionFacts', 'hasNewQuestionPages', 'insertPinnedQuestion', 'listPinnedQuestions', 'listPublishedQuestionAnswers', 'listQuestionCandidatePages', 'listQuestionEvidenceFacts', 'listQuestionEvidenceJoin',
+  'listQuestionEvidenceTakes', 'listQuestionEvidenceTimeline', 'lockQuestionEvidenceRows', 'readPinnedQuestion', 'readQuestionEvidenceClock', 'readQuestionPageRow',
   // @gen85b-end:surface
   // Part 6 typed engine members.
   'probePageTypes', 'readLongPageSizes', 'listMalformedReaderPages', 'listUnknownReaders', 'listRecentReaderNarrowings',
