@@ -127,13 +127,14 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
     const batchVia = [c('entity') ? '`entity` with `names`' : null, c('search') ? 'one keyword `search` for "A" OR "B" OR …' : null].filter(Boolean);
     const batch = `Keep separate parts of a question in separate searches, but batch lists: resolve many names or codes in one call${batchVia.length ? ` (${batchVia.join(' or ')})` : ''}, and issue independent calls together in one turn, not one per turn.`;
     const names = brief ?? 'People and companies appear under several names (abbreviations, codes, nicknames); when a page lists another name, search for that too.';
+    const stopRule = 'When a canonical page answers a simple lookup, answer and stop. Keep expanding only for multi-hop, conflicting, or partial evidence.';
     if (content?.governingRule === 'newest') {
-      out.push(`Answering from the brain: a search returns the best-ranked excerpts, not every relevant page, so keep going until the evidence is complete. ${batch} ${names} For what is true now, prefer the newest governing source: a later correction, handoff or executed change outranks an older record, and drafts, proposals and agent-written notes do not override records.`);
+      out.push(`Answering from the brain: a search returns the best-ranked excerpts, not every relevant page, so keep going until the evidence is complete. ${stopRule} ${batch} ${names} For what is true now, prefer the newest governing source: a later correction, handoff or executed change outranks an older record, and drafts, proposals and agent-written notes do not override records.`);
     } else {
       // F4: validity, not recency, decides; page dates are named as page dates. The rule leads the clause so it ends
       // inside the 2,048 characters capped harnesses read on every surface's default rendering.
       const dates = c('entity') ? '`date`/`effective_date`' : '`effective_date`';
-      out.push(`Answering from the brain: a search returns top excerpts, not every relevant page, so keep going until the evidence is complete. The record whose terms are in effect on the date asked about governs: a page's ${dates} is when it was written, not when its terms take effect, and a change not yet effective does not apply yet; drafts, proposals and agent-written notes do not override records. ${batch} ${names}`);
+      out.push(`Answering from the brain: a search returns top excerpts, not every relevant page, so keep going until the evidence is complete. The record whose terms are in effect on the date asked about governs: a page's ${dates} is when it was written, not when its terms take effect, and a change not yet effective does not apply yet; drafts, proposals and agent-written notes do not override records. ${stopRule} ${batch} ${names}`);
     }
   }
   // GST-4628: after the governing rule so its recorded offsets stay inside the 2,048-char harness read limit.

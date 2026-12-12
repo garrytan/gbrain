@@ -48,14 +48,32 @@ export function sourcesListFix(why: string): Action {
 }
 
 /** Read-only: one page by slug, scoped to a source when known. */
-export function getPageFix(slug: string, why: string, opts: { sourceId?: string; includeDeleted?: boolean; fuzzy?: boolean } = {}): Action | undefined {
+export function getPageFix(slug: string, why: string, opts: { sourceId?: string; includeDeleted?: boolean; fuzzy?: boolean; knownAsOf?: string; minTrust?: string; body?: string } = {}): Action | undefined {
   if (typeof slug !== 'string' || !slug || slug.length > 512 || /[\u0000-\u001f\u007f\u2028\u2029]/.test(slug)) return undefined;
   const source = opts.sourceId !== undefined && isValidSourceId(opts.sourceId) ? opts.sourceId : undefined;
-  const flags = [...(opts.includeDeleted ? ['--include-deleted'] : []), ...(opts.fuzzy ? ['--fuzzy'] : []), ...(source ? ['--source', source] : [])];
+  const extraFlags = ([['known_as_of', opts.knownAsOf], ['min_trust', opts.minTrust], ['body', opts.body]] as const)
+    .flatMap(([k, v]) => v ? [`--${k.replace(/_/g, '-')}`, v] : []);
+  const flags = [
+    ...(opts.includeDeleted ? ['--include-deleted'] : []),
+    ...(opts.fuzzy ? ['--fuzzy'] : []),
+    ...(source ? ['--source', source] : []),
+    ...extraFlags,
+  ];
   return readFix(why, {
     // A slug like `--yes` or one with shell metacharacters lands after `--`; shellQuote quotes it in `command`.
     argv: cliSafeSlug(slug) ? ['gbrain', 'get', slug, ...flags] : ['gbrain', 'get', ...flags, '--', slug],
-    mcp: { tool: 'get_page', arguments: { slug, ...(opts.includeDeleted ? { include_deleted: true } : {}), ...(opts.fuzzy ? { fuzzy: true } : {}), ...(source ? { source_id: source } : {}) } },
+    mcp: {
+      tool: 'get_page',
+      arguments: {
+        slug,
+        ...(opts.includeDeleted ? { include_deleted: true } : {}),
+        ...(opts.fuzzy ? { fuzzy: true } : {}),
+        ...(source ? { source_id: source } : {}),
+        ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+        ...(opts.minTrust ? { min_trust: opts.minTrust } : {}),
+        ...(opts.body ? { body: opts.body } : {}),
+      },
+    },
   });
 }
 
@@ -72,7 +90,7 @@ export function withFix(fix: Action | undefined): { fix?: Action } {
 export function pageNotFoundError(
   ctx: Pick<OperationContext, 'remote' | 'transport' | 'auth' | 'isCallable'>,
   slug: string,
-  opts: { includeDeleted: boolean; sourceIdParam?: string; elsewhereSource?: string },
+  opts: { includeDeleted: boolean; sourceIdParam?: string; elsewhereSource?: string; softDeletedExists?: boolean; softDeletedSource?: string; knownAsOf?: string; minTrust?: string; body?: string },
 ): OperationError {
   // GBRA-585: a member's credential misses pages kept to other members too, and it reads the same for both, so it is
   // sent neither after a deletion nor to the host CLI.
@@ -80,22 +98,29 @@ export function pageNotFoundError(
     return opError('page_not_found', `Page not found: ${slug}`,
       'This connection reads no page with this slug: it may not exist, or it may not be readable by this connection, since a page can be kept to other members. Do not create it to find out; ask the user whether the page exists and who can read it.');
   }
-  // #9669: a caller whose surface refuses include_deleted or fuzzy is never pointed at them; it gets a search instead.
-  const can = (param: string) => ctx.remote === false || !ctx.isCallable || ctx.isCallable('get_page', { slug, [param]: true });
-  const fuzzy = can('fuzzy');
-  const deleted = !opts.includeDeleted && can('include_deleted');
-  const check = fuzzy ? `Check the slug or use ${paramUse(ctx, 'fuzzy')}` : 'Check the slug, or search for the page';
-  const retry = deleted ? `Page may be soft-deleted; pass ${paramUse(ctx, 'include_deleted')} to verify` : check;
-  const where = opts.elsewhereSource;
+  // #9669 / GST-6435: only suggest include_deleted when a caller-visible soft-deleted row
+  // actually exists AND the caller's surface admits include_deleted (plus any preserved read params).
   const explicit = opts.sourceIdParam !== ALL_SOURCES ? opts.sourceIdParam : undefined;
+  const retrySource = opts.sourceIdParam === ALL_SOURCES ? opts.softDeletedSource : explicit;
+  const preserved = {
+    ...(retrySource ? { source_id: retrySource } : {}),
+    ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+    ...(opts.minTrust ? { min_trust: opts.minTrust } : {}),
+    ...(opts.body ? { body: opts.body } : {}),
+  };
+  const can = (param: string, extra: Record<string, unknown> = {}) =>
+    ctx.remote === false || !ctx.isCallable || ctx.isCallable('get_page', { slug, [param]: true, ...extra });
+  const fuzzy = can('fuzzy');
+  const deleted = !opts.includeDeleted && (opts.softDeletedExists === true || opts.softDeletedSource !== undefined) && can('include_deleted', preserved);
+  const check = fuzzy ? `Check the slug or use ${paramUse(ctx, 'fuzzy')}` : 'Check the slug, or search for the page';
+  const retry = deleted ? `Page is soft-deleted; pass ${paramUse(ctx, 'include_deleted')} to read it` : check;
+  const where = opts.elsewhereSource;
   return opError('page_not_found', `Page not found: ${slug}`,
     where !== undefined ? `Page exists in source '${where}' — pass ${paramUse(ctx, 'source', where)}. ${retry}` : retry,
     withFix(where !== undefined
       ? getPageFix(slug, `Reads the page from source ${where}, where it exists.`, { sourceId: where })
-      : deleted || fuzzy ? getPageFix(slug, deleted ? 'Shows the page if it is soft-deleted (deleted_at set).' : 'Fuzzy-matches the slug.',
-        { sourceId: explicit, ...(deleted ? { includeDeleted: true } : { fuzzy: true }) })
-      : readFix('Searches for pages matching the slug, to find the one you meant.', {
-        argv: cliSafeSlug(slug) ? ['gbrain', 'search', slug] : ['gbrain', 'search', '--', slug], mcp: { tool: 'search', arguments: { query: slug } } })));
+      : deleted ? getPageFix(slug, 'Shows the soft-deleted page (deleted_at set).', { sourceId: retrySource, includeDeleted: true, knownAsOf: opts.knownAsOf, minTrust: opts.minTrust, body: opts.body })
+      : undefined));
 }
 
 const HTTP_HOST = { remote: true, transport: 'http' } as const;
