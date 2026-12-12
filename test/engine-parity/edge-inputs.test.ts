@@ -27,7 +27,7 @@ import { parityArms, pick, rustArmTally, type ParityBackend } from './harness.ts
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
-import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
+import { pageMeta, publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -315,7 +315,11 @@ describe('engine parity: edge inputs', () => {
       expect({ backend, code: recordedCode(written) }).toEqual({ backend, code: TYPED_CODE_PINS.empty_overwrite[backend] });
       // The page is still there after the refusal. Its body is segmented, so a read of compiled_truth refuses on every arm: compare the title.
       const read = await engine.getPage('notes/edge-refused-segmented');
-      return { written: typeof written === 'string' ? written : 'ok', read: read && { title: units(read.title), storage: read.body_storage } };
+      // A shell no body has been published to has no stored size: the message gives 0 bytes.
+      await engine.createSegmentedPageShell('notes/edge-refused-shell', pageMeta('Shell'), { sourceId: 'default' });
+      const overShell = await settle(() => engine.putPage('notes/edge-refused-shell', page('Kept', { compiled_truth: '' })));
+      expect({ backend, code: recordedCode(overShell) }).toEqual({ backend, code: TYPED_CODE_PINS.empty_overwrite[backend] });
+      return { written: typeof written === 'string' ? written : 'ok', overShell: typeof overShell === 'string' ? overShell : 'ok', read: read && { title: units(read.title), storage: read.body_storage } };
     },
   );
 

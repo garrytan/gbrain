@@ -3356,7 +3356,8 @@ mod tests {
             .put_page("big", &empty, &PutPageOptions::default())
             .unwrap_err();
         assert_eq!(refused.code, EMPTY_OVERWRITE);
-        assert!(refused.message.contains("(segmented)"));
+        // The size is the stored byte count, 0 for a shell no flip has published (PGLite's `Number(null)`).
+        assert!(refused.message.contains("(0 bytes, segmented)"));
         let allowed = PutPageOptions {
             allow_empty_overwrite: true,
             ..PutPageOptions::default()
