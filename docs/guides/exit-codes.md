@@ -31,6 +31,12 @@ the exit code first, then reads the JSON document (`--json`) for the details:
 `class` and `retryable` live only in the JSON document; the exit code stays
 coarse so shell scripts can branch on it.
 
+For [connector sync](chat-connectors.md#request-bounds), check each entry in
+`results`. Exit 11 means a request, time or item bound stopped a run that made
+progress. Use its `resume_argv` or `resume_command`. Exit 1 includes provider
+errors, unresolved failures and `no_progress`; read the hint before retrying.
+With `--all`, a failure takes precedence over a resumable stop, then success.
+
 Under contract v1, `gbrain mcp expose` and `gbrain google` exit 2 when they
 need the user's confirmation (documented legacy; changing it is a v2 item).
 

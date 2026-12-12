@@ -510,7 +510,6 @@ src/commands/skillify-check.ts#recentlyModified	catch_empty	1
 src/commands/skillify-check.ts#runSkillifyCheckTarget	catch_empty	1
 src/commands/skillpack.ts#cmdRegistry	catch_empty	1
 src/commands/skillpack/harness.ts#dualPlaneConfig	catch_empty	1
-src/commands/skillpack/health.ts#skillHealthFor	catch_empty	1
 src/commands/skillpack/scaffold.ts#cmdScaffold	catch_empty	1
 src/commands/sources-add-next.ts#syncOutOfSearchNotice	capability_refusal_swallowed	1
 src/commands/sources-add-next.ts#syncOutOfSearchNotice	catch_empty	1

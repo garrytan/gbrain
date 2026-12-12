@@ -125,13 +125,8 @@ export async function getHealth(
     : sqlFragment`WHERE EXISTS (SELECT 1 FROM pages src WHERE src.id = l.from_page_id ${inScope.src})
                     AND EXISTS (SELECT 1 FROM pages tgt WHERE tgt.id = l.to_page_id ${inScope.tgt})`;
 
-  const { rows: [aggregate] } = await exec.run(sqlFragment`
-    WITH entity_pages AS (
-      SELECT p.id FROM pages p
-      WHERE ${isEntity} AND p.deleted_at IS NULL
-        AND ${trustedSql(QUARANTINE_FILTER_FRAGMENT)}
-        ${inScope.p}
-    ),
+  const chunkCtes = scope === null
+    ? sqlFragment`
     chunk_pages AS (
       SELECT cc.page_id, count(*) AS chunks, count(*) FILTER (WHERE cc.${col} IS NOT NULL) AS embedded
         FROM content_chunks cc
@@ -147,10 +142,45 @@ export async function getHealth(
           SELECT p.deleted_at IS NULL AS live,
                  NOT jsonb_exists(COALESCE(p.frontmatter, '{}'::jsonb), 'embed_skip') AS eligible
             FROM pages p
-           WHERE p.id = c.page_id ${inScope.p}
+           WHERE p.id = c.page_id
           OFFSET 0
         ) f
-    )
+    )`
+    : sqlFragment`
+    scoped_eligible_pages AS (
+      SELECT p.id
+        FROM pages p
+       WHERE p.deleted_at IS NULL
+         ${inScope.p}
+         AND NOT jsonb_exists(COALESCE(p.frontmatter, '{}'::jsonb), 'embed_skip')
+    ),
+    chunk_pages AS (
+      SELECT sp.id AS page_id, c.chunks, c.embedded
+        FROM scoped_eligible_pages sp
+        CROSS JOIN LATERAL (
+          SELECT count(*) AS chunks,
+                 count(*) FILTER (WHERE cc.${col} IS NOT NULL) AS embedded
+            FROM content_chunks cc -- chunk-visibility-ok: scoped twin of unscoped health chunk_pages CTE counting chunks for live eligible pages
+           WHERE cc.page_id = sp.id
+          OFFSET 0
+        ) c
+    ),
+    chunk_totals AS (
+      -- #7212: coverage counts the same live, eligible chunks as missing_embeddings; a soft-deleted page's retained chunks count in neither.
+      SELECT COALESCE(sum(c.chunks), 0) AS eligible,
+             COALESCE(sum(c.embedded), 0) AS eligible_embedded,
+             COALESCE(sum(c.chunks - c.embedded), 0) AS missing
+        FROM chunk_pages c
+    )`;
+
+  const { rows: [aggregate] } = await exec.run(sqlFragment`
+    WITH entity_pages AS (
+      SELECT p.id FROM pages p
+      WHERE ${isEntity} AND p.deleted_at IS NULL
+        AND ${trustedSql(QUARANTINE_FILTER_FRAGMENT)}
+        ${inScope.p}
+    ),
+    ${chunkCtes}
     SELECT
       (SELECT count(*) FROM pages p WHERE p.deleted_at IS NULL ${inScope.p}) AS page_count,
       (SELECT CASE WHEN eligible = 0 THEN 1.0 ELSE eligible_embedded::float / eligible::float END

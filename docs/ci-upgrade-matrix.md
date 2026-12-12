@@ -78,11 +78,16 @@ Services the upgrade tries to install go to stub `crontab`, `systemctl`,
 (`service_calls`) and nothing reaches the runner.
 
 **Preservation snapshot.** Per page: source id, slug, type, kind, title,
-content hash, frontmatter, provenance columns (`source_kind`, `source_uri`,
-`ingested_via`, `source_path`) and deletion state. Per fact: entity, claim,
-row number, kind, visibility, notability, context, source, confidence, valid
-dates, typed-claim columns, and expired or superseded state. Per source: id,
-name and archive state. Timestamps, ids, vectors, chunks and bookkeeping are
+content hash, frontmatter (canonicalized JSONB, while prose fields compare
+literally), provenance columns (`source_kind`, `source_uri`, `ingested_via`,
+`source_path`), live inline or segmented body hashes and integrity
+(`truth_sha256`, `timeline_sha256`, `body_integrity`), and deletion state.
+Per fact: entity, claim, row number, kind, visibility, notability, context,
+source, confidence, valid dates, typed-claim columns, and expired or
+superseded state (duplicate rows on nullable keys compare as multisets). Per
+source: id, name and archive state. Per timeline entry: page source id and
+slug, date, source, summary, detail, and linked event page when present.
+Timestamps, ids, vectors, chunks and bookkeeping are
 left out, so a migration that adds columns or re-chunks pages compares equal; a
 canonical column the upgrade drops is a difference. The catalog snapshot adds
 columns, indexes, constraints, triggers, function bodies, views and the

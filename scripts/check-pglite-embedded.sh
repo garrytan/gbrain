@@ -42,6 +42,8 @@ cp -R "$REPO_ROOT/native" "$BUILD_DIR/native"
 # from an engine-only import. Keep the compiled graph's file imports available.
 cp -R "$REPO_ROOT/templates" "$BUILD_DIR/templates"
 cp -R "$REPO_ROOT/skills" "$BUILD_DIR/skills"
+cp -R "$REPO_ROOT/recipes" "$BUILD_DIR/recipes"
+cp "$REPO_ROOT/openclaw.plugin.json" "$BUILD_DIR/openclaw.plugin.json"
 # The nightly probes embed their fixtures (src/core/cycle/nightly-probe-fixtures.ts).
 mkdir -p "$BUILD_DIR/test/fixtures/conversation-formats"
 cp "$REPO_ROOT/test/fixtures/longmemeval-nightly.jsonl" "$BUILD_DIR/test/fixtures/"

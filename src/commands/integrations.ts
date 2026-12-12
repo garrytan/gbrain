@@ -20,6 +20,10 @@
  */
 
 import { dataFrontmatter as matter } from '../core/data-frontmatter.ts';
+import { BUNDLED_RECIPES } from '../core/recipes/bundled-recipes.generated.ts';
+import { writeCliError } from '../cli/cli-error.ts';
+import { setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
+import { opError } from '../core/ops/contract.ts';
 import { readFileSync, existsSync, writeFileSync, mkdirSync, readdirSync } from 'fs';
 import { join, basename } from 'path';
 import { homedir } from 'os';
@@ -429,24 +433,23 @@ export function getRecipeDirs(): Array<{ dir: string; trusted: boolean }> {
 }
 
 function loadAllRecipes(): ParsedRecipe[] {
-  const dirs = getRecipeDirs();
   const recipes: ParsedRecipe[] = [];
-  const seen = new Set<string>();
-
-  for (const { dir, trusted } of dirs) {
+  const seenFiles = new Set<string>(), seenIds = new Set<string>();
+  function add(file: string, content: string, embedded: boolean) {
+    const recipe = parseRecipe(content, file);
+    if (!recipe) return console.error(`Warning: skipping ${file} (invalid or missing 'id' in frontmatter)`);
+    if (seenIds.has(recipe.frontmatter.id)) return;
+    recipes.push({ ...recipe, embedded });
+    seenFiles.add(file);
+    seenIds.add(recipe.frontmatter.id);
+  }
+  for (const [file, content] of Object.entries(BUNDLED_RECIPES)) add(file, content, true);
+  for (const { dir, trusted } of getRecipeDirs()) {
     const files = readdirSync(dir).filter(f => f.endsWith('.md'));
     for (const file of files) {
-      if (seen.has(file)) continue;
+      if (seenFiles.has(file)) continue;
       try {
-        const content = readFileSync(join(dir, file), 'utf-8');
-        const recipe = parseRecipe(content, file);
-        if (recipe) {
-          recipe.embedded = trusted;
-          recipes.push(recipe);
-          seen.add(file);
-        } else {
-          console.error(`Warning: skipping ${file} (invalid or missing 'id' in frontmatter)`);
-        }
+        add(file, readFileSync(join(dir, file), 'utf-8'), trusted);
       } catch {
         console.error(`Warning: skipping ${file} (unreadable)`);
       }
@@ -475,30 +478,55 @@ export function getConfiguredCollectorOutputs(): Array<{ id: string; output_path
   return out;
 }
 
-function findRecipe(id: string): ParsedRecipe | null {
-  const recipes = loadAllRecipes();
+function resolveRecipe(id: string, recipes: ParsedRecipe[]) {
   const exact = recipes.find(r => r.frontmatter.id === id);
-  if (exact) return exact;
-
-  // Fuzzy: check if id is a substring match
+  if (exact) return { kind: 'found', recipe: exact } as const;
   const partial = recipes.filter(r =>
     r.frontmatter.id.includes(id) || r.frontmatter.name.toLowerCase().includes(id.toLowerCase())
   );
-  if (partial.length === 1) return partial[0];
-  if (partial.length > 1) {
-    console.error(`Recipe '${id}' not found. Did you mean one of these?`);
-    for (const r of partial) {
-      console.error(`  ${r.frontmatter.id} — ${r.frontmatter.description}`);
-    }
-    return null;
-  }
+  if (partial.length === 1) return { kind: 'found', recipe: partial[0]! } as const;
+  if (partial.length > 1) return { kind: 'ambiguous', matches: partial.map(r => r.frontmatter.id) } as const;
+  return { kind: 'not_found', available: recipes.map(r => r.frontmatter.id) } as const;
+}
 
-  console.error(`Recipe '${id}' not found.`);
-  const all = recipes.map(r => r.frontmatter.id);
-  if (all.length > 0) {
-    console.error(`Available recipes: ${all.join(', ')}`);
+function findRecipe(id: string): ParsedRecipe | null {
+  const result = resolveRecipe(id, loadAllRecipes());
+  return result.kind === 'found' ? result.recipe : null;
+}
+
+async function recipeCommand(sub: 'show' | 'status' | 'test', args: string[]) {
+  const usage = `Usage: gbrain integrations ${sub} <recipe-id${sub === 'test' ? '|recipe-file.md' : ''}>`;
+  if (args.includes('--help') || args.includes('-h')) return console.log(usage);
+  const id = args.find(a => !a.startsWith('-'));
+  const json = args.includes('--json');
+  async function fail(code: 'invalid_params' | 'not_found' | 'ambiguous_id', message: string, candidates?: string[]) {
+    const suggestion = `Run gbrain integrations list --json for IDs. Example: gbrain integrations ${sub} agent-voice`;
+    const error = opError(code, message, suggestion, { why: 'This command needs one exact recipe ID or a unique match.' });
+    let document: Promise<void> | undefined;
+    writeCliError(error, 'integrations', { json, extra: candidates ? { candidates } : undefined, emit: doc => { document = writeJsonDocument(doc); } });
+    await document;
+    setCliExitVerdict(code === 'invalid_params' ? 2 : 1);
   }
-  return null;
+  if (!id) return fail('invalid_params', usage);
+  const path = sub === 'test' && (/[\\/]/.test(id) || id.endsWith('.md'));
+  const result = path ? undefined : resolveRecipe(id, loadAllRecipes());
+  const exactId = result?.kind === 'found' && result.recipe.frontmatter.id === id;
+  if (sub === 'test' && (path || (!exactId && existsSync(id)))) {
+    let content: string;
+    try { content = readFileSync(id, 'utf8'); } catch { return fail('not_found', `Recipe file not found or unreadable: ${id}`); }
+    const recipe = parseRecipe(content, basename(id));
+    if (!recipe) return fail('invalid_params', 'Could not parse recipe. Required field: id in YAML frontmatter.');
+    return cmdTest(recipe, json);
+  }
+  if (result?.kind === 'ambiguous') return fail('ambiguous_id', `Ambiguous recipe '${id}': ${result.matches.join(', ')}`, result.matches);
+  if (result?.kind !== 'found') return fail('not_found', `Recipe '${id}' not found.`);
+  if (sub === 'test') return cmdTest(result.recipe, json);
+  if (sub === 'status') return cmdStatus(result.recipe, json);
+  if (json) {
+    const { name, version, description, category, id } = result.recipe.frontmatter;
+    return writeJsonDocument(JSON.stringify({ id, name, version, description, category, body: result.recipe.body }, null, 2));
+  }
+  cmdShow(result.recipe);
 }
 
 // --- Heartbeat ---
@@ -691,6 +719,7 @@ function cmdList(args: string[]): void {
   const infra = recipes.filter(r => r.frontmatter.category === 'infra');
   const senses = recipes.filter(r => r.frontmatter.category === 'sense');
   const reflexes = recipes.filter(r => r.frontmatter.category === 'reflex');
+  const voices = recipes.filter(r => r.frontmatter.category === 'voice');
 
   if (jsonMode) {
     const toJson = (r: ParsedRecipe) => ({
@@ -707,6 +736,7 @@ function cmdList(args: string[]): void {
       infra: infra.map(toJson),
       senses: senses.map(toJson),
       reflexes: reflexes.map(toJson),
+      voices: voices.map(toJson),
     }, null, 2));
     return;
   }
@@ -729,6 +759,7 @@ function cmdList(args: string[]): void {
   printSection('INFRASTRUCTURE (set up first)', infra);
   printSection('SENSES (data inputs)', senses);
   printSection('REFLEXES (automated responses)', reflexes);
+  printSection('VOICE', voices);
 
   // Stats summary
   const allHeartbeats = recipes.flatMap(r => readHeartbeat(r.frontmatter.id));
@@ -742,16 +773,7 @@ function cmdList(args: string[]): void {
   console.log('');
 }
 
-function cmdShow(args: string[]): void {
-  const id = args.find(a => !a.startsWith('-'));
-  if (!id) {
-    console.error('Usage: gbrain integrations show <recipe-id>');
-    return;
-  }
-
-  const recipe = findRecipe(id);
-  if (!recipe) return;
-
+function cmdShow(recipe: ParsedRecipe): void {
   const f = recipe.frontmatter;
   console.log(`\n${f.name} (${f.id} v${f.version})`);
   console.log(`${f.description}\n`);
@@ -777,17 +799,7 @@ function cmdShow(args: string[]): void {
   console.log(recipe.body);
 }
 
-function cmdStatus(args: string[]): void {
-  const jsonMode = args.includes('--json');
-  const id = args.find(a => !a.startsWith('-'));
-  if (!id) {
-    console.error('Usage: gbrain integrations status <recipe-id>');
-    return;
-  }
-
-  const recipe = findRecipe(id);
-  if (!recipe) return;
-
+function cmdStatus(recipe: ParsedRecipe, jsonMode: boolean): void {
   const { set, missing } = checkSecrets(recipe.frontmatter.secrets);
   const heartbeat = readHeartbeat(recipe.frontmatter.id);
   const status = getStatus(recipe);
@@ -934,27 +946,7 @@ function cmdStats(args: string[]): void {
   console.log('');
 }
 
-function cmdTest(args: string[]): void {
-  const filePath = args.find(a => !a.startsWith('-'));
-  if (!filePath) {
-    console.error('Usage: gbrain integrations test <recipe-file.md>');
-    return;
-  }
-
-  if (!existsSync(filePath)) {
-    console.error(`File not found: ${filePath}`);
-    process.exit(1);
-  }
-
-  const content = readFileSync(filePath, 'utf-8');
-  const recipe = parseRecipe(content, basename(filePath));
-
-  if (!recipe) {
-    console.error('FAIL: Could not parse recipe. Missing or invalid YAML frontmatter.');
-    console.error('Required field: id');
-    process.exit(1);
-  }
-
+async function cmdTest(recipe: ParsedRecipe, json: boolean) {
   const errors: string[] = [];
   const warnings: string[] = [];
 
@@ -964,8 +956,8 @@ function cmdTest(args: string[]): void {
   if (!f.name) warnings.push('Missing: name (will default to id)');
   if (!f.description) warnings.push('Missing: description');
   if (!f.version) warnings.push('Missing: version');
-  if (!['sense', 'reflex'].includes(f.category)) {
-    errors.push(`Invalid category: '${f.category}' (must be 'sense' or 'reflex')`);
+  if (!['sense', 'reflex', 'infra', 'voice'].includes(f.category)) {
+    errors.push(`Invalid category: '${f.category}' (expected sense, reflex, infra or voice)`);
   }
 
   // Check secrets format
@@ -987,6 +979,8 @@ function cmdTest(args: string[]): void {
   }
 
   // Report
+  if (errors.length > 0) setCliExitVerdict(1);
+  if (json) return writeJsonDocument(JSON.stringify({ id: f.id, valid: errors.length === 0, errors, warnings }));
   if (errors.length > 0) {
     console.log('FAIL:');
     for (const e of errors) console.log(`  ✗ ${e}`);
@@ -999,7 +993,6 @@ function cmdTest(args: string[]): void {
     console.log(`PASS: ${f.id} v${f.version} — ${f.description}`);
   }
 
-  if (errors.length > 0) process.exit(1);
 }
 
 function printHelp(): void {
@@ -1012,7 +1005,7 @@ USAGE
   gbrain integrations status <id>      Check secrets + health
   gbrain integrations doctor [--json]  Run health checks
   gbrain integrations stats [--json]   Show signal statistics
-  gbrain integrations test <file>      Validate a recipe file
+  gbrain integrations test <id|file>   Validate a recipe by ID or file
 `);
 }
 
@@ -1703,22 +1696,18 @@ export async function runIntegrations(args: string[]): Promise<void> {
       cmdList(subArgs);
       break;
     case 'show':
-      cmdShow(subArgs);
+    case 'status':
+    case 'test':
+      await recipeCommand(sub, subArgs);
       break;
     case 'install':
       await cmdInstall(subArgs);
-      break;
-    case 'status':
-      cmdStatus(subArgs);
       break;
     case 'doctor':
       await cmdDoctor(subArgs);
       break;
     case 'stats':
       cmdStats(subArgs);
-      break;
-    case 'test':
-      cmdTest(subArgs);
       break;
     default:
       console.error(`Unknown subcommand: ${sub}`);

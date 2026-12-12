@@ -308,6 +308,9 @@ jobs:
       - name: Verify the admin UI with the actual release executable
         timeout-minutes: 5
         run: bun scripts/native/compiled-admin-smoke.ts --binary bin/${{ matrix.artifact }}
+      - name: Verify embedded skill and recipe catalogs
+        timeout-minutes: 5
+        run: bun scripts/native/compiled-catalog-smoke.ts --binary bin/${{ matrix.artifact }}
       - name: Smoke-test the compiled binary
         run: |
           chmod +x bin/${{ matrix.artifact }}

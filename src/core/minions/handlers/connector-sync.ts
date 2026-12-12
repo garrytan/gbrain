@@ -8,7 +8,7 @@
  * submit this job.
  *
  * Copies the embed-backfill skeleton: strict param parse, per-provider
- * single-flight DB lock (already_in_progress on contention, never a throw),
+ * single-flight DB lock (defer on contention),
  * signal threading, progress → job.updateProgress, terminal auth/forbidden
  * returned (NOT thrown — a retry can't fix a dead cookie), lock released in
  * finally. Registered via registerBuiltinJob (in GATEWAY_REFRESH_JOB_NAMES):
@@ -20,6 +20,7 @@
 import { tryAcquireDbLock } from '../../db-lock.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionJobContext } from '../types.ts';
+import { JobDeferredError } from '../errors.ts';
 import { runConnectorSync } from '../../connectors/sync.ts';
 import type { ConnectorSyncDeps } from '../../connectors/sync.ts';
 import { isConnectorProviderName } from '../../connectors/registry.ts';
@@ -36,7 +37,10 @@ export function connectorSyncLockId(provider: string): string {
 interface ConnectorSyncJobParams {
   provider: ConnectorProviderName;
   sourceId: string;
+  brainId?: string;
   full?: boolean;
+  embed: boolean;
+  windowDays?: number;
   limit?: number;
   maxRequests?: number;
   deadlineSec?: number;
@@ -45,6 +49,7 @@ interface ConnectorSyncJobParams {
 }
 
 const positive = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+const nonNegative = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
 
 function parseParams(data: Record<string, unknown>): ConnectorSyncJobParams {
   const provider = typeof data.provider === 'string' ? data.provider : '';
@@ -52,35 +57,45 @@ function parseParams(data: Record<string, unknown>): ConnectorSyncJobParams {
     throw new Error(`connector-sync: invalid provider '${String(data.provider)}' (expected chatgpt|claude)`);
   }
   const sourceId = typeof data.sourceId === 'string' && data.sourceId ? data.sourceId : 'default';
+  const brainId = typeof data.brainId === 'string' && data.brainId ? data.brainId : undefined;
   return {
     provider,
     sourceId,
+    brainId,
     full: data.full === true,
-    limit: typeof data.limit === 'number' ? data.limit : undefined,
+    limit: positive(data.limit),
+    embed: data.embed === true,
+    windowDays: nonNegative(data.windowDays),
     maxRequests: positive(data.maxRequests),
     deadlineSec: positive(data.deadlineSec),
     explicit: data.explicit === true,
   };
 }
 
-export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyncDeps = {}) {
+export function makeConnectorSyncHandler(engine: BrainEngine, deps: ConnectorSyncDeps & { lockContentionRetryMs?: number | (() => number) } = {}) {
   return async function connectorSyncHandler(job: MinionJobContext): Promise<unknown> {
     const params = parseParams(job.data);
+    if (!params.explicit && !isTruthy(await engine.getConfig(autoSyncKey(params.provider)))) {
+      return { status: 'skipped', reason: 'auto_sync_off', provider: params.provider };
+    }
     const lock = await tryAcquireDbLock(engine, connectorSyncLockId(params.provider), CONNECTOR_SYNC_LOCK_TTL_MIN);
     if (!lock) {
-      return { status: 'already_in_progress', provider: params.provider };
+      const retry = deps.lockContentionRetryMs;
+      const retryInMs = typeof retry === 'function' ? retry() : retry ?? 5_000 + Math.floor(Math.random() * 10_000);
+      throw new JobDeferredError('provider_sync_in_progress', `Another ${params.provider} sync is running.`, retryInMs);
     }
     try {
-      if (!params.explicit && !isTruthy(await engine.getConfig(autoSyncKey(params.provider)))) {
-        return { status: 'skipped', reason: 'auto_sync_off', provider: params.provider };
-      }
       const result = await runConnectorSync(engine, {
         provider: params.provider,
         sourceId: params.sourceId,
+        brainId: params.brainId,
         full: params.full,
+        explicit: params.explicit,
+        windowDays: params.windowDays,
+        embed: params.embed,
         limit: params.limit,
         maxRequests: params.maxRequests,
-        deadlineAt: params.deadlineSec !== undefined ? (deps.now ?? Date.now)() + params.deadlineSec * 1000 : undefined,
+        deadlineSec: params.deadlineSec,
         signal: job.signal,
         onProgress: (p) => {
           void job.updateProgress({
