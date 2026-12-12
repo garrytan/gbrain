@@ -15,6 +15,7 @@ import { factVisibilitySql } from '../access/member-facts.ts';
 import { NOT_CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { scopedRawRead } from './scoped-raw-read.ts';
+import { capabilityMissing, isCapabilityMissing } from '../rust-engine/errors.ts';
 import { invalidParam } from './op-fix.ts';
 import { legacySpellings } from './slug-params.ts';
 import { quoteTimelineRows, sourceMentionPolicy } from './timeline-quote.ts';
@@ -339,6 +340,8 @@ const ontology_dimensions: Operation = {
     if (asRemote && !caller.owner) {
       where.push(factVisibilitySql('facts', ['world']));
     }
+    // The private-fact, diary and visibility filters of a remote or --as reader have no typed read yet: a brain that
+    // refuses raw SQL (the Rust engine) answers a refusal that names this operation, not only the statement.
     const rows = await scopedRawRead<{ dimension: string; entities: number; observations: number }>(
       ctx.engine,
       policy,
@@ -348,7 +351,9 @@ const ontology_dimensions: Operation = {
        GROUP BY dimension
        ORDER BY entities DESC, dimension`,
       params,
-    );
+    ).catch((error: unknown) => {
+      throw isCapabilityMissing(error) ? capabilityMissing('raw_sql', 'ontology_dimensions for a remote or --as reader (its private-fact, diary and visibility filters read raw SQL)') : error;
+    });
     return rows.map((row) => ({
       dimension: row.dimension,
       entities: Number(row.entities),
