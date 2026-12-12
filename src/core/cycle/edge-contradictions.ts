@@ -36,6 +36,14 @@ import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } 
 import { resolveModel } from '../model-config.ts';
 import { closeContradiction, parseMultirange, utcToday, dateKey, type Stint } from '../link-validity.ts';
 import { declaredSingleValueTypes, planSingleValueClosures } from '../link-single-value.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import {
+  backgroundChatPermittedSql,
+  checkBackgroundChatSource,
+  listPermittedBackgroundChatSources,
+  withBackgroundChatPreflight,
+  type BackgroundChatSourceRef,
+} from '../background-chat-policy.ts';
 
 export interface EdgeContradictionsResult {
   name: 'edge_contradictions';
@@ -180,7 +188,7 @@ export async function defaultEdgeJudge(input: Parameters<EdgeJudgeFn>[0]): Promi
 }
 
 interface CandidateRow {
-  source_id: string; from_page_id: number; to_page_id: number; link_type: string;
+  source_id: string; from_source_id: string; target_source_id: string; from_page_id: number; to_page_id: number; link_type: string;
   valid_ranges: string; last_start: unknown; recorded_at: unknown; evidence_hash: string;
   subject_slug: string; subject_title: string | null; target_slug: string; target_title: string | null;
 }
@@ -212,7 +220,7 @@ async function findCandidateGroups(engine: BrainEngine, maxSubjects: number): Pr
         GROUP BY 1, 2, 3 HAVING count(DISTINCT to_page_id) >= 2
         ORDER BY max(refreshed_at) DESC LIMIT ${maxSubjects}
      )
-     SELECT l.source_id, l.from_page_id, l.to_page_id, l.link_type, l.valid_ranges::text AS valid_ranges,
+     SELECT l.source_id, f.source_id AS from_source_id, t.source_id AS target_source_id, l.from_page_id, l.to_page_id, l.link_type, l.valid_ranges::text AS valid_ranges,
             l.last_start, l.recorded_at, l.evidence_hash,
             f.slug AS subject_slug, f.title AS subject_title, t.slug AS target_slug, t.title AS target_title
        FROM live l JOIN multi m USING (source_id, from_page_id, link_type)
@@ -256,13 +264,22 @@ export async function runPhaseEdgeContradictions(engine: BrainEngine, opts: Edge
   if (opts.dryRun) return done('skipped', `dry-run: ${allGroups.length} subject(s) would be judged`, { subjects: allGroups.length });
 
   const declared = await runDeclaredSingleValue(engine, allGroups, declaredMode, opts);
-  const groups = allGroups.filter(g => !declared.handled.has(g));
+  const unhandledGroups = allGroups.filter(g => !declared.handled.has(g));
   const declaredDetail = declared.handled.size
     ? `; declared single-value: ${declared.totals.proposed} closure(s), ${declared.totals.applied} applied, ${declared.totals.undated_unresolved} undated, ${declared.totals.ambiguous_same_date} same-date`
     : '';
   const withDeclared = (t: Record<string, number>) => ({ ...t, ...Object.fromEntries(Object.entries(declared.totals).map(([k, v]) => [`declared_${k}`, v])) });
-  if (groups.length === 0) return done('complete', `no subjects left for the judge${declaredDetail}`, withDeclared({ subjects: allGroups.length, reverted }));
+  if (unhandledGroups.length === 0) return done('complete', `no subjects left for the judge${declaredDetail}`, withDeclared({ subjects: allGroups.length, reverted }));
   if (config.mode === 'off') return done(declared.handled.size ? 'complete' : 'skipped', `mode off (dream.edge_contradictions.mode)${declaredDetail}`, withDeclared({ subjects: allGroups.length, reverted }));
+  const permitted = await listPermittedBackgroundChatSources(engine);
+  if (!permitted.ok) return done(declared.handled.size ? 'complete' : 'skipped', `source policy lookup failed (${permitted.error})${declaredDetail}`, withDeclared({ subjects: allGroups.length, reverted }));
+  const permittedSet = new Set(permitted.sourceIds);
+  const noWithheldSources = permitted.excluded.length === 0;
+  const groups = unhandledGroups.filter(g =>
+    permittedSet.has(g.sourceId) &&
+    g.rels.every(r => permittedSet.has(r.source_id) && permittedSet.has(r.from_source_id) && permittedSet.has(r.target_source_id)),
+  );
+  if (groups.length === 0) return done(declared.handled.size ? 'complete' : 'skipped', `all remaining subjects have background_chat withheld${declaredDetail}`, withDeclared({ subjects: allGroups.length, reverted }));
   if (!opts.judge && !opts.assumeChatAvailable) {
     const { isAvailable } = await import('../ai/gateway.ts');
     if (!isAvailable('chat', model)) {
@@ -297,24 +314,55 @@ export async function runPhaseEdgeContradictions(engine: BrainEngine, opts: Edge
     const fresh = pairs.filter(([a, b]) => !known.has(`${a.to_page_id}:${b.to_page_id}`));
     if (fresh.length === 0) { totals.skipped_known++; continue; }
 
-    const relationships: JudgeRelationship[] = await Promise.all(g.rels.map(async (r, i) => ({
-      index: i + 1, link_type: r.link_type, target: r.target_slug, target_title: r.target_title ?? r.target_slug,
-      since: dateKey(r.last_start),
-      contexts: (await engine.executeRaw<{ context: string }>(
-        `SELECT DISTINCT context FROM links WHERE from_page_id = $1 AND to_page_id = $2 AND link_type = $3 AND context <> '' LIMIT 3`,
-        [r.from_page_id, r.to_page_id, r.link_type])).map(c => c.context),
-    })));
+    const groupSourceIds = new Set<string>([g.sourceId]);
+    for (const r of g.rels) { groupSourceIds.add(r.source_id); groupSourceIds.add(r.from_source_id); groupSourceIds.add(r.target_source_id); }
+    const relationships: JudgeRelationship[] = await Promise.all(g.rels.map(async (r, i) => {
+      const ctxRows = await engine.executeRaw<{ context: string; ctx_source_id: string }>(
+        `SELECT DISTINCT l.context, COALESCE(op.source_id, $5) AS ctx_source_id
+           FROM links l
+           LEFT JOIN pages op ON op.id = l.origin_page_id AND op.deleted_at IS NULL
+          WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = $3 AND l.context <> ''
+            AND (
+              (l.origin_page_id IS NOT NULL AND op.id IS NOT NULL AND ${backgroundChatPermittedSql('op.source_id')})
+              OR (l.origin_page_id IS NULL AND (l.origin_field IS NULL OR $4::boolean))
+            )
+          LIMIT 3`,
+        [r.from_page_id, r.to_page_id, r.link_type, noWithheldSources, r.from_source_id]);
+      for (const row of ctxRows) groupSourceIds.add(row.ctx_source_id);
+      return {
+        index: i + 1, link_type: r.link_type, target: r.target_slug, target_title: r.target_title ?? r.target_slug,
+        since: dateKey(r.last_start),
+        contexts: ctxRows.map(c => c.context),
+      };
+    }));
+    const groupRefs: BackgroundChatSourceRef[] = [];
+    let groupWithheld = false;
+    for (const sid of groupSourceIds) {
+      const v = await checkBackgroundChatSource(engine, sid);
+      if (!v.permitted) { groupWithheld = true; break; }
+      groupRefs.push({ sourceId: sid, expectedIncarnation: v.incarnation });
+    }
+    if (groupWithheld) continue;
     const prompt = buildEdgeJudgePrompt(g, relationships);
-    const check = meter.check({ modelId: model, estimatedInputTokens: Math.ceil(prompt.length / 4), maxOutputTokens: JUDGE_MAX_OUTPUT_TOKENS, label: `edge_contradictions:${g.slug}` });
+    const label = `edge_contradictions:${g.slug}`;
+    const check = meter.check({ modelId: model, estimatedInputTokens: Math.ceil(prompt.length / 4), maxOutputTokens: JUDGE_MAX_OUTPUT_TOKENS, label });
     if (!check.allowed) { budgetExhausted = true; break; }
 
     let verdict: JudgePair[] | null = null;
     let failure = 'malformed: judge output missing or malformed';
-    try { verdict = await judge({ subject: g, relationships, modelHint: model, maxOutputTokens: JUDGE_MAX_OUTPUT_TOKENS }); }
-    catch (e) {
-      failure = judgeFailureDetail(e);
-      process.stderr.write(`[edge_contradictions] judge failed for ${g.slug}: ${failure}\n`);
+    let policyRefused = false;
+    try {
+      verdict = await withBackgroundChatPreflight(engine, groupRefs, () => judge({ subject: g, relationships, modelHint: model, maxOutputTokens: JUDGE_MAX_OUTPUT_TOKENS }));
+    } catch (e) {
+      if (isAIInvocationPolicyError(e)) {
+        meter.refundCall(check.estimatedCostUsd, label, 'source_background_chat_off');
+        policyRefused = true;
+      } else {
+        failure = judgeFailureDetail(e);
+        process.stderr.write(`[edge_contradictions] judge failed for ${g.slug}: ${failure}\n`);
+      }
     }
+    if (policyRefused) continue;
     totals.judged++;
     for (const [a, b] of fresh) {
       const hash = pairHash(a, b);

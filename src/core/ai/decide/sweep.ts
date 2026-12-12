@@ -26,6 +26,7 @@ import {
   supersedeProbability, sweepWindow, type ConflictOutcome, type S9ConflictBand,
 } from './conflict.ts';
 import { hasTypesafeKey, runDecide } from './index.ts';
+import { BackgroundChatRefusedError, checkBackgroundChatSource, withBackgroundChatPreflight } from '../../background-chat-policy.ts';
 import { packShape } from './pack.ts';
 import { driftReason, resolveSlotPolicy, type SlotPolicy } from './policy.ts';
 import {
@@ -165,6 +166,10 @@ async function judgePairs(ctx: SweepContext, fact: SweepFact, claim: PairFact, o
     r = await runDecide({ slot: 'conflict', callSite: 'sweep', state, questions, deadlineMs: ctx.deadlineMs, provider: ctx.policy.provider, lane: 'background', signal: ctx.signal },
       { engine, config: ctx.cfg, sourceId: fact.source_id });
   } catch (err) {
+    if (err instanceof BackgroundChatRefusedError) {
+      result.stopped = 'source_background_chat_off';
+      return 'stop';
+    }
     const reason = err instanceof DecideError ? err.reason : 'provider_error';
     ctx.receipts.push(writeReceipts(engine, { ...base, mode: receiptMode(ctx.policy), provider: ctx.policy.provider, policy: ctx.policy, questions, outcomes: {}, fallbackOutcome: 'error', reason, partial: partialOf(err) }));
     result.skipped++;
@@ -323,15 +328,24 @@ export async function runConflictSweep(engine: BrainEngine, opts: ConflictSweepO
 export async function conflictSweepTail(engine: BrainEngine, sourceId: string, signal?: AbortSignal): Promise<Record<string, unknown> | undefined> {
   const cfg = readDecideConfig(await loadConfigSnapshot(engine), { typesafeKey: hasTypesafeKey() });
   if (cfg.slots.conflict.mode === 'off') return undefined;
+  const verdict = await checkBackgroundChatSource(engine, sourceId);
+  if (!verdict.permitted) return { skipped: verdict.reason, source_id: sourceId };
+  const sourceRef = { sourceId, expectedIncarnation: verdict.incarnation };
   try {
-    const r = await runConflictSweep(engine, { sourceId, signal });
-    const review = await runReviewLanes(engine, sourceId, signal).catch((err) => [{ error: err instanceof Error ? err.message : String(err) }]);
-    return {
-      sweep_id: r.sweep_id, effective: r.effective, ...(r.inactive ? { inactive: r.inactive } : {}), facts: r.facts, duplicates: r.duplicates,
-      proposals: r.proposals, independents: r.independents, skipped: r.skipped, deferred: r.deferred,
-      ...(review ? { review } : {}),
-    };
+    return await withBackgroundChatPreflight(engine, [sourceRef], async () => {
+      const r = await runConflictSweep(engine, { sourceId, signal });
+      const review = await runReviewLanes(engine, sourceId, signal).catch((err) => {
+        if (err instanceof BackgroundChatRefusedError) throw err;
+        return [{ error: err instanceof Error ? err.message : String(err) }];
+      });
+      return {
+        sweep_id: r.sweep_id, effective: r.effective, ...(r.inactive ? { inactive: r.inactive } : {}), facts: r.facts, duplicates: r.duplicates,
+        proposals: r.proposals, independents: r.independents, skipped: r.skipped, deferred: r.deferred,
+        ...(review ? { review } : {}),
+      };
+    });
   } catch (err) {
+    if (err instanceof BackgroundChatRefusedError) return { skipped: err.reason, source_id: sourceId };
     return { error: err instanceof Error ? err.message : String(err) };
   }
 }

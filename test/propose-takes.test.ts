@@ -55,6 +55,9 @@ function buildMockEngine(opts: {
 
   const engine = {
     kind: 'pglite',
+    async listActiveSourceConfigs() { return [{ id: 'default', config: {}, archived: false }]; },
+    async readSourceRow(id: string) { return { id, local_path: null, config: {}, archived: false }; },
+    async readSourceIncarnation(_id: string) { return { config: {}, incarnation: 'fixture' }; },
     async listPages() {
       return opts.pages;
     },

@@ -34,6 +34,8 @@ import { OperationError } from '../ops/contract.ts';
 import { DRIFT_REPORT_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
 import { publishOrHold, type PublicationHold } from '../persistence/accepted-pending.ts';
 import { declareDerivation, deriveTrust } from '../trust/taint.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { backgroundChatPermittedSql, checkBackgroundChatSource, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 
 export interface DriftPhaseOpts {
   brainDir?: string;
@@ -77,6 +79,7 @@ export interface DriftCandidate {
   takeId: number;
   pageId: number;
   pageSlug: string;
+  sourceId?: string;
   rowNum: number;
   claim: string;
   weight: number;
@@ -203,10 +206,10 @@ async function findDriftCandidates(
   // Only consider takes with weight in the "soft" middle band (0.3..0.85)
   // — facts (1.0) don't drift, very-low hunches (<0.3) aren't actionable yet.
   const rows = await engine.executeRaw<{
-    take_id: number; page_id: number; page_slug: string; row_num: number;
+    take_id: number; page_id: number; page_slug: string; source_id: string; row_num: number;
     claim: string; weight: number; recent_evidence: number;
   }>(`
-    SELECT t.id AS take_id, p.id AS page_id, p.slug AS page_slug, t.row_num,
+    SELECT t.id AS take_id, p.id AS page_id, p.slug AS page_slug, p.source_id, t.row_num,
            t.claim, t.weight,
            (SELECT count(*)::int FROM timeline_entries te
               WHERE te.page_id = p.id
@@ -217,6 +220,7 @@ async function findDriftCandidates(
     WHERE t.active
       AND t.weight >= 0.3 AND t.weight <= 0.85
       AND t.resolved_at IS NULL
+      AND ${backgroundChatPermittedSql('p.source_id')}
     ORDER BY recent_evidence DESC, t.weight DESC
     LIMIT 200
   `, [cutoffIso]);
@@ -226,6 +230,7 @@ async function findDriftCandidates(
       takeId: Number(r.take_id),
       pageId: Number(r.page_id),
       pageSlug: String(r.page_slug),
+      sourceId: String(r.source_id),
       rowNum: Number(r.row_num),
       claim: String(r.claim),
       weight: Number(r.weight),
@@ -345,22 +350,31 @@ export async function runPhaseDrift(
   let budgetExhausted = false;
   let failed = 0;
   for (const candidate of candidates.slice(0, config.maxPerCycle)) {
+    const candidateSourceId = candidate.sourceId ?? 'default';
+    const bgVerdict = await checkBackgroundChatSource(engine, candidateSourceId);
+    if (!bgVerdict.permitted) continue;
+    const sourceRef = { sourceId: candidateSourceId, expectedIncarnation: bgVerdict.incarnation };
     const { text: evidence, ids: evidenceIds } = await loadEvidence(engine, candidate.pageId, cutoffIso);
+    const label = `drift:${candidate.pageSlug}#${candidate.rowNum}`;
     const check = meter.check({
       modelId,
       // ~4 chars per token over the prompt the judge actually sends.
       estimatedInputTokens: Math.ceil(buildDriftPrompt(candidate, evidence).length / 4),
       maxOutputTokens,
-      label: `drift:${candidate.pageSlug}#${candidate.rowNum}`,
+      label,
     });
     if (!check.allowed) {
       budgetExhausted = true;
       break;
     }
     try {
-      const verdict = await judge({ candidate, evidence, modelHint: modelId, maxOutputTokens });
+      const verdict = await withBackgroundChatPreflight(engine, [sourceRef], () => judge({ candidate, evidence, modelHint: modelId, maxOutputTokens }));
       judged.push({ candidate, verdict, evidenceIds });
     } catch (e) {
+      if (isAIInvocationPolicyError(e)) {
+        meter.refundCall(check.estimatedCostUsd, label, 'source_background_chat_off');
+        continue;
+      }
       failed += 1;
       process.stderr.write(`[drift] judge failed on take ${candidate.takeId}: ${(e as Error).message}\n`);
     }

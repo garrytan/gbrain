@@ -122,9 +122,10 @@ export async function markItemsInBatch(db: Raw, batchId: string): Promise<void> 
  * Items of a batch that will never answer (refused, never received, released) go back to queued for the next run.
  * The attempt still counts, so a request that keeps failing reaches the normal route after MAX_BATCH_ATTEMPTS.
  */
-export async function requeueItemsOfBatch(db: Raw, batchId: string): Promise<void> {
+export async function requeueItemsOfBatch(db: Raw, batchId: string, opts?: { undoAttempt?: boolean }): Promise<void> {
+  const attemptSql = opts?.undoAttempt ? ', batch_attempts=GREATEST(0, i.batch_attempts-1)' : '';
   await db.executeRaw(
-    `UPDATE model_batch_items i SET state='queued', updated_at=now()
+    `UPDATE model_batch_items i SET state='queued'${attemptSql}, updated_at=now()
        FROM model_batch_attempts a WHERE a.batch_id=$1 AND a.item_id=i.id AND i.state IN ('queued','in_batch') AND i.request_hash=a.request_hash`, [batchId]);
 }
 

@@ -1,37 +1,97 @@
 /**
- * #9888 / #10236: a per-source opt-out from provider-based atom extraction. `sources.config.extract_atoms = false`
- * (`gbrain sources set-extract-atoms <id> off`) keeps every page and transcript of that source away from the chat model:
- * page discovery and the backlog count skip the source (so autopilot's auto-drain, `dream --drain` and doctor never
- * queue it), and the phase itself skips before it reads any input. The pages stay synced, indexed and searchable.
- * Unset or true is today's behavior. A per-page `extract_atoms: false` in frontmatter (connector-atoms.ts) still works
- * inside an included source.
+ * #9888 / #10236 / #11310: per-source opt-out from provider-based atom extraction.
+ * Consolidates legacy `sources.config.extract_atoms = false` under the unified positive
+ * `background_chat` rule (src/core/background-chat-policy.ts): a source is eligible only
+ * when its row exists, is not archived, has a plain JSON object config, `background_chat`
+ * is absent or literal `true`, and `extract_atoms` is not `false` / `"false"`.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Check } from '../../commands/doctor.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import {
+  checkBackgroundChatSource,
+  evaluateBackgroundChatConfig,
+  invalidSourceConfigHint,
+  type BackgroundChatWithholdReason,
+} from '../background-chat-policy.ts';
 
-/** The discovery/backlog predicate over `pages p`: drop pages of a source whose config turns extraction off. */
-export const SOURCE_ATOM_OPT_OUT_SQL = `AND NOT EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')`;
-/** The inverse, for doctor's count of pages the policy keeps out. */
-export const SOURCE_ATOM_OPTED_OUT_SQL = `AND EXISTS (SELECT 1 FROM sources xs WHERE xs.id = p.source_id AND xs.config->>'extract_atoms' = 'false')`;
+const SOURCE_ATOM_PERMITTED_EXISTS_SQL = `EXISTS (
+  SELECT 1 FROM sources bc_src
+   WHERE bc_src.id = p.source_id
+     AND bc_src.archived IS NOT TRUE
+     AND bc_src.config IS NOT NULL
+     AND jsonb_typeof(bc_src.config) = 'object'
+     AND (bc_src.config->'background_chat' IS NULL OR bc_src.config->'background_chat' = 'true'::jsonb)
+     AND bc_src.config->>'extract_atoms' IS DISTINCT FROM 'false'
+)`;
+
+/** The discovery/backlog predicate over `pages p`: keep only pages whose source permits background chat and atom extraction. */
+export const SOURCE_ATOM_OPT_OUT_SQL = `AND ${SOURCE_ATOM_PERMITTED_EXISTS_SQL}`;
+/** The exact logical negation, for doctor's count of pages the policy keeps out. */
+export const SOURCE_ATOM_OPTED_OUT_SQL = `AND NOT ${SOURCE_ATOM_PERMITTED_EXISTS_SQL}`;
 
 export const extractAtomsOffConfig = (config: unknown): boolean => {
-  const parsed = typeof config === 'string' ? JSON.parse(config) as Record<string, unknown> : (config ?? {}) as Record<string, unknown>;
-  return String(parsed.extract_atoms) === 'false';
+  if (typeof config === 'string') {
+    try {
+      const parsed = JSON.parse(config) as unknown;
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+      return String((parsed as Record<string, unknown>).extract_atoms) === 'false';
+    } catch {
+      return false;
+    }
+  }
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) return false;
+  return String((config as Record<string, unknown>).extract_atoms) === 'false';
 };
 
-/** Why the phase skips `sourceId`, or null when it runs. A lookup that fails skips (fails closed): nothing is sent. */
-export async function sourceAtomPolicySkip(engine: Pick<BrainEngine, 'getSource'>, sourceId: string):
-  Promise<{ summary: string; details: Record<string, unknown> } | null> {
+export interface SourceAtomSkipResult {
+  summary: string;
+  details: Record<string, unknown>;
+}
+
+function backgroundChatSkipResult(sourceId: string, reason: BackgroundChatWithholdReason, error?: string): SourceAtomSkipResult {
+  if (reason === 'background_chat_off') {
+    return {
+      summary: `source ${sourceId} has background_chat off, so nothing was sent`,
+      details: { reason: 'source_background_chat_off', source_id: sourceId },
+    };
+  }
+  if (reason === 'invalid_source_config') {
+    return {
+      summary: `source ${sourceId} has an invalid config shape, so nothing was sent (${invalidSourceConfigHint(sourceId)})`,
+      details: { reason: 'invalid_source_config', source_id: sourceId },
+    };
+  }
+  if (reason === 'source_policy_lookup_failed') {
+    return {
+      summary: `could not read the extract_atoms setting of source ${sourceId}, so nothing was sent`,
+      details: { reason: 'source_policy_lookup_failed', source_id: sourceId, ...(error ? { error } : {}) },
+    };
+  }
+  return {
+    summary: `source ${sourceId} is unavailable for background chat (${reason}), so nothing was sent`,
+    details: { reason, source_id: sourceId },
+  };
+}
+
+/** Why the phase skips `sourceId`, or null when it runs. Fails closed on missing, archived, invalid, or lookup failure. */
+export async function sourceAtomPolicySkip(
+  engine: Pick<BrainEngine, 'readSourceRow' | 'readSourceIncarnation'>,
+  sourceId: string,
+): Promise<SourceAtomSkipResult | null> {
+  const verdict = await checkBackgroundChatSource(engine as BrainEngine, sourceId);
+  if (!verdict.permitted) return backgroundChatSkipResult(sourceId, verdict.reason, verdict.error);
   try {
-    const row = await engine.getSource(sourceId);
-    if (!row || !extractAtomsOffConfig(row.config)) return null;
-    return { summary: `source ${sourceId} has extract_atoms off (gbrain sources set-extract-atoms ${sourceId} on includes it)`,
-      details: { reason: 'source_extract_atoms_off', source_id: sourceId } };
+    const row = await engine.readSourceRow(sourceId);
+    if (!row) return backgroundChatSkipResult(sourceId, 'source_missing');
+    if (!extractAtomsOffConfig(row.config)) return null;
+    return {
+      summary: `source ${sourceId} has extract_atoms off (gbrain sources set-extract-atoms ${sourceId} on includes it)`,
+      details: { reason: 'source_extract_atoms_off', source_id: sourceId },
+    };
   } catch (err) {
     rethrowCapabilityRefusal(err);
-    return { summary: `could not read the extract_atoms setting of source ${sourceId}, so nothing was sent`,
-      details: { reason: 'source_policy_lookup_failed', source_id: sourceId, error: err instanceof Error ? err.message : String(err) } };
+    return backgroundChatSkipResult(sourceId, 'source_policy_lookup_failed', err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -41,13 +101,20 @@ export async function sourceAtomPolicySkip(engine: Pick<BrainEngine, 'getSource'
  */
 export async function withSourcePolicyNote(engine: BrainEngine, check: Check, sourceIds?: string[]): Promise<Check> {
   const { countExtractAtomsBacklog } = await import('./extract-atoms.ts');
-  const excluded: Array<{ source_id: string; backlog: number }> = [];
+  const excluded: Array<{ source_id: string; backlog: number; reason: 'extract_atoms_off' | 'background_chat_off' | 'invalid_source_config' }> = [];
   try {
-    const off = (await engine.listAllSources()).filter(source => extractAtomsOffConfig(source.config) && (!sourceIds || sourceIds.includes(source.id)));
-    for (const { id } of off.sort((a, b) => a.id.localeCompare(b.id))) {
-      const backlog = await countExtractAtomsBacklog(engine, id, { sourcePolicy: 'excluded' });
-      if (backlog === null) throw new Error(`could not count source ${id}`);
-      if (backlog) excluded.push({ source_id: id, backlog });
+    const rows = (await engine.listActiveSourceConfigs())
+      .filter(source => !sourceIds || sourceIds.includes(source.id))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    for (const source of rows) {
+      const bg = evaluateBackgroundChatConfig(source.config);
+      let reason: 'extract_atoms_off' | 'background_chat_off' | 'invalid_source_config' | null = null;
+      if (!bg.ok) reason = bg.reason;
+      else if (extractAtomsOffConfig(source.config)) reason = 'extract_atoms_off';
+      if (!reason) continue;
+      const backlog = await countExtractAtomsBacklog(engine, source.id, { sourcePolicy: 'excluded' });
+      if (backlog === null) throw new Error(`could not count source ${source.id}`);
+      if (backlog) excluded.push({ source_id: source.id, backlog, reason });
     }
   } catch (err) {
     rethrowCapabilityRefusal(err);
@@ -56,6 +123,29 @@ export async function withSourcePolicyNote(engine: BrainEngine, check: Check, so
   }
   if (!excluded.length) return check;
   const total = excluded.reduce((sum, row) => sum + row.backlog, 0);
-  const note = `${total} page(s) in a source with extract_atoms off are not counted (${excluded.map(row => row.source_id).join(', ')}; gbrain sources set-extract-atoms <id> on includes one)`;
-  return { ...check, message: `${check.message}; ${note}`, details: { ...check.details, policy_excluded: total, policy_excluded_by_source: excluded } };
+  const notes: string[] = [];
+  const legacy = excluded.filter(row => row.reason === 'extract_atoms_off');
+  if (legacy.length) {
+    const legacyTotal = legacy.reduce((sum, row) => sum + row.backlog, 0);
+    notes.push(`${legacyTotal} page(s) in a source with extract_atoms off are not counted (${legacy.map(row => row.source_id).join(', ')}; gbrain sources set-extract-atoms <id> on includes one)`);
+  }
+  const bgOff = excluded.filter(row => row.reason === 'background_chat_off');
+  if (bgOff.length) {
+    const bgTotal = bgOff.reduce((sum, row) => sum + row.backlog, 0);
+    notes.push(`${bgTotal} page(s) in a source with background_chat off are not counted (${bgOff.map(row => row.source_id).join(', ')})`);
+  }
+  const invalid = excluded.filter(row => row.reason === 'invalid_source_config');
+  if (invalid.length) {
+    const invTotal = invalid.reduce((sum, row) => sum + row.backlog, 0);
+    notes.push(`${invTotal} page(s) in a source with invalid source config are withheld (${invalid.map(row => row.source_id).join(', ')}; run gbrain doctor source_config_shape)`);
+  }
+  return {
+    ...check,
+    message: `${check.message}; ${notes.join('; ')}`,
+    details: {
+      ...check.details,
+      policy_excluded: total,
+      policy_excluded_by_source: excluded.map(({ source_id, backlog }) => ({ source_id, backlog })),
+    },
+  };
 }

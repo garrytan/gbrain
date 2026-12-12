@@ -65,6 +65,8 @@ import type { PhaseResult } from '../cycle.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { ProgressReporter } from '../progress.ts';
 import { chat as gatewayChat, withBudgetTracker } from '../ai/gateway.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { BackgroundChatRefusedError, checkBackgroundChatSource, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { createGlobalLlmHaltTracker, haltedClassOf, providerContentBlockReason, type GlobalLlmErrorClass } from '../ai/errors.ts';
 import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-through.ts';
 import { emptySessionSourceRouting, keepSessionSourceTranscripts, withSessionSourceRouting } from './synthesize-source-routing.ts';
@@ -1118,12 +1120,15 @@ export async function runPhaseExtractAtoms(
       const cutLine = truncated ? inputTruncatedLine(originLabel, input, maxInputChars) : null; // A7: a complete appended-tail read prints nothing
       if (cutLine) { inputTruncated++; console.error(cutLine); } // counted only for a model call
       if (await sourceAtomPolicySkip(engine, sourceId)) { stoppedEarly = true; break; } // #9888: read at dispatch, so an opt-out sends nothing more
-      const result = await atomBatchChat(engine, sourceId, batchRun, item, {
+      const itemVerdict = await checkBackgroundChatSource(engine, sourceId);
+      if (!itemVerdict.permitted) { stoppedEarly = true; break; }
+      const itemSourceRef = { sourceId, expectedIncarnation: itemVerdict.incarnation };
+      const result = await withBackgroundChatPreflight(engine, [itemSourceRef], () => atomBatchChat(engine, sourceId, batchRun, item, {
         model: extractModel,
         ...atomsPrompt(dateGrounding, originLabel, promptContent),
         maxTokens: maxOutputTokens, responseSchema: ATOMS_RESPONSE_SCHEMA,
         abortSignal: opts.signal,
-      }, visibility === 'private', chat);
+      }, visibility === 'private', chat));
       if (!result) continue; // #9820: queued for a batch (not stamped), or no stored answer in a replay-only run
       // Post-await yield: closes the "long LLM call past TTL" hazard
       // codex flagged. The 30s throttle inside maybeYield bounds the
@@ -1335,6 +1340,7 @@ export async function runPhaseExtractAtoms(
       // Reporter rate-limits to ~1 line/sec; safe to tick every iter.
       opts.progress?.tick(1, `${totalAtomsExtracted} atoms / ${duplicatesSkipped} skipped`);
     } catch (err) {
+      if (err instanceof BackgroundChatRefusedError || (isAIInvocationPolicyError(err) && err instanceof Error && err.name === 'BackgroundChatRefusedError')) { stoppedEarly = true; break; }
       if (err instanceof OperationError && err.writeRequest) writeRequests.push(err.writeRequest);
       if (acceptedPendingReceipt(err)) { writesPending++; continue; }
       if (opts.signal?.aborted) {

@@ -21,6 +21,7 @@ import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { ownerIdentity } from './identity/owner.ts';
 import { normalizeAlias } from './search/alias-normalize.ts';
 import { isMissingSchemaObject } from './utils.ts';
+import { backgroundChatPermittedSql, checkBackgroundChatSource } from './background-chat-policy.ts';
 
 export const DEFAULT_OWNER_HOLDER = 'self';
 
@@ -41,6 +42,8 @@ export interface ResolvedOwnerHolder {
   source: 'override' | 'config' | 'owner_identity' | 'owner_member' | 'default';
   /** True when the request targets the brain owner (no explicit non-'self' override). */
   isOwner: boolean;
+  /** Source id of the resolved owner entity page, when backed by a page. */
+  ownerEntitySourceId?: string | null;
 }
 
 function ownerBasename(slug: string): string | null {
@@ -59,10 +62,12 @@ async function readUniqueOwnerAliases(
   engine: BrainEngine,
   targetSlugs: string[],
   ownerSourceId: string | null = null,
+  requireBackgroundChatPermitted = false,
 ): Promise<string[]> {
   if (targetSlugs.length === 0 || lacksRawSql(engine) || typeof engine.executeRaw !== 'function') return [];
   try {
-    const sourceFilter = ownerSourceId ? ' AND p.source_id = $2' : '';
+    const bgFilter = requireBackgroundChatPermitted ? ` AND ${backgroundChatPermittedSql('p.source_id')}` : '';
+    const sourceFilter = `${ownerSourceId ? ' AND p.source_id = $2' : ''}${bgFilter}`;
     const candidateParams: unknown[] = ownerSourceId ? [targetSlugs, ownerSourceId] : [targetSlugs];
     const candidateRows = await engine.executeRaw<{ alias: string | null; norm: string | null }>(
       `SELECT DISTINCT btrim(a) AS alias, lower(btrim(a)) AS norm
@@ -160,7 +165,7 @@ async function readUniqueOwnerAliases(
  */
 export async function resolveOwnerHolders(
   engine: BrainEngine,
-  opts: { override?: string | null; configValue?: string | null; remote?: boolean } = {},
+  opts: { override?: string | null; configValue?: string | null; remote?: boolean; requireBackgroundChatPermitted?: boolean } = {},
 ): Promise<ResolvedOwnerHolder> {
   const override = typeof opts.override === 'string' ? opts.override.trim() || undefined : undefined;
   if (override && override !== DEFAULT_OWNER_HOLDER) {
@@ -210,18 +215,24 @@ export async function resolveOwnerHolders(
       const idMember = identity.member;
       let idEntitySlug: string | null = null;
       let idEntitySourceId: string | null = null;
+      const bgOnly = opts.requireBackgroundChatPermitted === true;
       if (identity.entity.basis === 'identifier_page') {
-        idEntitySlug = identity.entity.slug;
-        idEntitySourceId = identity.entity.source_id ?? null;
+        const candidateSourceId = identity.entity.source_id ?? 'default';
+        const allowed = !bgOnly || (await checkBackgroundChatSource(engine, candidateSourceId)).permitted;
+        if (allowed) {
+          idEntitySlug = identity.entity.slug;
+          idEntitySourceId = identity.entity.source_id ?? null;
+        }
       } else if (idMember) {
         const candidateSlug = `people/${idMember}`;
+        const bgSql = bgOnly ? ` AND ${backgroundChatPermittedSql('p.source_id')}` : '';
         const personRows = await engine.executeRaw<{ slug: string; source_id: string }>(
           `SELECT p.slug, p.source_id
              FROM pages p
              JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
             WHERE p.slug = $1
               AND p.deleted_at IS NULL
-              AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')
+              AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')${bgSql}
             ORDER BY p.source_id ASC
             LIMIT 1`,
           [candidateSlug],
@@ -295,7 +306,7 @@ export async function resolveOwnerHolders(
   }
 
   const aliasTargets = [...new Set([canonical, ownerEntitySlug].filter((s): s is string => Boolean(s && s.includes('/'))))];
-  for (const alias of await readUniqueOwnerAliases(engine, aliasTargets, ownerEntitySourceId)) {
+  for (const alias of await readUniqueOwnerAliases(engine, aliasTargets, ownerEntitySourceId, opts.requireBackgroundChatPermitted === true)) {
     add(alias);
   }
 
@@ -304,5 +315,6 @@ export async function resolveOwnerHolders(
     holders: [...ordered],
     source,
     isOwner: true,
+    ...(ownerEntitySourceId ? { ownerEntitySourceId } : {}),
   };
 }

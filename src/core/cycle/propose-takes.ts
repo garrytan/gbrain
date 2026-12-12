@@ -41,6 +41,8 @@ import { observationDateLine, observationDateRule, resolveObservationDate, type 
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import { BaseCyclePhase, CYCLE_DEADLINE_RESERVE_MS, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { backgroundChatPermittedSql, checkBackgroundChatSource, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { locateOutsideCode, unclosedCodeFenceStart } from '../fence-scan.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { defaultTimeoutMsFor } from '../minions/handler-timeouts.ts';
@@ -313,6 +315,7 @@ async function listCandidatePages(
   limit: number,
   types: string[] | null = null,
 ): Promise<ProposeTakesPageRow[]> {
+  if (Array.isArray(scope.sourceIds) && scope.sourceIds.length === 0) return [];
   const where = [
     'deleted_at IS NULL',
     "type IS DISTINCT FROM 'extract_receipt'",
@@ -323,6 +326,7 @@ async function listCandidatePages(
     "COALESCE(frontmatter->>'extracted_by', '') NOT LIKE 'extract_atoms%'",
     "COALESCE(frontmatter->>'synthesized_by', '') NOT LIKE 'synthesize_concepts%'",
     guestSourceExclusionSql('propose_takes', 'pages'),
+    backgroundChatPermittedSql('pages.source_id'),
   ];
   const params: unknown[] = [];
   if (scope.sourceIds && scope.sourceIds.length > 0) {
@@ -1025,11 +1029,16 @@ class ProposeTakesPhase extends BaseCyclePhase {
       }
       result.cache_misses += 1;
 
+      const bgVerdict = await checkBackgroundChatSource(engine, sourceId);
+      if (!bgVerdict.permitted) continue;
+      const sourceRef = { sourceId, expectedIncarnation: bgVerdict.incarnation };
+
       // Budget pre-check before the LLM call. Estimate: ~1500 input tokens + 500 output.
       const budget = this.checkBudget({
         modelId,
         estimatedInputTokens: 1500,
         maxOutputTokens: 500,
+        label: `propose_takes:${page.slug}`,
       });
       if (!budget.allowed) {
         result.budget_exhausted = true;
@@ -1047,7 +1056,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
       // between pages).
       let proposals: ProposedTake[];
       try {
-        proposals = await extractor({
+        proposals = await withBackgroundChatPreflight(engine, [sourceRef], () => extractor({
           pagePath: page.slug,
           pageBody: publicBody(body),
           existingTakes,
@@ -1057,8 +1066,12 @@ class ProposeTakesPhase extends BaseCyclePhase {
           retryMaxTokens: extractorRetryMaxTokens,
           ...phaseBoundedCallTimeout(callTimeout.value, deadlineMs - (nowMs() - phaseStartMs)),
           attributionRules, dateGrounding,
-        });
+        }));
       } catch (err) {
+        if (isAIInvocationPolicyError(err)) {
+          this.refundBudget(budget.estimatedCostUsd, `propose_takes:${page.slug}`, 'source_background_chat_off');
+          continue;
+        }
         // GBRA-130: a run-scoped error (abort, lost connection, failed
         // transaction) stops the phase and records nothing. Every failure feeds
         // the breaker except a recorded page repeating its content-class code.

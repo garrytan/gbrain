@@ -576,4 +576,57 @@ fn atom_backlog_counts_the_pages_awaiting_extraction() {
             .unwrap(),
         3
     );
+
+    // background_chat policy parity (E1 / #11310): positive rule requires active source,
+    // background_chat absent or boolean true, and extract_atoms not false/"false".
+    s.upsert_source(&args(json!({ "id": "bg-off", "config": { "background_chat": false } })))
+        .unwrap();
+    s.upsert_source(&args(json!({ "id": "bg-on", "config": { "background_chat": true } })))
+        .unwrap();
+    s.upsert_source(&args(json!({ "id": "bg-null", "config": { "background_chat": null } })))
+        .unwrap();
+    s.upsert_source(&args(json!({ "id": "bg-str", "config": { "background_chat": "true" } })))
+        .unwrap();
+    s.upsert_source(&args(json!({ "id": "bg-off-atoms-on", "config": { "background_chat": false, "extract_atoms": true } })))
+        .unwrap();
+    s.upsert_source(&args(json!({ "id": "bg-on-atoms-off", "config": { "background_chat": true, "extract_atoms": false } })))
+        .unwrap();
+    s.upsert_source(&args(json!({ "id": "bg-arch", "config": { "background_chat": true } })))
+        .unwrap();
+    s.archive_source("bg-arch", 7 * 24).unwrap();
+    for src in [
+        "bg-off",
+        "bg-on",
+        "bg-null",
+        "bg-str",
+        "bg-off-atoms-on",
+        "bg-on-atoms-off",
+        "bg-arch",
+    ] {
+        put_in(&s, src, "notes/policy", json!({ "compiled_truth": "p".repeat(700) }));
+    }
+    assert_eq!(
+        s.count_atom_extraction_backlog(&query(json!({ "sourceId": "bg-on" })))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        s.count_atom_extraction_backlog(&query(json!({ "sourceId": "bg-on", "sourcePolicy": "excluded" })))
+            .unwrap(),
+        0
+    );
+    for withheld in ["bg-off", "bg-null", "bg-str", "bg-off-atoms-on", "bg-on-atoms-off", "bg-arch"] {
+        assert_eq!(
+            s.count_atom_extraction_backlog(&query(json!({ "sourceId": withheld })))
+                .unwrap(),
+            0,
+            "expected withheld source {withheld} to have 0 included backlog"
+        );
+        assert_eq!(
+            s.count_atom_extraction_backlog(&query(json!({ "sourceId": withheld, "sourcePolicy": "excluded" })))
+                .unwrap(),
+            1,
+            "expected withheld source {withheld} to have 1 excluded backlog"
+        );
+    }
 }
