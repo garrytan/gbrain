@@ -36,6 +36,8 @@ export const REPAIR_PREVIEW_LINE = 'repair previews made before the swap must be
 export const COLLATION_SITES: readonly CollationSite[] = [
   { command: 'gbrain dedupe confirm --json (pending list)', site: 'src/core/engine-sql/identity-decisions.ts:110', key: 'decision_id, then source_id and slug', class: 'reordered',
     note: 'rows that tie on decision_id and differ only in case or punctuation of the source id or slug change order' },
+  { command: 'gbrain extract mentions --explain --json (aliases)', site: 'src/core/engine-sql/mention-reads.ts:64', key: 'alias_norm', class: 'reordered',
+    note: 'aliases with case, accents or punctuation change order' },
   { command: 'gbrain doctor entity-duplicates', site: 'src/core/engine-sql/entity-keys.ts:77', key: 'source_id, slug (keyset pages of 5000)', class: 'capped',
     note: 'a page boundary can fall at another row; the whole scan still covers every row' },
   { command: 'decide review lane (internal queue)', site: 'src/core/engine-sql/decide-proposals.ts:272', key: 'next_attempt_at, created_at, a_ref, b_ref', class: 'untraced',

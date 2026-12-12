@@ -63,6 +63,14 @@ describe('the collation_order_differs report', () => {
     expect(r.lines).toContain(REPAIR_PREVIEW_LINE);
   });
 
+  test('the extract-mentions alias order is a listed site, pointing at the alias read that sorts it', () => {
+    const site = COLLATION_SITES.find(s => s.command === 'gbrain extract mentions --explain --json (aliases)');
+    expect(site).toMatchObject({ key: 'alias_norm', class: 'reordered', site: 'src/core/engine-sql/mention-reads.ts:64' });
+    const r = collationReport('postgres', probe('en_US.UTF-8', 'c'));
+    expect(r.sites.reordered.map(s => s.command)).toContain('gbrain extract mentions --explain --json (aliases)');
+    expect(r.lines.join('\n')).toContain('gbrain extract mentions --explain --json (aliases): alias_norm (src/core/engine-sql/mention-reads.ts:64); aliases with case, accents or punctuation change order');
+  });
+
   test('every site names its command, its sort and one class; the unchanged sites are counted, not listed', () => {
     for (const s of COLLATION_SITES) {
       expect(s.command.length).toBeGreaterThan(3);
