@@ -7,7 +7,6 @@ use crate::facts::held_moves::HeldAgeArgs;
 use crate::facts::repair_previews::{DuplicateRowsArgs, SourcesArgs};
 use crate::facts::{ExpireFactArgs, InsertFactsArgs};
 use crate::generations::{ActivationInput, GenerationKey, LedgerItemInput, RepairFilter};
-use crate::list_reads::PredictionQuery;
 use crate::pages::{PageInput, PutPageOptions};
 use crate::timeline_queries::{ConnectorFenceInput, TimelineHistoryInput};
 use crate::{BEFORE_SNAPSHOT, Store};
@@ -367,19 +366,13 @@ fn the_fence_hold_file_list_looks_every_page_up_in_one_snapshot() {
 fn the_forecast_prediction_read_checks_its_texts_and_lists_in_one_snapshot() {
     let store = crate::test_support::store();
     put(&store, "notes/a");
-    let filtered = PredictionQuery {
-        source_ids: Some(strings(&["default"])),
-        holders: Some(strings(&["alice"])),
-        about: Some("notes/".into()),
-        since: Some("2026-01-01".into()),
-        until: Some("2026-12-31".into()),
-    };
-    for (what, query) in [
-        ("no filter", PredictionQuery::default()),
-        ("every filter", filtered),
-    ] {
+    let filtered = json!({
+        "sourceIds": ["default"], "holders": ["alice"], "about": "notes/",
+        "since": "2026-01-01", "until": "2026-12-31",
+    });
+    for (what, query) in [("no filter", json!({})), ("every filter", filtered)] {
         let rows = one_snapshot(&format!("readForecastPredictions with {what}"), || {
-            store.read_forecast_predictions(&query)
+            store.read_forecast_predictions(&serde_json::from_value(query.clone()).unwrap())
         })
         .unwrap();
         assert!(rows.is_empty(), "{what}: the page holds no take");
