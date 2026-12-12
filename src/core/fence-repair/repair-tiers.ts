@@ -18,6 +18,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
+import { measuredInputTokens } from '../budget/chat-usage.ts';
 import { estimateChatCallUsd, settleChatCallUsd, type DailyLedger } from '../budget/daily-ledger.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import type { NoPricingGuidance } from '../budget/no-pricing.ts';
@@ -31,7 +32,7 @@ import { GATE_REASONS, renderFenceFix, type FenceMessageLocation } from './reaso
 import { residualLocation } from './tier1.ts';
 import { quoteMarkerStep } from './quote-markers.ts';
 import { validateFenceRepair } from './validate.ts';
-import { callTier3, FENCE_REPAIR_PROMPT_VERSION, spliceTier3, tier3Requests, tier3TokenBudget, TIER3_REASONS, type Tier3Request, type Tier3Table } from './llm.ts';
+import { callTier3, correctionMessage, FENCE_REPAIR_PROMPT_VERSION, spliceTier3, tier3Requests, tier3TokenBudget, TIER3_REASONS, type Tier3Request, type Tier3Table } from './llm.ts';
 import { callTailClassifier, TAIL_PROMPT_VERSION, tailRequest, tailTokenBudget, type TailRequest } from './llm-tail.ts';
 import type { FenceCtx, FenceFix, FenceIssue, FencePage, FenceReason, GateLetter } from './types.ts';
 import type { FenceTarget } from './repair-io.ts';
@@ -277,12 +278,22 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
     analysis = { ...next, requests: next.requests };
   }
   let correction: { index: number; gate: GateLetter; rows: number[] } | null = null;
+  const measuredInputByRequest = new Map<number, number>();
   for (let round = 0; round < 2; round++) {
     const indexes = correction ? [correction.index] : analysis.requests.map((_, i) => i);
     for (const index of indexes) {
       const req = analysis.requests[index]!;
       const prior = correction ? tables.get(index)!.text : undefined;
-      const budget = tier3TokenBudget(req, deps.model, prior !== undefined ? { answer: prior } : undefined);
+      const baseBudget = tier3TokenBudget(req, deps.model);
+      const rawBudget = prior !== undefined ? tier3TokenBudget(req, deps.model, { answer: prior }) : baseBudget;
+      const measuredBase = correction ? (measuredInputByRequest.get(index) ?? 0) : 0;
+      const corrSuffix = correction
+        ? Math.max(1, rawBudget.inputTokens - baseBudget.inputTokens,
+            Math.ceil((prior!.length + correctionMessage(correction.gate, correction.rows).length) / 3) + 16)
+        : 0;
+      const budget = measuredBase > 0
+        ? { ...rawBudget, inputTokens: Math.max(rawBudget.inputTokens, measuredBase + corrSuffix) }
+        : rawBudget;
       const quote = estimateChatCallUsd({ model: deps.model, inputTokens: budget.inputTokens, maxOutputTokens: budget.maxOutputTokens, overrides: deps.overrides, capSource: deps.capSource });
       if (!quote.ok) return transient('no_pricing', `A spend cap is set but gbrain has no price for ${deps.model}; no call was made.`, { guidance: quote.guidance });
       const estimate = quote.quote.usd;
@@ -313,6 +324,8 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
         return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
       }
       const answer = await callTier3(req, { model: deps.model, timeoutMs: deps.timeoutMs, ...(correction ? { correction: { answer: prior!, gate: correction.gate, rows: correction.rows } } : {}) });
+      const measuredIn = measuredInputTokens(answer.result?.usage);
+      if (!correction && measuredIn > 0) measuredInputByRequest.set(index, Math.max(measuredInputByRequest.get(index) ?? 0, measuredIn));
       const actual = settleChatCallUsd(deps.model, answer.result?.usage, estimate, deps.overrides, budget).usd;
       const settle = await deps.ledger.settle(reserved.reservation.id, actual);
       spent += settle.settled ? settle.actualUsd : actual;

@@ -27,7 +27,7 @@ import type { CapSource } from '../consent.ts';
 import { priceFor, type PricingOverrides, type PricingSource } from './reservation-cost.ts';
 import { noPricingGuidance, type NoPricingGuidance } from './no-pricing.ts';
 import { chatRates, priceChatUsage, uncachedTokens } from './chat-pricing.ts';
-import { cacheBuckets, conservativeCapHoldUsd, hasCacheBuckets, knownChatUsage, type CacheBuckets, type ChatCallUsage } from './chat-usage.ts';
+import { cacheBuckets, hasCacheBuckets, knownChatUsage, measuredInputTokens, reportedOutputTokens, validCacheBuckets, type CacheBuckets, type ChatCallUsage } from './chat-usage.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -261,10 +261,18 @@ export function settleChatCallUsd(
   overrides?: PricingOverrides, reserved?: { inputTokens?: number; maxOutputTokens?: number },
 ) {
   if (!knownChatUsage(usage)) {
-    const partial = usage
-      ? conservativeCapHoldUsd(model, usage, reserved?.inputTokens ?? 0, reserved?.maxOutputTokens ?? 0, overrides)
-      : null;
-    return { usd: Math.max(fallbackUsd, partial ?? 0), estimated: true, source: 'fallback' as const };
+    let partial = 0;
+    if (usage && priceFor(model, 'chat', overrides)) {
+      const floorInput = Math.max(reserved?.inputTokens ?? 0, measuredInputTokens(usage));
+      const floorOutput = Math.max(reserved?.maxOutputTokens ?? 0, reportedOutputTokens(usage));
+      const ceiling = chatCallUsd(model, { inputTokens: floorInput, outputTokens: floorOutput }, overrides).usd;
+      const buckets = cacheBuckets(usage);
+      const withCache = validCacheBuckets(buckets) && hasCacheBuckets(buckets)
+        ? chatCallUsd(model, { inputTokens: floorInput, outputTokens: floorOutput, ...buckets }, overrides).usd
+        : 0;
+      partial = Math.max(ceiling, withCache);
+    }
+    return { usd: Math.max(fallbackUsd, partial), estimated: true, source: 'fallback' as const };
   }
   return chatCallUsd(model, { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, ...cacheBuckets(usage) }, overrides);
 }

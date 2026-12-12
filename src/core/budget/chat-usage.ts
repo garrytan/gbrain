@@ -22,7 +22,7 @@ function isOptionalFiniteNonNeg(n: unknown): boolean {
   return n === undefined || isFiniteNonNeg(n);
 }
 
-function validCacheBuckets(cache?: CacheBuckets): boolean {
+export function validCacheBuckets(cache?: CacheBuckets): boolean {
   return !cache || (isOptionalFiniteNonNeg(cache.cacheReadTokens) && isOptionalFiniteNonNeg(cache.cacheWriteTokens)
     && isOptionalFiniteNonNeg(cache.cacheWrite5mTokens) && isOptionalFiniteNonNeg(cache.cacheWrite1hTokens));
 }
@@ -39,6 +39,18 @@ export function knownChatUsage(usage?: ChatCallUsage | null): usage is ChatCallU
 
 export function reportedInputTokens(usage?: ChatCallUsage | null): number {
   return isFiniteNonNeg(usage?.input_tokens) ? usage.input_tokens : 0;
+}
+
+export function measuredInputTokens(usage?: ChatCallUsage | null): number {
+  const raw = reportedInputTokens(usage);
+  if (!usage) return raw;
+  const read = isFiniteNonNeg(usage.cache_read_tokens) ? usage.cache_read_tokens : 0;
+  const hasSplit = isFiniteNonNeg(usage.cache_write_5m_tokens) || isFiniteNonNeg(usage.cache_write_1h_tokens);
+  const write = hasSplit
+    ? (isFiniteNonNeg(usage.cache_write_5m_tokens) ? usage.cache_write_5m_tokens : 0)
+      + (isFiniteNonNeg(usage.cache_write_1h_tokens) ? usage.cache_write_1h_tokens : 0)
+    : (isFiniteNonNeg(usage.cache_creation_tokens) ? usage.cache_creation_tokens : 0);
+  return Math.max(raw, read + write);
 }
 
 export function reportedOutputTokens(usage?: ChatCallUsage | null): number {
@@ -121,7 +133,7 @@ export function conservativeCapHoldMicros(
   modelId: string, usage: ChatCallUsage | null | undefined,
   reservedInputTokens: number, budgetedOutputTokens: number, overrides?: PricingOverrides,
 ): number | null {
-  const floorInput = Math.max(reservedInputTokens, reportedInputTokens(usage));
+  const floorInput = Math.max(reservedInputTokens, measuredInputTokens(usage));
   const floorOutput = Math.max(budgetedOutputTokens, reportedOutputTokens(usage));
   const ceiling = evalChatCostMicros(modelId, floorInput, floorOutput, overrides);
   if (ceiling === null) return null;
@@ -139,7 +151,7 @@ export function conservativeCapHoldUsd(
   modelId: string, usage: ChatCallUsage | null | undefined,
   reservedInputTokens: number, budgetedOutputTokens: number, overrides?: PricingOverrides,
 ): number | null {
-  const floorInput = Math.max(reservedInputTokens, reportedInputTokens(usage));
+  const floorInput = Math.max(reservedInputTokens, measuredInputTokens(usage));
   const floorOutput = Math.max(budgetedOutputTokens, reportedOutputTokens(usage));
   const ceiling = evalChatCostUsd(modelId, floorInput, floorOutput, overrides);
   if (ceiling === null) return null;
@@ -282,7 +294,7 @@ export function summarizeFailedCall(
   let knownCostUsd: number | null = 0;
   let unknownHoldUsd = 0;
   let totalCapMicros: number | null = 0;
-  const maxReportedInputTokens = parsed.reduce((m, p) => Math.max(m, reportedInputTokens(p.usage)), 0);
+  const maxReportedInputTokens = parsed.reduce((m, p) => Math.max(m, measuredInputTokens(p.usage)), 0);
   const inputFloor = Math.max(reservedInputTokens, maxReportedInputTokens);
   for (const { err: a, usage: u } of parsed) {
     if (u) usage = addUsageTotals(usage, u);

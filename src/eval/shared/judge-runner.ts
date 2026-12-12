@@ -27,7 +27,7 @@ import type { ChatOpts, ChatResult } from '../../core/ai/gateway.ts';
 import { canonicalLookup } from '../../core/model-pricing.ts';
 import {
   cacheBuckets, conservativeCapHoldUsd, evalChatCostUsd, knownChatUsage,
-  reportedInputTokens, reportedOutputTokens, summarizeFailedCall, type ChatCallUsage,
+  measuredInputTokens, reportedInputTokens, reportedOutputTokens, summarizeFailedCall, type ChatCallUsage,
 } from '../../core/budget/chat-usage.ts';
 import { overrideFor, type PricingOverrides } from '../../core/budget/reservation-cost.ts';
 
@@ -159,10 +159,10 @@ function settleAttemptAccounting(
     accumulateUsage(usage, attemptUsage);
     const cost = judgeCallCostUsd(opts.model, attemptUsage, opts.overrides);
     const hold = cost === null ? (conservativeCapHoldUsd(opts.model, attemptUsage, effectiveInputTokens, opts.maxTokens, opts.overrides) ?? 0) : 0;
-    return { cost, markUnknown: false, settlement: { knownCostUsd: cost, unknownHoldUsd: hold, unbilled: false, reportedInputTokens: attemptUsage.input_tokens } };
+    return { cost, markUnknown: false, settlement: { knownCostUsd: cost, unknownHoldUsd: hold, unbilled: false, reportedInputTokens: measuredInputTokens(attemptUsage) } };
   }
   const hold = conservativeCapHoldUsd(opts.model, attemptUsage, effectiveInputTokens, opts.maxTokens, opts.overrides) ?? 0;
-  return { cost: null, markUnknown: true, settlement: { knownCostUsd: null, unknownHoldUsd: hold, unbilled: false, reportedInputTokens: reportedInputTokens(attemptUsage) } };
+  return { cost: null, markUnknown: true, settlement: { knownCostUsd: null, unknownHoldUsd: hold, unbilled: false, reportedInputTokens: measuredInputTokens(attemptUsage) } };
 }
 
 function settleFailedAttemptAccounting(

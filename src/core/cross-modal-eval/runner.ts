@@ -26,7 +26,7 @@ import { writeReceipt } from './receipt-write.ts';
 import { canonicalLookup, priceAtPromptSize } from '../model-pricing.ts';
 import {
   cacheBuckets, conservativeCapHoldMicros, evalChatCostMicros, extractChatUsageFromError,
-  isDefinitivelyUnbilledError, knownChatUsage, reportedInputTokens, summarizeFailedCall, type ChatCallUsage,
+  isDefinitivelyUnbilledError, knownChatUsage, measuredInputTokens, summarizeFailedCall, type ChatCallUsage,
 } from '../budget/chat-usage.ts';
 import { overrideFor, type PricingOverrides } from '../budget/reservation-cost.ts';
 import { estimateTokens } from '../search/token-budget.ts';
@@ -199,6 +199,7 @@ export async function runEval(opts: RunEvalOpts): Promise<RunEvalResult> {
   let finalAggregate: AggregateResult | null = null;
   let finalReceiptPath = '';
   const measuredInputByModel = new Map<string, number>();
+  const measuredCorrectionInputByKey = new Map<string, number>();
 
   for (let cycle = 1; cycle <= cycles; cycle++) {
     opts.onProgress?.({ kind: 'cycle_start', cycle, total: cycles });
@@ -215,6 +216,7 @@ export async function runEval(opts: RunEvalOpts): Promise<RunEvalResult> {
       canDispatch: opts.canDispatch,
       onCallSettled: opts.onCallSettled,
       measuredInputByModel,
+      measuredCorrectionInputByKey,
       cycle,
       onProgress: opts.onProgress,
     });
@@ -274,6 +276,7 @@ interface OneCycleOpts extends Pick<RunEvalOpts, 'canDispatch' | 'canRetry' | 'o
   maxTokens: number;
   abortSignal?: AbortSignal;
   measuredInputByModel: Map<string, number>;
+  measuredCorrectionInputByKey: Map<string, number>;
   cycle: number;
   onProgress?: (event: ProgressEvent) => void;
 }
@@ -351,7 +354,7 @@ async function callSlot(
   const start = Date.now();
   const callOpts = resolveCrossModalSlotCallOptions(slot.model, opts.maxTokens);
   const parseOpts = opts.expectedDimensions ? { expectedDimensions: opts.expectedDimensions } : undefined;
-  const invoke = async (userPrompt: string, reservedInputTokens: number, isRetry: boolean) => {
+  const invoke = async (userPrompt: string, reservedInputTokens: number, isRetry: boolean, corrKey?: string) => {
     const messages: ChatMessage[] = [{ role: 'user', content: userPrompt }];
     try {
       const result = await gwChat({
@@ -365,9 +368,10 @@ async function callSlot(
         ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
       });
       const known = knownChatUsage(result.usage);
-      const measuredIn = reportedInputTokens(result.usage);
-      if (!isRetry && measuredIn > 0) {
-        opts.measuredInputByModel.set(slot.model, Math.max(opts.measuredInputByModel.get(slot.model) ?? 0, measuredIn));
+      const measuredIn = measuredInputTokens(result.usage);
+      if (measuredIn > 0) {
+        if (!isRetry) opts.measuredInputByModel.set(slot.model, Math.max(opts.measuredInputByModel.get(slot.model) ?? 0, measuredIn));
+        else if (corrKey) opts.measuredCorrectionInputByKey.set(corrKey, Math.max(opts.measuredCorrectionInputByKey.get(corrKey) ?? 0, measuredIn));
       }
       opts.onCallSettled?.({
         slot, cycle: opts.cycle, isRetry, reservedInputTokens,
@@ -377,8 +381,9 @@ async function callSlot(
     } catch (err) {
       const errUsage = extractChatUsageFromError(err);
       const failed = summarizeFailedCall(err, slot.model, reservedInputTokens, callOpts.budgetedOutputTokens);
-      if (!isRetry && failed.maxReportedInputTokens > 0) {
-        opts.measuredInputByModel.set(slot.model, Math.max(opts.measuredInputByModel.get(slot.model) ?? 0, failed.maxReportedInputTokens));
+      if (failed.maxReportedInputTokens > 0) {
+        if (!isRetry) opts.measuredInputByModel.set(slot.model, Math.max(opts.measuredInputByModel.get(slot.model) ?? 0, failed.maxReportedInputTokens));
+        else if (corrKey) opts.measuredCorrectionInputByKey.set(corrKey, Math.max(opts.measuredCorrectionInputByKey.get(corrKey) ?? 0, failed.maxReportedInputTokens));
       }
       opts.onCallSettled?.({
         slot, cycle: opts.cycle, isRetry, reservedInputTokens,
@@ -406,11 +411,13 @@ async function callSlot(
     } catch (firstParseErr) {
       const firstSafe = formatSafeSlotParseError(firstParseErr);
       const corrPrompt = buildCorrectionPrompt(prompt, firstParseErr, opts.expectedDimensions);
-      const firstMeasured = reportedInputTokens(result.usage);
+      const firstMeasured = measuredInputTokens(result.usage);
       const baseMeasured = Math.max(firstMeasured, opts.measuredInputByModel.get(slot.model) ?? 0);
+      const corrKey = `${slot.model}\0${corrPrompt}`;
       const correctionInputTokens = Math.max(
         ESTIMATED_INPUT_TOKENS, estimateCrossModalPromptTextTokens(corrPrompt),
         baseMeasured > 0 ? baseMeasured + estimateTokens(corrPrompt.slice(prompt.length)) : 0,
+        opts.measuredCorrectionInputByKey.get(corrKey) ?? 0,
       );
       if (opts.abortSignal?.aborted || opts.canRetry?.(slot, {
         cycle: opts.cycle, correctionInputTokens, ...(firstMeasured > 0 ? { firstAttemptInputTokens: firstMeasured } : {}),
@@ -419,7 +426,7 @@ async function callSlot(
       }
       let retryResult;
       try {
-        retryResult = await invoke(corrPrompt, correctionInputTokens, true);
+        retryResult = await invoke(corrPrompt, correctionInputTokens, true, corrKey);
       } catch (retryInvokeErr) {
         throw new Error(
           `first attempt: ${firstSafe}; after correction retry: ${errorMessage(retryInvokeErr)}`,

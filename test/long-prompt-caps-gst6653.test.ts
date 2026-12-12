@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import {
   __setChatTransportForTests, __setGenerateTextTransportForTests, chat, configureGateway, resetGateway, type ChatResult,
 } from '../src/core/ai/gateway.ts';
-import { extractChatUsageFromError, knownChatUsage, summarizeFailedCall } from '../src/core/budget/chat-usage.ts';
+import { extractChatUsageFromError, knownChatUsage, measuredInputTokens, summarizeFailedCall } from '../src/core/budget/chat-usage.ts';
 import { chatCallUsd, dailyLedger, FENCE_REPAIR_LEDGER, settleChatCallUsd } from '../src/core/budget/daily-ledger.ts';
+import { priceFor } from '../src/core/budget/reservation-cost.ts';
 import { callJudgment } from '../src/core/content-repair/llm.ts';
 import { judgmentParticipant } from '../src/core/content-repair/judgment.ts';
 import { attemptStore } from '../src/core/fence-repair/attempts.ts';
@@ -535,6 +536,36 @@ describe('daily repair and people caps', () => {
     expect(second).toMatchObject({ ok: false, reason: 'budget_exhausted', spentUsd: 0 });
     expect(calls).toBe(1);
   });
+
+  test('fence-repair tier-3 carries round-0 measured input plus correction suffix into correction cap checks', async () => {
+    const slug = 'test/fence-measured-corr-cap';
+    const page = {
+      compiled_truth: `<!--- gbrain:facts:begin -->\n${header}\n| 1 | dense-claim | fact | 0.8 | private | low | 2026-02-01 |\n<!--- gbrain:facts:end -->\n`,
+      timeline: '',
+    };
+    const target = {
+      mode: 'db', sourceId: 'default', key: slug, slug, path: null, sourcePath: null, page, content: null,
+      before: pageSha(page), snapshot: null, hold: null, ctx: { pageVisibility: 'private' },
+    } as FenceTarget;
+    const analysis = await analyzeFences(engine, target, { pageId: null });
+    if (analysis.status !== 'llm') throw new Error('expected llm analysis');
+    const wrongRows = `${header}\n| 1 | dense-claim | fact | 0.8 | private | low | 2026-02-01 |  |  |  |\n| 2 | extra-row | fact | 0.8 | private | low | 2026-02-01 |  |  |  |`;
+    const fixedRows = `${header}\n| 1 | dense-claim | fact | 0.8 | private | low | 2026-02-01 |  |  |  |`;
+    let fCalls = 0;
+    __setChatTransportForTests(async () => {
+      fCalls++;
+      if (fCalls === 1) return reply(haiku, wrongRows, usage(100_000, 40));
+      return reply(haiku, fixedRows, usage(100_500, 40));
+    });
+    const out = await runTier3(target, analysis, incarnation, {
+      ledger: dailyLedger(engine, FENCE_REPAIR_LEDGER, { now: () => new Date('2026-12-22T12:00:00Z') }),
+      store: attemptStore(engine), model: haiku, capSource: 'user',
+      perPageUsd: 0.04, perDayUsd: 0.04, timeoutMs: 30_000, now: () => new Date('2026-12-22T12:00:00Z'),
+    });
+    expect(fCalls).toBe(1);
+    expect(out).toMatchObject({ ok: false, reason: 'row_count_changed' });
+    expect(out.spentUsd).toBeLessThanOrEqual(0.04);
+  });
 });
 
 test('SDK RetryError.errors accounts for mixed 503+429, earlier usage, and multiple billed attempts under judgeRow cap', async () => {
@@ -818,5 +849,188 @@ test('takes-quality cycle 2 unknown usage adds correction suffix to cycle 1 meas
   expect(res.receipt.cycles_run).toBe(2);
   expect(step).toBe(4);
   expect(res.receipt.corrections?.map(c => c.skipped_reason)).toEqual(['budget', 'budget']);
+});
+
+test('daily partial-usage settlement uses priceFor semantics for daily aliases, overrides, cache buckets, and true-zero control', () => {
+  // Daily alias (claude-cli:haiku) resolves through priceFor, retains reserved output bound at long tier.
+  const partial150k = { ...usage(150_000, 0), unknown_usage: true };
+  const aliasShortFallback = chatCallUsd('claude-cli:haiku', { inputTokens: 95_000, outputTokens: 4_096 }).usd;
+  const aliasExpectedLong = chatCallUsd('claude-cli:haiku', { inputTokens: 150_000, outputTokens: 4_096 }).usd;
+  expect(settleChatCallUsd('claude-cli:haiku', partial150k, aliasShortFallback, undefined, { inputTokens: 95_000, maxOutputTokens: 4_096 }).usd)
+    .toBeCloseTo(aliasExpectedLong, 10);
+
+  // Provider wildcard, canonical-key, and exact-alias overrides all apply to daily alias with retained output bound.
+  const wcOverrides = { 'claude-cli:*': { input: 1, output: 5, long_prompt: { threshold_tokens: 100_000, input: 4, output: 10 } } };
+  expect(priceFor('claude-cli:haiku', 'chat', wcOverrides)?.source).toBe('provider_wildcard');
+  expect(settleChatCallUsd('claude-cli:haiku', partial150k, 0.11548, wcOverrides, { inputTokens: 95_000, maxOutputTokens: 4_096 }).usd)
+    .toBeCloseTo(150_000 * 4 / 1e6 + 4_096 * 10 / 1e6, 10);
+  const canonOverrides = { 'claude-cli:claude-haiku-5-5': { input: 0.2, output: 1, long_prompt: { threshold_tokens: 100_000, input: 2, output: 6 } } };
+  expect(priceFor('claude-cli:haiku', 'chat', canonOverrides)?.source).toBe('override');
+  expect(settleChatCallUsd('claude-cli:haiku', partial150k, 0.023, canonOverrides, { inputTokens: 95_000, maxOutputTokens: 4_096 }).usd)
+    .toBeCloseTo(150_000 * 2 / 1e6 + 4_096 * 6 / 1e6, 10);
+  const exactOverrides = { 'claude-cli:haiku': { input: 0.3, output: 1.5, long_prompt: { threshold_tokens: 100_000, input: 3, output: 8 } } };
+  expect(priceFor('claude-cli:haiku', 'chat', exactOverrides)?.source).toBe('override');
+  expect(settleChatCallUsd('claude-cli:haiku', partial150k, 0.034644, exactOverrides, { inputTokens: 95_000, maxOutputTokens: 4_096 }).usd)
+    .toBeCloseTo(150_000 * 3 / 1e6 + 4_096 * 8 / 1e6, 10);
+
+  // Cache-only partial usage (input_tokens: 0, cache_read_tokens: 150k) still triggers long-tier settlement floor.
+  const partialCacheOnly = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 150_000, cache_creation_tokens: 0, unknown_usage: true };
+  expect(settleChatCallUsd('claude-cli:haiku', partialCacheOnly, aliasShortFallback, undefined, { inputTokens: 95_000, maxOutputTokens: 4_096 }).usd)
+    .toBeCloseTo(aliasExpectedLong, 10);
+
+  // Partial usage with 1h cache writes on daily alias preserves the higher cache-write rate.
+  const partial1h = { input_tokens: 150_000, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 150_000, cache_write_ttl: '1h' as const, unknown_usage: true };
+  expect(settleChatCallUsd('claude-cli:haiku', partial1h, aliasShortFallback, undefined, { inputTokens: 95_000, maxOutputTokens: 4_096 }).usd)
+    .toBeCloseTo(chatCallUsd('claude-cli:haiku', { inputTokens: 150_000, outputTokens: 4_096, cacheWriteTokens: 150_000, cacheWriteTtl: '1h' }).usd, 10);
+
+  // Canonical controls (Astra + Haiku 5.5) remain exact.
+  expect(settleChatCallUsd(astra, { ...usage(300_000, 0), unknown_usage: true }, 1.76, undefined, { inputTokens: 200_000, maxOutputTokens: 4_096 }).usd)
+    .toBeCloseTo(chatCallUsd(astra, { inputTokens: 300_000, outputTokens: 4_096 }).usd, 10);
+  expect(settleChatCallUsd(haiku, partial150k, aliasShortFallback, undefined, { inputTokens: 95_000, maxOutputTokens: 4_096 }).usd)
+    .toBeCloseTo(aliasExpectedLong, 10);
+
+  // True zero known usage stays $0 while unknown zero usage retains fallback/reserved ceiling.
+  expect(settleChatCallUsd('claude-cli:haiku', usage(0, 0), aliasShortFallback, undefined, { inputTokens: 95_000, maxOutputTokens: 4_096 }).usd).toBe(0);
+  expect(settleChatCallUsd('claude-cli:haiku', { ...usage(0, 0), unknown_usage: true }, aliasShortFallback, undefined, { inputTokens: 95_000, maxOutputTokens: 4_096 }).usd)
+    .toBeCloseTo(aliasShortFallback, 10);
+});
+
+test('takes-quality retains cycle-1 measured correction floor for identical cycle-2 correction without inflating base prompts', async () => {
+  const takesLow = JSON.stringify({ scores: Object.fromEntries(RUBRIC_DIMENSIONS.map(k => [k, { score: 5 }])), improvements: ['more detail'] });
+  let step = 0;
+  let corrCalls = 0;
+  // Cycle 1: 2 base calls @ 95k ($0.0191) + 1 correction @ 105k ($0.05275, valid low score -> fail) = $0.07185.
+  // Cycle 2: 2 base calls @ 95k ($0.0191, NOT inflated to 105k -> admitted under remaining $0.03815!) = $0.09095.
+  // Remaining $0.01905 fits short-tier 95.1k ($0.01156) but NOT measured 105k ($0.06274) -> cycle-2 identical correction skipped!
+  __setChatTransportForTests(async (opts) => {
+    step++;
+    const txt = String(opts.messages[0]?.content ?? '');
+    const isCorr = txt.includes('previous response') || txt.includes('failed validation') || txt.includes('Return valid JSON');
+    if (isCorr) {
+      corrCalls++;
+      return reply(haiku, takesLow, usage(105_000, 100));
+    }
+    const isMalformed = step === 1 || step === 4;
+    return reply(haiku, isMalformed ? 'NOT_JSON_MALFORMED' : takesLow, usage(95_000, 100));
+  });
+  const engine = {
+    getConfig: async () => null,
+    executeRaw: async () => [{ claim: 'short', kind: 'fact', holder: 'world', weight: 1 }],
+  } as unknown as BrainEngine;
+  const res = await runTakes(engine, { models: [haiku, haiku], budgetUsd: 0.11, cycles: 2 });
+  expect(res.receipt.cycles_run).toBe(2);
+  expect(step).toBe(5);
+  expect(corrCalls).toBe(1);
+  expect(res.receipt.cost_usd).toBeLessThanOrEqual(0.11);
+  expect(res.receipt.corrections?.[0]?.corrected).toBe('valid');
+  expect(res.receipt.corrections?.[1]).toMatchObject({ cycle: 1, corrected: null, skipped_reason: 'budget' });
+});
+
+test('cross-modal retains cycle-1 measured correction floor for identical cycle-2 correction without inflating base prompts', async () => {
+  const cmLow = JSON.stringify({ scores: { QUALITY: { score: 5, feedback: 'needs work' } }, improvements: ['fix'] });
+  let step = 0;
+  let corrCalls = 0;
+  let spentUsd = 0;
+  const capUsd = 0.11;
+  const baseQuoted: number[] = [];
+  const retryQuoted: number[] = [];
+  __setChatTransportForTests(async (opts) => {
+    step++;
+    const txt = String(opts.messages[0]?.content ?? '');
+    const isCorr = txt.includes('Your previous response failed JSON schema validation');
+    if (isCorr) {
+      corrCalls++;
+      spentUsd += chatCallUsd(haiku, { inputTokens: 105_000, outputTokens: 100 }).usd;
+      return reply(haiku, cmLow, usage(105_000, 100));
+    }
+    spentUsd += chatCallUsd(haiku, { inputTokens: 95_000, outputTokens: 100 }).usd;
+    const isMalformed = step === 1 || step === 4;
+    return reply(haiku, isMalformed ? 'NOT_JSON' : cmLow, usage(95_000, 100));
+  });
+  let remainingUsd = capUsd;
+  await runEval({
+    slug: 'corr-floor-repro',
+    task: 'Grade this output.',
+    output: 'A'.repeat(20_000),
+    receiptDir: dir,
+    dimensions: ['QUALITY'],
+    cycles: 2,
+    slots: [{ id: 'A', model: haiku }, { id: 'B', model: haiku }],
+    maxTokens: 100,
+    canDispatch: (_slot, info) => {
+      baseQuoted.push(info.inputTokens);
+      return chatCallUsd(haiku, { inputTokens: info.inputTokens, outputTokens: 100 }).usd <= remainingUsd + 1e-9;
+    },
+    canRetry: (_slot, info) => {
+      const corrTokens = info?.correctionInputTokens ?? 0;
+      retryQuoted.push(corrTokens);
+      return chatCallUsd(haiku, { inputTokens: corrTokens, outputTokens: 100 }).usd <= remainingUsd + 1e-9;
+    },
+    onCallSettled: (ev) => {
+      if (ev.usage) remainingUsd -= chatCallUsd(haiku, { inputTokens: ev.usage.input_tokens, outputTokens: ev.usage.output_tokens }).usd;
+    },
+  });
+  expect(baseQuoted.slice(2)).toEqual([95_000, 95_000]);
+  expect(retryQuoted[1]).toBe(105_000);
+  expect(step).toBe(5);
+  expect(corrCalls).toBe(1);
+  expect(spentUsd).toBeLessThanOrEqual(capUsd);
+});
+
+test('cache-only partial usage preserves measured input floor including split writes and blocks cross-modal cycle-2 retry', async () => {
+  expect(measuredInputTokens({ input_tokens: 0, output_tokens: 0, cache_read_tokens: 105_000, unknown_usage: true })).toBe(105_000);
+  expect(measuredInputTokens({
+    input_tokens: 0, output_tokens: 0, cache_read_tokens: 80_000, cache_creation_tokens: 99_000,
+    cache_write_5m_tokens: 20_000, cache_write_1h_tokens: 5_000, unknown_usage: true,
+  })).toBe(105_000);
+  expect(measuredInputTokens(usage(0, 0))).toBe(0);
+
+  const cmLow = JSON.stringify({ scores: { QUALITY: { score: 5, feedback: 'needs work' } }, improvements: ['fix'] });
+  let step = 0;
+  let corrCalls = 0;
+  let knownSpentUsd = 0;
+  const capUsd = 0.08;
+  const retryQuoted: number[] = [];
+  __setChatTransportForTests(async (opts) => {
+    step++;
+    const txt = String(opts.messages[0]?.content ?? '');
+    const isCorr = txt.includes('Your previous response failed JSON schema validation');
+    if (isCorr) {
+      corrCalls++;
+      if (corrCalls === 1) {
+        return reply(haiku, cmLow, { input_tokens: 0, output_tokens: 0, cache_read_tokens: 105_000, cache_creation_tokens: 0, unknown_usage: true });
+      }
+      knownSpentUsd += chatCallUsd(haiku, { inputTokens: 105_000, outputTokens: 100 }).usd;
+      return reply(haiku, cmLow, usage(105_000, 100));
+    }
+    knownSpentUsd += chatCallUsd(haiku, { inputTokens: 95_000, outputTokens: 100 }).usd;
+    const isMalformed = step === 1 || step === 5;
+    return reply(haiku, isMalformed ? 'NOT_JSON' : cmLow, usage(95_000, 100));
+  });
+  let remainingUsd = capUsd;
+  await runEval({
+    slug: 'corr-cache-only-repro',
+    task: 'Grade this output.',
+    output: 'A'.repeat(20_000),
+    receiptDir: dir,
+    dimensions: ['QUALITY'],
+    cycles: 2,
+    slots: [{ id: 'A', model: haiku }, { id: 'B', model: haiku }, { id: 'C', model: haiku }],
+    maxTokens: 100,
+    canDispatch: (_slot, info) => chatCallUsd(haiku, { inputTokens: info.inputTokens, outputTokens: 100 }).usd <= remainingUsd + 1e-9,
+    canRetry: (_slot, info) => {
+      const corrTokens = info?.correctionInputTokens ?? 0;
+      retryQuoted.push(corrTokens);
+      return chatCallUsd(haiku, { inputTokens: corrTokens, outputTokens: 100 }).usd <= remainingUsd + 1e-9;
+    },
+    onCallSettled: (ev) => {
+      if (ev.usage && knownChatUsage(ev.usage)) {
+        remainingUsd -= chatCallUsd(haiku, { inputTokens: ev.usage.input_tokens, outputTokens: ev.usage.output_tokens }).usd;
+      }
+    },
+  });
+  expect(retryQuoted[1]).toBe(105_000);
+  expect(corrCalls).toBe(1);
+  expect(knownSpentUsd).toBeLessThanOrEqual(capUsd);
 });
 
