@@ -118,6 +118,7 @@ pub mod trust;
 pub mod trust_owner;
 pub mod trust_reads;
 mod unwithdrawn_restore;
+pub mod unwithdrawn_restore_write;
 pub mod visibility_scans;
 mod widen;
 pub mod withdrawal_discovery;

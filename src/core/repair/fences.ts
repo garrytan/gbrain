@@ -196,9 +196,9 @@ async function extraCandidates(engine: BrainEngine, scope: RepairScope, selectio
   }
   for (const slug of selection.slugs) {
     if (found.some(c => c.key === slug)) continue;
-    const rows = await engine.executeRaw<{ source_id: string }>('SELECT source_id FROM pages WHERE slug=$1 AND source_id=ANY($2::text[]) AND deleted_at IS NULL', [slug, scope.source_ids]);
-    if (!rows.length) unknown.push(`--slug ${slug}`);
-    for (const row of rows) extra.push(base(row.source_id, slug, null));
+    const sourceIds = await engine.listLiveSlugSources(slug, scope.source_ids);
+    if (!sourceIds.length) unknown.push(`--slug ${slug}`);
+    for (const sourceId of sourceIds) extra.push(base(sourceId, slug, null));
   }
   return { extra, unknown };
 }

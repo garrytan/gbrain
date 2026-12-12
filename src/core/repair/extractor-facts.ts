@@ -227,9 +227,8 @@ export const extractorFactsRepair: RepairHandler = {
       const managed = await managedPersistenceEnabled(engine);
       const facts = await classifyExtractorFacts(engine, scope.source_ids, { managed });
       const hash = previewHash(await hashParts(engine, scope, includeAmbiguous, facts));
-      const pageIds = new Map((await engine.executeRaw<{ id: number | string; source_id: string; slug: string }>(
-        'SELECT id, source_id, slug FROM pages WHERE source_id=ANY($1::text[]) AND slug=ANY($2::text[]) AND deleted_at IS NULL',
-        [scope.source_ids, [...new Set(facts.map(f => f.slug))]])).map(row => [`${row.source_id}\u0000${row.slug}`, Number(row.id)]));
+      const pageIds = new Map((await engine.listLivePageIdsBySlugs(scope.source_ids, [...new Set(facts.map(f => f.slug))]))
+        .map(row => [`${row.source_id}\u0000${row.slug}`, Number(row.id)]));
       const pages = new Map<string, ExtractorFactsPage>();
       for (const fact of facts) {
         if (fact.class === 'excluded' || fact.class === 'ambiguous' && !includeAmbiguous) continue;

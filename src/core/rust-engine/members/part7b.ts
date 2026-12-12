@@ -242,6 +242,15 @@ export const PART7B_MEMBERS = {
   readRepairBusyRows: 'implemented',
   readReindexSpendInputs: 'implemented',
   listFactRowsByIds: 'implemented',
+  // part7b-74-d
+  listSegmentedPageSlugs: 'implemented',
+  listLivePageIdsBySlugs: 'implemented',
+  listLiveSlugSources: 'implemented',
+  listRetainedVersionBodies: 'implemented',
+  readPageSourcePath: 'implemented',
+  readPageInlineBody: 'implemented',
+  restoreUnwithdrawnFact: 'implemented',
+  deleteOrphanedFenceHoldRow: 'implemented',
   // part7b-76
   readTakeClaim: 'implemented',
   listTakeHorizons: 'implemented',

@@ -57,8 +57,6 @@ const previewFix = (sourceId: string) => readFix('Previews the unwithdrawn-facts
 
 export type UnwithdrawnFactClass = 'evidenced' | 'ambiguous' | 'excluded';
 
-const INSTANT = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-
 /** One candidate as the preview showed it; the apply rechecks every field. */
 export interface UnwithdrawnFactCandidate {
   id: number;
@@ -99,9 +97,7 @@ export async function classifyUnwithdrawnFacts(db: BrainEngine, sourceIds: strin
     const key = `${row.source_id}\u0000${row.slug}`;
     if (evidence.has(key) || row.page_id === null) continue;
     const page = rows.filter(other => other.source_id === row.source_id && other.slug === row.slug);
-    const [current] = await db.executeRaw<{ id: number; compiled_truth: string | null; timeline: string | null; body_storage: string | null }>(
-      `SELECT id, CASE WHEN body_storage = 'segmented' THEN NULL ELSE compiled_truth END AS compiled_truth,
-        CASE WHEN body_storage = 'segmented' THEN NULL ELSE timeline END AS timeline, body_storage FROM pages WHERE id = $1`, [row.page_id]);
+    const current = await db.readPageInlineBody(Number(row.page_id));
     const prior = current ? await pageFenceRowKeys(db, current, row.slug, row.source_id) : null;
     const held = await factsFenceHeld(db, { sourceId: row.source_id, slug: row.slug, prior,
       rows: page.map(other => ({ id: Number(other.id), row_num: Number(other.preimage.row_num), fact: other.preimage.fact, visibility: other.preimage.visibility })) });
@@ -283,14 +279,8 @@ async function restorePageFacts(tx: BrainEngine, page: UnwithdrawnFactsPage): Pr
     const current = live.get(approved.id);
     const same = !!current && (['class', 'reason', 'generation_id', 'retired_at', 'fact_hash'] as const).every(field => current[field] === approved[field]);
     const p = approved.preimage;
-    const updated = same ? await tx.executeRaw<{ id: number }>(`UPDATE facts f SET expired_at=$4::timestamptz, valid_until=$5::timestamptz, superseded_by=$6::bigint,
-        consolidated_at=$7::timestamptz, consolidated_into=$8::bigint,
-        row_num=CASE WHEN NOT EXISTS (SELECT 1 FROM facts o WHERE o.source_id=f.source_id AND o.source_markdown_slug=$10 AND o.row_num=$9::integer) THEN $9::integer
-          ELSE (SELECT COALESCE(max(o.row_num), 0) + 1 FROM facts o WHERE o.source_id=f.source_id AND o.source_markdown_slug=$10) END
-      WHERE f.source_id=$1 AND f.id=$2::bigint AND f.fact=$3 AND f.row_num IS NULL AND f.superseded_by IS NULL AND ${INSTANT('f.expired_at')}=$11
-      RETURNING f.id`, [page.source_id, approved.id, p.fact, p.expired_at, p.valid_until, p.superseded_by, p.consolidated_at, p.consolidated_into,
-      p.row_num, page.slug, approved.retired_at]) : [];
-    if (updated.length) result.restored.push(approved.id); else result.changed.push(approved.id);
+    const restored = same && await tx.restoreUnwithdrawnFact({ sourceId: page.source_id, slug: page.slug, id: approved.id, retiredAt: approved.retired_at, preimage: p });
+    if (restored) result.restored.push(approved.id); else result.changed.push(approved.id);
   }
   return result;
 }

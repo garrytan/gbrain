@@ -1,0 +1,269 @@
+/**
+ * Part 7b area 74 group d: strict parity of the eight members the repairs' last raw statements moved onto: the page
+ * reads of duplicate-facts, extractor-facts, fences and slug-conflicts, the retained version bodies and the inline body
+ * of redacted-facts and unwithdrawn-facts, the unwithdrawn-fact restore and the orphaned fence hold delete. Every case
+ * seeds through typed members, calls the member on every arm (a refusal is a failure, setup and transactions included),
+ * asserts a positive effect and a control inline, and returns arm-independent rows for the cross-arm comparison.
+ */
+import { afterAll, expect } from 'bun:test';
+import { createSource, parityArms, setPageOrigin, type ParityBackend } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
+import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
+
+const { parityTest, selected } = parityArms(testBackends());
+const reached = new Set<string>();
+const MEMBERS = ['listSegmentedPageSlugs', 'listLivePageIdsBySlugs', 'listLiveSlugSources', 'listRetainedVersionBodies', 'readPageSourcePath',
+  'readPageInlineBody', 'restoreUnwithdrawnFact', 'deleteOrphanedFenceHoldRow'] as const;
+
+async function strict<T>(backend: string, members: readonly (typeof MEMBERS[number])[], body: () => Promise<T>): Promise<T> {
+  try { const result = await body(); for (const member of members) reached.add(`${backend}:${member}`); return result; }
+  catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${members.join('+')}: typed refusal is a parity failure (${(error as Error).message})`);
+    throw error;
+  }
+}
+afterAll(() => { for (const backend of selected()) for (const member of MEMBERS) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
+
+const page = (e: BrainEngine, slug: string, compiled_truth = 'body', timeline = '', sourceId = 'default') =>
+  e.putPage(slug, { type: 'note', title: slug, compiled_truth, timeline }, { sourceId });
+const byKey = (rows: ReadonlyArray<{ source_id: string; slug: string }>) => rows.map(r => `${r.source_id}:${r.slug}`).sort();
+
+parityTest('listSegmentedPageSlugs keeps only the live segmented pages among the named (source, slug) pairs', { methods: ['listSegmentedPageSlugs', 'putPage', 'softDeletePage', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState', 'transaction'] }, async (e, b) =>
+  strict(b, ['listSegmentedPageSlugs'], async () => {
+    await createSource(e, b, 'other-d');
+    const texts = [segmentText('# Intro\nfirst\n'), segmentText('## Rest\nsecond\n')];
+    await publishSegmentedPage(e, 'notes/d-seg-a', texts);
+    await publishSegmentedPage(e, 'notes/d-seg-b', texts);
+    await publishSegmentedPage(e, 'notes/d-seg-gone', texts);
+    await publishSegmentedPage(e, 'notes/d-seg-elsewhere', texts, { sourceId: 'other-d' });
+    await page(e, 'notes/d-inline', 'plain body');
+    await e.softDeletePage('notes/d-seg-gone');
+    const rows = await e.listSegmentedPageSlugs([['default', 'notes/d-seg-a'], ['default', 'notes/d-seg-gone'], ['default', 'notes/d-inline'], ['default', 'notes/d-missing'],
+      ['other-d', 'notes/d-seg-a'], ['other-d', 'notes/d-seg-elsewhere'], ['default', 'notes/d-seg-a']]);
+    // Positive: the two live segmented pages named (a pair named twice answers twice, as the join does). Controls: the soft-deleted and the inline page, a missing slug, a slug in the wrong source.
+    expect(byKey(rows)).toEqual(['default:notes/d-seg-a', 'default:notes/d-seg-a', 'other-d:notes/d-seg-elsewhere']);
+    expect(byKey(await e.listSegmentedPageSlugs([['default', 'notes/d-seg-b']]))).toEqual(['default:notes/d-seg-b']);
+    expect(await e.listSegmentedPageSlugs([])).toEqual([]);
+    return byKey(rows);
+  }));
+
+parityTest('listLivePageIdsBySlugs lists the live pages whose source and slug are each among the named ones, with their ids', { methods: ['listLivePageIdsBySlugs', 'putPage', 'softDeletePage'] }, async (e, b) =>
+  strict(b, ['listLivePageIdsBySlugs'], async () => {
+    await createSource(e, b, 'other-d');
+    await createSource(e, b, 'third-d');
+    const ids = {
+      defaultOne: (await page(e, 'notes/d-one')).id, defaultTwo: (await page(e, 'notes/d-two')).id, defaultGone: (await page(e, 'notes/d-gone')).id,
+      otherOne: (await page(e, 'notes/d-one', 'x', '', 'other-d')).id, thirdOne: (await page(e, 'notes/d-one', 'x', '', 'third-d')).id, defaultUnasked: (await page(e, 'notes/d-unasked')).id,
+    };
+    await e.softDeletePage('notes/d-gone');
+    const name = (id: unknown) => Object.entries(ids).find(([, v]) => Number(v) === Number(id))?.[0] ?? `unknown:${String(id)}`;
+    const rows = await e.listLivePageIdsBySlugs(['default', 'other-d'], ['notes/d-one', 'notes/d-two', 'notes/d-gone', 'notes/d-missing']);
+    // Positive: both sources' live pages for the asked slugs, ids as numbers. Controls: soft-deleted, unasked slug, unasked source.
+    expect(rows.every(r => typeof r.id === 'number')).toBe(true);
+    const view = rows.map(r => `${r.source_id}:${r.slug}=${name(r.id)}`).sort();
+    expect(view).toEqual(['default:notes/d-one=defaultOne', 'default:notes/d-two=defaultTwo', 'other-d:notes/d-one=otherOne']);
+    expect(await e.listLivePageIdsBySlugs([], ['notes/d-one'])).toEqual([]);
+    expect(await e.listLivePageIdsBySlugs(['default'], [])).toEqual([]);
+    expect((await e.listLivePageIdsBySlugs(['third-d'], ['notes/d-one'])).map(r => name(r.id))).toEqual(['thirdOne']);
+    return view;
+  }));
+
+parityTest('listLiveSlugSources lists, in source order, the asked sources that hold the slug as a live page', { methods: ['listLiveSlugSources', 'putPage', 'softDeletePage'] }, async (e, b) =>
+  strict(b, ['listLiveSlugSources'], async () => {
+    for (const id of ['other-d', 'third-d', 'fourth-d']) await createSource(e, b, id);
+    await page(e, 'notes/d-shared', 'x', '', 'third-d');
+    await page(e, 'notes/d-shared', 'x', '', 'default');
+    await page(e, 'notes/d-shared', 'x', '', 'other-d');
+    await page(e, 'notes/d-shared', 'x', '', 'fourth-d');
+    await e.softDeletePage('notes/d-shared', { sourceId: 'fourth-d' });
+    const all = await e.listLiveSlugSources('notes/d-shared', ['third-d', 'fourth-d', 'default', 'other-d', 'unknown-d']);
+    // Positive: three live copies, ordered by source. Controls: the soft-deleted copy, an unknown source, an unasked source, another slug.
+    expect(all).toEqual(['default', 'other-d', 'third-d']);
+    expect(await e.listLiveSlugSources('notes/d-shared', ['third-d'])).toEqual(['third-d']);
+    expect(await e.listLiveSlugSources('notes/d-shared', [])).toEqual([]);
+    expect(await e.listLiveSlugSources('notes/d-other', ['default', 'other-d'])).toEqual([]);
+    return all;
+  }));
+
+parityTest('listRetainedVersionBodies lists a page\'s inline version bodies newest first, at most the limit', { methods: ['listRetainedVersionBodies', 'putPage', 'createVersion'] }, async (e, b) =>
+  strict(b, ['listRetainedVersionBodies'], async () => {
+    const first = await page(e, 'notes/d-versions', 'first body');
+    const made: Array<{ id: number; body: string }> = [];
+    for (const body of ['first body', 'second body', 'third body']) {
+      await page(e, 'notes/d-versions', body);
+      made.push({ id: Number((await e.createVersion('notes/d-versions')).id), body });
+    }
+    const other = await page(e, 'notes/d-versions-other', 'other body');
+    await e.createVersion('notes/d-versions-other');
+    const names = new Map(made.map((v, i) => [v.id, `v${i}`]));
+    const view = (rows: ReadonlyArray<{ id: number; compiled_truth: string }>) => rows.map(r => `${names.get(Number(r.id)) ?? 'unknown'}:${r.compiled_truth}`);
+    const all = await e.listRetainedVersionBodies(Number(first.id), 50);
+    // Positive: newest first with numeric ids. Controls: the limit, a zero limit, the other page's version, an unknown page.
+    expect(all.every(r => typeof r.id === 'number')).toBe(true);
+    expect(view(all)).toEqual(['v2:third body', 'v1:second body', 'v0:first body']);
+    expect(view(await e.listRetainedVersionBodies(Number(first.id), 2))).toEqual(['v2:third body', 'v1:second body']);
+    expect(await e.listRetainedVersionBodies(Number(first.id), 0)).toEqual([]);
+    expect(view(await e.listRetainedVersionBodies(Number(other.id), 50))).toEqual(['unknown:other body']);
+    expect(await e.listRetainedVersionBodies(999_999, 50)).toEqual([]);
+    return { all: view(all), limited: view(await e.listRetainedVersionBodies(Number(first.id), 1)) };
+  }));
+
+parityTest('readPageSourcePath reads the source path of a live page, null for a page that has none and nothing for a deleted, other-source or missing page', { methods: ['readPageSourcePath', 'putPage', 'softDeletePage'] }, async (e, b) =>
+  strict(b, ['readPageSourcePath'], async () => {
+    await createSource(e, b, 'other-d');
+    await page(e, 'notes/d-path');
+    await page(e, 'notes/d-nopath');
+    await page(e, 'notes/d-path-gone');
+    await setPageOrigin(e, b, 'notes/d-path', { sourceId: 'default', sourcePath: 'notes/d-path.md' });
+    await setPageOrigin(e, b, 'notes/d-path-gone', { sourceId: 'default', sourcePath: 'notes/d-path-gone.md' });
+    await e.softDeletePage('notes/d-path-gone');
+    const out = {
+      withPath: await e.readPageSourcePath('default', 'notes/d-path'),
+      withoutPath: await e.readPageSourcePath('default', 'notes/d-nopath'),
+      deleted: await e.readPageSourcePath('default', 'notes/d-path-gone'),
+      otherSource: await e.readPageSourcePath('other-d', 'notes/d-path'),
+      missing: await e.readPageSourcePath('default', 'notes/d-missing'),
+    };
+    expect(out).toEqual({ withPath: { source_path: 'notes/d-path.md' }, withoutPath: { source_path: null }, deleted: null, otherSource: null, missing: null });
+    return out;
+  }));
+
+parityTest('readPageInlineBody reads a page by id with its bodies, both null for a segmented page, and nothing for an unknown id', { methods: ['readPageInlineBody', 'putPage', 'softDeletePage', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState', 'transaction'] }, async (e, b) =>
+  strict(b, ['readPageInlineBody'], async () => {
+    const inline = await page(e, 'notes/d-body-inline', 'inline body', '- 2026-01-01: dated');
+    const gone = await page(e, 'notes/d-body-gone', 'gone body', 'gone timeline');
+    await e.softDeletePage('notes/d-body-gone');
+    const segmented = await publishSegmentedPage(e, 'notes/d-body-seg', [segmentText('# Intro\nfirst\n')]);
+    const row = (value: Awaited<ReturnType<BrainEngine['readPageInlineBody']>>, id: number) => value === null ? null : { ...value, id: value.id === id ? '<id>' : value.id };
+    const out = {
+      inline: row(await e.readPageInlineBody(Number(inline.id)), Number(inline.id)),
+      deleted: row(await e.readPageInlineBody(Number(gone.id)), Number(gone.id)),
+      segmented: row(await e.readPageInlineBody(segmented.pageId), segmented.pageId),
+      unknown: await e.readPageInlineBody(999_999),
+    };
+    expect(out.inline).toEqual({ id: '<id>', compiled_truth: 'inline body', timeline: '- 2026-01-01: dated', body_storage: 'inline' });
+    expect(out.deleted).toEqual({ id: '<id>', compiled_truth: 'gone body', timeline: 'gone timeline', body_storage: 'inline' }); // any page state answers
+    expect(out.segmented).toEqual({ id: '<id>', compiled_truth: null, timeline: null, body_storage: 'segmented' });
+    expect(out.unknown).toBeNull();
+    return out;
+  }));
+
+const fact = (text: string, extra: Partial<NewFact> & Record<string, unknown> = {}): NewFact =>
+  ({ fact: text, entity_slug: 'people/d', source: 'd', kind: 'fact', visibility: 'world', attributed_to: 'user', ...extra });
+/** Seeds one retirement of fact ids by a fact_fence generation of `page:<slug>`: the ledger rows no typed writer reaches. */
+async function seedRetirement(e: BrainEngine, b: ParityBackend, slug: string, preimages: Array<Record<string, unknown>>): Promise<void> {
+  const owner = `page:${slug}`;
+  if (b === 'rust') {
+    const brain = (e as unknown as RustEngine).openStore('listUnwithdrawnFacts').brain;
+    await brain.activateGenerationRows({ sourceId: 'default', kind: 'fact_fence', ownerKey: owner }, null,
+      { generation: 1, operationId: 'd-fixture', inputPin: 'pin', inputSize: 1, completeness: '{}', setHash: 'set', restoreOf: null, locator: null },
+      preimages.map(preimage => ({ item_key: `fact:${preimage.id}`, identity_hash: 'identity', action: 'retired', preimage })));
+    return;
+  }
+  const [generation] = await e.executeRaw<{ id: number }>(`INSERT INTO derived_generations(source_id,kind,owner_key,generation,state,operation_id,input_pin,input_size,completeness,item_set_hash)
+    VALUES ('default','fact_fence',$1,1,'live','d-fixture','pin',1,'{}','set') RETURNING id`, [owner]);
+  for (const preimage of preimages) await e.executeRaw(`INSERT INTO derived_generation_items(generation_id,item_key,identity_hash,action,preimage) VALUES ($1,$2,'identity','retired',$3::text::jsonb)`,
+    [generation!.id, `fact:${preimage.id}`, JSON.stringify(preimage)]);
+}
+
+parityTest('restoreUnwithdrawnFact gives a retired fact its recorded lifecycle and row number back, or the next free number, and refuses a fact that changed', { methods: ['restoreUnwithdrawnFact', 'listUnwithdrawnFacts', 'listFactRowsByIds', 'insertFacts', 'expireAndDetachFact', 'putPage', 'transaction'] }, async (e, b) =>
+  strict(b, ['restoreUnwithdrawnFact'], async () => {
+    const slug = 'notes/d-restore';
+    await page(e, slug);
+    const ids = (await e.insertFacts([
+      fact('Retired one', { row_num: 1, source_markdown_slug: slug }), fact('Retired two', { row_num: 2, source_markdown_slug: slug }), fact('Retired three', { row_num: 3, source_markdown_slug: slug }),
+      fact('Retired four', { row_num: 4, source_markdown_slug: slug }), fact('Kept active', { row_num: 5, source_markdown_slug: slug }),
+      fact('Superseder', { source_markdown_slug: 'notes/d-restore-other' }), fact('Retired five', { row_num: 6, source_markdown_slug: slug }),
+    ] as never, { source_id: 'default' })).ids.map(Number);
+    const [one, two, three, four, kept, superseder, five] = ids as [number, number, number, number, number, number, number];
+    const preimage = (id: number, row: number, text: string, extra: Record<string, unknown> = {}) => ({ id, row_num: row, fact: text, visibility: 'world', expired_at: null, valid_until: null,
+      superseded_by: null, consolidated_at: null, consolidated_into: null, entity_slug: 'people/d', attributed_to: 'user', ...extra });
+    const lifecycle = { valid_until: '2027-05-01T00:00:00.250000+00:00', consolidated_at: '2026-06-01T12:00:00+00:00', consolidated_into: superseder };
+    await seedRetirement(e, b, slug, [preimage(one, 1, 'Retired one'), preimage(two, 1, 'Retired two'), preimage(three, 3, 'Retired three', { ...lifecycle, superseded_by: null }),
+      preimage(four, 4, 'Retired four', { superseded_by: superseder }), preimage(five, 6, 'Retired five')]);
+    for (const id of [one, two, three, four, five]) await e.expireAndDetachFact('default', id);
+    const listed = await e.listUnwithdrawnFacts(['default'], slug, 'fact_fence');
+    const retiredAt = new Map(listed.map(r => [Number(r.id), r.expired_at]));
+    expect([...retiredAt.keys()].sort((a, c) => a - c)).toEqual([one, two, three, four, five]);
+    const restore = (id: number, over: Record<string, unknown> = {}, preimageOver: Record<string, unknown> = {}) => e.transaction(tx => tx.restoreUnwithdrawnFact({
+      sourceId: 'default', slug, id, retiredAt: retiredAt.get(id) ?? '2020-01-01T00:00:00.000000Z', ...over,
+      preimage: { ...(listed.find(r => Number(r.id) === id)?.preimage ?? preimage(id, 5, 'Kept active')), ...preimageOver } } as never));
+    const rowOf = async (id: number) => (await e.listFactRowsByIds(['default'], [id]))[0]!;
+    const state = async (id: number) => { const r = await rowOf(id) as unknown as Record<string, unknown>; return { row_num: r.row_num, expired: r.expired_at !== null, valid_until: r.valid_until ? new Date(r.valid_until as never).toISOString() : null,
+      superseded_by: r.superseded_by === null ? null : '<id>', consolidated_at: r.consolidated_at ? new Date(r.consolidated_at as never).toISOString() : null, consolidated_into: r.consolidated_into === null ? null : '<id>' }; };
+
+    // Controls first: a changed claim, another source, another page's name, a stale instant and an unknown id all refuse, and change nothing.
+    expect(await restore(one, {}, { fact: 'Retired one, edited' })).toBe(false);
+    expect(await restore(one, { sourceId: 'elsewhere' })).toBe(false);
+    expect(await restore(one, { retiredAt: '2020-01-01T00:00:00.000000Z' })).toBe(false);
+    expect(await restore(999_999)).toBe(false);
+    expect((await state(one)).row_num).toBeNull();
+    // Positive: the recorded row number is free, so it comes back, the fact active again.
+    expect(await restore(one)).toBe(true);
+    expect(await state(one)).toEqual({ row_num: 1, expired: false, valid_until: null, superseded_by: null, consolidated_at: null, consolidated_into: null });
+    // A restored fact is not restored twice; row number 1 is taken, so the next one lands one above every row of the page.
+    expect(await restore(one)).toBe(false);
+    expect(await restore(two)).toBe(true);
+    expect((await state(two)).row_num).toBe(6); // the recorded number 1 is taken: one above the highest number on the page (5, the kept fact)
+    // The recorded lifecycle returns with the fact: validity, consolidation and supersession.
+    expect(await restore(three)).toBe(true);
+    expect(await state(three)).toEqual({ row_num: 3, expired: false, valid_until: '2027-05-01T00:00:00.250Z', superseded_by: null, consolidated_at: '2026-06-01T12:00:00.000Z', consolidated_into: '<id>' });
+    expect(await restore(four)).toBe(true);
+    expect(await state(four)).toEqual({ row_num: 4, expired: false, valid_until: null, superseded_by: '<id>', consolidated_at: null, consolidated_into: null });
+    // A fact that was never retired is left alone.
+    expect(await restore(kept, { retiredAt: '2020-01-01T00:00:00.000000Z' })).toBe(false);
+    expect(await state(kept)).toMatchObject({ row_num: 5, expired: false });
+    expect(await state(five)).toMatchObject({ row_num: null, expired: true });
+    return { one: await state(one), two: await state(two), three: await state(three), four: await state(four), five: await state(five) };
+  }));
+
+const hold = (e: BrainEngine, kind: string, owner: string, holdId: string, sourceId = 'default') =>
+  e.recordHeldGenerationRow({ sourceId, kind, ownerKey: owner }, { holdId, runId: 'run-d', inputPin: null, inputSize: null, setHash: `set-${holdId}`, reason: 'fence_absent',
+    context: JSON.stringify({ read: 'absent', rows: 2, writer: 'w' }), proposal: null, proposalBytes: 0 });
+const holdsOf = async (e: BrainEngine, kind: string) => (await e.listHeldGenerationRows(['default'], kind, {})).map(r => r.hold_id).sort();
+
+parityTest('deleteOrphanedFenceHoldRow deletes exactly the named orphaned hold and refuses a changed or non-orphaned one', { methods: ['deleteOrphanedFenceHoldRow', 'recordHeldGenerationRow', 'listHeldGenerationRows', 'listOrphanedFenceHoldRows', 'insertFacts', 'expireFact', 'putPage', 'softDeletePage', 'transaction'] }, async (e, b) =>
+  strict(b, ['deleteOrphanedFenceHoldRow'], async () => {
+    await createSource(e, b, 'other-d');
+    await page(e, 'kept/page');
+    await page(e, 'soft/page');
+    await e.softDeletePage('soft/page');
+    await e.insertFacts([fact('still live', { row_num: 1, source_markdown_slug: 'live/facts' })] as never, { source_id: 'default' });
+    const lapsed = (await e.insertFacts([fact('expired', { row_num: 1, source_markdown_slug: 'lapsed/facts' })] as never, { source_id: 'default' })).ids.map(Number);
+    expect(await e.expireFact(lapsed[0]!)).toBe(true);
+    for (const [kind, owner, id] of [['fact_fence', 'page:gone/page', 'h-orphan'], ['take_fence', 'page:gone/page', 'h-take-orphan'], ['fact_fence', 'page:gone/second', 'h-second'],
+      ['fact_fence', 'page:kept/page', 'h-kept'], ['fact_fence', 'page:soft/page', 'h-soft'], ['fact_fence', 'page:live/facts', 'h-live-facts'], ['take_fence', 'page:live/facts', 'h-live-take'],
+      ['fact_fence', 'page:lapsed/facts', 'h-lapsed'], ['fact_fence', 'not-a-page', 'h-not-page']] as const) await hold(e, kind, owner, id);
+    await hold(e, 'fact_fence', 'page:gone/page', 'h-other-source', 'other-d');
+    const heldIds = new Map<string, number>();
+    for (const kind of ['fact_fence', 'take_fence']) for (const r of await e.listHeldGenerationRows(['default'], kind, {})) heldIds.set(r.hold_id as string, Number(r.id)); // read before any transaction opens: its handle is the only connection of an embedded engine
+    const drop = async (holdId: string, over: Record<string, unknown> = {}) => {
+      const id = heldIds.get(holdId)!;
+      return e.transaction(tx => tx.deleteOrphanedFenceHoldRow({ id, sourceId: 'default', kind: 'fact_fence', ownerKey: 'page:gone/page', holdId, ...over }));
+    };
+    // The listing and the delete share one predicate: exactly these holds are orphans (no page row, and for a fact_fence no live fact).
+    expect((await e.listOrphanedFenceHoldRows(['default'], ['fact_fence', 'take_fence'], {})).map(r => r.hold_id).sort()).toEqual(['h-lapsed', 'h-live-take', 'h-orphan', 'h-second', 'h-take-orphan']);
+    const before = { fact: await holdsOf(e, 'fact_fence'), take: await holdsOf(e, 'take_fence') };
+    // Controls: a changed hold id, owner, kind or source, an unknown id, a page that exists (live or soft-deleted), a live fact, a non-page owner: nothing is deleted.
+    expect(await drop('h-orphan', { holdId: 'h-stale' })).toBe(false);
+    expect(await drop('h-orphan', { ownerKey: 'page:gone/second' })).toBe(false);
+    expect(await drop('h-orphan', { kind: 'take_fence' })).toBe(false);
+    expect(await drop('h-orphan', { sourceId: 'other-d' })).toBe(false);
+    expect(await e.transaction(tx => tx.deleteOrphanedFenceHoldRow({ id: 999_999, sourceId: 'default', kind: 'fact_fence', ownerKey: 'page:gone/page', holdId: 'h-orphan' }))).toBe(false);
+    expect(await drop('h-kept', { ownerKey: 'page:kept/page' })).toBe(false);
+    expect(await drop('h-soft', { ownerKey: 'page:soft/page' })).toBe(false);
+    expect(await drop('h-live-facts', { ownerKey: 'page:live/facts' })).toBe(false);
+    expect(await drop('h-not-page', { ownerKey: 'not-a-page' })).toBe(false);
+    expect({ fact: await holdsOf(e, 'fact_fence'), take: await holdsOf(e, 'take_fence') }).toEqual(before);
+    // Positive: the orphaned hold goes, only that row; a second delete finds nothing. A take_fence hold needs no fact check; an expired fact does not keep a hold.
+    expect(await drop('h-orphan')).toBe(true);
+    expect(await drop('h-orphan')).toBe(false);
+    expect(await drop('h-take-orphan', { kind: 'take_fence' })).toBe(true);
+    expect(await drop('h-live-take', { kind: 'take_fence', ownerKey: 'page:live/facts' })).toBe(true);
+    expect(await drop('h-lapsed', { ownerKey: 'page:lapsed/facts' })).toBe(true);
+    const after = { fact: await holdsOf(e, 'fact_fence'), take: await holdsOf(e, 'take_fence') };
+    expect(after).toEqual({ fact: ['h-kept', 'h-live-facts', 'h-not-page', 'h-second', 'h-soft'], take: [] });
+    return after;
+  }));

@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1212/1451
+# covered: 1219/1458
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -18,12 +18,13 @@
 # part7b_7375_purge: 11/11
 # part7b_7375_page_scans: 10/10
 # part7b_7375_fence_scans: 8/8
-# part7b_7375_takes_versions: 10/10
+# part7b_7375_takes_versions: 9/9
 # part7b_74_a1: 12/12
 # part7b_74_a2: 11/11
 # part7b_74_b: 12/12
 # part7b_74_c1_repair_reads: 6/6
 # part7b_74_c2: 3/3
+# part7b_74_d: 8/8
 # part7b_76_journal: 11/11
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
@@ -367,7 +368,7 @@ listHeldHomeRows	part7b_72	yes	1	no	yes	yes	serves
 listInlineVersionTexts	part7b_72	yes	2	no	yes	yes	serves
 listLiveEntityPages	part7b_72	yes	2	no	yes	yes	serves
 listLivePersonTitles	part7b_72	yes	1	no	yes	yes	serves
-listOrphanedFenceHoldRows	part7b_72	yes	1	no	yes	yes	serves
+listOrphanedFenceHoldRows	part7b_72	yes	2	no	yes	yes	serves
 listOrphanedFenceRows	part7b_72	yes	1	no	yes	yes	serves
 listPageAliasNames	part7b_72	yes	1	no	yes	yes	serves
 listPageStates	part7b_72	yes	1	no	yes	yes	serves
@@ -444,7 +445,7 @@ listOriginTwinGroups	part7b_7375_page_scans	yes	1	no	yes	yes	serves
 listSourceIncarnations	part7b_7375_page_scans	yes	1	no	yes	yes	serves
 listLegacyOriginPairs	part7b_7375_page_scans	yes	1	no	yes	yes	serves
 countSegmentedOriginPages	part7b_7375_page_scans	yes	1	no	yes	yes	serves
-listSegmentedPageSlugs	part7b_7375_page_scans	yes	1	no	yes	yes	serves
+listSegmentedSourcePageSlugs	part7b_7375_page_scans	yes	1	no	yes	yes	serves
 countUnfilledAttribution	part7b_7375_page_scans	yes	3	no	yes	yes	serves
 listProvenAttributionTargets	part7b_7375_page_scans	yes	2	no	yes	yes	serves
 listFailedWriteRequests	part7b_7375_page_scans	yes	2	no	yes	yes	serves
@@ -464,7 +465,6 @@ listTakeSupersessionCandidates	part7b_7375_takes_versions	yes	1	no	yes	yes	serve
 readTakeRowTier	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
 readArchivedVersionBody	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
 readVersionContent	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
-listRetainedVersionBodies	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
 readConfigForUpdate	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
 readContentReceiptBinding	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
 listSessionFactsForClassification	part7b_74_a1	yes	1	no	yes	yes	serves
@@ -482,7 +482,7 @@ readRepairBrainId	part7b_74_a1	yes	1	no	yes	yes	serves
 listDuplicateFactRows	part7b_74_a2	yes	2	no	yes	yes	serves
 listExtractorFactsForClassification	part7b_74_a2	yes	1	no	yes	yes	serves
 listFactsOnValidDay	part7b_74_a2	yes	1	no	yes	yes	serves
-listUnwithdrawnFacts	part7b_74_a2	yes	1	no	yes	yes	serves
+listUnwithdrawnFacts	part7b_74_a2	yes	2	no	yes	yes	serves
 listOntologyFactCandidates	part7b_74_a2	yes	1	no	yes	yes	serves
 readLivePageByPath	part7b_74_a2	yes	1	no	yes	yes	serves
 hasDatabaseOnlyClaim	part7b_74_a2	yes	1	no	yes	yes	serves
@@ -510,7 +510,15 @@ readLastFinishedJobAt	part7b_74_c1_repair_reads	yes	1	no	yes	yes	serves
 readOldestSyncHoldAt	part7b_74_c1_repair_reads	yes	1	no	yes	yes	serves
 readRepairBusyRows	part7b_74_c2	yes	3	no	yes	yes	serves
 readReindexSpendInputs	part7b_74_c2	yes	1	no	yes	yes	serves
-listFactRowsByIds	part7b_74_c2	yes	1	no	yes	yes	serves
+listFactRowsByIds	part7b_74_c2	yes	2	no	yes	yes	serves
+listSegmentedPageSlugs	part7b_74_d	yes	1	no	yes	yes	serves
+listLivePageIdsBySlugs	part7b_74_d	yes	1	no	yes	yes	serves
+listLiveSlugSources	part7b_74_d	yes	1	no	yes	yes	serves
+listRetainedVersionBodies	part7b_74_d	yes	1	no	yes	yes	serves
+readPageSourcePath	part7b_74_d	yes	1	no	yes	yes	serves
+readPageInlineBody	part7b_74_d	yes	1	no	yes	yes	serves
+restoreUnwithdrawnFact	part7b_74_d	yes	1	no	yes	yes	serves
+deleteOrphanedFenceHoldRow	part7b_74_d	yes	1	no	yes	yes	serves
 readTakeClaim	part7b_76_journal	yes	1	no	yes	yes	serves
 upsertTakeHorizon	part7b_76_journal	yes	2	no	yes	yes	serves
 deleteTakeHorizon	part7b_76_journal	yes	1	no	yes	yes	serves
@@ -892,7 +900,7 @@ readIncompleteSyncReceiptRows	checkpoint_validation_direct	yes	3	no	yes	yes	serv
 readLiveGenerationRow	generation_reads_direct	yes	2	no	yes	yes	serves
 readGenerationRestored	generation_reads_direct	yes	2	no	yes	yes	serves
 clearTieHeldGenerationRows	generation_reads_direct	yes	2	no	yes	yes	serves
-listHeldGenerationRows	generation_reads_direct	yes	3	no	yes	yes	serves
+listHeldGenerationRows	generation_reads_direct	yes	4	no	yes	yes	serves
 lockSourceForUpdate	source_creation_holds_direct	yes	1	no	yes	yes	serves
 insertSource	source_creation_holds_direct	yes	5	no	yes	yes	serves
 readPageSizeRows	source_creation_holds_direct	yes	1	no	yes	yes	serves
@@ -1071,7 +1079,7 @@ readBeliefStateRows	belief_ledger	no	0	no	-	-	-
 readBeliefFactsById	belief_ledger	no	0	no	-	-	-
 readNotifierStatusRows	persistence_journal	no	0	no	-	-	-
 hasNotifierCoverage	persistence_journal	no	0	no	-	-	-
-recordHeldGenerationRow	persistence_journal	yes	1	no	yes	yes	serves
+recordHeldGenerationRow	persistence_journal	yes	2	no	yes	yes	serves
 writeOpCheckpointKeys	persistence_journal	yes	1	no	yes	yes	serves
 appendOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 deleteOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
@@ -1195,7 +1203,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	50	no	yes	yes	serves
+transaction	lifecycle	yes	54	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -1203,13 +1211,13 @@ getPage	pages	yes	85	yes	yes	yes	serves
 readPageSnapshot	pages	yes	37	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	356	yes	yes	yes	serves
+putPage	pages	yes	363	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	110	yes	yes	yes	serves
+softDeletePage	pages	yes	116	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	10	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
@@ -1406,9 +1414,9 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	57	yes	yes	yes	serves
-insertFacts	facts	yes	61	no	yes	yes	serves
+insertFacts	facts	yes	63	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
-expireFact	facts	yes	18	no	yes	yes	serves
+expireFact	facts	yes	19	no	yes	yes	serves
 listFactsByEntity	facts	yes	29	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	2	no	yes	yes	serves
@@ -1419,18 +1427,18 @@ findCandidateDuplicates	facts	yes	6	yes	yes	yes	serves
 consolidateFact	facts	yes	4	no	yes	yes	serves
 findTrajectory	facts	yes	5	yes	yes	yes	serves
 getFactsHealth	facts	yes	2	yes	yes	yes	serves
-allocateBodyOccurrenceIds	segmented_body	yes	20	no	yes	yes	serves
-stageSegmentTexts	segmented_body	yes	21	no	yes	yes	serves
+allocateBodyOccurrenceIds	segmented_body	yes	22	no	yes	yes	serves
+stageSegmentTexts	segmented_body	yes	23	no	yes	yes	serves
 readSegmentTexts	segmented_body	yes	4	no	yes	yes	serves
-stageManifestRows	segmented_body	yes	22	no	yes	yes	serves
+stageManifestRows	segmented_body	yes	24	no	yes	yes	serves
 readManifest	segmented_body	yes	7	no	yes	yes	serves
 readSegmentedEmbedPage	segmented_body	no	0	no	-	-	-
 stageSegmentChunks	segmented_body	yes	8	no	yes	yes	serves
-createSegmentedPageShell	segmented_body	yes	27	no	yes	yes	serves
-flipBodyGeneration	segmented_body	yes	32	no	yes	yes	serves
+createSegmentedPageShell	segmented_body	yes	29	no	yes	yes	serves
+flipBodyGeneration	segmented_body	yes	34	no	yes	yes	serves
 sealSegmentedPage	segmented_body	yes	6	no	yes	yes	serves
-openBodyStaging	segmented_body	yes	23	no	yes	yes	serves
-setBodyStagingState	segmented_body	yes	20	no	yes	yes	serves
+openBodyStaging	segmented_body	yes	25	no	yes	yes	serves
+setBodyStagingState	segmented_body	yes	22	no	yes	yes	serves
 sweepSegments	segmented_body	yes	1	no	yes	yes	refuses:page_body
 readSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 upsertSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
@@ -1669,7 +1677,7 @@ setTakeSupersededBy	part7_facts_exact21	yes	2	no	yes	yes	serves
 lockSourceShared	part7_facts_exact21	yes	2	no	yes	yes	serves
 clearConversationPageFacts	part7_facts_exact21	yes	1	no	yes	yes	serves
 deleteConversationOutcomeRows	part7_facts_exact21	yes	1	no	yes	yes	serves
-expireAndDetachFact	part7_facts_exact21	yes	3	no	yes	yes	serves
+expireAndDetachFact	part7_facts_exact21	yes	4	no	yes	yes	serves
 expireFactInPlace	part7_facts_exact21	yes	1	no	yes	yes	serves
 expireFactsByIds	part7_facts_exact21	yes	5	no	yes	yes	serves
 factsOrAliasesMayMatch	part7_facts_exact21	yes	1	no	yes	yes	serves

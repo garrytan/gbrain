@@ -11,7 +11,10 @@
 //! `g.owner_key = …`, `g.id = …`), and a row with a null `run_id` never matches a run. These are
 //! ledger reads, not page reads, so they take no page read policy. They add no keys.
 
-use super::{GenerationRecord, ItemRecord, RECORD, int8, item_prefix, read_record, source_records};
+use super::{
+    GenerationRecord, ItemRecord, RECORD, int8, item_prefix, read_record, remove_generation,
+    source_records,
+};
 use crate::env::parse_iso;
 use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::facts::page_rows;
@@ -31,6 +34,17 @@ pub struct RepairFilter {
     pub since: Option<String>,
     pub owner_key: Option<String>,
     pub id: Option<f64>,
+}
+
+/// `deleteOrphanedFenceHoldRow({ id, sourceId, kind, ownerKey, holdId })`: the exact hold row to delete.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrphanedHoldKey {
+    pub id: f64,
+    pub source_id: String,
+    pub kind: String,
+    pub owner_key: String,
+    pub hold_id: String,
 }
 
 /// The filter checked once: the `since` instant in microseconds and the id as a `BIGINT`.
@@ -324,6 +338,43 @@ impl Store {
                 })
             })
             .collect())
+    }
+
+    /// `deleteOrphanedFenceHoldRow(key)`: deletes the generation row `key.id` with its items and pointers when it is
+    /// still held with that source, kind, owner and hold id and is still an orphan (the predicate of
+    /// `listOrphanedFenceHoldRows`: `page:<slug>` owner, no page row, and for `fact_fence` no live fact on the slug).
+    /// True when it deleted the row. The write transaction holds the whole store, so it needs no key lock.
+    pub fn delete_orphaned_fence_hold_row(&self, key: &OrphanedHoldKey) -> Result<bool> {
+        const OP: &str = "deleteOrphanedFenceHoldRow";
+        for text in [&key.source_id, &key.kind, &key.owner_key, &key.hold_id] {
+            no_nul(OP, &[("argument", text)])?;
+        }
+        let id = int8(OP, "id", key.id)?;
+        let Ok(id) = u64::try_from(id) else {
+            return Ok(false);
+        };
+        self.write(|tx| {
+            let Some(record) = read_record(&*tx, id)? else {
+                return Ok(false);
+            };
+            let Some(slug) = record.owner_key.strip_prefix("page:") else {
+                return Ok(false);
+            };
+            if record.state != "held"
+                || record.source_id != key.source_id
+                || record.kind != key.kind
+                || record.owner_key != key.owner_key
+                || record.hold_id.as_deref() != Some(key.hold_id.as_str())
+                || read_page(&*tx, &record.source_id, slug)?.is_some()
+                || (record.kind == "fact_fence"
+                    && page_rows(&*tx, &record.source_id, slug)?
+                        .iter()
+                        .any(|fact| fact.expired_at_us.is_none() && fact.superseded_by.is_none()))
+            {
+                return Ok(false);
+            }
+            remove_generation(tx, id)
+        })
     }
 
     /// `readHeldGenerationProposal(id)`: `{ proposal, hold_id }` of the row `id` while it is held,

@@ -1648,8 +1648,6 @@ src/core/repair/rows-behind.ts#worktreeMatches	catch_empty	1
 src/core/repair/segmented-tiling.ts#republish	promise_catch_empty	1
 src/core/repair/settle.ts#repairPublicationOwner	promise_catch_empty	1
 src/core/repair/slug-conflicts.ts#judge	promise_catch_empty	1
-src/core/repair/slug-conflicts.ts#recordState	capability_refusal_swallowed	1
-src/core/repair/slug-conflicts.ts#recordState	promise_catch_empty	1
 src/core/repair/slug-conflicts.ts#settings	promise_catch_empty	1
 src/core/repo-root.ts#autoDetectSkillsDirReadOnly	catch_empty	1
 src/core/repo-root.ts#hasFrontmatterTriggerSkill	catch_empty	1

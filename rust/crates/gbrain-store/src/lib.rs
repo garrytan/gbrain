@@ -137,6 +137,7 @@ pub mod repair_attribution;
 pub mod repair_failed_writes;
 pub mod repair_failed_writes_scans;
 pub mod repair_fence_scans;
+pub mod repair_page_reads;
 pub mod repair_plan_scans;
 pub mod repair_scans;
 pub mod repair_secret_spans;
