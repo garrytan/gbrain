@@ -24,11 +24,20 @@ import { runPhaseProposeTakes, type ProposeTakesExtractor } from '../../src/core
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
+import { persistenceConsumerConfig } from '../../src/core/persistence/service.ts';
 import { createSource, parityArms, type ParityBackend, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
-const { parityTest } = parityArms(testBackends());
+const arms = parityArms(testBackends());
+// The cycle and command cases start a persistence consumer keyed on the engine the case receives (the harness's recording
+// wrapper), which the harness reset does not stop. A consumer left running keeps rebuilding projections under page locks
+// and can deadlock the next case's Postgres reset (`DELETE FROM sources`). No consumer may outlive its case.
+const parityTest: typeof arms.parityTest = (name, opts, scenario) => arms.parityTest(name, opts, async (engine, ...rest) => {
+  try { return await scenario(engine, ...rest); } finally {
+    expect({ case: name, consumerOutlivesCase: persistenceConsumerConfig(engine) !== undefined }).toEqual({ case: name, consumerOutlivesCase: false });
+  }
+});
 
 /** Fixture: run a command, with its stdout lines, stderr text and exit code captured. */
 async function runCommand(fn: () => Promise<void>): Promise<{ code: number | null; stdout: string; stderr: string }> {
