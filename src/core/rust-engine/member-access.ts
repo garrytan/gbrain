@@ -378,7 +378,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readGitHoldRow', 'countGitHolds', 'readSyncPassRow', 'readLiveSyncPassRows', 'readGitHoldRecords', 'readHeldCoverageRows', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readSyncConversionRows', 'readGitHoldRetryRequest', 'readGitHoldReportInputs',
   'readWorktreeAdmission', 'readRefreshTiming', 'countHeldBehindImport',
   'listSourceCheckpointRecords',
-  'listFenceCandidateRecords', 'listDerivedOriginParks', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
+  'listFenceCandidateRecords', 'listDerivedOriginParks', 'listManagedSyncBacklogHeaders', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
   'readOpCheckpointKeys',
   'readOpCheckpointRecord', 'readOpCheckpointRecords',
   'readChunkInputHashes',

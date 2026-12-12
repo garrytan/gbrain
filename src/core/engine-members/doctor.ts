@@ -31,6 +31,8 @@ export interface DoctorMembers {
   listFenceCandidateRecords(op: string, sourceIds?: readonly string[]): Promise<CandidateRecord[]>;
   /** Every derived-origin park whose page is still a tombstone, oldest first. */
   listDerivedOriginParks(op: string): Promise<DerivedOriginPark[]>;
+  /** The headers of unfinished managed-sync cursors of registered sources, archived ones too (the current incarnation, or a cursor that recorded none). */
+  listManagedSyncBacklogHeaders(): Promise<DoctorCheckpointsSql.ManagedSyncBacklogHeader[]>;
   // Fence census reads and writes (engine-sql/fence-census.ts).
   listFenceCensusSources(sourceIds: readonly string[] | null): Promise<FenceCensusSql.FenceCensusSource[]>;
   readFencePassHorizon(graceMs: number): Promise<string>;

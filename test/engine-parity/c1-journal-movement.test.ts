@@ -33,6 +33,8 @@ import { liveSyncJob, readSourceMovement } from '../../src/core/persistence/sync
 import { readLivePassRows } from '../../src/core/persistence/sync-pass-row.ts';
 import { readPassReadings } from '../../src/core/persistence/sync-pass-readers.ts';
 import { readLiveSyncPassRows } from '../../src/core/engine-sql/sync-hold-store.ts';
+import { listManagedSyncBacklogHeaders } from '../../src/core/engine-sql/doctor-checkpoints.ts';
+import { readManagedSyncBacklog } from '../../src/core/persistence/sync-drain.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { seedSource, seedSourceBinding, seedWorktree } from './persistence-fixtures.ts';
@@ -233,6 +235,52 @@ describe('engine parity: C1 journal source movement', () => {
     return answers;
   });
 
+  parityTest('the backlog headers are the unfinished managed-sync cursors of registered sources at their incarnation', {
+    methods: ['listManagedSyncBacklogHeaders'],
+    timeout: 60000,
+  }, async (engine, backend) => {
+    const cur = await seedSource(engine, backend, 'c1bl-cur');
+    await seedSource(engine, backend, 'c1bl-none');
+    await seedSource(engine, backend, 'c1bl-stale');
+    await seedSource(engine, backend, 'c1bl-done');
+    const notDone = await seedSource(engine, backend, 'c1bl-notdone');
+    const arch = await seedSource(engine, backend, 'c1bl-arch');
+    await engine.archiveSource('c1bl-arch', 24);
+    const cursor = (sourceId: string, extra: Record<string, unknown>) => engine.insertOpCheckpointIfAbsent('managed-sync', `c1bl:${sourceId}`,
+      [{ sourceId, runId: `run-${sourceId}`, index: 2, total: 7, processingOptions: { noEmbed: true }, ...extra }]);
+    // Kept: the current incarnation, no incarnation recorded, done recorded as the text 'false', an archived source.
+    await cursor('c1bl-cur', { incarnation: cur });
+    await cursor('c1bl-none', {});
+    await cursor('c1bl-notdone', { incarnation: notDone, done: 'false' });
+    await cursor('c1bl-arch', { incarnation: arch });
+    // Dropped: an earlier incarnation, a finished cursor, a source that is not registered.
+    await cursor('c1bl-stale', { incarnation: '00000000-0000-4000-8000-0000000000aa' });
+    await cursor('c1bl-done', { done: true });
+    await cursor('c1bl-unknown', {});
+    const ids = ['c1bl-cur', 'c1bl-none', 'c1bl-stale', 'c1bl-done', 'c1bl-notdone', 'c1bl-arch', 'c1bl-unknown'];
+    // The SQL engines return the headers in no set order (the caller only maps them), so the case sorts them.
+    const headers = (await strictly(() => engine.listManagedSyncBacklogHeaders())).filter(h => String(h.sourceId).startsWith('c1bl-'))
+      .sort((a, b) => String(a.sourceId).localeCompare(String(b.sourceId)))
+      .map(h => ({ sourceId: h.sourceId, index: h.index, total: h.total, done: (h.done ?? null) as unknown, incarnation: (h as { incarnation?: string }).incarnation ?? null }));
+    const backlog = (await strictly(() => readManagedSyncBacklog(engine, ids))).sort((a, b) => a.source_id.localeCompare(b.source_id))
+      .map(b => ({ source_id: b.source_id, remaining: b.remaining, rate_pages_per_min: b.rate_pages_per_min, resume_command: b.resume_command }));
+    const answers = {
+      headers: headers.map(h => ({ ...h, incarnation: h.incarnation === null ? null : h.incarnation === ({ 'c1bl-cur': cur, 'c1bl-notdone': notDone, 'c1bl-arch': arch } as Record<string, string>)[String(h.sourceId)] })),
+      backlog,
+    };
+    expect(answers).toEqual({
+      headers: [
+        { sourceId: 'c1bl-arch', index: 2, total: 7, done: null, incarnation: true },
+        { sourceId: 'c1bl-cur', index: 2, total: 7, done: null, incarnation: true },
+        { sourceId: 'c1bl-none', index: 2, total: 7, done: null, incarnation: null },
+        { sourceId: 'c1bl-notdone', index: 2, total: 7, done: 'false', incarnation: true },
+      ],
+      backlog: ['c1bl-arch', 'c1bl-cur', 'c1bl-none', 'c1bl-notdone'].map(id => ({ source_id: id, remaining: 5, rate_pages_per_min: null,
+        resume_command: `gbrain sync --source ${id} --no-pull --no-embed` })),
+    });
+    return answers;
+  });
+
   parityTest('the live sync job is the active sync job with a live lock that names the source, or drains its checkout', {
     methods: ['readLiveSyncJobId'],
     timeout: 60000,
@@ -294,6 +342,16 @@ test('the live pass row read is the statement readLivePassRows ran', async () =>
   expect(calls).toEqual([{ sql, params: ['managed-sync-pass', ['a', 'b']] }, { sql, params: ['managed-sync-pass', null] }]);
 });
 
+// The backlog header read moved behind the engine member listManagedSyncBacklogHeaders; its text must stay the statement readManagedSyncBacklog ran.
+test('the backlog header read is the statement readManagedSyncBacklog ran', async () => {
+  const calls: Array<{ sql: string; params: unknown }> = [];
+  const headers = await listManagedSyncBacklogHeaders(async (sql: string, params?: unknown[]) => { calls.push({ sql, params }); return [{ header: { sourceId: 'a', index: 1, total: 2 } }] as never; });
+  expect(headers).toEqual([{ sourceId: 'a', index: 1, total: 2 }]);
+  expect(calls).toEqual([{ sql: `SELECT completed_keys->0 AS header FROM op_checkpoints WHERE op='managed-sync' AND COALESCE(completed_keys->0->>'done','false')<>'true'
+      AND EXISTS (SELECT 1 FROM sources s WHERE s.id = completed_keys->0->>'sourceId'
+        AND s.incarnation::text = COALESCE(completed_keys->0->>'incarnation', s.incarnation::text))`, params: undefined }]);
+});
+
 // The live sync job read moved behind the engine member; its text must stay the statement liveSyncJob ran.
 test('the live sync job read is the statement liveSyncJob ran', () => {
   expect(LIVE_SYNC_JOB_SQL).toBe(`SELECT id FROM minion_jobs WHERE name='sync' AND status='active' AND lock_until > now() AND queue <> 'gbrain-drain-lease'
@@ -305,5 +363,5 @@ test('the live sync job read is the statement liveSyncJob ran', () => {
 test('the Rust arm compares every C1 journal movement case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-movement.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
 });

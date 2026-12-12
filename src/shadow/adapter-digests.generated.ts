@@ -13,7 +13,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/cycle.ts", "c5cfaa888685605924cf45218ab86c2d0ac87b70ff2b6cee0910da5aa071c1c1"],
 
-  ["members/doctor.ts", "9406d9416a8e1941842e3fd59eb1a9d9386aecb7f027ae9a738e705a139f5b5a"],
+  ["members/doctor.ts", "74b81f9c2db683888d4986d6e75fc18c95b87bdbfdd0a13e652bce1bcae07cb0"],
 
   ["members/facts.ts", "dacb1caf759427f0bd2655e252e7975eb3753ebf19640aef1d7883fcee1cbfb9"],
 
@@ -131,7 +131,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-acc.ts", "81d6b46a9bf33569308c3486c10e8fa4e30992113dbc48571496cf708ee7dc75"],
 
-  ["store-members/doctor-checkpoints.ts", "fe2c90ce553fe4e4c5b7db65d6f1b78f540438105973e864534c21d75755134d"],
+  ["store-members/doctor-checkpoints.ts", "fa72468cd0f94902c52e7df97b1b320bbd84356b0789c64179b384ea48ee74d0"],
 
   ["store-members/doctor-derived.ts", "c42c67ec6fab9ae12162ba3afa35ee0f682bcaa7db6e92f1ccf97508d09abef9"],
 

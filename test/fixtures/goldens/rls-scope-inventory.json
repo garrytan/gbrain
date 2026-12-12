@@ -4544,6 +4544,7 @@
         "listLocalPathSources": "none",
         "listLocalWriters": "none",
         "listManagedRootBindings": "none",
+        "listManagedSyncBacklogHeaders": "none",
         "listMemberSourceRows": "none",
         "listMemoryProposalRows": "none",
         "listMentionSourceIds": "none",

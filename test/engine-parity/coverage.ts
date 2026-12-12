@@ -438,6 +438,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   sync_movement_direct: ['listSourceBindingsForMovement', 'readSourceMovementRows', 'readLiveSyncJobId'],
   held_reads_direct: ['readHeldCoverageRows'],
   receipt_sweep_direct: ['listReservationsAfter'],
+  managed_sync_backlog_direct: ['listManagedSyncBacklogHeaders'],
   part7_facts_exact21: ['clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
     'expireFactsByIds', 'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
     'installFactEmbeddings', 'linkConversationFact', 'lockPageById', 'maxConversationRowNum',
