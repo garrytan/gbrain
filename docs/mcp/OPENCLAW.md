@@ -343,8 +343,10 @@ openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --sur
 flag form (which writes `oauth_client_secret` to `0600` `config.json`). When
 you supply `GBRAIN_REMOTE_CLIENT_SECRET` instead, `init --mcp-only` does not
 save it to `config.json` or write `.env`, so keep it in `chmod 600`
-`~/.gbrain/.env` (`$GBRAIN_HOME/.gbrain/.env`) or in the `openclaw mcp add`
-environment (see [Storing the OAuth secret](../architecture/topologies.md#storing-the-oauth-secret)).
+`~/.gbrain/.env` (`$GBRAIN_HOME/.gbrain/.env`) or in the persistent MCP server
+environment passed to `gbrain serve` (for example via `--env` on
+`openclaw mcp add`), not just the one-time registration shell (see
+[Storing the OAuth secret](../architecture/topologies.md#storing-the-oauth-secret)).
 
 If gbrain's bundle plugin is installed there, it already registers gbrain:
 run only the `init` line. To keep this client apart from another gbrain on

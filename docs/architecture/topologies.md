@@ -109,10 +109,11 @@ instead of a local DB connection:
 ```
 
 The CLI dispatch guard refuses every DB-bound command (`sync`, `embed`,
-`extract`, `migrate`, `serve`, `enrich`, `jobs`, `sources`, `pages`,
+`extract`, `migrate`, `serve --http`, `enrich`, `jobs`, `sources`, `pages`,
 `files`, `eval`, and the rest of the local-only surface — the full hint
-table is `THIN_CLIENT_REFUSE_HINTS` in `src/cli.ts`) on a thin-client
-install with a clear error pointing at the remote host. `gbrain doctor`
+table is `THIN_CLIENT_REFUSE_HINTS` in `src/cli/main.ts`) on a thin-client
+install with a clear error pointing at the remote host. Bare `gbrain serve`
+relays stdio MCP calls to that host. `gbrain doctor`
 runs a dedicated thin-client check set (OAuth discovery, token round-trip,
 MCP smoke). See [`thin-client.md`](./thin-client.md) for the routing seam.
 
@@ -256,11 +257,13 @@ Resolution order at runtime (highest priority first):
   `GBRAIN_REMOTE_CLIENT_ID` are read only by `init --mcp-only` and saved
   into `config.json`.
 - `gbrain init --mcp-only` has no `--oauth-client-secret-file` or
-  `--oauth-client-secret-stdin` flag. For managed harness installs,
-  `gbrain connect --harness <harness> --credentials-file <path>` reads from a
-  private handoff file into `0600` `config.json` (and refuses a conflicting
-  `GBRAIN_REMOTE_*` entry in `.gbrain/.env` so `.env` cannot silently
-  shadow the managed install).
+  `--oauth-client-secret-stdin` flag. For managed thin-CLI harness installs
+  (for example Grok Bot, OpenClaw, or Muse),
+  `gbrain connect <mcp-url> --harness <harness> --credentials-file <path> --install --root <dir>`
+  reads from a private handoff file into `0600` `config.json` (and refuses a
+  conflicting `GBRAIN_REMOTE_*` entry in `.gbrain/.env` so `.env` cannot
+  silently shadow the managed install); see
+  [Connect a hosted brain](../guides/hosted-harness-access.md).
 
 The access token the thin client mints is cached in
 `~/.gbrain/remote-tokens/` (one 0600 file per client, bearer and expiry only,
