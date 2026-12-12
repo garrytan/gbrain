@@ -100,3 +100,12 @@ export async function readStoredPageTier(exec: LegacyUnscopedRead, sourceId: str
   const [row] = await exec.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
   return row ? row.trust_tier : null;
 }
+
+/**
+ * Forgets the file page `pageId` records (`source_path` and `source_uri` set to NULL) and marks it database-only with
+ * `reason` (`detached`, `origin_twin`): the repair detach statement origin-twins.ts, persistence/twin-merge.ts and
+ * file-drift.ts sent. Live or a tombstone. The knowledge revision stays: neither column is part of it.
+ */
+export async function detachPageOrigin(exec: SqlExecutor, pageId: number, reason: string): Promise<void> {
+  await exec.run(sqlFragment`UPDATE pages SET source_path=NULL, source_uri=NULL, database_only_reason=${reason} WHERE id=${pageId}`);
+}
