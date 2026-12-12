@@ -66,7 +66,7 @@ export async function takesHiddenFromResult(ctx: OperationContext, op: string, r
 
 /** GST-687: a remote reader gets a claim below the owner's tier (an agent's take, an ingested one) quoted as its page's, with its free-text sources. */
 function quoteTakes<T extends { claim: string; page_slug: string; trust_tier: string; source?: string | null; resolved_source?: string | null }>(ctx: OperationContext, rows: T[]): Array<T | (T & { quoted: 'transcript' })> {
-  if (ctx.remote === false) return rows;
+  if (!appliesHiddenCitationPolicy(ctx)) return rows;
   return rows.map(r => {
     if (!quotesTier(r.trust_tier)) return r;
     const fence = (text: string) => fenceTranscriptText(text, r.page_slug);
@@ -177,7 +177,7 @@ const takes_scorecard: Operation = {
     // W7: the grouped journal statistics are private. A remote caller that
     // asks for them is refused, never silently given today's output.
     const grouped = p.group_by !== undefined || p.min_n !== undefined;
-    if (grouped && ctx.remote !== false) {
+    if (grouped && appliesHiddenCitationPolicy(ctx)) {
       throw opError('scorecard_group_by_local_only', 'takes_scorecard: group_by and min_n read the private forecast journal and run only from the trusted local CLI.',
         'Omit group_by and min_n, or ask the brain owner to run gbrain takes scorecard --group-by on the brain host.');
     }
