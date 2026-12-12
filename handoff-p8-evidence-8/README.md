@@ -172,3 +172,18 @@ census). The helper is unchanged, so the check is as strict as before. Not on ma
 
 - own, G5-40: +0/-0 (tests +24/-2)
 - own, shadow-off-cost rename: +21/-21 (tests and goldens +14/-14)
+
+## Preparation-deadline fix (2c8a85558b) and checkpoint 5af244378f
+
+Postgres arm on pg16@sha256:484e8380 (glibc 2.36); a glibc 2.41+ Postgres refuses the shadow seed (fail-closed, master en-us-v1 table).
+
+| Proof | Result | Log |
+|---|---|---|
+| Unit red (2326a906e9 + new CALLS rows) | 32 pass / 3 fail | logs/prepguard/prepguard-unit-red.log |
+| Unit green (2c8a85558b) | 35 / 0 | logs/prepguard/prepguard-unit-green.log |
+| Unit revert-red (src at 2326a906e9) | 32 / 3 | logs/prepguard/prepguard-unit-revert-red.log |
+| Guard e2e red (2326a906e9) | 47 / 1 (listSourceRecords, readRetiredChunkVectors) | logs/prepguard/prep-red-2326a906e9.log |
+| Guard e2e green | 48 / 0 | logs/prepguard/prep-green.log |
+| Guard e2e revert-red | 47 / 1 | logs/prepguard/prep-revert-red.log |
+| Deadline e2e green | 9 / 0 | logs/prepguard/prep-deadline-green.log |
+| Checkpoint 5af244378f: 68 files targeted, 3 arms | 1369 / 0; gates, verify, tsc 0 | logs/ckpt-5af244378f-* |
