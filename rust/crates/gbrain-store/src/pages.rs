@@ -1441,6 +1441,15 @@ pub(crate) fn put_page_in(
     // `putPage` is `INSERT ... ON CONFLICT DO UPDATE`: the `BEFORE INSERT` purge trigger fires for the
     // insert attempt, so a tombstoned hash is refused here even when the page already holds it.
     crate::facts::page_purges::refuse_purged_page(&*tx, None, &record)?;
+    // A caller that supplies the hash (the engine member sends the SQL engines' own) stores that one, but a brain written
+    // before it did holds its tombstones under the hash this store computes from the same content (the text with a lone
+    // surrogate half as U+FFFD, tags in UTF-8 byte order). That hash is refused too, so purged content cannot be saved again.
+    if let Some(supplied) = input.content_hash.as_deref().filter(|h| !h.is_empty()) {
+        let computed = content_hash(input);
+        if computed != supplied {
+            crate::facts::page_purges::refuse_purged_hash(&*tx, &record.source_id, &computed)?;
+        }
+    }
     // The trust trigger's guest rules fire for the insert attempt too: a page that already exists is refused as a
     // create (`source_writer_restricted` ... create its pages) before the update's own check runs.
     if existed {

@@ -265,7 +265,15 @@ pub(crate) fn refuse_purged_page(
     };
     let applies = before
         .is_none_or(|b| b.content_hash.as_deref() != Some(hash) || b.source_id != record.source_id);
-    if applies && read.get(&row_key(&record.source_id, hash))?.is_some() {
+    if applies {
+        refuse_purged_hash(read, &record.source_id, hash)?;
+    }
+    Ok(())
+}
+
+/// Refuses a content hash tombstoned in the source (the check of [`refuse_purged_page`], for one hash).
+pub(crate) fn refuse_purged_hash(read: &dyn KvRead, source_id: &str, hash: &str) -> Result<()> {
+    if read.get(&row_key(source_id, hash))?.is_some() {
         return Err(StoreError::new(PURGED_CONTENT, PURGED_PAGE_MESSAGE));
     }
     Ok(())
