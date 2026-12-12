@@ -29,6 +29,9 @@ import { publicationAttribution } from './attribution.ts';
 import type { WriteTrust } from '../trust/tier.ts';
 import { withFilesystemPublication } from './filesystem-guard.ts';
 import { mayReprepare } from './semantic.ts';
+import { requeueRecoveredConflictReprepare } from '../engine-sql/conflict-reprepare.ts';
+import { CONFLICT_REPREPARE_PENDING_ORIGIN, MAX_CONFLICT_REPREPARE_ATTEMPTS, conflictReprepareBackoffMs, conflictReprepareExhaustedFailure,
+  currentConflictReprepareAttempts, isConflictReprepareCapped, isPendingConflictReprepare, releaseOrFailConflictReprepare } from './conflict-reprepare.ts';
 import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
 import { queuePublicationEffects } from './effect-journal.ts';
 import { deferredReplayRefusal } from './refresh-barrier.ts';
@@ -430,6 +433,7 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
   // GST-1582: with the refresh barrier on, a write refused because its file awaits an import waits for that import instead.
   const held = failure.code === 'source_changed' ? await holdForImport(engine, row, effectiveError) : null;
   if (held) return held;
+  if (isConflictReprepareCapped(row, failure)) return releaseOrFailConflictReprepare(engine, row, stage);
   if (mayReprepare(row, failure) || transientDatabaseFailure(effectiveError)) {
     await releaseUnpublishedClaim(engine, row, transientDatabaseFailure(effectiveError) ? 'database_contention' : 'revision_changed_repreparing');
     return (await getWriteRequestById(engine, row.id))!;
@@ -813,10 +817,9 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       // ceiling cancelled can reject with a bare AbortError); past the limit it is the terminal failure.
       const charged = transactionBodyCompleted ? null : await chargedInterruption(engine, row, error);
       if (!transactionBodyCompleted && transientInterruption(error)) await faultPoint('persistence:recovery_interruption_charged', { requestId: row.request_id, writeId: row.id, sourceId: row.source_id, operation: row.operation, ...chargedInterruptionDetail(transientInterruption(error), error) });
-      const terminal = charged ? charged.failure
-        : !transactionBodyCompleted && !mayReprepare(row, requestError(error)) && !transientDatabaseFailure(error) ? requestError(error) : null;
-      const failure = terminal ? withAttempt(terminal, published ? 'after_file_publication' : 'publication', engine) : undefined;
-      try { await markRecovering(engine, row, failure ? 'publication_failed' : published ? 'commit_outcome_uncertain' : 'publication_not_started', failure); }
+      const failure = recoveryFailure(row, error, charged, transactionBodyCompleted, published, engine);
+      const reason = isPendingConflictReprepare(failure) ? 'revision_changed_repreparing' : failure ? 'publication_failed' : published ? 'commit_outcome_uncertain' : 'publication_not_started';
+      try { await markRecovering(engine, row, reason, failure); }
       catch { /* database outage: durable recovery record remains discoverable */ }
       if (lock) {
         try { return await recoverPublication(engine, row.id, hostId, true,
@@ -843,6 +846,16 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       else await work();
     }
   }
+}
+
+function recoveryFailure(row: WriteRequest, error: unknown, charged: { failure: PublicationFailure | null } | null,
+  completed: boolean, published: boolean, engine: BrainEngine): PublicationFailure | undefined {
+  if (completed) return undefined;
+  const failure = requestError(error);
+  if (isConflictReprepareCapped(row, failure)) return { code: 'revision_conflict', message: failure.message,
+    detail: { origin: CONFLICT_REPREPARE_PENDING_ORIGIN } as unknown as PublicationFailureDetail };
+  const terminal = charged ? charged.failure : mayReprepare(row, failure) || transientDatabaseFailure(error) ? null : failure;
+  return terminal ? withAttempt(terminal, published ? 'after_file_publication' : 'publication', engine) : undefined;
 }
 
 export async function recoverPublication(engine: BrainEngine, id: string, hostId = hostIdFor(engine), alreadyLocked = false,
@@ -963,8 +976,18 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
       landed ??= adoption?.landed ?? null;
       // G7b: a door commit that landed before its row is named on the receipt, whatever the replay's outcome.
       const kept = landed ? { persistence: { git_state: 'committed', git_commit: landed, landed_before_row: true } } : null;
-      if (failure && !replayLanded) return completeWrite(tx, current, failureState(failure.code), kept ?? {}, failure);
+      let retryAfterMs: number | undefined;
+      if (failure && !replayLanded) {
+        if (!isPendingConflictReprepare(failure)) return completeWrite(tx, current, failureState(failure.code), kept ?? {}, failure);
+        const attempts = currentConflictReprepareAttempts(current) + 1;
+        retryAfterMs = conflictReprepareBackoffMs(attempts);
+        if (attempts >= MAX_CONFLICT_REPREPARE_ATTEMPTS) {
+          const exhausted = conflictReprepareExhaustedFailure(current, attempts, MAX_CONFLICT_REPREPARE_ATTEMPTS, retryAfterMs);
+          return completeWrite(tx, current, 'conflict', kept ?? {}, withAttempt(exhausted, 'publication', tx), current);
+        }
+      }
       for (const key of ['brain', `worktree:${current.worktree_id}`]) await tx.executeRaw('UPDATE persistence_counters SET recovery_bytes=recovery_bytes-$2 WHERE key=$1', [key, Number(current.recovery_bytes)]);
+      if (retryAfterMs !== undefined) return requeueRecoveredConflictReprepare(tx, id, kept, retryAfterMs);
       const [queued] = await tx.executeRaw<WriteRequest>(`UPDATE persistence_requests SET state='queued',execution_token=NULL,
         claim_expires_at=NULL,recovery=NULL,recovery_bytes=0,publication_started=false,blocked_reason=NULL,outcome=COALESCE($2::text::jsonb,outcome),
         ${failure ? 'error_code=NULL,error_message=NULL,error_detail=NULL,' : ''}updated_at=now()

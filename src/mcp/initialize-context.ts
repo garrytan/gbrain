@@ -48,7 +48,7 @@ export async function httpInstructionTools(
   const callable = opts.ops.filter(op => names.has(op.name));
   const listed = advertisedOps(callable, opts.surface, await clientAdvertisedSurface(opts.auth, engine, config, opts.advertise ?? null));
   const listedNames = new Set(listed.map(op => op.name));
-  return { callable: n => listedNames.has(n), readiness: await instructionReadiness(engine, config, 'http', opts.cache), hiddenCallable: callable.length - listed.length };
+  return { callable: n => listedNames.has(n), unlistedCallable: n => names.has(n) && !listedNames.has(n), readiness: await instructionReadiness(engine, config, 'http', opts.cache), hiddenCallable: callable.length - listed.length };
 }
 
 /**

@@ -463,10 +463,10 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     if (statusMode && isEngineDegraded(engine)) {
       return resolveMcpInstructions(config, process.env, { tools: { callable: n => n === STATUS_TOOL_NAME, statusLine: statusInstructionLine(statusMode) } });
     }
-    const visibleOps = await stdioVisibleTools(engine, session.surfacedOps), listedOps = await listing.listed(visibleOps), listed = new Set(listedOps.map(op => op.name));
+    const visibleOps = await stdioVisibleTools(engine, session.surfacedOps), listedOps = await listing.listed(visibleOps), visibleNames = new Set(visibleOps.map(op => op.name)), listed = new Set(listedOps.map(op => op.name));
     return resolveMcpInstructions(config, process.env, {
       writeback: writebackOpts, ...await readInstructionContent(engine),
-      tools: { callable: n => listed.has(n), readiness: await instructionReadiness(engine, config, 'stdio'), hiddenCallable: visibleOps.length - listedOps.length },
+      tools: { callable: n => listed.has(n), unlistedCallable: n => visibleNames.has(n) && !listed.has(n), readiness: await instructionReadiness(engine, config, 'stdio'), hiddenCallable: visibleOps.length - listedOps.length },
     });
   }, gate.initializeAnswered);
 

@@ -1,4 +1,5 @@
 import { PENDING_IMPORT, pendingImportRefusal } from './pending-import.ts';
+import { storedConflictReprepareExhausted } from './conflict-reprepare.ts';
 import { deferredWaiting } from './refresh-barrier.ts';
 import { withSupersedes } from './import-deferral.ts';
 import { withAdoptedLocalEdit } from './local-edit-adoption.ts';
@@ -463,6 +464,8 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   if (checkout) Object.assign(error, { suggestion: checkout.suggestion, fix: checkout.fix, detail: checkout.detail, docs: checkout.docs });
   const editRef = isTerminal(row) ? storedEditRefusal(row.error_detail) : undefined;
   if (editRef) Object.assign(error, { ...(editRef.detail ? { detail: editRef.detail } : {}), ...(editRef.suggestion ? { suggestion: editRef.suggestion } : {}), docs: editRef.docs });
+  const conflictRef = isTerminal(row) && reason === 'revision_conflict' ? storedConflictReprepareExhausted(row) : undefined;
+  if (conflictRef) Object.assign(error, conflictRef);
   // GST-2462 (D2): a page whose file left git can still be narrowed: name the page rule, not only the ghost-page repair (which deletes it).
   if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === 'canonical_file_missing') error.suggestion = `${error.suggestion} The page's file is gone, so a visibility edit cannot publish; to narrow who reads it without restoring the file, add a page rule on the brain host: gbrain access rule add --slug ${row.slug} --readers <member> --source ${row.source_id} (it previews; --yes applies, and removing the rule undoes it). See docs/guides/write-refusals.md#canonical_file_missing.`;
   // #6317 (B1b): a waiter-only process names the owner that publishes for it, so the caller is told who holds the write instead of polling blind.

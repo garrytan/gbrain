@@ -264,7 +264,7 @@ const DYNAMIC_TOOL_DESCRIPTIONS: Readonly<Record<string, (c: CallableToolPredica
     return head + ' Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep).' + (peers.length ? ' ' + peers.join('; ') + '.' : '');
   },
   edit_page: c =>
-    `${c('put_page') ? 'Partial edit: prefer this over put_page for small changes.' : 'Partial edit for small changes.'} Pass edits (each old_text matches exactly once, all or none) or section.${c('get_page') ? ' expected_revision: from get_page.' : ''} Stale: revision_conflict.`,
+    `${c('put_page') ? 'Partial edit: prefer this over put_page.' : 'Partial edit.'} Pass edits (each matches exactly once, all or none) or section${c('get_page') ? '; expected_revision from get_page' : ''}. Stale: revision_conflict.`,
   fetch: c =>
     "Fetch the full text of one search result by its opaque, source-qualified `id` (OpenAI deep-research contract: the search/fetch pair). Pass the id unchanged; it does not grant access. Legacy slug ids work only when unambiguous within your current read scope. Returns { id, title, text, url, metadata } — `text` is the page's canonical markdown; a page over 256 KB returns the window around the searched chunk instead, with metadata.total_bytes and metadata.next_id (fetch it to read on)." +
     (c('get_page') ? ' For fuzzy slugs, soft-delete recovery, or lossless edit round-trips, use get_page.' : ''),

@@ -4,7 +4,9 @@ import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
 import { claimableWriteSql, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, floorPreparationAttempts, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
 import { expireDeferredWrites, overdueDeferredWorkSql } from './refresh-barrier.ts';
-import { connectionCapFailure, finishPreparationStalled, finishUnpublishedFailure, preparationAbortReason, recoverPublication, transientDatabaseFailure, type PreparedMutation } from './coordinator.ts';
+import { connectionCapFailure, finishPreparationStalled, finishUnpublishedFailure, preparationAbortReason, publishMutation, recoverPublication, transientDatabaseFailure, type PreparedMutation } from './coordinator.ts';
+import { isRevisionlessSectionEdit } from './page-edit.ts';
+import { conflictReprepareDueMs } from './conflict-reprepare.ts';
 import { inStoredSlugScope } from './legacy-slug-put.ts';
 import { hostIdFor } from './identity.ts';
 import { executeClaimedGroup, PAGE_BATCH_GROUP_MAX, publishSingleWrite, singleWrite } from './group-publish.ts';
@@ -563,6 +565,10 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     let settled = false;
     const hooks = { committed: (rows: WriteRequest[]) => { settled = true; this.settled(rows[0]!); },
       projectionPending: (done: WriteRequest, afterCommit: () => Promise<void>) => { settled = true; this.settled(done); this.detachBuild(afterCommit); } };
+    if (row.operation === 'edit_page' && isRevisionlessSectionEdit(row.intent)) {
+      const done = await publishMutation(this.engine, row, prepared, this.hostId, { projectionPending: hooks.projectionPending }, clock);
+      return { done, settled: settled && done.state === 'committed' };
+    }
     const published = await this.onLane(transaction => publishSingleWrite(this.engine, row, prepared, this.hostId, hooks, transaction, clock));
     const done = published === LANE_BUSY ? await publishSingleWrite(this.engine, row, prepared, this.hostId, hooks, undefined, clock) : published;
     return { done, settled: settled && done.state === 'committed' };
@@ -888,7 +894,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
           done(); this.schedule(0);
         });
       } else done();
-      this.schedule(progressed ? 0 : this.opts.pollMs ?? 250);
+      this.schedule(progressed ? 0 : Math.min(root.retryAfterMs ?? this.opts.pollMs ?? 250, this.opts.pollMs ?? 250));
     });
     this.active.add(task);
   }
@@ -1256,6 +1262,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       await holdClaimForPublication(lease, () => renewWriteClaim({ executeRaw: this.engine.executeRawDirect.bind(this.engine) }, row.id, row.execution_token!,
         publicationLeaseMs(ceilingMs), undefined, claimPhaseStamp(clock, row.execution_token)));
       const { done, settled } = await boundPublication(() => this.publishSingle(row, prepared, clock), this.publicationBound(row, ceilingMs, clock));
+      if (done.state === 'queued' && done.blocked_reason === 'revision_changed_repreparing') root.retryAfterMs = conflictReprepareDueMs(done, this.opts.pollMs ?? 250);
       if (done.state === 'failed') this.log('publication', done.error_code ?? 'storage_error', failureLogText(done), '', row);
       if (done.state === 'queued' && done.blocked_reason === 'writer_lock_unavailable') {
         root.retryAfterMs = INSPECT_OWNER_RETRY_MS;
@@ -1280,6 +1287,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       const current = await getWriteRequestById(this.engine, row.id);
       if (current && !isTerminal(current) && current.execution_token === row.execution_token && !current.recovery) {
         const done = await finishUnpublishedFailure(this.engine, current, error, preparationActive ? 'preparation' : 'publication', clock);
+        if (done.state === 'queued' && done.blocked_reason === 'revision_changed_repreparing') root.retryAfterMs = conflictReprepareDueMs(done, this.opts.pollMs ?? 250);
         if (done.state === 'failed') this.log(preparationActive ? 'preparation' : 'publication', done.error_code ?? 'storage_error', failureLogText(done), '', row);
         return this.settled(done);
       }
