@@ -10,3 +10,4 @@
 | test/engine-swap-kill.serial.test.ts | environment | fails only with DATABASE_URL set; 10/0 without it (engine-swap-kill-no-DATABASE_URL.log) | test environment |
 
 Note: MERGE-export-bytes-red.log has no pass/fail counts: runExport's process.exit(1) ended the bun test process.
+| test/engine-parity/part5-lineage-closed-direct.test.ts [postgres] | environment | green (33/0) on pgvector/pgvector:pg16@sha256:484e8380...; red on the floating pg16 tag (glibc 2.41): shadow_seed_fingerprint_context, lower()/[[:space:]] differs from master's en-us-v1 table at 27 code points; lineage-floating-pg16/ | environment + master en-us-v1 table |

@@ -7,6 +7,7 @@ C2-advice-before.tsv
 C2-notes-readers-grep.txt			
 CONFLICTS-merge1-05a6724a52.tsv			
 CONFLICTS-merge2-c8947fcf81.tsv			
+CONFLICTS-merge3-67528366ef.tsv			
 MERGE-caller-typed-reads-green.log	8	0	
 MERGE-caller-typed-reads-red.log	7	1	engine parity: the take lookup of gbrain takes horizon > takes horizon finds no take on a deleted page, in another source or at a missing row, with the same mes
 MERGE-caller-typed-reads-revert-red.log	7	1	engine parity: the take lookup of gbrain takes horizon > takes horizon finds no take on a deleted page, in another source or at a missing row, with the same mes
@@ -17,6 +18,7 @@ MERGE-owner-ipc-orphans-red.log	18	3	an extract rollup add whose reply was lost 
 MERGE-owner-ipc-orphans-revert-red.log	18	3	an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1) > the classing and its note are pinned [0.27ms]
 MERGE1-05a6724a52-merge.log			
 MERGE2-c8947fcf81-merge.log			
+MERGE3-67528366ef-merge.log			
 MF-admin-clients-order-green.log	7	0	
 MF-admin-clients-order-red.log	4	3	the SQL engines list admin clients with master's statement, text for text (no COLLATE "C" on the Postgres arm) [0.46ms]
 MF-admin-clients-order-revert-red.log	4	3	the SQL engines list admin clients with master's statement, text for text (no COLLATE "C" on the Postgres arm) [0.44ms]
@@ -47,6 +49,7 @@ attribution/b25f028624-postgres-test_e2e_shadow-off-cost.test.ts.log	3	1	shadow 
 attribution/summary.tsv			
 cargo-clippy-merge2.log			
 cargo-test-merge2.log			
+cargo-test-merge3.log			
 engine-swap-kill-no-DATABASE_URL.log	10	0	
 gates-05a6724a52/function-size.log			
 gates-05a6724a52/gates.tsv			
@@ -84,6 +87,18 @@ gates-3ea98c82d3/store-boundary-tests.log	281	0
 gates-3ea98c82d3/store-boundary.log			
 gates-3ea98c82d3/typecheck.log			
 gates-3ea98c82d3/verify.log			
+gates-67528366ef/function-size.log			
+gates-67528366ef/gates.tsv			
+gates-67528366ef/master-preserved.log			
+gates-67528366ef/module-size.log			
+gates-67528366ef/postgres-lanes.log			
+gates-67528366ef/raw-sql-ratchet.log			
+gates-67528366ef/regen-all.log			
+gates-67528366ef/rust-ci-evidence.log	12	0	
+gates-67528366ef/store-boundary-tests.log	281	0	
+gates-67528366ef/store-boundary.log			
+gates-67528366ef/typecheck.log			
+gates-67528366ef/verify.log			
 gates-7ae07b6f2c/function-size.log			
 gates-7ae07b6f2c/gates.tsv			
 gates-7ae07b6f2c/master-preserved.log			
@@ -108,6 +123,8 @@ gates-a0184dcbd9/store-boundary-tests.log	281	0
 gates-a0184dcbd9/store-boundary.log			
 gates-a0184dcbd9/typecheck.log			
 gates-a0184dcbd9/verify.log			
+lineage-floating-pg16/summary.tsv			
+lineage-floating-pg16/test_engine-parity_part5-lineage-closed-direct.test.ts.log	17	1	Part 5 global lineage closure [postgres] > (unnamed) [5217.10ms]
 sweep-merge1/sw1-summary.tsv			
 sweep-merge1/sw2-rerun-summary.tsv			
 sweep-merge2/summary.tsv			
@@ -136,3 +153,20 @@ sweep-merge2/test_postgres-rls-scope-inventory.test.ts.log	0	1	EO4 RLS scope inv
 sweep-merge2/test_pregate-allowlist-cache-keys.test.ts.log	55	0	
 sweep-merge2/test_rust-owner-ipc-confirming-reads.test.ts.log	17	0	
 sweep-merge2/test_rust-owner-ipc-orphans.test.ts.log	21	0	
+sweep-merge3-pinned-pg16/summary.tsv			
+sweep-merge3-pinned-pg16/test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [14257.86ms]
+sweep-merge3-pinned-pg16/test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [11361.11ms]
+sweep-merge3-pinned-pg16/test_engine-parity_caller-typed-reads.test.ts.log	8	0	
+sweep-merge3-pinned-pg16/test_engine-parity_carried-jobs-reads.test.ts.log	7	0	
+sweep-merge3-pinned-pg16/test_engine-parity_derived-link-options.test.ts.log	11	0	
+sweep-merge3-pinned-pg16/test_engine-parity_export-bytes.test.ts.log	2	0	
+sweep-merge3-pinned-pg16/test_engine-parity_import-command.test.ts.log	9	0	
+sweep-merge3-pinned-pg16/test_engine-parity_part5-lineage-closed-direct.test.ts.log	33	0	
+sweep-merge3-pinned-pg16/test_engine-parity_rank-identity-members.test.ts.log	13	0	
+sweep-merge3-pinned-pg16/test_engine-surface-coverage.test.ts.log	22	0	
+sweep-merge3-pinned-pg16/test_engine-swap-cli.test.ts.log	60	2	the swap report names each write type criterion 5 does not compare > the named loss names every page and link write that is not a pilot write, and no other [0.8
+sweep-merge3-pinned-pg16/test_engine-swap-collation-report.test.ts.log	9	0	
+sweep-merge3-pinned-pg16/test_part5-rule409-surface-absence.test.ts.log	2	0	
+sweep-merge3-pinned-pg16/test_part7-repair33-caller-bytes.test.ts.log	11	2	facts-rehome repair rechecks the candidate then invokes its typed move [1.79ms]
+sweep-merge3-pinned-pg16/test_postgres-rls-scope-inventory.test.ts.log	1	0	
+sweep-merge3-pinned-pg16/test_rust-owner-ipc-orphans.test.ts.log	21	0	

@@ -1,0 +1,5 @@
+file	resolution
+internal/docs/designs/rust-engine/status.md	generated: took part 8, then regenerated (bun run regen:all --goldens)
+src/shadow/adapter-digests.generated.ts	generated: took part 8, then regenerated (regen:all)
+test/engine-parity/coverage.tsv	generated: took part 8, then regenerated (coverage.ts --write; 1461/1653)
+test/part5-rule409-surface-absence.test.ts	hand: one expect line; kept both spreads (part 9 PART9_CARRIED_ALLOWED, part 8 RANK_IDENTITY_ALLOWED); Rust arm 2/0 on pinned pg16
