@@ -14,7 +14,7 @@ import { currentJobSignal, currentSubmissionAuthority } from '../../core/minions
 import { currentCompanyBrainSync, getCompanyBrainProfile } from '../../core/company-brain/profile.ts';
 import { endSyncDispatchRead, syncDispatchRow } from '../../core/sync-dispatch-read.ts';
 import type { BrainEngine } from '../../core/engine.ts';
-import type { OperationContext } from '../../core/ops/contract.ts';
+import { opError, type OperationContext } from '../../core/ops/contract.ts';
 import { refreshProjectionStatistics } from '../../core/search/projection-statistics.ts';
 import { withRefreshingLock, LockUnavailableError, LockStolenError, syncLockId } from '../../core/db-lock.ts';
 import { readSyncAnchor } from '../../core/sync-anchor.ts';
@@ -171,6 +171,10 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   if (managed && opts.repoPath) await assertManagedRepoPathApplicable(engine, opts);
   const plainRoot = await plainDirectorySyncRoot(engine, opts, managed);
   if (plainRoot) assertNotOwnedRoot(plainRoot, 'gbrain sync refuses the root');
+  if (plainRoot && managed && opts.rebindCheckout) {
+    throw opError('invalid_params', '--rebind-checkout applies only to managed Git checkouts; plain-directory sources have no Git history to verify checkout identity against.',
+      'Inspect gbrain sources writer status --json and use the explicit relocated-root self-transfer for a plain-directory source.');
+  }
   // #8362: a plain-directory import takes the same source lease as a Git sync (a dry run only reads, so it takes none).
   if (plainRoot && (opts.dryRun || managed)) return finish(opts.dryRun ? await performPlainDirectorySync(engine, opts, plainRoot, managed)
     : await performManagedPlainDirectorySync(engine, opts, plainRoot), true);

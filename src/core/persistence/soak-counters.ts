@@ -26,7 +26,7 @@ export const INTERVENTION_KINDS = ['sync_non_plain', 'repair_apply', 'unblock_ap
 export const CONTENT_DECISION_KINDS = ['file_drift_apply', 'file_drift_hold'] as const;
 export type SoakKind = typeof INTERVENTION_KINDS[number] | typeof CONTENT_DECISION_KINDS[number];
 /** Sync flags an operator reaches for to recover a run; a scheduler's run carries none of them. */
-export const NON_PLAIN_SYNC_FLAGS = ['--retry-failed', '--full', '--skip-failed', '--break-lock', '--force-break-lock', '--reset-checkpoint', '--no-delegate', '--acknowledge-managed'] as const;
+export const NON_PLAIN_SYNC_FLAGS = ['--retry-failed', '--full', '--skip-failed', '--break-lock', '--force-break-lock', '--reset-checkpoint', '--no-delegate', '--acknowledge-managed', '--rebind-checkout'] as const;
 /** Holds the sweep stamps per sync; the rest are counted by the next sync. */
 const SWEEP_LIMIT = 500;
 
