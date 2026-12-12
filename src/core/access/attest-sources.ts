@@ -17,7 +17,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import type { WriteAuthority } from '../persistence/model.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 import type { SqlQuery } from '../sql-query.ts';
 import { GrantError, grantFromRow, grantFromTokenRow, type ClientGrant, type GrantSources } from '../grants/model.ts';
 import { isScopeSourceConfig, normalizeSourceConfig, parseSourceConfig } from '../sources-load.ts';
@@ -216,9 +216,9 @@ async function replaceSourceConfig(db: Db, id: string, config: Record<string, un
   await db`UPDATE sources SET config = ${JSON.stringify(config)}::text::jsonb WHERE id = ${id}`;
 }
 
-/** A remote memory_recall that names no source reads no scope source: a scope is read only by naming it. */
-export async function withoutScopeSources(ctx: Pick<OperationContext, 'remote' | 'engine'>, sources: string[]): Promise<string[]> {
-  if (ctx.remote === false) return sources;
+/** A memory_recall that names no source reads no scope source for a remote caller or a `--as` preview: a scope is read only by naming it. */
+export async function withoutScopeSources(ctx: Pick<OperationContext, 'remote' | 'engine' | 'applyRemoteReadPolicy'>, sources: string[]): Promise<string[]> {
+  if (!appliesHiddenCitationPolicy(ctx)) return sources;
   const marked = await markedScopeSources(ctx.engine, sources);
   return marked.size ? sources.filter(s => !marked.has(s)) : sources;
 }

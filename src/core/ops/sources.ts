@@ -11,6 +11,7 @@ import { authTransport, opError } from './contract.ts';
 import { hostFix, hostOnlyError, paramUse } from './op-fix.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { assertSourceInCallerScope, assertSourceInCallerWriteScope, readPolicyOpts, readerSourceScope } from './context.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { resolveAuthCapabilities, resolveGrantDiagnosis } from '../harness/capabilities.ts';
 
 // --- v0.28: whoami + sources management ---
@@ -344,7 +345,7 @@ const sources_status: Operation = {
     const { readCompanyBrainSourceStatus } = await import('../company-brain/status.ts');
     const ingestion = await readCompanyBrainSourceStatus(ctx.engine, p.id as string);
     const { readAppliedWatermark } = await import('../persistence/applied-watermark.ts');
-    const watermark = await readAppliedWatermark(ctx.engine, p.id as string, { remote: ctx.remote !== false }).catch(() => null);
+    const watermark = await readAppliedWatermark(ctx.engine, p.id as string, { remote: appliesHiddenCitationPolicy(ctx) }).catch(() => null);
     return { ...status, ...(ingestion ? { ingestion } : {}), ...(watermark ? { watermark } : {}) };
   },
   cliHints: { name: 'sources_status', hidden: true },
