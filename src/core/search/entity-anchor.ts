@@ -76,14 +76,38 @@ interface EntityCandidate { id: number; slug: string; title: string; type: strin
  * ("Acme" inside "Acme Labs"). Zero or several entities: null.
  */
 export async function namedEntity(engine: BrainEngine, query: string, scope: PageReadScope): Promise<EntityCandidate | null> {
-  const params: unknown[] = [query.toLowerCase()];
+  const lowered = query.toLowerCase();
+  if (lowered.length < 3) return null;
+  const scanParams: unknown[] = [lowered];
+  let sourceFilter = '';
+  if (scope?.sourceIds?.length) {
+    scanParams.push(scope.sourceIds);
+    sourceFilter = ` AND source_id = ANY($${scanParams.length}::text[])`;
+  } else if (scope?.sourceId) {
+    scanParams.push(scope.sourceId);
+    sourceFilter = ` AND source_id = $${scanParams.length}`;
+  }
+  // Pre-scan candidate ids first so 0-match queries skip read-policy SQL and
+  // matched ids probe pages strictly via pages_pkey behind OFFSET 0.
+  const candidateIds = (await engine.executeRaw<{ id: number }>(
+    `SELECT id FROM pages WHERE title IS NOT NULL AND length(title) >= 3 AND strpos($1, lower(title)) > 0 AND deleted_at IS NULL${sourceFilter}`,
+    scanParams,
+  )).map(r => Number(r.id));
+  if (!candidateIds.length) return null;
+  const params: unknown[] = [candidateIds];
   const filter = pageReadFilter('p', scope, params, true);
-  // The title match runs first over bare rows; the read filter (page visibility subqueries) then sees only the matches.
   const rows = await engine.executeRaw<EntityCandidate>(
-    `WITH titled AS MATERIALIZED (SELECT id FROM pages WHERE title IS NOT NULL AND length(title) >= 3 AND strpos($1, lower(title)) > 0)
-     SELECT p.id, p.slug, p.title, p.type, p.source_id FROM pages p
-     WHERE p.id IN (SELECT id FROM titled) AND ${filter}
-     ORDER BY p.source_id, p.slug LIMIT 50`, params);
+    `SELECT p.id, p.slug, p.title, p.type, p.source_id
+     FROM unnest($1::int[]) AS matched_ids(id)
+     CROSS JOIN LATERAL (
+       SELECT p.id, p.slug, p.title, p.type, p.source_id
+       FROM pages p
+       WHERE p.id = matched_ids.id AND ${filter}
+       OFFSET 0
+     ) p
+     ORDER BY p.source_id, p.slug LIMIT 50`,
+    params,
+  );
   const matches = rows.filter(r => isFactEntityPage(r.slug, r.type) && isTitleMentionedInQuery(query, r.title));
   const outer = matches.filter(m => !matches.some(o => o !== m && o.title.length > m.title.length && containsTokenRun(tokenizeTitle(o.title), tokenizeTitle(m.title))));
   return outer.length === 1 ? { ...outer[0]!, id: Number(outer[0]!.id) } : null;
