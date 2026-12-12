@@ -147,6 +147,39 @@ async function countPages(engine: BrainEngine, sourceId: string): Promise<number
 
 // ── Subcommand: add ─────────────────────────────────────────
 
+/**
+ * The active source that already syncs `account` for an overlapping slice of `services` (and `overlap`, the shared
+ * services in order), or null. Two calendar sources pointing at DIFFERENT calendars never collide — one calendar per
+ * source is how secondary calendars are ingested.
+ * @internal Exported for test/engine-parity/doctor-callers-typed.test.ts.
+ */
+export async function findDuplicateGoogleSource(
+  engine: BrainEngine,
+  account: string,
+  services: readonly string[],
+  calendarId: string,
+): Promise<{ id: string; overlap: string } | null> {
+  const rows = await engine.executeRaw<{ id: string; config: unknown }>(
+    `SELECT id, config FROM sources WHERE archived IS NOT TRUE`,
+    [],
+  );
+  for (const row of rows) {
+    const c = typeof row.config === 'string' ? (JSON.parse(row.config) as Record<string, unknown>) : ((row.config ?? {}) as Record<string, unknown>);
+    if (c.kind !== 'google' || c.g_account !== account) continue;
+    const existingServices =
+      typeof c.g_services === 'string'
+        ? c.g_services.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+        : ['gmail', 'calendar', 'contacts'];
+    let overlap = services.filter((s) => existingServices.includes(s));
+    const existingCal =
+      typeof c.g_calendar_id === 'string' && c.g_calendar_id.trim() ? c.g_calendar_id.trim() : DEFAULT_CALENDAR_ID;
+    if (existingCal !== calendarId) overlap = overlap.filter((s) => s !== 'calendar');
+    if (overlap.length === 0) continue;
+    return { id: row.id, overlap: overlap.join(', ') };
+  }
+  return null;
+}
+
 async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
   const apiKind = args.includes('--kind') ? args[args.indexOf('--kind') + 1] : undefined;
   if (args[0] && (apiKind === 'meetings' || apiKind === 'slack' || apiKind === 'imessage' || apiKind === 'apple-contacts' || apiKind === 'published-works')) return (await import('./sources-add-api.ts')).runApiSourceAdd(engine, args);
@@ -320,31 +353,10 @@ async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
     // via --calendar-id, or calendar-only next to gmail-only) is the
     // supported topology, not duplication.
     try {
-      const dupRows = await engine.executeRaw<{ id: string; config: unknown }>(
-        `SELECT id, config FROM sources WHERE archived IS NOT TRUE`,
-        [],
-      );
-      let overlapNote = '';
-      const dup = dupRows.find((r) => {
-        const c = typeof r.config === 'string' ? (JSON.parse(r.config) as Record<string, unknown>) : ((r.config ?? {}) as Record<string, unknown>);
-        if (c.kind !== 'google' || c.g_account !== gAccount) return false;
-        const existingServices =
-          typeof c.g_services === 'string'
-            ? c.g_services.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
-            : ['gmail', 'calendar', 'contacts'];
-        let overlap = gServices.filter((s) => existingServices.includes(s));
-        // Two calendar sources pointing at DIFFERENT calendars never collide —
-        // one calendar per source is how secondary calendars are ingested.
-        const existingCal =
-          typeof c.g_calendar_id === 'string' && c.g_calendar_id.trim() ? c.g_calendar_id.trim() : DEFAULT_CALENDAR_ID;
-        if (existingCal !== gTuning.calendarId) overlap = overlap.filter((s) => s !== 'calendar');
-        if (overlap.length === 0) return false;
-        overlapNote = overlap.join(', ');
-        return true;
-      });
+      const dup = await findDuplicateGoogleSource(engine, gAccount!, gServices, gTuning.calendarId);
       if (dup) {
         console.error(
-          `Warning: source "${dup.id}" already syncs ${gAccount} (${overlapNote}) — a second source for the same account and services duplicates its pages and loops in federated reads.`,
+          `Warning: source "${dup.id}" already syncs ${gAccount} (${dup.overlap}) — a second source for the same account and services duplicates its pages and loops in federated reads.`,
         );
       }
     } catch { /* preflight is best-effort */ }
