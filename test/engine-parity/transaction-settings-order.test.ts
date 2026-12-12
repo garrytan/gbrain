@@ -105,4 +105,30 @@ describe('engine parity: one ordered transaction stream', () => {
     }).then(() => 'returned', () => 'dropped');
     return { inside, ended, settings: fold(await tx.readTransactionSettings([PROTOCOL])) };
   }));
+
+  // A write through the enclosing handle from inside a nested callback is a statement on the one connection, so it runs
+  // inside the open savepoint and ends with it. The Rust engines held it for the nested transaction that was waiting for
+  // it (a deadlock); the race turns that hang into an answer that differs from PGLite's.
+  parityTest('a write made through the parent handle from inside the nested callback runs inside the nested transaction and ends with it', {
+    methods: ['transaction', 'putPage', 'addTimelineEntry', 'getTimeline'],
+  }, async (engine) => {
+    await engine.putPage('notes/parent', { type: 'note', title: 'parent', compiled_truth: 'parent body', timeline: '' });
+    const run = engine.transaction(async (tx) => {
+      await tx.addTimelineEntry('notes/parent', { date: '2026-07-01', summary: 'parent' });
+      const kept = await tx.transaction(async (inner) => {
+        await tx.addTimelineEntry('notes/parent', { date: '2026-07-02', summary: 'inside kept' });
+        return (await inner.getTimeline('notes/parent')).map((e) => e.summary).sort();
+      });
+      const dropped = await tx.transaction(async () => {
+        await tx.addTimelineEntry('notes/parent', { date: '2026-07-03', summary: 'inside dropped' });
+        throw new Error('drop the savepoint');
+      }).then(() => 'returned', () => 'dropped');
+      return { kept, dropped };
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await Promise.race([run, new Promise<'hung'>((resolve) => { timer = setTimeout(() => resolve('hung'), 10_000); })]);
+    clearTimeout(timer);
+    if (outcome === 'hung') return { outcome };
+    return { outcome, timeline: (await engine.getTimeline('notes/parent')).map((e) => e.summary).sort() };
+  });
 });
