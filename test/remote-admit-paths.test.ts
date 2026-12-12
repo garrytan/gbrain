@@ -229,9 +229,12 @@ describe('the members that are admitted without being a read', () => {
   const SIDE_WRITES = new Map([
     ['bumpPageRetrievals', 'a usage stamp for page ids; a key of PAGE_ID_GUARDS (served/remote-member-policy.ts)'],
     ['insertRetrievalEvents', 'a usage stamp with the page slugs; a `member ===` branch (served/retrieval-event-policy.ts)'],
+    ['upsertSessionState', 'the delta session cursor write; a `member ===` branch binds source, client namespace and session id to the claim (served/remote-member-policy.ts sideWritePolicy, served/session-state-policy.ts)'],
+    ['ageOutSessionState', 'the delta first-wake session garbage collection; a `member ===` branch pins its one argument (served/session-state-policy.ts)'],
+    ['capSessionStatePerClient', 'the delta first-wake per-client session cap; a `member ===` branch pins its one argument (served/session-state-policy.ts)'],
   ]);
 
-  test('the side writes are exactly these two, and the server guards the argument of each', () => {
+  test('the side writes are exactly these five, and the server guards the argument of each', () => {
     expect([...routes.OWNER_IPC_REMOTE_SIDE_WRITES].sort()).toEqual([...SIDE_WRITES.keys()].sort());
     const guardFiles = ['served/remote-member-policy.ts', 'served/retrieval-event-policy.ts']
       .map(f => readFileSync(join(SRC, 'core/rust-engine', f), 'utf8'));

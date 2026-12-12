@@ -8,6 +8,9 @@
  * a remote answer records for its caller (checked in retrieval-event-policy.ts: the call's claim, the pages it may read,
  * no other client's answer id).
  *
+ * A stateful remote delta's session cursor (`readDeltaSessionRow`, `upsertSessionState` and the two session GC members) is bound
+ * to the caller's own source and session namespace (session-state-policy.ts).
+ *
  * The stamp feeds ranking and sampling (search stale-bias, brainstorm sampling, volunteered context), so a forged stamp
  * could move what other callers see. The brain server therefore stamps only page ids the caller may read: it resolves each
  * id to its page and checks it against the caller's read scope: its page must be in the source grant of the call's member claim
@@ -65,6 +68,7 @@ import { inNonOwnerMemberSession } from '../store-members/private-provenance.ts'
 import { requestSignal, throwIfRequestAborted } from '../../request-signal.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { retrievalEventPolicy } from './retrieval-event-policy.ts';
+import { sessionStatePolicy } from './session-state-policy.ts';
 import { nextReadablePage } from './remote-scan-guard.ts';
 import { grantedSources, pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
 import { remoteFactIdGuard } from './remote-fact-guard.ts';
@@ -174,8 +178,19 @@ function guardedCall(engine: object, member: string, method: Member, route: Call
   return remoteTrustFloorGate(member, registry ?? scoped, isRemoteCaller);
 }
 
+/** The checks of a member a remote caller reaches for its own rows: its retrieval event, or its delta session cursor (session-state-policy.ts). */
+function sideWritePolicy(engine: object, member: string, plain: Member, isRemote: () => boolean): Member | undefined {
+  if (member === 'insertRetrievalEvents') return retrievalEventPolicy(engine, plain, isRemote);
+  if (member === 'upsertSessionState') return sessionStatePolicy(member, plain, isRemote);
+  if (member === 'ageOutSessionState') return sessionStatePolicy(member, plain, isRemote);
+  if (member === 'capSessionStatePerClient') return sessionStatePolicy(member, plain, isRemote);
+  if (member === 'readDeltaSessionRow') return sessionStatePolicy(member, plain, isRemote);
+  return undefined;
+}
+
 function guardedMember(engine: object, member: string, plain: Member, route: CallRoute): Member | undefined {
-  if (member === 'insertRetrievalEvents') return retrievalEventPolicy(engine, plain, isRemoteCaller);
+  const sideWrite = sideWritePolicy(engine, member, plain, isRemoteCaller);
+  if (sideWrite) return sideWrite;
   // The page policy, whatever transaction carries the read and whatever flag the client sent (see the header).
   if (member === 'readPageSnapshot') {
     const read = plain;

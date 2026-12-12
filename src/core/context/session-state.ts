@@ -307,6 +307,8 @@ export async function appendCheckpointManifest(
  * caller minting session ids (red-team F3: authed ≠ trusted; a read token
  * could otherwise create unbounded rows inside the 7-day age window). */
 export const MAX_ROWS_PER_CLIENT = 1000;
+/** Session rows last written more than this many days ago are deleted by the opportunistic GC (the served brain server runs a remote caller's GC with exactly this age). */
+export const GC_AGE_DAYS = 7;
 
 /**
  * Age out stale session rows (default 7 days) AND evict the oldest rows past
@@ -318,7 +320,7 @@ export const MAX_ROWS_PER_CLIENT = 1000;
  */
 export async function gcSessionContextState(
   engine: BrainEngine,
-  olderThanDays = 7,
+  olderThanDays = GC_AGE_DAYS,
   maxRowsPerClient = MAX_ROWS_PER_CLIENT,
 ): Promise<void> {
   try {

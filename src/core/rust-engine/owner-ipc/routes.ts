@@ -150,6 +150,9 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   // learned feedback weight (search/feedback-boost.ts) when feedback is on. The server serves it only when every id names a
   // page the caller may read (served/remote-member-policy.ts PAGE_ID_GUARDS).
   'readPageFeedbackWeights',
+  // served-remote-delta-session: a stateful remote delta reads its own session cursor row. The server serves it only for the caller's
+  // own source and session namespace (served/session-state-policy.ts).
+  'readDeltaSessionRow',
   // S4 (retrieval), served-remote-resolve: a remote query, search, recall, traverse_graph and memory_recall resolve a named entity
   // (title, bare-name prefix family, same-name siblings, a meeting's title seed, a chain anchor, the entity anchor's titles),
   // ask which sources the caller cannot read, and read their source configs.
@@ -325,10 +328,18 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
  * the retrieval event a remote answer records for its caller (feedback/record.ts, via `insertRetrievalEvents`). The brain
  * server stamps only page ids the caller may read and refuses the call otherwise, and stores an event only for the client
  * its call frame claims, only for pages and links the caller may read, and never over another client's answer id
- * (served/remote-member-policy.ts; the claim is member-claim.ts). Neither is a read: both stay out of
- * OWNER_IPC_REMOTE_READS, and test/rust-owner-ipc-remote.test.ts pins this list to exactly these two members.
+ * (served/remote-member-policy.ts; the claim is member-claim.ts). A stateful remote delta also writes its own session
+ * cursor (`upsertSessionState`) and runs the session GC a first wake runs (`ageOutSessionState`, `capSessionStatePerClient`):
+ * the server writes only the caller's own source and session namespace, and the GC only with delta's own arguments
+ * (served/session-state-policy.ts). None is a read: all stay out of OWNER_IPC_REMOTE_READS, and
+ * test/rust-owner-ipc-remote.test.ts pins this list to exactly these members.
  */
-export const OWNER_IPC_REMOTE_SIDE_WRITES: ReadonlySet<string> = new Set(['bumpPageRetrievals', 'insertRetrievalEvents']);
+export const OWNER_IPC_REMOTE_SIDE_WRITES: ReadonlySet<string> = new Set([
+  'bumpPageRetrievals', 'insertRetrievalEvents',
+  // A stateful remote delta keeps its session cursor: it writes the cursor row and runs the session GC a first wake runs. The brain
+  // server binds each to the caller's own source and session namespace (served/session-state-policy.ts).
+  'upsertSessionState', 'ageOutSessionState', 'capSessionStatePerClient',
+]);
 
 /**
  * Members a remote caller may send only on a transaction it holds (the served wire's `txn`), never outside one: each
