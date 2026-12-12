@@ -8,6 +8,7 @@
 # Never raise a ceiling or a count or add a row; the check fails any commit that does, except the one scope-change commit.
 # ceiling: 749
 # ceiling-ops: 184
+# scope-change: 3491526282f94143d00e83f36f03e5e3cd494634
 src/cli/as-preview.ts	<module>	1	COMMENT	every counted read is in a comment: or access.members_read_lineage, and the owner's audience members; GBRA-108 design 1: a labelled-only member's 
 src/cli/enforced-member-classes.ts	EnforcedClass	1	COMMENT	every counted read is in a comment: - write: write-checked. A trusted local write (ctx.remote false, landing exactly where and as visible as it la
 src/cli/search-timings.ts	cliSearchTimings	1	TRANSPORT	out.remote is a recorded timing phase, not caller trust; computes CLI accounting without selecting stored data.
