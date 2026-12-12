@@ -719,17 +719,9 @@
     },
     {
       "handlers": [
-        "methodNotAllowed"
+        "<inline>"
       ],
       "method": "get",
-      "path": "/mcp",
-      "when": []
-    },
-    {
-      "handlers": [
-        "methodNotAllowed"
-      ],
-      "method": "delete",
       "path": "/mcp",
       "when": []
     },

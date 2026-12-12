@@ -353,7 +353,7 @@ describe('GST-6450 PR 1: dual-era HTTP, CORS, streaming 413, subscriptions/liste
     });
   }
 
-  test('HTTP /mcp serves both 2025-11-25 and 2026-07-28 with dynamic instructions, concurrent principal isolation, and 405 on GET/DELETE', async () => {
+  test('HTTP /mcp serves both 2025-11-25 and 2026-07-28 with dynamic instructions, concurrent principal isolation, and 405 on GET', async () => {
     const srv = await startApp();
     try {
       const readToken = await legacyToken(engine, ['read']);
@@ -443,11 +443,13 @@ describe('GST-6450 PR 1: dual-era HTTP, CORS, streaming 413, subscriptions/liste
         expect(names.includes('put_page')).toBe(r.isWrite);
       }
 
-      // GET and DELETE stay 405
+      // GET stays 405 with Allow: POST, DELETE (v0.36.1.x #1076)
       const getRes = await fetch(srv.mcpUrl, { method: 'GET', headers: { Authorization: `Bearer ${readToken}` } });
       expect(getRes.status).toBe(405);
-      const delRes = await fetch(srv.mcpUrl, { method: 'DELETE', headers: { Authorization: `Bearer ${readToken}` } });
-      expect(delRes.status).toBe(405);
+      expect(getRes.headers.get('Allow')).toBe('POST, DELETE');
+      const getBody = await getRes.json() as { jsonrpc?: string; error?: { code?: number } };
+      expect(getBody.jsonrpc).toBe('2.0');
+      expect(getBody.error?.code).toBe(-32000);
     } finally {
       await srv.close();
     }

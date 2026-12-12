@@ -833,16 +833,9 @@
         },
         {
           "handlers": [
-            "methodNotAllowed#7"
+            "<anonymous>"
           ],
           "method": "get",
-          "path": "/mcp"
-        },
-        {
-          "handlers": [
-            "methodNotAllowed#7"
-          ],
-          "method": "delete",
           "path": "/mcp"
         },
         {
@@ -1750,16 +1743,9 @@
         },
         {
           "handlers": [
-            "methodNotAllowed#7"
+            "<anonymous>"
           ],
           "method": "get",
-          "path": "/mcp"
-        },
-        {
-          "handlers": [
-            "methodNotAllowed#7"
-          ],
-          "method": "delete",
           "path": "/mcp"
         },
         {

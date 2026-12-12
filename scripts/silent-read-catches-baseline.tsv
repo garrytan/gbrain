@@ -485,7 +485,7 @@ src/commands/serve-http-mcp.ts#callMcpTool	capability_refusal_swallowed	1	seen o
 src/commands/serve-http-mcp.ts#callMcpTool	catch_empty	1
 src/commands/serve-http-mcp.ts#listMcpTools	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#listMcpTools	catch_empty	1
-src/commands/serve-http-mcp.ts#mountMcp<anon@3>	promise_catch_empty	1
+src/commands/serve-http-mcp.ts#mountMcp<anon@4>	promise_catch_empty	1
 src/commands/serve-http-mcp.ts#recordMcpToolResult	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#recordMcpToolResult	catch_empty	2
 src/commands/serve-http-mcp.ts#rejectInsufficientMcpScope	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
