@@ -23,6 +23,8 @@ import { createHash } from 'crypto';
 
 import { gbrainPath, loadConfig } from '../core/config.ts';
 import { configureGateway, getChatFallbackChain, getChatModel, isAvailable } from '../core/ai/gateway.ts';
+import { getGatewayModelSource } from '../core/ai/gateway-model-sources.ts';
+import { latestOpenAIFrontierAstra } from '../core/ai/openai-latest.ts';
 import { getRecipe } from '../core/ai/recipes/index.ts';
 import { PROVIDER_TIER_DEFAULTS } from '../core/model-config.ts';
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
@@ -355,8 +357,11 @@ export function substituteUnavailableDefaultSlots(
       if (fam) availableFamilies.add(fam);
     }
   }
+  const discoveredOpenAIFrontier = latestOpenAIFrontierAstra();
   for (const entry of PROVIDER_TIER_DEFAULTS) {
-    const deep = entry.provider === 'openai' ? CROSS_MODAL_OPENAI_FRONTIER_MODEL : entry.tiers('deep');
+    const deep = entry.provider === 'openai'
+      ? (discoveredOpenAIFrontier === null ? entry.tiers('deep') : (discoveredOpenAIFrontier ?? CROSS_MODAL_OPENAI_FRONTIER_MODEL))
+      : entry.tiers('deep');
     if (isAvailable('chat', deep)) {
       providerDeepDefaults.push(deep);
       const fam = providerFamily(deep);
@@ -366,12 +371,21 @@ export function substituteUnavailableDefaultSlots(
     if (isAvailable('chat', reasoning)) providerReasoningDefaults.push(reasoning);
   }
   const hasMultiKeyedProviders = availableFamilies.size >= 2;
+  const chatIsImplicitTierDefault = getGatewayModelSource('chat', fallback)?.source === 'tier_default';
 
   const pickSubstitute = (): { model: string; viaConfigured: boolean } => {
     // 1. Prefer an available model from a provider family not yet on the panel
     //    so multi-provider installs (e.g. OpenAI + Anthropic) keep distinct
     //    judges instead of duplicating the configured chat model across slots.
-    for (const candidate of [fallback!, ...fallbackChain, ...providerDeepDefaults]) {
+    //    When the gateway chat model is an implicit tier_default (not a user
+    //    pin), prefer the provider's frontier substitute before falling back to
+    //    the implicit chat default so unpinned multi-provider installs (e.g.
+    //    Google + OpenAI + DeepSeek) select Astra over Sol.
+    const unrepresentedCandidates =
+      hasMultiKeyedProviders && chatIsImplicitTierDefault
+        ? [...fallbackChain, ...providerDeepDefaults, fallback!]
+        : [fallback!, ...fallbackChain, ...providerDeepDefaults];
+    for (const candidate of unrepresentedCandidates) {
       const p = providerFamily(candidate);
       if (p && !usedProviders.has(p) && !usedModelKeys.has(canonicalModelKey(candidate))) {
         return { model: candidate, viaConfigured: candidate === fallback };

@@ -30,7 +30,7 @@ import { mkdirSync, appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isoWeekFilename, resolveAuditDir } from '../audit-week-file.ts';
 import { estimateMaxCostUsd, ANTHROPIC_PRICING } from '../anthropic-pricing.ts';
-import { canonicalLookup, type ModelPricing } from '../model-pricing.ts';
+import { canonicalLookup, priceAtPromptSize, type ModelPricing } from '../model-pricing.ts';
 import type { BrainEngine } from '../engine.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { overrideFor, type PricingOverrides } from '../budget/reservation-cost.ts';
@@ -152,7 +152,8 @@ export class BudgetMeter {
       return Number.isFinite(cost) ? cost : null;
     }
     if (LOCAL_MODEL_PROVIDERS.has(splitProviderModelId(estimate.modelId).provider ?? '')) return 0;
-    const p = canonicalLookup(estimate.modelId);
+    const rawPricing = canonicalLookup(estimate.modelId);
+    const p = rawPricing ? priceAtPromptSize(rawPricing, estimate.estimatedInputTokens) : undefined;
     const raw = p
       ? (estimate.estimatedInputTokens / 1_000_000) * p.input +
         (estimate.maxOutputTokens      / 1_000_000) * p.output

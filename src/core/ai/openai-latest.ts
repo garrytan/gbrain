@@ -63,6 +63,12 @@ interface ModelCacheFile {
   version: 1;
   openai?: {
     tiers: OpenAITierPick;
+    /**
+     * Frontier Astra model confirmed on the account's /v1/models list, or null
+     * when discovery succeeded without listing it. Undefined in older cache
+     * files or before discovery runs.
+     */
+    frontier_astra?: string | null;
     fetched_at: string;
     /** Newest family seen on the account with NO canonical pricing row (informational). */
     newest_unpriced?: string;
@@ -244,6 +250,20 @@ export function latestOpenAITiers(tier?: ModelTier): OpenAITierPick | string | n
   return tier ? cached[tier] : cached;
 }
 
+/**
+ * Sync read of discovered OpenAI frontier Astra availability:
+ * - undefined when discovery has not recorded frontier_astra yet (fresh/offline/legacy cache)
+ * - 'openai:gpt-6.3-astra' when discovery saw gpt-6.3-astra on the account and it is priced
+ * - null when discovery succeeded on this account without listing gpt-6.3-astra
+ */
+export function latestOpenAIFrontierAstra(): string | null | undefined {
+  const openaiCache = readCacheFile()?.openai;
+  if (!openaiCache || !('frontier_astra' in openaiCache)) return undefined;
+  const val = openaiCache.frontier_astra;
+  if (val === null) return null;
+  return typeof val === 'string' && canonicalLookup(val) !== undefined ? val : null;
+}
+
 /* ── refresh (async, throttled, fail-open) ────────────────────────────────── */
 
 let _refreshInFlight: Promise<void> | null = null;
@@ -390,10 +410,14 @@ export async function refreshLatestOpenAIModels(opts: RefreshOpts = {}): Promise
         stampAttempt(fp);
         return;
       }
+      const frontierAstra = ids.includes('gpt-6.3-astra') && canonicalLookup('openai:gpt-6.3-astra') !== undefined
+        ? 'openai:gpt-6.3-astra'
+        : null;
       writeCacheFile({
         version: 1,
         openai: {
           tiers,
+          frontier_astra: frontierAstra,
           fetched_at: new Date().toISOString(),
           fingerprint: fp,
           ...(newestUnpriced ? { newest_unpriced: newestUnpriced } : {}),

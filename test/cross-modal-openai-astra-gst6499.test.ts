@@ -1,9 +1,9 @@
 /**
  * GST-6499 (R160 / GST-6480): Resolve openai:gpt-6.3-astra for new OpenAI
  * frontier cross-modal judge selections and register verified $8/$40/$0.40
- * canonical pricing across colon, slash, and bare forms without changing
- * non-OpenAI seats, explicit pins, historical prices, or regular builder/tier
- * defaults.
+ * short-context (<=272K) and $16/$60/$0.80 long-context (>272K) canonical
+ * pricing across colon, slash, and bare forms without changing non-OpenAI
+ * seats, explicit pins, historical prices, or regular builder/tier defaults.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,6 +24,7 @@ import {
   __setChatTransportForTests,
   configureGateway,
   isAvailable,
+  reconfigureGatewayWithEngine,
   resetGateway,
   thinkingOffOutputCap,
 } from '../src/core/ai/gateway.ts';
@@ -31,11 +32,21 @@ import { openai, openaiModelSupportsPromptCache } from '../src/core/ai/recipes/o
 import { resolveChatContextTokens, resolveRecipe } from '../src/core/ai/model-resolver.ts';
 import { getProviderCapabilities } from '../src/core/ai/capabilities.ts';
 import { thinkingOffControl } from '../src/core/ai/thinking-off.ts';
-import { rankOpenAIChatModels } from '../src/core/ai/openai-latest.ts';
+import {
+  _resetOpenAILatestForTests,
+  latestOpenAIFrontierAstra,
+  rankOpenAIChatModels,
+  refreshLatestOpenAIModels,
+} from '../src/core/ai/openai-latest.ts';
 import { estimateChatCostUsd } from '../src/core/ai/chat-usage.ts';
 import { BudgetMeter, _resetBudgetMeterWarningsForTest } from '../src/core/cycle/budget-meter.ts';
 import { BudgetTracker, _resetBudgetTrackerWarningsForTest } from '../src/core/budget/budget-tracker.ts';
-import { CANONICAL_PRICING, CANONICAL_PRICING_VERSION, canonicalLookup } from '../src/core/model-pricing.ts';
+import {
+  CANONICAL_PRICING,
+  CANONICAL_PRICING_VERSION,
+  canonicalLookup,
+  priceAtPromptSize,
+} from '../src/core/model-pricing.ts';
 import { DEFAULT_ALIASES, openaiStaticTierFallback } from '../src/core/model-config.ts';
 import { getPricing as takesQualityPricing } from '../src/core/takes-quality-eval/pricing.ts';
 import { maxOutputTokensFor } from '../src/core/think/index.ts';
@@ -49,11 +60,23 @@ const THREE_PROVIDER_ENV = {
   OPENAI_API_KEY: 'stub-key',
 };
 
+function fetchModelsReturning(ids: string[]): typeof fetch {
+  return (async () =>
+    new Response(JSON.stringify({ data: ids.map(id => ({ id })) }), { status: 200 })
+  ) as unknown as typeof fetch;
+}
+
 describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
   let tmpDir: string;
+  let homeDir: string;
+  let savedHome: string | undefined;
 
   beforeEach(() => {
     tmpDir = mkdtempSync(join(tmpdir(), 'gbrain-gst6499-'));
+    homeDir = emptyHome();
+    savedHome = process.env.GBRAIN_HOME;
+    process.env.GBRAIN_HOME = homeDir;
+    _resetOpenAILatestForTests();
     _resetBudgetMeterWarningsForTest();
     _resetBudgetTrackerWarningsForTest();
   });
@@ -61,6 +84,10 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
   afterEach(() => {
     __setChatTransportForTests(null);
     resetGateway();
+    _resetOpenAILatestForTests();
+    if (savedHome === undefined) delete process.env.GBRAIN_HOME;
+    else process.env.GBRAIN_HOME = savedHome;
+    rmSync(homeDir, { recursive: true, force: true });
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -120,8 +147,80 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
     ]);
   });
 
+  test('unpinned Google+OpenAI+DeepSeek after reconfigureGatewayWithEngine prefers Astra over implicit tier_default Sol', async () => {
+    const stubEngine = {
+      async getAllConfig(): Promise<Record<string, string>> { return {}; },
+      async getConfig(): Promise<string | null> { return null; },
+    };
+    const env = {
+      GOOGLE_GENERATIVE_AI_API_KEY: 'stub-key',
+      OPENAI_API_KEY: 'stub-key',
+      DEEPSEEK_API_KEY: 'stub-key',
+    };
+    await withEnv(
+      {
+        GBRAIN_HOME: homeDir,
+        GBRAIN_MODEL: undefined,
+        GBRAIN_CHAT_MODEL: undefined,
+        ANTHROPIC_API_KEY: undefined,
+        ...env,
+      },
+      async () => {
+        configureGateway({ env });
+        const reconfigured = await reconfigureGatewayWithEngine(stubEngine as never);
+        // Regular chat tier_default stays on Sol, while cross-modal slot B picks Astra.
+        expect(reconfigured.chat_model).toBe('openai:gpt-6.2-sol');
+        const lines: string[] = [];
+        const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT, line => lines.push(line));
+        expect(out).toEqual([
+          { id: 'A', model: 'google:gemini-4-neon' },
+          { id: 'B', model: 'openai:gpt-6.3-astra' },
+          { id: 'C', model: 'deepseek:deepseek-v4-pro' },
+        ]);
+        expect(lines).toEqual([
+          '[eval cross-modal] slot B default anthropic:claude-opus-5-5 has no usable provider here; ' +
+            'using available provider model openai:gpt-6.3-astra instead (#4636).\n',
+        ]);
+      },
+    );
+  });
+
+  test('account model discovery falls back to Sol when /v1/models omits gpt-6.3-astra, and picks Astra when present', async () => {
+    await withEnv({ GBRAIN_HOME: homeDir, GBRAIN_MODEL_DISCOVERY: undefined }, async () => {
+      // Sol-only endpoint: discovery succeeds without gpt-6.3-astra -> fall back to discovered deep tier.
+      await refreshLatestOpenAIModels({
+        env: { OPENAI_API_KEY: 'stub-key' },
+        fetchImpl: fetchModelsReturning(['gpt-6.2-sol', 'gpt-6-luna']),
+        force: true,
+      });
+      expect(latestOpenAIFrontierAstra()).toBeNull();
+
+      configureGateway({ env: THREE_PROVIDER_ENV });
+      const solOnly = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+      expect(solOnly).toEqual([
+        { id: 'A', model: 'google:gemini-4-neon' },
+        { id: 'B', model: 'anthropic:claude-opus-5-5' },
+        { id: 'C', model: 'openai:gpt-6.2-sol' },
+      ]);
+
+      // Account exposes gpt-6.3-astra -> discovery records Astra and cross-modal selects it.
+      await refreshLatestOpenAIModels({
+        env: { OPENAI_API_KEY: 'stub-key' },
+        fetchImpl: fetchModelsReturning(['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna']),
+        force: true,
+      });
+      expect(latestOpenAIFrontierAstra()).toBe('openai:gpt-6.3-astra');
+
+      const withAstra = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+      expect(withAstra).toEqual([
+        { id: 'A', model: 'google:gemini-4-neon' },
+        { id: 'B', model: 'anthropic:claude-opus-5-5' },
+        { id: 'C', model: 'openai:gpt-6.3-astra' },
+      ]);
+    });
+  });
+
   test('offline CLI single-task and batch cross-modal runs route slot C to openai:gpt-6.3-astra with priced cost banner', async () => {
-    const home = emptyHome();
     const outputPath = join(tmpDir, 'candidate.md');
     writeFileSync(outputPath, 'Synthetic candidate response for widget-co.\n');
     const judgedSingle: SlotConfig[][] = [];
@@ -134,7 +233,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
     try {
       const exitSingle = await withEnv(
         {
-          GBRAIN_HOME: home,
+          GBRAIN_HOME: homeDir,
           GOOGLE_GENERATIVE_AI_API_KEY: THREE_PROVIDER_ENV.GOOGLE_GENERATIVE_AI_API_KEY,
           ANTHROPIC_API_KEY: THREE_PROVIDER_ENV.ANTHROPIC_API_KEY,
           OPENAI_API_KEY: THREE_PROVIDER_ENV.OPENAI_API_KEY,
@@ -158,7 +257,6 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       expect(exitSingle).toBe(0);
     } finally {
       spy.mockRestore();
-      rmSync(home, { recursive: true, force: true });
     }
 
     expect(judgedSingle).toEqual([[
@@ -199,7 +297,6 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
 
   test('gbrain models --json nightly probe reports openai:gpt-6.3-astra for slot C on a three-provider gateway', async () => {
     configureGateway({ env: THREE_PROVIDER_ENV });
-    const home = emptyHome();
     let stdout = '';
     const spy = spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
       stdout += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString();
@@ -210,10 +307,9 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       async getPage(): Promise<{ source_id: string }> { return { source_id: 'default' }; },
     };
     try {
-      await withEnv({ GBRAIN_HOME: home, GBRAIN_MODEL: undefined }, () => runModels(stubEngine as never, ['--json']));
+      await withEnv({ GBRAIN_HOME: homeDir, GBRAIN_MODEL: undefined }, () => runModels(stubEngine as never, ['--json']));
     } finally {
       spy.mockRestore();
-      rmSync(home, { recursive: true, force: true });
     }
     const report = JSON.parse(stdout);
     expect(report.nightly_probe.slots).toEqual([
@@ -261,9 +357,20 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
     expect(isAvailable('chat', 'openai/gpt-6.3-astra')).toBe(false);
   });
 
-  test('canonical pricing and all adjacent estimators price gpt-6.3-astra at $8/$40/$0.40 across colon, slash, and bare forms', () => {
+  test('canonical pricing and all adjacent estimators price gpt-6.3-astra across <=272K short and >272K long-context tiers and fail closed on measured cache writes', () => {
     expect(CANONICAL_PRICING_VERSION).toBe('2026-12-11.v1');
-    expect(CANONICAL_PRICING['openai:gpt-6.3-astra']).toEqual({ input: 8.00, output: 40.00, cache_read: 0.40 });
+    const expectedRow = {
+      input: 8.00,
+      output: 40.00,
+      cache_read: 0.40,
+      long_prompt: {
+        threshold_tokens: 272_000,
+        input: 16.00,
+        output: 60.00,
+        cache_read: 0.80,
+      },
+    };
+    expect(CANONICAL_PRICING['openai:gpt-6.3-astra']).toEqual(expectedRow);
 
     for (const id of [
       'openai:gpt-6.3-astra',
@@ -273,8 +380,12 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       'OPENAI/GPT-6.3-ASTRA',
       'GPT-6.3-ASTRA',
     ]) {
-      expect(canonicalLookup(id), `canonicalLookup(${id})`).toEqual({ input: 8.00, output: 40.00, cache_read: 0.40 });
+      expect(canonicalLookup(id), `canonicalLookup(${id})`).toEqual(expectedRow);
     }
+
+    // Exact 272K boundary: <=272K stays short-context ($8/$40/$0.40); 272,001 switches to long-context ($16/$60/$0.80).
+    expect(priceAtPromptSize(expectedRow, 272_000)).toEqual({ input: 8.00, output: 40.00, cache_read: 0.40 });
+    expect(priceAtPromptSize(expectedRow, 272_001)).toEqual({ input: 16.00, output: 60.00, cache_read: 0.80 });
 
     for (const bad of [
       'openrouter:openai/gpt-6.3-astra',
@@ -313,19 +424,24 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       const meter = new BudgetMeter({ budgetUsd: 50, phase: 'standing_questions', auditPath: join(tmpDir, 'meter.jsonl') });
       const tracker = new BudgetTracker({ label: 'gst6499', maxCostUsd: 50, auditPath: join(tmpDir, 'tracker.jsonl') });
       for (const id of ['openai:gpt-6.3-astra', 'openai/gpt-6.3-astra', 'gpt-6.3-astra']) {
+        // Short-context (<=272K total prompt tokens): 100K uncached + 100K cached + 20K output = $0.80 + $0.04 + $0.80 = $1.64
         expect(
-          estimateChatCostUsd(id, { input_tokens: 500_000, output_tokens: 100_000, cache_read_tokens: 1_000_000 }),
-        ).toBeCloseTo(4.00 + 4.00 + 0.40, 10);
+          estimateChatCostUsd(id, { input_tokens: 100_000, output_tokens: 20_000, cache_read_tokens: 100_000 }),
+        ).toBeCloseTo(0.80 + 0.80 + 0.04, 10);
+        // Long-context (>272K total prompt tokens): 500K uncached + 4K output = $8.00 + $0.24 = $8.24
+        expect(
+          estimateChatCostUsd(id, { input_tokens: 500_000, output_tokens: 4_000, cache_read_tokens: 0 }),
+        ).toBeCloseTo(8.24, 10);
 
-        const check = meter.check({
+        const shortCheck = meter.check({
           modelId: id,
           estimatedInputTokens: 100_000,
           maxOutputTokens: 20_000,
-          label: `check:${id}`,
+          label: `short:${id}`,
         });
-        expect(check.allowed).toBe(true);
-        expect(check.unpriced).toBeFalsy();
-        expect(check.estimatedCostUsd).toBeCloseTo(0.80 + 0.80, 10);
+        expect(shortCheck.allowed).toBe(true);
+        expect(shortCheck.unpriced).toBeFalsy();
+        expect(shortCheck.estimatedCostUsd).toBeCloseTo(0.80 + 0.80, 10);
 
         expect(() =>
           tracker.reserve({
@@ -340,6 +456,28 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
         expect(takesQualityPricing(id)).toEqual({ input_per_1m: 8.00, output_per_1m: 40.00 });
       }
       expect(meter.unpricedSubmits).toBe(0);
+
+      // Long-context cap enforcement: 500K input + 4K output = $8.24 must be refused by a $5 cap (not priced at $4.16).
+      const tightMeter = new BudgetMeter({ budgetUsd: 5, phase: 'standing_questions', auditPath: join(tmpDir, 'tight-meter.jsonl') });
+      const longCheck = tightMeter.check({
+        modelId: 'openai:gpt-6.3-astra',
+        estimatedInputTokens: 500_000,
+        maxOutputTokens: 4_000,
+        label: 'long-cap',
+      });
+      expect(longCheck.allowed).toBe(false);
+      expect(longCheck.estimatedCostUsd).toBeCloseTo(8.24, 10);
+
+      const tightTracker = new BudgetTracker({ label: 'gst6499-long', maxCostUsd: 5, auditPath: join(tmpDir, 'tight-tracker.jsonl') });
+      expect(() =>
+        tightTracker.reserve({
+          modelId: 'openai:gpt-6.3-astra',
+          kind: 'chat',
+          estimatedInputTokens: 500_000,
+          maxOutputTokens: 4_000,
+          label: 'long-cap',
+        }),
+      ).toThrow();
     } finally {
       spy.mockRestore();
     }
@@ -351,20 +489,50 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       { provider: '', model: 'openai/gpt-6.3-astra' },
       { provider: '', model: 'gpt-6.3-astra' },
     ]) {
-      const priced = priceUsageEvent({
+      // Short context (exactly 272,000 prompt tokens = 200K input + 72K cached) stays at $8/$40/$0.40.
+      const shortPriced = priceUsageEvent({
         ...ev,
-        input_tokens: 1_000_000,
-        output_tokens: 500_000,
-        cache_read_tokens: 2_000_000,
+        input_tokens: 200_000,
+        output_tokens: 10_000,
+        cache_read_tokens: 72_000,
         cache_write_tokens: 0,
       });
-      expect(priced.pricing_version).toBe('2026-12-11.v1');
-      expect(priced.pricing_status).toBe('priced');
-      expect(priced.input_cost_usd).toBeCloseTo(8.0, 10);
-      expect(priced.output_cost_usd).toBeCloseTo(20.0, 10);
-      expect(priced.cache_read_cost_usd).toBeCloseTo(0.8, 10);
-      expect(priced.cost_usd).toBeCloseTo(28.8, 10);
+      expect(shortPriced.pricing_version).toBe('2026-12-11.v1');
+      expect(shortPriced.pricing_status).toBe('priced');
+      expect(shortPriced.input_cost_usd).toBeCloseTo(1.6, 10);
+      expect(shortPriced.output_cost_usd).toBeCloseTo(0.4, 10);
+      expect(shortPriced.cache_read_cost_usd).toBeCloseTo(0.0288, 10);
+      expect(shortPriced.cost_usd).toBeCloseTo(2.0288, 10);
+
+      // Long context (500K input + 100K cached = 600K > 272K) switches to $16/$60/$0.80.
+      const longPriced = priceUsageEvent({
+        ...ev,
+        input_tokens: 500_000,
+        output_tokens: 4_000,
+        cache_read_tokens: 100_000,
+        cache_write_tokens: 0,
+      });
+      expect(longPriced.pricing_version).toBe('2026-12-11.v1');
+      expect(longPriced.pricing_status).toBe('priced');
+      expect(longPriced.input_cost_usd).toBeCloseTo(8.0, 10);
+      expect(longPriced.output_cost_usd).toBeCloseTo(0.24, 10);
+      expect(longPriced.cache_read_cost_usd).toBeCloseTo(0.08, 10);
+      expect(longPriced.cost_usd).toBeCloseTo(8.32, 10);
     }
+
+    // Fail closed when measured cache_write_tokens > 0 arrive without a canonical cache_write rate (30m $10 vs 12h $20 ambiguity).
+    const writeAmbiguous = priceUsageEvent({
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_read_tokens: 0,
+      cache_write_tokens: 10_000,
+    });
+    expect(writeAmbiguous.pricing_version).toBe('2026-12-11.v1');
+    expect(writeAmbiguous.pricing_status).toBe('unknown');
+    expect(writeAmbiguous.rates_per_mtok).toBeNull();
+    expect(writeAmbiguous.cost_usd).toBeNull();
   });
 
   test('preserves historical pricing, non-OpenAI defaults, explicit pins, configured chat fallbacks, and regular OpenAI tier/builder defaults', () => {
