@@ -105,6 +105,9 @@ parityTest('purge carrier visibility stays closed for an owner caller on an owne
   expect(rows).toMatchObject([{ slug: 'notes/carrier', visible: false, compiled_truth: 'version body' }]);
   return rows.map(row => ({ slug: row.slug, visible: row.visible, compiled_truth: row.compiled_truth }));
 });
+// The cases named "future v353 schema" below swap the v353 function into the SQL arms: a compatibility check for the schema this tree
+// does not have yet. The case named "unchanged v350 schema" is the pair this tree runs today (real v350 function on en_US Postgres,
+// no swap; a Rust store bound to the seed's en-us-v1 fold).
 // A claim's pre-v353 fingerprint (`legacyClaims` of a purge). v353 (donor/trunk) changes `gbrain_fact_fingerprint` to fold whitespace
 // by an explicit class (U+0085 a space, U+1680 not) instead of the locale's `[[:space:]]`; events recorded before it carry the
 // locale fold's hash ("v2", factFingerprintV2Sql), which on en_US.utf8 differs from the current one for a U+0085 or U+1680 claim.
@@ -134,7 +137,7 @@ async function claimFingerprints(engine: BrainEngine, backend: string): Promise<
   const rows = await engine.executeRaw<{ v2: string }>(`SELECT ${factFingerprintV2Sql('t.c')} AS v2 FROM unnest($1::text[]) WITH ORDINALITY AS t(c, i) ORDER BY t.i`, [LEGACY_CLAIMS]);
   return { current, legacy: rows.map(r => r.v2) };
 }
-parityTest('belief purge reaches events recorded under a purged claim\'s legacy fingerprint', {
+parityTest('future v353 schema: belief purge reaches events recorded under a purged claim\'s legacy fingerprint', {
   methods: ['computeFactFingerprints', 'listBeliefCarrierEvents', 'rewriteBeliefEventFields', 'rechainBeliefPriorHash',
     'redactPurgedBeliefKeys', 'readBeliefEventValue'],
 }, (engine, backend) => withV353Fingerprint(engine, backend, async () => {
@@ -188,7 +191,7 @@ async function served<T>(backend: string, run: () => Promise<T>): Promise<T> {
     throw error;
   }
 }
-parityTest('legacy claim fingerprints name each claim an event recorded under its pre-v353 fingerprint, in input order', {
+parityTest('future v353 schema: legacy claim fingerprints name each claim an event recorded under its pre-v353 fingerprint, in input order', {
   methods: ['computeFactFingerprints', 'readLegacyClaimFingerprints'],
 }, (engine, backend) => withV353Fingerprint(engine, backend, async () => {
   const { current, legacy } = await claimFingerprints(engine, backend);
@@ -226,7 +229,7 @@ parityTest('legacy claim fingerprints name each claim an event recorded under it
   const namedAreLegacy = rows.every(r => r.fingerprint === legacy[LEGACY_CLAIMS.indexOf(r.claim)]);
   return { reach, namedAreLegacy, another, empty, plain };
 }));
-parityTest('legacy claim fingerprints need the claim in the stored value, a stored value and the named source', {
+parityTest('future v353 schema: legacy claim fingerprints need the claim in the stored value, a stored value and the named source', {
   methods: ['computeFactFingerprints', 'readLegacyClaimFingerprints'],
 }, (engine, backend) => withV353Fingerprint(engine, backend, async () => {
   const { legacy } = await claimFingerprints(engine, backend);
@@ -247,3 +250,38 @@ parityTest('legacy claim fingerprints need the claim in the stored value, a stor
   expect(rows).toEqual([]);
   return rows;
 }));
+
+// The unchanged v350 schema: master's real `gbrain_fact_fingerprint` (`[[:space:]]+`, no swap) on en_US Postgres, and a Rust store
+// bound to the same fold (`en-us-v1`, as a shadow seed from such a Postgres brain does). Both fold like the locale, so a claim's v2
+// IS its current fingerprint: nothing is a legacy fingerprint, and a purge reaches every event by the current ones.
+parityTest('unchanged v350 schema: no claim has a legacy fingerprint, and a purge reaches events recorded under the current ones', {
+  methods: ['computeFactFingerprints', 'readLegacyClaimFingerprints', 'listBeliefCarrierEvents', 'redactPurgedBeliefKeys'],
+}, async (engine, backend) => {
+  if (backend === 'rust') {
+    const seedId = 'belief-purge-unchanged-v350';
+    await (engine as RustEngine).openStore(seedId).configureSeedFingerprintContext(seedId, 'en-us-v1');
+  }
+  const { current, legacy } = await claimFingerprints(engine, backend);
+  // PGLite folds by its own C.UTF-8 class: only its legacy == current holds there. Postgres en_US and the en-US Rust store both
+  // fold as the locale, so both produce the pinned v350 en_US bytes.
+  expect(legacy).toEqual(current);
+  if (backend !== 'pglite') expect(current).toEqual(LEGACY_CLAIMS.map(c => RUST_V2[c]!));
+  const value = (claim: string, key: 'fact' | 'claim') => JSON.stringify({ [key]: claim, context: 'old context' });
+  const [a85, e1680, g85] = LEGACY_CLAIMS as [string, string, string];
+  await seed(engine, backend, inc => [
+    event(inc, 1, { subject_key: 'fact:current-85', claim_fp: current[0], value: value(a85, 'fact'), value_hash: 'h1' }),
+    event(inc, 2, { subject_key: 'fact:current-1680', claim_fp: current[1], value: value(e1680, 'fact'), value_hash: 'h2' }),
+    event(inc, 3, { subject_kind: 'take', subject_key: 'take:current', event_type: 'take.asserted', claim_fp: current[2], value: value(g85, 'claim'), value_hash: 'h3' }),
+    event(inc, 4, { subject_key: 'fact:control', claim_fp: 'control-fp', value: value('Unrelated', 'fact'), value_hash: 'h4' }),
+  ]);
+  // Nothing is named: the legacy path does nothing on an unchanged schema (a claim whose v2 differs from its current one is the
+  // future-schema cases above).
+  const named = await served(backend, () => engine.readLegacyClaimFingerprints('default', [a85, e1680, g85, 'Plain claim.']));
+  expect(named).toEqual([]);
+  const input = { sourceId: 'default', claimFps: current, lifetimes: [], legacyClaims: LEGACY_CLAIMS };
+  const marked = await engine.redactPurgedBeliefKeys(input);
+  const again = await engine.redactPurgedBeliefKeys(input);
+  const carriersAfter = (await engine.listBeliefCarrierEvents('default', 0)).map(c => c.subject_key);
+  expect({ marked, again, carriersAfter }).toEqual({ marked: 3, again: 0, carriersAfter: ['fact:control'] });
+  return { named, marked, again, carriersAfter };
+});
