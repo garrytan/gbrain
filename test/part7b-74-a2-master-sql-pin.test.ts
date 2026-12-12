@@ -1,4 +1,8 @@
+/**
+ * Where a helper renders its binds through renderFragment (statements whose text changed only in `$n` numbering, or master's `source IN ($n, $m)` becoming `source = ANY($n::text[])` under the engine-sql guard), the comparison inlines each bound value first (test/helpers/part7b-74-same-statements.ts), as area 7375 did.
+ */
 import { expect, test } from 'bun:test';
+import { sameStatements } from './helpers/part7b-74-same-statements.ts';
 import * as a2 from '../src/core/engine-sql/part7b-74-a2.ts';
 import * as doctorDerived from '../src/core/engine-sql/doctor-derived.ts';
 import * as repairApplies from '../src/core/engine-sql/repair-applies.ts';
@@ -38,7 +42,7 @@ test('listDuplicateFactRows keeps its master statement and bind vector', async (
 test('listExtractorFactsForClassification keeps its master statement and bind vector', async () => {
   const { raw, calls } = recorder([[]]);
   await a2.listExtractorFactsForClassification(raw, ['s1'], 'p/a');
-  expect(calls).toEqual([{ text: `
+  sameStatements(calls, [{ text: `
     WITH cand AS MATERIALIZED (
       SELECT f.id, f.source_id, f.source_markdown_slug AS slug, f.fact, f.visibility, f.entity_slug, f.expired_at AS expired,
              f.superseded_by IS NOT NULL AS superseded, gbrain_fact_fingerprint(f.fact) AS fingerprint,
@@ -83,7 +87,7 @@ test('listExtractorFactsForClassification keeps its master statement and bind ve
 test('listUnwithdrawnFacts keeps its master statement and bind vector', async () => {
   const { raw, calls } = recorder([[]]);
   await a2.listUnwithdrawnFacts(raw, ['s1'], 'p/a', 'fact_fence');
-  expect(calls).toEqual([{ text: `
+  sameStatements(calls, [{ text: `
     WITH retired AS (
       SELECT DISTINCT ON ((i.preimage->>'id')::bigint) (i.preimage->>'id')::bigint AS fact_id, g.id AS generation_id, g.generation, g.source_id,
              substr(g.owner_key, 6) AS slug, to_char(g.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS retired_at, i.preimage
@@ -198,4 +202,11 @@ test('the read helpers hand back the rows the callers read, with ids as numbers 
   expect(await repairApplies.hasDatabaseOnlyClaim(recorder([[{ id: 1 }]]).raw, 's1', 'e', 'f')).toBe(true);
   expect(await repairApplies.hasDatabaseOnlyClaim(recorder([[]]).raw, 's1', 'e', 'f')).toBe(false);
   expect(await repairApplies.readSourceCloneRow(recorder([[]]).raw, 's1')).toBeNull();
+});
+
+test('the spelled-out withdrawal SQL equals the builders master called', async () => {
+  const { factFingerprintsLateralSql, isWithdrawnFactSql } = await import('../src/core/facts/withdrawal-join-sql.ts');
+  const { withdrawalCoversFactSql } = await import('../src/core/access/member-facts.ts');
+  expect(a2.LATERAL_FINGERPRINTS_SQL).toBe(factFingerprintsLateralSql('f', 'fp'));
+  expect(a2.IS_WITHDRAWN_BY_COVERAGE_SQL).toBe(isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' }));
 });
