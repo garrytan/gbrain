@@ -372,7 +372,9 @@ describe('the swap report names each write type criterion 5 does not compare', (
     // The side tables and bookkeeping lines carry these.
     const grouped = new Set([...WRITE_SIDE_TABLES, ...WRITE_BOOKKEEPING_TABLES]);
     // take_horizons: upsertTakeHorizon and deleteTakeHorizon, which replaced the raw horizon writes that master counted under the same key on this line.
-    const other = new Set(['raw_sql', 'unmapped', 'other', 'config', 'entity_identities', 'raw_data', 'files', 'page_versions', 'synthesis_evidence', 'code_edges_chunk', 'take_horizons']);
+    const other = new Set(['raw_sql', 'unmapped', 'other', 'config', 'entity_identities', 'raw_data', 'files', 'page_versions', 'synthesis_evidence', 'code_edges_chunk', 'take_horizons',
+      // The relink attempt memo and the orphaned fence hold delete: members that replaced raw statements master counted under the same keys on this line (test/shadow-part7b-write-lines.test.ts).
+      'fact_relink_attempts', 'derived_generations']);
     const stray = Object.keys(WRITE_MAP).filter(op => !PILOT_WRITES.has(op)).map(op => writeFamily(op))
       .filter(f => !named.has(f) && !grouped.has(f) && !other.has(f) && !/^(pages|links):[A-Za-z]+$/.test(f));
     expect(stray).toEqual([]);
