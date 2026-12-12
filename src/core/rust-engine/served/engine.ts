@@ -184,7 +184,8 @@ async function runTransactionOnce<T>(engine: object, connection: ServedConnectio
   try { value = await (parent !== undefined ? runInNestedCallback(parent, () => fn(tx), ref) : fn(tx)); }
   catch (error) {
     // A rollback the server could not finish leaves the outcome unknown, so the call ends with it (as in process, M13).
-    try { await connection.txn('rollback', { txn: ref }); } catch (rollback) { throw rollbackFailure(rollback, error); }
+    // A lost commit is a known outcome (nothing was kept), so the callback's error stands and a doomed run runs again.
+    try { await connection.txn('rollback', { txn: ref }); } catch (rollback) { if (!lostCommit(rollback)) throw rollbackFailure(rollback, error); }
     throw error;
   }
   const committedAt = await connection.txn('commit', { txn: ref });
