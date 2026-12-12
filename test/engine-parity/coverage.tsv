@@ -1419,10 +1419,10 @@ transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
 getPage	pages	yes	129	yes	yes	yes	serves
-readPageSnapshot	pages	yes	41	no	yes	yes	serves
+readPageSnapshot	pages	yes	42	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	2	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	556	yes	yes	yes	serves
+putPage	pages	yes	557	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	28	yes	yes	yes	serves
@@ -1484,9 +1484,9 @@ slugsEndingIn	search_reads	yes	2	no	yes	yes	serves
 generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
-upsertChunks	chunks	yes	35	yes	yes	yes	serves
-sealChunks	chunks	yes	65	no	yes	yes	serves
-getChunks	chunks	yes	41	yes	yes	yes	serves
+upsertChunks	chunks	yes	36	yes	yes	yes	serves
+sealChunks	chunks	yes	66	no	yes	yes	serves
+getChunks	chunks	yes	42	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
 countStaleChunks	chunks	yes	7	no	yes	yes	serves

@@ -598,4 +598,42 @@ describe('engine parity: chunks', () => {
       return { implicitDefault, work, federated, staleDefault, staleWork, staleAll, staleRows, workAfter, defaultAfter, chunklessWork, chunklessDefault };
     },
   );
+
+  parityTest(
+    'a duplicate chunk_index in one upsertChunks or sealChunks call is refused as ON CONFLICT DO UPDATE cannot affect a row twice, and the page is unchanged',
+    { methods: ['putPage', 'sealChunks', 'upsertChunks', 'getChunks', 'readPageSnapshot'] },
+    async (engine) => {
+      await engine.putPage('notes/harbour', PAGE('Harbour', 'one two three'));
+      await engine.sealChunks('notes/harbour', [chunk(0, 'one'), chunk(1, 'two'), chunk(2, 'three')]);
+      const state = async () => ({
+        sealed: view(await engine.getChunks('notes/harbour')),
+        all: view(await engine.getChunks('notes/harbour', { includeUnsealed: true })),
+      });
+      const revision = async () => (await engine.readPageSnapshot('notes/harbour'))!.revision;
+      const refusal = async (run: () => Promise<void>) => {
+        try { await run(); return null; } catch (e) { return { code: (e as { code?: string }).code, message: e instanceof Error ? e.message : String(e) }; }
+      };
+      const before = await state();
+      const revisionBefore = await revision();
+      expect(before.sealed.map((c) => c.chunk_text)).toEqual(['one', 'two', 'three']);
+
+      // The duplicate is not next to its twin, and the first of the two is not the one that would win.
+      const sealed = await refusal(() => engine.sealChunks('notes/harbour', [chunk(0, 'first'), chunk(1, 'middle'), chunk(0, 'second')]));
+      const afterSeal = await state();
+      const upserted = await refusal(() => engine.upsertChunks('notes/harbour', [chunk(3, 'extra'), chunk(1, 'changed'), chunk(3, 'extra again')]));
+      const afterUpsert = await state();
+      const error = { code: '21000', message: 'ON CONFLICT DO UPDATE command cannot affect row a second time' };
+      expect(sealed).toEqual(error);
+      expect(upserted).toEqual(error);
+      expect(afterSeal).toEqual(before);
+      expect(afterUpsert).toEqual(before);
+      expect(await revision()).toBe(revisionBefore);
+
+      // The engine stays usable: the same chunks without the duplicate land.
+      await engine.sealChunks('notes/harbour', [chunk(0, 'first'), chunk(1, 'middle')]);
+      const resealed = view(await engine.getChunks('notes/harbour')).map((c) => c.chunk_text);
+      expect(resealed).toEqual(['first', 'middle']);
+      return { sealed, upserted, afterSeal, afterUpsert, resealed };
+    },
+  );
 });
