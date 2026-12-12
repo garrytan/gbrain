@@ -165,13 +165,20 @@ describe('write attribution inventory', () => {
    * layers. Comment lines are skipped. The count per file is the number of
    * writer references this grep finds, so a new writer in a listed file moves
    * it too.
+   *
+   * A writer whose statement moved behind a typed engine member stays a writer:
+   * the call of that member is its site. MOVED_WRITE_MEMBERS names the members
+   * that carry a statement this grep matched before it moved (the re-key's two
+   * fact updates, the two repair restores and the label repair's expiries).
    */
+  const MOVED_WRITE_MEMBERS = 'repointSupersededToKept|clearOntologySlots|restoreUnwithdrawnFact|restoreRedactedFactTexts|expireFactWithNote|expirePageFactsBySource';
   const WRITER_METHODS = 'putPage|refreshPageBody|softDeletePage|softDeletePages|restorePage|createVersion|revertToVersion|addTag|removeTag|updateSlug|'
-    + 'addTimelineEntry|addTimelineEntriesBatch|addTakesBatch|updateTake|supersedeTake|resolveTake|insertFact|insertFacts|expireFact|consolidateFact|migrateFactsToCanonical';
+    + 'addTimelineEntry|addTimelineEntriesBatch|addTakesBatch|updateTake|supersedeTake|resolveTake|insertFact|insertFacts|expireFact|consolidateFact|migrateFactsToCanonical|'
+    + MOVED_WRITE_MEMBERS;
   const WRITER = new RegExp(`\\.(?:${WRITER_METHODS})\\s*(?:\\?\\.)?\\s*\\(`
     + '|\\b(?:INSERT\\s+INTO|UPDATE)\\s+(?:page_versions|facts|takes|timeline_entries)\\b'
     + '|\\bUPDATE\\s+pages\\s+(?:\\w+\\s+)?SET\\s+(?:\\w+\\.)?(?:frontmatter|compiled_truth|timeline|title|type|deleted_at|slug|content_hash)\\b', 'gi');
-  const LAYER = /^src\/(?:eval\/|core\/engine-sql\/|core\/rust-engine\/store-members\/|core\/schema-migrations\/|commands\/migrations\/)|(?:^|\/)(?:engine|pglite-engine|postgres-engine)\.ts$|(?:^|[/-])schema\.ts$|\.generated\.ts$/;
+  const LAYER = /^src\/(?:eval\/|core\/engine-sql\/|core\/rust-engine\/store-members\/|core\/(?:pglite|postgres)-engine\/|core\/schema-migrations\/|commands\/migrations\/)|(?:^|\/)(?:engine|pglite-engine|postgres-engine)\.ts$|(?:^|[/-])schema\.ts$|\.generated\.ts$/;
   const root = join(import.meta.dir, '..');
   function sourceFiles(directory: string): string[] {
     return readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
