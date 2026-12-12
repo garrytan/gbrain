@@ -744,7 +744,8 @@ export interface MemberPageWithdrawalQuery {
 }
 export interface WithdrawalRow { subject: string; withdrawn_at: string; visibility: 'world' | 'private' }
 
-function memberReadsSql(alias: string, q: Pick<MemberPageWithdrawalQuery, 'owner' | 'identity' | 'satisfied'>): string {
+/** The page read rule of a member page's member over `alias`: the owner read rule for the enabled brain owner, else the read policy. */
+export function memberReadsSql(alias: string, q: Pick<MemberPageWithdrawalQuery, 'owner' | 'identity' | 'satisfied'>): string {
   return q.owner ? ownerReadPolicyFragment(alias, q.identity, q.satisfied) : readPolicyFragment(alias, q.identity, true, q.satisfied);
 }
 

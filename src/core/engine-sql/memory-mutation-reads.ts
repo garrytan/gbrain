@@ -2,7 +2,8 @@ import type { FactWithdrawalClaim, FactWithdrawalClaimSpec, ForgetTargetRow, For
 import { MEMBER_PAGE_PREFIX, factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
-import { ownerReadPolicyFragment, readPolicyFragment, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
+import { readPolicyFragment, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
+import { memberReadsSql } from './facts-trust.ts';
 import { trustedSql } from './fragment.ts';
 import type { SourceWriteRow } from '../engine.ts';
 import { sqlFragment } from './fragment.ts';
@@ -119,7 +120,7 @@ export async function hasHiddenFactCopy(exec: Raw, spec: { id: number; sourceId:
  */
 export async function ownerReachesFact(exec: Raw, spec: OwnerReachSpec): Promise<boolean> {
   const found = await rows(exec, sqlFragment`SELECT 1 FROM facts WHERE id=${spec.id} AND source_id=${spec.sourceId} AND NOT ${trustedSql(onOwnedMemoryPageSql('facts'))}
-    AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id=facts.source_id AND pp.slug IN (facts.source_markdown_slug, facts.entity_slug) AND NOT (${trustedSql(ownerReadPolicyFragment('pp', spec.identity, spec.satisfied))} AND ${trustedSql(readPolicyFragment('pp', spec.identity, true, spec.satisfied))}))`);
+    AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id=facts.source_id AND pp.slug IN (facts.source_markdown_slug, facts.entity_slug) AND NOT (${trustedSql(memberReadsSql('pp', { owner: true, identity: spec.identity, satisfied: spec.satisfied }))} AND ${trustedSql(readPolicyFragment('pp', spec.identity, true, spec.satisfied))}))`);
   return found.length > 0;
 }
 

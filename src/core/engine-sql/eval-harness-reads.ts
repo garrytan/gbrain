@@ -11,6 +11,7 @@ import { joinFragments, renderFragment, sqlFragment, trustedSql, type SqlFragmen
 import { withoutReadDeadline } from '../read-deadline.ts';
 import { withoutRequestSignal } from '../request-signal.ts';
 import { engineCacheKey, withStatementDeadline } from '../statement-deadline.ts';
+import { quoteIdentifier } from '../search/embedding-column.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -109,36 +110,39 @@ export async function listTextBearingColumns(engine: Raw): Promise<TextColumnRow
 
 /** A catalog identifier (a table or column name read from information_schema), double-quoted with any double quote doubled. */
 export function catalogIdentifierSql(name: string): string {
-  return `"${name.replace(/"/g, '""')}"`;
+  return quoteIdentifier(name);
 }
 
 /** What a scanned table carries besides its text columns: its schema and every column (a page_id kept only when it is an integer). */
 export interface TextScanTable { schema: string; table: string; text: readonly string[]; all: ReadonlySet<string> }
 
-/** The page a row of the table is about: a page's own id, a wanted link's origin page, else its page_id. */
-const scanPageId = (t: TextScanTable): string | null => (t.table === 'pages' ? 'x."id"'
-  : t.table === 'wanted_links' && t.all.has('origin_page_id') ? 'x."origin_page_id"' : t.all.has('page_id') ? 'x."page_id"' : null);
-const qualified = (t: TextScanTable, table: string): string => `${catalogIdentifierSql(t.schema)}.${catalogIdentifierSql(table)}`;
+/** One catalog identifier as SQL text, quoted by quoteIdentifier (double-quoted, any double quote doubled). */
+const identifier = (name: string): SqlFragment => sqlFragment`${trustedSql(quoteIdentifier(name))}`;
 
-/** The slug, page id and entity columns of one scanned table's arm (catalog identifiers quoted by catalogIdentifierSql). */
-export function catalogScanHeadSql(t: TextScanTable): string {
+/** The page a row of the table is about: a page's own id, a wanted link's origin page, else its page_id. */
+const scanPageId = (t: TextScanTable): SqlFragment | null => (t.table === 'pages' ? sqlFragment`x."id"`
+  : t.table === 'wanted_links' && t.all.has('origin_page_id') ? sqlFragment`x."origin_page_id"` : t.all.has('page_id') ? sqlFragment`x."page_id"` : null);
+const qualified = (t: TextScanTable, table: string): SqlFragment => sqlFragment`${identifier(t.schema)}.${identifier(table)}`;
+
+/** The slug, page id and entity columns of one scanned table's arm (catalog identifiers quoted by quoteIdentifier). */
+export function catalogScanHeadSql(t: TextScanTable): SqlFragment {
   const ownSlug = (t.table === 'facts' ? ['entity_slug', 'source_markdown_slug'] : ['slug', 'page_slug', 'entity_slug']).filter(c => t.all.has(c));
   const pageId = scanPageId(t);
-  const slugParts = [...ownSlug.map(c => `x.${catalogIdentifierSql(c)}::text`), ...(pageId ? ['p."slug"'] : [])];
-  const slug = slugParts.length ? `COALESCE(${slugParts.join(', ')})` : 'NULL::text';
-  const entity = t.all.has('entity_slug') ? 'x."entity_slug"::text' : 'NULL::text';
-  return `${slug} AS slug, ${pageId ? `${pageId}::bigint` : 'NULL::bigint'} AS page_id, ${entity} AS entity_slug`;
+  const slugParts = [...ownSlug.map(c => sqlFragment`x.${identifier(c)}::text`), ...(pageId ? [sqlFragment`p."slug"`] : [])];
+  const slug = slugParts.length ? sqlFragment`COALESCE(${joinFragments(slugParts, ', ')})` : sqlFragment`NULL::text`;
+  const entity = t.all.has('entity_slug') ? sqlFragment`x."entity_slug"::text` : sqlFragment`NULL::text`;
+  return sqlFragment`${slug} AS slug, ${pageId ? sqlFragment`${pageId}::bigint` : sqlFragment`NULL::bigint`} AS page_id, ${entity} AS entity_slug`;
 }
 
-/** One scanned column as text (a catalog identifier quoted by catalogIdentifierSql). */
-export function catalogScanColumnSql(column: string): string {
-  return `x.${catalogIdentifierSql(column)}::text`;
+/** One scanned column as text (a catalog identifier quoted by quoteIdentifier). */
+export function catalogScanColumnSql(column: string): SqlFragment {
+  return sqlFragment`x.${identifier(column)}::text`;
 }
 
 /** The schema-qualified table of one arm and the pages join of a table that names a page (none otherwise). */
-export function catalogScanJoinSql(t: TextScanTable): string {
+export function catalogScanJoinSql(t: TextScanTable): SqlFragment {
   const pageId = scanPageId(t);
-  return `${qualified(t, t.table)} x${pageId ? ` LEFT JOIN ${qualified(t, 'pages')} p ON p."id" = ${pageId}` : ''}`;
+  return sqlFragment`${qualified(t, t.table)} x${pageId ? sqlFragment` LEFT JOIN ${qualified(t, 'pages')} p ON p."id" = ${pageId}` : sqlFragment``}`;
 }
 
 /**
@@ -147,30 +151,31 @@ export function catalogScanJoinSql(t: TextScanTable): string {
  * source_markdown_slug), and a page alias of a live page by its source and slug (a hard-deleted page leaves its alias
  * rows behind).
  */
-export function catalogScanLiveSql(t: TextScanTable, activeOnly: boolean): string {
-  if (!activeOnly) return '';
-  return [
-    t.all.has('expired_at') ? ' AND x."expired_at" IS NULL' : '',
-    t.all.has('deleted_at') ? ' AND x."deleted_at" IS NULL' : '',
-    t.table === 'facts' && t.all.has('valid_until') ? ' AND (x."valid_until" IS NULL OR x."valid_until" > now())' : '',
-    t.table === 'takes' && t.all.has('active') ? ' AND x."active"' : '',
-    scanPageId(t) ? ' AND (p."id" IS NULL OR p."deleted_at" IS NULL)' : '',
+export function catalogScanLiveSql(t: TextScanTable, activeOnly: boolean): SqlFragment {
+  if (!activeOnly) return sqlFragment``;
+  const none = sqlFragment``;
+  return joinFragments([
+    t.all.has('expired_at') ? sqlFragment` AND x."expired_at" IS NULL` : none,
+    t.all.has('deleted_at') ? sqlFragment` AND x."deleted_at" IS NULL` : none,
+    t.table === 'facts' && t.all.has('valid_until') ? sqlFragment` AND (x."valid_until" IS NULL OR x."valid_until" > now())` : none,
+    t.table === 'takes' && t.all.has('active') ? sqlFragment` AND x."active"` : none,
+    scanPageId(t) ? sqlFragment` AND (p."id" IS NULL OR p."deleted_at" IS NULL)` : none,
     t.all.has('source_id') && t.all.has('source_markdown_slug')
-      ? ` AND NOT EXISTS (SELECT 1 FROM ${qualified(t, 'pages')} q WHERE q."source_id" = x."source_id" AND q."slug" = x."source_markdown_slug" AND q."deleted_at" IS NOT NULL)`
-      : '',
+      ? sqlFragment` AND NOT EXISTS (SELECT 1 FROM ${qualified(t, 'pages')} q WHERE q."source_id" = x."source_id" AND q."slug" = x."source_markdown_slug" AND q."deleted_at" IS NOT NULL)`
+      : none,
     t.table === 'page_aliases' && t.all.has('source_id') && t.all.has('slug')
-      ? ` AND EXISTS (SELECT 1 FROM ${qualified(t, 'pages')} q WHERE q."source_id" = x."source_id" AND q."slug" = x."slug" AND q."deleted_at" IS NULL)`
-      : '',
-  ].join('');
+      ? sqlFragment` AND EXISTS (SELECT 1 FROM ${qualified(t, 'pages')} q WHERE q."source_id" = x."source_id" AND q."slug" = x."slug" AND q."deleted_at" IS NULL)`
+      : none,
+  ], '');
 }
 
 /**
  * The SELECT that scans one table's text columns for `pattern`: one UNION ALL arm per column, each value and the
  * pattern lowercased by the database. Schema, table and column names come from the catalog and are quoted by
- * catalogIdentifierSql; the pattern and the table's and each column's name as values are bound.
+ * quoteIdentifier; the pattern and the table's and each column's name as values are bound.
  */
 export function catalogTextScanSql(t: TextScanTable, activeOnly: boolean, pattern: string): SqlFragment {
-  return joinFragments(t.text.map((c) => sqlFragment`SELECT ${t.table}::text AS "table", ${c}::text AS "column", ${trustedSql(catalogScanHeadSql(t))}, ${trustedSql(catalogScanColumnSql(c))} AS value FROM ${trustedSql(catalogScanJoinSql(t))} WHERE strpos(lower(${trustedSql(catalogScanColumnSql(c))}), lower(${pattern}::text)) > 0${trustedSql(catalogScanLiveSql(t, activeOnly))}`), ' UNION ALL ');
+  return joinFragments(t.text.map((c) => sqlFragment`SELECT ${t.table}::text AS "table", ${c}::text AS "column", ${catalogScanHeadSql(t)}, ${catalogScanColumnSql(c)} AS value FROM ${catalogScanJoinSql(t)} WHERE strpos(lower(${catalogScanColumnSql(c)}), lower(${pattern}::text)) > 0${catalogScanLiveSql(t, activeOnly)}`), ' UNION ALL ');
 }
 
 /**
