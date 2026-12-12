@@ -123,11 +123,16 @@ interface FakeState {
   workflowRuns: Record<string, Record<string, Array<Record<string, unknown>>>>;
   commits: Record<string, { firstParent: string | null; version: string }>;
   apiErrors?: Record<string, { status: number; message: string }>;
+  midFlightMutate?: {
+    'latest-stable'?: RefSlot;
+    'template-repo:main'?: { version: string; commitMessage: string; rawOid: string };
+    'codex-plugin'?: { version: string; commitMessage: string; rawOid: string };
+  };
   remoteRefs: {
     stable: RefSlot | null;
     latestStable: RefSlot | null;
-    templateMain: { version: string; commitMessage: string } | null;
-    codexPlugin: { version: string; commitMessage: string } | null;
+    templateMain: { version: string; commitMessage: string; rawOid?: string } | null;
+    codexPlugin: { version: string; commitMessage: string; rawOid?: string } | null;
   };
 }
 
@@ -182,7 +187,7 @@ function buildGhStub(): string {
     "    const isPlg = repoName === '" + SYNTH_REPO + "' && branchName === 'codex-plugin';",
     "    const slot = isTpl ? state.remoteRefs.templateMain : isPlg ? state.remoteRefs.codexPlugin : null;",
     "    if (!slot) fail('gh: Not Found (HTTP 404)', 1);",
-    "    const sha = isTpl ? '7777777777777777777777777777777777777777' : '8888888888888888888888888888888888888888';",
+    "    const sha = slot.rawOid ?? (isTpl ? '7777777777777777777777777777777777777777' : '8888888888888888888888888888888888888888');",
     "    process.stdout.write(JSON.stringify({ ref: 'refs/heads/' + branchName, object: { type: 'commit', sha } }) + '\\n');",
     "    process.exit(0);",
     "  }",
@@ -190,11 +195,11 @@ function buildGhStub(): string {
     "  if (gitCommitMatch) {",
     "    const repoName = gitCommitMatch[1]!;",
     "    const sha = gitCommitMatch[2]!;",
-    "    if (repoName === '" + SYNTH_TEMPLATE_REPO + "' && sha === '7777777777777777777777777777777777777777' && state.remoteRefs.templateMain) {",
+    "    if (repoName === '" + SYNTH_TEMPLATE_REPO + "' && state.remoteRefs.templateMain && sha === (state.remoteRefs.templateMain.rawOid ?? '7777777777777777777777777777777777777777')) {",
     "      process.stdout.write(JSON.stringify({ sha, message: state.remoteRefs.templateMain.commitMessage }) + '\\n');",
     "      process.exit(0);",
     "    }",
-    "    if (repoName === '" + SYNTH_REPO + "' && sha === '8888888888888888888888888888888888888888' && state.remoteRefs.codexPlugin) {",
+    "    if (repoName === '" + SYNTH_REPO + "' && state.remoteRefs.codexPlugin && sha === (state.remoteRefs.codexPlugin.rawOid ?? '8888888888888888888888888888888888888888')) {",
     "      process.stdout.write(JSON.stringify({ sha, message: state.remoteRefs.codexPlugin.commitMessage }) + '\\n');",
     "      process.exit(0);",
     "    }",
@@ -235,12 +240,12 @@ function buildGhStub(): string {
     "    const repoName = destFileMatch[1]!;",
     "    const filePath = destFileMatch[2]!;",
     "    const sha = destFileMatch[3]!;",
-    "    if (repoName === '" + SYNTH_TEMPLATE_REPO + "' && filePath === 'README.md' && sha === '7777777777777777777777777777777777777777' && state.remoteRefs.templateMain) {",
+    "    if (repoName === '" + SYNTH_TEMPLATE_REPO + "' && filePath === 'README.md' && state.remoteRefs.templateMain && sha === (state.remoteRefs.templateMain.rawOid ?? '7777777777777777777777777777777777777777')) {",
     "      const body = '# template\\n<!-- gbrain-template-stamp: ' + state.remoteRefs.templateMain.version + ' -->\\n';",
     "      process.stdout.write(JSON.stringify({ encoding: 'base64', content: Buffer.from(body).toString('base64') }) + '\\n');",
     "      process.exit(0);",
     "    }",
-    "    if (repoName === '" + SYNTH_REPO + "' && filePath === '.codex-plugin/plugin.json' && sha === '8888888888888888888888888888888888888888' && state.remoteRefs.codexPlugin) {",
+    "    if (repoName === '" + SYNTH_REPO + "' && filePath === '.codex-plugin/plugin.json' && state.remoteRefs.codexPlugin && sha === (state.remoteRefs.codexPlugin.rawOid ?? '8888888888888888888888888888888888888888')) {",
     "      const body = JSON.stringify({ version: state.remoteRefs.codexPlugin.version }) + '\\n';",
     "      process.stdout.write(JSON.stringify({ encoding: 'base64', content: Buffer.from(body).toString('base64') }) + '\\n');",
     "      process.exit(0);",
@@ -319,36 +324,77 @@ function buildGitStub(): string {
     "    env: { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },",
     "  });",
     "  if (logRes.status === 0) commitMessage = logRes.stdout.trim() || null;",
-    "  const forced = subArgs.includes('--force') || subArgs.includes('-f') || subArgs.some(a => a.startsWith('+'));",
+    "  const unconditionalForce = subArgs.includes('--force') || subArgs.includes('-f') || subArgs.some(a => !a.startsWith('-') && a.startsWith('+'));",
+    "  const leaseFlag = subArgs.find(a => a.startsWith('--force-with-lease='));",
     "  const nonFlags = subArgs.filter(a => !a.startsWith('-'));",
     "  const target = nonFlags[0] ?? '';",
     "  const refspec = nonFlags[1] ?? '';",
-    "  let marker = 'unknown';",
-    "  let before: string | null = null;",
-    "  let after: string | null = null;",
+    "  let marker: 'latest-stable' | 'template-repo:main' | 'codex-plugin' | 'stable' | 'unknown' = 'unknown';",
+    "  let expectedLeaseRef = '';",
     "  if (refspec.includes('refs/tags/latest-stable')) {",
     "    marker = 'latest-stable';",
-    "    const pushedSha = refspec.replace(/^\\+/, '').split(':')[0]!;",
-    "    before = state.remoteRefs.latestStable?.version ?? null;",
-    "    after = state.commits[pushedSha]?.version ?? null;",
-    "    if (after) state.remoteRefs.latestStable = { sha: pushedSha, version: after, annotated: false };",
+    "    expectedLeaseRef = 'refs/tags/latest-stable';",
     "  } else if (target.includes('" + SYNTH_TEMPLATE_REPO + "') && refspec === 'HEAD:main') {",
     "    marker = 'template-repo:main';",
-    "    before = state.remoteRefs.templateMain?.version ?? null;",
-    "    const m = /gbrain v([0-9]+\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?) template/.exec(commitMessage ?? '');",
-    "    after = m?.[1] ?? null;",
-    "    if (after) state.remoteRefs.templateMain = { version: after, commitMessage: commitMessage ?? '' };",
+    "    expectedLeaseRef = 'refs/heads/main';",
     "  } else if (refspec === 'codex-plugin') {",
     "    marker = 'codex-plugin';",
-    "    before = state.remoteRefs.codexPlugin?.version ?? null;",
-    "    const m = /gbrain v([0-9]+\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?) codex\\/claude plugin/.exec(commitMessage ?? '');",
-    "    after = m?.[1] ?? null;",
-    "    if (after) state.remoteRefs.codexPlugin = { version: after, commitMessage: commitMessage ?? '' };",
+    "    expectedLeaseRef = 'refs/heads/codex-plugin';",
     "  } else if (refspec.includes('refs/tags/stable')) {",
     "    marker = 'stable';",
     "  }",
+    "  if (expectedLeaseRef) {",
+    "    if (unconditionalForce || !leaseFlag) {",
+    "      appendFileSync(logPath, JSON.stringify({ cmd: 'git', subcmd, marker, rejected: true, reason: 'unconditional-force-forbidden', argv: rawArgv }) + '\\n');",
+    "      process.stderr.write('unconditional force push forbidden for ' + marker + '\\n');",
+    "      process.exit(99);",
+    "    }",
+    "    const leaseSpec = leaseFlag.slice('--force-with-lease='.length);",
+    "    const colon = leaseSpec.indexOf(':');",
+    "    const leaseRef = colon >= 0 ? leaseSpec.slice(0, colon) : '';",
+    "    const leaseOid = colon >= 0 ? leaseSpec.slice(colon + 1) : '';",
+    "    if (colon < 0 || leaseRef !== expectedLeaseRef) {",
+    "      appendFileSync(logPath, JSON.stringify({ cmd: 'git', subcmd, marker, rejected: true, reason: 'bad-lease-ref', leaseSpec, argv: rawArgv }) + '\\n');",
+    "      process.stderr.write('bad --force-with-lease ref: ' + leaseSpec + '\\n');",
+    "      process.exit(99);",
+    "    }",
+    "    if (state.midFlightMutate?.[marker]) {",
+    "      if (marker === 'latest-stable') state.remoteRefs.latestStable = state.midFlightMutate[marker];",
+    "      if (marker === 'template-repo:main') state.remoteRefs.templateMain = state.midFlightMutate[marker];",
+    "      if (marker === 'codex-plugin') state.remoteRefs.codexPlugin = state.midFlightMutate[marker];",
+    "      delete state.midFlightMutate[marker];",
+    "      writeFileSync(statePath, JSON.stringify(state, null, 2));",
+    "    }",
+    "    let actualOid = '';",
+    "    if (marker === 'latest-stable' && state.remoteRefs.latestStable) actualOid = state.remoteRefs.latestStable.annotated ? '" + TAG_OBJ_STABLE + "' : state.remoteRefs.latestStable.sha;",
+    "    if (marker === 'template-repo:main' && state.remoteRefs.templateMain) actualOid = state.remoteRefs.templateMain.rawOid ?? '7777777777777777777777777777777777777777';",
+    "    if (marker === 'codex-plugin' && state.remoteRefs.codexPlugin) actualOid = state.remoteRefs.codexPlugin.rawOid ?? '8888888888888888888888888888888888888888';",
+    "    if (leaseOid !== actualOid) {",
+    "      appendFileSync(logPath, JSON.stringify({ cmd: 'git', subcmd, marker, rejected: true, reason: 'stale info', leaseOid, actualOid, argv: rawArgv }) + '\\n');",
+    "      process.stderr.write('! [rejected] ' + refspec + ' (stale info)\\n');",
+    "      process.exit(1);",
+    "    }",
+    "  }",
+    "  let before: string | null = null;",
+    "  let after: string | null = null;",
+    "  if (marker === 'latest-stable') {",
+    "    const pushedSha = refspec.split(':')[0]!;",
+    "    before = state.remoteRefs.latestStable?.version ?? null;",
+    "    after = state.commits[pushedSha]?.version ?? null;",
+    "    if (after) state.remoteRefs.latestStable = { sha: pushedSha, version: after, annotated: false };",
+    "  } else if (marker === 'template-repo:main') {",
+    "    before = state.remoteRefs.templateMain?.version ?? null;",
+    "    const m = /gbrain v([0-9]+\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?) template/.exec(commitMessage ?? '');",
+    "    after = m?.[1] ?? null;",
+    "    if (after) state.remoteRefs.templateMain = { version: after, commitMessage: commitMessage ?? '', rawOid: '7777777777777777777777777777777777777777' };",
+    "  } else if (marker === 'codex-plugin') {",
+    "    before = state.remoteRefs.codexPlugin?.version ?? null;",
+    "    const m = /gbrain v([0-9]+\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?) codex\\/claude plugin/.exec(commitMessage ?? '');",
+    "    after = m?.[1] ?? null;",
+    "    if (after) state.remoteRefs.codexPlugin = { version: after, commitMessage: commitMessage ?? '', rawOid: '8888888888888888888888888888888888888888' };",
+    "  }",
     "  writeFileSync(statePath, JSON.stringify(state, null, 2));",
-    "  appendFileSync(logPath, JSON.stringify({ cmd: 'git', subcmd, marker, forced, target, refspec, before, after, commitMessage, argv: rawArgv }) + '\\n');",
+    "  appendFileSync(logPath, JSON.stringify({ cmd: 'git', subcmd, marker, forced: false, lease: leaseFlag ?? null, rejected: false, target, refspec, before, after, commitMessage, argv: rawArgv }) + '\\n');",
     "  process.exit(0);",
     "}",
     "const res = spawnSync(realGit, rawArgv, {",
@@ -407,6 +453,7 @@ interface ScenarioConfig {
   ciConclusion: 'success' | 'failure';
   initialRefs?: Partial<FakeState['remoteRefs']>;
   apiErrors?: FakeState['apiErrors'];
+  midFlightMutate?: FakeState['midFlightMutate'];
   failedJobsOnly?: boolean;
 }
 
@@ -485,6 +532,7 @@ function runOfflineScenario(cfg: ScenarioConfig) {
         [SHA_D]: { firstParent: SHA_B, version: VER_D },
       },
       apiErrors: cfg.apiErrors,
+      midFlightMutate: cfg.midFlightMutate,
       remoteRefs: {
         ...defaultRefs,
         ...(cfg.initialRefs ?? {}),
@@ -655,6 +703,8 @@ function runOfflineScenario(cfg: ScenarioConfig) {
             TEMPLATE_REPO: SYNTH_TEMPLATE_REPO,
             RELEASE_VERSION: versionOutputs.version!,
             RELEASE_SHA: ciGateOutputs.sha!,
+            EXPECTED_REF_STATE: templatePointerGateOutputs.expected_ref_state ?? '',
+            EXPECTED_REF_OID: templatePointerGateOutputs.expected_ref_oid ?? '',
           },
         });
         templatePushExit = tplPushRes.status;
@@ -695,6 +745,8 @@ function runOfflineScenario(cfg: ScenarioConfig) {
             ...baseEnv,
             RELEASE_VERSION: versionOutputs.version!,
             GH_TOKEN: 'synthetic-fake-token-not-real',
+            EXPECTED_REF_STATE: codexPointerGateOutputs.expected_ref_state ?? '',
+            EXPECTED_REF_OID: codexPointerGateOutputs.expected_ref_oid ?? '',
           },
         });
         codexPushExit = codexPushRes.status;
@@ -1037,6 +1089,139 @@ describe('release.yml L3 offline control matrix (GST-6566)', () => {
     expect(res.finalRefs.templateMain?.version).toBe(VER_B);
     expect(res.finalRefs.codexPlugin?.version).toBe(VER_B);
   });
+
+  test('S13a: mid-flight update to latest-stable between check and push fails closed via --force-with-lease', () => {
+    const res = runOfflineScenario({
+      id: 's13a',
+      event: 'push',
+      sha: SHA_B,
+      version: VER_B,
+      releaseState: 'incomplete',
+      ciConclusion: 'success',
+      midFlightMutate: {
+        'latest-stable': { sha: SHA_D, version: VER_D, annotated: false },
+      },
+    });
+    expect(res.createReleaseGuardPassed).toBe(true);
+    expect(res.latestStableExit).not.toBe(0);
+    expect(res.templatePushExit).toBeNull();
+    expect(res.codexPushExit).toBeNull();
+    expect(res.gitPushes).toHaveLength(1);
+    expect(res.gitPushes[0]).toMatchObject({ marker: 'latest-stable', rejected: true, reason: 'stale info', leaseOid: SHA_B, actualOid: SHA_D });
+    expect(res.finalRefs.latestStable?.sha).toBe(SHA_D);
+    expect(res.finalRefs.latestStable?.version).toBe(VER_D);
+  });
+
+  test('S13b: mid-flight update to template-repo:main between pointer-gate and push fails closed via --force-with-lease', () => {
+    const res = runOfflineScenario({
+      id: 's13b',
+      event: 'push',
+      sha: SHA_D,
+      version: VER_D,
+      releaseState: 'missing',
+      ciConclusion: 'success',
+      midFlightMutate: {
+        'template-repo:main': { version: VER_D, commitMessage: 'gbrain v' + VER_D + ' template (tree manual)', rawOid: '6666666666666666666666666666666666666666' },
+      },
+    });
+    expect(res.latestStableExit).toBe(0);
+    expect(res.templatePointerGateOutputs.expected_ref_state).toBe('present');
+    expect(res.templatePointerGateOutputs.expected_ref_oid).toBe('7777777777777777777777777777777777777777');
+    expect(res.templatePushExit).not.toBe(0);
+    const tplPush = res.gitPushes.find((p: { marker: string }) => p.marker === 'template-repo:main');
+    expect(tplPush).toMatchObject({ marker: 'template-repo:main', rejected: true, reason: 'stale info', leaseOid: '7777777777777777777777777777777777777777', actualOid: '6666666666666666666666666666666666666666' });
+    expect(res.finalRefs.templateMain?.rawOid).toBe('6666666666666666666666666666666666666666');
+  });
+
+  test('S13c: mid-flight update to codex-plugin between pointer-gate and push fails closed via --force-with-lease', () => {
+    const res = runOfflineScenario({
+      id: 's13c',
+      event: 'push',
+      sha: SHA_D,
+      version: VER_D,
+      releaseState: 'missing',
+      ciConclusion: 'success',
+      midFlightMutate: {
+        'codex-plugin': { version: VER_D, commitMessage: 'gbrain v' + VER_D + ' codex/claude plugin dist (manual)', rawOid: '5555555555555555555555555555555555555555' },
+      },
+    });
+    expect(res.latestStableExit).toBe(0);
+    expect(res.codexPointerGateOutputs.expected_ref_state).toBe('present');
+    expect(res.codexPointerGateOutputs.expected_ref_oid).toBe('8888888888888888888888888888888888888888');
+    expect(res.codexPushExit).not.toBe(0);
+    const plgPush = res.gitPushes.find((p: { marker: string }) => p.marker === 'codex-plugin');
+    expect(plgPush).toMatchObject({ marker: 'codex-plugin', rejected: true, reason: 'stale info', leaseOid: '8888888888888888888888888888888888888888', actualOid: '5555555555555555555555555555555555555555' });
+    expect(res.finalRefs.codexPlugin?.rawOid).toBe('5555555555555555555555555555555555555555');
+  });
+
+  test('S13d: real local bare-repo git --force-with-lease enforces raw OID, annotated tag OID, and must-be-absent bootstrap on all 3 refs', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-l3-realgit-'));
+    const gitEnv = { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+    const runGit = (cwd: string, args: string[]) => spawnSync(REAL_GIT, args, { cwd, encoding: 'utf8', env: gitEnv });
+    try {
+      const bare = join(tmp, 'remote.git');
+      const work = join(tmp, 'work');
+      expect(runGit(tmp, ['init', '--bare', '-q', bare]).status).toBe(0);
+      expect(runGit(tmp, ['init', '-q', '-b', 'main', work]).status).toBe(0);
+      expect(runGit(work, ['config', 'user.name', 'test']).status).toBe(0);
+      expect(runGit(work, ['config', 'user.email', 'test@example.com']).status).toBe(0);
+      expect(runGit(work, ['remote', 'add', 'origin', bare]).status).toBe(0);
+
+      writeFileSync(join(work, 'f'), '1\n');
+      expect(runGit(work, ['add', 'f']).status).toBe(0);
+      expect(runGit(work, ['commit', '-q', '-m', 'c1']).status).toBe(0);
+      const c1 = runGit(work, ['rev-parse', 'HEAD']).stdout.trim();
+
+      writeFileSync(join(work, 'f'), '2\n');
+      expect(runGit(work, ['add', 'f']).status).toBe(0);
+      expect(runGit(work, ['commit', '-q', '-m', 'c2']).status).toBe(0);
+      const c2 = runGit(work, ['rev-parse', 'HEAD']).stdout.trim();
+
+      writeFileSync(join(work, 'f'), '3\n');
+      expect(runGit(work, ['add', 'f']).status).toBe(0);
+      expect(runGit(work, ['commit', '-q', '-m', 'c3']).status).toBe(0);
+      const c3 = runGit(work, ['rev-parse', 'HEAD']).stdout.trim();
+
+      // 1. latest-stable: bootstrap must-be-absent creates tag, rejects when already present, enforces raw annotated OID
+      expect(runGit(work, ['push', '--force-with-lease=refs/tags/latest-stable:', 'origin', c1 + ':refs/tags/latest-stable']).status).toBe(0);
+      expect(runGit(work, ['push', '--force-with-lease=refs/tags/latest-stable:', 'origin', c2 + ':refs/tags/latest-stable']).status).not.toBe(0);
+      expect(runGit(work, ['push', '--force-with-lease=refs/tags/latest-stable:' + c3, 'origin', c2 + ':refs/tags/latest-stable']).status).not.toBe(0);
+      expect(runGit(work, ['push', '--force-with-lease=refs/tags/latest-stable:' + c1, 'origin', c2 + ':refs/tags/latest-stable']).status).toBe(0);
+      expect(runGit(bare, ['rev-parse', 'refs/tags/latest-stable']).stdout.trim()).toBe(c2);
+
+      expect(runGit(work, ['tag', '-a', '-m', 'ann', 'ann-tag', c2]).status).toBe(0);
+      const annOid = runGit(work, ['rev-parse', 'ann-tag']).stdout.trim();
+      expect(runGit(work, ['push', '--force-with-lease=refs/tags/latest-stable:' + c2, 'origin', 'refs/tags/ann-tag:refs/tags/latest-stable']).status).toBe(0);
+      expect(runGit(work, ['push', '--force-with-lease=refs/tags/latest-stable:' + c2, 'origin', c3 + ':refs/tags/latest-stable']).status).not.toBe(0);
+      expect(runGit(work, ['push', '--force-with-lease=refs/tags/latest-stable:' + annOid, 'origin', c3 + ':refs/tags/latest-stable']).status).toBe(0);
+      expect(runGit(bare, ['rev-parse', 'refs/tags/latest-stable']).stdout.trim()).toBe(c3);
+
+      // 2. Orphan branches (template-repo:main and codex-plugin): absent bootstrap, stale rejection, exact OID replacement
+      for (const branch of ['main', 'codex-plugin']) {
+        const d1 = join(tmp, 'orphan-' + branch + '-1');
+        const d2 = join(tmp, 'orphan-' + branch + '-2');
+        const d3 = join(tmp, 'orphan-' + branch + '-3');
+        for (const [d, msg] of [[d1, 'v1'], [d2, 'v2'], [d3, 'v3']] as const) {
+          expect(runGit(tmp, ['init', '-q', '-b', branch, d]).status).toBe(0);
+          expect(runGit(d, ['config', 'user.name', 'test']).status).toBe(0);
+          expect(runGit(d, ['config', 'user.email', 'test@example.com']).status).toBe(0);
+          writeFileSync(join(d, 'x'), msg + '\n');
+          expect(runGit(d, ['add', 'x']).status).toBe(0);
+          expect(runGit(d, ['commit', '-q', '-m', msg]).status).toBe(0);
+        }
+        const o1 = runGit(d1, ['rev-parse', 'HEAD']).stdout.trim();
+        const o2 = runGit(d2, ['rev-parse', 'HEAD']).stdout.trim();
+        const refspec = branch === 'main' ? 'HEAD:main' : 'codex-plugin';
+        expect(runGit(d1, ['push', '--force-with-lease=refs/heads/' + branch + ':', bare, refspec]).status).toBe(0);
+        expect(runGit(d2, ['push', '--force-with-lease=refs/heads/' + branch + ':', bare, refspec]).status).not.toBe(0);
+        expect(runGit(d2, ['push', '--force-with-lease=refs/heads/' + branch + ':' + o1, bare, refspec]).status).toBe(0);
+        expect(runGit(d3, ['push', '--force-with-lease=refs/heads/' + branch + ':' + o1, bare, refspec]).status).not.toBe(0);
+        expect(runGit(bare, ['rev-parse', 'refs/heads/' + branch]).stdout.trim()).toBe(o2);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 import { apiDeps, compareReleaseVersions, evaluatePointerAdvance, parseDestinationCommitVersion, selectDestToken, withRateLimitRetry, type PointerGuardDeps } from '../../scripts/release-pointer-guard.ts';
 import type { GitHubClient } from '../../scripts/lib/gh-issue.ts';
@@ -1088,7 +1273,8 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
     const behindDest = await evaluatePointerAdvance(
       {
         ...mkDeps({ 'latest-stable': null, stable: SHA_C }, { [SHA_A]: VER_A, [SHA_C]: VER_C }),
-        async resolveDestinationVersion() { return { ref: 'branch:codex-plugin', version: VER_B }; },
+        destinationBranchRef: 'refs/heads/codex-plugin',
+        async resolveDestinationVersion() { return { ref: 'branch:codex-plugin', branchRef: 'refs/heads/codex-plugin', rawOid: '8888888888888888888888888888888888888888', version: VER_B }; },
       },
       { sha: SHA_A, version: VER_A, pointer: 'codex-plugin' },
     );
@@ -1099,7 +1285,56 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
       mkDeps({}, { [SHA_A]: VER_A }),
       { sha: SHA_A, version: VER_A, pointer: 'latest-stable' },
     );
-    expect(bootOk).toMatchObject({ kind: 'advance', mode: 'bootstrap', floorRef: null, floorVersion: null });
+    expect(bootOk).toMatchObject({
+      kind: 'advance',
+      mode: 'bootstrap',
+      floorRef: null,
+      floorVersion: null,
+      expectedRef: { ref: 'refs/tags/latest-stable', state: 'absent', oid: null },
+    });
+
+    // Absent destination branch during initial bootstrap after release advances latest-stable (no stable tag) emits absent lease
+    const branchBootOk = await evaluatePointerAdvance(
+      {
+        ...mkDeps({ 'latest-stable': SHA_A, stable: null }, { [SHA_A]: VER_A }),
+        destinationBranchRef: 'refs/heads/main',
+        async resolveDestinationVersion() { return null; },
+      },
+      { sha: SHA_A, version: VER_A, pointer: 'template-repo:main' },
+    );
+    expect(branchBootOk).toMatchObject({
+      kind: 'advance',
+      mode: 'bootstrap',
+      expectedRef: { ref: 'refs/heads/main', state: 'absent', oid: null },
+    });
+
+    // Absent target ref outside verified bootstrap (e.g. stable already exists) fails closed instead of issuing must-be-absent
+    await expect(evaluatePointerAdvance(
+      mkDeps({ 'latest-stable': null, stable: SHA_C }, { [SHA_C]: VER_C, [SHA_D]: VER_D }),
+      { sha: SHA_D, version: VER_D, pointer: 'latest-stable' },
+    )).rejects.toThrow('outside verified bootstrap');
+    await expect(evaluatePointerAdvance(
+      {
+        ...mkDeps({ 'latest-stable': SHA_B, stable: SHA_C }, { [SHA_B]: VER_B, [SHA_C]: VER_C, [SHA_D]: VER_D }),
+        destinationBranchRef: 'refs/heads/main',
+        async resolveDestinationVersion() { return null; },
+      },
+      { sha: SHA_D, version: VER_D, pointer: 'template-repo:main' },
+    )).rejects.toThrow('outside verified bootstrap');
+
+    // Annotated latest-stable tag exposes raw tag object OID for --force-with-lease
+    const annAdvance = await evaluatePointerAdvance(
+      {
+        async resolveTagCommit(tag) { return tag === 'latest-stable' ? { rawOid: TAG_OBJ_STABLE, commitSha: SHA_B } : null; },
+        async versionAt(sha) { return sha === SHA_B ? VER_B : VER_D; },
+      },
+      { sha: SHA_D, version: VER_D, pointer: 'latest-stable' },
+    );
+    expect(annAdvance).toMatchObject({
+      kind: 'advance',
+      mode: 'forward',
+      expectedRef: { ref: 'refs/tags/latest-stable', state: 'present', oid: TAG_OBJ_STABLE },
+    });
     await expect(evaluatePointerAdvance(
       mkDeps({}, { [SHA_A]: VER_B }),
       { sha: SHA_A, version: VER_A, pointer: 'latest-stable' },
@@ -1138,8 +1373,8 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
       ['repos/{repo}/git/tags/' + TAG2]: { sha: TAG2, object: { type: 'commit', sha: SHA_C } },
       ['repos/{repo}/contents/VERSION?ref=' + SHA_B]: { encoding: 'base64', content: Buffer.from(VER_B + '\n').toString('base64').replace(/(.{4})/g, '$1\n') },
     }));
-    expect(await okDeps.resolveTagCommit('latest-stable')).toBe(SHA_B);
-    expect(await okDeps.resolveTagCommit('stable')).toBe(SHA_C);
+    expect(await okDeps.resolveTagCommit('latest-stable')).toEqual({ rawOid: SHA_B, commitSha: SHA_B });
+    expect(await okDeps.resolveTagCommit('stable')).toEqual({ rawOid: TAG1, commitSha: SHA_C });
     expect(await okDeps.versionAt(SHA_B)).toBe(VER_B);
     // Singular /git/ref/tags/ only (never plural /git/refs/)
     expect(seenPaths.every(p => !p.includes('/git/refs/'))).toBe(true);
@@ -1178,7 +1413,7 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
       branch: 'codex-plugin',
       label: 'codex-plugin',
     });
-    expect(await destFromCommit.resolveDestinationVersion!()).toEqual({ ref: 'branch:codex-plugin', version: VER_B });
+    expect(await destFromCommit.resolveDestinationVersion!()).toEqual({ ref: 'branch:codex-plugin', branchRef: 'refs/heads/codex-plugin', rawOid: DEST_SHA, version: VER_B });
 
     const destFromPluginJson = apiDeps(client({}), {
       client: client({
@@ -1189,7 +1424,7 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
       branch: 'codex-plugin',
       label: 'codex-plugin',
     });
-    expect(await destFromPluginJson.resolveDestinationVersion!()).toEqual({ ref: 'branch:codex-plugin', version: VER_B });
+    expect(await destFromPluginJson.resolveDestinationVersion!()).toEqual({ ref: 'branch:codex-plugin', branchRef: 'refs/heads/codex-plugin', rawOid: DEST_SHA, version: VER_B });
 
     const destFromTemplateStamp = apiDeps(client({}), {
       client: client({
@@ -1200,7 +1435,7 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
       branch: 'main',
       label: SYNTH_TEMPLATE_REPO + ':main',
     });
-    expect(await destFromTemplateStamp.resolveDestinationVersion!()).toEqual({ ref: `branch:${SYNTH_TEMPLATE_REPO}:main`, version: VER_B });
+    expect(await destFromTemplateStamp.resolveDestinationVersion!()).toEqual({ ref: `branch:${SYNTH_TEMPLATE_REPO}:main`, branchRef: 'refs/heads/main', rawOid: DEST_SHA, version: VER_B });
 
     const destMissing = apiDeps(client({}), { client: client({}), branch: 'main', label: SYNTH_TEMPLATE_REPO + ':main' });
     expect(await destMissing.resolveDestinationVersion!()).toBeNull();
@@ -1334,6 +1569,8 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
     expect(adv.env?.RELEASE_SHA).toBe('${{ needs.ci-gate.outputs.sha }}');
     expect(adv.run).toContain('bun scripts/release-pointer-guard.ts');
     expect(adv.run).toContain('--dest-branch "codex-plugin"');
+    expect(adv.run).toContain('git push --force-with-lease="$lease_arg" origin "${RELEASE_SHA}:refs/tags/latest-stable"');
+    expect(adv.run).not.toContain('+${RELEASE_SHA}:refs/tags/latest-stable');
     expect(adv.run).not.toContain('${{');
 
     const tplPtr = findStep('publish-template', s => s.id === 'pointer-gate')!;
@@ -1355,11 +1592,22 @@ describe('scripts/release-pointer-guard.ts unit & contract tests (GST-6566)', ()
     expect(codexPtr.run).toContain('bun scripts/release-pointer-guard.ts');
     expect(codexPtr.run).toContain('--dest-branch "codex-plugin"');
     expect(codexPtr.run).not.toContain('${{');
+    const tplPush = findStep('publish-template', s => s.name === 'Force-push the template repo')!;
+    expect(tplPush.env?.EXPECTED_REF_STATE).toBe('${{ steps.pointer-gate.outputs.expected_ref_state }}');
+    expect(tplPush.env?.EXPECTED_REF_OID).toBe('${{ steps.pointer-gate.outputs.expected_ref_oid }}');
+    expect(tplPush.run).toContain('git push --force-with-lease="$LEASE_ARG"');
+    expect(tplPush.run).not.toContain('git push --force ');
+
     const codexSteps = WF.jobs['publish-codex-plugin']!.steps;
     const codexPtrIdx = codexSteps.findIndex(s => s.id === 'pointer-gate');
     for (const s of codexSteps.slice(codexPtrIdx + 1)) {
       expect(s.if).toBe("steps.pointer-gate.outputs.advance == 'true'");
     }
+    const codexPush = findStep('publish-codex-plugin', s => s.name === 'Force-push the codex-plugin branch')!;
+    expect(codexPush.env?.EXPECTED_REF_STATE).toBe('${{ steps.pointer-gate.outputs.expected_ref_state }}');
+    expect(codexPush.env?.EXPECTED_REF_OID).toBe('${{ steps.pointer-gate.outputs.expected_ref_oid }}');
+    expect(codexPush.run).toContain('push --force-with-lease="$LEASE_ARG"');
+    expect(codexPush.run).not.toContain('push --force ');
 
     // soak job gating remains untouched (stable-channel soak policy unchanged)
     expect(WF.jobs.soak!.if).toBe("needs.version.outputs.exists == 'false' && needs.ci-gate.outputs.publish == 'true' && !inputs.addon_dry_run");

@@ -769,7 +769,19 @@ jobs:
             --dest-branch "codex-plugin" \
             --output "$guard_out"
           if grep -Fxq 'advance=true' "$guard_out"; then
-            git push origin "+${RELEASE_SHA}:refs/tags/latest-stable"
+            expected_state="$(sed -n 's/^expected_ref_state=//p' "$guard_out" | tail -n 1)"
+            expected_oid="$(sed -n 's/^expected_ref_oid=//p' "$guard_out" | tail -n 1)"
+            if [ "$expected_state" = "present" ]; then
+              [[ "$expected_oid" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid expected_ref_oid for latest-stable"; exit 1; }
+              lease_arg="refs/tags/latest-stable:${expected_oid}"
+            elif [ "$expected_state" = "absent" ]; then
+              [ -z "$expected_oid" ] || { echo "::error::Unexpected expected_ref_oid for absent latest-stable"; exit 1; }
+              lease_arg="refs/tags/latest-stable:"
+            else
+              echo "::error::Missing expected_ref_state from release-pointer-guard for latest-stable"
+              exit 1
+            fi
+            git push --force-with-lease="$lease_arg" origin "${RELEASE_SHA}:refs/tags/latest-stable"
           fi
 
   # After publication: the executable users download installs the published Rust engine addon the
@@ -1008,8 +1020,20 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           RELEASE_SHA: ${{ needs.ci-gate.outputs.sha }}
+          EXPECTED_REF_STATE: ${{ steps.pointer-gate.outputs.expected_ref_state }}
+          EXPECTED_REF_OID: ${{ steps.pointer-gate.outputs.expected_ref_oid }}
         run: |
           set -euo pipefail
+          if [ "$EXPECTED_REF_STATE" = "present" ]; then
+            [[ "$EXPECTED_REF_OID" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid expected_ref_oid for template-repo:main"; exit 1; }
+            LEASE_ARG="refs/heads/main:${EXPECTED_REF_OID}"
+          elif [ "$EXPECTED_REF_STATE" = "absent" ]; then
+            [ -z "$EXPECTED_REF_OID" ] || { echo "::error::Unexpected expected_ref_oid for absent template-repo:main"; exit 1; }
+            LEASE_ARG="refs/heads/main:"
+          else
+            echo "::error::Missing expected_ref_state from pointer-gate for template-repo:main"
+            exit 1
+          fi
           # [C3] The vendored template tree's git hash at the gated release
           # commit (the commit this job checked out and the release was
           # published at, which differs from github.sha when a cancelled push
@@ -1030,6 +1054,7 @@ jobs:
           # `ps`, runner traces, and error messages echoing the remote URL
           # could surface it).
           ASKPASS="$(mktemp)"
+          trap 'rm -f "$ASKPASS"' EXIT
           # shellcheck disable=SC2016  # $1/$TEMPLATE_REPO_PAT are literal on
           # purpose — they must expand when /bin/sh runs the askpass script at
           # git's credential prompt, not when this outer shell writes the file.
@@ -1038,8 +1063,7 @@ jobs:
             > "$ASKPASS"
           chmod +x "$ASKPASS"
           GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
-            git push --force "https://github.com/${TEMPLATE_REPO}.git" HEAD:main
-          rm -f "$ASKPASS"
+            git push --force-with-lease="$LEASE_ARG" "https://github.com/${TEMPLATE_REPO}.git" HEAD:main
 
   # ── Slim plugin distribution (EV4): the codex-plugin orphan branch ─────────
   # `codex plugin marketplace add garrytan/gbrain@codex-plugin` should download
@@ -1100,8 +1124,20 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_REF_STATE: ${{ steps.pointer-gate.outputs.expected_ref_state }}
+          EXPECTED_REF_OID: ${{ steps.pointer-gate.outputs.expected_ref_oid }}
         run: |
           set -euo pipefail
+          if [ "$EXPECTED_REF_STATE" = "present" ]; then
+            [[ "$EXPECTED_REF_OID" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid expected_ref_oid for codex-plugin"; exit 1; }
+            LEASE_ARG="refs/heads/codex-plugin:${EXPECTED_REF_OID}"
+          elif [ "$EXPECTED_REF_STATE" = "absent" ]; then
+            [ -z "$EXPECTED_REF_OID" ] || { echo "::error::Unexpected expected_ref_oid for absent codex-plugin"; exit 1; }
+            LEASE_ARG="refs/heads/codex-plugin:"
+          else
+            echo "::error::Missing expected_ref_state from pointer-gate for codex-plugin"
+            exit 1
+          fi
           cd /tmp/plugin-dist
           git init -q -b codex-plugin
           git config user.name "gbrain-release-bot"
@@ -1112,6 +1148,7 @@ jobs:
           # rides GIT_ASKPASS at prompt time, never the push URL / argv (where
           # a same-user process could read it from the process table).
           ASKPASS="$RUNNER_TEMP/git-askpass-plugin.sh"
+          trap 'rm -f "$ASKPASS"' EXIT
           # shellcheck disable=SC2016  # $GH_TOKEN is literal on purpose — it
           # must expand when /bin/sh runs the askpass script at prompt time,
           # not now (same pattern as the publish-template job above).
@@ -1119,5 +1156,4 @@ jobs:
           chmod +x "$ASKPASS"
           GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
             git -c credential.username=x-access-token \
-            push --force "https://github.com/${GITHUB_REPOSITORY}.git" codex-plugin
-          rm -f "$ASKPASS"
+            push --force-with-lease="$LEASE_ARG" "https://github.com/${GITHUB_REPOSITORY}.git" codex-plugin

@@ -803,20 +803,26 @@ succeed on the release commit.
 ### The `latest-stable` tag
 
 The **final step of the release job** runs `scripts/release-pointer-guard.ts`
-before moving `latest-stable` to the gated release commit
-(`git push origin "+${RELEASE_SHA}:refs/tags/latest-stable"`).
-The template and plugin jobs repeat the check, even on a failed-jobs-only retry.
-Each job verifies the gated release commit's `VERSION` through the API and builds
-its floor from `latest-stable`, `stable`, and the target distribution branch's
-published version (`codex-plugin` or `$TEMPLATE_REPO:main`), so a missing or
-rolled-back `latest-stable` tag still cannot let an older repair overwrite newer
-distribution branches. Same-version retries and newer releases can proceed; API
-errors, unreadable versions, or a commit-subject vs manifest/stamp mismatch on a
-destination branch fail closed (repair the branch head before retrying). GitHub Actions re-runs (including
-failed-jobs-only re-runs) execute the workflow revision from the original
-release commit, so releases cut before this guard landed still run the older
-unconditional pushes and must be repaired with an asset-only `gh release upload`
-instead of re-running the workflow.
+before moving `latest-stable` to the gated release commit with a conditional
+lease (`git push --force-with-lease="refs/tags/latest-stable:<observed-oid>" origin "${RELEASE_SHA}:refs/tags/latest-stable"`).
+The template and plugin jobs repeat the check and push with
+`--force-with-lease` against their own observed raw ref OID, even on a
+failed-jobs-only retry. Each job verifies the gated release commit's `VERSION`
+through the API and builds its floor from `latest-stable`, `stable`, and the
+target distribution branch's published version (`codex-plugin` or
+`$TEMPLATE_REPO:main`), so a missing or rolled-back `latest-stable` tag still
+cannot let an older repair overwrite newer distribution branches. An explicit
+must-be-absent lease (`<ref>:`) is emitted only during verified bootstrap; any
+intervening ref update, API error, unreadable version, or commit-subject vs
+manifest/stamp mismatch fails closed with no unconditional fallback or blind
+retry (repair the branch head or re-run failed jobs once resolved; if the
+`release` job fails after assets upload, manually advance `latest-stable` only
+after checking the live floor and note that dependent template, plugin, and soak
+jobs were skipped). GitHub Actions re-runs (including failed-jobs-only re-runs)
+execute the workflow revision from the original release commit, so releases cut
+before this guard landed still run the older unconditional pushes and must be
+repaired with an asset-only `gh release upload` instead of re-running the
+workflow.
 
 `latest-stable` is the alpha channel's ref: the alpha update check follows it,
 and so does anyone who pins it by hand. New users start on the `stable` tag
@@ -1246,8 +1252,10 @@ Invariants:
   `scripts/release-pointer-guard.ts`, retrying an incomplete older release
   repairs its `v<VERSION>` assets but skips `latest-stable`,
   `template-repo:main` and `codex-plugin` when the release is older than
-  `max(latest-stable, stable, destination-branch)`. Older pre-guard releases
-  must use an asset-only `gh release upload` instead of a workflow re-run.
+  `max(latest-stable, stable, destination-branch)`, and every moving-pointer
+  push is gated with `--force-with-lease` against its observed raw ref OID
+  (must-be-absent only for verified bootstrap). Older pre-guard releases must
+  use an asset-only `gh release upload` instead of a workflow re-run.
 - **Historical tags are never rewritten.** Old 3-segment versions keep their
   history; every new 4-segment `VERSION` mints a fresh tag.
 - **Permissions stay scoped.** `contents: write` lives on the release job
