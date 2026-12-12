@@ -606,7 +606,7 @@ const list_pages: Operation = {
     // the pages such consumers exist to find.
     const rows = scope.sourceIds?.length === 0 ? [] : await ctx.engine.listPages({
       type: p.type as any,
-      tag: typeof p.tag === 'string' && ctx.remote !== false ? unquoteAnyTranscriptText(p.tag) : p.tag as string,
+      tag: typeof p.tag === 'string' && appliesHiddenCitationPolicy(ctx) ? unquoteAnyTranscriptText(p.tag) : p.tag as string,
       limit: limit + 1,
       offset,
       includeDeleted: (p.include_deleted as boolean) === true,
