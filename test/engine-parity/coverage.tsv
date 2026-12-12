@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1483/1656
+# covered: 1484/1656
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -247,7 +247,7 @@
 # trust: 6/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 34/45
+# persistence_journal: 35/45
 # facts_recall: 2/2
 # facts_trust: 2/7
 # purge_plan: 1/3
@@ -1292,7 +1292,7 @@ deleteProjectionJob	persistence_journal	no	0	no	-	-	-
 readRequestEffects	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 renewEffectClaim	persistence_journal	no	0	no	-	-	-
 completeEffectRow	persistence_journal	yes	2	no	yes	yes	serves
-failEffectRow	persistence_journal	no	0	no	-	-	-
+failEffectRow	persistence_journal	yes	1	no	yes	yes	serves
 lockEffectGuard	persistence_journal	yes	1	no	yes	yes	serves
 readSegmentedGateEvidence	persistence_journal	yes	1	no	yes	yes	serves
 listSlotRows	facts_recall	yes	10	no	yes	yes	serves

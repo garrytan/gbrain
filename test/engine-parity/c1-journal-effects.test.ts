@@ -7,7 +7,8 @@
  *  - Contract: `hasRearmableTargets` is true only when one of the requests has a queued or failed, unclaimed Git or
  *    embedding effect with no recovery that parked a target under `withdrawal_mirror_failed`, and the request's
  *    withdrawal mirror has committed. It is false for no request ids, an unknown id, an effect that parked nothing, a
- *    target parked under another code, and a parked target whose mirror has not committed.
+ *    target parked under another code, and a parked target whose mirror has not committed (still claimed, or failed
+ *    so the Git effect parked its target while the mirror never committed).
  *  - Regression: on a Rust brain the helper sent raw SQL through `executeRaw`, which the Rust engine never serves, so
  *    the effect pass that settles a write refused at its re-arm probe.
  *  - Why existing coverage misses it: test/helpers/effect-settle-scenarios.ts runs the helper on PGLite and Postgres
@@ -62,10 +63,11 @@ type Claimed = { id: string | number; kind: string; data: Record<string, unknown
 
 /**
  * Settles every claimable effect of the request in claim order: the withdrawal mirror commits when `mirror` is
- * 'commit' (else it stays claimed), the Git effect parks its target under `code` (or parks nothing when `code` is
- * null), and an embedding effect commits. Returns the kinds in the order they settled.
+ * 'commit', fails when it is 'fail' (the Git effect is then claimable while the mirror never committed), and stays
+ * claimed when it is 'hold'. The Git effect parks its target under `code` (or parks nothing when `code` is null), and
+ * an embedding effect commits. Returns the kinds in the order they settled.
  */
-async function settle(engine: BrainEngine, opts: { mirror: 'commit' | 'hold'; code: string | null }): Promise<string[]> {
+async function settle(engine: BrainEngine, opts: { mirror: 'commit' | 'hold' | 'fail'; code: string | null }): Promise<string[]> {
   const order: string[] = [];
   for (let i = 0; i < 5; i++) {
     const next = await engine.selectClaimableEffect<Claimed>(HOST, []);
@@ -74,6 +76,10 @@ async function settle(engine: BrainEngine, opts: { mirror: 'commit' | 'hold'; co
     if (!claimed) break;
     order.push(claimed.kind);
     if (claimed.kind === 'withdrawal-mirror' && opts.mirror === 'hold') break;
+    if (claimed.kind === 'withdrawal-mirror' && opts.mirror === 'fail') {
+      await engine.failEffectRow({ id: claimed.id, token: TOKEN, reason: 'mirror_failed' });
+      continue;
+    }
     if (claimed.kind === 'git' && opts.code) {
       const parked = [{ slug: TARGETS[0]!.slug, error_code: opts.code }];
       await engine.parkEffectRow({ id: claimed.id, token: TOKEN, dataJson: JSON.stringify({ ...(claimed.data ?? {}), parked }) });
@@ -87,7 +93,7 @@ async function settle(engine: BrainEngine, opts: { mirror: 'commit' | 'hold'; co
 describe('engine parity: C1 journal effect worker probes', () => {
   parityTest('hasRearmableTargets is true only for a target parked under the mirror code once the mirror committed', {
     methods: ['hasRearmableTargets', 'insertWithdrawalEffects', 'transaction', 'selectClaimableEffect', 'stampEffectClaim', 'parkEffectRow',
-      'completeEffectRow', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest'],
+      'completeEffectRow', 'failEffectRow', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest'],
     timeout: 60000,
   }, async engine => {
     const probe = (ids: readonly string[]) => strictly(() => hasRearmableTargets(engine, ids));
@@ -111,18 +117,26 @@ describe('engine parity: C1 journal effect worker probes', () => {
       withheld: await probe([withheld]),
       withheldAmongOthers: await probe([UNKNOWN, parkedNothing, withheld, withheld]),
       held: false as boolean,
+      uncommittedMirror: false as boolean,
     };
     // A target parked under the mirror code while the request's mirror is still claimed does not re-arm.
     const held = await seed('b0000000-0000-4000-8000-0000000000c4');
     const heldOrder = await settle(engine, { mirror: 'hold', code: WITHHELD_BY_MIRROR });
     answers.held = await probe([held]);
+    // A target parked under the mirror code while the request's mirror failed (never committed) does not re-arm: the
+    // only case where the committed-mirror condition alone decides the answer.
+    const failedMirror = await seed('b0000000-0000-4000-8000-0000000000c5');
+    const failedOrder = await settle(engine, { mirror: 'fail', code: WITHHELD_BY_MIRROR });
+    answers.uncommittedMirror = await probe([failedMirror]);
     // The member itself answers for the code it is asked about.
     const direct = { mirrorCode: await engine.hasRearmableTargets([withheld], WITHHELD_BY_MIRROR), otherCode: await engine.hasRearmableTargets([withheld], 'git_busy') };
     expect(direct).toEqual({ mirrorCode: true, otherCode: false });
     expect(heldOrder).toEqual(['withdrawal-mirror']);
-    expect(answers).toMatchObject({ none: false, unknown: false, parkedNothing: false, otherCode: false, withheld: true, withheldAmongOthers: true, held: false });
+    expect(failedOrder).toEqual(['withdrawal-mirror', 'git', 'embedding']);
+    expect(answers).toMatchObject({ none: false, unknown: false, parkedNothing: false, otherCode: false, withheld: true, withheldAmongOthers: true, held: false,
+      uncommittedMirror: false });
     expect(answers.settled.withheld).toContain('git');
-    return { ...answers, heldOrder, direct };
+    return { ...answers, heldOrder, failedOrder, direct };
   });
 });
 

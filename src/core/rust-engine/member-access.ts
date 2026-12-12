@@ -625,6 +625,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'retryBusyEffectRow',
   'requeueEffectRow',
   'parkEffectRow',
+  'failEffectRow',
   'settleNoopEmbeddingRows',
   'requestGitHoldRetry',
   'recordDerivationPurgeRow',

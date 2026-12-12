@@ -21,6 +21,8 @@ export const retryEffectRow: Settle<{ reason: string; delayMs: number }> = async
 export const retryBusyEffectRow: Settle<{ dataJson: string; delayMs: number }> = async (brain, claim) => { await settleEffect(brain, 'retryBusyEffectRow', claim); };
 export const requeueEffectRow: Settle<{ dataJson: string; reason: string | null; delayMs: number }> = async (brain, claim) => { await settleEffect(brain, 'requeueEffectRow', claim); };
 export const parkEffectRow: Settle<{ dataJson: string }> = async (brain, claim) => { await settleEffect(brain, 'parkEffectRow', claim); };
+/** Fails a claimed effect with error code `reason` (the store's effect settle, `Settle::Fail`). */
+export const failEffectRow: Settle<{ reason: string }> = async (brain, claim) => { await settleEffect(brain, 'failEffectRow', claim); };
 
 /** The withdrawal mirrors that gate these requests; a non-uuid request id refuses as `::uuid[]` does. */
 export const readMirrorGateRows: StoreMember<[requestIds: readonly string[]], MirrorGateRow[]> = (brain, requestIds) =>
