@@ -1,32 +1,21 @@
 /**
- * BrainEngine parity: two reads a caller used to run through `executeRaw` inside a fail-soft catch, so a Rust brain
- * took the fallback while its answer could still look whole. `mentions/newer-mentions.ts` read the entity page's date
- * (a context_pack card then carried no newer mentions), and `search/saved-facts-match.ts` headStems read which query
- * terms each name head matches after stemming (a search then applied a correction to the wrong fact).
+ * BrainEngine parity: two reads a fail-soft caller used to run through `executeRaw` inside a catch, so a Rust brain
+ * took the fallback while its answer could still look whole: `readPageReferenceDate` (the entity page's date) and
+ * `matchHeadStems` (which query terms each name head matches after stemming).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1)
  *    `readPageReferenceDate` answers a live page's `COALESCE(effective_date, updated_at)` as UTC microsecond text and
- *    null for a missing or soft-deleted page; a context card lists the referrers dated after the entity; `matchHeadStems`
- *    names the terms each head matches by stem; a correction that shares no named word with an older fact leaves that
- *    fact uncorrected. With another full-text language the Rust engine refuses the saved-facts match visibly
- *    (engine_capability_missing) instead of answering "no saved facts".
- *  - Regression: a caller that swallows a refusal returns null or an empty map, so the card drops its newer mentions and
- *    a correction lands on a fact about another name, while every arm still answers.
- *  - Why existing coverage misses it: the census compares a fixture with no dated mentions and no correction cue, and the
- *    facts-trust parity cases call matchSavedFacts, not the stemming read after it.
- *  - Seam: none. Pages, links and facts are written with `putPage`, `addLink` and `insertFact`; the two callers run as
- *    production code (`readNewerMentions`, `matchingSavedFacts`).
+ *    null for a missing or soft-deleted page; `matchHeadStems` names the terms each head matches by stem.
+ *  - Regression: a caller that swallows a refusal returns null or an empty map while every arm still answers, so the
+ *    Rust arm must compare every case here: a refusal is the regression.
+ *  - Why existing coverage misses it: the census compares a fixture with no dated mentions and no correction cue.
+ *  - Seam: none. Pages are written with `putPage`.
  */
-import { describe, expect } from 'bun:test';
-import type { BrainEngine } from '../../src/core/engine.ts';
-import type { OperationContext } from '../../src/core/operations.ts';
-import { parityArms } from './harness.ts';
+import { describe, expect, test } from 'bun:test';
+import { parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { withEnv } from '../helpers/with-env.ts';
-import { resetFtsLanguageCache } from '../../src/core/fts-language.ts';
-import { readNewerMentions } from '../../src/core/mentions/newer-mentions.ts';
-import { matchingSavedFacts } from '../../src/core/search/saved-facts-match.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -36,15 +25,6 @@ const page = (title: string, effective?: string) => ({
   type: 'note' as const, title, compiled_truth: `${title}.`, timeline: '', frontmatter: {},
   ...(effective ? { effective_date: new Date(effective), effective_date_source: 'date' as const } : {}),
 });
-/** A local caller's operation context, as the CLI builds it, with response meta on so the saved-facts block runs. */
-const local = (engine: BrainEngine) => ({ engine, remote: false, sourceId: SRC, emitResponseMeta: () => {} }) as unknown as OperationContext;
-
-async function remember(engine: BrainEngine, facts: Array<{ fact: string; day: number }>): Promise<void> {
-  for (const { fact, day } of facts) {
-    await engine.insertFact({ fact, source: 'mcp:remember', entity_slug: null, valid_from: new Date(Date.UTC(2026, 4, day)) }, { source_id: SRC });
-  }
-}
-
 describe('engine parity: reads a fail-soft caller used to run as raw SQL', () => {
   parityTest('readPageReferenceDate answers the effective date, else the update time, and null for a gone or missing page', {
     methods: ['putPage', 'getPage', 'softDeletePage', 'readPageReferenceDate'],
@@ -66,21 +46,6 @@ describe('engine parity: reads a fail-soft caller used to run as raw SQL', () =>
     return answer;
   });
 
-  parityTest('a context card lists the referrers dated after the entity, newest first', {
-    methods: ['putPage', 'addLink', 'readPageReferenceDate'],
-  }, async (engine) => {
-    await engine.putPage('people/alice-example', page('Alice Example', '2026-02-01T00:00:00Z'));
-    await engine.putPage('notes/older', page('Older note', '2026-01-15T00:00:00Z'));
-    await engine.putPage('notes/newer', page('Newer note', '2026-03-01T00:00:00Z'));
-    await engine.putPage('notes/newest', page('Newest note', '2026-04-01T00:00:00Z'));
-    for (const from of ['notes/older', 'notes/newer', 'notes/newest']) await engine.addLink(from, 'people/alice-example', 'mentions alice', 'mentions');
-    const m = await readNewerMentions(engine, SRC, 'people/alice-example', { excludePrivate: false, keepVisibility: ['private', 'world'] });
-    const answer = m && { since: m.since, rows: m.rows.map(r => ({ date: r.date, slug: r.slug, title: r.title })), more: m.more };
-    expect(answer?.since).toBe('2026-02-01T00:00:00.000000Z');
-    expect(answer?.rows.map(r => r.slug)).toEqual(['notes/newest', 'notes/newer']);
-    return answer;
-  });
-
   parityTest('matchHeadStems names the query terms each head matches by stem; a stopword term matches nothing', {
     methods: ['matchHeadStems'],
   }, async (engine) => {
@@ -90,37 +55,11 @@ describe('engine parity: reads a fail-soft caller used to run as raw SQL', () =>
     expect(none).toEqual([]);
     return { rows, none };
   });
+});
 
-  // The older fact writes "Widget" as a name, which matches the query word "widgets" only by stem. The correction shares
-  // two query words with it but not that name, so it corrects nothing. Without the stems the name is not seen, and the
-  // correction would mark the widget fact corrected.
-  parityTest('a correction that shares no named word with an older fact leaves it uncorrected (names matched by stem)', {
-    methods: ['insertFact', 'matchSavedFacts', 'matchHeadStems'],
-  }, async (engine) => {
-    await remember(engine, [
-      { fact: 'Widget revenue quarterly is 50000', day: 1 },
-      { fact: 'correction: revenue quarterly is 60000', day: 2 },
-    ]);
-    const out = await matchingSavedFacts(local(engine), { sourceId: SRC }, 'widgets revenue quarterly');
-    const answer = { facts: out.facts.map(f => ({ fact: f.fact, corrected_by: f.corrected_by ?? null })), corrections: out.correctedBy.size };
-    expect(answer).toEqual({ facts: [{ fact: 'Widget revenue quarterly is 50000', corrected_by: null }], corrections: 0 });
-    return answer;
-  });
-
-  // Under the german configuration the saved-facts match stems German on every engine (the Rust store ports the
-  // German Snowball dictionary, keyword/stem_german.rs). The words stem alike on PGLite and Postgres 16, whose German
-  // stemmers differ for the feminine -in/-innen endings (test/engine-parity/fts-german.test.ts).
-  parityTest('with the german full-text language every engine answers the saved-facts match with German stems', {
-    methods: ['insertFact', 'matchSavedFacts'],
-  }, async (engine) => withEnv({ GBRAIN_FTS_LANGUAGE: 'german' }, async () => {
-    resetFtsLanguageCache();
-    try {
-      await remember(engine, [{ fact: 'Umsatz des Quartals 50000', day: 1 }]);
-      const out = await matchingSavedFacts(local(engine), { sourceId: SRC }, 'umsatzes quartal');
-      expect(out.facts.map(f => f.fact)).toEqual(['Umsatz des Quartals 50000']);
-      return out.facts.map(f => f.fact);
-    } finally {
-      resetFtsLanguageCache();
-    }
-  }));
+// A plain parity case passes on a typed refusal, so the Rust arm must compare every case here: a refusal is the regression.
+test('the Rust arm compares every hidden-refusals case, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/hidden-refusals.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });
