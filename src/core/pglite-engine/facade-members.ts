@@ -129,6 +129,7 @@ import * as beliefStateImpl from '../engine-sql/belief-state.ts';
 import * as beliefPurgeImpl from '../engine-sql/belief-purge.ts';
 import * as notifierImpl from '../engine-sql/notifier.ts';
 import * as cliReadsImpl from '../engine-sql/cli-reads-import.ts';
+import type { LinkPageMetadataRow } from '../engine-sql/cli-reads-import-part6a.ts';
 import * as worktreeClaimImpl from '../engine-sql/worktree-claim.ts';
 import type { WorktreeClaimStore } from '../engine-sql/worktree-claim.ts';
 import type { WriterAdminStateOptions, WriterAdminStore } from '../engine-sql/writer-admin.ts';
@@ -275,6 +276,8 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     markNeedsRederive(table: string, ids: string[], sourceId: string, requestId: string | null, reason: string, hiddenNow: string[]) { return factsTrustImpl.markNeedsRederive(this.rawRead, table, ids, sourceId, requestId, reason, hiddenNow); }
     listSlotRows(scope: factsTrustImpl.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: factsRecallImpl.SlotRowsOptions) { return factsRecallImpl.listSlotRows(this.rawRead, scope, slots, opts); }
     readUnslottedTransitionRows(q: factsRecallImpl.UnslottedTransitionQuery) { return factsRecallImpl.readUnslottedTransitionRows(this.rawRead, q); }
+    listLinkPageMetadata(sourceId?: string): Promise<LinkPageMetadataRow[]> { return cliReadsImpl.listLinkPageMetadata(unscopedExecutor(this.engineSql, 'cli reads: link page metadata inherited unscoped executor'), sourceId); }
+    listLinkPageMetadataForSlugs(sourceId: string, slugs: readonly string[]): Promise<LinkPageMetadataRow[]> { return cliReadsImpl.listLinkPageMetadataForSlugs(unscopedExecutor(this.engineSql, 'cli reads: link page metadata inherited unscoped executor'), sourceId, slugs); }
     getSourceStrictness(sourceId: string) { return persistenceStateImpl.getSourceStrictness(unscopedExecutor(this.engineSql, 'persistence: strict-source read ran unscoped through executeRaw'), sourceId); }
     readPersistenceBrainId() { return persistenceStateImpl.readPersistenceBrainId(unscopedExecutor(this.engineSql, 'persistence: brain identity read ran unscoped through executeRaw')); }
     declarePersistence(opts?: { durable?: DurablePersistenceSettings }) { return persistenceDeclarationImpl.declarePersistence(this, opts?.durable); }
@@ -474,6 +477,7 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     listHeldGenerationRows(sourceIds: readonly string[], kind: string, filter: generationRepairImpl.GenerationRepairFilter) { return generationRepairImpl.listHeldGenerationRows(this.rawRead, sourceIds, kind, filter); }
     activateGenerationRows(key: generationsImpl.GenerationRowKey, liveId: number | null, row: generationsImpl.GenerationActivationRow, items: readonly generationsImpl.GenerationLedgerRow[]) { return generationsImpl.activateGenerationRows(this.rawRead, key, liveId, row, items); }
     heldGenerationRowsForInput(key: generationsImpl.GenerationRowKey, pin: string) { return generationsImpl.heldGenerationRowsForInput(this.rawRead, key, pin); }
+    listHeldGenerationInputRows(kind: string) { return generationsImpl.listHeldGenerationInputRows(this.rawRead, kind); }
     readHeldGenerationContext(key: generationsImpl.GenerationRowKey, holdId: string) { return generationsImpl.readHeldGenerationContext(this.rawRead, key, holdId); }
     liveGenerationForOperation(operationId: string) { return generationsImpl.liveGenerationForOperation(this.rawRead, operationId); }
     countGenerationAttempt(key: generationsImpl.GenerationRowKey, holdId: string, code: string) { return generationsImpl.countGenerationAttempt(this.rawRead, key, holdId, code); }
@@ -750,6 +754,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     async readPageTierRef(pageId: number) { return takesReads.readPageTierRef(this, pageId); }
     async readPageTierRows(ids: readonly number[]) { return takesReads.readPageTierRows(this, ids); }
     async pageHasFrontmatterKey(pageId: number, key: string) { return takesReads.pageHasFrontmatterKey(this, pageId, key); }
+    async findLiveTakeId(sourceId: string, slug: string, rowNum: number) { return takesReads.findLiveTakeId(this, sourceId, slug, rowNum); }
     readPageChunkerVersion(pageId: number) { return entityReadsImpl.readPageChunkerVersion(this.untimedRead, pageId); }
     readInlinePageRegions(pageId: number) { return writeGuardsImpl.readInlinePageRegions(unscopedExecutor(this.engineSql, 'append tail digest: page body read ran unscoped through executeRaw'), pageId); }
     async listTakeIdsLeavingFence(pageId: number, fence: takesReads.TakesLeavingFence) { return takesReads.listTakeIdsLeavingFence(this, pageId, fence); }

@@ -163,6 +163,11 @@ pub struct SharedSkillBatchAcknowledge {
     pub advance: Option<SharedSkillAdvance>,
 }
 
+/// The refusal Postgres gives an `int8` result it cannot hold.
+fn bigint_out_of_range() -> StoreError {
+    StoreError::invalid("bigint out of range")
+}
+
 pub(crate) fn refused(constraint: &str, message: String) -> StoreError {
     StoreError::new(
         CONSTRAINT_VIOLATION,
@@ -432,14 +437,22 @@ impl Store {
             if let Some(mut m) = get_json::<MemberRecord>(&*tx, &key)? {
                 let restart = m.join_window_us < now_us - HOUR_US;
                 m.active = true;
-                m.epoch += 1;
+                m.epoch = m.epoch.checked_add(1).ok_or_else(bigint_out_of_range)?;
                 m.follow_policy = spec.follow_policy.clone();
                 m.issued_sequence = 0;
                 m.acknowledged_sequence = 0;
                 m.desired_view = None;
                 m.acknowledged_view = None;
                 m.joined_at_us = now_us;
-                m.join_count = if restart { 1 } else { m.join_count + 1 };
+                m.join_count = if restart {
+                    1
+                } else {
+                    // `join_count` is an int4 column.
+                    m.join_count
+                        .checked_add(1)
+                        .filter(|n| i32::try_from(*n).is_ok())
+                        .ok_or_else(|| StoreError::invalid("integer out of range"))?
+                };
                 if restart {
                     m.join_window_us = now_us;
                 }
@@ -550,7 +563,10 @@ impl Store {
             let out = if let Some(prior) = prior {
                 json!({ "batch": batch_json(&prior), "created": false, "issuedSequence": spec.issued_sequence })
             } else {
-                let sequence = spec.issued_sequence + 1;
+                let sequence = spec
+                    .issued_sequence
+                    .checked_add(1)
+                    .ok_or_else(bigint_out_of_range)?;
                 let Some(mut member) = get_json::<MemberRecord>(&*tx, &mkey)? else {
                     return Err(refused(
                         "shared_skill_delivery_batches_installation_id_fkey",
@@ -613,7 +629,11 @@ impl Store {
             };
             // Retention: the newest `retainedBatches` of the epoch by sequence; every other goes.
             batches.sort_by_key(|b| std::cmp::Reverse(b.sequence));
-            let keep = usize::try_from(spec.retained_batches.max(0)).unwrap_or(usize::MAX);
+            // `LIMIT $3` with a negative count is 2201W; the refusal rolls the whole issue back.
+            if spec.retained_batches < 0 {
+                return Err(StoreError::invalid("LIMIT must not be negative"));
+            }
+            let keep = usize::try_from(spec.retained_batches).unwrap_or(usize::MAX);
             for b in batches.iter().skip(keep) {
                 tx.delete(&batch_key(&id, &b.token))?;
             }
@@ -695,7 +715,48 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::uuid;
+    use super::{MemberRecord, member_key, uuid};
+    use crate::{OpenOptions, Store, SystemEnv, get_json, put_json};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    // Astra 6.3 P8-G5-18. `join_count` is an int4 column: a re-enrol past `i32::MAX` is 22003, not a wider value.
+    #[test]
+    fn a_re_enrol_past_the_int4_join_count_refuses_and_changes_nothing() {
+        let store = Store::open_kv(
+            crate::test_support::mem_kv(),
+            Arc::new(SystemEnv),
+            OpenOptions::default(),
+        )
+        .unwrap();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let spec: super::SharedSkillMemberEnroll = serde_json::from_value(json!({
+            "installationId": id, "principalKind": "token", "principalId": "p1", "adapter": "codex",
+            "brainId": "22222222-2222-4222-8222-222222222222", "followPolicy": {},
+        }))
+        .unwrap();
+        store.enroll_shared_skill_member(&spec).unwrap();
+        let key = member_key(id);
+        store
+            .write(|tx| {
+                let mut m = get_json::<MemberRecord>(&*tx, &key)?.unwrap();
+                m.join_count = i64::from(i32::MAX);
+                m.join_window_us = crate::env::Env::now_micros(&SystemEnv);
+                put_json(tx, &key, &m)
+            })
+            .unwrap();
+        let err = store.enroll_shared_skill_member(&spec).unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+        assert!(
+            err.message.contains("integer out of range"),
+            "{}",
+            err.message
+        );
+        let m = get_json::<MemberRecord>(&*store.read().unwrap(), &key)
+            .unwrap()
+            .unwrap();
+        assert_eq!((m.epoch, m.join_count), (1, i64::from(i32::MAX)));
+    }
 
     #[test]
     fn uuid_input_follows_postgres() {

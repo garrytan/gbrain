@@ -347,6 +347,20 @@ impl Brain {
         })
     }
 
+    /// `findLiveTakeId(sourceId, slug, rowNum)`: the id, or null.
+    #[napi]
+    pub fn find_live_take_id<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        slug: String,
+        row_num: f64,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.find_live_take_id(&source_id, &slug, whole(row_num, "rowNum")?)
+        })
+    }
+
     /// `listTakeHoldersAtRows(pageId, rowNums)`: the distinct holders at those row numbers, sorted.
     #[napi]
     pub fn list_take_holders_at_rows<'env>(

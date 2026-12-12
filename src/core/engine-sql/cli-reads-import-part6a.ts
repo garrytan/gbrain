@@ -1,6 +1,14 @@
 import type { LegacyUnscopedRead } from './brands.ts';
-import type { LinkPageMetadataRow } from '../engine.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+
+/** A live page with its frontmatter aliases and knowledge revision (`listLinkPageMetadata`). */
+export interface LinkPageMetadataRow {
+  slug: string; source_id: string; type: string; title: string; aliases?: unknown; knowledge_revision: string;
+  /** `page_aliases.alias_norm` of the page as a JSON array, null when it has none. */
+  page_aliases?: unknown;
+  /** The frontmatter fields attendance linking reads: text for `email`, `subtype`, `legacy_type`, `category`, `source_type`; JSON for `emails`, `tags`. */
+  email?: string | null; emails?: unknown; subtype?: string | null; legacy_type?: string | null; category?: string | null; source_type?: string | null; tags?: unknown;
+}
 
 /**
  * The slugs of one source's pages (only those in `slugs` when given) that authored a body or frontmatter `attended`

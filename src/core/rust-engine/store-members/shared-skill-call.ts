@@ -9,12 +9,18 @@ import { storeCall } from './common.ts';
 
 const PG_CODE: ReadonlyArray<[RegExp, string]> = [[/_(pkey|key)$/, '23505'], [/_fkey$/, '23503'], [/^shared_skill_delivery_lease$/, '23503']];
 
+/** The messages of an `invalid_argument` refusal the SQL engines raise as these Postgres errors. */
+const INVALID_ARGUMENT_CODE: ReadonlyArray<[RegExp, string]> = [
+  [/invalid input syntax for type (uuid|boolean)/, '22P02'], [/LIMIT must not be negative/, '2201W'], [/(bigint|integer) out of range/, '22003'],
+];
+
 /** A store refusal as the Postgres error the SQL engines throw; any other error unchanged. */
 function asPostgresError(error: unknown): unknown {
   if (!(error instanceof Error)) return error;
   const code = storeErrorCode(error);
-  if (code === 'invalid_argument' && /invalid input syntax for type uuid/.test(error.message)) {
-    return Object.assign(new Error(error.message), { code: '22P02' });
+  if (code === 'invalid_argument') {
+    const pg = INVALID_ARGUMENT_CODE.find(([re]) => re.test(error.message))?.[1];
+    if (pg) return Object.assign(new Error(error.message), { code: pg });
   }
   if (code !== 'constraint_violation') return error;
   const constraint = /\(constraint ([a-z0-9_]+)\)$/.exec(error.message)?.[1];

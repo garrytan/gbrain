@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**8,877 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,879 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,11 +104,11 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,395 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,396 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 111 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 189 | 1,879 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, other functions imported | 189 | 1,880 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
@@ -426,7 +426,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `cascade` | `mention_state` | 2 | `mention_state::remove_page_rows`, `mention_state::remove_source_rows` | facade (call moves up) |
 | `cascade` | `wanted_links` | 1 | `wanted_links::remove_page_rows` | facade (call moves up) |
 | `extract_bookkeeping` | `links` | 4 | `links::no_nul` | facade (call moves up) |
-| `generations` | `links` | 72 | `links::no_nul` | facade (call moves up) |
+| `generations` | `links` | 73 | `links::no_nul` | facade (call moves up) |
 | `label_door` | `links` | 6 | `links::in_links`, `links::no_nul` | facade (call moves up) |
 | `list_reads` | `link_queries` | 4 | `link_queries::all_links` | facade (call moves up) |
 | `meeting_pages` | `links` | 4 | `links::no_nul` | facade (call moves up) |
@@ -850,7 +850,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `takes` | `cascade` | 2 (test) | `cascade::remove_source_rows` | dev-dep facts → pages |
 | `takes` | `extraction` | 3 | `extraction::guest_sources` | dep facts → pages |
 | `takes` | `generations` | 6 | `generations::GenerationKey`, `generations::held_for`, `generations::take_hidden_by_rederive` | dep facts → pages |
-| `takes` | `pages` | 61 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::all_pages`, +3 | dep facts → pages |
+| `takes` | `pages` | 62 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::all_pages`, +3 | dep facts → pages |
 | `takes` | `sources` | 8 | `sources::SourceInput`, `sources::read_source` | dep facts → pages |
 | `timeline_queries` | `generations` | 1 | `generations::timeline_hidden_by_rederive` | dep facts → pages |
 | `timeline_queries` | `pages` | 49 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::all_pages`, +3 | dep facts → pages |

@@ -1,9 +1,9 @@
 /**
  * The Rust store adapters for more reads a C1 brain reaches: page aliases and titles, row trust, guest sources, live
- * chunks by id, the fence overlay, source state, worktree bindings and shared skill-pack roots, the write visibility
- * probe, and the persistence journal's segmented-gate evidence and topology changes. The native store and N-API
- * members were already here; these adapters expose them. Carried by hand from the store members of the earlier part
- * 8 branch (914f9cfd1b).
+ * chunks by id, the fence overlay, worktree bindings and shared skill-pack roots (source state is served from
+ * write-misc.ts), the write visibility probe, and the persistence journal's segmented-gate evidence and topology
+ * changes. The native store and N-API members were already here; these adapters expose them. Carried by hand from
+ * the store members of the earlier part 8 branch (914f9cfd1b).
  *
  * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves: index.ts
  * spreads the whole module into STORE_MEMBERS, so every export is served. Helpers stay unexported.
@@ -80,13 +80,6 @@ export const readFenceOverlayRows: Member<'readFenceOverlayRows'> = async (brain
     () => brain.readFenceOverlayRows({ sourceId: page.sourceId, slug: page.slug, incoming, hideHeld: opts.hideHeld === true, ...caller })) as FenceOverlayRow[];
   return rows.map(row => ({ ...row, row_num: Number(row.row_num) }));
 };
-
-/**
- * The source's incarnation, archived flag, local path and config, or null. `lock: 'share'` asks the SQL engines to hold
- * the row FOR SHARE; the store runs one write transaction at a time, so the option changes nothing here.
- */
-export const readSourceState: Member<'readSourceState'> = (brain, sourceId) =>
-  storeCall({ member: 'readSourceState', sourceId }, () => brain.readSourceState(sourceId));
 
 /** The source's binding as host `hostId` sees it, with the columns and text forms the SQL engines read. */
 export const getWorktreeBinding: Member<'getWorktreeBinding'> = (brain, sourceId, hostId) =>

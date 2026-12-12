@@ -74,7 +74,8 @@ const holdUnread = (engine: BrainEngine, rows: string[]) => engine.transaction(t
   retire: [{ key: 'row:a', identityHash: 'a' }], writer: 'deleted_page' }));
 const live = async (engine: BrainEngine) => {
   const row = await readLiveGeneration(engine, KEY);
-  return row && { generation: row.generation, items: Object.fromEntries([...row.items].sort()) };
+  // The items as the reader returned them, in order: the order is part of the contract (byte order, COLLATE "C"), so no sort and no object.
+  return row && { generation: row.generation, items: [...row.items] };
 };
 const heldCount = async (engine: BrainEngine) => (await engine.listFenceHoldRows([KEY.sourceId], FENCE_GENERATION_KINDS, KEY.ownerKey)).length;
 
@@ -103,7 +104,8 @@ async function twoWriters(engine: BrainEngine): Promise<[number, number]> {
 async function walk(engine: BrainEngine) {
   await engine.putPage(SLUG, { type: 'person', title: 'Charlie', compiled_truth: 'body' });
   const first = await publish(engine, ['a']);
-  const second = await publish(engine, ['a', 'b']);
+  // Handed over out of byte order, and with keys whose byte order differs from en_US order (B before a; the accent after z).
+  const second = await publish(engine, ['\u00e9', 'b', 'B', 'a']);
   const afterPublish = await live(engine);
   const held = await holdUnread(engine, []);
   const sameHold = await holdUnread(engine, []);
@@ -126,18 +128,21 @@ async function walk(engine: BrainEngine) {
     afterThrow, heldBeforeThird, third, heldAfterThird: await heldCount(engine), afterThird: await live(engine) };
 }
 
+/** Byte order of the four keys the second publication hands over as é, b, B, a. */
+const BYTE_ORDER = [['row:B', 'B'], ['row:a', 'a'], ['row:b', 'b'], ['row:\u00e9', '\u00e9']];
+
 const EXPECTED: Record<string, unknown> = {
   first: { state: 'published', generation: 1 },
   second: { state: 'published', generation: 2 },
-  afterPublish: { generation: 2, items: { 'row:a': 'a', 'row:b': 'b' } },
+  afterPublish: { generation: 2, items: BYTE_ORDER },
   held: 'held', sameHoldId: true, otherHoldId: true, heldRows: 1,
   writers: [1, 0],
   thrown: 'after activate',
-  afterThrow: { generation: 2, items: { 'row:a': 'a', 'row:b': 'b' } },
+  afterThrow: { generation: 2, items: BYTE_ORDER },
   heldBeforeThird: 1,
   third: { state: 'published', generation: 3 },
   heldAfterThird: 0,
-  afterThird: { generation: 3, items: { 'row:b': 'b' } },
+  afterThird: { generation: 3, items: [['row:b', 'b']] },
 };
 
 async function clean(engine: BrainEngine): Promise<void> {

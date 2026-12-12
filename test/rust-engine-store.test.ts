@@ -251,7 +251,13 @@ describe('Rust engine on the store', () => {
     const [row] = await engine.getRawData('notes/a');
     expect(row!.data).toEqual({ keep: 1, at: '1970-01-01T00:00:00.000Z' });
     expect(row!.fetched_at).toBeInstanceOf(Date);
-    expect(await code(() => engine.getRawData('notes/a', undefined, { excludePrivate: true }))).toBe('engine_capability_missing');
+    // The private-page filter is served (3-arm parity in test/engine-parity/part8-84-served.test.ts): an open page keeps
+    // its row and a private page's row is hidden.
+    expect(await engine.getRawData('notes/a', undefined, { excludePrivate: true })).toEqual([row!]);
+    await engine.putPage('notes/hidden', { ...page, frontmatter: { visibility: 'private' } });
+    await engine.putRawData('notes/hidden', 's', { keep: 2 });
+    expect((await engine.getRawData('notes/hidden')).map(r => r.data)).toEqual([{ keep: 2 }]);
+    expect(await engine.getRawData('notes/hidden', undefined, { excludePrivate: true })).toEqual([]);
     // A size past 2^31 crosses N-API as a double and comes back whole.
     const spec = { page_id: created.id, filename: 'a.png', storage_path: 'f/a.png', content_hash: 'h', size_bytes: 5_000_000_000 };
     expect((await engine.upsertFile(spec)).created).toBe(true);

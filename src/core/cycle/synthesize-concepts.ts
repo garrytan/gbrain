@@ -46,6 +46,7 @@ import { readPhaseConfigNumber, SYNTHESIZE_CONCEPTS_BUDGET_KEY, SYNTHESIZE_CONCE
 import { ConceptRetryBound, MAX_CONCEPT_ATTEMPTS } from './concept-retry-bound.ts';
 import { ConceptDriftSkips } from '../persistence/drift-conflicts.ts';
 import { throwIfAborted } from '../abort-check.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 // Miss policy for the shared resolver (`priceFor`: operator overrides, the
 // claude-cli → Anthropic sibling, canonical rows): assume Sonnet-tier
@@ -205,7 +206,8 @@ export async function runPhaseSynthesizeConcepts(
           concept_refs: r.frontmatter!.concepts!,
           visibility: r.private ? 'private' as const : 'world' as const,
         }));
-    } catch {
+    } catch (err) {
+      rethrowCapabilityRefusal(err); // a refused atom read is not "no atoms": the phase must not report no_atoms
       // No atoms table or query failed — phase no-ops cleanly.
     }
   }

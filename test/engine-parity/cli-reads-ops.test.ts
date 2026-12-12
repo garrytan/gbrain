@@ -46,8 +46,13 @@ describe('engine parity: extraction pending pages', () => {
     const scoped = await engine.listExtractionPendingPages({ sourceId: 'default', limit: 10, offset: 0 });
     expect(scoped.map(r => r.slug)).toEqual(['people/newer-example', 'people/older-example']);
     const federated = await engine.listExtractionPendingPages({ sourceIds: ['default', 'other'], limit: 10, offset: 0 });
+    // The federated read is ONE global created_at DESC list (the other source's page was sealed last), not one list per source.
+    expect(federated.map(r => `${r.source_id}:${r.slug}`)).toEqual(['other:people/other-example', 'default:people/newer-example', 'default:people/older-example']);
     const paged = await engine.listExtractionPendingPages({ sourceId: 'default', limit: 1, offset: 1 });
-    return { scoped: view(scoped), federated: sorted(view(federated), r => `${r.source_id}:${r.slug}`), paged: view(paged) };
+    // Federated paging pages that same global list.
+    const federatedPaged = await engine.listExtractionPendingPages({ sourceIds: ['default', 'other'], limit: 1, offset: 1 });
+    expect(federatedPaged.map(r => `${r.source_id}:${r.slug}`)).toEqual(['default:people/newer-example']);
+    return { scoped: view(scoped), federated: view(federated), paged: view(paged), federatedPaged: view(federatedPaged) };
   });
 
   parityTest('listExtractionPendingPages skips held, pinned and archived pages and reads the source field as text', { methods: ['listExtractionPendingPages'] }, async (engine, backend) => {

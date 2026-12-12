@@ -36,7 +36,7 @@ import type { WriteRequestGroupInsert, WriteCancellation, WriteCancelResult, Wri
 
 import type { OverdueHoldKind } from '../engine-sql/persistence-owner-scans.ts';
 
-import type { GenerationActivationRow, GenerationAttemptCount, GenerationLedgerRow, GenerationRowKey, GenerationValveRow, HeldInputRow, LiveGenerationRow } from '../engine-sql/derived-generations.ts';
+import type { GenerationActivationRow, GenerationAttemptCount, GenerationLedgerRow, GenerationRowKey, GenerationValveRow, HeldGenerationInputRow, HeldInputRow, LiveGenerationRow } from '../engine-sql/derived-generations.ts';
 import type { GenerationActivationRecord, GenerationActivationState, GenerationOrphanRow, PendingGenerationMemberRow } from '../engine-sql/generation-activations.ts';
 import type { LedgerScrubCounts } from '../engine-sql/generation-ledger.ts';
 import type { GenerationRepairFilter, HeldGenerationListRow, SourceIncarnationListRow } from '../engine-sql/generation-repair.ts';
@@ -92,6 +92,8 @@ export interface PersistenceMembers {
   activateGenerationRows(key: GenerationRowKey, liveId: number | null, row: GenerationActivationRow, items: readonly GenerationLedgerRow[]): Promise<number>;
   /** publishGeneration's producer-path statements: held rows of one input, a held row's context, the identical replay, the attempt counter and the valve. */
   heldGenerationRowsForInput(key: GenerationRowKey, pin: string): Promise<HeldInputRow[]>;
+  /** The held rows of `kind` of every source that name an input pin, in one read (`currentHoldIds`). */
+  listHeldGenerationInputRows(kind: string): Promise<HeldGenerationInputRow[]>;
   readHeldGenerationContext(key: GenerationRowKey, holdId: string): Promise<{ held_context: Record<string, unknown> | null } | null>;
   liveGenerationForOperation(operationId: string): Promise<number | null>;
   countGenerationAttempt(key: GenerationRowKey, holdId: string, code: string): Promise<GenerationAttemptCount>;

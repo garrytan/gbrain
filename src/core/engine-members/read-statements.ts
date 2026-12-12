@@ -139,6 +139,8 @@ export interface ReadStatementMembers {
   readLivePageIdBySlug(slug: string, sourceId: string): Promise<number | null>;
   /** The id of the page's take at `rowNum`, or null. */
   findTakeId(pageId: number, rowNum: number): Promise<number | null>;
+  /** The id of the take at `rowNum` on the live page `slug` in `sourceId`, or null: one statement, so the page and the take match at one moment. */
+  findLiveTakeId(sourceId: string, slug: string, rowNum: number): Promise<number | null>;
   /** One page batch of `chronicle-backfill`: chronicle-shaped live pages after `q.afterId`, in id order (engine-sql/chronicle-reads.ts). */
   readChronicleBackfillBatch(q: ChronicleReadsSql.ChronicleBackfillBatchQuery): Promise<ChronicleReadsSql.ChronicleBackfillPage[]>;
   // Group D (trust tier reads): the stamped-tier reads of core memory, the trust scan, belief history, page history and valid time.

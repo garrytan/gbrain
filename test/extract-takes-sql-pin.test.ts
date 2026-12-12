@@ -85,4 +85,9 @@ describe('the takes re-extract sends the hand-written Postgres statements', () =
   test('findTakeId (the take-id read of upsertProjectedTakes)', () => same(
     e => e.executeRaw('SELECT id FROM takes WHERE page_id=$1 AND row_num=$2', [7, 2]),
     e => e.findTakeId(7, 2)));
+
+  // Astra 6.3 P8-G1-6: `takes horizon set|clear` read the live page and its take in one statement (master's text).
+  test('findLiveTakeId (the one-statement lookup of takes horizon set|clear)', () => same(
+    e => e.executeRaw('SELECT t.id FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 AND p.slug = $2 AND t.row_num = $3 AND p.deleted_at IS NULL', ['default', 'notes/a', 2]),
+    e => e.findLiveTakeId('default', 'notes/a', 2)));
 });

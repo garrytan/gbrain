@@ -3,7 +3,7 @@
 //! (`src/core/engine-sql/takes-reads.ts`); the answers match its SQL row for row.
 //!
 //! Members: readLivePageIdBySlug, readPageTierRef, readPageTierRows, pageHasFrontmatterKey,
-//! listTakeIdsLeavingFence, listTakePreimages, deleteTakesByIds, findTakeId.
+//! listTakeIdsLeavingFence, listTakePreimages, deleteTakesByIds, findTakeId, findLiveTakeId.
 //!
 //! Only `readLivePageIdBySlug` hides a soft-deleted page, as only its SQL does. A page's tier is
 //! its stored tier read back (`TrustTier::stored`: none, or text that names no tier, is `unknown`).
@@ -205,5 +205,24 @@ impl Store {
             return Ok(None);
         };
         Ok(take_at(&*self.read()?, page_id, row_num)?.map(|t| t.id))
+    }
+
+    /// `findLiveTakeId(sourceId, slug, rowNum)`: the id of the take at the row number on the live page
+    /// `slug` in `sourceId`, or `None`; one read, so the page and the take come from one snapshot.
+    pub fn find_live_take_id(
+        &self,
+        source_id: &str,
+        slug: &str,
+        row_num: i64,
+    ) -> Result<Option<u64>> {
+        let Ok(row_num) = i32::try_from(row_num) else {
+            return Ok(None);
+        };
+        let read = self.read()?;
+        let Some(page) = read_page(&*read, source_id, slug)?.filter(|p| p.deleted_at_us.is_none())
+        else {
+            return Ok(None);
+        };
+        Ok(take_at(&*read, page.id, row_num)?.map(|t| t.id))
     }
 }

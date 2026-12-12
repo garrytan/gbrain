@@ -998,14 +998,7 @@ export interface PageTrustRow { id: number; source_id: string; slug: string; tru
 export interface RowTrustLookup { table: 'facts' | 'takes' | 'timeline_entries'; ids: readonly number[] }
 /** One fact, take or timeline row's trust fields; `flagged` marks an activation-suppressed row, `contested` its first pending supersede proposal (`tp<id>:challenger|challenged`, never set on a timeline row). */
 export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null }
-/** A live page with its frontmatter aliases and knowledge revision (`listLinkPageMetadata`). */
-export interface LinkPageMetadataRow {
-  slug: string; source_id: string; type: string; title: string; aliases?: unknown; knowledge_revision: string;
-  /** `page_aliases.alias_norm` of the page as a JSON array, null when it has none. */
-  page_aliases?: unknown;
-  /** The frontmatter fields attendance linking reads: text for `email`, `subtype`, `legacy_type`, `category`, `source_type`; JSON for `emails`, `tags`. */
-  email?: string | null; emails?: unknown; subtype?: string | null; legacy_type?: string | null; category?: string | null; source_type?: string | null; tags?: unknown;
-}
+export type { LinkPageMetadataRow } from './engine-sql/cli-reads-import-part6a.ts';
 /** One stored non-event timeline row (`listStoredTimelineRows`); `date` is `YYYY-MM-DD`. */
 export interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string | null }
 /** A page and the knowledge revision `filterPagesAtRevision` checks it is still at. */

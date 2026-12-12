@@ -675,6 +675,18 @@ describe('takes and page lookups', () => {
     await raw('UPDATE pages SET deleted_at = now() WHERE id = $1', [withTakes.id]);
     expect(await engine.readLivePageIdBySlug('lookups/with-takes', 'default')).toBeNull();
   });
+
+  test('findLiveTakeId answers the id of the take at a row number on the live page at a slug in a source', async () => {
+    const withTakes = await page('lookups/live-takes');
+    await engine.addTakesBatch([{ page_id: withTakes.id, row_num: 2, claim: 'Second take', kind: 'take', holder: 'brain' }]);
+    const [stored] = await raw<{ id: string }>('SELECT id::text AS id FROM takes WHERE page_id = $1', [withTakes.id]);
+    expect(await engine.findLiveTakeId('default', 'lookups/live-takes', 2)).toBe(Number(stored!.id));
+    expect(await engine.findLiveTakeId('default', 'lookups/live-takes', 1)).toBeNull();
+    expect(await engine.findLiveTakeId('other', 'lookups/live-takes', 2)).toBeNull();
+    expect(await engine.findLiveTakeId('default', 'lookups/missing', 2)).toBeNull();
+    await raw('UPDATE pages SET deleted_at = now() WHERE id = $1', [withTakes.id]);
+    expect(await engine.findLiveTakeId('default', 'lookups/live-takes', 2)).toBeNull();
+  });
 });
 
 describe('op checkpoints', () => {
