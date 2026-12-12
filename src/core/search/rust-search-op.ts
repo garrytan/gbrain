@@ -1,0 +1,25 @@
+/**
+ * MCP and CLI `search` and `query` on the Rust engine (no raw SQL): every call answers or refuses exactly as it did
+ * before the engine's keyword, title, alias and vector reads took the caller's tiers, and a call that refuses writes
+ * nothing. The engine has no raw SQL for an answer's ranking, coverage and freshness reads, so these two operations
+ * keep the earlier page policy for those reads (inRustSearchOp, read by the store members) and hold back every write
+ * they defer, the last_retrieved_at bump, the eval capture, the semantic cache and the decide receipts included,
+ * until they answer (background-work.ts holdWritesUntilSettled). SQL engines run the call as is.
+ */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { holdWritesUntilSettled } from '../background-work.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+
+const rustSearchOp = new AsyncLocalStorage<true>();
+
+/** Inside a Rust `search` or `query` (its fire-and-forget tails included). */
+export function inRustSearchOp(): boolean {
+  return rustSearchOp.getStore() === true;
+}
+
+/** Runs a `search` or `query` handler: on the Rust engine with the earlier page policy and its writes held. */
+export function runSearchOp<T>(engine: object, run: () => Promise<T>): Promise<T> {
+  if (!lacksRawSql(engine)) return run();
+  // The held writes start outside the op, so none of them reads with its page policy.
+  return holdWritesUntilSettled(() => rustSearchOp.run(true, run));
+}

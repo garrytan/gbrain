@@ -43,7 +43,9 @@ Each answer below is what Postgres gives for a brain that never wrote the missin
   clears it and keeps the receipt. `guest` is the source's config value above. The engine member
   (`store-members/cli-reads-import.ts`) refuses on a seeded copy, the shadow runner's comparison-only copy too
   (`suppress_flagged_unseeded`): the shadow seed copies no write-gate receipts, so `flagged` would read false for a
-  page the primary flags. It drops a negative id, which names no page on PGLite or Postgres.
+  page the primary flags. It drops a negative id, which names no page on PGLite or Postgres. Inside an MCP or CLI `search` or
+  `query` on the Rust engine it refuses (`pages`), as it did before it was served, so those calls answer and refuse as
+  before (`src/core/search/rust-search-op.ts`).
 - **Row trust.** A timeline, fact or take row reads the `trust_tier` and `write_origin` its last write stamped
   ([links-graph-timeline.md](links-graph-timeline.md), [facts.md](facts.md), [takes.md](takes.md)); `flagged` is
   the same activation test as a page, on the row's own receipts. A fact or take is `contested` when a pending

@@ -63,13 +63,58 @@ export type BackgroundWorkDrainMode = 'exit' | 'disconnect';
  * Outside a scope (a cold CLI, which drains them before exit), they start at
  * once, as before. node:async_hooks is a builtin, so this module stays a leaf.
  */
-interface Deferral { released: boolean; queue: Array<() => void> }
+interface Deferral { released: boolean; queue: Array<() => void>; hold?: { parent: Deferral | null; failed: boolean } }
 const responseDeferral = new AsyncLocalStorage<Deferral | null>();
 
 /** Start `start` after the enclosing request's response, or now when no request defers (or its response already went). */
 export function deferUntilResponse(start: () => void): void {
-  const scope = responseDeferral.getStore();
-  if (scope && !scope.released) scope.queue.push(start); else start();
+  deferInto(responseDeferral.getStore() ?? null, start, false);
+}
+
+/**
+ * Queue `start` in `scope`, or, once that scope let its writes go, in the scope it hands them to (a held call's
+ * parent). A held call that threw drops it. `holdOnly`: a response scope never queues it (see holdUntilSettled).
+ */
+function deferInto(scope: Deferral | null, start: () => void, holdOnly: boolean): void {
+  for (let s = scope; s; s = s.hold?.parent ?? null) {
+    if (s.hold?.failed) return;
+    if (!s.released && (s.hold || !holdOnly)) { s.queue.push(start); return; }
+  }
+  start();
+}
+
+const HOLD_ONLY = new WeakSet<() => void>();
+
+/**
+ * A write that only a held call (holdWritesUntilSettled) keeps back; everywhere else it starts now, as before. For
+ * the writes the warm CLI socket does not defer past its response (decide receipts).
+ */
+export function holdUntilSettled(start: () => void): void {
+  HOLD_ONLY.add(start);
+  deferInto(responseDeferral.getStore() ?? null, start, true);
+}
+
+/**
+ * Runs `fn` holding back every write it defers (deferUntilResponse, holdUntilSettled), its fire-and-forget tails
+ * included: when `fn` returns they go on to the enclosing scope (or start), and when it throws none ever starts. The
+ * Rust engine's `search` and `query` run under it (search/rust-search-op.ts), so a call that refuses writes nothing.
+ */
+export async function holdWritesUntilSettled<T>(fn: () => Promise<T>): Promise<T> {
+  const parent = responseDeferral.getStore() ?? null;
+  const scope: Deferral = { released: false, queue: [], hold: { parent, failed: false } };
+  let value: T;
+  try {
+    value = await responseDeferral.run(scope, fn);
+  } catch (error) {
+    scope.hold!.failed = true;
+    scope.queue.length = 0;
+    throw error;
+  }
+  scope.released = true;
+  for (const start of scope.queue.splice(0)) {
+    try { deferInto(parent, start, HOLD_ONLY.has(start)); } catch { /* a deferred sink never throws into the caller */ }
+  }
+  return value;
 }
 
 /** Runs `fn` with a deferral scope; `release` starts every write it deferred and returns how many. */

@@ -30,6 +30,7 @@
  */
 import { ownerOnlyPageSql } from '../../access/owner-only.ts';
 import { requestSignal } from '../../request-signal.ts';
+import { inRustSearchOp } from '../../search/rust-search-op.ts';
 import {
   currentCallerAccess,
   ownerReadPolicyFragment,
@@ -135,15 +136,6 @@ const FACT_FORMS = [
 
 /** The two callerless page forms the store judges, the fact forms' page twins (see storePageTextPolicy). */
 const PAGE_BASELINES = [privatePagesFilterForCaller, privatePagesFilterFragment] as const;
-
-/**
- * Whether the current caller's page filter renders one of the callerless page forms: the only callers the store's
- * keyword, title and alias reads served before those reads took the caller's tiers (rust-empty-read.ts).
- */
-export function callerlessPagePolicy(): boolean {
-  const text = normalizeConceptInputs(privatePagesFilterForCaller('p'));
-  return PAGE_BASELINES.some(form => text === normalizeConceptInputs(withoutCallerAccess(() => form('p'))));
-}
 
 /**
  * The store policy for a read under `excludePrivate`, or undefined when the read does not ask for it. `rendered` is
@@ -262,6 +254,15 @@ function factPolicyFlags(member: string, sql: string): StorePrivacyPolicy {
 export async function callerTiers(brain: StoreBrain, excludePrivate: unknown, tiers: PagePolicyOpts): Promise<PagePolicyOpts> {
   if (!excludePrivate) return tiers;
   return { ...tiers, nativeStore: await storeNativeCached(brain) };
+}
+
+/**
+ * The tiers searchKeyword, searchTitles, resolveAliases, aliasCanonicalRefs and searchVector pass: the caller's
+ * (PAGE_ROWS_CALLER), except inside a Rust `search` or `query` (search/rust-search-op.ts). Those two keep the page
+ * policy these reads had before they took the caller's tiers, so they answer and refuse exactly as they did then.
+ */
+export async function searchReadTiers(brain: StoreBrain, excludePrivate: unknown): Promise<PagePolicyOpts> {
+  return inRustSearchOp() ? {} : callerTiers(brain, excludePrivate, PAGE_ROWS_CALLER);
 }
 
 /**

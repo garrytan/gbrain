@@ -39,7 +39,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import type { HybridSearchMeta } from '../types.ts';
-import { registerBackgroundWorkDrainer, type BackgroundWorkDrainMode } from '../background-work.ts';
+import { holdUntilSettled, registerBackgroundWorkDrainer, type BackgroundWorkDrainMode } from '../background-work.ts';
 import { engineKey } from '../engine-key.ts';
 
 interface Bucket {
@@ -528,20 +528,25 @@ export function recordSearchTelemetry(
   meta: HybridSearchMeta,
   opts: { results_count: number; tokens_estimate?: number; rank1_score?: number } = { results_count: 0 },
 ): void {
-  try {
-    getTelemetryWriter(engine).record(meta, opts);
-  } catch {
-    // swallow — telemetry is best-effort.
-  }
+  // A held call (a Rust search or query, background-work.ts holdWritesUntilSettled) counts only once it answers.
+  holdUntilSettled(() => {
+    try {
+      getTelemetryWriter(engine).record(meta, opts);
+    } catch {
+      // swallow — telemetry is best-effort.
+    }
+  });
 }
 
 /** Count one lookup no ranked search recorded (RECALL_TELEMETRY_MODE, KEYWORD_SEARCH_TELEMETRY_MODE). Never throws. */
 export function recordLookupTelemetry(engine: BrainEngine, mode: typeof RECALL_TELEMETRY_MODE | typeof KEYWORD_SEARCH_TELEMETRY_MODE): void {
-  try {
-    getTelemetryWriter(engine).recordOperation(mode, 'lookup');
-  } catch { // silent-read-ok: a lost lookup count is what the value card's "best effort, may undercount" label discloses
-    // swallow — telemetry is best-effort.
-  }
+  holdUntilSettled(() => {
+    try {
+      getTelemetryWriter(engine).recordOperation(mode, 'lookup');
+    } catch { // silent-read-ok: a lost lookup count is what the value card's "best effort, may undercount" label discloses
+      // swallow — telemetry is best-effort.
+    }
+  });
 }
 
 /**

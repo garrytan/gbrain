@@ -13,7 +13,7 @@ import { readHolders } from './context.ts';
  */
 
 import { hybridSearchCached, stampContentFlags, stampUnverifiedExtractions } from '../search/hybrid.ts';
-import { refuseRustReadBeforeWrite } from '../search/rust-empty-read.ts';
+import { runSearchOp } from '../search/rust-search-op.ts';
 import { KEYWORD_SEARCH_TELEMETRY_MODE, recordLookupTelemetry } from '../search/telemetry.ts';
 import { anchorOpResults } from '../search/entity-anchor.ts';
 import { applyQueryArms } from '../search/query-arms.ts';
@@ -244,7 +244,7 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
 }
 
 /** Keyword rows (every one a direct FTS hit): the markers hybridSearch would stamp, then bookkeeping. */
-async function stampKeywordRows(ctx: OperationContext, results: SearchResult[], scope: SourceScope & { excludePrivate: boolean }, queryText: string, startedAt: number, timings: SearchTimings, keywordMode: boolean, keywordPage: boolean): Promise<void> {
+async function stampKeywordRows(ctx: OperationContext, results: SearchResult[], scope: SourceScope & { excludePrivate: boolean }, queryText: string, startedAt: number, timings: SearchTimings, keywordMode: boolean): Promise<void> {
   // #3783: mark before stamping so evidence still reads keyword_exact.
   markKeywordHits(results);
   stampDeepResearchIds(results);
@@ -253,7 +253,6 @@ async function stampKeywordRows(ctx: OperationContext, results: SearchResult[], 
   // #1699 / #160: the content_flag channel and the unverified-stub marker still surface off the hybrid path.
   await timings.stage('post_fusion', () => stampContentFlags(ctx.engine, results, scope));
   await timings.stage('post_fusion', () => stampUnverifiedExtractions(ctx.engine, results, scope));
-  await refuseRustReadBeforeWrite(ctx.engine, 'search', results, { excludePrivate: scope.excludePrivate, keywordPage }); // Rust: refuse before the first write
   bumpLastRetrievedAt(ctx.engine, results.map((r) => r.page_id));
   maybeCaptureSearch(ctx, queryText, results, Date.now() - startedAt, false);
   recordLookupTelemetry(ctx.engine, KEYWORD_SEARCH_TELEMETRY_MODE);
@@ -811,7 +810,7 @@ const search: Operation = {
       const kwLimit = !page && ops.hasExclusions ? Math.min(limit * 2, searchLimitCap()) : limit;
       const rawKw = page ? page.rows : filterExcludedRows(dedupResults(await timings.stage('lexical', () => ctx.engine.searchKeyword(ops.compiledWebsearchQuery, { limit: kwLimit, offset, ...keywordOpts, ...bounds })).finally(lexicalDone.resolve)), ops).slice(0, limit);
       const results = await keepFrontmatterMatches(ctx.engine, rawKw.map(r => ({ ...r })), where);
-      await stampKeywordRows(ctx, results, { ...scope, excludePrivate }, queryText, startedAt, timings, paging.match === 'keyword' && !names, page !== null);
+      await stampKeywordRows(ctx, results, { ...scope, excludePrivate }, queryText, startedAt, timings, paging.match === 'keyword' && !names);
       return evidenceOutput(ctx, p, results, plan, { ...scope, excludePrivate }, null, snippetCap, timings,
         async (rows, operatorMeetings) => withCountMeta(withCountMeta(await buildRetrievalResponseMeta(ctx, scope, ops.cleanQuery, rows, null, { conceptHint: true, types, typeFilterNotice: typeFilter.notice, filterHintFor: { op: 'search', p }, timings, operatorMeetings, operators: ops }),
           page ?? (keywordCount ? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), offset + limit) : { meta: {} })), { meta: {}, degraded: keywordBound ?? page?.bound }), page !== null, undefined, ops);
@@ -862,7 +861,6 @@ const search: Operation = {
       t => [t.results, t.fanned.fanout, t.fanned.entity, t.capped.meta], rows => withEvidence(ctx, p, rows, plan, { ...scope, excludePrivate }, capturedMeta, ops));
     const { capped, declarations, fanned, results } = page;
     const latency_ms = Date.now() - startedAt;
-    await refuseRustReadBeforeWrite(ctx.engine, 'search', results, { excludePrivate, keywordPage: false }); // Rust: refuse before the first write
     bumpLastRetrievedAt(ctx.engine, results.map((r) => r.page_id));
     maybeCaptureSearch(ctx, queryText, results, latency_ms, true, capturedMeta);
     return evidenceOutput(ctx, p, results, plan, { ...scope, excludePrivate }, capturedMeta, snippetCap, timings,
@@ -1246,7 +1244,6 @@ const query: Operation = {
 
     // v0.37.0 (D11): op-layer last_retrieved_at write-back. Same shape as the
     // search handler — fire-and-forget, internal callers bypass this path.
-    await refuseRustReadBeforeWrite(ctx.engine, 'query', results, { excludePrivate, keywordPage: false }); // Rust: refuse before the first write
     bumpLastRetrievedAt(ctx.engine, results.map((r) => r.page_id));
 
     // Op-layer capture (v0.25.0). Fire-and-forget. meta tells gbrain-evals
@@ -1464,8 +1461,12 @@ const cache_stats: Operation = {
   },
 };
 
-/** Each search/query call runs under its own model-call cost meter (search/search-cost.ts) and connection budget (search/connection-budget.ts). */
-const metered = (op: Operation): Operation => ({ ...op, handler: (ctx, p) => withSearchConnectionBudget(() => withSearchCost(() => op.handler(ctx, p))) });
+/**
+ * Each search/query call runs under its own model-call cost meter (search/search-cost.ts) and connection budget
+ * (search/connection-budget.ts); on the Rust engine it also keeps the earlier page policy and holds its writes until
+ * it answers (search/rust-search-op.ts).
+ */
+const metered = (op: Operation): Operation => ({ ...op, handler: (ctx, p) => withSearchConnectionBudget(() => withSearchCost(() => runSearchOp(ctx.engine, () => op.handler(ctx, p)))) });
 
 // Ops in EXACTLY the canonical `operations` array order.
 export const searchOperations: Operation[] = [

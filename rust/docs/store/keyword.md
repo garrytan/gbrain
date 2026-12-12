@@ -67,6 +67,10 @@ the fallback arms), so a hidden page never takes a result slot and a limit count
   `searchKeywordPages` answers it `[]` on a native store, as SQL does, even under a closed owner-only mark, because the
   lineage refusals run only for a real query; a seeded copy still refuses it by name (`refuseSeededCopyRead`).
   `searchKeywordChunks` refuses a truthy `excludePrivate` outright.
+  Inside an MCP or CLI `search` or `query` on the Rust engine, `searchKeyword` and `searchTitles`, and `resolveAliases`,
+  `aliasCanonicalRefs` and `searchVector` too, keep the no-caller policy (`searchReadTiers`,
+  `src/core/search/rust-search-op.ts`), so those calls answer and refuse as they did before these reads took the
+  caller's tiers.
 - `requireSafeChunks`, which an `excludePrivate` read asks for unless it says otherwise (`requireSafeChunks ??
   excludePrivate`, `requiresSafeChunks`): the page filter drops a page whose `chunker_version` is short of
   `SAFE_FENCE_CHUNKER_VERSION` or not recorded (`safeChunksFilter('p')`).

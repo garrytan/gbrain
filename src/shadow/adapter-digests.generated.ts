@@ -49,7 +49,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/alias-fanout-reads.ts", "859c8b2368f0d108022b311d13db6d981cbf828161ad42d96694192f2e7261f4"],
 
-  ["store-members/aliases.ts", "7e29bbabb81cd53c1ffe2576616f695b4620b6230ce4e56af29dc86edec40a70"],
+  ["store-members/aliases.ts", "518d77ac1dd7529dab9227ee7efbacd80ebd479fbc17bcb3cb6e040cec029f0d"],
 
   ["store-members/belief-ledger.ts", "0c03a0b848f6d1a6258f7f42e36b7c744b18aa233121e30c313f80691abd73d2"],
 
@@ -77,7 +77,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/cli-reads-export.ts", "329ab4b48fee1baf2e15f40334d3d896637b6655dfa8275454d03da71b2d7736"],
 
-  ["store-members/cli-reads-import.ts", "d1c38b07906b5fb4d81c905ae041c7782c0cb8000c79c2a1838c3a5a4f4af439"],
+  ["store-members/cli-reads-import.ts", "4b191304d0b1b16c7e1416621888d1317cd06d1b5264f536cef693cdc5cf13d9"],
 
   ["store-members/cli-reads-ops.ts", "a20774fd04b70398acf3bc419e3a27d9de268e2f9069839643de9f28075aed9b"],
 
@@ -187,7 +187,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "de8fa45449e924319531e95cfb8e10cab766ba2ae14965edbd5feb65893c7dd3"],
 
-  ["store-members/keyword.ts", "4c74ceed1610c805559ea04775a3e3a29c66590559d972d080c08956fc62d58f"],
+  ["store-members/keyword.ts", "5bad79721f2ce1b8ef90342e61f8fd7ccb6fb662b3b4947e833645bda02059a2"],
 
   ["store-members/lexical-reads.ts", "951bf2a2b010c0807625ad745ca1daaf8b2229ff0cb53b57df03a92d8333854a"],
 
@@ -275,7 +275,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pool-pairs.ts", "8d557aa8fa880c0e6f79988a7f9091792f0b45f5fc0b128bcf0fe81ea1dbb9f0"],
 
-  ["store-members/private-provenance.ts", "a3fdee8a2a9179fceea6257cddcf4c91693bd5caa93768bb8b8676b92fccd1a6"],
+  ["store-members/private-provenance.ts", "168c9154f4f7ada3108e76d007f817c1ef2975382232fa398dc6422c48ca024d"],
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 
@@ -347,7 +347,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/twin-merge.ts", "f2d02c159e5bd9262af86bdc7e0394c8c7caba5dab264928effb7b3274c3b211"],
 
-  ["store-members/vectors.ts", "441826a94543284f31138a619535e25b590280bea23dfedd1e21235a899074ad"],
+  ["store-members/vectors.ts", "1e7fa4b64425bc20400e863c70bcbe0d192baa1843276c3938c20dbe736e1d9b"],
 
   ["store-members/versions.ts", "d82caa8b72d175a155aecdec3553246d0b77ce9ef96c1440cd19b8bbece81eeb"],
 

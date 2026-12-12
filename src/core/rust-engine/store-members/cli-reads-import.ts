@@ -9,6 +9,8 @@ import type { SyncDispatchRow } from '../../engine-sql/sync-dispatch.ts';
 import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { inRustSearchOp } from '../../search/rust-search-op.ts';
+import { capabilityMissing } from '../errors.ts';
 import { storeNativeCached } from './private-provenance.ts';
 import { readBrainMode } from './writer-release.ts';
 
@@ -72,6 +74,8 @@ export const insertCanonicalTimelineRows: StoreMember<[pageId: number, rows: Can
  * A negative id names no page on the SQL engines; it is dropped here, since the store reads ids as unsigned.
  */
 export const readPageTrustRows: StoreMember<[lookup: PageTrustLookup], PageTrustRow[]> = async (brain, lookup) => {
+  // A Rust `search` or `query` keeps the refusal it met here before this read was served (search/rust-search-op.ts).
+  if (inRustSearchOp()) throw capabilityMissing('pages', 'readPageTrustRows');
   if ((await storeNativeCached(brain)) !== true) {
     refuseMember('readPageTrustRows', 'flagged: the store holds no write-gate receipts of a seeded brain', 'suppress_flagged_unseeded');
   }
