@@ -24,6 +24,7 @@ import { renderCliError } from '../src/core/agent-output.ts';
 import { runEngineSwap } from '../src/commands/engine-swap.ts';
 import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { noSeedGaps } from './helpers/swap-ready-status.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -116,6 +117,8 @@ async function tracedPlan(engine: BrainEngine, hooks: TraceHooks = {}): Promise<
       return doc;
     },
     readEpochId: () => { events.push('epoch'); return epoch; },
+    readGapEvidence: noSeedGaps, // criterion 1 judges the plan's fresh gap count
+
     resolveBrain: () => 'host', env: {}, home: '', now: new Date('2026-12-01T00:00:00Z'),
     out: t => { stdout += t; },
     writeError: (e, o) => {

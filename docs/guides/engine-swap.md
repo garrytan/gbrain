@@ -311,7 +311,7 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    follower whose state is not `following` (a stopped follower, whose last file can still show lag 0, or one that
    needs a reseed) or with lag, a queue or an invalid watermark fails.
    The gap count criterion 1 reads is the plan's own fresh count on the primary, not the seed's number. A count that
-   fails makes criterion 1 `missing` (`seed_gaps.fresh`), never a pass on the seed's number.
+   fails (or is not wired) makes criterion 1 `missing` (field `seed.unseeded_gap_rows_total`), never a pass on the seed's number.
 2. Every operation class used meets its minimum of successful read comparisons, at least 10,000 reads in total, with
    no `capability_missing` in the last 7 days.
 3. Zero unresolved `rust_error` and zero unexplained `diverged` results in the last 7 days.
