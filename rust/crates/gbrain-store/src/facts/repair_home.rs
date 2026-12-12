@@ -27,9 +27,8 @@ use crate::error::{
     INTERVAL_FIELD_OVERFLOW, INTERVAL_OUT_OF_RANGE, INVALID_DATETIME_FORMAT, Result, StoreError,
     TIMESTAMP_OUT_OF_RANGE, UNMODELED_INPUT,
 };
-use crate::links::no_nul;
 use crate::pages::read_page;
-use crate::pg_input::is_c_space;
+use crate::pg_input::{is_c_space, no_nul_pg};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -238,7 +237,7 @@ fn base_row(r: &FactRecord) -> Map<String, Value> {
 impl Store {
     /// `listFactsHomeCandidates`: by entity (a fact with no entity first), then id.
     pub fn list_facts_home_candidates(&self, a: &HomeSourceArgs) -> Result<Vec<Value>> {
-        no_nul("listFactsHomeCandidates", &[("sourceId", &a.source_id)])?;
+        no_nul_pg(&[a.source_id.as_str()])?;
         let read = self.read()?;
         let mut rows: Vec<FactRecord> = source_rows(&*read, &a.source_id)?
             .into_iter()
@@ -268,7 +267,7 @@ impl Store {
 
     /// `listHeldHomeRows`: by entity, then id.
     pub fn list_held_home_rows(&self, a: &HeldHomeArgs) -> Result<Vec<Value>> {
-        no_nul("listHeldHomeRows", &[("sourceId", &a.source_id)])?;
+        no_nul_pg(&[a.source_id.as_str()])?;
         let now = self.env.now_micros();
         let read = self.read()?;
         let mut rows = Vec::new();
@@ -314,7 +313,7 @@ impl Store {
 
     /// `listOrphanedFenceRows`: by id.
     pub fn list_orphaned_fence_rows(&self, a: &HomeSourceArgs) -> Result<Vec<Value>> {
-        no_nul("listOrphanedFenceRows", &[("sourceId", &a.source_id)])?;
+        no_nul_pg(&[a.source_id.as_str()])?;
         let read = self.read()?;
         let mut rows: Vec<FactRecord> = source_rows(&*read, &a.source_id)?
             .into_iter()
@@ -338,7 +337,7 @@ impl Store {
 
     /// `readFactSnapshots`: by id; an id that names no fact of the source gives no row.
     pub fn read_fact_snapshots(&self, a: &SnapshotArgs) -> Result<Vec<Value>> {
-        no_nul("readFactSnapshots", &[("sourceId", &a.source_id)])?;
+        no_nul_pg(&[a.source_id.as_str()])?;
         let mut rows: Vec<FactRecord> = source_rows(&*self.read()?, &a.source_id)?
             .into_iter()
             .filter(|r| a.ids.contains(&r.id))
@@ -367,6 +366,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::INVALID_BYTE_SEQUENCE;
 
     /// 2026-12-12 00:00:00 UTC.
     const NOW: i64 = 1_797_033_600_000_000;
@@ -509,6 +509,52 @@ mod tests {
             "1 2 hours",
         ] {
             assert_eq!(refusal(days).0, UNMODELED_INPUT, "{days:?}");
+        }
+    }
+
+    #[test]
+    fn a_nul_byte_in_the_source_id_is_refused_as_the_server_refuses_it() {
+        let store = crate::test_support::store();
+        let nul = "de\0fault".to_owned();
+        let home = HomeSourceArgs {
+            source_id: nul.clone(),
+        };
+        let held = HeldHomeArgs {
+            source_id: nul.clone(),
+            days: "0".into(),
+        };
+        let snapshots = SnapshotArgs {
+            source_id: nul,
+            ids: vec![],
+        };
+        let refused = [
+            (
+                "listFactsHomeCandidates",
+                store.list_facts_home_candidates(&home).map(drop),
+            ),
+            (
+                "listHeldHomeRows",
+                store.list_held_home_rows(&held).map(drop),
+            ),
+            (
+                "listOrphanedFenceRows",
+                store.list_orphaned_fence_rows(&home).map(drop),
+            ),
+            (
+                "readFactSnapshots",
+                store.read_fact_snapshots(&snapshots).map(drop),
+            ),
+        ];
+        for (op, result) in refused {
+            let error = result.unwrap_err();
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (
+                    INVALID_BYTE_SEQUENCE,
+                    "invalid byte sequence for encoding \"UTF8\": 0x00"
+                ),
+                "{op}"
+            );
         }
     }
 }
