@@ -50,6 +50,7 @@ import {
   corpusSpoolDir,
   ensureCorpusSpoolDir,
   isCorpusSourceStamp,
+  parseCorpusProgress,
   parseWbFileName,
   sessionCorpusFileName,
   sessionSourceFileName,
@@ -90,37 +91,42 @@ function parseRecord(raw: string): SessionSourceRecord | null {
   try { r = JSON.parse(raw) as SessionSourceRecord; } catch { return null; }
   if (!r || typeof r !== 'object' || r.version !== 1 || typeof r.session_id !== 'string') return null;
   if (r.source_id !== null && !isValidRealSource(r.source_id)) return null;
-  if (r.cwd !== null && r.cwd !== undefined && typeof r.cwd !== 'string') return null;
   if (r.source_incarnation !== null && r.source_incarnation !== undefined && typeof r.source_incarnation !== 'string') return null;
-  if (r.cwd === undefined) r.cwd = null;
+  if (typeof r.cwd !== 'string' || r.cwd.includes('\0')) r.cwd = null;
   if (r.source_incarnation === undefined) r.source_incarnation = null;
   return r;
 }
 
-function readProgressSourceSync(full: string): { id: string; incarnation: string } | null {
-  let raw: string;
+type ProgressSource = { status: 'absent' | 'unbound' | 'invalid' }
+  | { status: 'bound'; id: string; incarnation: string };
+
+function readProgressSourceSync(full: string): ProgressSource {
   try {
-    raw = readFileSync(full + CORPUS_PROGRESS_SUFFIX, 'utf8');
-  } catch { // silent-read-ok: missing or unreadable progress sidecar means no prior source binding
-    return null;
+    const progress = parseCorpusProgress(readFileSync(full + CORPUS_PROGRESS_SUFFIX, 'utf8'));
+    if (!progress) return { status: 'invalid' };
+    if (progress.source == null) return { status: 'unbound' };
+    const { id, incarnation } = progress.source;
+    return id && incarnation ? { status: 'bound', id, incarnation } : { status: 'invalid' };
+  } catch (e) {
+    return { status: (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'invalid' };
   }
+}
+
+type SessionSourceStatus = { status: 'absent' | 'invalid' } | { status: 'ok'; record: SessionSourceRecord };
+
+function readSessionSourceStatus(spoolDir: string, sessionId: string): SessionSourceStatus {
   try {
-    const parsed = JSON.parse(raw) as { version?: unknown; source?: { id?: unknown; incarnation?: unknown } | null };
-    if (parsed?.version !== 1 || !parsed.source || typeof parsed.source !== 'object') return null;
-    if (typeof parsed.source.id !== 'string' || !parsed.source.id || typeof parsed.source.incarnation !== 'string' || !parsed.source.incarnation) return null;
-    return { id: parsed.source.id, incarnation: parsed.source.incarnation };
-  } catch { // silent-read-ok: corrupt progress sidecar is ignored (runCorpusWindows resets it)
-    return null;
+    const record = parseRecord(readFileSync(recordPath(spoolDir, sessionId), 'utf8'));
+    return record ? { status: 'ok', record } : { status: 'invalid' };
+  } catch (e) {
+    return { status: (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'invalid' };
   }
 }
 
 /** The session's record; null when absent or not a valid v1 record (an invalid record is never guessed). */
 export function readSessionSource(spoolDir: string, sessionId: string): SessionSourceRecord | null {
-  try {
-    return parseRecord(readFileSync(recordPath(spoolDir, sessionId), 'utf8'));
-  } catch {
-    return null;
-  }
+  const result = readSessionSourceStatus(spoolDir, sessionId);
+  return result.status === 'ok' ? result.record : null;
 }
 
 function sleepSync(ms: number): void {
@@ -238,7 +244,7 @@ export function resolveSessionCorpusFilePath(spoolDir: string, sessionId: string
     const unresolved = join(spoolDir, sessionCorpusFileName(sessionId, CORPUS_UNRESOLVED_STAMP));
     if (existsSync(unresolved)) {
       const progressSource = readProgressSourceSync(unresolved);
-      if (!progressSource || progressSource.id === stamp) return unresolved;
+      if (progressSource.status !== 'bound' || progressSource.id === stamp) return unresolved;
     }
   }
   return stamped;
@@ -307,7 +313,7 @@ interface CorpusSourceSnapshot {
   soleSourceId: string | null;
   registered: Array<{ id: string; local_path: string; archived: boolean }>;
   resolvedPathsPromise: Promise<string[]> | null;
-  sessionCache: Map<string, SessionSourceRecord | null>;
+  sessionCache: Map<string, SessionSourceStatus>;
   cwdMatchCache: Map<string, { id: string; archived: boolean } | null>;
 }
 
@@ -375,13 +381,13 @@ async function resolveCorpusFileSourceWithSnapshot(
   const sessionId = corpusFileSessionId(name);
   const stamp = corpusFileStamp(name);
   const cache = opts.cache === true && opts.readOnly === true;
-  let record: SessionSourceRecord | null;
-  if (cache && snapshot.sessionCache.has(sessionId)) {
-    record = snapshot.sessionCache.get(sessionId) ?? null;
-  } else {
-    record = readSessionSource(spool, sessionId);
-    if (cache) snapshot.sessionCache.set(sessionId, record);
+  let status = cache ? snapshot.sessionCache.get(sessionId) : undefined;
+  if (!status) {
+    status = readSessionSourceStatus(spool, sessionId);
+    if (cache) snapshot.sessionCache.set(sessionId, status);
   }
+  if (status.status === 'invalid') return { ok: false, reason: 'corpus_source_unresolved' };
+  let record = status.status === 'ok' ? status.record : null;
   let candidate: string | null = null;
   let via: 'stamp' | 'session_record' | 'sole_source' = 'stamp';
 
@@ -447,11 +453,20 @@ export async function freezeSessionSourceFromServe(
   const existing = readSessionSource(spool, sessionId);
   if (!existing || existing.source_id) return existing;
 
+  let progressSource: { id: string; incarnation: string } | undefined;
+  let files: string[];
+  try { files = readdirSync(spool); } catch { return existing; }
+  for (const file of files) {
+    if (!file.endsWith('.txt' + CORPUS_PROGRESS_SUFFIX)) continue;
+    const name = file.slice(0, -CORPUS_PROGRESS_SUFFIX.length);
+    if (corpusFileSessionId(name) !== sessionId) continue;
+    const prior = readProgressSourceSync(join(spool, name));
+    if (prior.status === 'invalid') return existing;
+    if (prior.status !== 'bound') continue;
+    if (progressSource && (progressSource.id !== prior.id || progressSource.incarnation !== prior.incarnation)) return existing;
+    progressSource = prior;
+  }
   const snapshot = await loadCorpusSourceSnapshot(engine);
-  // If earlier turns of this unresolved file already extracted under a
-  // sole-source brain, reconcile to that progress source so resumed turns
-  // never conflict with `.progress.source` (source_changed stranding).
-  const progressSource = readProgressSourceSync(join(spool, sessionCorpusFileName(sessionId, CORPUS_UNRESOLVED_STAMP)));
   if (progressSource) {
     if (opts.tier4 === false && progressSource.id !== serveSource) return existing;
     const prevRow = snapshot.byId.get(progressSource.id);
@@ -499,7 +514,7 @@ export async function freezeSessionSourceFromServe(
   });
 }
 
-export type CorpusPassHoldReason = CorpusSourceHold | 'corpus_source_changed';
+export type CorpusPassHoldReason = CorpusSourceHold | 'corpus_source_changed' | 'writer_coordinator_required';
 
 /**
  * Read-only, per-pass classifier sharing the exact decision logic of
@@ -510,6 +525,7 @@ export type CorpusPassHoldReason = CorpusSourceHold | 'corpus_source_changed';
 export async function createCorpusSourceClassifier(
   engine: BrainEngine,
   corpusDir: string,
+  isWriterRefused?: (sourceId: string) => Promise<boolean>,
 ): Promise<(name: string, location: CorpusFileLocation) => Promise<CorpusPassHoldReason | null>> {
   const snapshot = await loadCorpusSourceSnapshot(engine);
   const spool = corpusSpoolDir(corpusDir);
@@ -518,9 +534,10 @@ export async function createCorpusSourceClassifier(
       const res = await resolveCorpusFileSourceWithSnapshot(snapshot, corpusDir, name, location, { readOnly: true, cache: true });
       if (!res.ok) return res.reason;
       const progressSource = readProgressSourceSync(join(location === 'spool' ? spool : corpusDir, name));
-      if (progressSource && (progressSource.id !== res.sourceId || progressSource.incarnation !== res.incarnation)) {
+      if (progressSource.status === 'bound' && (progressSource.id !== res.sourceId || progressSource.incarnation !== res.incarnation)) {
         return 'corpus_source_changed';
       }
+      if (await isWriterRefused?.(res.sourceId)) return 'writer_coordinator_required';
       return null;
     } catch { // silent-read-ok: isolate per-file classification errors so one malformed record never aborts the corpus pass
       return 'corpus_source_unresolved';

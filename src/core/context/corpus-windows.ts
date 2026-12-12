@@ -27,9 +27,11 @@
  * `.in-progress` claim discipline; this module never touches claims.
  */
 
-import { randomUUID } from 'node:crypto';
-import { open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { atomicWriteFileSync } from '../atomic-write.ts';
+import { configDir } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { MAX_TURN_TEXT_CHARS } from '../facts/extract.ts';
@@ -882,10 +884,15 @@ export async function selectCorpusCandidates(
 
   let lastScanned: string | undefined;
   let sawCandidate = false;
-  let classifiedCount = 0;
+  let inspectedCount = 0;
   for (let idx = 0; idx < ordered.length; idx++) {
     const name = ordered[idx];
     if (idx === wrapIndex && (candidates.length > 0 || deferred.length > 0)) break;
+    if (inspectedCount > 0 && scanOverBudget()) {
+      resumeAfter = lastScanned;
+      break;
+    }
+    inspectedCount++;
 
     const full = join(dir, name);
     let state: ReturnType<typeof corpusFileCompletion> = 'pending';
@@ -895,16 +902,11 @@ export async function selectCorpusCandidates(
     }
     if (corpusFileFinished(state)) {
       alreadyIngested++;
+      lastScanned = name;
       continue;
     }
-    if (candidates.length >= batchLimit) continue;
     if (classifyHeld) {
-      if (classifiedCount > 0 && scanOverBudget()) {
-        resumeAfter = lastScanned;
-        break;
-      }
       const holdReason = await classifyHeld(name);
-      classifiedCount++;
       if (holdReason !== null) {
         lastScanned = name;
         held.push({ name, reason: holdReason });
@@ -921,8 +923,8 @@ export async function selectCorpusCandidates(
     } else {
       candidates.push(name);
     }
-    if (yieldOnFirstCandidate && (candidates.length > 0 || deferred.length > 0)) {
-      resumeAfter = name;
+    if (yieldOnFirstCandidate || candidates.length >= batchLimit) {
+      if (yieldOnFirstCandidate || (idx + 1 < ordered.length && (startAfter || held.length > 0))) resumeAfter = name;
       break;
     }
   }
@@ -941,13 +943,10 @@ export interface CorpusScanCursor {
   yieldFirst?: boolean;
 }
 
-const CORPUS_SCAN_CURSOR_CONFIG_KEY = 'sweep.corpus_scan_cursor';
-
 interface CorpusSweepState {
   cursors: Map<string, CorpusScanCursor>;
   notDream: Map<string, string>;
-  cursorsLoaded: boolean;
-  persistedJson: string;
+  touchedHints: Set<string>;
 }
 
 const MAX_HELD_DREAM_CACHE = 10_000;
@@ -957,97 +956,73 @@ type EngineWithSweepState = BrainEngine & { [CORPUS_SWEEP_STATE]?: CorpusSweepSt
 function sweepStateFor(engine: BrainEngine): CorpusSweepState {
   const host = engine as EngineWithSweepState;
   if (!host[CORPUS_SWEEP_STATE]) {
-    host[CORPUS_SWEEP_STATE] = { cursors: new Map(), notDream: new Map(), cursorsLoaded: false, persistedJson: '' };
+    host[CORPUS_SWEEP_STATE] = { cursors: new Map(), notDream: new Map(), touchedHints: new Set() };
   }
   return host[CORPUS_SWEEP_STATE];
 }
 
-function serializeScanCursors(cursors: Map<string, CorpusScanCursor>): string {
-  if (cursors.size === 0) return '';
-  const obj: Record<string, CorpusScanCursor> = {};
-  for (const key of [...cursors.keys()].sort()) {
-    const val = cursors.get(key);
-    if (val && (val.after || val.yieldFirst)) obj[key] = val;
-  }
-  return Object.keys(obj).length > 0 ? JSON.stringify(obj) : '';
+function cursorHintPath(engine: BrainEngine, base: string): string {
+  const hash = createHash('sha256').update(base).digest('hex').slice(0, 12);
+  const file = join(configDir(), 'run', `corpus-scan-cursor-${hash}.json`);
+  sweepStateFor(engine).touchedHints.add(file);
+  return file;
 }
 
-async function loadCorpusScanCursors(engine: BrainEngine): Promise<Map<string, CorpusScanCursor>> {
-  const state = sweepStateFor(engine);
-  if (state.cursorsLoaded) return state.cursors;
-  state.cursorsLoaded = true;
+async function readScanCursor(engine: BrainEngine, base: string): Promise<CorpusScanCursor | undefined> {
   try {
-    const raw = await engine.getConfig(CORPUS_SCAN_CURSOR_CONFIG_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        for (const [k, v] of Object.entries(parsed)) {
-          if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
-          const rec = v as { after?: unknown; yieldFirst?: unknown };
-          const cur: CorpusScanCursor = {
-            ...(typeof rec.after === 'string' && rec.after ? { after: rec.after } : {}),
-            ...(rec.yieldFirst === true ? { yieldFirst: true } : {}),
-          };
-          if (cur.after || cur.yieldFirst) state.cursors.set(k, cur);
-        }
-        state.persistedJson = serializeScanCursors(state.cursors);
-      }
+    const hint = JSON.parse(await readFile(cursorHintPath(engine, base), 'utf8'));
+    if (hint?.version !== 1) return;
+    const { after, yieldFirst } = hint;
+    if (after !== undefined && (typeof after !== 'string' || !after.endsWith('.txt') || basename(after) !== after)) return;
+    if (yieldFirst !== undefined && typeof yieldFirst !== 'boolean') return;
+    if (after || yieldFirst) return { after, yieldFirst };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') rethrowCapabilityRefusal(e);
+  }
+}
+
+async function saveScanCursor(engine: BrainEngine, base: string, cursor?: CorpusScanCursor): Promise<void> {
+  const cursors = corpusScanCursorFor(engine);
+  if (cursor) cursors.set(base, cursor);
+  else cursors.delete(base);
+  try {
+    const file = cursorHintPath(engine, base);
+    if (!cursor) {
+      await rm(file, { force: true });
+      return;
     }
-  } catch (e) { // silent-read-ok: unreadable cursor config falls back to starting at front
-    rethrowCapabilityRefusal(e);
-  }
-  return state.cursors;
-}
-
-/** Persist non-empty scan cursors to config (and unset when drained) so standalone `sweep --once` makes progress across processes. */
-export async function persistCorpusScanCursors(engine: BrainEngine): Promise<void> {
-  const state = sweepStateFor(engine);
-  const nextJson = serializeScanCursors(state.cursors);
-  if (nextJson === state.persistedJson) return;
-  try {
-    if (nextJson) await engine.setConfig(CORPUS_SCAN_CURSOR_CONFIG_KEY, nextJson);
-    else await engine.unsetConfig(CORPUS_SCAN_CURSOR_CONFIG_KEY);
-    state.persistedJson = nextJson;
-  } catch (e) { // silent-read-ok: best-effort cursor persistence; in-memory cursor still advances this process
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    const hint = { version: 1, after: cursor.after && basename(cursor.after), yieldFirst: cursor.yieldFirst };
+    atomicWriteFileSync(file, JSON.stringify(hint), { mode: 0o600 });
+  } catch (e) {
     rethrowCapabilityRefusal(e);
   }
 }
 
-/**
- * Per-engine, per-directory scan cursor used ONLY when a massive prefix of held
- * corpus files trips the pass budget before `batchLimit` extractable candidates
- * are found (#11486), so the next pass resumes past the scanned prefix instead
- * of re-scanning the same held files forever. Persisted per brain in `config`
- * while active so standalone `gbrain sweep --once` advances across processes,
- * and unset once a full pass completes.
- */
 export function corpusScanCursorFor(engine: BrainEngine): Map<string, CorpusScanCursor> {
   return sweepStateFor(engine).cursors;
 }
 
 /** Mark `base` to yield its first candidate immediately on the next sweep after `i === 0` starved on budget. */
 export async function markCorpusCursorYieldFirst(engine: BrainEngine, base: string, after: string | undefined): Promise<void> {
-  corpusScanCursorFor(engine).set(base, { after, yieldFirst: true });
-  await persistCorpusScanCursors(engine);
+  await saveScanCursor(engine, base, { after, yieldFirst: true });
 }
 
 /** Clear any `yieldFirst` flag on `base` once a candidate actually started extraction. */
 export async function clearCorpusCursorYieldFirst(engine: BrainEngine, base: string): Promise<void> {
   const cur = corpusScanCursorFor(engine).get(base);
   if (!cur?.yieldFirst) return;
-  if (cur.after) corpusScanCursorFor(engine).set(base, { after: cur.after });
-  else corpusScanCursorFor(engine).delete(base);
-  await persistCorpusScanCursors(engine);
+  await saveScanCursor(engine, base, cur.after ? { after: cur.after } : undefined);
 }
 
 /** Test seam: forget saved corpus scan cursors and dream-check cache on an engine. */
-export function _resetCorpusScanCursorForTests(engine: BrainEngine): void {
+export async function _resetCorpusScanCursorForTests(engine: BrainEngine): Promise<void> {
   const state = (engine as EngineWithSweepState)[CORPUS_SWEEP_STATE];
   if (state) {
     state.cursors.clear();
     state.notDream.clear();
-    state.cursorsLoaded = false;
-    state.persistedJson = '';
+    await Promise.all([...state.touchedHints].map(file => rm(file, { force: true })));
+    state.touchedHints.clear();
   }
 }
 
@@ -1066,6 +1041,7 @@ export async function collectCorpusPassCandidates(
     parkedAt: number;
     fingerprint: string | null;
     createCorpusSourceClassifier: typeof import('./corpus-source.ts').createCorpusSourceClassifier;
+    isWriterRefused?: (sourceId: string) => Promise<boolean>;
     skip: (reason: string, count?: number) => void;
   },
 ): Promise<{ candidates: CorpusPassCandidate[]; held: CorpusPassHeld[]; beforeFirstByBase: Map<string, string | undefined> }> {
@@ -1074,20 +1050,24 @@ export async function collectCorpusPassCandidates(
   const deferred: CorpusPassCandidate[] = [];
   const held: CorpusPassHeld[] = [];
   const beforeFirstByBase = new Map<string, string | undefined>();
-  let classifyHeld: ((name: string, location: 'spool' | 'legacy') => Promise<string | null>) | undefined;
-  try {
-    classifyHeld = await createCorpusSourceClassifier(engine, dir);
-  } catch (e) { // silent-read-ok: fail open to main-loop resolveCorpusFileSource if snapshot read fails
-    rethrowCapabilityRefusal(e);
-  }
-  const cursors = await loadCorpusScanCursors(engine);
+  let classifier: ReturnType<typeof createCorpusSourceClassifier> | undefined;
+  const classifyHeld = async (name: string, location: 'spool' | 'legacy') => {
+    classifier ??= createCorpusSourceClassifier(engine, dir, opts.isWriterRefused).catch(e => {
+      rethrowCapabilityRefusal(e);
+      return async () => null;
+    });
+    return (await classifier)(name, location);
+  };
   for (const [base, location] of [[spoolDir, 'spool'], [dir, 'legacy']] as const) {
+    if (candidates.length >= batchLimit) break;
     let entries: string[];
-    try { entries = await readdir(base); } catch { continue; } // silent-read-ok: absent spool or corpus dir skips cleanly
+    try { entries = await readdir(base); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') continue;
+      entries = [];
+    }
     const entrySet = new Set(entries);
     const txtFiles = entries.filter(n => n.endsWith('.txt')).sort();
-    if (txtFiles.length === 0) continue;
-    const prevCursor = cursors.get(base);
+    const prevCursor = await readScanCursor(engine, base);
     // #5887/#11486: finished files re-enter when changed since `.progress`;
     // source-held files are pre-classified read-only so they never consume
     // `batchLimit` slots and starve healthy files behind them.
@@ -1098,15 +1078,15 @@ export async function collectCorpusPassCandidates(
       batchLimit - candidates.length,
       overBudget,
       (full) => corpusFileParked(full, fingerprint, parkedAt),
-      classifyHeld ? (name) => classifyHeld(name, location) : undefined,
+      (name) => classifyHeld(name, location),
       prevCursor?.after,
       scanOverBudget,
       prevCursor?.yieldFirst === true,
     );
     if (picked.resumeAfter) {
-      cursors.set(base, { after: picked.resumeAfter, ...(prevCursor?.yieldFirst ? { yieldFirst: true } : {}) });
-    } else {
-      cursors.delete(base);
+      await saveScanCursor(engine, base, { after: picked.resumeAfter, ...(prevCursor?.yieldFirst ? { yieldFirst: true } : {}) });
+    } else if (prevCursor || corpusScanCursorFor(engine).has(base)) {
+      await saveScanCursor(engine, base);
     }
     skip('already_ingested', picked.alreadyIngested);
     const label = (name: string) => location === 'spool' ? join(spoolSubdir, name) : name;
@@ -1117,7 +1097,6 @@ export async function collectCorpusPassCandidates(
       beforeFirstByBase.set(base, picked.beforeFirstCandidate ?? prevCursor?.after);
     }
   }
-  await persistCorpusScanCursors(engine);
   candidates.push(...deferred.slice(0, Math.max(0, batchLimit - candidates.length)));
   return { candidates, held, beforeFirstByBase };
 }
@@ -1148,13 +1127,14 @@ async function isHeldDreamOutput(
   engine: BrainEngine,
   full: string,
   isDreamOutput: (content: string) => boolean,
+  useCache = true,
 ): Promise<boolean> {
   const cache = sweepStateFor(engine).notDream;
   let stamp: string | null = null;
   try {
     const st = await stat(full);
     stamp = `${st.size}:${st.mtimeMs}`;
-    if (cache.get(full) === stamp) return false;
+    if (useCache && cache.get(full) === stamp) return false;
   } catch { // silent-read-ok: missing or unreadable held file is not retired as dream output
     return false;
   }
@@ -1242,6 +1222,7 @@ export async function handleHeldCorpusFiles(
       }
       if (await isHeldDreamOutput(engine, full, isDreamOutput)) {
         await retireUnderClaim(full, name, reason, async () => {
+          if (!(await isHeldDreamOutput(engine, full, isDreamOutput, false))) return reason;
           await writeCorpusSkipSidecar(full, 'dream_output');
           return 'dream_output';
         });
@@ -1251,4 +1232,3 @@ export async function handleHeldCorpusFiles(
     skip(reason);
   }
 }
-

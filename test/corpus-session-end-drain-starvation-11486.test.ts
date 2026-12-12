@@ -20,29 +20,44 @@
  * advancement, and replay idempotency.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { runHook } from '../src/commands/hook.ts';
 import { __setChatTransportForTests, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
+import { configDir } from '../src/core/config.ts';
+import { applyCaptureGate, captureLaneForFile, resolveCaptureGate } from '../src/core/context/capture-consent.ts';
 import {
   CORPUS_PROGRESS_SUFFIX,
   CORPUS_SPOOL_SUBDIR,
   CORPUS_UNRESOLVED_STAMP,
+  corpusFileCompletion,
+  corpusFileFinished,
+  corpusFileSessionId,
   corpusSpoolDir,
   ensureCorpusSpoolDir,
+  segmentFileName,
+  selfCaptureSidecarJson,
   sessionCorpusFileName,
   sessionSourceFileName,
+  wbFileName,
 } from '../src/core/context/corpus-segments.ts';
 import {
+  createCorpusSourceClassifier,
   freezeSessionSource,
   freezeSessionSourceFromServe,
   listCorpusSourceHolds,
   openSessionSource,
   readSessionSource,
+  resolveCorpusFileSource,
 } from '../src/core/context/corpus-source.ts';
+import {
+  collectCorpusPassCandidates, corpusScanCursorFor, handleHeldCorpusFiles,
+  markCorpusCursorYieldFirst, selectCorpusCandidates,
+} from '../src/core/context/corpus-windows.ts';
 import {
   ensureIpcSecretForConfig,
   requestContextPack,
@@ -53,6 +68,7 @@ import {
 import { getSessionContextState, upsertSessionContextState } from '../src/core/context/session-state.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { _resetCorpusScanCursorForTests, runMaintenanceSweep } from '../src/core/sweep.ts';
 import { heartbeatPath } from '../src/core/context/hook-heartbeat.ts';
@@ -62,6 +78,10 @@ import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const CORPUS_INGESTED_SUFFIX = '.ingested';
+
+function cursorPath(base: string): string {
+  return join(configDir(), 'run', `corpus-scan-cursor-${createHash('sha256').update(base).digest('hex').slice(0, 12)}.json`);
+}
 
 const KEYED: CapabilityReport = {
   embeddings: { available: false },
@@ -160,7 +180,7 @@ for (const backend of testBackends()) {
       __setChatTransportForTests(null);
       resetGateway();
       if (engine) {
-        _resetCorpusScanCursorForTests(engine);
+        await _resetCorpusScanCursorForTests(engine);
         await disposePersistenceConsumer(engine);
         if (backend === 'pglite') await engine.disconnect();
       }
@@ -170,8 +190,7 @@ for (const backend of testBackends()) {
     beforeEach(async () => {
       rootTmp = mkdtempSync(join(tmpdir(), `gbrain-11486-${backend}-`));
       llmCalls = 0;
-      _resetCorpusScanCursorForTests(engine);
-      await engine.unsetConfig('sweep.corpus_scan_cursor');
+      await _resetCorpusScanCursorForTests(engine);
       await seedSources(engine);
       __setChatTransportForTests(async (): Promise<ChatResult> => {
         llmCalls += 1;
@@ -179,10 +198,10 @@ for (const backend of testBackends()) {
       });
     });
 
-    afterEach(() => {
+    afterEach(async () => {
       __setChatTransportForTests(null);
       resetGateway();
-      if (engine) _resetCorpusScanCursorForTests(engine);
+      if (engine) await _resetCorpusScanCursorForTests(engine);
       rmSync(rootTmp, { recursive: true, force: true });
     });
 
@@ -724,7 +743,7 @@ for (const backend of testBackends()) {
       const corpusB = join(rootTmp, 'cursor-default-batch-tail');
       const spoolB = ensureCorpusSpoolDir(corpusB);
       await engine.setConfig('dream.synthesize.session_corpus_dir', corpusB);
-      _resetCorpusScanCursorForTests(engine);
+      await _resetCorpusScanCursorForTests(engine);
 
       freezeSessionSource(corpusB, 'aaa-healthy-first', 'work', 'serve');
       writeFileSync(join(spoolB, sessionCorpusFileName('aaa-healthy-first', 'work')), corpusTurnText('healthy-before-tail'));
@@ -757,7 +776,7 @@ for (const backend of testBackends()) {
         memory: { auto_writeback: 'off' },
         dream: { synthesize: { session_corpus_dir: fOff.corpusDir } },
       }));
-      _resetCorpusScanCursorForTests(engine);
+      await _resetCorpusScanCursorForTests(engine);
       try {
         for (let i = 0; i < 8; i++) {
           const sid = `aaa-off-${String(i).padStart(2, '0')}`;
@@ -954,9 +973,9 @@ for (const backend of testBackends()) {
 
       // Reset in-memory cursor before EVERY tick (simulating a brand-new standalone sweep --once process each time)
       let ingested = 0;
-      let sawPersistedConfig = false;
+      let sawPersistedHint = false;
       for (let tick = 0; tick < 8 && ingested === 0; tick++) {
-        _resetCorpusScanCursorForTests(engine);
+        corpusScanCursorFor(engine).clear();
         let clockReads = 0;
         const r = await runMaintenanceSweep(engine, {
           sourceId: 'default',
@@ -964,16 +983,177 @@ for (const backend of testBackends()) {
           budgetMs: 100,
           now: () => (++clockReads > 11 ? 10_000 : 0),
         });
-        if (await engine.getConfig('sweep.corpus_scan_cursor')) sawPersistedConfig = true;
+        if (existsSync(cursorPath(spool))) sawPersistedHint = true;
+        expect(await engine.getConfig('sweep.corpus_scan_cursor')).toBeNull();
         ingested += r.corpusIngested;
       }
-      expect(sawPersistedConfig).toBe(true);
+      expect(sawPersistedHint).toBe(true);
       expect(ingested).toBe(1);
 
-      // One final full-budget pass completes the scan and unsets the persisted cursor config row
-      _resetCorpusScanCursorForTests(engine);
+      corpusScanCursorFor(engine).clear();
       await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, budgetMs: 5000 });
+      expect(existsSync(cursorPath(spool))).toBe(false);
       expect(await engine.getConfig('sweep.corpus_scan_cursor')).toBeNull();
+    });
+
+    test('cursor hints are private per directory, contain only a basename, and reset removes both', async () => {
+      const f = makeEnvFixture('cursor-hints');
+      await withEnv(f.env, async () => {
+        const bases = [f.corpusDir, corpusSpoolDir(f.corpusDir)];
+        await Promise.all(bases.map((base, i) => markCorpusCursorYieldFirst(engine, base, `${i}.txt`)));
+        expect(statSync(join(f.cfgDir, 'run')).mode & 0o777).toBe(0o700);
+        for (const [i, base] of bases.entries()) {
+          const file = cursorPath(base);
+          expect(statSync(file).mode & 0o777).toBe(0o600);
+          expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, after: `${i}.txt`, yieldFirst: true });
+        }
+        await _resetCorpusScanCursorForTests(engine);
+        expect(bases.some(base => existsSync(cursorPath(base)))).toBe(false);
+      });
+    });
+
+    test('missing, empty and finished-only directories do not initialize a classifier', async () => {
+      const dir = join(rootTmp, 'empty');
+      let calls = 0;
+      const collect = () => collectCorpusPassCandidates(engine, {
+        dir, spoolDir: corpusSpoolDir(dir), spoolSubdir: CORPUS_SPOOL_SUBDIR, batchLimit: 2,
+        overBudget: () => false, scanOverBudget: () => false, parkedAt: 0, fingerprint: null, skip: () => {},
+        createCorpusSourceClassifier: async () => { calls++; return async () => null; },
+      });
+      await collect();
+      const spool = ensureCorpusSpoolDir(dir);
+      await collect();
+      const done = join(spool, 'a.txt');
+      writeFileSync(done, 'done');
+      writeFileSync(done + CORPUS_INGESTED_SUFFIX, '{}');
+      await collect();
+      expect(calls).toBe(0);
+      writeFileSync(join(spool, 'b.txt'), 'pending');
+      writeFileSync(join(dir, 'c.txt'), 'pending');
+      await collect();
+      expect(calls).toBe(1);
+    });
+
+    test('a malformed cwd cannot erase the incarnation on a stamped session', async () => {
+      const spool = ensureCorpusSpoolDir(rootTmp);
+      const record = freezeSessionSource(rootTmp, 'bound', 'work', 'serve', { sourceIncarnation: 'previous' });
+      writeFileSync(join(spool, sessionSourceFileName('bound')), JSON.stringify({ ...record, cwd: 42 }));
+      const result = await resolveCorpusFileSource(engine, rootTmp, sessionCorpusFileName('bound', 'work'), 'spool');
+      expect(result).toEqual({ ok: false, reason: 'corpus_source_incarnation_changed' });
+      expect(readSessionSource(spool, 'bound')?.cwd).toBeNull();
+    });
+
+    test('a corrupt source record holds a stamped file while an absent record still allows it', async () => {
+      const spool = ensureCorpusSpoolDir(rootTmp);
+      const name = sessionCorpusFileName('corrupt', 'work');
+      expect((await resolveCorpusFileSource(engine, rootTmp, name, 'spool')).ok).toBe(true);
+      writeFileSync(join(spool, sessionSourceFileName('corrupt')), '{');
+      expect(await resolveCorpusFileSource(engine, rootTmp, name, 'spool')).toEqual({ ok: false, reason: 'corpus_source_unresolved' });
+      expect(await (await createCorpusSourceClassifier(engine, rootTmp))(name, 'spool')).toBe('corpus_source_unresolved');
+    });
+
+    test('damaged progress cannot override a registered cwd or hold a re-playable window as changed', async () => {
+      const spool = ensureCorpusSpoolDir(rootTmp);
+      await seedSources(engine, [{ id: 'work', localPath: rootTmp }]);
+      await openSessionSource(rootTmp, 'damaged', { cwd: rootTmp, harness: 'claude-code' });
+      const [source] = await engine.executeRaw("SELECT id, incarnation::text FROM sources WHERE id = 'default'");
+      const name = sessionCorpusFileName('damaged', CORPUS_UNRESOLVED_STAMP);
+      writeFileSync(join(spool, name + CORPUS_PROGRESS_SUFFIX), JSON.stringify({ version: 1, source }));
+      const result = await freezeSessionSourceFromServe(engine, rootTmp, 'damaged', 'default');
+      expect(result?.source_id).toBeNull();
+      expect(await (await createCorpusSourceClassifier(engine, rootTmp))(name, 'spool')).toBeNull();
+      expect(await resolveCorpusFileSource(engine, rootTmp, name, 'spool')).toMatchObject({ ok: true, sourceId: 'work' });
+    });
+
+    for (const conflict of [false, true]) {
+      test(`serve freeze honors prior segment progress and holds conflicting writeback evidence (conflict=${conflict})`, async () => {
+        const spool = ensureCorpusSpoolDir(rootTmp);
+        const sid = 'prior-segment';
+        await openSessionSource(rootTmp, sid, { cwd: null, harness: 'claude-code' });
+        const rows = await engine.executeRaw("SELECT id, incarnation::text FROM sources ORDER BY id");
+        const progress = (source: unknown) => JSON.stringify({
+          version: 1, generation: 1, turns: [], continuation: null, finished: null, windows_done: 1,
+          totals: { inserted: 0, duplicate: 0 }, entity_slugs: [], source,
+        });
+        const seg = segmentFileName(sid, 'a'.repeat(24), CORPUS_UNRESOLVED_STAMP);
+        writeFileSync(join(spool, seg + CORPUS_PROGRESS_SUFFIX), progress(rows[0]));
+        const wb = wbFileName(sid, 'b'.repeat(24), CORPUS_UNRESOLVED_STAMP);
+        writeFileSync(join(spool, wb + CORPUS_PROGRESS_SUFFIX), progress(conflict ? rows[1] : null));
+        const result = await freezeSessionSourceFromServe(engine, rootTmp, sid, 'work');
+        expect(result?.source_id).toBe(conflict ? null : 'default');
+      });
+    }
+
+    test('a normal transcript replacing dream output before the claim stays held', async () => {
+      const name = 'held.txt';
+      const file = join(rootTmp, name);
+      writeFileSync(file, 'dream');
+      const reasons: string[] = [];
+      await handleHeldCorpusFiles(engine, [{ base: rootTmp, name, reason: 'corpus_source_unresolved' }], {
+        claimSuffix: '.in-progress', ingestedSuffix: CORPUS_INGESTED_SUFFIX,
+        acquireCorpusClaim: async () => { writeFileSync(file, corpusTurnText('replacement')); return true; },
+        writeCorpusSkipSidecar: async (full, reason) => writeFileSync(full + CORPUS_INGESTED_SUFFIX, reason),
+        gate: await resolveCaptureGate(engine), overBudget: () => false, selfProjectDirs: [],
+        applyCaptureGate, captureLaneForFile, isDreamOutput: text => text === 'dream',
+        isClaudeCliSelfSessionId: () => false, corpusFileSessionId, corpusFileCompletion, corpusFileFinished,
+        selfCaptureSidecarJson, skip: reason => reasons.push(reason),
+      });
+      expect(readFileSync(file, 'utf8')).toBe(corpusTurnText('replacement'));
+      expect(reasons).toEqual(['corpus_source_unresolved']);
+      expect(existsSync(file + CORPUS_INGESTED_SUFFIX)).toBe(false);
+    });
+
+    test('completed files count against the scan budget and advance the resume point', async () => {
+      const names = ['a.txt', 'b.txt', 'c.txt'];
+      for (const name of names.slice(0, 2)) {
+        writeFileSync(join(rootTmp, name), 'done');
+        writeFileSync(join(rootTmp, name + CORPUS_INGESTED_SUFFIX), '{}');
+      }
+      const entries = new Set(readdirSync(rootTmp));
+      const first = await selectCorpusCandidates(rootTmp, names, entries, 1, () => true, undefined, () => null);
+      expect(first).toMatchObject({ alreadyIngested: 1, resumeAfter: names[0], candidates: [] });
+      const next = await selectCorpusCandidates(rootTmp, names, entries, 1, () => false, undefined, () => null, first.resumeAfter);
+      expect(next).toMatchObject({ candidates: ['c.txt'], beforeFirstCandidate: 'b.txt' });
+    });
+
+    test('full batches behind held files resume at the next pending name on consecutive ticks', async () => {
+      const names = ['a.txt', 'b.txt', 'c.txt', 'd.txt'];
+      const pick = (after?: string) => selectCorpusCandidates(rootTmp, names, new Set(names), 1, () => false,
+        undefined, name => name === 'a.txt' ? 'held' : null, after);
+      const first = await pick();
+      expect(first.resumeAfter).toBe('b.txt');
+      const second = await pick(first.resumeAfter);
+      expect(second.resumeAfter).toBe('c.txt');
+      expect((await pick(second.resumeAfter)).candidates).toEqual(['d.txt']);
+    });
+
+    test('an inactive writer never takes the last slot ahead of a writable source', async () => {
+      const checkout = join(rootTmp, 'checkout');
+      mkdirSync(checkout);
+      await seedSources(engine, [{ id: 'work', localPath: checkout }]);
+      await claimWorktree(engine, 'work', checkout);
+      const dir = join(rootTmp, 'writer');
+      const spool = ensureCorpusSpoolDir(dir);
+      await engine.setConfig('dream.synthesize.session_corpus_dir', dir);
+      const refused = join(spool, sessionCorpusFileName('aaa', 'work'));
+      const writable = join(spool, sessionCorpusFileName('zzz', 'default'));
+      writeFileSync(refused, corpusTurnText('refused'));
+      writeFileSync(writable, corpusTurnText('writable'));
+      const logs: string[] = [];
+      const run = (capabilities: CapabilityReport) => runMaintenanceSweep(engine, {
+        sourceId: 'default', capabilities, batchLimit: 1, log: line => logs.push(line),
+      });
+      expect(skipCount(await run(KEYLESS), 'keyless')).toBeGreaterThan(0);
+      await engine.setConfig('facts.extraction_enabled', 'false');
+      expect(skipCount(await run(KEYED), 'extraction_disabled')).toBeGreaterThan(0);
+      expect(logs.join('\n')).not.toContain('writer_coordinator_required');
+      await engine.setConfig('facts.extraction_enabled', 'true');
+      const report = await run(KEYED);
+      expect(skipCount(report, 'writer_coordinator_required')).toBe(1);
+      expect(logs.join('\n')).toContain('gbrain sources writer status work');
+      expect(report.corpusIngested).toBe(1);
+      expect(existsSync(writable + CORPUS_INGESTED_SUFFIX)).toBe(true);
+      expect(existsSync(refused + CORPUS_INGESTED_SUFFIX)).toBe(false);
     });
 
     test('keyless writeback-off retirement stops immediately when sweep aborts or hits deadline between held files', async () => {
@@ -1088,7 +1268,7 @@ for (const backend of testBackends()) {
       const corpusConflict = join(rootTmp, 'progress-conflict-starve');
       const spoolConflict = ensureCorpusSpoolDir(corpusConflict);
       await engine.setConfig('dream.synthesize.session_corpus_dir', corpusConflict);
-      _resetCorpusScanCursorForTests(engine);
+      await _resetCorpusScanCursorForTests(engine);
 
       for (let i = 0; i < 4; i++) {
         const sid = `aaa-conflict-${i}`;

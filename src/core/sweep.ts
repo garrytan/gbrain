@@ -778,12 +778,24 @@ async function runCorpusIngestPass(
   const windows = await import('./context/corpus-windows.ts');
   const { createCorpusSourceClassifier, resolveCorpusFileSource } = await import('./context/corpus-source.ts');
   // #6785: a capped window re-arms once when this fingerprint changed since its last failure.
-  const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
+  const { extractionConfigFingerprint, extractionAvailableForEngine } = await import('./facts/extraction-availability.ts');
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
   const passStart = now();
   const remainingMs = Math.max(0, deadline - passStart);
   const scanDeadline = remainingMs > 0 ? passStart + Math.max(1, Math.floor(remainingMs / 2)) : passStart;
   const scanOverBudget = () => Boolean(signal.aborted) || now() >= scanDeadline;
+  const checkExtraction = async () => {
+    if (!(await extractionAvailableForEngine(engine, ctx.capabilities))) return 'keyless';
+    const { isFactsExtractionEnabled } = await import('./facts/extract.ts');
+    return await isFactsExtractionEnabled(engine) ? null : 'extraction_disabled';
+  };
+  let extraction: ReturnType<typeof checkExtraction> | undefined;
+  let scanWriter: ReturnType<typeof corpusWriterPreflight> | undefined;
+  const isWriterRefused = async (sourceId: string) => {
+    if (await (extraction ??= checkExtraction())) return false;
+    scanWriter ??= corpusWriterPreflight(engine, log);
+    return (await scanWriter)(sourceId);
+  };
   const { candidates, held, beforeFirstByBase } = await collectCorpusPassCandidates(engine, {
     dir,
     spoolDir: corpusSpoolDir(dir),
@@ -794,6 +806,7 @@ async function runCorpusIngestPass(
     parkedAt: passStart,
     fingerprint,
     createCorpusSourceClassifier,
+    isWriterRefused,
     skip,
   });
   if (candidates.length === 0 && held.length === 0) return;
@@ -814,19 +827,10 @@ async function runCorpusIngestPass(
 
   // [CX-P0.5] Keyless rule: no extraction provider configured ⇒ skip the
   // whole pass. Agent-authored fences (pass 1) carry keyless memory.
-  const { extractionAvailableForEngine } = await import('./facts/extraction-availability.ts');
-  if (!(await extractionAvailableForEngine(engine, ctx.capabilities))) {
+  const extractionBlocked = await (extraction ??= checkExtraction());
+  if (extractionBlocked) {
     const retired = await retireCandidatesIfOff();
-    skip('keyless', candidates.length + held.length - retired.size);
-    return;
-  }
-
-  // Existing spend gate: operators flip facts.extraction_enabled off to
-  // stop ALL fact extraction brain-wide (facts/extract.ts:43).
-  const { isFactsExtractionEnabled } = await import('./facts/extract.ts');
-  if (!(await isFactsExtractionEnabled(engine))) {
-    const retired = await retireCandidatesIfOff();
-    skip('extraction_disabled', candidates.length + held.length - retired.size);
+    skip(extractionBlocked, candidates.length + held.length - retired.size);
     return;
   }
 
