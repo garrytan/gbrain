@@ -60,15 +60,17 @@ for (const kind of testBackends()) {
       __resetPrivateVisibilityCacheForTests();
       return asText(await dispatchToolCall(engine, op, { ...params }, { remote: true, transport: 'http', auth: bob, sourceId: 'default', takesHoldersAllowList: ['world'] }));
     });
-    const as = async (op: string, params: Record<string, unknown>) => withEnv({ GBRAIN_HOME: home }, async () => {
+    // Every --as call names the refusal codes its check accepts (none when it expects a successful reply), so a call
+    // that ends on some other refusal fails here instead of reading as "the field is absent".
+    const as = async (op: string, params: Record<string, unknown>, refusals: readonly string[]) => withEnv({ GBRAIN_HOME: home }, async () => {
       __resetPrivateVisibilityCacheForTests();
-      return asText(await asCliCall(engine, MEMBER, op, params));
+      return asText(await asCliCall(engine, MEMBER, op, params, refusals));
     });
     // The --as side of each check below, shared with the self-check at the end so it exercises the very same call.
-    const asRemoveLink = (to: string) => as('remove_link', { request_id: randomUUID(), from: HUB, to });
+    const asRemoveLink = (to: string) => as('remove_link', { request_id: randomUUID(), from: HUB, to }, []);
     const rememberParams = () => ({ request_id: randomUUID(), fact: HELD_CLAIM, provenance: 'chat', entity: HELD_PAGE });
-    const asRemember = () => as('remember', rememberParams());
-    const asAdvisor = () => as('advisor', {});
+    const asRemember = () => as('remember', rememberParams(), []);
+    const asAdvisor = () => as('advisor', {}, ['permission_denied']);
     const local = async (op: string, params: Record<string, unknown>) => withEnv({ GBRAIN_HOME: home }, async () => {
       __resetPrivateVisibilityCacheForTests();
       return asText(await dispatchToolCall(engine, op, { ...params }, { remote: false, sourceId: 'default' }));
@@ -130,7 +132,7 @@ for (const kind of testBackends()) {
       const params = { entities: [AGENT_PAGE], budget_tokens: 2000 };
       // The card line's title rides the card's trust label (#8384) only for an untrusted reader.
       const labelled = (t: string) => /- \*\*\[written by an agent[^\n]*Zqagent Example/.test(t);
-      expect({ remote: labelled(await remote('context_pack', params)), as: labelled(await as('context_pack', params)), local: labelled(await local('context_pack', params)) })
+      expect({ remote: labelled(await remote('context_pack', params)), as: labelled(await as('context_pack', params, [])), local: labelled(await local('context_pack', params)) })
         .toEqual({ remote: true, as: true, local: false });
     }, 120_000);
 
