@@ -273,7 +273,7 @@ describe('engine parity: C1 journal reads a put_pages batch makes', () => {
     return answers;
   });
   // The write a batch waits on starts this process's consumer (persistence/service.ts), and with it the consumer heartbeat.
-  parityTest('the consumer heartbeat a write starts renews and stops without a failure', { methods: [] }, async engine => {
+  parityTest('the consumer heartbeat a write starts renews and stops without a failure', { methods: ['stampWorktreeHeartbeats'] }, async engine => {
     let stamps = 0;
     const stamp = engine.stampWorktreeHeartbeats.bind(engine);
     engine.stampWorktreeHeartbeats = async (...args) => { stamps++; return stamp(...args); };
@@ -284,8 +284,11 @@ describe('engine parity: C1 journal reads a put_pages batch makes', () => {
       const failures = heartbeat.failures;
       await strictly(() => heartbeat.stop());
       // A Rust store keeps worktree heartbeats and no consumer rows, so only its stop reaches the typed stamp member.
-      const answers = { failures, stampedThroughMember: stamps === (engine instanceof RustEngine ? 1 : 0) };
-      expect(answers).toEqual({ failures: 0, stampedThroughMember: true });
+      const answers = { failures, stampedThroughMember: stamps === (engine instanceof RustEngine ? 1 : 0), stampAnswers: false };
+      // The stamp member the Rust heartbeat's stop reaches answers on every engine for a host with no worktree.
+      await strictly(() => stamp(HEARTBEAT_HOST, { signal: AbortSignal.timeout(1_000) }));
+      answers.stampAnswers = true;
+      expect(answers).toEqual({ failures: 0, stampedThroughMember: true, stampAnswers: true });
       return answers;
     } finally {
       engine.stampWorktreeHeartbeats = stamp;
