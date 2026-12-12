@@ -1053,6 +1053,35 @@ mod tests {
         }
     }
 
+    /// Gemini round 8 G5: a text whose bytes outside whitespace already pass the cast's buffer is
+    /// refused as not a date before its time is read, so a long fraction is never copied into a
+    /// float's text (`micros` does not run). A text within the buffer still reads its fraction. (A
+    /// text at the edge, `12:00:00.` and 109 zeros, is still refused as the buffer test above pins,
+    /// after a fraction of at most 128 digits is read.)
+    #[test]
+    fn parse_date_refuses_a_text_past_the_buffer_before_it_reads_the_fraction() {
+        let calls = || clock::MICROS_CALLS.with(std::cell::Cell::get);
+        let zeros = |n: usize| "0".repeat(n);
+        for text in [
+            format!("2026-07-01 12:00:00.{}", zeros(111)),
+            format!("2026-07-01T12:00:00.{}", zeros(110)),
+            format!("2026-07-01 12:00:00.{}", zeros(300)),
+            format!("2026-07-01 12:00:00.{}", zeros(100_000)),
+            format!("2026-02-30 25:00:00.{}", zeros(111)),
+            format!("   2026-07-01 \t  12:00:00.{}    ", zeros(200)),
+        ] {
+            let before = calls();
+            assert_eq!(refusal(&text), "syntax", "{} bytes", text.len());
+            assert_eq!(calls(), before, "{} bytes: the fraction was read", text.len());
+        }
+        let before = calls();
+        assert_eq!(
+            parse_date(&format!("2026-07-01 12:00:00.{}", zeros(108))).unwrap(),
+            "2026-07-01"
+        );
+        assert_eq!(calls(), before + 1, "a text within the buffer reads its fraction");
+    }
+
     /// A month or day of one digit reads as the cast reads it. Postgres reads more shapes than this
     /// (`2026-07-001`, a day of three digits, and a year of three or five digits); those stay
     /// refused here (stricter, never another day): the known date limits, with the zone limits.

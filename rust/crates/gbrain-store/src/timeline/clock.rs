@@ -56,10 +56,19 @@ fn number(text: &[u8]) -> Option<(u32, &[u8])> {
 /// A day's microseconds: the time of day may not pass 24:00:00 exactly.
 const DAY_MICROS: u64 = 86_400_000_000;
 
+#[cfg(test)]
+thread_local! {
+    /// How many times `micros` ran on this thread: a test checks a text past the cast's buffer is
+    /// refused before the fraction is read (and its digits copied).
+    pub(super) static MICROS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The fraction digits after the `.` of a time, in microseconds as the cast reads them: `strtod` of
 /// the text as a double, times a million, rounded to the even integer on a tie (`rint`). So
 /// `.0000005` is zero microseconds and `.0000015` is two, and `.9999996` is a whole second.
 fn micros(digits: &[u8]) -> u64 {
+    #[cfg(test)]
+    MICROS_CALLS.with(|calls| calls.set(calls.get() + 1));
     let Ok(digits) = std::str::from_utf8(digits) else {
         return 0;
     };
