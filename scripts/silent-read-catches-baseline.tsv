@@ -9,7 +9,6 @@
 src/cli/commands/doctor.ts#runLocalDoctor	catch_empty	1
 src/cli/commands/notability-eval.ts#run	catch_empty	1
 src/cli/db-plane-config.ts#mergeDbPlaneConfig	catch_empty	1
-src/cli/enforced-member.ts#enforcedAccess	capability_refusal_swallowed	1
 src/cli/enforced-member.ts#enforcedAccess	catch_empty	1
 src/cli/enforced-member.ts#ownEnforcedReceipt	catch_empty	1
 src/cli/enforced-member.ts#recordEnforcedReceipts	catch_empty	1
@@ -24,7 +23,6 @@ src/cli/main.ts#parseOpArgs	catch_empty	1
 src/cli/main.ts#printIdentityBannerBestEffort	catch_empty	1
 src/cli/migrations-notice.ts#pendingUpgradeMigrationsNotice	catch_empty	1
 src/cli/op-notices.ts#cliBrainKey	catch_empty	1
-src/commands/access-serves.ts#labelSeveral	capability_refusal_swallowed	1
 src/commands/agent-register.ts#runAgentRegister	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/apple-contacts.ts#runAppleContacts	promise_catch_empty	9	raised 7->9: landed on master (#9950) after this guard was written; known debt, fix by a typed degraded marker
 src/commands/apply-migrations-schema.ts#schemaAheadRefusal	catch_empty	1
@@ -472,7 +470,6 @@ src/commands/schema.ts#runLintCmd>lint	catch_empty	1
 src/commands/search-diagnose.ts#runSearchDiagnose	catch_empty	1
 src/commands/self-upgrade.ts#runSelfUpgrade	catch_empty	1
 src/commands/serve-health.ts#readSelfExits	catch_empty	1
-src/commands/serve-health.ts#readServeTransport	capability_refusal_swallowed	1
 src/commands/serve-health.ts#readServeTransport	promise_catch_empty	1
 src/commands/serve-health.ts#recordServeTransport	catch_empty	1
 src/commands/serve-http-access.ts#audit	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -480,23 +477,15 @@ src/commands/serve-http-admin-api.ts#mountAdminCalibrationApi<anon@1>	capability
 src/commands/serve-http-admin-api.ts#mountAdminCalibrationApi<anon@3>	capability_refusal_swallowed	1
 src/commands/serve-http-admin-api.ts#mountAdminKeyApi<anon@1>	capability_refusal_swallowed	1
 src/commands/serve-http-api-keys.ts#mountAdminApiKeys<anon@1>	capability_refusal_swallowed	1
-src/commands/serve-http-clients.ts#mountAdminClients<anon@1>	capability_refusal_swallowed	1
-src/commands/serve-http-mcp.ts#callMcpTool	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#callMcpTool	catch_empty	1
-src/commands/serve-http-mcp.ts#listMcpTools	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#listMcpTools	catch_empty	1
 src/commands/serve-http-mcp.ts#mountMcp>handleMcpPost	promise_catch_empty	1
-src/commands/serve-http-mcp.ts#recordMcpToolResult	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#recordMcpToolResult	catch_empty	2
-src/commands/serve-http-mcp.ts#rejectInsufficientMcpScope	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#rejectInsufficientMcpScope	catch_empty	1
-src/commands/serve-http-mcp.ts#rejectUnknownMcpOperation	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#rejectUnknownMcpOperation	catch_empty	1
-src/commands/serve-http-metrics.ts#probeLiveness	capability_refusal_swallowed	1
 src/commands/serve-http-registration.ts#mountAdminRegistration<anon@1>	capability_refusal_swallowed	1
 src/commands/serve-http-webhooks.ts#githubKindCoversRepo	catch_empty	1
 src/commands/serve-http-webhooks.ts#handleGitHubItemEvent	capability_refusal_swallowed	2
-src/commands/serve-http-webhooks.ts#handleIngest	capability_refusal_swallowed	3	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-webhooks.ts#handleIngest	catch_empty	1
 src/commands/serve-http-webhooks.ts#mountGitHubWebhook<anon@1>	capability_refusal_swallowed	1
 src/commands/serve-http.ts#logServeHttpStartup	catch_empty	2
@@ -1739,7 +1728,6 @@ src/core/search/evidence-date.ts#loadPageDateHeaders	promise_catch_empty	1
 src/core/search/evidence-date.ts#withFactDateHeaders	promise_catch_empty	1
 src/core/search/evidence-delivery.ts#configNumber	catch_empty	1
 src/core/search/evidence-delivery.ts#resolveEvidencePlan	catch_empty	1
-src/core/search/evidence-delivery.ts#selectLongPages	capability_refusal_swallowed	1
 src/core/search/evidence-delivery.ts#withLongPagePolicy	promise_catch_empty	1
 src/core/search/evidence-packing.ts#configPacking	catch_empty	1
 src/core/search/evidence-packing.ts#queryBudgetUsesAuto	catch_empty	1
@@ -2064,7 +2052,6 @@ src/mcp/server.ts#deferredBoot	promise_catch_empty	1
 src/mcp/server.ts#startMcpServer<anon@4>	catch_empty	1
 src/mcp/server.ts#startMcpServer>bootEngineDependents	catch_empty	1
 src/mcp/server.ts#stdioVisibleTools	catch_empty	1
-src/mcp/source-preflight.ts#assertStdioSourceBindable	capability_refusal_swallowed	1
 src/mcp/surface.ts#resolveAdvertisedSurface	catch_empty	1
 src/mcp/surface.ts#resolveDefaultClientSurface	catch_empty	1
 src/mcp/surface.ts#sessionWidenAllowed	catch_empty	1

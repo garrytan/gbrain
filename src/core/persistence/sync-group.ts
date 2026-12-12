@@ -170,6 +170,7 @@ export async function admitGroup(engine: BrainEngine, members: WaiverEntry[], cu
     await assertDrainLease(tx, cursor.sourceId);
     await assertPassAdmission(tx, members.map(member => member.intent));
     return rows;
+  // capability-refusal-ok: only GroupMoved answers null; every other error, a typed refusal included, is thrown
   }), undefined, error => engine.reconnect({ error })).catch(error => { if (error instanceof GroupMoved) return null; throw error; });
 }
 class GroupMoved extends Error {}

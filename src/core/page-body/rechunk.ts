@@ -232,6 +232,7 @@ async function rechunkPage(engine: BrainEngine, id: number, apply: boolean, reti
       await tx.executeRaw('UPDATE pages SET chunker_version=$2 WHERE id=$1', [page.id, SEGMENTED_CHUNKER_VERSION]);
     }));
     return { ...out, state: out.segments_changed ? 'rechunked' : 'stamped', vectors_reused: reused };
+  // capability-refusal-ok: any failure, a typed refusal included, ends the page as 'failed' with its message in the receipt; it never reads as an empty answer
   } catch (error) {
     if (error instanceof PageMoved) return { ...out, state: 'moved', vectors_reused: reused };
     return { ...out, state: 'failed', vectors_reused: reused, error: error instanceof Error ? error.message : String(error) };

@@ -1342,6 +1342,7 @@ function admitPendingWrite(engine: BrainEngine, key: string, admitting: Cursor, 
     await assertPassAdmission(tx, [pending.intent]);
     assertActive();
     return accepted;
+  // capability-refusal-ok: cursorMovedAdmission answers null only for a moved cursor or a conflicting idempotent request; every other error is thrown
   }), undefined, error => engine.reconnect({ error })).catch(error => cursorMovedAdmission(engine, key, admitting, pending, error));
 }
 
@@ -1698,6 +1699,7 @@ async function runManagedSync(engine: BrainEngine, opts: SyncOpts, slice: { maxP
     assertCursorBinding(cursor, context, syncOptions, frozenRun.repoPath);
     if (opts.dryRun) return dryRun(cursor);
     return await drainCursor(cursor, startupConfig) as SyncResult;
+  // capability-refusal-ok: managed sync runs on a Postgres or PGLite brain (a Rust brain refuses managed persistence before this runs); a failure is reported through the run result, never as an empty answer
   } catch (error) {
     assertSyncDispatchActive();
     if (live.cursor && !levelReading) cursor = live.cursor;

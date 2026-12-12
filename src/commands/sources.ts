@@ -843,6 +843,7 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
       }
       await deleteSourceRow(tx, id);
     }));
+  // capability-refusal-ok: a source still referenced by a client takes the report path; every other error, a typed refusal included, is rethrown
   } catch (e) {
     const code = typeof e === 'object' && e !== null && 'code' in e ? String((e as { code?: unknown }).code) : '';
     if (e instanceof SourceReferencedError || code === '23503') {

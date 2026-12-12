@@ -348,6 +348,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
       if (report.appended) await markBeliefCommits(engine, [publicationId]).catch(() => undefined);
       if (deleted) out.slugs.push(row.slug);
       if (row.park) await clearPurgePark(engine, row.key);
+    // capability-refusal-ok: a failed purge is recorded with its error code and message and the row is reported blocked; nothing reads as an empty answer
     } catch (error) {
       const failure = run.fail(`${row.source_id}/${row.slug}`, error);
       failures.push({ row, failure });
