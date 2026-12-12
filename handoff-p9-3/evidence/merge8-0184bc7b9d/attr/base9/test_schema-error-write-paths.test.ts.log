@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/schema-error-write-paths.test.ts:
+(pass) rename write paths rethrow an unrelated schema error (1.1) > recordRenameAlias: a missing column on slug_aliases throws; a missing slug_aliases table is skipped [0.75ms]
+32 |     await expect(recordRenameAlias(tx(missingTable('zz_other')), 'default', 'old', 'new')).rejects.toThrow('zz_other');
+33 |     await expect(recordRenameAlias(tx(missingTable('slug_aliases')), 'default', 'old', 'new')).resolves.toBeUndefined();
+34 |   });
+35 | 
+36 |   test('moveSlugBindings: a missing column on facts throws; missing facts / page_aliases tables are skipped', async () => {
+37 |     await expect(moveSlugBindings(tx(unrelatedColumn('facts')), 'default', 'old', 'new')).rejects.toThrow('zz_unrelated');
+                                                                                                       ^
+error: expect(received).toThrow(expected)
+
+Expected substring: "zz_unrelated"
+Received message: "tx.listRekeyLosers is not a function. (In 'tx.listRekeyLosers(sourceId, move)', 'tx.listRekeyLosers' is undefined)"
+
+      at <anonymous> (/var/tmp/p9/wt-base9/test/schema-error-write-paths.test.ts:37:99)
+(fail) rename write paths rethrow an unrelated schema error (1.1) > moveSlugBindings: a missing column on facts throws; missing facts / page_aliases tables are skipped [0.61ms]
+(pass) alias resolution rethrows an unrelated schema error (1.1) > a missing column under slug_aliases throws; a missing slug_aliases table reads as no alias [0.35ms]
+
+ 2 pass
+ 1 fail
+ 6 expect() calls
+Ran 3 tests across 1 file. [132.00ms]

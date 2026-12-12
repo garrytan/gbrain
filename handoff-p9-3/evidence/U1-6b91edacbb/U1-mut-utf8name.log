@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-special-json-members.test.ts:
+82 |     // The trait's required `unsafe fn` and the one block that hands a value without `__proto__` to napi-rs.
+83 |     expect(code.match(/\bunsafe\b/g)?.length).toBe(2);
+84 |     expect(code.split('unsafe fn to_napi_value(env: sys::napi_env, val: Self)').length).toBe(2);
+85 |     expect(code.split('unsafe { Value::to_napi_value(env, val.0) }').length).toBe(2);
+86 |     // Property keys keep their byte length (a key may hold any character), so never a C string name.
+87 |     expect(code).not.toContain('with_utf8_name');
+                          ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "with_utf8_name"
+Received: "\nuse napi::bindgen_prelude::{Array, Either, JsObjectValue, Object, ToNapiValue, Unknown};\nuse napi::{Env, JsValue, Property, PropertyAttributes, Status, sys};\nuse serde_json::{Map, Value};\n\nconst MAX_DEPTH: u32 = 128;\nconst PROTO: &str = \"__proto__\";\n\npub(crate) struct Encoded(pub(crate) Value);\n\nfn names_proto(value: &Value) -> bool {\n    let mut pending = vec![value];\n    while let Some(next) = pending.pop() {\n        match next {\n            Value::Array(items) => pending.extend(items),\n            Value::Object(map) => {\n                if map.contains_key(PROTO) {\n                    return true;\n                }\n                pending.extend(map.values());\n            }\n            _ => {}\n        }\n    }\n    false\n}\n\nimpl ToNapiValue for Encoded {\n    unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {\n        if names_proto(&val.0)\n            && let Some(own) = own_container(&Env::from_raw(env), &val.0, MAX_DEPTH)?\n        {\n            return Ok(own.raw());\n        }\n        unsafe { Value::to_napi_value(env, val.0) }\n    }\n}\n\ntype Member<'env, 'v> = Either<Unknown<'env>, &'v Value>;\n\nfn own_container<'env>(\n    env: &'env Env,\n    value: &Value,\n    depth: u32,\n) -> napi::Result<Option<Unknown<'env>>> {\n    match value {\n        Value::Array(items) => own_array(env, items, depth).map(Some),\n        Value::Object(map) => own_object(env, map, depth).map(Some),\n        _ => Ok(None),\n    }\n}\n\nfn member<'env, 'v>(\n    env: &'env Env,\n    value: &'v Value,\n    depth: u32,\n) -> napi::Result<Member<'env, 'v>> {\n    Ok(match own_container(env, value, depth)? {\n        Some(own) => Either::A(own),\n        None => Either::B(value),\n    })\n}\n\nfn too_deep() -> napi::Error {\n    napi::Error::new(\n        Status::GenericFailure,\n        \"a result is nested deeper than the binding converts\",\n    )\n}\n\nfn own_array<'env>(env: &'env Env, items: &[Value], depth: u32) -> napi::Result<Unknown<'env>> {\n    let depth = depth.checked_sub(1).ok_or_else(too_deep)?;\n    let elements = items\n        .iter()\n        .map(|item| member(env, item, depth))\n        .collect::<napi::Result<Vec<_>>>()?;\n    Ok(Array::from_vec(env, elements)?.to_unknown())\n}\n\nfn own_object<'env>(\n    env: &'env Env,\n    map: &Map<String, Value>,\n    depth: u32,\n) -> napi::Result<Unknown<'env>> {\n    let depth = depth.checked_sub(1).ok_or_else(too_deep)?;\n    let mut object = Object::new(env)?;\n    let properties = map\n        .iter()\n        .map(|(key, item)| {\n            Property::new()\n                .with_utf8_name(key.as_str())?\n                .with_napi_value(env, member(env, item, depth)?)\n                .map(|property| {\n                    property.with_property_attributes(\n                        PropertyAttributes::Writable\n                            | PropertyAttributes::Enumerable\n                            | PropertyAttributes::Configurable,\n                    )\n                })\n        })\n        .collect::<napi::Result<Vec<_>>>()?;\n    object.define_properties(&properties)?;\n    Ok(object.to_unknown())\n}\n\n"
+
+      at <anonymous> (/code/garrytan/gbrain-part9/test/rust-engine-special-json-members.test.ts:87:22)
+(fail) the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block [0.86ms]
+
+ 0 pass
+ 3 filtered out
+ 1 fail
+ 6 expect() calls
+Ran 1 test across 1 file. [490.00ms]

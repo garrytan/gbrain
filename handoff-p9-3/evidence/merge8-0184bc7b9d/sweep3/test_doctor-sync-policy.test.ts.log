@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-sync-policy.test.ts:
+  Setting up brain schema (v350)...
+(pass) doctor sync freshness honors automatic sync policy > excludes never-synced and stale disabled sources (object, localOnly=false) [150.69ms]
+(pass) doctor sync freshness honors automatic sync policy > excludes never-synced and stale disabled sources (object, localOnly=true) [74.47ms]
+(pass) doctor sync freshness honors automatic sync policy > excludes never-synced and stale disabled sources (string, localOnly=false) [67.15ms]
+(pass) doctor sync freshness honors automatic sync policy > excludes never-synced and stale disabled sources (string, localOnly=true) [55.85ms]
+(pass) doctor sync freshness honors automatic sync policy > mixed sources keep enabled failures and count only sync-eligible sources [96.84ms]
+(pass) doctor sync freshness honors automatic sync policy > only boolean false disables sync ({"syncEnabled":true}) [73.07ms]
+(pass) doctor sync freshness honors automatic sync policy > only boolean false disables sync ("{\"syncEnabled\":true}") [60.80ms]
+(pass) doctor sync freshness honors automatic sync policy > only boolean false disables sync ({}) [74.97ms]
+(pass) doctor sync freshness honors automatic sync policy > only boolean false disables sync (null) [73.21ms]
+(pass) doctor sync freshness honors automatic sync policy > only boolean false disables sync ("invalid-json") [66.31ms]
+(pass) doctor sync freshness honors automatic sync policy > only boolean false disables sync ({"syncEnabled":"false"}) [70.14ms]
+(pass) doctor sync freshness honors automatic sync policy > legacy archived-column fallback also loads and honors config [62.53ms]
+
+ 12 pass
+ 0 fail
+ 37 expect() calls
+Ran 12 tests across 1 file. [4.09s]

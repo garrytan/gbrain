@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [800.08ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [517.80ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [40.44ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [29.29ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [23.81ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [35.06ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [39.73ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [348.91ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [5.03ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.18ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.24ms]
+
+test/engine-parity/delta-facts-provenance.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the eligibility policy of delta's facts read > listFactsKeyset with the eligibility option delta passes lists the same facts [254.46ms]
+(pass) engine parity: the provenance of the facts delta delivers > delta delivers each fact with its stored provenance and no degraded arm [152.19ms]
+(pass) engine parity: the provenance of the facts delta delivers > listFactProvenance lists the stored source of each fact of the source, by id [85.97ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.16ms]
+[pglite arm] test/engine-parity/delta-facts-provenance.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/delta-facts-provenance.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+
+ 15 pass
+ 0 fail
+ 3997 expect() calls
+Ran 15 tests across 2 files. [10.62s]

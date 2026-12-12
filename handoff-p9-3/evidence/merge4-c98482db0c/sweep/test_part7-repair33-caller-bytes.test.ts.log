@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-repair33-caller-bytes.test.ts:
+(pass) every converted master caller reaches its typed member instead of retaining its converted raw write [0.72ms]
+(pass) impact caller preserves master default bytes before the typed call [0.45ms]
+(pass) impact caller retains its best-effort user-visible write error [1.07ms]
+(pass) agent-session caller sends reattribution before take retirement and preserves typed ids [0.25ms]
+(pass) restore-source caller computes federation before invoking its typed write [0.47ms]
+(pass) fence-attempt caller inserts first state raw then delegates versioned replacement [0.75ms]
+(pass) access repair apply invokes the typed derivation member with its planned page id [0.15ms]
+(pass) reason-purge caller scans its prepared Git range then sends the typed tombstone rows [21.89ms]
+(pass) captured-facts prepared caller applies exactly its typed expiry payload [0.90ms]
+(pass) ontology repair apply carries its fenced snapshot into the typed restore member [1.02ms]
+(pass) timeline repair apply locks its scoped page then rewrites the exact typed row [0.71ms]
+(pass) facts-rehome repair rechecks the candidate then invokes its typed move [0.50ms]
+(pass) purge replay caller preserves the recorded request and hash in its typed replay write [1.80ms]
+
+ 13 pass
+ 0 fail
+ 63 expect() calls
+Ran 13 tests across 1 file. [414.00ms]

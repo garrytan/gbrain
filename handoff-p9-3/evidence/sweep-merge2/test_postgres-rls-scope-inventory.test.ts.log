@@ -1,0 +1,202 @@
+bun test v1.4.5 (a7733435c)
+
+test/postgres-rls-scope-inventory.test.ts:
+FAIL: golden /code/garrytan/gbrain-part9/test/fixtures/goldens/rls-scope-inventory.json differs from the current output
+Why: goldens pin behavior; a diff is either a regression or an intentional change.
+Fix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.
+See: test/fixtures/goldens/README.md
+146 |   if (text !== expected) {
+147 |     console.error(
+148 |       `FAIL: golden ${file} differs from the current output\nWhy: goldens pin behavior; a diff is either a regression or an intentional change.\nFix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.\nSee: test/fixtures/goldens/README.md`,
+149 |     );
+150 |   }
+151 |   expect(text).toBe(expected);
+                     ^
+error: expect(received).toBe(expected)
+
+@@ -4144,10 +4144,11 @@
+          "continueDerivationSweep": "none",
+          "convertLegacyAccessTokenGrant": "none",
+          "cosinesByChunkIds": "none",
+          "countBrainLivePages": "none",
+          "countChunklessPagesWithContent": "direct",
++         "countCompanyPages": "none",
+          "countDefaultSourceSplit": "none",
+          "countFactFingerprintLeftovers": "none",
+          "countGitHolds": "none",
+          "countHeldBehindImport": "none",
+          "countKeywordPages": "direct",
+@@ -4444,10 +4445,11 @@
+          "listAccessTokens": "none",
+          "listActiveAccessMembers": "none",
+          "listActiveFactsForEntity": "none",
+          "listActiveSourceConfigs": "none",
+          "listActiveTakesForPages": "none",
++         "listAdminClientRows": "none",
+          "listAllPageRefs": "none",
+          "listAllSources": "none",
+          "listAmendmentsNotApplied": "none",
+          "listArchivedSourceRows": "none",
+          "listAudienceAccessMembers": "none",
+@@ -4522,10 +4524,11 @@
+          "listHeldGenerationRows": "none",
+          "listHeldRows": "none",
+          "listHostConsumerRows": "none",
+          "listIdentityDecisions": "none",
+          "listImportOriginDirs": "none",
++         "listKeysReadingSource": "none",
+          "listKnownBeliefSubjectKeys": "none",
+          "listKnownNames": "direct",
+          "listLexicalContestCandidates": "none",
+          "listLifetimeClaimEvents": "none",
+          "listLinkSources": "direct",
+@@ -4596,10 +4599,11 @@
+          "listQuarantinedSlugs": "none",
+          "listQueueWedgeCounts": "none",
+          "listQueuedPagePurges": "none",
+          "listQuotedTakeRows": "none",
+          "listRederiveHeldConceptIds": "none",
++         "listRefusalBreakerRows": "none",
+          "listRekeyLosers": "none",
+          "listReleasedPurgeOrigins": "none",
+          "listRequestsCarryingClaim": "none",
+          "listRequestsForSlugs": "none",
+          "listRequestsHoldingStagings": "none",
+@@ -4642,10 +4646,11 @@
+          "listTopologyRecoveries": "none",
+          "listTrustProposals": "none",
+          "listTrustScanRows": "none",
+          "listTrustedPrivateCopies": "none",
+          "listUnattributedFacts": "none",
++         "listUnboundClientIds": "none",
+          "listUnboundTokenNames": "none",
+          "listUntiledSegmentedPages": "none",
+          "listValidTimeIdentities": "none",
+          "listVectorlessChunkIndexes": "none",
+          "listVersionReasonWriters": "none",
+@@ -4720,10 +4725,11 @@
+          "parkEffectRow": "none",
+          "patchOauthClient": "none",
+          "persistOauthClientGrant": "none",
+          "persistenceUpkeepStore": "none",
+          "pickValidTimeEdition": "none",
++         "pingStore": "none",
+          "planFactPurgeIds": "none",
+          "planFactPurgeTakes": "none",
+          "preparationRead": "none",
+          "probeIdleWork": "none",
+          "probeNoopEmbeddingSettle": "none",
+@@ -4831,15 +4837,17 @@
+          "readGitImageHoldCountRows": "none",
+          "readGraduationGateRow": "none",
+          "readGuestSourceRow": "none",
+          "readHandoverRow": "none",
+          "readHealthMemoClock": "none",
++         "readHiddenPageSlugs": "none",
+          "readIdentitySiblingCandidates": "none",
+          "readIgnoredPrivacyLabelPages": "none",
+          "readIncompleteSyncReceipt": "none",
+          "readIncompleteSyncReceiptRows": "none",
+          "readInlinePageRegions": "none",
++         "readJobDataByIdempotencyKey": "none",
+          "readJournalCeiling": "none",
+          "readJournalLimitRows": "none",
+          "readLabelGuardTiers": "none",
+          "readLastUndoneHandoverId": "none",
+          "readLatestCatalogProvenanceAudit": "none",
+@@ -4849,10 +4857,11 @@
+          "readLinkContextMatches": "none",
+          "readLinkContextOriginPages": "none",
+          "readLinkRelationshipEvidence": "none",
+          "readLinkTargetPages": "none",
+          "readLinkedMember": "none",
++         "readLiveAccessToken": "none",
+          "readLiveAccessTokenScope": "none",
+          "readLiveFenceFactAt": "none",
+          "readLiveGenerationRow": "none",
+          "readLiveMember": "none",
+          "readLiveOauthClients": "none",
+@@ -4864,10 +4873,11 @@
+          "readManagedModeRows": "none",
+          "readManifest": "none",
+          "readMaxTimelineEntryId": "none",
+          "readMayActFor": "none",
+          "readMcpLifetimeUsage": "none",
++         "readMemberPageReadable": "none",
+          "readMemberPageWithdrawal": "none",
+          "readMemoryProposal": "none",
+          "readMirrorGateRows": "none",
+          "readNoopEmbeddingCandidates": "none",
+          "readNotifierStatusRows": "none",
+@@ -4936,10 +4946,11 @@
+          "readRequestEffects": "none",
+          "readRequestIndexStates": "none",
+          "readRetainedSources": "none",
+          "readRetirementHop": "none",
+          "readRetrievalEvent": "none",
++         "readRowAttribution": "none",
+          "readRowTrustRows": "none",
+          "readScopeSourceConfigs": "none",
+          "readSearchStats": "none",
+          "readSegmentChunkInputHashes": "none",
+          "readSegmentDerivations": "none",
+@@ -4954,10 +4965,11 @@
+          "readSegmentedVersionBodyBytes": "none",
+          "readSharedSkillCatalogIdentity": "none",
+          "readSharedSkillServingEpoch": "none",
+          "readSharedSourceRows": "none",
+          "readSiblingGroupRows": "none",
++         "readSlugFolderRules": "none",
+          "readSourceArchivedForShare": "none",
+          "readSourceAttestState": "none",
+          "readSourceCheckoutRoot": "none",
+          "readSourceIncarnation": "none",
+          "readSourceLocalPath": "none",
+@@ -4969,10 +4981,11 @@
+          "readSourceState": "none",
+          "readSourceWriteRow": "none",
+          "readStoredBodyBytes": "none",
+          "readStoredConfigValue": "none",
+          "readStoredPageHead": "none",
++         "readStoredPageLabels": "none",
+          "readStoredPageTier": "none",
+          "readStoredSlugSpellings": "none",
+          "readSyncAdmissionEffects": "none",
+          "readSyncAdmissionSettingRow": "none",
+          "readSyncConversionRows": "none",
+@@ -5012,10 +5025,11 @@
+          "recordPageEmbeddingHold": "none",
+          "recordPurgeFailureRecord": "none",
+          "recordRenameAlias": "none",
+          "recordSearchTelemetry": "none",
+          "recordSyncConversion": "none",
++         "recordTokenSetupReads": "none",
+          "recordWakeTermsAcceptance": "none",
+          "redactPurgedBeliefKeys": "none",
+          "redactVersionChangeReasons": "none",
+          "redactWriteRequestRow": "none",
+          "refreshCycleLock": "none",
+@@ -5073,10 +5087,11 @@
+          "retireSegmentDerivations": "none",
+          "retryBusyEffectRow": "none",
+          "retryEffectRow": "none",
+          "revertToVersion": "none",
+          "revokeAccessToken": "none",
++         "revokeAccessTokenById": "none",
+          "revokeAccessTokensNamed": "none",
+          "revokeLocalWriterRow": "none",
+          "rewriteBeliefEventFields": "none",
+          "rewriteLinks": "none",
+          "rlsScopeBindingEnabled": "none",
+
+- Expected  - 0
++ Received  + 15
+
+      at expectGolden (/code/garrytan/gbrain-part9/test/helpers/golden.ts:151:16)
+      at <anonymous> (/code/garrytan/gbrain-part9/test/postgres-rls-scope-inventory.test.ts:219:5)
+(fail) EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [332.45ms]
+
+ 0 pass
+ 1 fail
+ 7 expect() calls
+Ran 1 test across 1 file. [669.00ms]

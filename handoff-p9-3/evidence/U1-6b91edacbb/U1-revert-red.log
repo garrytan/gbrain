@@ -1,0 +1,34 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-special-json-members.test.ts:
+76 | 
+77 | describe('the own-property conversion keeps unsafe code at the napi boundary (U1)', () => {
+78 |   test('builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block', () => {
+79 |     const code = ownJsonCode();
+80 |     // Raw Node-API functions (napi_create_object, napi_define_properties, ...); the napi_env and napi_value types stay.
+81 |     expect(code.match(/sys::napi_(?!env\b|value\b)\w+/g) ?? []).toEqual([]);
+                                                                     ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   "sys::napi_status",
++   "sys::napi_create_array_with_length",
++   "sys::napi_set_element",
++   "sys::napi_create_object",
++   "sys::napi_create_string_utf8",
++   "sys::napi_property_descriptor",
++   "sys::napi_define_properties",
++ ]
+
+- Expected  - 1
++ Received  + 9
+
+      at <anonymous> (/code/garrytan/gbrain-part9/test/rust-engine-special-json-members.test.ts:81:65)
+(fail) the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block [0.83ms]
+
+ 0 pass
+ 3 filtered out
+ 1 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [501.00ms]

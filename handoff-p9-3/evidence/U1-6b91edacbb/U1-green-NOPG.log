@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-special-json-members.test.ts:
+(pass) the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block [0.61ms]
+(pass) the Rust store keeps JSON members named like Object.prototype members > raw data and frontmatter come back with own __proto__, constructor and toString members [45.21ms]
+  Setting up brain schema (v350)...
+(pass) the Rust store keeps JSON members named like Object.prototype members > returns the same members as PGLite for the same input [1840.88ms]
+  Setting up brain schema (v350)...
+(pass) the Rust store keeps JSON members named like Object.prototype members > returns byte-identical JSON and plain prototypes as PGLite for deep and scalar-rich input [1632.54ms]
+
+ 4 pass
+ 0 fail
+ 32 expect() calls
+Ran 4 tests across 1 file. [3.94s]

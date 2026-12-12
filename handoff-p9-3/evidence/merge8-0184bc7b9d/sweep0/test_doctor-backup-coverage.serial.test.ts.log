@@ -1,0 +1,40 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-backup-coverage.serial.test.ts:
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=doctor)
+(pass) checkBackupCoverage — localOnly (trusted, probes run) > no-origin source repo → warn naming the asset, points at gbrain backup status [46.14ms]
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=doctor)
+(pass) checkBackupCoverage — localOnly (trusted, probes run) > healthy repo (origin, pushed, clean) → ok with recoverable count [90.33ms]
+[backup] checked 2 asset(s): 0 without a git remote (computed_by=doctor)
+(pass) checkBackupCoverage — localOnly (trusted, probes run) > warn with zero no_remote assets names the assets and reasons that caused it [70.37ms]
+[backup] checked 6 asset(s): 0 without a git remote (computed_by=doctor)
+(pass) checkBackupCoverage — localOnly (trusted, probes run) > more than five blocking assets → the first five are named, the rest counted [16.64ms]
+(pass) checkBackupCoverage — localOnly (trusted, probes run) > degraded compute with no assets leads with the unreadable database [0.57ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > no cache → ok, "not checked from this surface", engine untouched [0.39ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > warn cache → AGGREGATE-ONLY warn from cache; zero git subprocesses, zero engine calls [20.79ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > remote warn names reason counts only: dirty repo [2.43ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > remote warn names reason counts only: remote set, nothing pushed [0.38ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > remote warn names reason counts only: no remote at all [0.39ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > remote warn names reason counts only: ok without remote evidence [0.28ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > remote warn names reason counts only: known unknown code [0.57ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > remote warn names reason counts only: free-text unknown detail [0.27ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > stale cache with no blocking asset leads with the staleness, never "0 of N" [2.29ms]
+(pass) checkBackupCoverage — remote surface (no localOnly) > ok cache → ok from cache with the cache-only note [0.40ms]
+(pass) checkBackupCoverage — GBRAIN_BACKUP_CHECK=0 > disabled → ok with "disabled" message, no probes, no engine, no cache write [1.74ms]
+(pass) checkBackupCoverage — GBRAIN_BACKUP_CHECK=0 > disabled shadows even a stale warn cache on the remote surface [0.45ms]
+(pass) checkBackupCoverage — localOnly catch branch > compute throws with NO cache → warn "backup coverage unreadable", nothing persisted [1.51ms]
+(pass) checkBackupCoverage — localOnly catch branch > broken compute WITH a cache → the cached verdict is returned, not the unreadable warn [0.61ms]
+(pass) checkBackupCoverage — GBRA-585 item 7 > a cached verdict from the empty brain reports the current page+fact count, not 0 [1.48ms]
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=doctor)
+(pass) checkBackupCoverage — GBRA-585 item 7 > PGLite: a content directory with no git repo is fixed by gbrain backup create, never gbrain export [2.99ms]
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=doctor)
+(pass) checkBackupCoverage — GBRA-585 item 7 > Postgres: the same asset is fixed by a pg_dump of the brain database, never gbrain export [8.43ms]
+[backup] checked 2 asset(s): 0 without a git remote (computed_by=doctor)
+(pass) checkBackupCoverage — unreadable receipt and maturity > a healthy repo with an unreadable install receipt warns instead of reading ok [115.24ms]
+[backup] could not read the brain's page+fact count: facts unreadable
+(pass) checkBackupCoverage — unreadable receipt and maturity > a failed maturity read says the database was unreadable instead of reading as a young brain [19.67ms]
+
+ 24 pass
+ 0 fail
+ 96 expect() calls
+Ran 24 tests across 1 file. [1150.00ms]

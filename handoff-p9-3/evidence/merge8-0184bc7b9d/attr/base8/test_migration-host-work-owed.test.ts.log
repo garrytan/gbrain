@@ -1,0 +1,34 @@
+bun test v1.4.5 (a7733435c)
+
+test/migration-host-work-owed.test.ts:
+  Setting up brain schema (v350)...
+(pass) apply-migrations with a wedged migration that still owes host work > --list never calls it history, names the inspect step first and does not say up to date [733.23ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --list --json lists it with the read-only inspect as its fix, never as superseded [733.43ms]
+(pass) apply-migrations with a wedged migration that still owes host work > the inspect step it names runs on the wedged version and changes nothing [889.72ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --yes leaves it untouched and still exits 0 when a newer migration ran past it [880.08ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --yes still fails migrations_pending (exit 1) when nothing ran past it, with the inspect step as its fix [870.61ms]
+(pass) apply-migrations with a wedged migration that still owes host work > a superseded wedge of another migration that recorded host TODOs stays history, never owed host work [724.24ms]
+(pass) apply-migrations with a wedged migration that still owes host work > post-upgrade leaves it untouched and keeps its exit status [2500.64ms]
+(pass) apply-migrations with a wedged migration that still owes host work > a named run of it refuses with the read-only inspect as its fix, never a forced retry, and changes nothing [867.40ms]
+(pass) the other surfaces say the same thing > the connect and serve notice says nothing about it once a newer migration ran past it, as apply-migrations does [2.92ms]
+(pass) the other surfaces say the same thing > with nothing past it the notice names the read-only inspect and asks nothing [0.70ms]
+(pass) the other surfaces say the same thing > ordinary commands say nothing about it when it is all that is left, even with nothing past it; doctor still warns [224.14ms]
+(pass) the other surfaces say the same thing > with nothing past it an ordinary command still names a migration that has not run, never the wedge [0.52ms]
+(pass) the other surfaces say the same thing > doctor warns with the inspect step (a newer migration ran past it) [145.40ms]
+(pass) the other surfaces say the same thing > doctor warns with the inspect step (nothing ran past it) [131.97ms]
+(pass) the other surfaces say the same thing > the remote doctor reports it as a warning on the brain host [945.52ms]
+(pass) the other surfaces say the same thing > a superseded wedge of another migration that recorded host TODOs is not reported as owed host work [254.10ms]
+(pass) the other surfaces say the same thing > the doctor code has a registry row: gbrain errors explains it, its default fix is read-only and it never advises a forced retry [96.33ms]
+(pass) the other surfaces say the same thing > upgrade's failure line names the inspect step and no forced retry [0.47ms]
+(pass) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > remember, recall and config get print nothing about it, with and without a database-only source [5856.55ms]
+(pass) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > every command the advice names runs and exits 0 [3237.02ms]
+(pass) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > with a source in conflict, --dry-run and --yes name it with its code, never a forced retry, and ordinary commands stay quiet [5486.46ms]
+  Setting up brain schema (v350)...
+(pass) doctor, connected, reads which sources are in conflict now > names each source in conflict with its code and the user's decision, never a forced retry; quiet once none is left [78.60ms]
+(pass) doctor, connected, reads which sources are in conflict now > a source whose policy read fails is not inspected, so doctor keeps the warning with the inspect step [26.05ms]
+(pass) the advice for each conflict code > skills nobody declared: declare them, or take the source out with sources shared-skills <id> off [0.20ms]
+
+ 24 pass
+ 0 fail
+ 175 expect() calls
+Ran 24 tests across 1 file. [33.57s]

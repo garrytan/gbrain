@@ -1,0 +1,8 @@
+PROBE pglite listFactsKeyset+eligibility OK [{"id":1,"source_id":"default","entity_slug":null,"fact":"alpha","kind":"fact","
+PROBE pglite listFactsKeyset no eligibility OK 1
+PROBE pglite listFactProvenance OK [{"id":1,"source":"cli:import"}]
+PROBE pglite executeRaw OK [{"?column?":1}]
+PROBE rust listFactsKeyset+eligibility ERR engine_capability_missing This brain's engine does not support listFactsKeyset (option eligibility) yet (it needs the facts capability), so nothing ran.
+PROBE rust listFactsKeyset no eligibility OK 1
+PROBE rust listFactProvenance ERR engine_capability_missing This brain's engine does not support listFactProvenance yet (it needs the pages capability), so nothing ran.
+PROBE rust executeRaw ERR engine_capability_missing This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.

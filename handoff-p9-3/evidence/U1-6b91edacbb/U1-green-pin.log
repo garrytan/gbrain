@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-special-json-members.test.ts:
+(pass) the own-property conversion keeps unsafe code at the napi boundary (U1) > builds objects and arrays with the safe napi API: no raw Node-API calls, one unsafe block [0.64ms]
+
+ 1 pass
+ 3 filtered out
+ 0 fail
+ 7 expect() calls
+Ran 1 test across 1 file. [492.00ms]

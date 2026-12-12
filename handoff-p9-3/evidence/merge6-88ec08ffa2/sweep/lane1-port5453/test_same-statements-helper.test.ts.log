@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/same-statements-helper.test.ts:
+(pass) sameStatements pins SQL byte for byte inside literals and collapses only layout whitespace > a different run of whitespace between tokens is the same statement [0.56ms]
+(pass) sameStatements pins SQL byte for byte inside literals and collapses only layout whitespace > a changed space inside a quoted literal is a different statement [0.19ms]
+(pass) sameStatements pins SQL byte for byte inside literals and collapses only layout whitespace > a changed space inside a bound value is a different statement [0.07ms]
+(pass) sameStatements pins SQL byte for byte inside literals and collapses only layout whitespace > a different literal is a different statement [0.05ms]
+
+ 4 pass
+ 0 fail
+ 11 expect() calls
+Ran 4 tests across 1 file. [109.00ms]

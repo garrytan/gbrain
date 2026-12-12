@@ -1,0 +1,35 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling memchr v2.8.3
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p9/wt-ck/rust/crates/gbrain-sim)
+   Compiling serde_json v1.0.157
+   Compiling syn v3.0.10
+   Compiling serde_derive v1.0.230
+   Compiling serde v1.0.230
+   Compiling gbrain-store v0.0.0 (/var/tmp/p9/wt-ck/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 37s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a0b9d3dc90d7fbdc/out/gbrain_store-a0b9d3dc90d7fbdc)
+
+running 19 tests
+test chunks::chunker_version_tests::a_bad_version_or_another_page_id_refuses_the_whole_write ... ok
+test chunks::seal_guard_tests::seal_refuses_a_segmented_page_before_it_touches_a_chunk ... ok
+test chunks::seal_guard_tests::plain_upsert_refuses_a_segmented_page_before_it_touches_a_chunk ... ok
+test chunks::segment_tests::a_duplicate_chunk_index_is_refused_and_the_page_is_unchanged ... ok
+test chunks::chunker_version_tests::a_safe_chunk_read_serves_only_a_page_cut_at_the_safe_chunker_version ... ok
+test chunks::segment_tests::an_appended_chunk_without_a_vector_is_pending_from_the_write ... ok
+test chunks::chunker_version_tests::a_sealed_write_keeps_unnamed_rows_and_the_seal_and_stamps_the_version ... ok
+test chunks::seal_guard_tests::seal_stamps_the_safe_version_and_a_changing_write_invalidates_it ... ok
+test chunks::segment_tests::records_without_a_segment_decode_and_inline_records_write_none ... ok
+test chunks::segment_tests::segment_input_reads_the_typescript_shape ... ok
+test chunks::segment_tests::appended_chunks_take_the_indexes_after_the_highest_and_keep_their_place ... ok
+test chunks::segment_tests::delete_chunks_clears_the_seal_only_when_chunks_were_removed ... ok
+test chunks::segment_tests::deletes_by_occurrence_and_by_generation_fire_the_chunk_hook_once ... ok
+test chunks::segment_tests::reads_follow_document_order ... ok
+test chunks::segment_tests::delete_chunks_keeps_the_view_and_forget_removes_it ... ok
+test chunks::segment_tests::delete_chunks_matches_the_slug_exactly ... ok
+test chunks::segment_tests::upsert_keeps_the_segment_place_of_an_index_it_rewrites ... ok
+test chunks::segment_tests::staged_chunks_are_hidden_from_reads_and_keyword_search_until_published ... ok
+test chunks::chunker_version_tests::a_plain_write_marks_the_page_unsafe_unless_it_repeats_the_stored_chunks ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 1779 filtered out; finished in 0.10s
+

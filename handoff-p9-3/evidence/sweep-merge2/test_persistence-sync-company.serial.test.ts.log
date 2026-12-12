@@ -1,0 +1,90 @@
+bun test v1.4.5 (a7733435c)
+
+test/persistence-sync-company.serial.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-sync-company-oQwgic/source-h4AXrV...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-sync-company-oQwgic/source-h4AXrV strategy=markdown
+[gbrain phase] import.collect_files done 0ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 167ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-sync-company-oQwgic/source-PGt4D7...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-sync-company-oQwgic/source-PGt4D7 strategy=markdown
+[gbrain phase] import.collect_files done 0ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 114ms imported=2 skipped=0 errors=0
+(pass) company GRAPH resume is refused before any receipt or graph update when claimed but inactive [853.62ms]
+[persistence] phase=preparation reason=invalid_params message="The legacy sync request has no durable processing options." request_id=6262f715-431a-4550-9c7a-c7ea907c1ef0 operation=submit_job source=company-80617fe2-54a slug=customers/account principal=local_cli elapsed_ms=123; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="The legacy sync request has no durable processing options." request_id=eae5c467-e0f9-4574-b967-99176364dfa4 operation=submit_job source=company-8f75abec-44d slug=customers/account principal=local_cli elapsed_ms=92; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) legacy company consent retry preserves the approved manifest and original terminal receipt [1972.21ms]
+(pass) a company source with an image and multimodal embedding on syncs without an image hold [1644.22ms]
+(pass) explicit cancellation during a real admitted company profile read preserves every receipt [229.40ms]
+(pass) job cancellation during a real admitted company profile read preserves every receipt [210.22ms]
+(pass) explicit cancellation during a real complete company profile read preserves every receipt [1036.00ms]
+(pass) job cancellation during a real complete company profile read preserves every receipt [1064.52ms]
+[persistence] phase=preparation reason=invalid_params message="Fence holder_unresolved: in the takes fence (body), row 1, column who, at line 7. Column `who` of row(s) 1 in the takes fence (body, line 7) is not a holder gbrain recognizes. Write `world`, `brain`, `people/<slug>` or `companies/<slug>`." request_id=952a47ed-a703-465e-8f93-1be84bce387f operation=submit_job source=company-c2f2afa3-484 slug=customers/fenced principal=local_cli elapsed_ms=49; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="Fence holder_unresolved: in the takes fence (body), row 1, column who, at line 7. Column `who` of row(s) 1 in the takes fence (body, line 7) is not a holder gbrain recognizes. Write `world`, `brain`, `people/<slug>` or `companies/<slug>`." request_id=acffb5a9-8333-4fbb-abed-267bc8b1dde6 operation=submit_job source=company-d0c95e5f-eb1 slug=customers/fenced principal=local_cli elapsed_ms=20; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) a company source with a malformed fence blocks with the typed fence refusal and holds nothing [839.70ms]
+[persistence] phase=preparation reason=source_writeback_required message="Canonical preparation would normalize a facts or takes fence (kind_map row 1 column kind (facts, body)); this profile never writes repository files." request_id=1562578e-3343-4e06-aa7a-c69ee7b67225 operation=submit_job source=company-a5998496-1a3 slug=customers/fixable principal=local_cli elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=source_writeback_required message="Canonical preparation would normalize a facts or takes fence (kind_map row 1 column kind (facts, body)); this profile never writes repository files." request_id=4533a83e-10c8-4f5e-9b0e-98c3411be0ec operation=submit_job source=company-a5998496-1a3 slug=customers/fixable principal=local_cli elapsed_ms=21; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=source_writeback_required message="Canonical preparation would normalize a facts or takes fence (kind_map row 1 column kind (facts, body)); this profile never writes repository files." request_id=64e082c4-1b55-4610-bf80-2ee5a77ff1c4 operation=submit_job source=company-dd6ad2dd-d34 slug=customers/fixable principal=local_cli elapsed_ms=27; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=source_writeback_required message="Canonical preparation would normalize a facts or takes fence (kind_map row 1 column kind (facts, body)); this profile never writes repository files." request_id=d5cabd64-83be-413f-b714-b4d9a4110c9e operation=submit_job source=company-dd6ad2dd-d34 slug=customers/fixable principal=local_cli elapsed_ms=30; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) a company source with a fixable fence refuses source_writeback_required naming the fence, and nothing is held or rewritten [827.78ms]
+BLOCKED_READ ["SELECT r.id FROM source_ingestion_receipts r JOIN sources s ON s.id=r.source_id AND s.incarnation=r.source_incarnation\n      WHERE r.source_id=$1 AND r.profile='company-brain' LIMIT 1"]
+ABORT_RESULT {"status":"partial","reason":"timeout"}
+{
+  severity_local: "WARNING",
+  severity: "WARNING",
+  code: "25P01",
+  message: "there is no transaction in progress",
+  file: "xact.c",
+  line: "4134",
+  routine: "UserAbortTransactionBlock",
+}
+(pass) a real abort while the typed company-profile receipt read is blocked in Postgres ends the sync cancelled [526.95ms]
+BLOCKED_READ ["SELECT r.id FROM source_ingestion_receipts r JOIN sources s ON s.id=r.source_id AND s.incarnation=r.source_incarnation\n      WHERE r.source_id=$1 AND r.profile='company-brain' LIMIT 1"]
+ABORT_RESULT {"status":"synced"}
+{
+  severity_local: "WARNING",
+  severity: "WARNING",
+  code: "25P01",
+  message: "there is no transaction in progress",
+  file: "xact.c",
+  line: "4134",
+  routine: "UserAbortTransactionBlock",
+}
+(pass) without the abort, the same blocked company-profile receipt read resumes and the sync completes [867.55ms]
+
+ 11 pass
+ 0 fail
+ 157 expect() calls
+Ran 11 tests across 1 file. [17.52s]

@@ -1,0 +1,33 @@
+bun test v1.4.5 (a7733435c)
+
+test/test-sprawl-ratchet-registry.test.ts:
+77 |       const list = byHash.get(hash) ?? [];
+78 |       list.push(rel);
+79 |       byHash.set(hash, list);
+80 |     }
+81 |     const duplicates = [...byHash.values()].filter(files => files.length > 1);
+82 |     expect(duplicates).toEqual([]);
+                            ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "test/engine-gateway.serial.test.ts",
++     "test/engine-gateway.test.ts",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/var/tmp/p9/wt-base9/test/test-sprawl-ratchet-registry.test.ts:82:24)
+(fail) test sprawl ratchet (GST-5529) > no two test files under test/ have identical normalized source [469.28ms]
+(pass) test sprawl ratchet (GST-5529) > no standalone purely-static migration-*.test.ts / migrations-*.test.ts metadata stubs [3.04ms]
+(pass) test sprawl ratchet (GST-5529) > KNOBS_HASH_VERSION exact-value pins live only in test/search-mode.test.ts [401.05ms]
+(pass) test sprawl ratchet (GST-5529) > static-migration classifier rejects a synthetic static stub and allows behavioral tests [0.15ms]
+
+ 3 pass
+ 1 fail
+ 9 expect() calls
+Ran 4 tests across 1 file. [1071.00ms]

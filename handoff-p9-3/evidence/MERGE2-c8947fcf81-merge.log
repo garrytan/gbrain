@@ -1,0 +1,26 @@
+Auto-merging scripts/page-body-readers-baseline.tsv
+Auto-merging src/shadow/adapter-digests.generated.ts
+Auto-merging src/shadow/write-map.ts
+Auto-merging test/engine-parity/coverage.tsv
+Auto-merging test/postgres-unit-arms.txt
+Merge made by the 'ort' strategy.
+ docs/designs/RUST_STORE_CRATE_BOUNDARIES.md        |   8 +-
+ rust/crates/gbrain-store/src/link_queries.rs       | 115 +++++++++++-
+ .../gbrain-store/src/link_queries/link_temporal.rs | 206 +++++++++++----------
+ rust/docs/store/link_queries.md                    |   9 +-
+ rust/docs/store/links-graph-timeline.md            |   9 +-
+ scripts/page-body-readers-baseline.tsv             |   1 -
+ src/core/link-temporal-apply.ts                    |  95 ++++++----
+ src/core/rust-engine/store-members/chunks.ts       |  15 +-
+ src/core/rust-engine/store-members/link-queries.ts | 105 ++++++++---
+ src/core/rust-engine/store-members/links.ts        |  18 +-
+ src/core/wanted-links-store.ts                     |   3 +-
+ src/shadow/adapter-digests.generated.ts            |   6 +-
+ src/shadow/write-map.ts                            |   5 +
+ test/engine-parity/chunk-safe-fence.test.ts        |  36 +++-
+ test/engine-parity/coverage.tsv                    |  12 +-
+ test/engine-parity/derived-link-options.test.ts    | 177 ++++++++++++++++++
+ test/mcp-backup-nag.serial.test.ts                 |  18 +-
+ test/postgres-unit-arms.txt                        |   1 +
+ 18 files changed, 643 insertions(+), 196 deletions(-)
+ create mode 100644 test/engine-parity/derived-link-options.test.ts

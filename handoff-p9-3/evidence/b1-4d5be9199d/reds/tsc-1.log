@@ -1,0 +1,20 @@
+
+<--- Last few GCs --->
+
+[30372:0x9f01000]    28905 ms: Scavenge (interleaved) 4086.0 (4097.6) -> 4085.6 (4102.3) MB, pooled: 0 MB, 4.23 / 0.00 ms  (average mu = 0.340, current mu = 0.304) allocation failure; 
+[30372:0x9f01000]    29785 ms: Mark-Compact 4088.8 (4102.3) -> 4086.1 (4104.8) MB, pooled: 0 MB, 873.43 / 0.00 ms  (average mu = 0.197, current mu = 0.031) allocation failure; scavenge might not succeed
+
+FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+----- Native stack trace -----
+
+ 1: 0x9389d0  [node]
+ 2: 0x75c676 node::OOMErrorHandler(char const*, v8::OOMDetails const&) [node]
+ 3: 0xc96bb0  [node]
+ 4: 0xc96c9f  [node]
+ 5: 0xf3aeb5  [node]
+ 6: 0xf4c00c  [node]
+ 7: 0xf21d93  [node]
+ 8: 0xef78a0  [node]
+ 9: 0x13efa38  [node]
+10: 0x7ea307e769b6 
+done 134

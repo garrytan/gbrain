@@ -1,0 +1,42 @@
+bun test v1.4.5 (a7733435c)
+
+test/backup-cli.serial.test.ts:
+(pass) runBackupCli — usage > --help → exit 0 with the help text [2.94ms]
+(pass) runBackupCli — usage > no args → exit 0 with the help text [0.25ms]
+(pass) runBackupCli — usage > unknown subcommand → exit 2 on stderr [0.24ms]
+(pass) runBackupCli status — cache policy > fresh ok cache → exit 0 and the connect thunk is NEVER called [0.97ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=cli)
+(pass) runBackupCli status — cache policy > fresh warn cache → recomputes (forceRefresh), exit reflects the NEW verdict [3.96ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=cli)
+(pass) runBackupCli check > check always computes, even over a fresh ok cache; exit 0 when ok [3.64ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=cli)
+(pass) runBackupCli check > check exits 1 on a warn compute (pglite pages-only brain) [1.65ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=spawn)
+(pass) runBackupCli check > --quiet → exit 0 and no stdout (detached-spawn mode) [0.63ms]
+(pass) runBackupCli — PGLite lock fallback > lock error + warn cache → exit 1 with the DB-locked note [1.11ms]
+(pass) runBackupCli — PGLite lock fallback > lock error + NO cache → exit 0 (unknown, fail-open) [0.29ms]
+(pass) runBackupCli — PGLite lock fallback > source-text contract pin: pglite-engine still throws the literal isLockError matches [10.02ms]
+(pass) runBackupCli — non-lock connect errors > no cache → runBackupCli rejects (the failure propagates) [0.32ms]
+(pass) runBackupCli — non-lock connect errors > with cache → falls back to the cached verdict + note [0.53ms]
+(pass) runBackupCli — disabled > check → exit 0 + refusal on stderr, no compute [0.25ms]
+(pass) runBackupCli — disabled > status with warn cache → cache-only reader (thunk never called), exit 0 (cron-safe), no impression [0.45ms]
+(pass) runBackupCli status: fix commands for dirty and unverified rows > dirty repo, deduped dirty root, dirty workspace and unverified repo each name a fix [0.54ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=cli)
+(pass) runBackupCli --json > recovery field carries recoverable_repos / pages_at_risk / statement [0.69ms]
+(pass) runBackupCli --json > degraded compute passes degraded:true through and is never persisted [0.72ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=cli)
+(pass) runBackupCli — nag impression > a warn verdict records a 'status' impression in backup-nag-state.json [0.78ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=cli)
+(pass) runBackupCli — nag impression > an ok verdict records nothing [0.58ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > --json: a thrown {code:"EPERM"} gets a nonempty message, its legacy keys and the v1 contract [74.14ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > human: the same error renders code, message, fix and why, never undefined or [object Object] [0.62ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > a secret-bearing message-less object is described by safe fields only [0.83ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > #6649: a preflight refusal keeps its own code, fix and legacy reason instead of becoming storage_error [1.14ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > GBRA-585: on a Postgres brain the refusal names a pg_dump/pg_restore database dump, not doctor [1.86ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > an error message keeps its text with URL credentials redacted; retryable is preserved [0.80ms]
+(pass) runBackupCli create — failure diagnostic for message-less errors (#5312) > null and an empty object still produce a nonempty message [0.75ms]
+
+ 27 pass
+ 0 fail
+ 116 expect() calls
+Ran 27 tests across 1 file. [511.00ms]

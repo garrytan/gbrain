@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-collation-report.test.ts:
+(pass) the collation_order_differs report > a libc en_US or an ICU Postgres source gets the report, with every class and the repair-preview line [0.57ms]
+(pass) the collation_order_differs report > a collation named without a provider is named in the explanation, never printed as null [0.17ms]
+(pass) the collation_order_differs report > a C or POSIX Postgres source and a PGLite brain sort in byte order already: no report [0.08ms]
+(pass) the collation_order_differs report > an unknown collation never reads as byte order: the report says so and names every site [0.06ms]
+(pass) the collation_order_differs report > the extract-mentions alias order is a listed site, pointing at the alias read that sorts it [0.09ms]
+71 |     expect(r.lines.join('\n')).toContain('gbrain extract mentions --explain --json (aliases): alias_norm (src/core/engine-sql/mention-reads.ts:64); aliases with case, accents or punctuation change order');
+72 |   });
+73 | 
+74 |   test('the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id', () => {
+75 |     const site = COLLATION_SITES.find(s => s.command === 'gbrain serve --http admin clients list (GET /admin/api/clients)');
+76 |     expect(site).toMatchObject({ key: 'created_at DESC, client_id', class: 'reordered', site: 'src/core/engine-sql/oauth-clients.ts:267' });
+                      ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/code/garrytan/gbrain-part9/test/engine-swap-collation-report.test.ts:76:18)
+(fail) the collation_order_differs report > the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id [0.15ms]
+(pass) the collation_order_differs report > every site names its command, its sort and one class; the unchanged sites are counted, not listed [0.13ms]
+(pass) the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list [0.17ms]
+  Setting up brain schema (v350)...
+(pass) the swap plan carries the report, report-only > an ICU source: the plan names the report and the classes, and the verdict and hash do not move [62.64ms]
+
+ 8 pass
+ 1 fail
+ 65 expect() calls
+Ran 9 tests across 1 file. [2.30s]

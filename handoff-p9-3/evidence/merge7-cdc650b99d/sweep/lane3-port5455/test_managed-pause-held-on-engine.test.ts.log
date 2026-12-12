@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/managed-pause-held-on-engine.test.ts:
+(pass) the held harness pause lives on the engine > a second copy of the module refuses a nested pause on the same engine [1.16ms]
+(pass) the held harness pause lives on the engine > the mark is released after fn, and a spread copy of the engine does not carry it [0.22ms]
+(pass) the held harness pause lives on the engine > a pause still nests refused on one module copy, and fn throwing releases the mark [0.18ms]
+
+ 3 pass
+ 0 fail
+ 9 expect() calls
+Ran 3 tests across 1 file. [122.00ms]

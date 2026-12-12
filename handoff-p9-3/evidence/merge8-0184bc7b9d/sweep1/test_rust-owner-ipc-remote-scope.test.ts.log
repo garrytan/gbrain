@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-remote-scope.test.ts:
+  Setting up brain schema (v350)...
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) the MCP dispatch scope changes nothing a handler returns or throws > a read result and a write receipt are returned unchanged, for a remote caller and a local one, and the handler sees the matching mark [55.02ms]
+(pass) the MCP dispatch scope changes nothing a handler returns or throws > a handler that throws surfaces its own code, message and pending receipt, for a remote caller and a local one [16.24ms]
+(pass) the MCP dispatch scope changes nothing a handler returns or throws > a remote and a local dispatch running at the same time each keep their own mark [84.51ms]
+(pass) work detached from inside a remote dispatch keeps the remote mark > timers, microtasks, immediates and unawaited promises started by a remote handler see a remote caller after the call has returned; the same work started outside a scope does not [82.68ms]
+Minion worker stopped.
+(pass) a job a remote call queued is a remote caller when the worker runs it > a lint job queued by a remote submit_job runs as a remote caller and its owner-socket write is refused; an application job on the same worker is not and writes [350.31ms]
+[minions] job_spend_basis {"job_id":3,"name":"subagent","basis":"unrecorded","cap_usd":null,"cap_source":null,"why":"No submit-time spend authorization exists for this job; it runs under its producer's own budget (client daily budget, cycle budget, configured embedding caps or --max-usd), if any."}
+Minion worker stopped.
+(pass) a job a remote call queued is a remote caller when the worker runs it > a subagent job queued by a remote submit_agent runs as a remote caller and its owner-socket write is refused [134.80ms]
+
+ 6 pass
+ 0 fail
+ 27 expect() calls
+Ran 6 tests across 1 file. [3.80s]

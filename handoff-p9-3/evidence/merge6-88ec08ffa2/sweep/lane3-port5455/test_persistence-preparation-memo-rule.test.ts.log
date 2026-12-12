@@ -1,0 +1,9 @@
+bun test v1.4.5 (a7733435c)
+
+test/persistence-preparation-memo-rule.test.ts:
+(pass) an aborted member never rejects a sibling's shared read, and the shared read goes out once [0.83ms]
+
+ 1 pass
+ 0 fail
+ 7 expect() calls
+Ran 1 test across 1 file. [449.00ms]

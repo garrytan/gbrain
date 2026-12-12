@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/yaml-load-bounded-only.test.ts:
+(pass) js-yaml load is imported only by data-frontmatter.ts > no other src module imports load, loadAll, a namespace, a default or a require of js-yaml [102.68ms]
+(pass) js-yaml load is imported only by data-frontmatter.ts > the scanner sees every import shape it guards [0.15ms]
+
+ 2 pass
+ 0 fail
+ 8 expect() calls
+Ran 2 tests across 1 file. [208.00ms]

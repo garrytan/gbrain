@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a page soft-deleted on the primary before the swap is held by the Rust store as a soft delete [7761.30ms]
+  Setting up brain schema (v350)...
+572 |     const back = await inHome(w, () => runFailback(failback, plan.plan_hash));
+573 |     expect(back.failback!.state).toBe('succeeded');
+574 |     expect((await verifyFailback(rust, w.primary)).mismatches).toEqual([]);
+575 |     for (const [slug, at] of [['notes/late-example', stamp], ['notes/made-then-deleted', stampNew]] as const) {
+576 |       const row = await w.primary.getPage(slug, gone);
+577 |       expect(row).not.toBeNull();
+                            ^
+error: expect(received).not.toBeNull()
+
+Received: null
+
+      at <anonymous> (/var/tmp/p9/wt-fb-red/test/engine-swap-run.serial.test.ts:577:23)
+(fail) engine swap run on PGLite > swap, soft-delete on the Rust engine, failback: the old primary holds the row with deleted_at and restore_page works; a page that exists on Rust only as a soft delete is carried [8276.32ms]
+
+ 1 pass
+ 36 filtered out
+ 1 fail
+ 13 expect() calls
+Ran 2 tests across 1 file. [18.36s]
+exit 1

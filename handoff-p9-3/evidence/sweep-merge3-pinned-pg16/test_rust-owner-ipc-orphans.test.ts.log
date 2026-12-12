@@ -1,0 +1,29 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-orphans.test.ts:
+(pass) a write whose caller stopped waiting while the owner still runs it > after a timeout, the advised read waits for the write, sees it, and the caller does not insert it again [265.01ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > after a cancel, the advised read waits for the write, sees it, and the caller does not insert it again [164.02ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > a held read that reaches its own deadline ends earlier_call_running, not retryable, and never ran [216.31ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > a member the orphan cannot change still runs while it is held [85.54ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > reads held behind an orphan fill maxQueued with permits free: the next one is refused queue_full [95.61ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > a read on another connection waits for a started write even before the owner sees its cancel [124.59ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > a write whose connection closed holds the read on another connection until it settles [214.09ms]
+(pass) a nudge write whose reply was lost, then replayed by a caller that follows the advice > after a timeout, the nudge is logged once [254.57ms]
+(pass) a nudge write whose reply was lost, then replayed by a caller that follows the advice > after a cancel, the nudge is logged once [165.76ms]
+(pass) an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1) > the classing and its note are pinned [2.38ms]
+(pass) an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1) > after a timeout the owner is not called again by the client, and the error says a rerun is not safe [426.23ms]
+(pass) an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1) > after a cancel the owner is not called again by the client, and the error says a rerun is not safe [326.29ms]
+(pass) a read held behind running writes, with two or more writers taking turns > a later write whose caller stopped waiting still holds the read [151.48ms]
+(pass) which members an orphan holds back > the confirming read members, the write itself for executeRaw, and nothing for a no-op rerun [0.15ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readPeoplePromotionReceipt on another connection waits for an orphaned insertPeoplePromotionReceipt and sees its row [240.86ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readPeoplePromotionReceipt on another connection waits for an orphaned patchPeoplePromotionReceipt and sees its row [254.72ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readPeoplePromotionReceipt on another connection waits for an orphaned acquirePeoplePromotionLease and sees its row [236.05ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readPeoplePromotionReceipt on another connection waits for an orphaned releasePeoplePromotionLease and sees its row [236.73ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readNoopEmbeddingCandidates on another connection waits for an orphaned settleNoopEmbeddingRows and sees its row [238.73ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > membersWaitingFor names the read each of these writes held on master [0.18ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a held read that times out behind one of these writes gives the operator advice, the same on every engine kind [3124.76ms]
+
+ 21 pass
+ 0 fail
+ 127 expect() calls
+Ran 21 tests across 1 file. [7.08s]

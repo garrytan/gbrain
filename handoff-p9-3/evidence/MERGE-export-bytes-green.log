@@ -1,0 +1,35 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/export-bytes.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[import] people/front: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[gbrain] content-sanity warn: notes/long (323487 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] notes/long: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+Exporting 3 pages to /tmp/export-parity-JzHnWX/
+[export.pages] start
+[export.pages] 3/3 (100%)
+[export.pages] 3/3 (100%) done
+Exported 3 pages to /tmp/export-parity-JzHnWX/
+[import] people/front: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[gbrain] content-sanity warn: notes/long (323487 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] notes/long: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+Exporting 3 pages to /tmp/export-parity-HXjyhs/
+[export.pages] start
+[export.pages] 3/3 (100%)
+[export.pages] 3/3 (100%) done
+Exported 3 pages to /tmp/export-parity-HXjyhs/
+[import] people/front: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[gbrain] content-sanity warn: notes/long (323487 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] notes/long: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) engine parity: the export tree > export writes the same files with the same bytes [715.69ms]
+(pass) engine parity: the export tree > the export snapshot reads pages with their withdrawn fact rows marked [202.13ms]
+[pglite arm] test/engine-parity/export-bytes.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/export-bytes.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/export-bytes.test.ts: 0 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 14 expect() calls
+Ran 2 tests across 1 file. [8.34s]

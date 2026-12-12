@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/n3-typed-read-guards.test.ts:
+(pass) a request that aborts while the first statement of a multi-statement read runs sends no second statement [3.21ms]
+(pass) every engineRead member has a case, and the bounded sets list the members they must [1.32ms]
+(pass) resolveCaseSensitiveAliases refuses inside an aborted request, as executeRaw did, and sends no statement [0.39ms]
+(pass) readPageTitle refuses inside an aborted request, as executeRaw did, and sends no statement [0.14ms]
+(pass) readPageAliasRows refuses inside an aborted request, as executeRaw did, and sends no statement [0.10ms]
+(pass) readEntityAliasRows refuses inside an aborted request, as executeRaw did, and sends no statement [0.10ms]
+(pass) findPagesByTitles refuses inside an aborted request, as executeRaw did, and sends no statement [0.10ms]
+(pass) listForcedCutSeqs refuses inside an aborted request, as executeRaw did, and sends no statement [0.07ms]
+(pass) readSegmentedVersionBodyBytes refuses inside an aborted request, as executeRaw did, and sends no statement [0.10ms]
+(pass) listCoveredSources refuses inside an aborted request, as executeRaw did, and sends no statement [0.11ms]
+(pass) listExportWithdrawals refuses inside an aborted request, as executeRaw did, and sends no statement [0.08ms]
+(pass) readExportWithdrawalLedgerBytes refuses inside an aborted request, as executeRaw did, and sends no statement [0.08ms]
+(pass) readQueueHealthSignals refuses inside an aborted request, as executeRaw did, and sends no statement [0.09ms]
+(pass) listWaitingByQueue refuses inside an aborted request, as executeRaw did, and sends no statement [0.06ms]
+(pass) readQueueDivergence refuses inside an aborted request, as executeRaw did, and sends no statement [0.06ms]
+(pass) listQueueWedgeCounts refuses inside an aborted request, as executeRaw did, and sends no statement [0.05ms]
+(pass) listPrivateQueueHealth refuses inside an aborted request, as executeRaw did, and sends no statement [0.07ms]
+(pass) readWedgeSignals refuses inside an aborted request, as executeRaw did, and sends no statement [0.13ms]
+(pass) readOldestWaitingAge refuses inside an aborted request, as executeRaw did, and sends no statement [0.07ms]
+(pass) listStuckActiveJobsByName refuses inside an aborted request, as executeRaw did, and sends no statement [0.06ms]
+(pass) readPeoplePromotionReceipt refuses inside an aborted request, as executeRaw did, and sends no statement [0.09ms]
+(pass) listPendingPeoplePromotions refuses inside an aborted request, as executeRaw did, and sends no statement [0.06ms]
+(pass) listForcedCutSeqs stalled on its connection ends at the preparation clock's abort and discards the connection [21.78ms]
+(pass) readSegmentedVersionBodyBytes stalled on its connection ends at the preparation clock's abort and discards the connection [20.38ms]
+
+ 24 pass
+ 0 fail
+ 82 expect() calls
+Ran 24 tests across 1 file. [292.00ms]

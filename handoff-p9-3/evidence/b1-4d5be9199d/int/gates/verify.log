@@ -1,0 +1,34 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=400s, typecheck=400s, logs=/tmp/gbrain-verify-mMvvK1)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): check:search-path 49s, typecheck 47s, check:newlines 31s, check:module-size 31s, check:test-placeholders 19s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 2/112 checks did not pass
+Failed: check:derived-census check:regen-all
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- check:derived-census (rc=1) ---
+$ bun scripts/check-derived-census.ts
+FAIL: growth: src/core/engine-sql/failback-copy.ts has 1 derived-retire site(s) and no reviewed row
+Why:  a derived producer retires items only through the generation primitive (publishGeneration); a new soft-delete site needs a reviewed row.
+See:  docs/architecture/generations.md#census
+check-derived-census: 1 violation(s)
+error: script "check:derived-census" exited with code 1
+
+--- check:regen-all (rc=1) ---
+$ bun scripts/regen-all.ts --check
+STALE shadow adapter digests (check: bun scripts/build-adapter-digests.ts --check)
+  | src/shadow/adapter-digests.generated.ts is stale (an adapter file changed). Run: bun scripts/build-adapter-digests.ts
+regen:all --check: 1 generated artifact(s) stale: shadow adapter digests
+Why: a committed artifact no longer matches its generator, so CI fails the freshness gate.
+Fix: bun run regen:all   (then commit the changed files it lists)
+Docs: docs/RELEASING.md#generated-artifacts
+error: script "check:regen-all" exited with code 1
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=66s | pass=109 fail=2 skip=1
+[verify-parallel] per-check logs kept in /tmp/gbrain-verify-mMvvK1 (outcomes.tsv lists every check)
+error: script "verify" exited with code 1

@@ -1,0 +1,25 @@
+Auto-merging internal/docs/designs/rust-engine/status.md
+CONFLICT (content): Merge conflict in internal/docs/designs/rust-engine/status.md
+Auto-merging scripts/engine-raw-sql-baseline.tsv
+Auto-merging scripts/silent-read-catches-baseline.tsv
+Auto-merging src/core/pglite-engine/facade-members.ts
+Auto-merging src/core/postgres-engine/facade-members.ts
+Auto-merging src/core/rust-engine/member-access.ts
+Auto-merging src/core/rust-engine/members/content.ts
+Auto-merging src/core/rust-engine/members/pages.ts
+Auto-merging src/shadow/adapter-digests.generated.ts
+CONFLICT (content): Merge conflict in src/shadow/adapter-digests.generated.ts
+Auto-merging src/shadow/write-map.ts
+Auto-merging test/engine-parity/coverage.ts
+Auto-merging test/engine-parity/coverage.tsv
+CONFLICT (content): Merge conflict in test/engine-parity/coverage.tsv
+Auto-merging test/engine-surface-coverage.test.ts
+Auto-merging test/fixtures/goldens/exports/runtime.json
+Auto-merging test/fixtures/goldens/exports/types.json
+Auto-merging test/fixtures/goldens/rls-scope-inventory.json
+Auto-merging test/fixtures/goldens/sql-text/_classification.json
+Auto-merging test/helpers/postgres-engine-sql-cases.ts
+Auto-merging test/part5-rule409-surface-absence.test.ts
+CONFLICT (content): Merge conflict in test/part5-rule409-surface-absence.test.ts
+Auto-merging test/postgres-unit-arms.txt
+Automatic merge failed; fix conflicts and then commit the result.

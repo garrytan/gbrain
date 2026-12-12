@@ -1,0 +1,9 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-store-corrupt-fanout.test.ts:
+(pass) relationalFanout maps a store_corrupt rejection to rust_store_unreadable and keeps the member and the id [0.94ms]
+
+ 1 pass
+ 0 fail
+ 7 expect() calls
+Ran 1 test across 1 file. [157.00ms]

@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/chunks.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: chunks > a duplicate chunk_index in one upsertChunks or sealChunks call is refused as ON CONFLICT DO UPDATE cannot affect a row twice, and the page is unchanged [172.31ms]
+(pass) engine parity: chunks > deleteChunks matches the slug it is given: a differently cased spelling leaves the stored page's chunks and seal alone [103.88ms]
+[pglite arm] test/engine-parity/chunks.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+
+ 2 pass
+ 16 filtered out
+ 0 fail
+ 14 expect() calls
+Ran 2 tests across 1 file. [2.73s]

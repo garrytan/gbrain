@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7b-review-a-pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) readFenceOriginGone and readFenceHoldFiles look a page up by its exact stored slug and source, never a folded slug or a widened empty source [328.15ms]
+[gbrain] warn code=pg_statement_build_failed error=BUILD_FAILED pool=read sql=SELECT_pages cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+(pass) readPageUpdatedAfter binds the instant as the SQL timestamptz cast does: to the microsecond, refusing a bad date with the cast's own error [180.64ms]
+[pglite arm] test/engine-parity/part7b-review-a-pages.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-review-a-pages.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-review-a-pages.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 79 expect() calls
+Ran 2 tests across 1 file. [9.59s]

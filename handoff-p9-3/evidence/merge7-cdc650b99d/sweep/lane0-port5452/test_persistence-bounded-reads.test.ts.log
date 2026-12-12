@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/persistence-bounded-reads.test.ts:
+(pass) a raw statement runs with the remaining budget and the clock's signal; a caller's signal keeps it unbounded [0.95ms]
+(pass) a read issued after the deadline is refused before it is sent: the deadline, never a fast read that finished inside the 1 ms floor [0.41ms]
+(pass) without a deadline, or on PGLite, the view is the engine itself [0.09ms]
+(pass) a statement the server ends at the bound is the member's preparation_deadline; the signal's reason once it aborted; other errors pass through [0.30ms]
+(pass) a group's shared read answers a bounded read once, with the member's bound and signal dropped [0.36ms]
+(pass) a typed preparation read runs under the clock's deadline in every preparer view and names itself on the claim stamp; other members stay the engine's [0.44ms]
+
+ 6 pass
+ 0 fail
+ 37 expect() calls
+Ran 6 tests across 1 file. [400.00ms]

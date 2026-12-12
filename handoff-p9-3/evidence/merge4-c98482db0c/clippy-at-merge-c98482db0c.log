@@ -1,0 +1,116 @@
+    Checking gbrain-store v0.0.0 (/code/garrytan/gbrain-part9/rust/crates/gbrain-store)
+    Checking gbrain-sim v0.0.0 (/code/garrytan/gbrain-part9/rust/crates/gbrain-sim)
+   Compiling gbrain-napi v0.0.0 (/code/garrytan/gbrain-part9/rust/crates/gbrain-napi)
+error: unsafe block missing a safety comment
+  --> crates/gbrain-napi/src/own_json.rs:44:13
+   |
+44 |             unsafe { own_value(env, &val.0, MAX_DEPTH) }
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: consider adding a safety comment on the preceding line
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#undocumented_unsafe_blocks
+   = note: `-D clippy::undocumented-unsafe-blocks` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::undocumented_unsafe_blocks)]`
+
+error: unsafe block missing a safety comment
+  --> crates/gbrain-napi/src/own_json.rs:46:13
+   |
+46 |             unsafe { Value::to_napi_value(env, val.0) }
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: consider adding a safety comment on the preceding line
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#undocumented_unsafe_blocks
+
+error: unsafe block missing a safety comment
+  --> crates/gbrain-napi/src/own_json.rs:58:32
+   |
+58 |         Value::Array(items) => unsafe { own_array(env, items, depth) },
+   |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: consider adding a safety comment on the preceding line
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#undocumented_unsafe_blocks
+
+error: unsafe block missing a safety comment
+  --> crates/gbrain-napi/src/own_json.rs:59:31
+   |
+59 |         Value::Object(map) => unsafe { own_object(env, map, depth) },
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: consider adding a safety comment on the preceding line
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#undocumented_unsafe_blocks
+
+error: unsafe block missing a safety comment
+  --> crates/gbrain-napi/src/own_json.rs:60:19
+   |
+60 |         scalar => unsafe { <&Value as ToNapiValue>::to_napi_value(env, scalar) },
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: consider adding a safety comment on the preceding line
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#undocumented_unsafe_blocks
+
+error: unsafe block missing a safety comment
+  --> crates/gbrain-napi/src/own_json.rs:90:9
+   |
+90 |         unsafe { sys::napi_create_array_with_length(env, items.len(), &mut array) },
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: consider adding a safety comment on the preceding line
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#undocumented_unsafe_blocks
+
+error: unsafe block missing a safety comment
+  --> crates/gbrain-napi/src/own_json.rs:94:23
+   |
+94 |         let element = unsafe { own_value(env, item, depth)? };
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: consider adding a safety comment on the preceding line
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#undocumented_unsafe_blocks
+
+error: unsafe block missing a safety comment
+  --> crates/gbrain-napi/src/own_json.rs:96:13
+   |
+96 |             unsafe { sys::napi_set_element(env, array, index as u32, element) },
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: consider adding a safety comment on the preceding line
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#undocumented_unsafe_blocks
+
+error: unsafe block missing a safety comment
+   --> crates/gbrain-napi/src/own_json.rs:111:9
+    |
+111 |         unsafe { sys::napi_create_object(env, &mut object) },
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: consider adding a safety comment on the preceding line
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#undocumented_unsafe_blocks
+
+error: unsafe block missing a safety comment
+   --> crates/gbrain-napi/src/own_json.rs:115:21
+    |
+115 |         let value = unsafe { own_value(env, item, depth)? };
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: consider adding a safety comment on the preceding line
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#undocumented_unsafe_blocks
+
+error: unsafe block missing a safety comment
+   --> crates/gbrain-napi/src/own_json.rs:118:13
+    |
+118 |             unsafe {
+    |             ^^^^^^^^
+    |
+    = help: consider adding a safety comment on the preceding line
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#undocumented_unsafe_blocks
+
+error: unsafe block missing a safety comment
+   --> crates/gbrain-napi/src/own_json.rs:141:13
+    |
+141 |             unsafe { sys::napi_define_properties(env, object, 1, &property) },
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: consider adding a safety comment on the preceding line
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#undocumented_unsafe_blocks
+
+error: could not compile `gbrain-napi` (lib) due to 12 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `gbrain-napi` (lib test) due to 12 previous errors

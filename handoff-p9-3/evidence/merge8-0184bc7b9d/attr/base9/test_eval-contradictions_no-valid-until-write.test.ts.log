@@ -1,0 +1,39 @@
+bun test v1.4.5 (a7733435c)
+
+test/eval-contradictions/no-valid-until-write.test.ts:
+(pass) R1 — contradiction probe never writes valid_until > no file under src/core/eval-contradictions/ writes facts.valid_until [0.57ms]
+(pass) R1 — contradiction probe never writes valid_until > no src/commands/eval-suspected-contradictions* file writes facts.valid_until [0.33ms]
+217 |       `Unexpected valid_until UPDATE sites:\n` +
+218 |       offenders.map(o => `  ${o.file}:\n    ${o.hits.join('\n    ')}`).join('\n') +
+219 |       `\n\nIf you added a deliberate write, append the path to ` +
+220 |       `VALID_UNTIL_WRITE_ALLOWLIST in this test AND review the ` +
+221 |       `\`auto-supersession.ts:4\` invariant first.`,
+222 |     ).toEqual([]);
+            ^
+error: Unexpected valid_until UPDATE sites:
+  src/core/engine-sql/part7b-74-d.ts:
+    58: const rows = await send<{ id: number }>(raw, sqlFragment`UPDATE facts f SET expired_at=${p.expired_at}::timestamptz, valid_until=${p.valid_until}::timestamptz, superseded_by=${p.superseded_by}::bigint,
+
+If you added a deliberate write, append the path to VALID_UNTIL_WRITE_ALLOWLIST in this test AND review the `auto-supersession.ts:4` invariant first.
+
+- []
++ [
++   {
++     "file": "src/core/engine-sql/part7b-74-d.ts",
++     "hits": [
++       "58: const rows = await send<{ id: number }>(raw, sqlFragment`UPDATE facts f SET expired_at=${p.expired_at}::timestamptz, valid_until=${p.valid_until}::timestamptz, superseded_by=${p.superseded_by}::bigint,",
++     ],
++   },
++ ]
+
+- Expected  - 1
++ Received  + 8
+
+      at <anonymous> (/var/tmp/p9/wt-base9/test/eval-contradictions/no-valid-until-write.test.ts:222:7)
+(fail) R8 — only reviewed temporal and user-retraction writers may write valid_until > every src/ TypeScript file that writes valid_until is on the allow-list [67.59ms]
+(pass) R8 — only reviewed temporal and user-retraction writers may write valid_until > VALID_UNTIL_WRITE_ALLOWLIST is non-empty (consolidate is on it) [0.09ms]
+
+ 3 pass
+ 1 fail
+ 20 expect() calls
+Ran 4 tests across 1 file. [162.00ms]

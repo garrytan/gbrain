@@ -1,0 +1,33 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/link-evidence-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) relationship evidence reads the exact asserted edge and public origin [391.57ms]
+(pass) relationship evidence excludes deleted endpoints and handles no keys [185.57ms]
+(pass) relationship evidence renders an owner-only origin without the caller policy [182.38ms]
+(pass) owner refresh never publishes owner-only evidence into world relationship state [201.13ms]
+(pass) owner batch and single-link writers keep identical world state and evidence hash [173.82ms]
+(pass) Rust link writers maintain strict owner-only relationship state [43.97ms]
+(pass) derived links refuse retired attended origins forward {"canonical":false} [220.93ms]
+(pass) derived links refuse retired attended origins forward {"superseded_by":"meetings/newer"} [181.52ms]
+(pass) derived links refuse retired attended origins reversed {"canonical":false} [160.91ms]
+(pass) derived links refuse retired attended origins reversed {"superseded_by":"meetings/newer"} [185.88ms]
+(pass) attendance status uses JS folding "İalias" forward [201.21ms]
+(pass) attendance status uses JS folding "Kalias" forward [198.58ms]
+(pass) attendance status uses JS folding "alİas" forward [271.68ms]
+(pass) attendance status uses JS folding "alKas" forward [271.40ms]
+(pass) attendance status uses JS folding "İalias" reversed [176.98ms]
+(pass) attendance status uses JS folding "Kalias" reversed [192.75ms]
+(pass) attendance status uses JS folding "alİas" reversed [280.46ms]
+(pass) attendance status uses JS folding "alKas" reversed [255.31ms]
+(pass) retired attended origin refusal leaves existing relationship state unchanged [261.04ms]
+[pglite arm] test/engine-parity/link-evidence-direct.test.ts: 17 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/link-evidence-direct.test.ts: 17 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/link-evidence-direct.test.ts: 16 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 19 pass
+ 0 fail
+ 418 expect() calls
+Ran 19 tests across 1 file. [11.80s]

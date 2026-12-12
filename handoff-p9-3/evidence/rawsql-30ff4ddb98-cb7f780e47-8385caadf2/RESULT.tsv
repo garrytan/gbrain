@@ -1,0 +1,5 @@
+head	result	first_differing_entry	pg	addon
+30ff4ddb98 (part 8)	fail	"invalidateContentDriftEmbeddings -> preparationRead"	pg16@sha256:484e8380 :5454	addon-m8.node
+cb7f780e47 (7b)	pass	-	pg16@sha256:484e8380 :5455	addon-m8.node
+8385caadf2 (master)	pass	-	pg16@sha256:484e8380 :5454	addon-m8.node
+0184bc7b9d (part9 merge8)	fail	"invalidateContentDriftEmbeddings -> preparationRead"	pg16@sha256:484e8380 :5453	addon-m8.node

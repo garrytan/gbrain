@@ -1,0 +1,43 @@
+bun test v1.4.5 (a7733435c)
+
+test/typed-preparation-read-members.test.ts:
+(pass) labelledOnlyFor reads only the wanted member ids, one bounded by-id statement each [3.01ms]
+(pass) every typed preparation read this part adds is in TYPED_PREPARATION_READS and is a member of the Postgres engine [0.18ms]
+(pass) readLiveMember stalled on its connection ends at the preparation clock's abort and discards the connection [21.54ms]
+(pass) readFolderAccess stalled on its connection ends at the preparation clock's abort and discards the connection [20.41ms]
+(pass) readLinkedMember stalled on its connection ends at the preparation clock's abort and discards the connection [20.38ms]
+(pass) hasLabelledOnlyMember stalled on its connection ends at the preparation clock's abort and discards the connection [20.50ms]
+(pass) readWriteVisibilityProbe stalled on its connection ends at the preparation clock's abort and discards the connection [20.34ms]
+(pass) readWriterSlugFence stalled on its connection ends at the preparation clock's abort and discards the connection [20.37ms]
+(pass) readSourceMembership stalled on its connection ends at the preparation clock's abort and discards the connection [20.39ms]
+(pass) readOAuthClientWriteGrant stalled on its connection ends at the preparation clock's abort and discards the connection [20.35ms]
+(pass) readAccessTokenWriteGrant stalled on its connection ends at the preparation clock's abort and discards the connection [20.38ms]
+(pass) readOauthClient stalled on its connection ends at the preparation clock's abort and discards the connection [20.57ms]
+(pass) listGuestSourceIds stalled on its connection ends at the preparation clock's abort and discards the connection [20.43ms]
+(pass) readSourceRow stalled on its connection ends at the preparation clock's abort and discards the connection [20.48ms]
+(pass) getWorktreeBinding stalled on its connection ends at the preparation clock's abort and discards the connection [20.49ms]
+(pass) readMayActFor stalled on its connection ends at the preparation clock's abort and discards the connection [20.48ms]
+(pass) readAudiencePrincipals stalled on its connection ends at the preparation clock's abort and discards the connection [20.54ms]
+(pass) readScopeSourceConfigs stalled on its connection ends at the preparation clock's abort and discards the connection [20.51ms]
+(pass) readOwnerOnlySourcesPresent stalled on its connection ends at the preparation clock's abort and discards the connection [20.52ms]
+(pass) readOwnerOnlySourceConfig stalled on its connection ends at the preparation clock's abort and discards the connection [20.45ms]
+(pass) readSourceIncarnation stalled on its connection ends at the preparation clock's abort and discards the connection [20.41ms]
+(pass) hasCompanyBrainReceipt stalled on its connection ends at the preparation clock's abort and discards the connection [20.47ms]
+(pass) readGuestSourceRow stalled on its connection ends at the preparation clock's abort and discards the connection [20.42ms]
+(pass) listAllSources stalled on its connection ends at the preparation clock's abort and discards the connection [21.45ms]
+(pass) readFenceOverlayRows stalled on its connection ends at the preparation clock's abort and discards the connection [22.11ms]
+(pass) readLiveStoredBody stalled on its connection ends at the preparation clock's abort and discards the connection [20.46ms]
+(pass) readSourcePurgeFlags stalled on its connection ends at the preparation clock's abort and discards the connection [20.44ms]
+(pass) listPurgedTakeRows stalled on its connection ends at the preparation clock's abort and discards the connection [20.46ms]
+(pass) readAccessMembers stalled on its connection ends at the preparation clock's abort and discards the connection [20.39ms]
+(pass) findSameClaimFenceRow stalled on its connection ends at the preparation clock's abort and discards the connection [20.38ms]
+(pass) findOntologyTwin stalled on its connection ends at the preparation clock's abort and discards the connection [20.37ms]
+(pass) readRepairBusyRows stalled on its connection ends at the preparation clock's abort and discards the connection [20.37ms]
+(pass) readOpCheckpointRecord stalled on its connection ends at the preparation clock's abort and discards the connection [20.43ms]
+(pass) listSourceRecords stalled on its connection ends at the preparation clock's abort and discards the connection [20.65ms]
+(pass) readRetiredChunkVectors stalled on its connection ends at the preparation clock's abort and discards the connection [20.43ms]
+
+ 35 pass
+ 0 fail
+ 138 expect() calls
+Ran 35 tests across 1 file. [907.00ms]

@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-failback-sequence.test.ts:
+  Setting up brain schema (v350)...
+(pass) failback replay of explicit ids on PGLite > a sequence that issued 100 while the rows end at 80 stays at 100 after a replay that commits [9.55ms]
+(pass) failback replay of explicit ids on PGLite > a replay that fails after the sequence step leaves the sequence where it was, so no id is issued twice [4.56ms]
+(pass) failback replay of explicit ids on PGLite > a sequence behind the replayed ids moves above the highest, so the next insert does not collide [3.86ms]
+(pass) failback replay of explicit ids on PGLite > a replay of no rows does not touch the sequence [0.95ms]
+(pass) failback replay of explicit ids on PGLite > a sequence that has not issued 100 yet (is_called = false) still issues 100 after a replay of ids 79 and 80 [3.07ms]
+(pass) failback replay of explicit ids on PGLite > an uncalled sequence at 100 moves to 151 after a replay of id 150, and to 101 after a replay of id 100 [4.82ms]
+(pass) failback replay of explicit ids on PGLite > an uncalled sequence stays uncalled and in place when the replayed ids are below it [2.05ms]
+
+ 7 pass
+ 0 fail
+ 9 expect() calls
+Ran 7 tests across 1 file. [2.21s]

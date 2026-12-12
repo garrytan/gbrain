@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run-postgres.serial.test.ts:
+(skip) the in-fence managed-mode check on a primary whose transactions default to REPEATABLE READ > a managed-mode write that commits while the fence waits for its lock is refused, not read through a stale snapshot
+(skip) the in-fence managed-mode check on a primary whose transactions default to REPEATABLE READ > a source claim that commits while the fence waits for its lock is refused inside the fence, and the fence and custody row roll back
+
+ 0 pass
+ 2 skip
+ 0 fail
+Ran 2 tests across 1 file. [399.00ms]

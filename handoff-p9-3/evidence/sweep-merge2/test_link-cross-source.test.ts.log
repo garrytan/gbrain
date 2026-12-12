@@ -1,0 +1,45 @@
+bun test v1.4.5 (a7733435c)
+
+test/link-cross-source.test.ts:
+  Setting up brain schema (v350)...
+(pass) pglite: #4680 cross-source automatic links follow the source policy on every writer > policy denies (flag off, origin not federated): cross-source candidates are dropped as before and counted [69.20ms]
+(pass) pglite: #4680 cross-source automatic links follow the source policy on every writer > a federated origin admits the qualified reference only; the unqualified foreign-only target is still counted [37.94ms]
+(pass) pglite: #4680 cross-source automatic links follow the source policy on every writer > policy approves (flag on): both cross-source edges are kept and skipped_cross_source is 0 [21.31ms]
+(pass) pglite: #4680 cross-source automatic links follow the source policy on every writer > the source reconciliation sweep and the stale re-extract keep the admitted edges [85.22ms]
+(pass) pglite: #4680 cross-source automatic links follow the source policy on every writer > flag off again: the sweep reports the foreign targets as cross_source and removes them, as before [24.18ms]
+(pass) pglite: #4680 cross-source automatic links follow the source policy on every writer > a preserving stale pass no longer deletes admitted cross-source rows absent from a reduced set (133 → 3) [52.27ms]
+(pass) pglite: #4680 cross-source automatic links follow the source policy on every writer > canonical attendance keeps admitting a foreign person under the policy; denied, the attendance stays unresolved as before [51.95ms]
+(pass) pglite: #4680 cross-source automatic links follow the source policy on every writer > the endpoint revision fence still refuses a foreign endpoint that changed after preparation [15.47ms]
+  Setting up brain schema (v350)...
+(pass) pglite: #4381 resolution_type records authored qualification > a [[source:slug]] reference writes qualified; a resolver picking another source for a bare reference does not [51.92ms]
+  Setting up brain schema (v350)...
+(pass) pglite: #4680 read side — a reader granted one source never sees the other source's endpoint > remote: granted [alpha] sees no beta endpoint; granted [alpha, beta] sees the admitted edges [285.48ms]
+(pass) pglite: #4680 read side — a reader granted one source never sees the other source's endpoint > remote: the entity card confines its edges to the card's own source for an untrusted caller [317.59ms]
+(pass) pglite: #4680 read side — a reader granted one source never sees the other source's endpoint > omitted: granted [alpha] sees no beta endpoint; granted [alpha, beta] sees the admitted edges [217.16ms]
+(pass) pglite: #4680 read side — a reader granted one source never sees the other source's endpoint > omitted: the entity card confines its edges to the card's own source for an untrusted caller [320.64ms]
+(pass) pglite: #4680 read side — a reader granted one source never sees the other source's endpoint > the trusted local caller keeps the cross-source far endpoint [11.67ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres: #4680 cross-source automatic links follow the source policy on every writer > policy denies (flag off, origin not federated): cross-source candidates are dropped as before and counted [37.78ms]
+(pass) postgres: #4680 cross-source automatic links follow the source policy on every writer > a federated origin admits the qualified reference only; the unqualified foreign-only target is still counted [30.86ms]
+(pass) postgres: #4680 cross-source automatic links follow the source policy on every writer > policy approves (flag on): both cross-source edges are kept and skipped_cross_source is 0 [29.89ms]
+(pass) postgres: #4680 cross-source automatic links follow the source policy on every writer > the source reconciliation sweep and the stale re-extract keep the admitted edges [44.24ms]
+(pass) postgres: #4680 cross-source automatic links follow the source policy on every writer > flag off again: the sweep reports the foreign targets as cross_source and removes them, as before [23.75ms]
+(pass) postgres: #4680 cross-source automatic links follow the source policy on every writer > a preserving stale pass no longer deletes admitted cross-source rows absent from a reduced set (133 → 3) [55.49ms]
+(pass) postgres: #4680 cross-source automatic links follow the source policy on every writer > canonical attendance keeps admitting a foreign person under the policy; denied, the attendance stays unresolved as before [49.65ms]
+(pass) postgres: #4680 cross-source automatic links follow the source policy on every writer > the endpoint revision fence still refuses a foreign endpoint that changed after preparation [20.90ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres: #4381 resolution_type records authored qualification > a [[source:slug]] reference writes qualified; a resolver picking another source for a bare reference does not [50.16ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres: #4680 read side — a reader granted one source never sees the other source's endpoint > remote: granted [alpha] sees no beta endpoint; granted [alpha, beta] sees the admitted edges [152.71ms]
+(pass) postgres: #4680 read side — a reader granted one source never sees the other source's endpoint > remote: the entity card confines its edges to the card's own source for an untrusted caller [154.11ms]
+(pass) postgres: #4680 read side — a reader granted one source never sees the other source's endpoint > omitted: granted [alpha] sees no beta endpoint; granted [alpha, beta] sees the admitted edges [156.97ms]
+(pass) postgres: #4680 read side — a reader granted one source never sees the other source's endpoint > omitted: the entity card confines its edges to the card's own source for an untrusted caller [173.73ms]
+(pass) postgres: #4680 read side — a reader granted one source never sees the other source's endpoint > the trusted local caller keeps the cross-source far endpoint [14.08ms]
+
+ 28 pass
+ 0 fail
+ 98 expect() calls
+Ran 28 tests across 1 file. [23.93s]

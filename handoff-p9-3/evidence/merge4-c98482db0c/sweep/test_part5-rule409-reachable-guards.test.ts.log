@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/part5-rule409-reachable-guards.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+13 | import { requirePostgresTestDatabase } from './helpers/test-backends.ts';
+14 | import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
+15 | 
+16 | const requested = process.env.PART5_RULE409_REACHABLE_PRODUCT === '1';
+17 | if (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' && !requested) {
+18 |   throw new Error('Required reachable-product lane needs PART5_RULE409_REACHABLE_PRODUCT=1; refusing to skip');
+                 ^
+error: Required reachable-product lane needs PART5_RULE409_REACHABLE_PRODUCT=1; refusing to skip
+      at /code/garrytan/gbrain-part9/test/part5-rule409-reachable-guards.test.ts:18:13
+-------------------------------
+
+
+ 0 pass
+ 1 fail
+ 1 error
+Ran 1 test across 1 file. [555.00ms]

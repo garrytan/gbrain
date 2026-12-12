@@ -1,0 +1,480 @@
+bun test v1.4.5 (a7733435c)
+
+test/extract-endpoint-revision.serial.test.ts:
+(pass) capturedLinkEndpoints drops only the source-qualified origin and needs no census row for it (#6474) [0.73ms]
+  Setting up brain schema (v350)...
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 0,
+  "timeline_entries_created": 0,
+  "pages_processed": 0,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0,
+  "skipped_concurrent_write": 2
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (pglite) > links: local target retyping rejects stale typing and preserves graph/freshness [383.95ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 0,
+  "timeline_entries_created": 0,
+  "pages_processed": 1,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0,
+  "skipped_concurrent_write": 1
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (pglite) > links: qualified foreign target retyping rejects stale typing and preserves graph/freshness [236.34ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 0,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0,
+  "skipped_concurrent_write": 2
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (pglite) > all: local target retyping rejects stale typing and preserves graph/freshness [364.78ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 0,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0,
+  "skipped_concurrent_write": 1
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (pglite) > all: qualified foreign target retyping rejects stale typing and preserves graph/freshness [105.69ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) DB extraction endpoint fences (pglite) > stale: local target retyping rejects stale typing and preserves graph/freshness [146.34ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+(pass) DB extraction endpoint fences (pglite) > stale: qualified foreign target retyping rejects stale typing and preserves graph/freshness [81.51ms]
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+{
+  "links_created": 3,
+  "timeline_entries_created": 0,
+  "pages_processed": 3,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (pglite) > links: a later origin edited after its snapshot read is deferred unstamped; its siblings are written (#6272) [71.09ms]
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 3/3 (100%)
+[extract.timeline_db] 3/3 (100%) done
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 3/3 (100%)
+[extract.timeline_db] 3/3 (100%) done
+{
+  "links_created": 3,
+  "timeline_entries_created": 0,
+  "pages_processed": 3,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (pglite) > all: a later origin edited after its snapshot read is deferred unstamped; its siblings are written (#6272) [69.15ms]
+[extract.stale] start
+[extract.stale] 2/3 (66%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+(pass) DB extraction endpoint fences (pglite) > stale: a later origin edited after its snapshot read is deferred unstamped; its siblings are written (#6272) [69.58ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (pglite) > links: an origin rewritten between the census and its snapshot read is written from the live read, not deferred (#6474) [31.54ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (pglite) > all: an origin rewritten between the census and its snapshot read is written from the live read, not deferred (#6474) [45.57ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) DB extraction endpoint fences (pglite) > stale: an origin rewritten between the census and its snapshot read is written from the live read, not deferred (#6474) [41.24ms]
+(pass) DB extraction endpoint fences (pglite) > only a real concurrent write defers; a synthetic revision_conflict, a backfill-pending revision and storage errors stay fatal (#6272) [8.13ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 0,
+  "timeline_entries_created": 0,
+  "pages_processed": 0,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0,
+  "skipped_concurrent_write": 2
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (postgres) > links: local target retyping rejects stale typing and preserves graph/freshness [237.77ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 0,
+  "timeline_entries_created": 0,
+  "pages_processed": 1,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0,
+  "skipped_concurrent_write": 1
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (postgres) > links: qualified foreign target retyping rejects stale typing and preserves graph/freshness [184.34ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 0,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0,
+  "skipped_concurrent_write": 2
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (postgres) > all: local target retyping rejects stale typing and preserves graph/freshness [241.62ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 0,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0,
+  "skipped_concurrent_write": 1
+}
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (postgres) > all: qualified foreign target retyping rejects stale typing and preserves graph/freshness [185.29ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) DB extraction endpoint fences (postgres) > stale: local target retyping rejects stale typing and preserves graph/freshness [232.29ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+(pass) DB extraction endpoint fences (postgres) > stale: qualified foreign target retyping rejects stale typing and preserves graph/freshness [212.86ms]
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+{
+  "links_created": 3,
+  "timeline_entries_created": 0,
+  "pages_processed": 3,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (postgres) > links: a later origin edited after its snapshot read is deferred unstamped; its siblings are written (#6272) [105.51ms]
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 3/3 (100%)
+[extract.timeline_db] 3/3 (100%) done
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 3/3 (100%)
+[extract.timeline_db] 3/3 (100%) done
+{
+  "links_created": 3,
+  "timeline_entries_created": 0,
+  "pages_processed": 3,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (postgres) > all: a later origin edited after its snapshot read is deferred unstamped; its siblings are written (#6272) [143.80ms]
+[extract.stale] start
+[extract.stale] 2/3 (66%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+(pass) DB extraction endpoint fences (postgres) > stale: a later origin edited after its snapshot read is deferred unstamped; its siblings are written (#6272) [123.44ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (postgres) > links: an origin rewritten between the census and its snapshot read is written from the live read, not deferred (#6474) [50.94ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+{
+  "links_created": 1,
+  "timeline_entries_created": 0,
+  "pages_processed": 2,
+  "skipped_missing_target": 0,
+  "skipped_cross_source": 0
+}
+(pass) DB extraction endpoint fences (postgres) > all: an origin rewritten between the census and its snapshot read is written from the live read, not deferred (#6474) [63.72ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) DB extraction endpoint fences (postgres) > stale: an origin rewritten between the census and its snapshot read is written from the live read, not deferred (#6474) [150.79ms]
+(pass) DB extraction endpoint fences (postgres) > only a real concurrent write defers; a synthetic revision_conflict, a backfill-pending revision and storage errors stay fatal (#6272) [11.26ms]
+
+ 27 pass
+ 0 fail
+ 252 expect() calls
+Ran 27 tests across 1 file. [13.14s]

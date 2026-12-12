@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/sources-push-cli.serial.test.ts:
+(pass) usage errors → exit 2 > neither <id> nor --path → exit 2 with usage line; engine untouched [45.71ms]
+(pass) usage errors → exit 2 > BOTH <id> and --path → exit 2 (mutually exclusive) [43.53ms]
+(pass) usage errors → exit 2 > unknown flag → exit 2 naming the flag [39.37ms]
+(pass) <id> resolution failures > unknown source id → exit 4 [47.48ms]
+(pass) <id> resolution failures > source with NULL local_path → exit 1 (nothing to push) [38.14ms]
+(pass) <id> → local_path resolution > resolves the source row local_path and pushes THAT dir; exit 0 [145.00ms]
+(pass) exit 0 — pushed and clean skip > --path push succeeds → exit 0, human summary, no DB access [132.50ms]
+(pass) exit 0 — pushed and clean skip > push already in flight → clean skip, exit 0 [G14/A5] [43.41ms]
+(pass) exit 5 — blocked and refused > secret-scan findings → exit 5, names file+pattern+allowlist hint [53.00ms]
+(pass) exit 5 — blocked and refused > tracked deny-glob match → exit 5 with the git rm --cached hint [48.30ms]
+(pass) exit 5 — blocked and refused > unverifiable remote WITHOUT --allow-unverified-remote → exit 5, PUSH REFUSED [73.32ms]
+(pass) exit 5 — blocked and refused > unscannable staged blob (over the scan ceiling) → exit 5, fail-closed [2878.96ms]
+(pass) exit 1 — push failure > unreachable origin → exit 1 with the failure status [70.60ms]
+(pass) --json output > pushed → single JSON payload on stdout, human lines suppressed, exit 0 [104.50ms]
+(pass) --json output > blocked_secrets → exit 5 AND machine-readable findings on stdout [39.85ms]
+(pass) AI-provider keys (#7959) block the push > each bare key is one finding under its own rule with its since; no key reaches stdout or stderr [41.73ms]
+(pass) blocked_secrets guidance — runnable from outside the source dir > a source path with spaces: absolute quoted allowlist path, append + retry commands, docs; JSON parity; the printed commands work [153.25ms]
+
+ 17 pass
+ 0 fail
+ 92 expect() calls
+Ran 17 tests across 1 file. [4.48s]

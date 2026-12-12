@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/backup-pending-continuation.serial.test.ts:
+[backup] checked 10 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 10 asset(s): 0 without a git remote (computed_by=cli)
+(pass) #6614 ordinary (non-forced) checks continue budget_exhausted roots inside the hour [840.19ms]
+[backup] checked 10 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=cli)
+(pass) continuation is throttled and never retries real remote failures [845.76ms]
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=cli)
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=doctor)
+(pass) #6687 doctor relabels a retained verified row stale and never re-probes while remote_check_at is fresh [92.87ms]
+
+ 3 pass
+ 0 fail
+ 10 expect() calls
+Ran 3 tests across 1 file. [2.33s]

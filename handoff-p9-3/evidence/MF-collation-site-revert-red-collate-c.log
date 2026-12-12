@@ -1,0 +1,38 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-collation-report.test.ts:
+(pass) the collation_order_differs report > a libc en_US or an ICU Postgres source gets the report, with every class and the repair-preview line [0.54ms]
+(pass) the collation_order_differs report > a collation named without a provider is named in the explanation, never printed as null [0.17ms]
+(pass) the collation_order_differs report > a C or POSIX Postgres source and a PGLite brain sort in byte order already: no report [0.08ms]
+(pass) the collation_order_differs report > an unknown collation never reads as byte order: the report says so and names every site [0.05ms]
+(pass) the collation_order_differs report > the extract-mentions alias order is a listed site, pointing at the alias read that sorts it [0.09ms]
+(pass) the collation_order_differs report > the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id [0.07ms]
+(pass) the collation_order_differs report > every site names its command, its sort and one class; the unchanged sites are counted, not listed [0.11ms]
+93 | describe('the site list stays true to the code', () => {
+94 |   test('every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list', () => {
+95 |     for (const s of COLLATION_SITES) {
+96 |       const [file, line] = s.site.split(':') as [string, string];
+97 |       const text = readFileSync(join(import.meta.dir, '..', file), 'utf8').split('\n')[Number(line) - 1] ?? '';
+98 |       expect({ site: s.site, sorts: /ORDER BY/.test(text), pinned: /COLLATE "C"/.test(text) }).toEqual({ site: s.site, sorts: true, pinned: false });
+                                                                                                    ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "pinned": false,
++   "pinned": true,
+    "site": "src/core/engine-sql/oauth-clients.ts:267",
+    "sorts": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-part9/test/engine-swap-collation-report.test.ts:98:96)
+(fail) the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list [0.34ms]
+  Setting up brain schema (v350)...
+(pass) the swap plan carries the report, report-only > an ICU source: the plan names the report and the classes, and the verdict and hash do not move [61.84ms]
+
+ 8 pass
+ 1 fail
+ 69 expect() calls
+Ran 9 tests across 1 file. [2.29s]

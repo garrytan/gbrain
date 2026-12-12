@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/canonical-writer-inventory.test.ts:
+(pass) new canonical write callsites require a reviewed inventory and an enforcement boundary [330.60ms]
+(pass) a planted bypass in a converted writer or a new file fails the census [1.19ms]
+(pass) every mutating operation and named CLI writer is classified for managed brains [316.95ms]
+(pass) the census detects direct, optional and multiline SQL writers [0.07ms]
+
+ 4 pass
+ 0 fail
+ 1444 expect() calls
+Ran 4 tests across 1 file. [748.00ms]

@@ -753,3 +753,6 @@ sweep-merge3-pinned-pg16/test_part5-rule409-surface-absence.test.ts.log	2	0
 sweep-merge3-pinned-pg16/test_part7-repair33-caller-bytes.test.ts.log	11	2	facts-rehome repair rechecks the candidate then invokes its typed move [1.79ms]
 sweep-merge3-pinned-pg16/test_postgres-rls-scope-inventory.test.ts.log	1	0	
 sweep-merge3-pinned-pg16/test_rust-owner-ipc-orphans.test.ts.log	21	0	
+rawsql-30ff4ddb98-cb7f780e47-8385caadf2/raw-sql-at-30ff4ddb98.log	5	1	engine parity: raw_sql (Postgres read routes) > no write member runs on a read route, and every read route refuses a write statement [73.44ms]
+rawsql-30ff4ddb98-cb7f780e47-8385caadf2/raw-sql-at-8385caadf2.log	6	0	
+rawsql-30ff4ddb98-cb7f780e47-8385caadf2/raw-sql-at-cb7f780e47.log	6	0	

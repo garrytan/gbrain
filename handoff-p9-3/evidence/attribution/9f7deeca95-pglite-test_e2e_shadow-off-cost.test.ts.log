@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/e2e/shadow-off-cost.test.ts:
+(skip) shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy
+(skip) shadow mode off costs nothing (Postgres) > no hook module is loaded in the process, only the factory's own state.ts check
+(skip) shadow mode off costs nothing (Postgres) > a fixed batch of writes sends the database the same statements as a direct engine
+(skip) shadow mode off costs nothing (Postgres) > the shadow-ON controls trip the same pins, so none of them can pass by looking at the wrong engine
+
+ 0 pass
+ 4 skip
+ 0 fail
+Ran 4 tests across 1 file. [285.00ms]

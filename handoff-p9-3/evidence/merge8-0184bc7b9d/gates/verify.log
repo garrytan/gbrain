@@ -1,0 +1,22 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=400s, typecheck=400s, logs=/tmp/gbrain-verify-GCyscg)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): check:search-path 77s, typecheck 74s, check:newlines 31s, check:module-size 31s, check:test-placeholders 27s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 1/112 checks did not pass
+Failed: typecheck
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- typecheck (rc=1) ---
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+test/ops-error-fixes-g3.test.ts(20,5): error TS7022: 'readReadableFileForUrl' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+test/ops-error-fixes-g3.test.ts(25,5): error TS1119: An object literal cannot have property and accessor with the same name.
+error: script "typecheck" exited with code 1
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=95s | pass=110 fail=1 skip=1
+[verify-parallel] per-check logs kept in /tmp/gbrain-verify-GCyscg (outcomes.tsv lists every check)
+error: script "verify" exited with code 1

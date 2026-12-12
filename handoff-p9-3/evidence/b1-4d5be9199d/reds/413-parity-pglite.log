@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [691.24ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [457.99ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [34.44ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [36.38ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [23.28ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [34.58ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [26.66ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [287.67ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [5.23ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.18ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.22ms]
+
+test/engine-parity/take-nudges-backdated.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: a backdated take nudge read by its four keys > insertTakeNudge keeps firedAt 2020-01-01 and listTakeNudges by source, take, pattern and wave returns it [93.85ms]
+(pass) the Rust arm compares the backdated-nudge case, refusing none [0.09ms]
+[pglite arm] test/engine-parity/take-nudges-backdated.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+
+ 13 pass
+ 0 fail
+ 3975 expect() calls
+Ran 13 tests across 2 files. [4.09s]

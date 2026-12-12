@@ -1,0 +1,9 @@
+bun test v1.4.5 (a7733435c)
+
+test/takes-reservation-callers.test.ts:
+(pass) every parseTakesFence caller is reviewed for reservation rows [64.32ms]
+
+ 1 pass
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [173.00ms]

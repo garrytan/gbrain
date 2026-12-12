@@ -1,0 +1,57 @@
+bun test v1.4.5 (a7733435c)
+
+test/remediation-command-resolution.test.ts:
+(pass) #3697 — remediation text resolves against the live CLI surface > CHANGELOG top entry: every gbrain verb resolves [8.26ms]
+193 |     const violations = scanChangelogFragments();
+194 |     expect(
+195 |       violations,
+196 |       `Unreleased changelog.d fragments name gbrain commands that do not resolve:\n${violations.join('\n')}\n` +
+197 |       `Fix the command text (or, if the command should exist, wire it).`,
+198 |     ).toEqual([]);
+            ^
+error: Unreleased changelog.d fragments name gbrain commands that do not resolve:
+changelog.d/vorflux-part7b.md: `gbrain engine-swap` is not a real command — gbrain engine-swap
+changelog.d/vorflux-refusal-swallow-sites.md: `gbrain code-blast` is not a real command — gbrain code-blast
+changelog.d/vorflux-refusal-swallow-sites.md: `gbrain code-flow` is not a real command — gbrain code-flow
+Fix the command text (or, if the command should exist, wire it).
+
+- []
++ [
++   "changelog.d/vorflux-part7b.md: `gbrain engine-swap` is not a real command — gbrain engine-swap",
++   "changelog.d/vorflux-refusal-swallow-sites.md: `gbrain code-blast` is not a real command — gbrain code-blast",
++   "changelog.d/vorflux-refusal-swallow-sites.md: `gbrain code-flow` is not a real command — gbrain code-flow",
++ ]
+
+- Expected  - 1
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p9/wt-base9/test/remediation-command-resolution.test.ts:198:7)
+(fail) #3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves [1.24ms]
+202 |     const violations = scanSrcStrings();
+203 |     expect(
+204 |       violations,
+205 |       `Remediation strings name commands/flags that do not resolve:\n${violations.join('\n')}\n` +
+206 |       `Fix the string, or add a cited entry to REGISTRY_GAPS if the generated registry is missing a real flag.`,
+207 |     ).toEqual([]);
+            ^
+error: Remediation strings name commands/flags that do not resolve:
+src/commands/engine-swap-world/route.ts:92: `gbrain config ... --resume` — flag not in config's registry row — `the configured brain changed while this run verified the brain it approved (${brain.where}). Restor
+Fix the string, or add a cited entry to REGISTRY_GAPS if the generated registry is missing a real flag.
+
+- []
++ [
++   "src/commands/engine-swap-world/route.ts:92: `gbrain config ... --resume` — flag not in config's registry row — `the configured brain changed while this run verified the brain it approved (${brain.where}). Restor",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p9/wt-base9/test/remediation-command-resolution.test.ts:207:7)
+(fail) #3697 — remediation text resolves against the live CLI surface > src strings: every `gbrain <verb> --flag` uses a real verb + registered flags [206.46ms]
+(pass) #3697 — remediation text resolves against the live CLI surface > scanner self-check: the historical rot shapes would have been caught [0.35ms]
+(pass) #3697 — remediation text resolves against the live CLI surface > changelog.d fragment scanner catches bogus verbs and accepts live route aliases [1.47ms]
+
+ 3 pass
+ 2 fail
+ 22 expect() calls
+Ran 5 tests across 1 file. [685.00ms]

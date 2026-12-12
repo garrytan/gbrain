@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/skillpack-brain-resident-locate-dotdot-folder.test.ts:
+(pass) getResidentSkillDetail with a folder whose name starts with two dots > serves a skill reached through a symlink into an in-pack ..shared folder [7.52ms]
+(pass) getResidentSkillDetail with a folder whose name starts with two dots > serves a skill when the whole skills folder is a symlink to an in-pack ..skills folder [2.26ms]
+(pass) getResidentSkillDetail with a folder whose name starts with two dots > serves a skill when the pack root itself sits under a ..drafts folder [2.98ms]
+(pass) getResidentSkillDetail still refuses a skill that leaves the pack > refuses a skill symlinked to an outside folder with a plain name [1.50ms]
+(pass) getResidentSkillDetail still refuses a skill that leaves the pack > refuses a skill symlinked to an outside folder whose name starts with two dots [1.27ms]
+(pass) getResidentSkillDetail still refuses a skill that leaves the pack > refuses a skill symlinked into a sibling folder that shares the pack root name prefix [1.35ms]
+(pass) getResidentSkillDetail still refuses a skill that leaves the pack > refuses a skills folder that is a symlink to an outside folder [1.28ms]
+
+ 7 pass
+ 0 fail
+ 16 expect() calls
+Ran 7 tests across 1 file. [542.00ms]

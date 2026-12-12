@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-probe-links.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+PROBE {"state":"succeeded","linksBefore":["companies/widget-co"],"targetRowKept":true,"linkRowsToTarget":0,"restored":true,"aliceLinksAfterRestore":[],"aliceLinksNow":[]}
+(pass) failback to a PGLite primary > PROBE links to a deleted target > PROBE links to a deleted target [985.61ms]
+
+ 1 pass
+ 19 filtered out
+ 0 fail
+Ran 1 test across 1 file. [4.94s]
+exit 0

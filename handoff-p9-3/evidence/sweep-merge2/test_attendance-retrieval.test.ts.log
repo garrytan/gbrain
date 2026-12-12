@@ -1,0 +1,1745 @@
+bun test v1.4.5 (a7733435c)
+
+test/attendance-retrieval.test.ts:
+  Setting up brain schema (v350)...
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: ordinary meeting links are replaced like put_page [419.45ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: unchanged DB-only attendance survives and real evidence removal retracts it [345.90ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: ordinary meeting links are replaced like put_page [101.70ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 1/2 (50%) done
+[extract.incremental] start
+[extract.incremental] 1/2 (50%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: unchanged DB-only attendance survives and real evidence removal retracts it [182.99ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: ordinary meeting links are replaced like put_page [84.63ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 1/1 (100%)
+[extract.links_fs] 1/1 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 1/1 (100%)
+[extract.links_fs] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: unchanged DB-only attendance survives and real evidence removal retracts it [116.52ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: source-selected phrase-owned-fixture overrides global attendance-fixture [97.16ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: source-selected attendance-fixture overrides global phrase-owned-fixture [50.93ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: source-selected attendance-fixture overrides global missing-example-pack [53.70ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: unavailable source-selected ontology preserves graph and watermark [2860.00ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: inline commented people do not become attendees [81.18ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: unavailable ontology cannot reverse existing pack-owned attendance [1955.52ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [148.26ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: HTML-commented attendance retracts the claim without asserting hidden evidence [106.76ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: missing display-label slugs do not make actual attendance incomplete [53.84ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: explicit foreign attendance survives complete resolution [88.04ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: federated-default foreign attendance survives complete resolution [97.27ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: unresolved attendance cannot retract owned graph or mark success [98.46ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: section-nested ~~~ examples never persist attendance [49.33ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: section-nested ``` examples never persist attendance [53.33ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: source-selected phrase-owned-fixture overrides global attendance-fixture [66.31ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: source-selected attendance-fixture overrides global phrase-owned-fixture [58.37ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: source-selected attendance-fixture overrides global missing-example-pack [59.10ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.incremental] start
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: unavailable source-selected ontology preserves graph and watermark [58.13ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: inline commented people do not become attendees [55.04ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: unavailable ontology cannot reverse existing pack-owned attendance [79.79ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [102.90ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: HTML-commented attendance retracts the claim without asserting hidden evidence [76.89ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: missing display-label slugs do not make actual attendance incomplete [39.72ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 1/2 (50%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: explicit foreign attendance survives complete resolution [97.70ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 1/2 (50%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: federated-default foreign attendance survives complete resolution [71.71ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 1/2 (50%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: unresolved attendance cannot retract owned graph or mark success [64.73ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: section-nested ~~~ examples never persist attendance [37.01ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: section-nested ``` examples never persist attendance [34.66ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: source-selected phrase-owned-fixture overrides global attendance-fixture [50.36ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: source-selected attendance-fixture overrides global phrase-owned-fixture [47.69ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: source-selected attendance-fixture overrides global missing-example-pack [40.82ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: unavailable source-selected ontology preserves graph and watermark [40.75ms]
+[extract.links_fs] start
+[extract.links_fs] 3/3 (100%)
+[extract.links_fs] 3/3 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 3/3 (100%)
+[extract.timeline_fs] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: inline commented people do not become attendees [58.20ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: unavailable ontology cannot reverse existing pack-owned attendance [57.25ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [93.85ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: HTML-commented attendance retracts the claim without asserting hidden evidence [72.54ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: missing display-label slugs do not make actual attendance incomplete [40.46ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 1/2 (50%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: explicit foreign attendance survives complete resolution [86.32ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 1/2 (50%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: federated-default foreign attendance survives complete resolution [105.69ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 1/2 (50%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: unresolved attendance cannot retract owned graph or mark success [92.44ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: section-nested ~~~ examples never persist attendance [56.96ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: section-nested ``` examples never persist attendance [43.22ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: source-selected phrase-owned-fixture overrides global attendance-fixture [60.58ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: source-selected attendance-fixture overrides global phrase-owned-fixture [163.61ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: source-selected attendance-fixture overrides global missing-example-pack [117.19ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: unavailable source-selected ontology preserves graph and watermark [93.81ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: inline commented people do not become attendees [83.10ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: unavailable ontology cannot reverse existing pack-owned attendance [74.52ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [128.72ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: HTML-commented attendance retracts the claim without asserting hidden evidence [93.75ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: missing display-label slugs do not make actual attendance incomplete [63.80ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: explicit foreign attendance survives complete resolution [77.10ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: federated-default foreign attendance survives complete resolution [76.31ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: unresolved attendance cannot retract owned graph or mark success [82.38ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: section-nested ~~~ examples never persist attendance [38.92ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: section-nested ``` examples never persist attendance [39.56ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: source-selected phrase-owned-fixture overrides global attendance-fixture [115.00ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: source-selected attendance-fixture overrides global phrase-owned-fixture [66.95ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: source-selected attendance-fixture overrides global missing-example-pack [52.27ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: unavailable source-selected ontology preserves graph and watermark [65.47ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: inline commented people do not become attendees [74.49ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: unavailable ontology cannot reverse existing pack-owned attendance [82.47ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [115.65ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: HTML-commented attendance retracts the claim without asserting hidden evidence [95.08ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: missing display-label slugs do not make actual attendance incomplete [49.95ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: explicit foreign attendance survives complete resolution [68.67ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: federated-default foreign attendance survives complete resolution [79.09ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: unresolved attendance cannot retract owned graph or mark success [77.90ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: section-nested ~~~ examples never persist attendance [38.87ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: section-nested ``` examples never persist attendance [36.89ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: source-selected phrase-owned-fixture overrides global attendance-fixture [81.22ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: source-selected attendance-fixture overrides global phrase-owned-fixture [126.81ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: source-selected attendance-fixture overrides global missing-example-pack [56.69ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: unavailable source-selected ontology preserves graph and watermark [46.82ms]
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 3/3 (100%)
+[extract.timeline_db] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: inline commented people do not become attendees [63.64ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: unavailable ontology cannot reverse existing pack-owned attendance [78.84ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [128.10ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: HTML-commented attendance retracts the claim without asserting hidden evidence [78.07ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: missing display-label slugs do not make actual attendance incomplete [46.54ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 1/2 (50%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: explicit foreign attendance survives complete resolution [96.65ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 1/2 (50%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: federated-default foreign attendance survives complete resolution [100.87ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 1/2 (50%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: unresolved attendance cannot retract owned graph or mark success [92.29ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: section-nested ~~~ examples never persist attendance [36.40ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: section-nested ``` examples never persist attendance [39.92ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: source-selected phrase-owned-fixture overrides global attendance-fixture [93.42ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: source-selected attendance-fixture overrides global phrase-owned-fixture [71.09ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: source-selected attendance-fixture overrides global missing-example-pack [64.05ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.stale] start
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: unavailable source-selected ontology preserves graph and watermark [76.51ms]
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: inline commented people do not become attendees [94.98ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: unavailable ontology cannot reverse existing pack-owned attendance [75.73ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [110.71ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: HTML-commented attendance retracts the claim without asserting hidden evidence [78.89ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: missing display-label slugs do not make actual attendance incomplete [45.19ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: explicit foreign attendance survives complete resolution [84.83ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: federated-default foreign attendance survives complete resolution [82.88ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/2 (50%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: unresolved attendance cannot retract owned graph or mark success [82.86ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: section-nested ~~~ examples never persist attendance [50.38ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: section-nested ``` examples never persist attendance [46.90ms]
+[extract.incremental] start
+[extract.incremental] 1/1 (100%)
+[extract.incremental] 1/1 (100%) done
+[extract.incremental] start
+[extract.incremental] 1/1 (100%)
+[extract.incremental] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: imported hidden meetings get guarded canonical attendance [144.65ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: imported hidden meetings get guarded canonical attendance [196.52ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: an ordinary missing target does not discard later links or processed status [64.11ms]
+[extract.incremental] start
+[extract.incremental] 1/1 (100%)
+[extract.incremental] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: file-only meeting declarations cannot bypass the database origin type [41.45ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: file-only meeting declarations cannot bypass the database origin type [28.58ms]
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: display-label person slugs do not assert extra attendees [106.08ms]
+[extract.links_db] start
+[extract.links_db] 3/4 (75%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: ambiguous bare references do not assert either attendee [67.57ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: actual extraction persists, queries and removes meeting-owned Markdown [155.91ms]
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: display-label person slugs do not assert extra attendees [100.01ms]
+[extract.stale] start
+[extract.stale] 3/4 (75%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: ambiguous bare references do not assert either attendee [101.85ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: actual extraction persists, queries and removes meeting-owned Markdown [149.11ms]
+[extract.links_fs] start
+[extract.links_fs] 3/3 (100%)
+[extract.links_fs] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: display-label person slugs do not assert extra attendees [62.21ms]
+[extract.links_fs] start
+[extract.links_fs] 3/4 (75%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: ambiguous bare references do not assert either attendee [58.52ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: actual extraction persists, queries and removes meeting-owned Markdown [106.91ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: display-label person slugs do not assert extra attendees [56.50ms]
+[extract.incremental] start
+[extract.incremental] 1/2 (50%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: ambiguous bare references do not assert either attendee [46.53ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: actual extraction persists, queries and removes meeting-owned Markdown [99.06ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: display-label person slugs do not assert extra attendees [70.86ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: ambiguous bare references do not assert either attendee [46.90ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: actual extraction persists, queries and removes meeting-owned Markdown [109.69ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: display-label person slugs do not assert extra attendees [54.16ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: ambiguous bare references do not assert either attendee [51.24ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare: actual extraction persists, queries and removes meeting-owned Markdown [93.84ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: display-label person slugs do not assert extra attendees [55.04ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: ambiguous bare references do not assert either attendee [54.77ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep: actual extraction persists, queries and removes meeting-owned Markdown [83.90ms]
+[extract.links_db] start
+[extract.links_db] 4/4 (100%)
+[extract.links_db] 4/4 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 4/4 (100%)
+[extract.timeline_db] 4/4 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: mixed-source extraction resolves each origin's pack for identical slugs [169.59ms]
+[extract.stale] start
+[extract.stale] 4/4 (100%)
+[extract.stale] 4/4 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: mixed-source extraction resolves each origin's pack for identical slugs [259.51ms]
+[extract.links_db] start
+[extract.links_db] 1/1 (100%)
+[extract.links_db] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: type-filtered extraction does not load an unrelated source pack [54.16ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > db: unavailable selected source fails preflight before any healthy graph or combined watermark changes [42.84ms]
+[extract.stale] start
+[extract.stale] 2/4 (50%) done
+[extract.stale] start
+[extract.stale] 1/3 (33%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > stale: an unavailable first source does not starve healthy later batches or become successful [85.21ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication: source-selected attendance-fixture/phrase-owned-fixture overrides global attendance-fixture [550.09ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication: source-selected attendance-fixture/attendance-fixture overrides global phrase-owned-fixture [246.75ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication: source-selected attendance-fixture/attendance-fixture overrides global missing-example-pack [191.22ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication: unavailable source-selected attendance-fixture pack saves the note but preserves the graph [321.41ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication: source-selected default/phrase-owned-fixture overrides global attendance-fixture [149.83ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication: source-selected default/attendance-fixture overrides global phrase-owned-fixture [130.82ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication: source-selected default/attendance-fixture overrides global missing-example-pack [101.74ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication: unavailable source-selected default pack saves the note but preserves the graph [126.59ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication discovers typed pack frontmatter before admitting edges and preserves unchanged row identity [122.15ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication keeps the note and prior graph when an endpoint changes after preparation: edit [294.03ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication keeps the note and prior graph when an endpoint changes after preparation: retype [233.43ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication keeps the note and prior graph when an endpoint changes after preparation: delete [164.63ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=Error frame=src/core/persistence/links-preparation.ts:176" request_id=ec2b58b8-53e8-46b3-99bb-dabaa471a89b operation=put_page source=attendance-fixture slug=meetings/planning principal=local_cli elapsed_ms=88; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication does not swallow unrelated graph storage failures [162.96ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication admits the visible attendee but not a live person inside an inline comment [117.27ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication preserves pack-owned attendance and reports unavailable ontology without losing the note [119.08ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication does not admit a non-person into typed pack attendance [103.45ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local publication retains typed pack attendance when resolved endpoint metadata is unavailable [126.11ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > typed pack attendance preserves prior edges when the new target cannot be resolved [53.93ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > local put_page and remote deferred sweep preserve the actual Markdown producer [257.32ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > local put_page commits unresolved attendance content while preserving retryable graph [87.27ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) non-overridden canonical attendance lifecycle (pglite) > actual put_page and query operations retain and remove the supported attendee [470.43ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+Links: created 2 from 2 pages (db source)
+
+Done: 2 links, 0 timeline entries from 2 pages
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+Links: created 0 from 2 pages (db source)
+
+Done: 0 links, 0 timeline entries from 2 pages
+(pass) non-overridden canonical attendance lifecycle (pglite) > canonical frontmatter and body keep distinct provenance without duplicate people [64.25ms]
+[extract.links_db] start
+[extract.links_db] 3/4 (75%) done
+Links: created 0 from 3 pages (db source)
+Skipped 1 page(s) with unresolved attendance; prior links and extraction watermarks were preserved.
+Unresolved frontmatter refs: 2 total
+  1× attendees:Shared name
+  1× attendees:people/company-example
+
+Done: 0 links, 0 timeline entries from 3 pages
+(pass) non-overridden canonical attendance lifecycle (pglite) > ambiguous or non-person canonical frontmatter stays unresolved [50.01ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: canonical frontmatter persists and removes under its meeting origin [98.81ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: canonical frontmatter persists and removes under its meeting origin [67.23ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > private attendees and unsealed projections remain excluded from remote retrieval [128.99ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > single and batch writers round-trip Markdown origin without exposing an ungranted origin [42.68ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > failed filesystem attendance replacement stays retryable and preserves the last good graph [68.24ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: failed attendance replacement does not advance its watermark [81.72ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+  link replacement error for people/alice-example (0 rows not written): Injected replacement failure
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: failed attendance replacement does not advance its watermark [64.12ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+Links: created 2 from 2 pages (db source)
+
+Done: 2 links, 0 timeline entries from 2 pages
+(pass) non-overridden canonical attendance lifecycle (pglite) > gbrain-base: shipped attendance mappings are canonical person -> meeting [43.51ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+Links: created 2 from 2 pages (db source)
+
+Done: 2 links, 0 timeline entries from 2 pages
+(pass) non-overridden canonical attendance lifecycle (pglite) > company-brain: shipped attendance mappings are canonical person -> meeting [35.27ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+Links: created 2 from 2 pages (db source)
+
+Done: 2 links, 0 timeline entries from 2 pages
+(pass) non-overridden canonical attendance lifecycle (pglite) > phrase-owned-fixture: pack_semantics_preserved for body attendance [45.61ms]
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > manual and other-origin rows survive exact meeting removal [73.71ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare/attendance-fixture: retained link identities refresh their evidence [75.63ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > prepare/gbrain-base: retained link identities refresh their evidence [59.58ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > sweep/attendance-fixture: retained link identities refresh their evidence [74.85ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch/attendance-fixture: retained link identities refresh their evidence [51.12ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental/attendance-fixture: retained link identities refresh their evidence [53.75ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync/attendance-fixture: retained link identities refresh their evidence [104.37ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-batch: unknown legacy producers survive attendance reconciliation [48.62ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-incremental: unknown legacy producers survive attendance reconciliation [57.58ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > fs-sync: unknown legacy producers survive attendance reconciliation [66.36ms]
+(pass) non-overridden canonical attendance lifecycle (pglite) > reversed Markdown validation requires matching origin, types and captured endpoint revisions [33.10ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > source identities are resolved before reversing qualified Markdown [76.59ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > DB does not promote unsupported evidence: [Alice](../people/alice-example.md) did not attend. [29.94ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > DB does not promote unsupported evidence: Invited [Alice](../people/alice-example.md) for next month. [25.47ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > DB does not promote unsupported evidence: Discussed a proposal from [Alice](../people/alice-example.md). [25.68ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > DB does not promote unsupported evidence: Attendees: [Alice](../people/alice-example.md) (absent) [26.92ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > DB does not promote unsupported evidence: ## Attendees
+- [Alice](../people/alice-example.md) was invited [25.57ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (pglite) > DB does not promote unsupported evidence: ```md
+Attendees: [Alice](../people/alice-example.md)
+``` [25.62ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: ordinary meeting links are replaced like put_page [301.05ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: unchanged DB-only attendance survives and real evidence removal retracts it [471.84ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: ordinary meeting links are replaced like put_page [202.99ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 1/2 (50%) done
+[extract.incremental] start
+[extract.incremental] 1/2 (50%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: unchanged DB-only attendance survives and real evidence removal retracts it [245.53ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: ordinary meeting links are replaced like put_page [182.48ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 1/1 (100%)
+[extract.links_fs] 1/1 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 1/1 (100%)
+[extract.links_fs] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: unchanged DB-only attendance survives and real evidence removal retracts it [182.57ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: source-selected phrase-owned-fixture overrides global attendance-fixture [102.10ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: source-selected attendance-fixture overrides global phrase-owned-fixture [88.81ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: source-selected attendance-fixture overrides global missing-example-pack [106.44ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: unavailable source-selected ontology preserves graph and watermark [779.05ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: inline commented people do not become attendees [115.04ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: unavailable ontology cannot reverse existing pack-owned attendance [1452.28ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [215.03ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: HTML-commented attendance retracts the claim without asserting hidden evidence [167.20ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: missing display-label slugs do not make actual attendance incomplete [97.63ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: explicit foreign attendance survives complete resolution [150.43ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: federated-default foreign attendance survives complete resolution [124.53ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: unresolved attendance cannot retract owned graph or mark success [141.54ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: section-nested ~~~ examples never persist attendance [135.48ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: section-nested ``` examples never persist attendance [73.65ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: source-selected phrase-owned-fixture overrides global attendance-fixture [79.41ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: source-selected attendance-fixture overrides global phrase-owned-fixture [97.84ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: source-selected attendance-fixture overrides global missing-example-pack [70.83ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.incremental] start
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: unavailable source-selected ontology preserves graph and watermark [106.29ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: inline commented people do not become attendees [113.48ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: unavailable ontology cannot reverse existing pack-owned attendance [147.59ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [240.94ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: HTML-commented attendance retracts the claim without asserting hidden evidence [147.66ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: missing display-label slugs do not make actual attendance incomplete [65.07ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 1/2 (50%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: explicit foreign attendance survives complete resolution [119.46ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 1/2 (50%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: federated-default foreign attendance survives complete resolution [144.14ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 1/2 (50%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: unresolved attendance cannot retract owned graph or mark success [114.30ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: section-nested ~~~ examples never persist attendance [66.36ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: section-nested ``` examples never persist attendance [54.72ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: source-selected phrase-owned-fixture overrides global attendance-fixture [87.03ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: source-selected attendance-fixture overrides global phrase-owned-fixture [100.87ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: source-selected attendance-fixture overrides global missing-example-pack [80.13ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: unavailable source-selected ontology preserves graph and watermark [67.06ms]
+[extract.links_fs] start
+[extract.links_fs] 3/3 (100%)
+[extract.links_fs] 3/3 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 3/3 (100%)
+[extract.timeline_fs] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: inline commented people do not become attendees [89.32ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: unavailable ontology cannot reverse existing pack-owned attendance [113.64ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [201.47ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: HTML-commented attendance retracts the claim without asserting hidden evidence [126.89ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: missing display-label slugs do not make actual attendance incomplete [105.60ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 1/2 (50%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: explicit foreign attendance survives complete resolution [206.86ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 1/2 (50%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: federated-default foreign attendance survives complete resolution [160.51ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 1/2 (50%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: unresolved attendance cannot retract owned graph or mark success [115.44ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: section-nested ~~~ examples never persist attendance [52.05ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: section-nested ``` examples never persist attendance [47.70ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: source-selected phrase-owned-fixture overrides global attendance-fixture [74.00ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: source-selected attendance-fixture overrides global phrase-owned-fixture [113.99ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: source-selected attendance-fixture overrides global missing-example-pack [84.50ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: unavailable source-selected ontology preserves graph and watermark [87.91ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: inline commented people do not become attendees [109.93ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: unavailable ontology cannot reverse existing pack-owned attendance [122.62ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [143.10ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: HTML-commented attendance retracts the claim without asserting hidden evidence [101.42ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: missing display-label slugs do not make actual attendance incomplete [69.23ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: explicit foreign attendance survives complete resolution [135.71ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: federated-default foreign attendance survives complete resolution [124.57ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: unresolved attendance cannot retract owned graph or mark success [102.87ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: section-nested ~~~ examples never persist attendance [47.07ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: section-nested ``` examples never persist attendance [52.03ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: source-selected phrase-owned-fixture overrides global attendance-fixture [69.49ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: source-selected attendance-fixture overrides global phrase-owned-fixture [72.27ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: source-selected attendance-fixture overrides global missing-example-pack [97.65ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: unavailable source-selected ontology preserves graph and watermark [73.31ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: inline commented people do not become attendees [87.86ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: unavailable ontology cannot reverse existing pack-owned attendance [97.25ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [180.17ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: HTML-commented attendance retracts the claim without asserting hidden evidence [115.09ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: missing display-label slugs do not make actual attendance incomplete [66.06ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: explicit foreign attendance survives complete resolution [103.46ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: federated-default foreign attendance survives complete resolution [100.05ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: unresolved attendance cannot retract owned graph or mark success [103.63ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: section-nested ~~~ examples never persist attendance [57.44ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: section-nested ``` examples never persist attendance [79.20ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: source-selected phrase-owned-fixture overrides global attendance-fixture [70.44ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: source-selected attendance-fixture overrides global phrase-owned-fixture [101.69ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: source-selected attendance-fixture overrides global missing-example-pack [84.94ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: unavailable source-selected ontology preserves graph and watermark [90.72ms]
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 3/3 (100%)
+[extract.timeline_db] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: inline commented people do not become attendees [154.96ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: unavailable ontology cannot reverse existing pack-owned attendance [145.15ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [204.44ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: HTML-commented attendance retracts the claim without asserting hidden evidence [122.20ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: missing display-label slugs do not make actual attendance incomplete [113.13ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 1/2 (50%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: explicit foreign attendance survives complete resolution [161.34ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 1/2 (50%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: federated-default foreign attendance survives complete resolution [173.52ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 1/2 (50%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: unresolved attendance cannot retract owned graph or mark success [139.94ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: section-nested ~~~ examples never persist attendance [67.74ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: section-nested ``` examples never persist attendance [87.96ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: source-selected phrase-owned-fixture overrides global attendance-fixture [118.25ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: source-selected attendance-fixture overrides global phrase-owned-fixture [178.75ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: source-selected attendance-fixture overrides global missing-example-pack [148.61ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.stale] start
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: unavailable source-selected ontology preserves graph and watermark [91.01ms]
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: inline commented people do not become attendees [156.43ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: unavailable ontology cannot reverse existing pack-owned attendance [154.11ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: a unique bare attendee resolves, survives re-extraction, and retracts with its evidence [231.29ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: HTML-commented attendance retracts the claim without asserting hidden evidence [212.62ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: missing display-label slugs do not make actual attendance incomplete [130.22ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: explicit foreign attendance survives complete resolution [244.78ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: federated-default foreign attendance survives complete resolution [227.02ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/2 (50%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: unresolved attendance cannot retract owned graph or mark success [162.98ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: section-nested ~~~ examples never persist attendance [95.55ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: section-nested ``` examples never persist attendance [102.64ms]
+[extract.incremental] start
+[extract.incremental] 1/1 (100%)
+[extract.incremental] 1/1 (100%) done
+[extract.incremental] start
+[extract.incremental] 1/1 (100%)
+[extract.incremental] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: imported hidden meetings get guarded canonical attendance [118.91ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: imported hidden meetings get guarded canonical attendance [83.23ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: an ordinary missing target does not discard later links or processed status [51.76ms]
+[extract.incremental] start
+[extract.incremental] 1/1 (100%)
+[extract.incremental] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: file-only meeting declarations cannot bypass the database origin type [35.67ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: file-only meeting declarations cannot bypass the database origin type [66.30ms]
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: display-label person slugs do not assert extra attendees [98.88ms]
+[extract.links_db] start
+[extract.links_db] 3/4 (75%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: ambiguous bare references do not assert either attendee [111.84ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: actual extraction persists, queries and removes meeting-owned Markdown [182.94ms]
+[extract.stale] start
+[extract.stale] 3/3 (100%)
+[extract.stale] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: display-label person slugs do not assert extra attendees [125.82ms]
+[extract.stale] start
+[extract.stale] 3/4 (75%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: ambiguous bare references do not assert either attendee [131.92ms]
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: actual extraction persists, queries and removes meeting-owned Markdown [258.05ms]
+[extract.links_fs] start
+[extract.links_fs] 3/3 (100%)
+[extract.links_fs] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: display-label person slugs do not assert extra attendees [101.85ms]
+[extract.links_fs] start
+[extract.links_fs] 3/4 (75%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: ambiguous bare references do not assert either attendee [77.80ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: actual extraction persists, queries and removes meeting-owned Markdown [126.87ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: display-label person slugs do not assert extra attendees [86.94ms]
+[extract.incremental] start
+[extract.incremental] 1/2 (50%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: ambiguous bare references do not assert either attendee [93.45ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: actual extraction persists, queries and removes meeting-owned Markdown [172.36ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: display-label person slugs do not assert extra attendees [76.96ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: ambiguous bare references do not assert either attendee [73.93ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: actual extraction persists, queries and removes meeting-owned Markdown [125.16ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: display-label person slugs do not assert extra attendees [81.72ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: ambiguous bare references do not assert either attendee [74.21ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare: actual extraction persists, queries and removes meeting-owned Markdown [155.29ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: display-label person slugs do not assert extra attendees [98.29ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: ambiguous bare references do not assert either attendee [92.27ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep: actual extraction persists, queries and removes meeting-owned Markdown [132.26ms]
+[extract.links_db] start
+[extract.links_db] 4/4 (100%)
+[extract.links_db] 4/4 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 4/4 (100%)
+[extract.timeline_db] 4/4 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.timeline_db] start
+[extract.timeline_db] 2/2 (100%)
+[extract.timeline_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: mixed-source extraction resolves each origin's pack for identical slugs [177.51ms]
+[extract.stale] start
+[extract.stale] 4/4 (100%)
+[extract.stale] 4/4 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: mixed-source extraction resolves each origin's pack for identical slugs [209.33ms]
+[extract.links_db] start
+[extract.links_db] 1/1 (100%)
+[extract.links_db] 1/1 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: type-filtered extraction does not load an unrelated source pack [72.22ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > db: unavailable selected source fails preflight before any healthy graph or combined watermark changes [62.38ms]
+[extract.stale] start
+[extract.stale] 2/4 (50%) done
+[extract.stale] start
+[extract.stale] 1/3 (33%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > stale: an unavailable first source does not starve healthy later batches or become successful [125.12ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication: source-selected attendance-fixture/phrase-owned-fixture overrides global attendance-fixture [253.90ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication: source-selected attendance-fixture/attendance-fixture overrides global phrase-owned-fixture [207.85ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication: source-selected attendance-fixture/attendance-fixture overrides global missing-example-pack [170.79ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication: unavailable source-selected attendance-fixture pack saves the note but preserves the graph [263.24ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication: source-selected default/phrase-owned-fixture overrides global attendance-fixture [182.31ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication: source-selected default/attendance-fixture overrides global phrase-owned-fixture [147.77ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication: source-selected default/attendance-fixture overrides global missing-example-pack [155.30ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication: unavailable source-selected default pack saves the note but preserves the graph [269.54ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication discovers typed pack frontmatter before admitting edges and preserves unchanged row identity [181.90ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication keeps the note and prior graph when an endpoint changes after preparation: edit [195.44ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication keeps the note and prior graph when an endpoint changes after preparation: retype [201.20ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication keeps the note and prior graph when an endpoint changes after preparation: delete [163.03ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=Error frame=src/core/persistence/links-preparation.ts:176" request_id=c297cf24-a8a8-469f-a0da-002d2d6986da operation=put_page source=attendance-fixture slug=meetings/planning principal=local_cli elapsed_ms=54; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication does not swallow unrelated graph storage failures [130.76ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication admits the visible attendee but not a live person inside an inline comment [155.84ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication preserves pack-owned attendance and reports unavailable ontology without losing the note [127.23ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication does not admit a non-person into typed pack attendance [92.73ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local publication retains typed pack attendance when resolved endpoint metadata is unavailable [111.37ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > typed pack attendance preserves prior edges when the new target cannot be resolved [75.61ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > local put_page and remote deferred sweep preserve the actual Markdown producer [238.48ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > local put_page commits unresolved attendance content while preserving retryable graph [137.13ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > actual put_page and query operations retain and remove the supported attendee [262.19ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+Links: created 2 from 2 pages (db source)
+
+Done: 2 links, 0 timeline entries from 2 pages
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+Links: created 0 from 2 pages (db source)
+
+Done: 0 links, 0 timeline entries from 2 pages
+(pass) non-overridden canonical attendance lifecycle (postgres) > canonical frontmatter and body keep distinct provenance without duplicate people [102.51ms]
+[extract.links_db] start
+[extract.links_db] 3/4 (75%) done
+Links: created 0 from 3 pages (db source)
+Skipped 1 page(s) with unresolved attendance; prior links and extraction watermarks were preserved.
+Unresolved frontmatter refs: 2 total
+  1× attendees:Shared name
+  1× attendees:people/company-example
+
+Done: 0 links, 0 timeline entries from 3 pages
+(pass) non-overridden canonical attendance lifecycle (postgres) > ambiguous or non-person canonical frontmatter stays unresolved [83.75ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: canonical frontmatter persists and removes under its meeting origin [157.72ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: canonical frontmatter persists and removes under its meeting origin [142.99ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > private attendees and unsealed projections remain excluded from remote retrieval [143.52ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > single and batch writers round-trip Markdown origin without exposing an ungranted origin [98.27ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > failed filesystem attendance replacement stays retryable and preserves the last good graph [100.54ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.timeline_fs] start
+[extract.timeline_fs] 2/2 (100%)
+[extract.timeline_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: failed attendance replacement does not advance its watermark [106.74ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+  link replacement error for people/alice-example (0 rows not written): Injected replacement failure
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: failed attendance replacement does not advance its watermark [147.32ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+Links: created 2 from 2 pages (db source)
+
+Done: 2 links, 0 timeline entries from 2 pages
+(pass) non-overridden canonical attendance lifecycle (postgres) > gbrain-base: shipped attendance mappings are canonical person -> meeting [79.78ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+Links: created 2 from 2 pages (db source)
+
+Done: 2 links, 0 timeline entries from 2 pages
+(pass) non-overridden canonical attendance lifecycle (postgres) > company-brain: shipped attendance mappings are canonical person -> meeting [69.34ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+Links: created 2 from 2 pages (db source)
+
+Done: 2 links, 0 timeline entries from 2 pages
+(pass) non-overridden canonical attendance lifecycle (postgres) > phrase-owned-fixture: pack_semantics_preserved for body attendance [85.34ms]
+[extract.links_db] start
+[extract.links_db] 3/3 (100%)
+[extract.links_db] 3/3 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > manual and other-origin rows survive exact meeting removal [136.73ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare/attendance-fixture: retained link identities refresh their evidence [98.89ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > prepare/gbrain-base: retained link identities refresh their evidence [97.31ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > sweep/attendance-fixture: retained link identities refresh their evidence [133.02ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch/attendance-fixture: retained link identities refresh their evidence [90.58ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental/attendance-fixture: retained link identities refresh their evidence [116.27ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync/attendance-fixture: retained link identities refresh their evidence [84.41ms]
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+[extract.links_fs] start
+[extract.links_fs] 2/2 (100%)
+[extract.links_fs] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-batch: unknown legacy producers survive attendance reconciliation [117.54ms]
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+[extract.incremental] start
+[extract.incremental] 2/2 (100%)
+[extract.incremental] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-incremental: unknown legacy producers survive attendance reconciliation [111.24ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > fs-sync: unknown legacy producers survive attendance reconciliation [211.64ms]
+(pass) non-overridden canonical attendance lifecycle (postgres) > reversed Markdown validation requires matching origin, types and captured endpoint revisions [76.54ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > source identities are resolved before reversing qualified Markdown [154.66ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > DB does not promote unsupported evidence: [Alice](../people/alice-example.md) did not attend. [93.41ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > DB does not promote unsupported evidence: Invited [Alice](../people/alice-example.md) for next month. [116.91ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > DB does not promote unsupported evidence: Discussed a proposal from [Alice](../people/alice-example.md). [70.53ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > DB does not promote unsupported evidence: Attendees: [Alice](../people/alice-example.md) (absent) [83.17ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > DB does not promote unsupported evidence: ## Attendees
+- [Alice](../people/alice-example.md) was invited [72.64ms]
+[extract.links_db] start
+[extract.links_db] 2/2 (100%)
+[extract.links_db] 2/2 (100%) done
+(pass) non-overridden canonical attendance lifecycle (postgres) > DB does not promote unsupported evidence: ```md
+Attendees: [Alice](../people/alice-example.md)
+``` [73.17ms]
+(pass) shared and filesystem canonical attendance grammar > large malformed lists are bounded and never accept a valid prefix [0.64ms]
+(pass) shared and filesystem canonical attendance grammar > nonmatching constrained attendance rules preserve pack ownership and outgoing mentions [1.41ms]
+(pass) shared and filesystem canonical attendance grammar > ambiguous bare attendance names stay nonassertive without changing ordinary expansion [1.74ms]
+(pass) shared and filesystem canonical attendance grammar > a canonical mention does not reverse a separate pack-owned edge to the same target [0.86ms]
+(pass) shared and filesystem canonical attendance grammar > Attendees: [Alice](../people/alice-example.md) [0.38ms]
+(pass) shared and filesystem canonical attendance grammar > Attendees: [Alice](people/alice-example.md) [0.32ms]
+(pass) shared and filesystem canonical attendance grammar > Attendees: [[people/alice-example]] [0.17ms]
+(pass) shared and filesystem canonical attendance grammar > Attendees: [Alice](/people/alice-example.md) [0.18ms]
+(pass) shared and filesystem canonical attendance grammar > ## Attendees
+- [Alice](../people/alice-example.md)
+
+## Notes
+Discussed work. [0.34ms]
+(pass) shared and filesystem canonical attendance grammar > not evidence: Attendees: [Company](../people/company-example.md) [0.40ms]
+(pass) shared and filesystem canonical attendance grammar > not evidence: Attendees: [Missing](../people/missing.md) [0.14ms]
+(pass) shared and filesystem canonical attendance grammar > not evidence: Attendees: [Alice](../people/alice-example.md) maybe [0.14ms]
+(pass) shared and filesystem canonical attendance grammar > not evidence: Attendees: `not` [Alice](../people/alice-example.md) [0.77ms]
+(pass) shared and filesystem canonical attendance grammar > not evidence: ~~~md
+Attendees: [Alice](../people/alice-example.md)
+~~~ [0.19ms]
+(pass) shared and filesystem canonical attendance grammar > not evidence:     Attendees: [Alice](../people/alice-example.md) [0.14ms]
+(pass) shared and filesystem canonical attendance grammar > not evidence: ## Attendees
+- [Alice](../people/alice-example.md)
+Nobody attended. [0.23ms]
+(pass) shared and filesystem canonical attendance grammar > not evidence: Reference to [Alice](../people/alice-example.md).
+## Attendees
+Nobody attended. [0.20ms]
+
+ 389 pass
+ 0 fail
+ 1493 expect() calls
+Ran 389 tests across 1 file. [58.67s]

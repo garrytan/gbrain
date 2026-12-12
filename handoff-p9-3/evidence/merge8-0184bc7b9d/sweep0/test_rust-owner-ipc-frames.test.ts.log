@@ -1,0 +1,29 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-frames.test.ts:
+(pass) frame rules on the owner > a hello of another version gets the owner hello, then the owner closes, and a call sent after it never runs [55.62ms]
+(pass) frame rules on the owner > a version 1 client hello gets the version 2 owner hello, then the owner closes, and its call never runs [51.11ms]
+(pass) frame rules on the owner > a call before the hello is refused with owner_ipc_protocol hello_missing and never runs [1.91ms]
+(pass) frame rules on the owner > a call that reuses a running id is refused, the first keeps running, and a cancel of that id still ends the first [21.72ms]
+(pass) frame rules on the owner > a duplicate id never takes the first call off the connection: closing it still aborts the first [21.37ms]
+(pass) frame rules on the owner > arguments that are an object are refused with owner_ipc_protocol args_not_array and never run [0.74ms]
+(pass) frame rules on the owner > arguments that are a string are refused with owner_ipc_protocol args_not_array and never run [0.52ms]
+(pass) frame rules on the owner > arguments that are nothing are refused with owner_ipc_protocol args_not_array and never run [0.45ms]
+(pass) frame rules on the owner > a call with list arguments after a matching hello still runs [0.81ms]
+(pass) frame rules on the client > connectOwner refuses an owner hello of another version with owner_ipc_protocol version_mismatch [1.57ms]
+(pass) frame rules on the client > connectOwner refuses a version 1 owner with a clear owner_ipc_protocol version_mismatch [0.80ms]
+(pass) frame rules on the client > a guard outside a guarded body field, or an unknown tag, fails the decode instead of becoming a plain object [0.23ms]
+(pass) frame rules on the client > an answer with a guard outside a guarded field fails that call with result_undecodable [2.36ms]
+(pass) frame rules on the client > an owner hello whose version or pid is an object is refused with owner_ipc_protocol version_mismatch, with no exception out of the reader [1.37ms]
+(pass) frame rules on the client > an answer frame whose id is an object is ignored: no exception out of the reader, the next call works [103.82ms]
+(pass) frame rules on the client > an answer this process cannot read fails only that call with result_undecodable; the next call works [4.88ms]
+(pass) deadlines over 2^31-1 ms > the owner waits for a call whose deadline is weeks away instead of ending it at once [101.72ms]
+(pass) deadlines over 2^31-1 ms > the client waits for an answer whose deadline is weeks away instead of ending the call at once [102.94ms]
+(pass) deadlines over 2^31-1 ms > setDeadlineTimer re-arms in steps and fires once, at the due time, not at the first step [260.49ms]
+(pass) deadlines over 2^31-1 ms > a cleared timer never fires, even mid-step [151.89ms]
+(pass) owner_ipc_protocol is registered with every reason the owner socket gives [0.14ms]
+
+ 21 pass
+ 0 fail
+ 62 expect() calls
+Ran 21 tests across 1 file. [1169.00ms]

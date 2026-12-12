@@ -1,0 +1,68 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-orphans.test.ts:
+(pass) a write whose caller stopped waiting while the owner still runs it > after a timeout, the advised read waits for the write, sees it, and the caller does not insert it again [264.89ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > after a cancel, the advised read waits for the write, sees it, and the caller does not insert it again [163.14ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > a held read that reaches its own deadline ends earlier_call_running, not retryable, and never ran [214.61ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > a member the orphan cannot change still runs while it is held [83.42ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > reads held behind an orphan fill maxQueued with permits free: the next one is refused queue_full [96.05ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > a read on another connection waits for a started write even before the owner sees its cancel [124.28ms]
+(pass) a write whose caller stopped waiting while the owner still runs it > a write whose connection closed holds the read on another connection until it settles [214.05ms]
+(pass) a nudge write whose reply was lost, then replayed by a caller that follows the advice > after a timeout, the nudge is logged once [254.57ms]
+(pass) a nudge write whose reply was lost, then replayed by a caller that follows the advice > after a cancel, the nudge is logged once [162.97ms]
+327 |   // why_new=the member was the one the port left unclassed, and part 8 (Astra 6.3 P8-G3-1) moved it to the
+328 |   // operator-inspection set; seam=none; no_claim=the generic no-resend of every write (rust-owner-ipc.test.ts covers
+329 |   // insertFact's cancel and deadline, and this file the insertFact and insertTakeNudge replays by a caller that follows
+330 |   // the advice)
+331 |   test('the classing and its note are pinned', () => {
+332 |     expect(OWNER_IPC_CONFIRMING_READS.upsertExtractRollupDay).toBe('operator inspection required');
+                                                                    ^
+error: expect(received).toBe(expected)
+
+Expected: "operator inspection required"
+Received: "readExtractKindRollup7d for that kind (the sum over 7 days; no read returns the one day row)"
+
+      at <anonymous> (/code/garrytan/gbrain-part9/test/rust-owner-ipc-orphans.test.ts:332:63)
+(fail) an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1) > the classing and its note are pinned [0.27ms]
+353 |         : withRequestSignal(controller.signal, () => engine.upsertExtractRollupDay(delta)).then(() => null, e => e as OperationError);
+354 |       await until(() => owner.server.stats().active === 1);
+355 |       if (how === 'cancel') controller.abort();
+356 |       const error = await first;
+357 |       expect(error).toMatchObject({ code: 'owner_unavailable', reason: 'outcome_unknown', retryable: false });
+358 |       expect(error!.suggestion).toContain('Do not retry upsertExtractRollupDay');
+                                      ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "Do not retry upsertExtractRollupDay"
+Received: "Before you rerun upsertExtractRollupDay, run readExtractKindRollup7d for that kind (the sum over 7 days; no read returns the one day row) to see whether it committed; rerun it only if it did not. The owner answers that read only after the earlier upsertExtractRollupDay call has ended, so what it finds is final. Parallel extractions add to the same row, so that read cannot confirm this one delta, and a rerun can double-count the day: the rollup is a report-only cache that the JSONL audit can rebuild, and the rollup writer never reruns a call whose reply was lost. If calls keep timing out, the owner process is busy: check its log."
+
+      at <anonymous> (/code/garrytan/gbrain-part9/test/rust-owner-ipc-orphans.test.ts:358:33)
+(fail) an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1) > after a timeout the owner is not called again by the client, and the error says a rerun is not safe [102.84ms]
+353 |         : withRequestSignal(controller.signal, () => engine.upsertExtractRollupDay(delta)).then(() => null, e => e as OperationError);
+354 |       await until(() => owner.server.stats().active === 1);
+355 |       if (how === 'cancel') controller.abort();
+356 |       const error = await first;
+357 |       expect(error).toMatchObject({ code: 'owner_unavailable', reason: 'outcome_unknown', retryable: false });
+358 |       expect(error!.suggestion).toContain('Do not retry upsertExtractRollupDay');
+                                      ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "Do not retry upsertExtractRollupDay"
+Received: "Before you rerun upsertExtractRollupDay, run readExtractKindRollup7d for that kind (the sum over 7 days; no read returns the one day row) to see whether it committed; rerun it only if it did not. The owner answers that read only after the earlier upsertExtractRollupDay call has ended, so what it finds is final. Parallel extractions add to the same row, so that read cannot confirm this one delta, and a rerun can double-count the day: the rollup is a report-only cache that the JSONL audit can rebuild, and the rollup writer never reruns a call whose reply was lost."
+
+      at <anonymous> (/code/garrytan/gbrain-part9/test/rust-owner-ipc-orphans.test.ts:358:33)
+(fail) an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1) > after a cancel the owner is not called again by the client, and the error says a rerun is not safe [11.97ms]
+(pass) a read held behind running writes, with two or more writers taking turns > a later write whose caller stopped waiting still holds the read [147.38ms]
+(pass) which members an orphan holds back > the confirming read members, the write itself for executeRaw, and nothing for a no-op rerun [0.14ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readPeoplePromotionReceipt on another connection waits for an orphaned insertPeoplePromotionReceipt and sees its row [234.49ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readPeoplePromotionReceipt on another connection waits for an orphaned patchPeoplePromotionReceipt and sees its row [233.57ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readPeoplePromotionReceipt on another connection waits for an orphaned acquirePeoplePromotionLease and sees its row [233.73ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readPeoplePromotionReceipt on another connection waits for an orphaned releasePeoplePromotionLease and sees its row [233.58ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a readNoopEmbeddingCandidates on another connection waits for an orphaned settleNoopEmbeddingRows and sees its row [235.20ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > membersWaitingFor names the read each of these writes held on master [0.25ms]
+(pass) operator-inspection writes still hold back the read that sees their rows > a held read that times out behind one of these writes gives the operator advice, the same on every engine kind [3071.16ms]
+
+ 18 pass
+ 3 fail
+ 114 expect() calls
+Ran 21 tests across 1 file. [6.30s]

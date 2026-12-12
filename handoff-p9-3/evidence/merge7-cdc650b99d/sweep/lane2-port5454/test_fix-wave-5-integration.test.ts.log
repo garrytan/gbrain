@@ -1,0 +1,421 @@
+bun test v1.4.5 (a7733435c)
+
+test/fix-wave-5-integration.test.ts:
+  Setting up brain schema (v350)...
+[extract-conversation-facts] published 1 page(s) in batch request 48cd637d-44aa-4441-a535-15aedab62e03 (1 committed, 0 skipped, 0 blocked)
+(pass) #5731 restore with managed writeSingleFact and the #5401 drain (pglite) > restore, drain, recall and search find the restored fact; an absent entity stays separate [6334.52ms]
+  Setting up brain schema (v350)...
+[import] atoms/gone/claim-0: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-3: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-4: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-5: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-6: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-7: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-8: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-9: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-10: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-11: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-12: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-13: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-14: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-15: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-16: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-17: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-18: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-19: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-20: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-21: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-22: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-23: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-24: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-25: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-26: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-27: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-28: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-29: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+
+  [embed-stale] error on default/conversations/expired: OpenAI embedding requires OPENAI_API_KEY.
+[repair.visibility.plan] start
+[repair.visibility.plan] reading facts
+[repair.visibility.plan] facts: 0 to repair (0 remotely readable) in 2 ms
+[repair.visibility.plan] reading events
+[repair.visibility.plan] events: 0 to repair in 0 ms
+[repair.visibility.plan] reading aliases
+[repair.visibility.plan] aliases: 0 to repair in 0 ms
+[repair.visibility.plan] reading lineage
+[repair.visibility.plan] lineage: 0 to repair in 1 ms
+[repair.visibility.plan] 4/4 (100%)
+[repair.visibility.plan] checking 0 item(s) against their files
+[repair.visibility.plan] 4/4 (100%) done
+[repair.visibility.plan] start
+[repair.visibility.plan] reading facts
+[repair.visibility.plan] facts: 0 to repair (0 remotely readable) in 1 ms
+[repair.visibility.plan] reading events
+[repair.visibility.plan] events: 0 to repair in 0 ms
+[repair.visibility.plan] reading aliases
+[repair.visibility.plan] aliases: 0 to repair in 0 ms
+[repair.visibility.plan] reading lineage
+[repair.visibility.plan] lineage: 0 to repair in 1 ms
+[repair.visibility.plan] 4/4 (100%)
+[repair.visibility.plan] checking 0 item(s) against their files
+[repair.visibility.plan] 4/4 (100%) done
+[repair.visibility.plan] start
+[repair.visibility.plan] reading facts
+[repair.visibility.plan] facts: 0 to repair (0 remotely readable) in 1 ms
+[repair.visibility.plan] reading events
+[repair.visibility.plan] events: 0 to repair in 0 ms
+[repair.visibility.plan] reading aliases
+[repair.visibility.plan] aliases: 0 to repair in 1 ms
+[repair.visibility.plan] reading lineage
+[repair.visibility.plan] lineage: 0 to repair in 1 ms
+[repair.visibility.plan] 4/4 (100%)
+[repair.visibility.plan] checking 0 item(s) against their files
+[repair.visibility.plan] 4/4 (100%) done
+[repair.visibility.plan] start
+[repair.visibility.plan] reading facts
+[repair.visibility.plan] facts: 0 to repair (0 remotely readable) in 1 ms
+[repair.visibility.plan] reading events
+[repair.visibility.plan] events: 0 to repair in 0 ms
+[repair.visibility.plan] reading aliases
+[repair.visibility.plan] aliases: 0 to repair in 0 ms
+[repair.visibility.plan] reading lineage
+[repair.visibility.plan] lineage: 0 to repair in 1 ms
+[repair.visibility.plan] 4/4 (100%)
+[repair.visibility.plan] checking 0 item(s) against their files
+[repair.visibility.plan] 4/4 (100%) done
+[repair.visibility.plan] start
+[repair.visibility.plan] reading facts
+[repair.visibility.plan] facts: 0 to repair (0 remotely readable) in 0 ms
+[repair.visibility.plan] reading events
+[repair.visibility.plan] events: 0 to repair in 0 ms
+[repair.visibility.plan] reading aliases
+[repair.visibility.plan] aliases: 0 to repair in 0 ms
+[repair.visibility.plan] reading lineage
+[repair.visibility.plan] lineage: 0 to repair in 1 ms
+[repair.visibility.plan] 4/4 (100%)
+[repair.visibility.plan] checking 0 item(s) against their files
+[repair.visibility.plan] 4/4 (100%) done
+(pass) explicit_only across repair --all, the remediation plan, remediate and the banner (pglite) > both real kinds are listed with their preview command and never run [3329.18ms]
+  Setting up brain schema (v350)...
+[facts] sources.local_path unset for source_id=default — falling through to DB-only inserts. Attach a working tree via `gbrain sources add default --path <dir>` to enable system-of-record fence writes.
+[facts] capture dedup: lane=sweep:corpus dropped a duplicate of fact #1 (rule=same_entity)
+(pass) #5558 with the stop hook and session-end capture (pglite) > no hook output carries buffered text, and session capture still ingests the transcript [1812.21ms]
+  Setting up brain schema (v350)...
+[sources.manifest_hash] start
+[sources.manifest_hash] 121/12003 (1%)
+[sources.manifest_hash] 242/12003 (2%)
+[sources.manifest_hash] 363/12003 (3%)
+[sources.manifest_hash] 484/12003 (4%)
+[sources.manifest_hash] 605/12003 (5%)
+[sources.manifest_hash] 726/12003 (6%)
+[sources.manifest_hash] 847/12003 (7%)
+[sources.manifest_hash] 968/12003 (8%)
+[sources.manifest_hash] 1089/12003 (9%)
+[sources.manifest_hash] 1210/12003 (10%)
+[sources.manifest_hash] 1331/12003 (11%)
+[sources.manifest_hash] 1452/12003 (12%)
+[sources.manifest_hash] 1573/12003 (13%)
+[sources.manifest_hash] 1694/12003 (14%)
+[sources.manifest_hash] 1815/12003 (15%)
+[sources.manifest_hash] 1936/12003 (16%)
+[sources.manifest_hash] 2057/12003 (17%)
+[sources.manifest_hash] 2178/12003 (18%)
+[sources.manifest_hash] 2299/12003 (19%)
+[sources.manifest_hash] 2420/12003 (20%)
+[sources.manifest_hash] 2541/12003 (21%)
+[sources.manifest_hash] 2662/12003 (22%)
+[sources.manifest_hash] 2783/12003 (23%)
+[sources.manifest_hash] 2904/12003 (24%)
+[sources.manifest_hash] 3025/12003 (25%)
+[sources.manifest_hash] 3146/12003 (26%)
+[sources.manifest_hash] 3267/12003 (27%)
+[sources.manifest_hash] 3388/12003 (28%)
+[sources.manifest_hash] 3509/12003 (29%)
+[sources.manifest_hash] 3630/12003 (30%)
+[sources.manifest_hash] 3751/12003 (31%)
+[sources.manifest_hash] 3872/12003 (32%)
+[sources.manifest_hash] 3993/12003 (33%)
+[sources.manifest_hash] 4114/12003 (34%)
+[sources.manifest_hash] 4235/12003 (35%)
+[sources.manifest_hash] 4356/12003 (36%)
+[sources.manifest_hash] 4477/12003 (37%)
+[sources.manifest_hash] 4598/12003 (38%)
+[sources.manifest_hash] 4719/12003 (39%)
+[sources.manifest_hash] 4840/12003 (40%)
+[sources.manifest_hash] 4961/12003 (41%)
+[sources.manifest_hash] 5082/12003 (42%)
+[sources.manifest_hash] 5203/12003 (43%)
+[sources.manifest_hash] 5324/12003 (44%)
+[sources.manifest_hash] 5445/12003 (45%)
+[sources.manifest_hash] 5566/12003 (46%)
+[sources.manifest_hash] 5687/12003 (47%)
+[sources.manifest_hash] 5808/12003 (48%)
+[sources.manifest_hash] 5929/12003 (49%)
+[sources.manifest_hash] 6050/12003 (50%)
+[sources.manifest_hash] 6171/12003 (51%)
+[sources.manifest_hash] 6292/12003 (52%)
+[sources.manifest_hash] 6413/12003 (53%)
+[sources.manifest_hash] 6534/12003 (54%)
+[sources.manifest_hash] 6655/12003 (55%)
+[sources.manifest_hash] 6776/12003 (56%)
+[sources.manifest_hash] 6897/12003 (57%)
+[sources.manifest_hash] 7018/12003 (58%)
+[sources.manifest_hash] 7139/12003 (59%)
+[sources.manifest_hash] 7260/12003 (60%)
+[sources.manifest_hash] 7381/12003 (61%)
+[sources.manifest_hash] 7502/12003 (62%)
+[sources.manifest_hash] 7623/12003 (63%)
+[sources.manifest_hash] 7744/12003 (64%)
+[sources.manifest_hash] 7865/12003 (65%)
+[sources.manifest_hash] 7986/12003 (66%)
+[sources.manifest_hash] 8107/12003 (67%)
+[sources.manifest_hash] 8228/12003 (68%)
+[sources.manifest_hash] 8349/12003 (69%)
+[sources.manifest_hash] 8470/12003 (70%)
+[sources.manifest_hash] 8591/12003 (71%)
+[sources.manifest_hash] 8712/12003 (72%)
+[sources.manifest_hash] 8833/12003 (73%)
+[sources.manifest_hash] 8954/12003 (74%)
+[sources.manifest_hash] 9075/12003 (75%)
+[sources.manifest_hash] 9196/12003 (76%)
+[sources.manifest_hash] 9317/12003 (77%)
+[sources.manifest_hash] 9438/12003 (78%)
+[sources.manifest_hash] 9559/12003 (79%)
+[sources.manifest_hash] 9680/12003 (80%)
+[sources.manifest_hash] 9801/12003 (81%)
+[sources.manifest_hash] 9922/12003 (82%)
+[sources.manifest_hash] 10043/12003 (83%)
+[sources.manifest_hash] 10164/12003 (84%)
+[sources.manifest_hash] 10285/12003 (85%)
+[sources.manifest_hash] 10406/12003 (86%)
+[sources.manifest_hash] 10527/12003 (87%)
+[sources.manifest_hash] 10648/12003 (88%)
+[sources.manifest_hash] 10769/12003 (89%)
+[sources.manifest_hash] 10890/12003 (90%)
+[sources.manifest_hash] 11011/12003 (91%)
+[sources.manifest_hash] 11132/12003 (92%)
+[sources.manifest_hash] 11253/12003 (93%)
+[sources.manifest_hash] 11374/12003 (94%)
+[sources.manifest_hash] 11495/12003 (95%)
+[sources.manifest_hash] 11616/12003 (96%)
+[sources.manifest_hash] 11737/12003 (97%)
+[sources.manifest_hash] 11858/12003 (98%)
+[sources.manifest_hash] 11979/12003 (99%)
+[sources.manifest_hash] 12003/12003 (100%)
+[sources.manifest_hash] 12003/12003 (100%) done
+(pass) #5790 with #5409: a 12k-file read-only mirror (pglite) > a 12,000-file source onboards as a read-only mirror; its syncs stay database-only [5045.57ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[extract-conversation-facts] published 1 page(s) in batch request 6325f4ee-75ec-4b64-a1f9-aaa1c2873922 (1 committed, 0 skipped, 0 blocked)
+(pass) #5731 restore with managed writeSingleFact and the #5401 drain (postgres) > restore, drain, recall and search find the restored fact; an absent entity stays separate [8481.57ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[import] atoms/gone/claim-0: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-3: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-4: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-5: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-6: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-7: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-8: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-9: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-10: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-11: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-12: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-13: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-14: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-15: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-16: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-17: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-18: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-19: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-20: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-21: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-22: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-23: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-24: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-25: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-26: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-27: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-28: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/gone/claim-29: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+
+  [embed-stale] error on default/conversations/expired: OpenAI embedding requires OPENAI_API_KEY.
+[repair.visibility.plan] start
+[repair.visibility.plan] reading facts
+[repair.visibility.plan] facts: 0 to repair (0 remotely readable) in 3 ms
+[repair.visibility.plan] reading events
+[repair.visibility.plan] events: 0 to repair in 1 ms
+[repair.visibility.plan] reading aliases
+[repair.visibility.plan] aliases: 0 to repair in 1 ms
+[repair.visibility.plan] reading lineage
+[repair.visibility.plan] lineage: 0 to repair in 3 ms
+[repair.visibility.plan] 4/4 (100%)
+[repair.visibility.plan] checking 0 item(s) against their files
+[repair.visibility.plan] 4/4 (100%) done
+[repair.visibility.plan] start
+[repair.visibility.plan] reading facts
+[repair.visibility.plan] facts: 0 to repair (0 remotely readable) in 1 ms
+[repair.visibility.plan] reading events
+[repair.visibility.plan] events: 0 to repair in 1 ms
+[repair.visibility.plan] reading aliases
+[repair.visibility.plan] aliases: 0 to repair in 1 ms
+[repair.visibility.plan] reading lineage
+[repair.visibility.plan] lineage: 0 to repair in 2 ms
+[repair.visibility.plan] 4/4 (100%)
+[repair.visibility.plan] checking 0 item(s) against their files
+[repair.visibility.plan] 4/4 (100%) done
+[repair.visibility.plan] start
+[repair.visibility.plan] reading facts
+[repair.visibility.plan] facts: 0 to repair (0 remotely readable) in 1 ms
+[repair.visibility.plan] reading events
+[repair.visibility.plan] events: 0 to repair in 1 ms
+[repair.visibility.plan] reading aliases
+[repair.visibility.plan] aliases: 0 to repair in 1 ms
+[repair.visibility.plan] reading lineage
+[repair.visibility.plan] lineage: 0 to repair in 1 ms
+[repair.visibility.plan] 4/4 (100%)
+[repair.visibility.plan] checking 0 item(s) against their files
+[repair.visibility.plan] 4/4 (100%) done
+[repair.visibility.plan] start
+[repair.visibility.plan] reading facts
+[repair.visibility.plan] facts: 0 to repair (0 remotely readable) in 1 ms
+[repair.visibility.plan] reading events
+[repair.visibility.plan] events: 0 to repair in 1 ms
+[repair.visibility.plan] reading aliases
+[repair.visibility.plan] aliases: 0 to repair in 0 ms
+[repair.visibility.plan] reading lineage
+[repair.visibility.plan] lineage: 0 to repair in 1 ms
+[repair.visibility.plan] 4/4 (100%)
+[repair.visibility.plan] checking 0 item(s) against their files
+[repair.visibility.plan] 4/4 (100%) done
+[repair.visibility.plan] start
+[repair.visibility.plan] reading facts
+[repair.visibility.plan] facts: 0 to repair (0 remotely readable) in 1 ms
+[repair.visibility.plan] reading events
+[repair.visibility.plan] events: 0 to repair in 1 ms
+[repair.visibility.plan] reading aliases
+[repair.visibility.plan] aliases: 0 to repair in 0 ms
+[repair.visibility.plan] reading lineage
+[repair.visibility.plan] lineage: 0 to repair in 1 ms
+[repair.visibility.plan] 4/4 (100%)
+[repair.visibility.plan] checking 0 item(s) against their files
+[repair.visibility.plan] 4/4 (100%) done
+(pass) explicit_only across repair --all, the remediation plan, remediate and the banner (postgres) > both real kinds are listed with their preview command and never run [6934.87ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[facts] capture dedup: lane=sweep:corpus dropped a duplicate of fact #1 (rule=same_entity)
+(pass) #5558 with the stop hook and session-end capture (postgres) > no hook output carries buffered text, and session capture still ingests the transcript [5353.68ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[sources.manifest_hash] start
+[sources.manifest_hash] 121/12003 (1%)
+[sources.manifest_hash] 242/12003 (2%)
+[sources.manifest_hash] 363/12003 (3%)
+[sources.manifest_hash] 484/12003 (4%)
+[sources.manifest_hash] 605/12003 (5%)
+[sources.manifest_hash] 726/12003 (6%)
+[sources.manifest_hash] 847/12003 (7%)
+[sources.manifest_hash] 968/12003 (8%)
+[sources.manifest_hash] 1089/12003 (9%)
+[sources.manifest_hash] 1210/12003 (10%)
+[sources.manifest_hash] 1331/12003 (11%)
+[sources.manifest_hash] 1452/12003 (12%)
+[sources.manifest_hash] 1573/12003 (13%)
+[sources.manifest_hash] 1694/12003 (14%)
+[sources.manifest_hash] 1815/12003 (15%)
+[sources.manifest_hash] 1936/12003 (16%)
+[sources.manifest_hash] 2057/12003 (17%)
+[sources.manifest_hash] 2178/12003 (18%)
+[sources.manifest_hash] 2299/12003 (19%)
+[sources.manifest_hash] 2420/12003 (20%)
+[sources.manifest_hash] 2541/12003 (21%)
+[sources.manifest_hash] 2662/12003 (22%)
+[sources.manifest_hash] 2783/12003 (23%)
+[sources.manifest_hash] 2904/12003 (24%)
+[sources.manifest_hash] 3025/12003 (25%)
+[sources.manifest_hash] 3146/12003 (26%)
+[sources.manifest_hash] 3267/12003 (27%)
+[sources.manifest_hash] 3388/12003 (28%)
+[sources.manifest_hash] 3509/12003 (29%)
+[sources.manifest_hash] 3630/12003 (30%)
+[sources.manifest_hash] 3751/12003 (31%)
+[sources.manifest_hash] 3872/12003 (32%)
+[sources.manifest_hash] 3993/12003 (33%)
+[sources.manifest_hash] 4114/12003 (34%)
+[sources.manifest_hash] 4235/12003 (35%)
+[sources.manifest_hash] 4356/12003 (36%)
+[sources.manifest_hash] 4477/12003 (37%)
+[sources.manifest_hash] 4598/12003 (38%)
+[sources.manifest_hash] 4719/12003 (39%)
+[sources.manifest_hash] 4840/12003 (40%)
+[sources.manifest_hash] 4961/12003 (41%)
+[sources.manifest_hash] 5082/12003 (42%)
+[sources.manifest_hash] 5203/12003 (43%)
+[sources.manifest_hash] 5324/12003 (44%)
+[sources.manifest_hash] 5445/12003 (45%)
+[sources.manifest_hash] 5566/12003 (46%)
+[sources.manifest_hash] 5687/12003 (47%)
+[sources.manifest_hash] 5808/12003 (48%)
+[sources.manifest_hash] 5929/12003 (49%)
+[sources.manifest_hash] 6050/12003 (50%)
+[sources.manifest_hash] 6171/12003 (51%)
+[sources.manifest_hash] 6292/12003 (52%)
+[sources.manifest_hash] 6413/12003 (53%)
+[sources.manifest_hash] 6534/12003 (54%)
+[sources.manifest_hash] 6655/12003 (55%)
+[sources.manifest_hash] 6776/12003 (56%)
+[sources.manifest_hash] 6897/12003 (57%)
+[sources.manifest_hash] 7018/12003 (58%)
+[sources.manifest_hash] 7139/12003 (59%)
+[sources.manifest_hash] 7260/12003 (60%)
+[sources.manifest_hash] 7381/12003 (61%)
+[sources.manifest_hash] 7502/12003 (62%)
+[sources.manifest_hash] 7623/12003 (63%)
+[sources.manifest_hash] 7744/12003 (64%)
+[sources.manifest_hash] 7865/12003 (65%)
+[sources.manifest_hash] 7986/12003 (66%)
+[sources.manifest_hash] 8107/12003 (67%)
+[sources.manifest_hash] 8228/12003 (68%)
+[sources.manifest_hash] 8349/12003 (69%)
+[sources.manifest_hash] 8470/12003 (70%)
+[sources.manifest_hash] 8591/12003 (71%)
+[sources.manifest_hash] 8712/12003 (72%)
+[sources.manifest_hash] 8833/12003 (73%)
+[sources.manifest_hash] 8954/12003 (74%)
+[sources.manifest_hash] 9075/12003 (75%)
+[sources.manifest_hash] 9196/12003 (76%)
+[sources.manifest_hash] 9317/12003 (77%)
+[sources.manifest_hash] 9438/12003 (78%)
+[sources.manifest_hash] 9559/12003 (79%)
+[sources.manifest_hash] 9680/12003 (80%)
+[sources.manifest_hash] 9801/12003 (81%)
+[sources.manifest_hash] 9922/12003 (82%)
+[sources.manifest_hash] 10043/12003 (83%)
+[sources.manifest_hash] 10164/12003 (84%)
+[sources.manifest_hash] 10285/12003 (85%)
+[sources.manifest_hash] 10406/12003 (86%)
+[sources.manifest_hash] 10527/12003 (87%)
+[sources.manifest_hash] 10648/12003 (88%)
+[sources.manifest_hash] 10769/12003 (89%)
+[sources.manifest_hash] 10890/12003 (90%)
+[sources.manifest_hash] 11011/12003 (91%)
+[sources.manifest_hash] 11132/12003 (92%)
+[sources.manifest_hash] 11253/12003 (93%)
+[sources.manifest_hash] 11374/12003 (94%)
+[sources.manifest_hash] 11495/12003 (95%)
+[sources.manifest_hash] 11616/12003 (96%)
+[sources.manifest_hash] 11737/12003 (97%)
+[sources.manifest_hash] 11858/12003 (98%)
+[sources.manifest_hash] 11979/12003 (99%)
+[sources.manifest_hash] 12003/12003 (100%)
+[sources.manifest_hash] 12003/12003 (100%) done
+(pass) #5790 with #5409: a 12k-file read-only mirror (postgres) > a 12,000-file source onboards as a read-only mirror; its syncs stay database-only [7520.60ms]
+
+ 8 pass
+ 0 fail
+ 298 expect() calls
+Ran 8 tests across 1 file. [46.37s]

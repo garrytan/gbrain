@@ -1,0 +1,66 @@
+   Compiling libc v0.2.191
+   Compiling version_check v0.9.5
+   Compiling proc-macro2 v1.0.107
+   Compiling cfg-if v1.0.5
+   Compiling quote v1.0.47
+   Compiling typenum v1.20.1
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.230
+   Compiling rand_core v0.10.1
+   Compiling autocfg v1.5.1
+   Compiling getrandom v0.4.3
+   Compiling zmij v1.0.23
+   Compiling generic-array v0.14.7
+   Compiling redb v4.6.0
+   Compiling equivalent v1.0.3
+   Compiling serde_json v1.0.157
+   Compiling serde v1.0.230
+   Compiling hashbrown v0.17.1
+   Compiling num-traits v0.2.19
+   Compiling getrandom v0.3.4
+   Compiling cpufeatures v0.3.1
+   Compiling foldhash v0.2.0
+   Compiling cpufeatures v0.2.17
+   Compiling itoa v1.0.19
+   Compiling memchr v2.8.3
+   Compiling tinyvec v1.13.3
+   Compiling syn v3.0.10
+   Compiling indexmap v2.14.2
+   Compiling chacha20 v0.10.2
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling unicode-normalization v0.1.26
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling rand v0.10.4
+   Compiling rand_xorshift v0.5.0
+   Compiling core_detect v1.0.0
+   Compiling regex-syntax v0.8.12
+   Compiling bitflags v2.13.2
+   Compiling unarray v0.1.4
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p9/b1/ck/wt-base/rust/crates/gbrain-sim)
+   Compiling serde_derive v1.0.230
+   Compiling proptest v1.12.0
+   Compiling gbrain-store v0.0.0 (/var/tmp/p9/b1/ck/wt-base/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 15s
+     Running tests/key_registry.rs (/var/tmp/p9/b1/ck/wt-base-target/debug/build/gbrain-store/e26359f13d439bca/out/key_registry-e26359f13d439bca)
+
+running 2 tests
+test no_two_record_kinds_share_a_family_and_sub_tag ... ok
+test the_scan_sees_the_kinds_it_exists_to_tell_apart ... FAILED
+
+failures:
+
+---- the_scan_sees_the_kinds_it_exists_to_tell_apart stdout ----
+
+thread 'the_scan_sees_the_kinds_it_exists_to_tell_apart' (132220) panicked at crates/gbrain-store/tests/key_registry.rs:200:13:
+the scan found no declaration of keys::FACT 0x12
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    the_scan_sees_the_kinds_it_exists_to_tell_apart
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+
+error: test failed, to rerun pass `-p gbrain-store --test key_registry`

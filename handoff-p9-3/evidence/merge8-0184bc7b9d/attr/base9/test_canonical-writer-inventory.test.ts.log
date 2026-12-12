@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/canonical-writer-inventory.test.ts:
+32 |   for (const [path, row] of inventory) {
+33 |     expect(['coordinator', 'engine_guard', 'early_refusal', 'filesystem_guard', 'projection', 'schema', 'isolated_eval', 'contract']).toContain(row.boundary);
+34 |     expect(row.reason.length).toBeGreaterThan(20);
+35 |     expect(readFileSync(join(root, path), 'utf8').length).toBeGreaterThan(0);
+36 |   }
+37 |   expect(gaps, 'Classify each addition in canonical-writers.tsv after checking DB and filesystem ordering.').toEqual([]);
+                                                                                                                  ^
+error: Classify each addition in canonical-writers.tsv after checking DB and filesystem ordering.
+
+- []
++ [
++   "src/core/engine-sql/failback-copy.ts: 9 write references; reviewed ceiling 8",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p9/wt-base9/test/canonical-writer-inventory.test.ts:37:110)
+(fail) new canonical write callsites require a reviewed inventory and an enforcement boundary [333.62ms]
+(pass) a planted bypass in a converted writer or a new file fails the census [1.23ms]
+(pass) every mutating operation and named CLI writer is classified for managed brains [320.49ms]
+(pass) the census detects direct, optional and multiline SQL writers [0.08ms]
+
+ 3 pass
+ 1 fail
+ 1450 expect() calls
+Ran 4 tests across 1 file. [752.00ms]

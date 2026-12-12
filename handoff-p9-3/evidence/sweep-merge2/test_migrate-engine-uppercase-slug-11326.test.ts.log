@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/migrate-engine-uppercase-slug-11326.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) migrate-engine uppercase and non-NFC slugs (#11326) > copyPageToTarget, copyPageLinksToTarget, and drainProjections preserve uppercase and NFD slugs end-to-end on PGLite [808.30ms]
+(pass) migrate-engine uppercase and non-NFC slugs (#11326) > preserves facts entity_slug and source_markdown_slug join against private legacy-cased pages [167.72ms]
+(pass) migrate-engine uppercase and non-NFC slugs (#11326) > copyMigrationPages migrates case-distinct stored slugs in the same source without overwriting either row [172.52ms]
+(pass) migrate-engine uppercase and non-NFC slugs (#11326) > copyMigrationEventTimeline, copyMigrationNeedsRederive, and manual transitions skip deleted endpoints and preserve live uppercase rows [210.93ms]
+(pass) migrate-engine uppercase and non-NFC slugs (#11326) > filterRemainingMigrationPages validates exact stored slugs on v3 manifest resume and refuses lowercased leftovers [227.97ms]
+
+ 5 pass
+ 0 fail
+ 37 expect() calls
+Ran 5 tests across 1 file. [6.42s]

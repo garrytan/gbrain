@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a page soft-deleted on the primary before the swap is held by the Rust store as a soft delete [12924.81ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > swap, soft-delete on the Rust engine, failback: the old primary holds the row with deleted_at and restore_page works; a page that exists on Rust only as a soft delete is carried [17682.93ms]
+
+ 2 pass
+ 36 filtered out
+ 0 fail
+ 22 expect() calls
+Ran 2 tests across 1 file. [31.05s]
+exit 0
