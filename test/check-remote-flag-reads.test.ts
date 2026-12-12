@@ -29,7 +29,7 @@ const OPS = [
   '  handler: async (ctx: { remote?: boolean }) => (ctx?.remote ? 1 : 2),',
   '};',
 ].join('\n');
-const CLEAN_ROWS = 'src/core/ops/things.ts\tgate\t2\tWRITE-TRUST\tgates a write\nsrc/core/ops/things.ts\top:get_thing\t1\tTRANSPORT\treads the transport\n';
+const CLEAN_ROWS = 'src/core/ops/things.ts\tgate\t2\tWRITE-TRUST\tgates a write\t1\nsrc/core/ops/things.ts\top:get_thing\t1\tTRANSPORT\treads the transport\n';
 
 function tree(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-remote-flag-reads-'));
@@ -722,7 +722,7 @@ describe('check-remote-flag-reads.ts', () => {
     commitAll(root, 'side work');
     git(root, 'checkout', '-q', 'main');
     writeFileSync(join(root, 'src/core/ops/things.ts'), OPS.replace('  handler: async (ctx: { remote?: boolean }) => (ctx?.remote ? 1 : 2),', '  handler: async () => 1,'));
-    writeFileSync(join(root, BASELINE), baseline(2, 'src/core/ops/things.ts\tgate\t2\tWRITE-TRUST\tgates a write\n'));
+    writeFileSync(join(root, BASELINE), baseline(2, 'src/core/ops/things.ts\tgate\t2\tWRITE-TRUST\tgates a write\t1\n'));
     commitAll(root, 'shrink: the op no longer reads the flag');
     expect(run(root).code).toBe(0);
     git(root, 'merge', '-q', '--no-ff', '--no-commit', 'side');
