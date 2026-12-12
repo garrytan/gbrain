@@ -30,6 +30,7 @@ import { loadConfig, isThinClient } from '../config.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
+import { isOnboardNudgeMuted } from './mcp-onboarding.ts';
 import {
   AUTO_WRITEBACK_KEY,
   AUTO_WRITEBACK_NOTICE_KEY,
@@ -44,7 +45,7 @@ import {
  */
 export async function writebackAskApplies(engine: BrainEngine): Promise<boolean> {
   try {
-    if (process.env.GBRAIN_NO_ONBOARD_NUDGE === '1') return false;
+    if (isOnboardNudgeMuted()) return false;
     const cfg = loadConfig();
     if (cfg && isThinClient(cfg)) return false;
     try {

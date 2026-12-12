@@ -417,3 +417,152 @@ fn a_non_owner_access_holder_is_an_enabled_member_or_a_live_bound_credential() {
         "a live client bound to a member with no record"
     );
 }
+
+// readLiveMember and readMayActFor (the caller identity reads of access/caller.ts): each guard below is one a
+// revert of the native check turns red (a revoked credential grants nothing, a disabled or removed member is
+// nobody, an unset config key names no member, the config value is edge-trimmed as edgeTrimSql trims it, and the
+// may_act_for of the stdio config is the raw stored text).
+
+#[test]
+fn read_live_member_answers_by_each_via_and_skips_what_is_not_live() {
+    let b = brain("live-member");
+    let spec: AccessMemberInsert =
+        serde_json::from_value(json!({ "id": "alice-example", "groups": ["g-b", "g-a"] })).unwrap();
+    b.insert_access_member(&spec).unwrap();
+    let bound = token(&b, "bound", json!({ "member_id": "alice-example" }));
+    let revoked = token(&b, "revoked", json!({ "member_id": "alice-example" }));
+    b.revoke_access_token(&revoked).unwrap();
+    let unbound = token(&b, "unbound", json!({}));
+    client(&b, "client-live", json!({ "member_id": "alice-example" }));
+    // The gone client is bound to the member and then soft-deleted: a hard delete would drop the record, and a
+    // read that ignores `deleted_at` would pass either way.
+    client(&b, "client-gone", json!({ "member_id": "alice-example" }));
+    b.soft_delete_oauth_client("client-gone").unwrap();
+    b.set_config("mcp.stdio_member", " alice-example ").unwrap();
+
+    let live = json!({ "id": "alice-example", "groups": ["g-a", "g-b"] });
+    assert_eq!(
+        b.read_live_member("member", "alice-example").unwrap(),
+        Some(live.clone())
+    );
+    assert_eq!(
+        b.read_live_member("stdio_config", "mcp.stdio_member")
+            .unwrap(),
+        Some(live.clone())
+    );
+    assert_eq!(
+        b.read_live_member("legacy_token", &bound).unwrap(),
+        Some(live.clone())
+    );
+    assert_eq!(
+        b.read_live_member("oauth_client", "client-live").unwrap(),
+        Some(live)
+    );
+    // None: a revoked or unbound token, a deleted client, an unknown id, an unset config key.
+    assert_eq!(b.read_live_member("legacy_token", &revoked).unwrap(), None);
+    assert_eq!(b.read_live_member("legacy_token", &unbound).unwrap(), None);
+    assert_eq!(
+        b.read_live_member("legacy_token", "no-such-token").unwrap(),
+        None
+    );
+    assert_eq!(
+        b.read_live_member("oauth_client", "client-gone").unwrap(),
+        None
+    );
+    assert_eq!(b.read_live_member("member", "nobody").unwrap(), None);
+    assert_eq!(
+        b.read_live_member("stdio_config", "mcp.stdio_may_act_for")
+            .unwrap(),
+        None
+    );
+    // An unknown via refuses, as the TypeScript member refuses an unknown kind.
+    assert!(b.read_live_member("cookie", "x").is_err());
+}
+
+#[test]
+fn read_live_member_skips_a_disabled_and_a_removed_member_whatever_names_it() {
+    let b = brain("live-member-not-live");
+    member(&b, "alice-example", None);
+    member(&b, "bob-example", None);
+    member(&b, "carol-example", None);
+    b.set_access_member_disabled("alice-example", true).unwrap();
+    b.tombstone_access_member("carol-example").unwrap();
+    let token = token(&b, "t", json!({ "member_id": "bob-example" }));
+    assert_eq!(b.read_live_member("member", "alice-example").unwrap(), None);
+    assert_eq!(b.read_live_member("member", "carol-example").unwrap(), None);
+    assert_eq!(
+        b.read_live_member("legacy_token", &token).unwrap(),
+        Some(json!({ "id": "bob-example", "groups": [] }))
+    );
+}
+
+#[test]
+fn read_may_act_for_answers_the_live_list_the_config_text_and_nothing_for_the_rest() {
+    let b = brain("may-act-for");
+    member(&b, "alice-example", None);
+    let bound = token(
+        &b,
+        "bound",
+        json!({ "member_id": "alice-example", "may_act_for": ["member:bob-example"] }),
+    );
+    let revoked = token(
+        &b,
+        "revoked",
+        json!({ "member_id": "alice-example", "may_act_for": ["member:bob-example"] }),
+    );
+    b.revoke_access_token(&revoked).unwrap();
+    let empty = token(&b, "empty", json!({ "member_id": "alice-example" }));
+    client(
+        &b,
+        "client-live",
+        json!({ "may_act_for": ["member:bob-example"] }),
+    );
+    // The gone client carries its own list before the soft delete, so a read that ignores `deleted_at` answers with it.
+    client(
+        &b,
+        "client-gone",
+        json!({ "may_act_for": ["member:bob-example"] }),
+    );
+    b.soft_delete_oauth_client("client-gone").unwrap();
+    b.set_config("mcp.stdio_may_act_for", " member:bob-example ")
+        .unwrap();
+
+    let list = json!(["member:bob-example"]);
+    assert_eq!(
+        b.read_may_act_for("legacy_token", &bound).unwrap(),
+        list.clone()
+    );
+    assert_eq!(
+        b.read_may_act_for("oauth_client", "client-live").unwrap(),
+        list
+    );
+    // The config text is read raw (the caller parses and trims), not edge-trimmed.
+    assert_eq!(
+        b.read_may_act_for("stdio_config", "mcp.stdio_may_act_for")
+            .unwrap(),
+        json!(" member:bob-example ")
+    );
+    // Null: revoked, deleted, absent, no list, an unset key.
+    assert_eq!(
+        b.read_may_act_for("legacy_token", &revoked).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        b.read_may_act_for("legacy_token", &empty).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        b.read_may_act_for("legacy_token", "no-such-token").unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        b.read_may_act_for("oauth_client", "client-gone").unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        b.read_may_act_for("stdio_config", "mcp.stdio_member")
+            .unwrap(),
+        Value::Null
+    );
+    assert!(b.read_may_act_for("cookie", "x").is_err());
+}

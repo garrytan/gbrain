@@ -41,6 +41,7 @@ import { lockEffectClaimRow } from '../../src/core/engine-sql/embedding-install.
 import { captureReader } from '../../src/shadow/pg-capture.ts';
 import { createWriteComparer } from '../../src/shadow/write-compare-child.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../../src/core/rust-engine.ts';
+import { markComparisonOnlyEngine } from './shadow-seed-fixture.ts';
 import { LOST_NONQUALIFYING, MAX_PRE_LINKS, QUALIFYING_LINE_REASONS, readWriteSnapshot, readWriteTally, WRITE_SAMPLE_FORMAT, WriteTally, type WriteEvent } from '../../src/shadow/write-compare.ts';
 import { encodeArgs } from '../../src/shadow/codec.ts';
 import { ensureEpoch, readEpoch } from '../../src/shadow/evidence-epoch.ts';
@@ -2135,6 +2136,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const rust: any = openRustEngine({ addon: addonOf() as unknown as RustEngineAddonHandle, databasePath: dir });
       try {
         await rust.connect({ database_path: dir });
+        markComparisonOnlyEngine(rust);
         for (const engine of [primary(), rust]) await engine.putPage('notes/stamp-example', page('Stamp Example'), { sourceId: 'default', contextualRetrieval: stamp });
         const [row] = await primary().executeRaw<{ contextual_retrieval_mode: string; corpus_generation: string }>("SELECT contextual_retrieval_mode, corpus_generation FROM pages WHERE slug = 'notes/stamp-example'");
         const theirs = await rust.getPage('notes/stamp-example');

@@ -34,6 +34,7 @@
  */
 
 import { writeFileSync, unlinkSync, existsSync } from 'fs';
+import { ensureLocalGitExclude } from '../cli/local-git-exclude.ts';
 import { join } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
@@ -1147,9 +1148,11 @@ function runAttach(args: string[]): void {
     process.exit(2);
   }
   validateSourceId(id);
-  const dotfile = join(process.cwd(), '.gbrain-source');
+  const cwd = process.cwd();
+  const dotfile = join(cwd, '.gbrain-source');
   writeFileSync(dotfile, id + '\n', 'utf8');
-  console.log(`Attached ${process.cwd()} to source "${id}" via .gbrain-source.`);
+  ensureLocalGitExclude(cwd, [dotfile]);
+  console.log(`Attached ${cwd} to source "${id}" via .gbrain-source.`);
   console.log(`Commands run from this directory (or any subdirectory) will default to this source.`);
 }
 

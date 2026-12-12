@@ -102,7 +102,7 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     console.warn(`[gbrain] Warning: search limit clamped from ${o.limit} to ${cap}`);
   }
   // `excludePrivate` is the page policy `buildVisibilityClause` adds; a caller whose policy is wider refuses.
-  const policy = storePagePolicy('searchVector', o.excludePrivate);
+  const policy = await storePagePolicy(brain, 'searchVector', o.excludePrivate);
   await refuseUnmodelledLineage(brain, 'searchVector', policy);
   const options = {
     limit,
