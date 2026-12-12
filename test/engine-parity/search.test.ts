@@ -635,6 +635,167 @@ describe('engine parity: search', () => {
     },
   );
 
+  // A negative window is the other side of the scoped window limit. The statement is `LIMIT window OFFSET offset`, so a
+  // window below zero is refused by the SQL engines too, but with a text that follows the statement the scope's share of
+  // pages picks: `LIMIT must not be negative` at every scope up to the limit (every statement holds the window as a
+  // number first), then `integer out of range`, `LIMIT must not be negative` or a bigint text, by scope share.
+  const windowOffset = (limit: number, window: number): number => window - Math.max(limit * 5, 100);
+  // Windows from -1 down to the limit, both edges included; the first below the limit follows in BELOW_BAND.
+  const BAND: number[] = [-1, -2, -1000, -1_000_000, -SCOPED_WINDOW_LIMIT + 1, -SCOPED_WINDOW_LIMIT];
+  const BELOW_BAND: number[] = [
+    -SCOPED_WINDOW_LIMIT - 1, -42_949_700, -100_000_000, -500_000_000, -1_073_741_823, -1_073_741_824, -1_073_741_825,
+    -(2 ** 31), -(2 ** 31) - 1, -3_000_000_000, -(2 ** 53), -(2 ** 63), -1e19, -1e21, -Infinity,
+  ];
+
+  parityTest(
+    'searchVector with a negative window answers LIMIT must not be negative on every engine down to the scoped window limit, scoped or not',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      await seedScopes(engine, backend);
+      const scopes: Array<[string, string[] | undefined]> = [['unscoped', undefined], ...SCOPES];
+      const out: Record<string, string> = {};
+      for (const round of ['first call', 'after the count lands']) {
+        if (round !== 'first call') await new Promise((resolve) => setTimeout(resolve, 800));
+        for (const [scopeName, sourceIds] of scopes) {
+          // A window from -1 to the limit, then the offsets whose window is 0 or just above it (the offset is refused alone).
+          const windows: Array<[number, number]> = [];
+          for (const limit of [20, 100]) for (const window of BAND) windows.push([limit, windowOffset(limit, window)]);
+          windows.push([20, -1], [20, -50], [20, -100], [20, -101]);
+          for (const [limit, offset] of windows) {
+            for (const opts of [{}, { type: 'note' }, { where: {} }]) {
+              const key = `${scopeName} | ${round} | limit ${limit} offset ${offset} ${JSON.stringify(opts)}`;
+              try {
+                const rows = await engine.searchVector(basisEmbedding(7), { limit, offset, ...(sourceIds ? { sourceIds } : {}), ...opts });
+                out[key] = `ok ${rows.length}`;
+              } catch (e) {
+                out[key] = `refused ${(e as Error).message}`;
+              }
+            }
+          }
+        }
+      }
+      // Every source-scoped window in the band is refused with one text, whatever the scope, the call or the filter.
+      for (const [key, text] of Object.entries(out)) {
+        const [scopeName, , rest] = key.split(' | ');
+        const offset = Number(/offset (\S+)/.exec(rest ?? '')![1]);
+        const limit = Number(/limit (\d+)/.exec(rest ?? '')![1]);
+        if (scopeName !== 'unscoped' && offset + Math.max(limit * 5, 100) < 0) expect([key, text]).toEqual([key, 'refused LIMIT must not be negative']);
+      }
+      expect(Object.keys(out).filter((key) => key.includes(`offset ${windowOffset(20, -SCOPED_WINDOW_LIMIT)} `)).length).toBeGreaterThan(0);
+      expect(Object.keys(out).filter((key) => key.includes(`offset ${windowOffset(100, -SCOPED_WINDOW_LIMIT)} `)).length).toBeGreaterThan(0);
+      // An unscoped search is not refused by name on any engine: the walk says `integer out of range` below -2^30 and the
+      // narrowed statements keep saying `LIMIT must not be negative`, as every SQL engine does. Pinned here beside the band.
+      const unscoped: Record<string, string> = {};
+      for (const [name, window] of [['-2^30', -1_073_741_824], ['-2^30-1', -1_073_741_825], ['-2^31', -(2 ** 31)]] as Array<[string, number]>) {
+        for (const opts of [{}, { type: 'note' }]) {
+          try {
+            await engine.searchVector(basisEmbedding(7), { limit: 20, offset: windowOffset(20, window), ...opts });
+            unscoped[`${name} ${JSON.stringify(opts)}`] = 'ok';
+          } catch (e) {
+            unscoped[`${name} ${JSON.stringify(opts)}`] = (e as Error).message;
+          }
+        }
+      }
+      expect(unscoped).toEqual({
+        '-2^30 {}': 'LIMIT must not be negative', '-2^30 {"type":"note"}': 'LIMIT must not be negative',
+        '-2^30-1 {}': 'integer out of range', '-2^30-1 {"type":"note"}': 'LIMIT must not be negative',
+        '-2^31 {}': 'integer out of range', '-2^31 {"type":"note"}': 'LIMIT must not be negative',
+      });
+      return { out, unscoped };
+    },
+  );
+
+  parityTest(
+    'searchVector with a source scope refuses a negative window below the scoped window limit by name, in every scope state',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      await seedScopes(engine, backend);
+      const OFFSETS: Array<[number, number]> = [
+        ...BELOW_BAND.map((window): [number, number] => [20, windowOffset(20, window)]),
+        ...BELOW_BAND.map((window): [number, number] => [100, windowOffset(100, window)]),
+        // A fraction whose window is just below the limit.
+        [20, windowOffset(20, -SCOPED_WINDOW_LIMIT - 0.5)],
+      ];
+      if (backend === 'rust') {
+        let last: unknown;
+        for (const [, sourceIds] of SCOPES) {
+          for (const [limit, offset] of OFFSETS) {
+            for (const opts of [{}, { type: 'note' }, { where: {} }]) {
+              const error = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts }).then(() => null, (e: unknown) => e);
+              expect([limit, offset, JSON.stringify(opts), error === null]).toEqual([limit, offset, JSON.stringify(opts), false]);
+              expect((error as { code?: string }).code).toBe('engine_capability_missing');
+              expect((error as Error).message).toContain('below -42,949,672');
+              last = error;
+            }
+          }
+        }
+        // The window one above the limit (and the limit itself) is still the SQL text, so the refusal starts exactly below it.
+        for (const [, sourceIds] of SCOPES) {
+          for (const window of [-SCOPED_WINDOW_LIMIT, -SCOPED_WINDOW_LIMIT + 0.5]) {
+            const error = await engine.searchVector(basisEmbedding(7), { limit: 20, offset: windowOffset(20, window), sourceIds }).then(() => null, (e: unknown) => e);
+            expect(error).not.toBeNull();
+            expect((error as { code?: string }).code).not.toBe('engine_capability_missing');
+          }
+        }
+        // The case ends on the refusal: the harness counts it as the Rust arm's typed refusal.
+        throw last;
+      }
+      // The SQL engines: each scope, on the first call and again after the asynchronous chunk count has landed. The text
+      // varies with the scope's share and the call (that is why this engine refuses by name instead of choosing one), so
+      // it is recorded as evidence, not compared across engines, and every outcome is a refusal of one of these kinds.
+      const texts = new Map<string, number>();
+      for (const round of ['first call', 'after the count lands']) {
+        if (round !== 'first call') await new Promise((resolve) => setTimeout(resolve, 800));
+        for (const [scopeName, sourceIds] of SCOPES) {
+          for (const [limit, offset] of OFFSETS) {
+            const error = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds }).then(() => null, (e: unknown) => e);
+            // A negative window is never answered.
+            expect([scopeName, round, limit, offset, error === null]).toEqual([scopeName, round, limit, offset, false]);
+            const err = error as { code?: string; message: string };
+            expect(['2201W', '22003', '22P02']).toContain(err.code as string);
+            const outcome = `${err.code} ${err.message.replace(/"[^"]*"/, '"<value>"')}`;
+            const key = `${scopeName} | ${round} | ${outcome}`;
+            texts.set(key, (texts.get(key) ?? 0) + 1);
+          }
+        }
+      }
+      console.log(`SCOPED_NEGATIVE_WINDOW_EVIDENCE ${backend}\n${[...texts].map(([k, n]) => `${n} x ${k}`).join('\n')}`);
+      return 'recorded';
+    },
+  );
+
+  parityTest(
+    'searchVector with a source scope and a fraction names integer or bigint by the statement the scope picks (a named loss)',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      // SQL reads the offset as text and picks int4 or bigint by the statement: an index walk (integer) or the joined
+      // statement (bigint), by the scope's share of pages. A type filter always takes the joined one. This engine reads a
+      // scoped search with no filter as the walk, so it says integer where a mid or tiny scope says bigint. Both refuse.
+      await seedScopes(engine, backend);
+      const integer = (text: string) => `invalid input syntax for type integer: "${text}"`;
+      const bigint = (text: string) => `invalid input syntax for type bigint: "${text}"`;
+      const out: Record<string, string> = {};
+      for (const round of ['first call', 'after the count lands']) {
+        if (round !== 'first call') await new Promise((resolve) => setTimeout(resolve, 800));
+        for (const [scopeName, sourceIds] of SCOPES) {
+          for (const [offset, shown] of [[1.5, '101.5'], [-1.5, '98.5'], [100.5, '200.5']] as Array<[number, string]>) {
+            for (const opts of [{}, { type: 'note' }]) {
+              const error = await engine.searchVector(basisEmbedding(7), { limit: 20, offset, sourceIds, ...opts }).then(() => null, (e: unknown) => e);
+              expect(error).not.toBeNull();
+              const message = (error as Error).message;
+              const filtered = 'type' in opts;
+              if (filtered) expect(message).toBe(bigint(shown));
+              else if (backend === 'rust') expect(message).toBe(integer(shown)); // today's Rust text, in every scope state
+              else expect([integer(shown), bigint(shown)]).toContain(message); // the SQL engines' two texts, by scope
+              out[`${round} | ${scopeName} | ${offset} ${JSON.stringify(opts)}`] = 'refused';
+            }
+          }
+        }
+      }
+      return out;
+    },
+  );
+
   parityTest(
     'searchVector spells an out-of-range query value the way JavaScript prints it',
     { methods: ['searchVector'] },
