@@ -209,11 +209,13 @@ test/engine-parity/client-name-lock-direct.test.ts
 test/engine-parity/client-source-reads-direct.test.ts
 test/engine-parity/clock-timeout-direct.test.ts
 test/engine-parity/code-eval-salience.test.ts
+test/engine-parity/collate-belief-cycle-walks.test.ts
 test/engine-parity/config-ingest.test.ts
 test/engine-parity/connector-attempt-direct.test.ts
 test/engine-parity/credential-bindings-direct.test.ts
 test/engine-parity/current-write-trust-direct.test.ts
 test/engine-parity/cycle-locks.test.ts
+test/engine-parity/cycle-reads.test.ts
 test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
 test/engine-parity/derivation-claim-forms-direct.test.ts
@@ -316,6 +318,7 @@ test/engine-parity/op-checkpoint.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/origin-pages-direct.test.ts
 test/engine-parity/origin-purge-scan-direct.test.ts
+test/engine-parity/orphan-lifetimes.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/owner-scans-direct.test.ts
 test/engine-parity/pack-presence-direct.test.ts
