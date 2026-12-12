@@ -83,7 +83,7 @@ const fake = {
       const tx = { ...fake, putPage: async (slug: unknown) => {
         if (doomed > 0) { doomed--; throw Object.assign(new Error('write conflict on key 6d2a'), { code: 'write_conflict' }); }
         writes.push(String(slug)); return { slug };
-      } };
+      }, setConfig: async (key: unknown) => { writes.push(String(key)); } };
       const value = await fn(tx).catch((error: unknown) => {
         if (rollbackFails) throw Object.assign(new Error('the ids could not be written forward'), { code: 'store_io' });
         if (rollbackWriteConflict) throw Object.assign(new Error('write conflict on key 6d2a'), { code: 'write_conflict' });
@@ -291,7 +291,7 @@ describe('two served engines with nested callbacks inside each other (carbon rou
   test('a call through engine B\'s enclosing handle from inside engine A\'s nested callback goes to B\'s nested transaction', async () => {
     const [a, b] = [await servedEngine(), await servedEngine()];
     const outcome = await b.transaction(async btx => btx.transaction(async () =>
-      a.transaction(async atx => atx.transaction(async () => { await btx.putPage('notes/two-engines', {} as never); return 'written'; }))))
+      a.transaction(async atx => atx.transaction(async () => { await btx.setConfig('notes/two-engines', 'yes'); return 'written'; }))))
       .then(value => value, (error: { code?: unknown; message?: unknown }) => ({ code: error.code, message: error.message }));
     expect({ outcome, committed: committed.includes('notes/two-engines') }).toEqual({ outcome: 'written', committed: true });
     // The server opened four transactions, in order: B's outer (1), B's nested (2), A's outer (3), A's nested (4). The write went to

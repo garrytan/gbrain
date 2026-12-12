@@ -23,6 +23,7 @@ import type { RustTransactionScope } from '../rust-engine.ts';
 import { assertNotFailed } from './failed-statement.ts';
 import { isReadMember } from './member-access.ts';
 import { innermostNestedChild, insideNestedCallback } from './nested-callback.ts';
+import { throughEnclosingError } from '../page-state/transactions.ts';
 
 /** The counts one clone keeps; made by `newCloneCalls` for each clone. */
 export interface CloneCalls {
@@ -66,8 +67,32 @@ const OWN_ORDER: ReadonlySet<string> = new Set([
  */
 const HELD_WHILE_NESTED: ReadonlySet<string> = new Set(['lockPageKeys', 'applyTransactionSettings', 'readTransactionSettings', 'declarePersistence']);
 
+/**
+ * Members that open a nested transaction of their own on PGLite and Postgres (each runs its body in `this.transaction` or
+ * a page transaction; the derived-link writes open theirs as `atomically` does). Called through an enclosing handle from
+ * inside a nested callback they refuse as `transaction` does (page-state/transactions.ts `openNested`): they would run
+ * inside that nested transaction but count for the enclosing one. `lockPageKeys` refuses in its own code, and
+ * `removeLinksByPagesAndSource` is one statement there, so neither is listed.
+ */
+export const NESTED_OPENING_MEMBERS: ReadonlySet<string> = new Set([
+  'putPage', 'addTag', 'removeTag', 'createVersion', 'updateSlug', 'restorePage', 'deletePages', 'upsertChunks', 'sealChunks',
+  'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'setPageAliases', 'invalidateStaleSignatureEmbeddings', 'invalidateContentDriftEmbeddings', 'applyIdentityDecisions',
+  'admitJob', 'completeJob', 'failJob', 'reclaimStalledJobs', 'cancelJobs', 'killTimedOutJobs', 'killWallClockJobs', 'retryJob',
+  'reserveClientSpend', 'reserveGroupSpend', 'settleSpendWithLog', 'recordSubagentToolExecutions', 'failSubagentToolExecution',
+]);
+
 export function newCloneCalls(): CloneCalls {
   return { pending: 0, running: 0, waiters: [], next: 0, ordered: new Set(), nested: new Set() };
+}
+
+/**
+ * Why a call of `member` made now on `engine` is refused before it counts, or undefined: it opens a nested transaction
+ * through an enclosing handle from inside a nested callback (`NESTED_OPENING_MEMBERS`).
+ */
+export function refusedCloneCall(engine: object, member: string): Error | undefined {
+  const own = cloneOf(engine);
+  if (!own) return undefined;
+  return insideNestedCallback(engine) && NESTED_OPENING_MEMBERS.has(member) ? throughEnclosingError('Opening a nested transaction') : undefined;
 }
 
 function cloneOf(engine: object): Clone | null {
@@ -89,7 +114,10 @@ async function until(calls: CloneCalls, done: () => boolean): Promise<void> {
  */
 export function runServedCall<T>(engine: object, member: string, call: () => Promise<T>): Promise<T> {
   const own = cloneOf(engine);
-  if (!own || member === 'transaction' || member === 'transactionDirect') return call();
+  if (!own) return call();
+  const refusal = refusedCloneCall(engine, member);
+  if (refusal) return Promise.reject(refusal);
+  if (member === 'transaction' || member === 'transactionDirect') return call();
   // From inside a nested callback a call through this enclosing clone runs inside the innermost open nested transaction, as a
   // statement on one connection does: it is counted, and waits, on that nested transaction's clone, never for the nested
   // transaction that is waiting for it.

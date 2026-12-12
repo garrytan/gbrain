@@ -15,6 +15,7 @@ import type { EngineConfig } from '../../types.ts';
 import { opError } from '../../ops/contract.ts';
 import { installOwnerClient, missingOnRustOwner } from '../owner-ipc/client.ts';
 import { innermostNestedChild, insideNestedCallback, runInNestedCallback } from '../nested-callback.ts';
+import { NESTED_OPENING_MEMBERS } from '../clone-calls.ts';
 import { throughEnclosingError } from '../../page-state/transactions.ts';
 import { capabilityMissing } from '../errors.ts';
 import { RECEIPT_STOP_OWNERS } from '../receipt-stops.ts';
@@ -129,7 +130,11 @@ function transactionHandle(engine: object, connection: ServedConnection, ref: st
           ? () => Promise.reject(ownerIpcRefusal(member, 'reserved connections and engine callbacks do not cross the connection to the brain server'))
           // From inside a nested callback the call runs inside the innermost open nested transaction, as on one connection;
           // the server holds a call made on the enclosing one until that nested transaction ends, which waits for this call.
-          : (...args: unknown[]) => connection.request('call', member, args, { txn: String(innermostNestedChild(ref) ?? ref) });
+          : (...args: unknown[]) => {
+            // The members that open a nested transaction on PGLite and Postgres refuse through an enclosing handle (clone-calls.ts).
+            if (NESTED_OPENING_MEMBERS.has(member) && insideNestedCallback(ref)) return Promise.reject(throughEnclosingError('Opening a nested transaction'));
+            return connection.request('call', member, args, { txn: String(innermostNestedChild(ref) ?? ref) });
+          };
     Object.defineProperty(handle, member, { value, writable: true, configurable: true, enumerable: false });
   }
   Object.defineProperty(handle, '__servedTxRef', { value: ref, enumerable: false });
