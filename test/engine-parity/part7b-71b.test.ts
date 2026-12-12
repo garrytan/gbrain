@@ -552,6 +552,25 @@ parityTest('the held and fence reads answer on a transaction handle as they do o
   return { root, inside };
 }));
 
+parityTest('the fence reads on a transaction handle see the transaction\'s own uncommitted row (master read them on the transaction)', { methods: ['transaction', 'readFenceRowOccupant', 'readFenceRowNumHint', 'listFenceRowSupersession'] }, tracked(async (e) => {
+  await e.putPage(HOLDING, note('Held'));
+  const [first] = await fenced(e, [{ fact: 'committed row', row_num: 1, source_markdown_slug: HOLDING, entity_slug: null, visibility: 'private' }]);
+  let inside: Record<string, unknown> = {};
+  const seen = await e.transaction(async tx => {
+    const [second] = await fenced(tx, [{ fact: 'uncommitted row', row_num: 2, source_markdown_slug: HOLDING, entity_slug: null, visibility: 'private' }]);
+    const name = namer({ first, second });
+    inside = {
+      occupantOfNew: name(await tx.readFenceRowOccupant(SRC, HOLDING, 2)), hint: await tx.readFenceRowNumHint(SRC, HOLDING),
+      supersession: (await tx.listFenceRowSupersession(SRC, HOLDING)).map(r => `${name(r.id)}:${Number(r.row_num)}`).sort(),
+    };
+    return inside;
+  });
+  expect(seen).toEqual({ occupantOfNew: 'second', hint: 2, supersession: ['first:1', 'second:2'] });
+  const after = { occupant: await e.readFenceRowOccupant(SRC, HOLDING, 2) !== null, hint: await e.readFenceRowNumHint(SRC, HOLDING) };
+  expect(after).toEqual({ occupant: true, hint: 2 });
+  return { inside, after };
+}));
+
 // ---------------------------------------------------------------------------------------------------------------------
 // 7.2 claim conflicts, sources, entity pages, contested proposals
 // ---------------------------------------------------------------------------------------------------------------------
