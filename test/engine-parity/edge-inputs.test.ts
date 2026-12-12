@@ -262,12 +262,16 @@ describe('engine parity: edge inputs', () => {
   parityTest(
     'tags with edge text are stored and listed the same on every arm',
     { methods: ['putPage', 'addTag', 'getTags'] },
-    async (engine) => {
+    async (engine, backend) => {
       await engine.putPage('notes/edge-tags', page('Tags'));
       const results: Record<string, unknown> = {};
       for (const [label, text] of EDGE_TEXTS) results[label] = await settle(() => engine.addTag('notes/edge-tags', text));
       const tags = await engine.getTags('notes/edge-tags');
-      // getTags lists in the database's collation (Postgres en_US differs from byte order), so compare the set by code units.
+      // The one list that is compared as a set. getTags is `ORDER BY tag` (src/core/engine-sql/tags.ts), so its order is
+      // the database's collation: Postgres under en_US.utf8 lists "Istanbul" after "half" and the Kelvin sign before "one",
+      // which is not code-unit order (seen on this file's own run: the same tags, unsorted, differ between the Postgres
+      // arm and the PGLite arm). PGLite and the Rust engine order by code unit, so those two arms must list them sorted.
+      if (backend !== 'postgres') expect({ backend, tags: tags.map(units) }).toEqual({ backend, tags: [...tags].sort().map(units) });
       return { results, tags: tags.map(units).sort() };
     },
   );
@@ -287,8 +291,9 @@ describe('engine parity: edge inputs', () => {
         const r = await settle(() => engine.insertFact({ fact: `confidence ${label}`, source: 'parity', entity_slug: 'people/edge-fact', confidence }, { source_id: 'default' }));
         inserted[`confidence ${label}`] = typeof r === 'string' ? r : r.status;
       }
+      // In the order the engine lists them (newest first, then id): the contract is an order, so it is not sorted here.
       const rows = await engine.listFactsByEntity('default', 'people/edge-fact', { activeOnly: false });
-      return { inserted, rows: rows.map((r) => ({ fact: units(r.fact), confidence: Object.is(r.confidence, -0) ? '-0' : String(r.confidence) })).sort((a, b) => (a.fact! < b.fact! ? -1 : 1)) };
+      return { inserted, rows: rows.map((r) => ({ fact: units(r.fact), confidence: Object.is(r.confidence, -0) ? '-0' : String(r.confidence) })) };
     },
   );
 
@@ -303,8 +308,9 @@ describe('engine parity: edge inputs', () => {
         await engine.putPage(`notes/edge-to-${i}`, page(`To ${i}`));
         results[label] = await settle(() => engine.addLink('notes/edge-from', `notes/edge-to-${i}`, text, 'cites', 'manual'));
       }
+      // In the order getLinks lists them (`ORDER BY l.id`, insertion order), so it is not sorted here.
       const links = await engine.getLinks('notes/edge-from');
-      return { results, contexts: links.map((l) => [l.to_slug, units(l.context)]).sort() };
+      return { results, contexts: links.map((l) => [l.to_slug, units(l.context)]) };
     },
   );
 
