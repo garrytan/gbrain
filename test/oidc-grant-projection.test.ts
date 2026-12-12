@@ -134,7 +134,7 @@ describe('OIDC mapped-client grant projection (GST-6451)', () => {
       engine,
       serverTokenTtlSeconds: 3600,
       mcpResourceUrl: RESOURCE_URL,
-      token: 'opaque-jwt-placeholder',
+      token: 'tok',
       identity: baseIdentity(),
       clockSkewSeconds: 60,
       now: () => NOW_SEC * 1000,
