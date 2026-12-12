@@ -57,7 +57,7 @@ for (const backend of testBackends()) {
           [sourceId, text, CONVERSATION, from + 'T00:00:00Z', role, valueHash(role)]);
       }
     }, 120_000);
-    afterAll(async () => { await engine?.disconnect?.(); await close?.(); await dispose?.(); });
+    afterAll(async () => { await engine?.disconnect(); await close?.(); await dispose?.(); });
 
     test('an engine that serves the read returns the dated facts', async () => {
       const rows = await block(engine);

@@ -37,6 +37,7 @@ import { readPurgeSourceLocalPath, listGitEffectsCarryingReason } from '../src/c
 import { chunk, installChunks } from './engine-parity/chunk-fixtures.ts';
 import { createSource } from './engine-parity/harness.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
+import { memoryBrain } from './helpers/setup-serves-box.ts';
 
 const productRequested = process.env.RUN_PART5_LEGACY_PRODUCT_TESTS === '1';
 if (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' && !productRequested) {
@@ -74,9 +75,7 @@ type ArmName = 'pglite' | 'postgres' | 'rust';
 
 /** PGLite, Postgres and Rust engines on new, empty stores, closed after `run`, so a seeded case leaves the shared engines as they were. */
 async function withFreshArms(run: (arms: ReadonlyArray<{ name: ArmName; engine: BrainEngine }>) => Promise<void>): Promise<void> {
-  const fresh = new PGLiteEngine();
-  await fresh.connect({});
-  await fresh.initSchema();
+  const fresh = await memoryBrain();
   const isolated = await isolatedPersistencePostgres(postgresUrl!);
   const brain = await openRustBrain();
   try {
