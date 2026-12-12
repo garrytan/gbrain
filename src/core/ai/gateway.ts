@@ -653,28 +653,28 @@ async function resolveGatewayModels(engine: BrainEngine): Promise<AIGatewayConfi
   // the existing provider prefix from cfg so the gateway keeps routing to
   // the right recipe. If the resolved string already contains a `:`, it
   // came from a `provider:model` override and we use it as-is.
-  const expansionFull = resolveConfiguredModelId(newExpansion, cfg.expansion_model ?? DEFAULT_EXPANSION_MODEL);
-  const chatFull = resolveConfiguredModelId(newChat, cfg.chat_model ?? DEFAULT_CHAT_MODEL);
+  const expansion = resolveConfiguredModelId(newExpansion, cfg.expansion_model ?? DEFAULT_EXPANSION_MODEL);
+  const chat = resolveConfiguredModelId(newChat, cfg.chat_model ?? DEFAULT_CHAT_MODEL);
 
-  processState.config = { ...cfg, expansion_model: expansionFull, chat_model: chatFull };
-  setGatewayModelSource('expansion', expansionFull, dbExpansion ? { source: 'config_key', origin: 'expansion_model' } : gatewayModelSource('expansion', expansionDetailed, expansionEffective));
-  setGatewayModelSource('chat', chatFull, dbChat ? { source: 'config_key', origin: 'chat_model' } : gatewayModelSource('chat', chatDetailed, chatEffective));
-  processState.modelCache.clear();
-  clearQueryEmbedCache();
-  processState.shrink.clear();
+  processState.config = { ...cfg, expansion_model: expansion.full, chat_model: chat.full };
+  setGatewayModelSource('expansion', expansion.full, dbExpansion ? { source: 'config_key', origin: 'expansion_model' } : gatewayModelSource('expansion', expansionDetailed, expansionEffective));
+  setGatewayModelSource('chat', chat.full, dbChat ? { source: 'config_key', origin: 'chat_model' } : gatewayModelSource('chat', chatDetailed, chatEffective));
+  processState.modelCache.clear(); clearQueryEmbedCache(); processState.shrink.clear();
+  if (expansion.error ?? chat.error) throw (expansion.error ?? chat.error);
   return processState.config;
 }
 
 /** Carry over the provider prefix from `original` when `bare` lacks one. */
-function resolveConfiguredModelId(value: string, fallback: string): string {
+function resolveConfiguredModelId(value: string, fallback: string): { full: string; error?: AIConfigError } {
   const base = splitProviderModelId(fallback).provider?.toLowerCase();
-  if (!/[:/]/.test(value)) return base ? `${base}:${value}` : value;
+  if (!/[:/]/.test(value)) return { full: base ? `${base}:${value}` : value };
   const { providerId, modelId } = parseModelId(value);
+  const full = `${providerId}:${modelId}`;
   if (!getRecipe(providerId) && value.match(/[:/]/)?.[0] === '/') {
-    if (base && ['openrouter', 'together', 'nvidia', 'litellm', 'groq'].includes(base)) return `${base}:${value}`;
-    resolveRecipe(value);
+    if (base && ['openrouter', 'together', 'nvidia', 'litellm', 'groq'].includes(base)) return { full: `${base}:${value}` };
+    try { resolveRecipe(value); } catch (err) { if (err instanceof AIConfigError) return { full, error: err }; throw err; }
   }
-  return `${providerId}:${modelId}`;
+  return { full };
 }
 
 /**

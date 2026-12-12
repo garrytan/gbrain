@@ -33,11 +33,15 @@ import {
 } from '../src/core/ai/gateway.ts';
 import { parseModelId, resolveRecipe, embeddingDimsForModel } from '../src/core/ai/model-resolver.ts';
 import { splitProviderModelId } from '../src/core/model-id.ts';
-import { modelNotFoundFix } from '../src/core/ai/errors.ts';
+import { AIConfigError, modelNotFoundFix } from '../src/core/ai/errors.ts';
+import { mergeDbPlaneConfig } from '../src/cli/db-plane-config.ts';
+import { normalizeChatSdkUsage } from '../src/core/budget/chat-pricing.ts';
+import { sdkInvocationUsage } from '../src/core/ai/invocation-guard.ts';
 import { keptEmbeddingNotice } from '../src/commands/init-embedding-plane.ts';
 import {
   embeddingProviderIsFree,
   estimateEmbedBackfillUsd,
+  planEmbedBackfill,
   requireEmbedBackfillConsent,
 } from '../src/core/embed-consent.ts';
 import { run as runEmbedCli } from '../src/cli/commands/embed.ts';
@@ -242,7 +246,7 @@ describe('Astra W1 — J2: mode-aware image/OCR consent, --no-images, and prefli
   }
 
   test('free local text + paid Voyage multimodal + 1 stale image: plain embed --stale requires consent (exit 3) with 0 provider calls', async () => {
-    await withEnv({ GBRAIN_EMBEDDING_MULTIMODAL: 'true', GBRAIN_EMBEDDING_IMAGE_OCR: undefined }, async () => {
+    await withEnv({ GBRAIN_EMBEDDING_MULTIMODAL: 'true', GBRAIN_EMBEDDING_IMAGE_OCR: undefined, GBRAIN_NON_INTERACTIVE: '1' }, async () => {
       const { exitCode, stdout, stderr } = await runEmbedCaptured(['--stale', '--source', 'img-w1', '--json']);
       expect(exitCode).toBe(3);
       expect(voyageCalls).toBe(0);
@@ -846,5 +850,155 @@ describe('Astra W1 — J4: pricing.overrides + --max-usd + micro-cap formatting 
     const expected = (1000 * 10 + 4000 * 1 + 5000 * 12.5 + 100 * 40) / 1_000_000;
     expect(est).toBeCloseTo(expected, 10);
     expect(tracker.totalSpent).toBeCloseTo(expected, 10);
+  });
+
+  test('Pass 1 regressions: mergeDbPlaneConfig fails closed on slash typo, DB-plane multimodal/OCR hydrates pre-consent, nested @ai-sdk/anthropic cache_creation split, delegate cap conflict refusal', async () => {
+    // 1. mergeDbPlaneConfig propagates AIConfigError and stamps the bad provider so even recovery commands fail closed if calling AI
+    await engine.setConfig('models.default', 'ollmaa/llama3');
+    try {
+      await expect(
+        mergeDbPlaneConfig(engine, { engine: 'pglite' } as never, new WeakMap()),
+      ).rejects.toThrow(AIConfigError);
+      expect(getChatModel()).toBe('ollmaa:llama3');
+      expect(() => resolveRecipe(getChatModel())).toThrow(AIConfigError);
+
+      // allowInvalidModels lets config/models/doctor recovery commands start without reverting chat_model to hosted default
+      await expect(
+        mergeDbPlaneConfig(engine, { engine: 'pglite' } as never, new WeakMap(), { allowInvalidModels: true }),
+      ).resolves.toBeUndefined();
+      expect(getChatModel()).toBe('ollmaa:llama3');
+      expect(() => resolveRecipe(getChatModel())).toThrow(AIConfigError);
+    } finally {
+      await engine.unsetConfig('models.default');
+    }
+
+    // 2. DB-plane embedding_multimodal + embedding_image_ocr hydrate BEFORE authorizeEmbed in runEmbedCli,
+    //    and paid OCR is quoted when GBRAIN_EMBEDDING_IMAGE_OCR=true.
+    const tmpImgDir = mkdtempSync(join(tmpdir(), 'gbrain-w1-dbplane-mm-'));
+    try {
+      const imgPath = join(tmpImgDir, 'diagram.png');
+      writeFileSync(imgPath, PNG_1X1);
+      await engine.executeRaw(
+        `INSERT INTO sources (id, name, config) VALUES ('mm-ocr-src', 'mm-ocr-src', $1::jsonb) ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config`,
+        [JSON.stringify({ repo_path: tmpImgDir })],
+      );
+      await importImageFile(engine, imgPath, 'diagram.png', {
+        sourceId: 'mm-ocr-src',
+        noEmbed: true,
+      });
+      await engine.setConfig('embedding_multimodal', 'true');
+      await engine.setConfig('embedding_image_ocr', 'true');
+      await engine.setConfig('embedding_image_ocr_model', 'anthropic:claude-haiku-5-5');
+      await withEnv(
+        {
+          GBRAIN_EMBEDDING_MULTIMODAL: undefined,
+          GBRAIN_EMBEDDING_IMAGE_OCR: undefined,
+          GBRAIN_EMBEDDING_IMAGE_OCR_MODEL: undefined,
+          GBRAIN_NON_INTERACTIVE: '1',
+          OPENAI_API_KEY: undefined,
+          VOYAGE_API_KEY: 'pa-voyage-test',
+          ANTHROPIC_API_KEY: 'sk-ant-test',
+        },
+        async () => {
+          configureGateway({
+            embedding_model: 'ollama:nomic-embed-text',
+            embedding_dimensions: 768,
+            embedding_multimodal_model: 'voyage:voyage-multimodal-3.5',
+            env: { VOYAGE_API_KEY: 'pa-voyage-test', ANTHROPIC_API_KEY: 'sk-ant-test' },
+          });
+          const selectedMap = new WeakMap<any, any>();
+          selectedMap.set(engine, {
+            engine: 'pglite',
+            embedding_model: 'ollama:nomic-embed-text',
+            embedding_dimensions: 768,
+            embedding_multimodal_model: 'voyage:voyage-multimodal-3.5',
+          });
+          let startupCalled = false;
+          const prevVerdict = currentExitCode();
+          const stderrLines: string[] = [];
+          const origErr = process.stderr.write.bind(process.stderr);
+          process.stderr.write = ((chunk: unknown) => { stderrLines.push(String(chunk)); return true; }) as any;
+          try {
+            setCliExitVerdict(0);
+            await runEmbedCli(engine, ['--stale', '--source', 'mm-ocr-src'], {
+              SELECTED_CONFIG_BY_ENGINE: selectedMap,
+              completeStartup: async () => { startupCalled = true; },
+            } as any);
+            expect(currentExitCode()).toBe(3);
+            expect(startupCalled).toBe(false);
+            const plan = await planEmbedBackfill(engine, { sourceId: 'mm-ocr-src' });
+            expect(plan.paid).toBe(true);
+            expect(plan.work).toContain('OCR images');
+            expect(plan.est_usd).not.toBeNull();
+            expect(plan.est_usd!).toBeGreaterThan(0);
+
+            // Queued text-only --background on Postgres sets noImages: true so text-only queued jobs do not quote image sweep
+            const pgCaps = new Set([...engine.capabilities].filter(c => c !== 'single_owner'));
+            const pgLike = Object.create(engine, { kind: { value: 'postgres' }, capabilities: { value: pgCaps } });
+            const pgPlan = await planEmbedBackfill(pgLike, { sourceId: 'mm-ocr-src', noImages: true });
+            expect(pgPlan.imagePlan).toBeUndefined();
+            // Exercise authorizeEmbed via runEmbedCli --stale --background --dry-run on Postgres-capability engine
+            const pgSelected = new WeakMap<any, any>([[pgLike, selectedMap.get(engine)]]);
+            setCliExitVerdict(0);
+            await runEmbedCli(pgLike, ['--stale', '--source', 'mm-ocr-src', '--background', '--dry-run', '--json'], {
+              SELECTED_CONFIG_BY_ENGINE: pgSelected,
+              completeStartup: async () => {},
+            } as any);
+            expect(currentExitCode()).toBe(0);
+          } finally {
+            process.stderr.write = origErr;
+            setCliExitVerdict(prevVerdict ?? 0);
+          }
+        },
+      );
+    } finally {
+      await engine.unsetConfig('embedding_multimodal');
+      await engine.unsetConfig('embedding_image_ocr');
+      await engine.unsetConfig('embedding_image_ocr_model');
+      rmSync(tmpImgDir, { recursive: true, force: true });
+    }
+
+    // 3. Real @ai-sdk/anthropic nested providerMetadata.anthropic.usage.cache_creation AND usage.raw.cache_creation
+    const sdkNested = sdkInvocationUsage({
+      usage: { inputTokens: 15_000, outputTokens: 200 },
+      providerMetadata: {
+        anthropic: {
+          usage: {
+            input_tokens: 5_000,
+            output_tokens: 200,
+            cache_read_input_tokens: 2_000,
+            cache_creation_input_tokens: 8_000,
+            cache_creation: { ephemeral_5m_input_tokens: 3_000, ephemeral_1h_input_tokens: 5_000 },
+          },
+        },
+      },
+    });
+    expect(sdkNested).toEqual({
+      inputTokens: 5_000,
+      outputTokens: 200,
+      cacheReadTokens: 2_000,
+      cacheWriteTokens: 8_000,
+      cacheWrite5mTokens: 3_000,
+      cacheWrite1hTokens: 5_000,
+    });
+    const rawNested = normalizeChatSdkUsage({
+      inputTokens: 12_000,
+      outputTokens: 100,
+      raw: {
+        cache_read_input_tokens: 1_000,
+        cache_creation_input_tokens: 6_000,
+        cache_creation: { ephemeral_5m_input_tokens: 2_000, ephemeral_1h_input_tokens: 4_000 },
+      },
+    });
+    expect(rawNested.hasExplicitCacheWriteSplit).toBe(true);
+    expect(rawNested.uncachedInputTokens).toBe(5_000);
+    expect(rawNested.cacheWrite5mTokens).toBe(2_000);
+    expect(rawNested.cacheWrite1hTokens).toBe(4_000);
+
+    // 4. Delegate cap parser rejects conflicting caps and 'off', accepts matching duplicates
+    expect(() => parseReindexCodeDelegateArgs(['--max-usd', '1', '--max-cost', '5'])).toThrow(/conflicts/);
+    expect(() => parseReindexCodeDelegateArgs(['--max-usd', 'off'])).toThrow(/positive numeric cost cap/);
+    expect(parseReindexCodeDelegateArgs(['--max-usd', '2', '--max-cost-usd', '2']).maxCostUsd).toBe(2);
+    expect(parseReindexCodeDelegateArgs(['--max-cost-usd=0.005']).maxCostUsd).toBe(0.005);
   });
 });

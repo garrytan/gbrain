@@ -28,14 +28,20 @@ export function normalizeChatSdkUsage(usage: unknown, providerMetadata?: unknown
   const u = (usage ?? {}) as Record<string, any>;
   const a = (providerMetadata as Record<string, any> | undefined)?.anthropic ?? {};
   const d = u.inputTokenDetails;
-  const split = a.cacheCreation ?? a.cache_creation ?? u.cache_creation ?? {};
+  const split = a.cacheCreation ?? a.cache_creation ?? a.usage?.cache_creation ?? a.usage?.cacheCreation
+    ?? u.cache_creation ?? u.raw?.cache_creation ?? u.raw?.cacheCreation ?? {};
+  const cacheWrite5m = firstCount(split.ephemeral_5m_input_tokens, split.ephemeral5mInputTokens);
+  const cacheWrite1h = firstCount(split.ephemeral_1h_input_tokens, split.ephemeral1hInputTokens);
+  const hasExplicitCacheWriteSplit = cacheWrite5m !== undefined || cacheWrite1h !== undefined;
   const cacheReadTokens = firstCount(d?.cacheReadTokens, a.cacheReadInputTokens, a.cache_read_input_tokens,
-    u.cache_read_tokens, u.cache_read_input_tokens, u.cachedInputTokens, u.prompt_tokens_details?.cached_tokens) ?? 0;
+    a.usage?.cache_read_input_tokens, u.cache_read_tokens, u.cache_read_input_tokens, u.raw?.cache_read_input_tokens,
+    u.cachedInputTokens, u.prompt_tokens_details?.cached_tokens) ?? 0;
   const write = writes({
     cacheWriteTokens: firstCount(d?.cacheWriteTokens, a.cacheCreationInputTokens, a.cache_creation_input_tokens,
-      u.cache_creation_tokens, u.cache_write_tokens, u.cache_creation_input_tokens),
-    cacheWrite5mTokens: firstCount(split.ephemeral_5m_input_tokens, split.ephemeral5mInputTokens),
-    cacheWrite1hTokens: firstCount(split.ephemeral_1h_input_tokens, split.ephemeral1hInputTokens),
+      a.usage?.cache_creation_input_tokens, u.cache_creation_tokens, u.cache_write_tokens, u.cache_creation_input_tokens,
+      u.raw?.cache_creation_input_tokens),
+    cacheWrite5mTokens: cacheWrite5m,
+    cacheWrite1hTokens: cacheWrite1h,
     cacheWriteTtl: defaultCacheWriteTtl,
   });
   const cached = cacheReadTokens + write.cacheWriteTokens;
@@ -48,6 +54,7 @@ export function normalizeChatSdkUsage(usage: unknown, providerMetadata?: unknown
   return {
     totalInputTokens: total, uncachedInputTokens: uncached ?? 0, outputTokens: output ?? 0,
     cacheReadTokens, ...write, cacheWriteTtl: defaultCacheWriteTtl,
+    hasExplicitCacheWriteSplit,
     unknownUsage: uncached === undefined || output === undefined,
   };
 }

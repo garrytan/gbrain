@@ -10,6 +10,7 @@ import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { DEFAULT_PAID_CAP_USD } from '../core/consent.ts';
 import { consentGate } from '../core/consent-cli.ts';
+import { CapFlagError, mergeCapFlag, parseCapFlag, type CapFlag } from '../core/budget/cap-flag.ts';
 import { formatUsdAmount } from '../core/budget/format-usd.ts';
 import type { ReindexCodeOpts, ReindexCodeResult } from './reindex-code.ts';
 
@@ -18,6 +19,7 @@ const invalid = (message: string, suggestion: string) => opError('invalid_params
 
 export function parseReindexCodeDelegateArgs(args: string[]): ReindexCodeOpts {
   const options: ReindexCodeOpts = {};
+  let cap: CapFlag | undefined;
   const booleans = { '--force': 'force', '--no-embed': 'noEmbed', '--dry-run': 'dryRun', '--yes': 'yes', '-y': 'yes', '--json': 'json' } as const;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -35,8 +37,15 @@ export function parseReindexCodeDelegateArgs(args: string[]): ReindexCodeOpts {
       if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 64) throw invalid('workers must be an integer from 1 to 64.', `Pass ${flag} as a whole number from 1 to 64, e.g. ${flag} 4.`);
       options.workers = Number(value);
     } else {
-      if (!Number.isFinite(Number(value)) || Number(value) <= 0) throw invalid('Owner-delegated reindex requires a positive numeric cost cap.', `Pass ${flag} as a positive dollar amount, e.g. ${flag} 2, or use --no-embed for the free text-only rebuild.`);
-      options.maxCostUsd = Number(value);
+      try {
+        const parsed = parseCapFlag(flag!, value);
+        if (parsed.usd === null) throw new CapFlagError('Owner-delegated reindex requires a positive numeric cost cap.');
+        cap = mergeCapFlag(cap, parsed);
+        options.maxCostUsd = cap.usd!;
+      } catch (err) {
+        if (!(err instanceof CapFlagError)) throw err;
+        throw invalid(err.message, `Pass ${flag} as a positive dollar amount, e.g. ${flag} 2, or use --no-embed for the free text-only rebuild.`);
+      }
     }
   }
   return options;
@@ -61,7 +70,14 @@ export async function maybeDelegateReindexCode(hostConfig: GBrainConfig | null, 
         argv: ['gbrain', 'reindex-code', ...args.filter(a => a !== '--yes' && a !== '-y')],
         preview_argv: ['gbrain', 'reindex-code', ...args.filter(a => a !== '--yes' && a !== '-y' && a !== '--json'), '--dry-run', '--json'],
         est_usd: null,
-        args,
+        args: [
+          ...args.filter((a, i) => {
+            if (/^(--max-usd|--max-cost|--max-cost-usd)(?:=|$)/.test(a)) return false;
+            const prev = args[i - 1];
+            return prev !== '--max-usd' && prev !== '--max-cost' && prev !== '--max-cost-usd';
+          }),
+          ...(options.maxCostUsd !== undefined ? ['--max-usd', String(options.maxCostUsd)] : []),
+        ],
       }, { json: options.json === true });
       if (!auth) return true;
       options.yes = true;

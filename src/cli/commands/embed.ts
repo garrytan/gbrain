@@ -6,6 +6,7 @@
  */
 import { formatUsdAmount } from '../../core/budget/format-usd.ts';
 import { writeCliError } from '../cli-error.ts';
+import { mergeDbPlaneConfig } from '../db-plane-config.ts';
 import { type EmbedBackfillPlan } from '../../core/embed-consent.ts';
 import { jsonRequested, setCliExitVerdict, writeStdoutFinal } from '../../core/cli-force-exit.ts';
 import { getCliOptions, lastBackgroundJob } from '../../core/cli-options.ts';
@@ -25,6 +26,9 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
     (await import('../../commands/embed-slug-args.ts')).embedSlugTarget(args);
   }
   // A4: an explicit backfill is paid work; consent first, on the probe-only engine (startup: 'observational').
+  // Hydrate read-only DB-plane config (models + multimodal/OCR flags) before quoting so consent and execution see identical settings without running migrations.
+  const selected = SELECTED_CONFIG_BY_ENGINE.get(engine);
+  if (selected) await mergeDbPlaneConfig(engine, selected, new WeakMap());
   const consent = await authorizeEmbed(engine, args);
   if (!consent) return;
   await ctx.completeStartup?.(engine);
@@ -70,10 +74,11 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
   const estimable = opts.includes('--stale') || opts.includes('--all');
   const argv = ['gbrain', 'embed', ...args.filter(a => a !== '--yes')];
   try {
+    const queuedTextOnly = opts.includes('--background') && engine.capabilities.has('minion_queue') && !engine.capabilities.has('single_owner');
     const scope = {
       all: opts.includes('--all'), sourceId: sourceAt >= 0 ? opts[sourceAt + 1] : undefined,
       unestimated: !estimable || opts.includes('--slugs') || opts.includes('--facts'),
-      images: opts.includes('--images'), noImages: opts.includes('--no-images'),
+      images: opts.includes('--images'), noImages: opts.includes('--no-images') || queuedTextOnly,
     };
     const plan = await planEmbedBackfill(engine, scope);
     if (opts.includes('--dry-run')) {

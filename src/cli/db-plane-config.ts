@@ -4,13 +4,14 @@
  * re-stamp, which each read the whole config table.
  */
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
+import { AIConfigError } from '../core/ai/errors.ts';
 import { configureGateway, reconfigureGatewayWithEngine } from '../core/ai/gateway.ts';
 import { loadConfigWithEngine, type GBrainConfig } from '../core/config.ts';
 import { keepCommandStartupConfig, requestConfigRows, withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { seedWriteSwitchSnapshot } from '../core/persistence/switches.ts';
 import type { BrainEngine } from '../core/engine.ts';
 
-export async function mergeDbPlaneConfig(engine: BrainEngine, config: GBrainConfig, MERGED_CONFIG_BY_ENGINE: WeakMap<BrainEngine, GBrainConfig>): Promise<void> {
+export async function mergeDbPlaneConfig(engine: BrainEngine, config: GBrainConfig, MERGED_CONFIG_BY_ENGINE: WeakMap<BrainEngine, GBrainConfig>, opts: { allowInvalidModels?: boolean } = {}): Promise<void> {
   // v0.27.1 (F3 fix): re-merge DB-plane config now that the engine is up.
   // Flags like `embedding_multimodal` are user-mutable via `gbrain config set`
   // (DB plane) and need to flow into the gateway after connect. Schema-sizing
@@ -57,7 +58,8 @@ export async function mergeDbPlaneConfig(engine: BrainEngine, config: GBrainConf
       const rows = await requestConfigRows(engine);
       if (rows) { keepCommandStartupConfig(engine, rows); seedWriteSwitchSnapshot(engine, rows); }
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof AIConfigError && !opts.allowInvalidModels) throw err;
     // Non-fatal. Pre-v39 brains may not have a usable config table yet.
   }
 }

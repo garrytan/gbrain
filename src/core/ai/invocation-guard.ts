@@ -191,10 +191,9 @@ export function sdkInvocationUsage(result: unknown): AIInvocationUsage | null {
     outputTokens: u.outputTokens ?? u.output_tokens ?? u.completion_tokens ?? 0,
   }, r.providerMetadata);
   if (normalized.unknownUsage) return null;
-  const { uncachedInputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite5mTokens, cacheWrite1hTokens } = normalized;
+  const { uncachedInputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite5mTokens, cacheWrite1hTokens, hasExplicitCacheWriteSplit } = normalized;
   return { inputTokens: uncachedInputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
-    ...(u.cache_creation || r.providerMetadata?.anthropic?.cacheCreation || r.providerMetadata?.anthropic?.cache_creation
-      ? { cacheWrite5mTokens, cacheWrite1hTokens } : {}) };
+    ...(hasExplicitCacheWriteSplit ? { cacheWrite5mTokens, cacheWrite1hTokens } : {}) };
 }
 
 export async function responseInvocationUsage(response: Response): Promise<AIInvocationUsage | null> {
