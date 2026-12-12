@@ -721,8 +721,8 @@ async function runPipelineWithBody(
   if (!ctx.validFrom && input.observationDate) ctx = { ...ctx, validFrom: new Date(`${input.observationDate.date}T00:00:00.000Z`) };
   const { getCurrentBudgetTracker, withBudgetTracker } = await import('../ai/gateway.ts');
   if (!getCurrentBudgetTracker()) {
-    const { BudgetTracker } = await import('../budget/budget-tracker.ts');
-    const fallback = new BudgetTracker({ label: `facts:${ctx.source}` });
+    const { createBudgetTracker } = await import('../budget/budget-tracker.ts');
+    const fallback = await createBudgetTracker(ctx.engine, { label: `facts:${ctx.source}` });
     return withBudgetTracker(fallback, () => runPipelineBodyInner(input, ctx, abortSignal));
   }
   return runPipelineBodyInner(input, ctx, abortSignal);

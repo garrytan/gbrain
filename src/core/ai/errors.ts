@@ -1,3 +1,4 @@
+import { splitProviderModelId } from '../model-id.ts';
 /**
  * AI service error hierarchy. Three classes mapping to caller decisions:
  *
@@ -113,8 +114,8 @@ const KNOWN_MODEL_RENAMES: Readonly<Record<string, string>> = {
  * (`model-not-found-hint.ts`), appended when the caller knows it.
  */
 export function modelNotFoundFix(context: string | undefined, routeHint = ''): string {
-  const model = context?.match(/\(([^()\s]+:[^()\s]+)\)\s*$/)?.[1];
-  const provider = model?.slice(0, model.indexOf(':'));
+  const model = context?.match(/\(([^()\s:/]+[:/][^()\s]+)\)\s*$/)?.[1];
+  const provider = splitProviderModelId(model).provider;
   const rename = model ? KNOWN_MODEL_RENAMES[model] : undefined;
   return `Check the model id: ${model ? `the ${provider} provider does not serve ${model}` : 'the provider does not serve this model'}, or this key has no access to it. ` +
     'Run `gbrain models` to see the configured model routes, then set a model the provider lists.' +

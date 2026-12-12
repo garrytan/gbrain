@@ -8,7 +8,6 @@
 # Counts only fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows.
 src/cli/commands/doctor.ts#runLocalDoctor	catch_empty	1
 src/cli/commands/notability-eval.ts#run	catch_empty	1
-src/cli/db-plane-config.ts#mergeDbPlaneConfig	catch_empty	1
 src/cli/enforced-member.ts#enforcedAccess	capability_refusal_swallowed	1
 src/cli/enforced-member.ts#enforcedAccess	catch_empty	1
 src/cli/enforced-member.ts#ownEnforcedReceipt	catch_empty	1
@@ -983,8 +982,7 @@ src/core/eligibility/stamp.ts#stampRowTrust	catch_empty	1
 src/core/embed-backfill-submit.ts#keylessEmbedBackfill	promise_catch_empty	1
 src/core/embed-concurrency.ts#resolveStaleEmbedConcurrency	catch_empty	1
 src/core/embed-consent.ts#embeddingProviderIsFree	catch_empty	1
-src/core/embed-consent.ts#estimateEmbedBackfillUsd	capability_refusal_swallowed	1
-src/core/embed-consent.ts#estimateEmbedBackfillUsd	catch_empty	1
+
 src/core/embed-facts.ts#embedStaleFacts	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/embed-stale-images.ts#embedStaleImages	promise_catch_empty	1
 src/core/embed-stale.ts#embedStalePages	capability_refusal_swallowed	1
@@ -1233,9 +1231,9 @@ src/core/minions/detached-stderr.ts#openDetachedStderrSink	catch_empty	1
 src/core/minions/global-maintenance-stall.ts#readGlobalMaintenanceVerdict	catch_empty	1
 src/core/minions/handlers/autopilot-global-maintenance.ts#readGlobalMaintenanceProgress	catch_empty	1
 src/core/minions/handlers/embed-backfill.ts#currentBackfillEmbeddingModel	catch_empty	1
-src/core/minions/handlers/embed-backfill.ts#makeEmbedBackfillHandler>embedBackfillHandler	capability_refusal_swallowed	2
-src/core/minions/handlers/embed-backfill.ts#makeEmbedBackfillHandler>embedBackfillHandler	catch_empty	1
-src/core/minions/handlers/embed-backfill.ts#makeEmbedBackfillHandler>embedBackfillHandler	promise_catch_empty	1	fixed on rust-engine/doctor-checks-2 e6a66e9306, not on master
+src/core/minions/handlers/embed-backfill.ts#makeEmbedBackfillHandler>embedBackfillHandler>drain	capability_refusal_swallowed	2
+src/core/minions/handlers/embed-backfill.ts#makeEmbedBackfillHandler>embedBackfillHandler>drain	catch_empty	1
+src/core/minions/handlers/embed-backfill.ts#makeEmbedBackfillHandler>embedBackfillHandler>drain	promise_catch_empty	1	fixed on rust-engine/doctor-checks-2 e6a66e9306, not on master
 src/core/minions/handlers/subagent-oneshot.ts#runSubagentOneshot	capability_refusal_swallowed	1
 src/core/minions/handlers/subagent-persistence.ts#finalizeWriteAccounting	capability_refusal_swallowed	1
 src/core/minions/handlers/subagent.ts#makeSubagentHandler>subagentHandlerInner	promise_catch_empty	3
