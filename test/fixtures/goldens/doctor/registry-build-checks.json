@@ -930,6 +930,10 @@
         "name": "unattended_maintenance"
       },
       {
+        "category": "ops",
+        "name": "brain_audience"
+      },
+      {
         "category": "brain",
         "name": "transcript_archive_freshness"
       },

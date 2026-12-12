@@ -6,7 +6,7 @@
  * Proposals are never pruned by receipt retention.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { AUDIT_ROW_SOURCES } from '../../facts/audit-sources.ts';
+import { AUDIT_ROW_SOURCES, CONVERSATION_FACTS_SOURCE_PREFIX } from '../../facts/audit-sources.ts';
 import { CONFLICT_NEIGHBOURS, DEFAULT_S9_CONFLICT_BAND, type S9ConflictBand } from './conflict.ts';
 import { PROPOSAL_STATUSES } from '../../engine-sql/decide-proposals.ts';
 import type { NewProposal, ProposalListing, ProposalRow, ProposalStatus } from '../../engine-sql/decide-proposals.ts';
@@ -87,6 +87,7 @@ export interface ConflictCandidateRow {
   expired_at: Date | string | null;
   valid_until: Date | string | null;
   source_markdown_slug: string | null;
+  source: string | null;
   valid_from: Date | string | null;
   created_at: Date | string;
   similarity: number;
@@ -96,8 +97,9 @@ export interface ConflictCandidateRow {
  * The swept fact's nearest neighbours with every eligibility filter applied
  * BEFORE the limit (so the fact itself and ineligible rows never take a slot):
  * the decideSingleFact guards (same source, entity and visibility, active and
- * not expired, candidate source_markdown_slug unset or equal to the fact's
- * entity), a matching embedding, and no audit rows.
+ * not expired, candidate source_markdown_slug unset, equal to the fact's
+ * entity, or a conversation-derived row (#10895)), a matching embedding, and
+ * no audit rows.
  */
 export async function conflictNeighbours(
   engine: BrainEngine,
@@ -107,13 +109,13 @@ export async function conflictNeighbours(
 ): Promise<ConflictCandidateRow[]> {
   const rows = await engine.executeRaw<ConflictCandidateRow>(
     `SELECT c.id, c.source_id, c.entity_slug, c.fact, c.visibility, c.expired_at, c.valid_until, c.source_markdown_slug,
-            c.valid_from, c.created_at, (1 - (c.embedding <=> n.embedding))::float8 AS similarity
+            c.source, c.valid_from, c.created_at, (1 - (c.embedding <=> n.embedding))::float8 AS similarity
        FROM facts n JOIN facts c
          ON c.source_id = n.source_id AND c.entity_slug = n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
       WHERE n.id = $1 AND n.source_id = $3
         AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
         AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model AND c.embedded_text_hash = md5(c.fact)
-        AND (c.source_markdown_slug IS NULL OR c.source_markdown_slug = n.entity_slug)
+        AND (c.source_markdown_slug IS NULL OR c.source_markdown_slug = n.entity_slug OR c.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%')
         AND c.source <> ALL($2::text[])
         AND (1 - (c.embedding <=> n.embedding))::float8 >= $5::float8
         AND ($6::float8 IS NULL OR (1 - (c.embedding <=> n.embedding))::float8 < $6::float8)

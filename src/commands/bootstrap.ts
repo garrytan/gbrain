@@ -32,13 +32,14 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 import { VERSION } from '../version.ts';
-import { loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
+import { configPath, loadConfig, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { resolveGbrainHome } from '../core/gbrain-home.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { realpathOrResolve } from '../core/path-confine.ts';
 import { loadQuestionBank } from '../core/bootstrap/assets.ts';
+import { isAutoStampedAudience, writeExplicitFileAudience } from '../core/facts/writeback-audience.ts';
 import {
   initState,
   setAnswer,
@@ -599,31 +600,24 @@ function consentAnswer(ws: string, key: string): string | undefined {
   return bank.questions[key]?.default;
 }
 
-/**
- * WP8: map the interview's SURFACE_MULTIUSER consent answer onto the
- * machine-local `brain.audience` declaration (file mirror — engine-free by
- * bootstrap's contract; the audience classifier reads it as a declaration
- * fallback and the harness advisory gates on it). 'shared' → declare
- * shared; the 'single-principal' default declares nothing (personal is the
- * classifier's own default posture, and staying silent keeps a later
- * explicit `gbrain config set brain.audience` the stronger signal).
- * SET-IF-UNSET only; never throws (bootstrap must not die on a config
- * write). Exported for tests.
- */
+/** WP8 / #11372: map an explicit SURFACE_MULTIUSER interview answer onto file-plane brain.audience (set-if-unset). */
 export function applyDeclaredAudienceFromInterview(ws: string): void {
   try {
-    const answer = (consentAnswer(ws, 'SURFACE_MULTIUSER') ?? '').trim().toLowerCase();
-    if (answer !== 'shared') return;
-    const cfg = (loadConfigFileOnly() ?? { engine: 'pglite' }) as GBrainConfig;
-    if (cfg.brain?.audience) return; // explicit declaration wins — never overwrite
-    cfg.brain = { ...(cfg.brain ?? {}), audience: 'shared' };
+    const read = readInterviewState(ws);
+    const recorded = read.ok ? read.state.answers['SURFACE_MULTIUSER'] : undefined;
+    const answer = recorded && recorded.skipped !== true && typeof recorded.value === 'string' ? recorded.value.trim().toLowerCase() : '';
+    const audience = answer === 'shared' ? 'shared' : answer === 'single-principal' ? 'personal' : null;
+    if (!audience) return;
+    const loaded = loadConfigFileOnly();
+    if (!loaded && existsSync(configPath())) return;
+    const cfg = (loaded ?? { engine: 'pglite' }) as GBrainConfig;
+    if (cfg.brain?.audience && !(audience === 'shared' && isAutoStampedAudience(cfg))) return;
+    writeExplicitFileAudience(cfg, audience);
     saveConfig(cfg);
-    console.log(
-      'brain.audience=shared declared (from the interview) — ambient-writeback consent nudges will not fire on this brain.',
-    );
-  } catch {
-    /* declaration is advisory — never blocks the wire phase */
-  }
+    console.log(audience === 'shared'
+      ? 'brain.audience=shared declared (from the interview) — ambient-writeback consent nudges will not fire on this brain.'
+      : 'brain.audience=personal declared (from the interview) — solo default-on conversation archiving will not flip off from client count heuristics.');
+  } catch { /* declaration is advisory — never blocks the wire phase */ }
 }
 
 /** Post-render machine receipt [CX2-1/CX2-12]; preserves an existing same-
