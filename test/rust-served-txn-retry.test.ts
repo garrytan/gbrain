@@ -16,6 +16,9 @@
  *    against a fake that never conflicts.
  * 4. Seam: a fake engine whose `transaction` behaves as the optimistic engine does on a lost commit (it runs the
  *    callback again and commits only the last run's writes), on a real owner server and loopback listener.
+ * 6. Also protects: a rollback the server answers with a lost commit (the doomed transaction kept nothing, so its
+ *    outcome is known) is not a rollback failure: a doomed call still runs the client callback again (found by the
+ *    served set, repair-history-kinds under wait-die, after the rollback-failure fix below).
  * 5. Also protects: a rollback the server's store cannot finish ends the client's transaction call (top level or nested)
  *    with that failure, the callback's own error as its `cause`, as in process (rust-transaction-rollback-failure.test.ts);
  *    the client dropped it (`.catch(() => undefined)`), so its caller read the store as rolled back.
@@ -49,6 +52,8 @@ const started: Array<{ age: number; keys: string[] }> = [];
 let nextAge = 0;
 /** True: a rollback the fake runs after its callback failed fails too (the store could not write its ids forward). */
 let rollbackFails = false;
+/** True: after a failed callback the fake's transaction ends as a lost commit (nothing kept), as the brain server answers a doomed one. */
+let rollbackLostCommit = false;
 /** Writes the fake took outside any transaction (a call on the engine itself, not on the transaction handle). */
 const outside: string[] = [];
 
@@ -71,6 +76,7 @@ const fake = {
       } };
       const value = await fn(tx).catch((error: unknown) => {
         if (rollbackFails) throw Object.assign(new Error('the ids could not be written forward'), { code: 'store_io' });
+        if (rollbackLostCommit) throw Object.assign(new Error('The transaction lost its commit to another writer, so nothing it wrote was kept.'), { code: 'revision_conflict', reason: 'transaction_conflict' });
         throw error;
       });
       if (losses > 0) { losses--; rerun.keys.add(`6d2a${String(started.length).padStart(2, '0')}`); if (attempt > 8) throw Object.assign(new Error('contention'), { code: 'revision_conflict' }); continue; }
@@ -99,7 +105,7 @@ afterAll(async () => {
 });
 
 const undo: Array<() => void> = [];
-afterEach(() => { for (const u of undo.splice(0)) u(); rollbackFails = false; losses = 0; doomed = 0; committed.length = 0; outside.length = 0; started.length = 0; });
+afterEach(() => { for (const u of undo.splice(0)) u(); rollbackFails = false; rollbackLostCommit = false; losses = 0; doomed = 0; committed.length = 0; outside.length = 0; started.length = 0; });
 
 async function servedEngine(): Promise<BrainEngine> {
   const engine = { kind: 'rust', capabilities: new Set<string>() };
@@ -226,5 +232,16 @@ describe('a rollback the server cannot finish', () => {
     const error = await failure(() => engine.transaction(async () => { throw thrown; }));
     expect(error.message).toBe('the callback failed');
     expect(error.code).toBe('invalid_argument');
+  });
+});
+
+describe('a rollback the server answers with a lost commit', () => {
+  test('is not a rollback failure: a doomed call still runs the client callback again and commits once', async () => {
+    const engine = await servedEngine();
+    doomed = 1;
+    rollbackLostCommit = true;
+    let runs = 0;
+    const value = await engine.transaction(async tx => { runs++; await tx.putPage(`notes/lost-${runs}`, {} as never); return runs; });
+    expect({ runs, value, committed }).toEqual({ runs: 2, value: 2, committed: ['notes/lost-2'] });
   });
 });
