@@ -69,13 +69,10 @@ function fetchModelsReturning(ids: string[]): typeof fetch {
 describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
   let tmpDir: string;
   let homeDir: string;
-  let savedHome: string | undefined;
 
   beforeEach(() => {
     tmpDir = mkdtempSync(join(tmpdir(), 'gbrain-gst6499-'));
     homeDir = emptyHome();
-    savedHome = process.env.GBRAIN_HOME;
-    process.env.GBRAIN_HOME = homeDir;
     _resetOpenAILatestForTests();
     _resetBudgetMeterWarningsForTest();
     _resetBudgetTrackerWarningsForTest();
@@ -85,13 +82,12 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
     __setChatTransportForTests(null);
     resetGateway();
     _resetOpenAILatestForTests();
-    if (savedHome === undefined) delete process.env.GBRAIN_HOME;
-    else process.env.GBRAIN_HOME = savedHome;
     rmSync(homeDir, { recursive: true, force: true });
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  test('fresh three-provider config (Google, Anthropic, OpenAI) substitutes openai:gpt-6.3-astra instead of Sol', () => {
+  test('fresh three-provider config (Google, Anthropic, OpenAI) substitutes openai:gpt-6.3-astra instead of Sol', async () => {
+    await withEnv({ GBRAIN_HOME: homeDir }, () => {
     for (const chatModel of [undefined, 'anthropic:claude-sonnet-5-5', 'google:gemini-3.5-flash-lite'] as const) {
       configureGateway({
         chat_model: chatModel,
@@ -109,9 +105,11 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
           'using available provider model openai:gpt-6.3-astra instead (#4636).\n',
       ]);
     }
+    });
   });
 
-  test('multi-provider OpenAI+Anthropic, Google+OpenAI, and Google+OpenAI+DeepSeek substitute openai:gpt-6.3-astra', () => {
+  test('multi-provider OpenAI+Anthropic, Google+OpenAI, and Google+OpenAI+DeepSeek substitute openai:gpt-6.3-astra', async () => {
+    await withEnv({ GBRAIN_HOME: homeDir }, () => {
     configureGateway({
       chat_model: 'anthropic:claude-sonnet-5-5',
       env: { OPENAI_API_KEY: 'stub-key', ANTHROPIC_API_KEY: 'stub-key' },
@@ -145,6 +143,7 @@ describe('GST-6499 — OpenAI frontier judge selection (GPT-6.3 Astra)', () => {
       'openai:gpt-6.3-astra',
       'deepseek:deepseek-v4-pro',
     ]);
+    });
   });
 
   test('unpinned Google+OpenAI+DeepSeek after reconfigureGatewayWithEngine prefers Astra over implicit tier_default Sol', async () => {
