@@ -513,7 +513,7 @@ impl Store {
 
     /// `listUnfencedFactRows({ sourceId? })`: the active rows with no fence position and no ontology
     /// dimension of one source or every source, by source, then entity (no entity last), then id,
-    /// with whether the entity has a live page of the source.
+    /// with each row's trust tier, whether an activation flag receipt suppresses it, and whether the entity has a live page of the source.
     pub fn list_unfenced_fact_rows(&self, q: &UnfencedQuery) -> Result<Vec<Value>> {
         const OP: &str = "listUnfencedFactRows";
         let read = self.read()?;
@@ -548,6 +548,16 @@ impl Store {
             row.insert("entity_slug".into(), json!(r.entity_slug));
             row.insert("fact".into(), json!(r.fact));
             fence_columns(&mut row, r);
+            row.insert("trust_tier".into(), json!(r.tier().as_str()));
+            row.insert(
+                "flagged".into(),
+                json!(crate::trust::activation_suppressed(
+                    &*read,
+                    "facts",
+                    r.id,
+                    r.tier()
+                )?),
+            );
             row.insert("page_exists".into(), json!(page_exists));
             out.push(Value::Object(row));
         }

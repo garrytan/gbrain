@@ -50,6 +50,8 @@ describe('per-session hot-memory cache stays bounded under remote session ids', 
     __resetHotMemoryCacheForTests();
     const engine = {
       executeRaw: async () => [{ n: 0, at: null, generation: '0' }],
+      readFactCacheWatermark: async () => ({ n: 0, at: null, rules: null }),
+      readTrustGeneration: async () => '0',
       listFactsBySession: async () => [],
       listFactsSince: async () => [],
     };

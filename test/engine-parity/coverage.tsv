@@ -8,8 +8,9 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1054/1294
+# covered: 1095/1335
 # part7b_71a_conversation: 29/29
+# part7b_72: 41/41
 # part7b_74_a1: 12/12
 # part7b_74_a2: 11/11
 # part7b_74_b: 12/12
@@ -301,6 +302,47 @@ factRelinkAttemptsTableExists	part7b_71a_conversation	yes	1	no	yes	yes	serves
 upsertFactRelinkAttempt	part7b_71a_conversation	yes	2	no	yes	yes	serves
 listFactRelinkOutcomes	part7b_71a_conversation	yes	1	no	yes	yes	serves
 deleteFactRelinkMemos	part7b_71a_conversation	yes	1	no	yes	yes	serves
+countRelinkCandidates	part7b_72	yes	1	no	yes	yes	serves
+countSegmentedFencePages	part7b_72	yes	1	no	yes	yes	serves
+countSegmentedVersionsOfPage	part7b_72	yes	1	no	yes	yes	serves
+countUnfencedFactGroups	part7b_72	yes	1	no	yes	yes	serves
+hasActiveFactText	part7b_72	yes	1	no	yes	yes	serves
+hasBodylessPageVersion	part7b_72	yes	1	no	yes	yes	serves
+hasTakeClaim	part7b_72	yes	2	no	yes	yes	serves
+listCaptureDuplicateCandidates	part7b_72	yes	2	no	yes	yes	serves
+listFactsFromQuotedPages	part7b_72	yes	2	no	yes	yes	serves
+listFenceFactRowNums	part7b_72	yes	1	no	yes	yes	serves
+listFenceRowClaims	part7b_72	yes	1	no	yes	yes	serves
+listFenceVersionBodies	part7b_72	yes	1	no	yes	yes	serves
+listHeldFenceFactRows	part7b_72	yes	1	no	yes	yes	serves
+listHeldHomeRows	part7b_72	yes	1	no	yes	yes	serves
+listInlineVersionTexts	part7b_72	yes	2	no	yes	yes	serves
+listLiveEntityPages	part7b_72	yes	2	no	yes	yes	serves
+listLivePersonTitles	part7b_72	yes	1	no	yes	yes	serves
+listOrphanedFenceHoldRows	part7b_72	yes	1	no	yes	yes	serves
+listOrphanedFenceRows	part7b_72	yes	1	no	yes	yes	serves
+listPageAliasNames	part7b_72	yes	1	no	yes	yes	serves
+listPageStates	part7b_72	yes	1	no	yes	yes	serves
+listRecordedFenceItemKeys	part7b_72	yes	1	no	yes	yes	serves
+listRelinkCandidateRows	part7b_72	yes	2	no	yes	yes	serves
+listRetiredFenceItems	part7b_72	yes	2	no	yes	yes	serves
+listTakeRowNums	part7b_72	yes	2	no	yes	yes	serves
+listUnfencedFactRows	part7b_72	yes	2	no	yes	yes	serves
+readFactCacheWatermark	part7b_72	yes	1	no	yes	yes	serves
+readFactEntitySlugById	part7b_72	yes	2	no	yes	yes	serves
+readPageKind	part7b_72	yes	1	no	yes	yes	serves
+readPageVersion	part7b_72	yes	1	no	yes	yes	serves
+readProposalTargetRevision	part7b_72	yes	1	no	yes	yes	serves
+readFactTrustTier	part7b_72	yes	2	no	yes	yes	serves
+readFenceHoldFiles	part7b_72	yes	1	no	yes	yes	serves
+readFenceOriginGone	part7b_72	yes	1	no	yes	yes	serves
+readLiveFactRowTier	part7b_72	yes	2	no	yes	yes	serves
+readReviewAcceptedMark	part7b_72	yes	1	no	yes	yes	serves
+readRowTrustTier	part7b_72	yes	3	no	yes	yes	serves
+readSupersessionReplacement	part7b_72	yes	1	no	yes	yes	serves
+readTakeRowTierByClaim	part7b_72	yes	3	no	yes	yes	serves
+readTrustGeneration	part7b_72	yes	2	no	yes	yes	serves
+readWithdrawalAnchor	part7b_72	yes	1	no	yes	yes	serves
 listSessionFactsForClassification	part7b_74_a1	yes	1	no	yes	yes	serves
 listSessionFactTwins	part7b_74_a1	yes	1	no	yes	yes	serves
 listAgentSessionTakeCandidates	part7b_74_a1	yes	1	no	yes	yes	serves
@@ -693,7 +735,7 @@ readTopologyChangeDigest	topology_receipts_direct	yes	2	no	yes	yes	serves
 insertTopologyChange	topology_receipts_direct	yes	3	no	yes	yes	serves
 readBeliefTombstones	belief_tombstones_direct	yes	1	no	yes	yes	serves
 readLegacyClaimFingerprints	belief_tombstones_direct	yes	1	no	yes	yes	refuses:belief_ledger
-readLatestVersionId	version_purge_reads_direct	yes	1	no	yes	yes	serves
+readLatestVersionId	version_purge_reads_direct	yes	2	no	yes	yes	serves
 stampVersionChangeReason	version_purge_reads_direct	yes	1	no	yes	yes	serves
 listPurgeVersionBodies	version_purge_reads_direct	yes	1	no	yes	yes	serves
 selectClaimableLaneHead	lane_claim_direct	yes	1	no	yes	yes	serves
@@ -1043,7 +1085,7 @@ findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	83	yes	yes	yes	serves
+softDeletePage	pages	yes	84	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	10	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
@@ -1270,7 +1312,7 @@ readSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 upsertSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 retireSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 deleteRewrittenSegmentDerivations	segmented_body	no	0	no	-	-	-
-createVersion	versions	yes	11	no	yes	yes	serves
+createVersion	versions	yes	12	no	yes	yes	serves
 getVersions	versions	yes	7	no	yes	yes	serves
 revertToVersion	versions	yes	2	no	yes	yes	serves
 countOnboardSignal	stats_ingest	yes	1	no	yes	yes	refuses:health

@@ -325,6 +325,8 @@ test/engine-parity/part7-repair33-replay.test.ts
 test/engine-parity/part7-repair33.test.ts
 test/engine-parity/part7-seeded-embedding-withdrawal.test.ts
 test/engine-parity/part7b-71a.test.ts
+test/engine-parity/part7b-72-a.test.ts
+test/engine-parity/part7b-72-b.test.ts
 test/engine-parity/part7b-74-a1.test.ts
 test/engine-parity/part7b-74-a2.test.ts
 test/engine-parity/part7b-74-b.test.ts
