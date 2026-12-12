@@ -212,8 +212,7 @@ impl Store {
         for (incarnation, id) in index_entries(&*read, id_range(&prefix, 0, None), true)? {
             let e = load_event(&*read, OP, source_id, &incarnation, id)?;
             if e.subject_kind == "fact" {
-                return Ok(json!({
-                    "subject_key": e.subject_key,
+                return Ok(json!({ "subject_key": e.subject_key,
                     "slug": e.slug,
                     "page_lifetime": e.page_lifetime,
                 }));

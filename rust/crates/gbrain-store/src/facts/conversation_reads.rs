@@ -670,8 +670,7 @@ impl Store {
             .max_by_key(|f| f.id);
         Ok(newest.map_or(Value::Null, |f| {
             json!({
-                "id": f.id,
-                "source_session": f.source_session,
+                "id": f.id, "source_session": f.source_session,
                 "hash": page.content_hash.unwrap_or_default(),
                 "effective_date": page.effective_date_us.map(iso),
             })

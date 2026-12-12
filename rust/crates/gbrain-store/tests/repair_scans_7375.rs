@@ -14,10 +14,10 @@ use serde_json::{Value, json};
 
 const TOKEN: &str = "c0000000-0000-4000-8000-0000000000c1";
 const HOST: &str = "d0000000-0000-4000-8000-0000000000d1";
-const PRINCIPAL_KEY: &str = "principal:local_cli:parity-writer";
+const PRINCIPAL_NAME: &str = "principal:local_cli:parity-writer";
 
 fn keys() -> Vec<String> {
-    vec![PRINCIPAL_KEY.into(), "brain".into()]
+    vec![PRINCIPAL_NAME.into(), "brain".into()]
 }
 
 fn request_id(n: u32) -> String {

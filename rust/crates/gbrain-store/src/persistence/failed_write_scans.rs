@@ -85,8 +85,7 @@ impl Store {
                         "slug": r.slug,
                         "state": r.state,
                         "error_code": r.error_code,
-                        "error_message": r.error_message,
-                        "batch_key": text_of(Some(&r.intent), "batchKey"),
+                        "error_message": r.error_message, "batch_key": text_of(Some(&r.intent), "batchKey"),
                     })
                 })
                 .collect(),
