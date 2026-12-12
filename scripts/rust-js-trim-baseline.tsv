@@ -1,0 +1,68 @@
+# Rust whitespace ratchet baseline. Enforced by scripts/check-rust-js-trim-ratchet.ts via
+# `bun run check:rust-js-trim-ratchet` (in verify).
+# Rows: path<TAB>metric<TAB>count[<TAB>note]. Raw Rust trim / is_whitespace calls per file under
+# rust/crates/gbrain-store/src, outside test code. Rust's differ from JavaScript's at U+0085 and U+FEFF.
+# Generated from the tree at its own commit (`bun scripts/check-rust-js-trim-ratchet.ts --print`).
+# Counts fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows. docs/ci-guards.md#rust-whitespace-ratchet
+rust/crates/gbrain-store/src/access_members.rs	trim	1
+rust/crates/gbrain-store/src/budget_ledger.rs	trim	1
+rust/crates/gbrain-store/src/chunks.rs	trim	4
+rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs	trim	1
+rust/crates/gbrain-store/src/cli_reads/doctor_search.rs	trim	1
+rust/crates/gbrain-store/src/cli_reads/doctor_terminal.rs	trim	1
+rust/crates/gbrain-store/src/cli_reads/entities.rs	trim	1
+rust/crates/gbrain-store/src/cli_reads/export.rs	trim	1
+rust/crates/gbrain-store/src/code_edges.rs	whitespace	1
+rust/crates/gbrain-store/src/embedding_catalog.rs	trim	1
+rust/crates/gbrain-store/src/facts/conversation_reads.rs	whitespace	1
+rust/crates/gbrain-store/src/facts/embed_backfill.rs	trim	2
+rust/crates/gbrain-store/src/facts/embedding.rs	trim	5
+rust/crates/gbrain-store/src/facts/generations.rs	trim	1
+rust/crates/gbrain-store/src/facts/held_moves.rs	trim	1
+rust/crates/gbrain-store/src/facts/ontology_repair.rs	trim	1
+rust/crates/gbrain-store/src/facts/page_purge_journal.rs	trim	1
+rust/crates/gbrain-store/src/facts/page_purge_reads.rs	trim	1
+rust/crates/gbrain-store/src/facts/withdrawal_discovery.rs	trim	1
+rust/crates/gbrain-store/src/facts/write_path.rs	trim	2
+rust/crates/gbrain-store/src/git_gap_census.rs	trim	1
+rust/crates/gbrain-store/src/identity_reviews.rs	trim	1
+rust/crates/gbrain-store/src/import_members.rs	trim	1
+rust/crates/gbrain-store/src/jobs/checks.rs	trim	1
+rust/crates/gbrain-store/src/keyword/filters.rs	trim	1
+rust/crates/gbrain-store/src/link_queries/link_temporal.rs	trim	4
+rust/crates/gbrain-store/src/mention_state.rs	trim	2
+rust/crates/gbrain-store/src/page_body/purge_probe.rs	trim	1
+rust/crates/gbrain-store/src/persistence.rs	trim	1
+rust/crates/gbrain-store/src/persistence/checkpoint_validation.rs	trim	1
+rust/crates/gbrain-store/src/persistence/diagnostic_checkpoints.rs	trim	1
+rust/crates/gbrain-store/src/persistence/dream_reads.rs	trim	1
+rust/crates/gbrain-store/src/persistence/effect_retry_reads.rs	trim	1
+rust/crates/gbrain-store/src/persistence/effect_scans.rs	trim	1
+rust/crates/gbrain-store/src/persistence/effect_worker.rs	trim	1
+rust/crates/gbrain-store/src/persistence/git_durability.rs	trim	3
+rust/crates/gbrain-store/src/persistence/git_effects.rs	trim	1
+rust/crates/gbrain-store/src/persistence/group_publish_store.rs	trim	1
+rust/crates/gbrain-store/src/persistence/housekeeping.rs	trim	2
+rust/crates/gbrain-store/src/persistence/journal_redaction.rs	trim	1
+rust/crates/gbrain-store/src/persistence/managed_sync_status.rs	trim	2
+rust/crates/gbrain-store/src/persistence/managed_sync_store.rs	trim	10
+rust/crates/gbrain-store/src/persistence/noop_settle.rs	trim	1
+rust/crates/gbrain-store/src/persistence/op_checkpoint.rs	trim	4
+rust/crates/gbrain-store/src/persistence/op_checkpoint.rs	whitespace	1
+rust/crates/gbrain-store/src/persistence/projection_queue.rs	trim	1
+rust/crates/gbrain-store/src/persistence/publication.rs	trim	1
+rust/crates/gbrain-store/src/persistence/purge_effects.rs	trim	1
+rust/crates/gbrain-store/src/persistence/receipt_compaction.rs	trim	1
+rust/crates/gbrain-store/src/persistence/refresh_store.rs	trim	1
+rust/crates/gbrain-store/src/persistence/retention_purge.rs	trim	2
+rust/crates/gbrain-store/src/persistence/sync_pass_pages.rs	trim	1
+rust/crates/gbrain-store/src/persistence/upkeep.rs	trim	1
+rust/crates/gbrain-store/src/persistence/worktree_admission.rs	trim	1
+rust/crates/gbrain-store/src/persistence/write_claim_terms.rs	trim	1
+rust/crates/gbrain-store/src/persistence/writer_status_queue.rs	trim	2
+rust/crates/gbrain-store/src/remote_links.rs	trim	1
+rust/crates/gbrain-store/src/seed/decode.rs	trim	2
+rust/crates/gbrain-store/src/takes/prepare.rs	trim	1
+rust/crates/gbrain-store/src/takes/resolved_at.rs	trim	1
+rust/crates/gbrain-store/src/takes/resolved_at.rs	whitespace	1
+rust/crates/gbrain-store/src/timeline.rs	trim	1

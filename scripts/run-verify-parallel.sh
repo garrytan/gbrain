@@ -220,6 +220,9 @@ CHECKS=(
   # and scripts/engine-kind-branches-baseline.tsv.
   "check:engine-raw-sql-ratchet"
   "check:engine-kind-branches"
+  # Rust str::trim and is_whitespace differ from JavaScript trim; raw calls in the
+  # Rust store only fall; baseline scripts/rust-js-trim-baseline.tsv.
+  "check:rust-js-trim-ratchet"
   # GBRA-248 W1: world reads in src/core (loadConfig, env, fs, module state,
   # spawn, process hooks) only fall; baseline scripts/core-world-reads-baseline.tsv.
   "check:core-world-reads"

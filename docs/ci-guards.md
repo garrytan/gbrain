@@ -148,6 +148,30 @@ the same PR and write the reason in the note column, as
 `scripts/module-size-limits.tsv` does; a reviewer sees the baseline change. A
 moved or split file carries its rows with it in the same PR.
 
+### Rust whitespace ratchet
+
+`scripts/check-rust-js-trim-ratchet.ts` (`bun run check:rust-js-trim-ratchet`, in
+`bun run verify`) keeps the Rust store from adding raw whitespace calls that
+should follow JavaScript. Rust's `str::trim` and `char::is_whitespace` strip
+U+0085 and keep U+FEFF; JavaScript's `trim` does the opposite, so the same text
+was blank on PGLite and Postgres and not blank on the Rust engine. A Rust site
+that mirrors a TypeScript `trim()` or `isBlankBody` uses `js_trim`,
+`js_trim_lowercase` or `is_js_blank` from
+`rust/crates/gbrain-store/src/js_text.rs`; `test/rust-js-whitespace-pin.test.ts`
+compares that file's table with the running `String.prototype.trim` over every
+code point. The guard counts, per file under `rust/crates/gbrain-store/src`
+outside test code, `.trim()`, `.trim_start()` and `.trim_end()` (metric `trim`)
+and `.is_whitespace()`, `.is_ascii_whitespace()`, `.split_whitespace()` and
+`.split_ascii_whitespace()` (metric `whitespace`). Comments, literals,
+`#[cfg(test)]` items, test files and `js_text.rs` do not count.
+
+`scripts/rust-js-trim-baseline.tsv` holds `path<TAB>metric<TAB>count` rows with
+an optional `note` column, generated with `--print`. A higher count or a file
+with no row fails, and so does a lower count until its row is lowered
+(`bun scripts/check-rust-js-trim-ratchet.ts --prune`). A site that follows a
+Postgres cast or `btrim` on purpose keeps its raw call; a PR that adds one
+raises the row and writes the reason in the note column.
+
 ### Engine-kind branches
 
 `scripts/check-engine-kind-branches.ts` (`bun run check:engine-kind-branches`,
