@@ -192,7 +192,7 @@ async function runInitBranches(args: string[]) {
   const local = !isThinClient(existing) ? existing : null;
   let keptPglitePath: string | null = null;
   let keptPostgresUrl: string | null = null;
-  const keptEngine = local?.engine ?? (local?.database_url ? 'postgres' : local?.database_path ? 'pglite' : undefined);
+  const keptEngine = local?.engine ?? (local?.database_path ? 'pglite' : local?.database_url ? 'postgres' : undefined);
   switch (keptEngine) {
     case 'pglite': if (isPGLite || !isNonInteractive || !effectiveEnvDatabaseUrl()) keptPglitePath = local?.database_path ?? gbrainPath('brain.pglite'); break;
     case 'postgres': if (!isSupabase) keptPostgresUrl = local?.database_url ?? null; break;

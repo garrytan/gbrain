@@ -4,31 +4,44 @@ import { isForeignAbsolutePath, isHostAbsolutePath, msysToNativePath } from './p
 import { opError, type OperationError } from './ops/contract.ts';
 import { shellQuote } from './shell-quote.ts';
 
+const MEMORY_SENTINELS = new Set(['memory://', ':memory:']);
+
+function isNativeHostAbsolutePath(p: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== 'win32') return posix.isAbsolute(p);
+  return /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(p);
+}
+
 export function canonicalizeDatabasePath(rawPath: string, opts: { cwd?: string; homeDir?: string; platform?: NodeJS.Platform } = {}): string {
   const platform = opts.platform ?? process.platform;
   const path = platform === 'win32' ? win32 : posix;
   if (!rawPath.trim()) throw opError('invalid_params', 'The database path cannot be empty.', 'Specify the directory of the intended database.');
+  if (MEMORY_SENTINELS.has(rawPath.trim())) {
+    throw opError('invalid_params', `"${rawPath.trim()}" is not a valid persistent database_path.`, 'Specify an on-disk directory path for database_path.');
+  }
   let expanded = rawPath;
   if (/^~(?:[\\/]|$)/.test(expanded)) expanded = path.join(opts.homeDir ?? homedir(), expanded.slice(2));
   expanded = msysToNativePath(expanded, platform);
+  if (platform === 'win32' && /^[A-Za-z]:(?![\\/])/.test(expanded)) {
+    throw opError('invalid_params', `Drive-relative database_path "${rawPath}" is ambiguous on Windows.`, 'Specify a full drive-qualified absolute path such as C:\\path\\to\\brain.');
+  }
   return isHostAbsolutePath(expanded, platform) ? path.normalize(expanded) : path.resolve(opts.cwd ?? process.cwd(), expanded);
 }
 
 export function isLegacyRelativeDatabasePath(storedPath: string | null | undefined, platform?: NodeJS.Platform): boolean {
   if (typeof storedPath !== 'string' || storedPath.length === 0) return false;
-  if (storedPath === 'memory://' || storedPath === ':memory:') return false;
   if (storedPath.trim().length === 0) return true;
-  return !isHostAbsolutePath(storedPath, platform);
+  if (MEMORY_SENTINELS.has(storedPath.trim())) return true;
+  return !isNativeHostAbsolutePath(storedPath, platform);
 }
 
-export function usesLocalDatabasePath(cfg: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string } | null | undefined): boolean {
+export function usesLocalDatabasePath(cfg: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string; database_path?: string } | null | undefined): boolean {
   if (!cfg) return false;
   const kind = cfg.engine;
   switch (kind) {
     case 'postgres': return false;
     case 'pglite':
     case 'rust': return true;
-    case undefined: return !cfg.database_url;
+    case undefined: return Boolean(cfg.database_path || !cfg.database_url);
     default: { const unreachable: never = kind; return unreachable; }
   }
 }
@@ -72,7 +85,11 @@ export function databasePathRelativeError(opts: {
   });
 }
 
-export function assertHostDatabasePath(storedPath: string | null | undefined, configPath: string, cfg?: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string }): void {
-  if (cfg && !usesLocalDatabasePath(cfg)) return;
+export function assertHostDatabasePath(
+  storedPath: string | null | undefined,
+  configPath: string,
+  cfg?: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string; database_path?: string },
+): void {
+  if (cfg && !usesLocalDatabasePath({ ...cfg, database_path: cfg.database_path ?? (storedPath ?? undefined) })) return;
   if (storedPath && isLegacyRelativeDatabasePath(storedPath)) throw databasePathRelativeError({ brainId: 'host', storedPath, configPath });
 }

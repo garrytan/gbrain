@@ -28,6 +28,7 @@ import { HANDS_OFF_BRAIN_FILES, WAL_REPAIR_BACKUP_SUFFIX, WAL_REPAIR_RISK, walRe
 import { consentGate } from '../core/consent-cli.ts';
 import { configPath, loadConfig, gbrainPath } from '../core/config.ts';
 import { databasePathRelativeError, isLegacyRelativeDatabasePath } from '../core/database-path.ts';
+import { exitCodeForCode } from '../core/error-catalogue.ts';
 import { acquireLock, releaseLock, LiveServeLockError, msSinceLastReap } from '../core/pglite-lock.ts';
 import {
   clearRepairFailedMarker,
@@ -180,7 +181,7 @@ export async function runPgliteRepair(args: string[]): Promise<number> {
       const err = databasePathRelativeError({ brainId: 'host', storedPath: cfg.database_path, configPath: configPath() });
       if (opts.jsonOutput) console.log(JSON.stringify({ status: 'error', ...err.toJSON() }));
       else console.error(`Error (${err.code}): ${err.message}\n  ${err.suggestion}`);
-      return 1;
+      return exitCodeForCode(err.code);
     }
     dataDir = cfg.database_path || gbrainPath('brain.pglite');
   }

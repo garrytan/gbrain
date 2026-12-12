@@ -22,13 +22,17 @@ export async function archiveSource(exec: SqlExecutor, sourceId: string, ttlHour
 }
 
 export async function readSourceRowForShare(exec: RawQuery, sourceId: string): Promise<{ id: string; archived?: boolean } | null> {
+  await exec.executeRaw('SAVEPOINT gbrain_read_source_share');
   try {
     const rows = await exec.executeRaw<{ id: string; archived?: boolean }>(
       'SELECT id, name, local_path, last_commit, last_sync_at, config, created_at, archived FROM sources WHERE id = $1 FOR SHARE',
       [sourceId],
     );
+    await exec.executeRaw('RELEASE SAVEPOINT gbrain_read_source_share');
     return rows[0] ?? null;
   } catch (error) {
+    await exec.executeRaw('ROLLBACK TO SAVEPOINT gbrain_read_source_share');
+    await exec.executeRaw('RELEASE SAVEPOINT gbrain_read_source_share');
     if (!isMissingSchemaObject(error, 'column', 'archived')) throw error;
     const rows = await exec.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = $1 FOR SHARE', [sourceId]);
     return rows[0] ? { id: rows[0].id, archived: false } : null;

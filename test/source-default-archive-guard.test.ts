@@ -479,5 +479,29 @@ describe('source default & attach archive guard (K2)', () => {
     const attachDirErr = await runCli(['sources', 'attach', 'old', '--json'], { home, cwd: dirDotfileCwd });
     expect(attachDirErr.exitCode).toBe(1);
     expect(JSON.parse(attachDirErr.stdout)).toMatchObject({ code: 'archived_source_default' });
+
   }, 120_000);
+});
+
+describe('source default SAVEPOINT fallback on pre-v34 schema', () => {
+  let legacyEngine: import('../src/core/pglite-engine.ts').PGLiteEngine;
+
+  beforeAll(async () => {
+    const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
+    legacyEngine = new PGLiteEngine();
+    await legacyEngine.connect({ engine: 'pglite' });
+    await legacyEngine.executeRaw('CREATE TABLE config (key text primary key, value text, updated_at timestamptz default now())');
+    await legacyEngine.executeRaw('CREATE TABLE sources (id text primary key, name text, local_path text, last_commit text, last_sync_at timestamptz, config jsonb, created_at timestamptz)');
+    await legacyEngine.executeRaw("INSERT INTO sources(id, name) VALUES ('legacy-src', 'Legacy')");
+  }, 60_000);
+
+  afterAll(async () => {
+    await legacyEngine?.disconnect();
+  });
+
+  test('setDefaultSourceSafely recovers via SAVEPOINT inside engine.transaction() without 25P02', async () => {
+    const { setDefaultSourceSafely } = await import('../src/core/source-default-guard.ts');
+    await setDefaultSourceSafely(legacyEngine, 'legacy-src');
+    expect(await legacyEngine.getConfig('sources.default')).toBe('legacy-src');
+  });
 });

@@ -895,7 +895,8 @@ describe('re-init path retention and tilde escape hatch (A2)', () => {
     expect(isLegacyRelativeDatabasePath(' /srv/brain', 'linux')).toBe(true);
     expect(isLegacyRelativeDatabasePath('   ', 'linux')).toBe(true);
     expect(isLegacyRelativeDatabasePath('/srv/brain', 'linux')).toBe(false);
-    expect(isLegacyRelativeDatabasePath('memory://', 'linux')).toBe(false);
+    expect(isLegacyRelativeDatabasePath('memory://', 'linux')).toBe(true);
+    expect(isLegacyRelativeDatabasePath(':memory:', 'linux')).toBe(true);
 
     // 2. Direct openers (sources writer status, embeddings enable) and reinit-pglite refuse BEFORE opening/moving anything.
     const home = makeTempDir('gbrain-w3a-direct-home-');
@@ -999,7 +1000,7 @@ describe('re-init path retention and tilde escape hatch (A2)', () => {
     mkdirSync(join(relHome, '.gbrain'), { recursive: true });
     writeFileSync(join(relHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: './cwd-target.pglite' }));
     const repairRefuse = await runCli(['pglite-repair', '--dry-run', '--json'], { home: relHome, cwd: relCwd });
-    expect(repairRefuse.exitCode).toBe(1);
+    expect(repairRefuse.exitCode).toBe(3);
     expect(repairRefuse.stdout + repairRefuse.stderr).toContain('database_path_relative');
     expect(existsSync(join(relCwd, 'cwd-target.pglite'))).toBe(false);
     const migRefuse = await runCli(['migrate', '--to', 'postgres', '--plan', '--url', 'postgres://localhost:5432/unused', '--json'], { home: relHome, cwd: relCwd });
@@ -1042,5 +1043,99 @@ describe('re-init path retention and tilde escape hatch (A2)', () => {
     expect(initB.exitCode).toBe(0);
     expect(initB.stderr).toContain(join(customGbrainHome, '.gbrain', 'brain.pglite'));
     expect(initB.stderr).not.toContain('~/.gbrain/brain.pglite');
+  }, 120_000);
+
+  test('corrective controls: engine-less precedence with stale URL, memory sentinels across two CWDs, Windows MSYS/drive-relative paths, and mount-safe extract-attendance-repair', async () => {
+    const { usesLocalDatabasePath } = await import('../src/core/database-path.ts');
+    const workDir = makeTempDir('gbrain-r3-cwd-');
+    const workDirB = makeTempDir('gbrain-r3-cwd-b-');
+
+    // 1. Engine-less config with BOTH database_path and stale database_url matches loadConfig() (selects PGLite),
+    //    while explicit overrides (--path, engine: 'postgres', GBRAIN_DATABASE_URL) remain preserved.
+    expect(usesLocalDatabasePath({ database_path: './rel.pglite', database_url: 'postgres://stale:5432/old' })).toBe(true);
+    expect(usesLocalDatabasePath({ database_url: 'postgres://real:5432/db' })).toBe(false);
+    expect(usesLocalDatabasePath({ engine: 'postgres', database_path: './stale', database_url: 'postgres://real:5432/db' })).toBe(false);
+
+    const ambigHome = makeTempDir('gbrain-r3-ambig-home-');
+    const ambigCustomDb = join(ambigHome, 'kept-custom.pglite');
+    mkdirSync(join(ambigHome, '.gbrain'), { recursive: true });
+    // First init a real PGLite store at ambigCustomDb, then edit config.json to omit engine and add stale database_url.
+    expect((await runCli(['init', '--pglite', '--no-embedding', '--non-interactive', '--path', ambigCustomDb], { home: ambigHome, cwd: workDir })).exitCode).toBe(0);
+    writeJsonFile(join(ambigHome, '.gbrain', 'config.json'), {
+      database_path: ambigCustomDb,
+      database_url: 'postgres://127.0.0.1:1/stale-unused',
+      embedding_disabled: true,
+    });
+    // init --non-interactive (no flags, no env URL) must keep PGLite at ambigCustomDb rather than connecting to stale Postgres URL.
+    const reinitAmbig = await runCli(['init', '--non-interactive', '--no-embedding'], { home: ambigHome, cwd: workDir });
+    expect(reinitAmbig.exitCode).toBe(0);
+    expect(readJsonFile<{ engine?: string; database_path?: string }>(join(ambigHome, '.gbrain', 'config.json'))).toMatchObject({
+      engine: 'pglite',
+      database_path: ambigCustomDb,
+    });
+    // Same engine-less config with a relative database_path + stale URL must be flagged by doctor.
+    const ambigRelHome = makeTempDir('gbrain-r3-ambig-rel-');
+    mkdirSync(join(ambigRelHome, '.gbrain'), { recursive: true });
+    writeJsonFile(join(ambigRelHome, '.gbrain', 'config.json'), {
+      database_path: './rel-ambig.pglite',
+      database_url: 'postgres://127.0.0.1:1/stale-unused',
+    });
+    const ambigDoc = await runCli(['doctor', '--only', 'database_path_relative', '--json'], { home: ambigRelHome, cwd: workDir });
+    const ambigReport = JSON.parse(ambigDoc.stdout) as { checks: Array<{ name: string; status: string }> };
+    expect(ambigReport.checks.find(c => c.name === 'database_path_relative')?.status).toBe('fail');
+
+    // 2. Both memory:// and :memory: are rejected on write (never resolved to disk) and refused on open across two isolated CWDs.
+    for (const sentinel of ['memory://', ':memory:']) {
+      expect(isLegacyRelativeDatabasePath(sentinel, 'linux')).toBe(true);
+      expect(() => canonicalizeDatabasePath(sentinel, { cwd: workDir, platform: 'linux' })).toThrow(/not a valid persistent database_path/);
+
+      const memHome = makeTempDir('gbrain-r3-mem-');
+      mkdirSync(join(memHome, '.gbrain'), { recursive: true });
+      writeJsonFile(join(memHome, '.gbrain', 'config.json'), { engine: 'pglite', database_path: sentinel });
+      const resA = await runCli(['get', 'notes/none', '--json'], { home: memHome, cwd: workDir });
+      const resB = await runCli(['get', 'notes/none', '--json'], { home: memHome, cwd: workDirB });
+      expect(resA.exitCode).toBe(3);
+      expect(resB.exitCode).toBe(3);
+      expect(resA.stdout + resA.stderr).toContain('database_path_relative');
+      expect(existsSync(join(workDir, 'memory:'))).toBe(false);
+      expect(existsSync(join(workDir, ':memory:'))).toBe(false);
+      expect(existsSync(join(workDirB, 'memory:'))).toBe(false);
+      expect(existsSync(join(workDirB, ':memory:'))).toBe(false);
+    }
+
+    // 3. Windows MSYS (/c/..., /cygdrive/c/...) and drive-relative (C:rel, \root-rel) paths are refused as raw saved paths,
+    //    while explicit write conversion canonicalizeDatabasePath('/c/data/brain', { platform: 'win32' }) -> 'C:\data\brain' stays intact.
+    expect(isLegacyRelativeDatabasePath('/c/data/brain', 'win32')).toBe(true);
+    expect(isLegacyRelativeDatabasePath('/cygdrive/c/data/brain', 'win32')).toBe(true);
+    expect(isLegacyRelativeDatabasePath('C:rel\\brain', 'win32')).toBe(true);
+    expect(isLegacyRelativeDatabasePath('\\root-rel', 'win32')).toBe(true);
+    expect(isLegacyRelativeDatabasePath('C:\\native\\brain', 'win32')).toBe(false);
+    expect(isLegacyRelativeDatabasePath('\\\\server\\share\\brain', 'win32')).toBe(false);
+    expect(canonicalizeDatabasePath('/c/data/brain', { cwd: 'D:\\work', platform: 'win32' })).toBe('C:\\data\\brain');
+    expect(canonicalizeDatabasePath('/cygdrive/c/data/brain', { cwd: 'D:\\work', platform: 'win32' })).toBe('C:\\data\\brain');
+    expect(() => canonicalizeDatabasePath('C:rel\\brain', { cwd: 'D:\\work', platform: 'win32' })).toThrow(/Drive-relative/);
+
+    // 4. Mount-safe extract-attendance-repair refuses a relative mount path naming mount + mounts.json (never host config.json).
+    const attHome = makeTempDir('gbrain-r3-att-');
+    const attMountDir = makeTempDir('gbrain-r3-att-mdir-');
+    mkdirSync(join(attHome, '.gbrain'), { recursive: true });
+    writeJsonFile(join(attHome, '.gbrain', 'config.json'), { engine: 'pglite', database_path: join(attHome, '.gbrain', 'brain.pglite') });
+    writeJsonFile(join(attHome, '.gbrain', 'mounts.json'), {
+      version: 1,
+      mounts: [{ id: 'side', path: attMountDir, engine: 'pglite', database_path: './rel-att.pglite', enabled: true }],
+    });
+    // Even if ./rel-att.pglite/PG_VERSION exists in CWD, attendance repair must refuse with mount-aware error (not host config fix).
+    mkdirSync(join(workDir, 'rel-att.pglite'), { recursive: true });
+    writeFileSync(join(workDir, 'rel-att.pglite', 'PG_VERSION'), '17\n');
+    const attRes = await runCli(['extract', 'links', '--source', 'db', '--repair-attendance', '--source-id', 'default', '--dry-run', '--json'], {
+      home: attHome,
+      cwd: workDir,
+      env: { GBRAIN_BRAIN_ID: 'side' },
+    });
+    expect(attRes.exitCode).not.toBe(0);
+    const attOut = attRes.stdout + attRes.stderr;
+    expect(attOut).toContain('database_path_relative');
+    expect(attOut).toContain('mount "side"');
+    expect(attOut).not.toContain('config set database_path');
   }, 120_000);
 });
