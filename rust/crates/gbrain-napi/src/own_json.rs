@@ -8,8 +8,8 @@
 //! tree with `napi_define_properties`, which creates own data properties whatever the name. Every
 //! other result takes napi-rs's own conversion unchanged.
 
-use napi::bindgen_prelude::ToNapiValue;
-use napi::{Status, sys};
+use napi::bindgen_prelude::{Array, Either, JsObjectValue, Object, ToNapiValue, Unknown};
+use napi::{Env, JsValue, Property, PropertyAttributes, Status, sys};
 use serde_json::{Map, Value};
 
 /// The nesting depth napi-rs allows when it converts a JSON value (the `serde_json` parse limit).
@@ -40,41 +40,42 @@ fn names_proto(value: &Value) -> bool {
 
 impl ToNapiValue for Encoded {
     unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
-        if names_proto(&val.0) {
-            // SAFETY: `env` is the live environment napi-rs passed to this call.
-            unsafe { own_value(env, &val.0, MAX_DEPTH) }
-        } else {
-            // SAFETY: as above; this is napi-rs's own conversion of the same value.
-            unsafe { Value::to_napi_value(env, val.0) }
+        if names_proto(&val.0)
+            && let Some(own) = own_container(&Env::from_raw(env), &val.0, MAX_DEPTH)?
+        {
+            return Ok(own.raw());
         }
+        // SAFETY: `env` is the live environment napi-rs passed to this call, and this is
+        // napi-rs's own conversion of the value.
+        unsafe { Value::to_napi_value(env, val.0) }
     }
 }
 
-/// `value` as a JavaScript value; scalars go through napi-rs, containers are built here.
-unsafe fn own_value(
-    env: sys::napi_env,
+/// An array element or member value: a container built here, or a scalar napi-rs converts.
+type Member<'env, 'v> = Either<Unknown<'env>, &'v Value>;
+
+/// `value` built here when it is an array or object; `None` for a scalar.
+fn own_container<'env>(
+    env: &'env Env,
     value: &Value,
     depth: u32,
-) -> napi::Result<sys::napi_value> {
+) -> napi::Result<Option<Unknown<'env>>> {
     match value {
-        // SAFETY: each arm passes on the caller's live `env`, which this function's contract requires.
-        Value::Array(items) => unsafe { own_array(env, items, depth) },
-        // SAFETY: as above.
-        Value::Object(map) => unsafe { own_object(env, map, depth) },
-        // SAFETY: as above.
-        scalar => unsafe { <&Value as ToNapiValue>::to_napi_value(env, scalar) },
+        Value::Array(items) => own_array(env, items, depth).map(Some),
+        Value::Object(map) => own_object(env, map, depth).map(Some),
+        _ => Ok(None),
     }
 }
 
-fn check(status: sys::napi_status, what: &str) -> napi::Result<()> {
-    if status == sys::Status::napi_ok {
-        Ok(())
-    } else {
-        Err(napi::Error::new(
-            Status::GenericFailure,
-            format!("{what} failed with status {status}"),
-        ))
-    }
+fn member<'env, 'v>(
+    env: &'env Env,
+    value: &'v Value,
+    depth: u32,
+) -> napi::Result<Member<'env, 'v>> {
+    Ok(match own_container(env, value, depth)? {
+        Some(own) => Either::A(own),
+        None => Either::B(value),
+    })
 }
 
 fn too_deep() -> napi::Error {
@@ -84,79 +85,41 @@ fn too_deep() -> napi::Error {
     )
 }
 
-unsafe fn own_array(
-    env: sys::napi_env,
-    items: &[Value],
-    depth: u32,
-) -> napi::Result<sys::napi_value> {
+fn own_array<'env>(env: &'env Env, items: &[Value], depth: u32) -> napi::Result<Unknown<'env>> {
     let depth = depth.checked_sub(1).ok_or_else(too_deep)?;
-    let mut array = std::ptr::null_mut();
-    check(
-        // SAFETY: `env` is live and `array` is a valid local out pointer.
-        unsafe { sys::napi_create_array_with_length(env, items.len(), &mut array) },
-        "creating an array",
-    )?;
-    for (index, item) in items.iter().enumerate() {
-        // SAFETY: `env` is the caller's live environment.
-        let element = unsafe { own_value(env, item, depth)? };
-        check(
-            // SAFETY: `array` and `element` are live handles created in this scope with `env`.
-            unsafe { sys::napi_set_element(env, array, index as u32, element) },
-            "setting an array element",
-        )?;
-    }
-    Ok(array)
+    let elements = items
+        .iter()
+        .map(|item| member(env, item, depth))
+        .collect::<napi::Result<Vec<_>>>()?;
+    Ok(Array::from_vec(env, elements)?.to_unknown())
 }
 
-unsafe fn own_object(
-    env: sys::napi_env,
+/// `napi_define_properties` (through `define_properties`) creates own data properties whatever the
+/// key, where an assignment of `__proto__` would call the inherited setter.
+fn own_object<'env>(
+    env: &'env Env,
     map: &Map<String, Value>,
     depth: u32,
-) -> napi::Result<sys::napi_value> {
+) -> napi::Result<Unknown<'env>> {
     let depth = depth.checked_sub(1).ok_or_else(too_deep)?;
-    let mut object = std::ptr::null_mut();
-    check(
-        // SAFETY: `env` is live and `object` is a valid local out pointer.
-        unsafe { sys::napi_create_object(env, &mut object) },
-        "creating an object",
-    )?;
-    for (key, item) in map {
-        // SAFETY: `env` is the caller's live environment.
-        let value = unsafe { own_value(env, item, depth)? };
-        let mut name = std::ptr::null_mut();
-        check(
-            // SAFETY: `key` is valid UTF-8 of exactly `key.len()` bytes that outlives the call, and
-            // `name` is a valid local out pointer.
-            unsafe {
-                sys::napi_create_string_utf8(
-                    env,
-                    key.as_ptr().cast(),
-                    key.len() as isize,
-                    &mut name,
-                )
-            },
-            "creating a property name",
-        )?;
-        let property = sys::napi_property_descriptor {
-            utf8name: std::ptr::null(),
-            name,
-            method: None,
-            getter: None,
-            setter: None,
-            value,
-            attributes: sys::PropertyAttributes::writable
-                | sys::PropertyAttributes::enumerable
-                | sys::PropertyAttributes::configurable,
-            data: std::ptr::null_mut(),
-        };
-        check(
-            // SAFETY: `object` is the live object created above, and `property` is one initialized
-            // descriptor whose `name` and `value` are live handles.
-            unsafe { sys::napi_define_properties(env, object, 1, &property) },
-            "defining a property",
-        )?;
-    }
-    Ok(object)
+    let mut object = Object::new(env)?;
+    let properties = map
+        .iter()
+        .map(|(key, item)| {
+            Property::new()
+                .with_name(env, key.as_str())?
+                .with_napi_value(env, member(env, item, depth)?)
+                .map(|property| {
+                    property.with_property_attributes(
+                        PropertyAttributes::Writable
+                            | PropertyAttributes::Enumerable
+                            | PropertyAttributes::Configurable,
+                    )
+                })
+        })
+        .collect::<napi::Result<Vec<_>>>()?;
+    object.define_properties(&properties)?;
+    Ok(object.to_unknown())
 }
 
 #[cfg(test)]
