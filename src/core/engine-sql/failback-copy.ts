@@ -37,8 +37,8 @@ export async function livePageId(exec: FailbackExec, slug: string, sourceId: str
 }
 
 /**
- * Upserts rows by id with the listed columns (values already in column order, each row as long as `cols`), then sets
- * the id sequence above them. `casts` names the cast of a column's bound value.
+ * Upserts rows by id with the listed columns (values already in column order, each row as long as `cols`), then moves
+ * the id sequence above them (never back below ids it already issued). `casts` names the cast of a column's bound value.
  */
 export async function upsertRowsById(
   exec: FailbackExec, table: UpsertTable, cols: readonly string[], rows: unknown[][], casts: Record<string, UpsertCast> = {},
@@ -59,7 +59,11 @@ export async function upsertRowsById(
       sqlFragment`INSERT INTO ${trustedSql(name)} (${columns}) VALUES (${values}) ON CONFLICT (id) DO UPDATE SET ${updates}`);
     await exec.executeRaw(text, params);
   }
-  await exec.executeRaw(`SELECT setval(pg_get_serial_sequence('${name}', 'id'), GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${name}), 1))`);
+  // Only forward: a sequence that already issued ids above the surviving rows keeps its value. A setval does not roll back
+  // with the transaction, so a rewind here would outlive a failed replay and hand the same ids out twice
+  // (the swap's allocator advance keeps the greater mark the same way, engine-swap/verify.ts).
+  await exec.executeRaw(`SELECT setval(q.s, GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${name}), COALESCE(pg_sequence_last_value(q.s), 0), 1))
+    FROM (SELECT pg_get_serial_sequence('${name}', 'id')::regclass AS s) q`);
 }
 
 const DELETE_TAGS_SQL = 'DELETE FROM tags WHERE page_id = $1';
