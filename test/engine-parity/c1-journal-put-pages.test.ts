@@ -14,13 +14,22 @@
  *    `config->>'role'` as text, its guest_sources writers and trust ceiling (null without a row, a config-only guest
  *    included), and guest_sources_hidden false; null for an unknown id. The knowledge guard finds the shared skillpack
  *    table present, admits any write while no pack exists, and refuses a skills/ write in a pack's own source.
+ *    `admitBatch` (journal.ts `admitWriteGroupInTransaction`: `readSourceMembership` with a share lock,
+ *    `findTopologyChanges`, `readWriteRequestsByRequestIds`, `insertWriteRequestGroup`) admits a page group once in
+ *    order and charges its counters once, replays the same rows unchanged, and refuses a lifecycle request id or a
+ *    changed intent with idempotency_conflict and a replaced source incarnation with source_changed, charging nothing.
+ *    The consumer heartbeat the waited write starts (persistence/consumer-heartbeat.ts) renews and stops with no
+ *    failure; on a Rust brain it writes no consumer row and its stop stamps worktree heartbeats through
+ *    `stampWorktreeHeartbeats`.
  *  - Regression: on a Rust brain `readBatch`, the admission source read and the knowledge guard sent raw SQL through `executeRaw`, which the
  *    Rust engine never serves, so MCP `put_pages` stopped before it read or admitted anything, and then refused every
- *    page with a raw_sql refusal.
+ *    page with a raw_sql refusal. Group admission and the consumer heartbeat refused with raw_sql the same way.
  *  - Why existing coverage misses it: no member parity file covered `readWriteRequestsByRequestIds` or
  *    `readAdmissionSource` (test/ns-read-move-parity.test.ts compares it with the statement on the SQL engines only) or
- *    the knowledge guard's reads, and the batch tests run on the SQL engines only.
- *  - Seam: none. Real engines; the batch runs as the operation calls it. Generated ids, sequences and times are left
+ *    the knowledge guard's reads, group admission or the heartbeat on Rust (persistence.test.ts's heartbeat case stops
+ *    earlier, at the consumer row read), and the batch tests run on the SQL engines only.
+ *  - Seam: the heartbeat case counts `stampWorktreeHeartbeats` calls through a wrapper restored after the case;
+ *    everything else is real engines, and the batch runs as the operation calls it. Generated ids, sequences and times are left
  *    out, and the local writer id (random per brain) is compared as a placeholder.
  *
  * Strict: a typed `engine_capability_missing` from any call fails the case, and the trailing tally pin fails when the
@@ -35,6 +44,7 @@ import type { WriteAdmission } from '../../src/core/persistence/journal.ts';
 import { pageBatchChildRequestIds } from '../../src/core/persistence/page-batch-id.ts';
 import { initializeLocalPersistence, requestPrincipalForContext } from '../../src/core/persistence/page-mutations.ts';
 import { initGuestSource } from '../../src/core/guests/sources.ts';
+import { startConsumerHeartbeat } from '../../src/core/persistence/consumer-heartbeat.ts';
 import { assertKnowledgePublicationAllowed } from '../../src/core/shared-skills/knowledge-guard.ts';
 import { RustEngine } from '../../src/core/rust-engine.ts';
 import { archiveSource, createSource, parityArms, rustArmTally } from './harness.ts';
@@ -45,6 +55,7 @@ const { parityTest } = parityArms(testBackends());
 
 const BATCH = 'c0000000-0000-4000-8000-0000000000c1';
 const STRANGER: Principal = { kind: 'oauth_client', id: 'c1-parity-client' };
+const HEARTBEAT_HOST = 'c0000000-0000-4000-8000-0000000000e1';
 
 const GROUP_WRITER = 'c0000000-0000-4000-8000-0000000000a1';
 const GROUP_BATCH = 'c0000000-0000-4000-8000-0000000000b0';
@@ -261,10 +272,29 @@ describe('engine parity: C1 journal reads a put_pages batch makes', () => {
     expect(answers.replacedSource).toStartWith('source_changed: ');
     return answers;
   });
+  // The write a batch waits on starts this process's consumer (persistence/service.ts), and with it the consumer heartbeat.
+  parityTest('the consumer heartbeat a write starts renews and stops without a failure', { methods: [] }, async engine => {
+    let stamps = 0;
+    const stamp = engine.stampWorktreeHeartbeats.bind(engine);
+    engine.stampWorktreeHeartbeats = async (...args) => { stamps++; return stamp(...args); };
+    try {
+      const heartbeat = await strictly(async () => startConsumerHeartbeat(engine, HEARTBEAT_HOST, { kind: 'serve', mode: 'full', everyMs: 3_600_000,
+        report: () => ({ restart_required: false, root_barrier_age_ms: null }), paths: { host_json_path: '/parity/host.json', persistence_home: '/parity', minted_under: null } }));
+      await heartbeat.renew();
+      const failures = heartbeat.failures;
+      await strictly(() => heartbeat.stop());
+      // A Rust store keeps worktree heartbeats and no consumer rows, so only its stop reaches the typed stamp member.
+      const answers = { failures, stampedThroughMember: stamps === (engine instanceof RustEngine ? 1 : 0) };
+      expect(answers).toEqual({ failures: 0, stampedThroughMember: true });
+      return answers;
+    } finally {
+      engine.stampWorktreeHeartbeats = stamp;
+    }
+  });
 });
 
 test('the Rust arm compares every C1 put_pages journal case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-put-pages.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 0, diverged: 0 });
 });
