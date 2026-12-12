@@ -238,22 +238,31 @@ fn to_real(x: Option<f64>, column: &str) -> Result<Option<f32>> {
     }
 }
 
-/// The ids of the time index, newest first, stopping at the first entry older than `floor_us`.
-fn time_index(read: &dyn KvRead, floor_us: Option<i64>) -> Result<Vec<u64>> {
-    let mut ids = Vec::new();
+/// The `(generated_at_us, id)` entries of the time index, newest first, stopping at the first entry
+/// older than `floor_us`.
+fn time_entries(read: &dyn KvRead, floor_us: Option<i64>) -> Result<Vec<(i64, u64)>> {
+    let mut entries = Vec::new();
     scan_prefix(
         read,
         &[keys::EVAL_CAPTURE, BY_TIME],
         false,
         &mut |k, _| match decode_time_key(k) {
             Some((at, id)) if floor_us.is_none_or(|floor| at >= floor) => {
-                ids.push(id);
+                entries.push((at, id));
                 true
             }
             _ => false,
         },
     )?;
-    Ok(ids)
+    Ok(entries)
+}
+
+/// The ids of the time index, newest first, stopping at the first entry older than `floor_us`.
+fn time_index(read: &dyn KvRead, floor_us: Option<i64>) -> Result<Vec<u64>> {
+    Ok(time_entries(read, floor_us)?
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect())
 }
 
 fn read_record(read: &dyn KvRead, id: u64) -> Result<Option<ProfileRecord>> {
@@ -290,7 +299,9 @@ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Resul
 
 impl Store {
     /// `getLatestCalibrationProfile(spec)`: the newest profile (`generated_at DESC, id DESC`) that
-    /// matches the filter, or `None`.
+    /// matches the filter, or `None`. The SQL selects `id::text AS id`, so `id DESC` orders that text
+    /// output column: of the profiles of one instant, the id greatest as text wins (9 before 10;
+    /// Astra mu-115). `isCalibrationProfileUnchanged` selects no `id` and orders the number.
     pub fn get_latest_calibration_profile(
         &self,
         spec: &LatestProfileSpec,
@@ -306,7 +317,11 @@ impl Store {
             None => spec.source_id.as_deref().filter(|s| !s.is_empty()),
         };
         let read = self.read()?;
-        for id in time_index(&*read, None)? {
+        let mut best: Option<(i64, String, ProfileRecord)> = None;
+        for (at, id) in time_entries(&*read, None)? {
+            if best.as_ref().is_some_and(|(best_at, ..)| at != *best_at) {
+                break;
+            }
             let Some(record) = read_record(&*read, id)? else {
                 continue;
             };
@@ -323,9 +338,12 @@ impl Store {
             if single.is_some_and(|s| record.source_id != s) {
                 continue;
             }
-            return Ok(Some(record.to_json()));
+            let text = id.to_string();
+            if best.as_ref().is_none_or(|(_, best_text, _)| text > *best_text) {
+                best = Some((at, text, record));
+            }
         }
-        Ok(None)
+        Ok(best.map(|(_, _, record)| record.to_json()))
     }
 
     /// `isCalibrationProfileUnchanged(spec)`: whether the latest profile of the source and holder
