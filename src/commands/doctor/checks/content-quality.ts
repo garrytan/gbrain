@@ -19,24 +19,49 @@ import { boundUnknownDetails } from '../bounded-unknown.ts';
 import type { ContentSanityAuditEvent } from '../../../core/audit/content-sanity-audit.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
-import { isSegmentedPage, pageBodyBytes } from '../../../core/page-body/page-shape.ts';
-import { pageSnapshotKey } from '../../../core/page-snapshot-batch.ts';
+import { ReadDeadlineError, withReadDeadline } from '../../../core/read-deadline.ts';
+import { StatementDeadlineError, currentStatementDeadline, deadlineFailure } from '../../../core/statement-deadline.ts';
 
 /** Oversized pages `oversized_pages` lists before it reports a floor. */
 const OVERSIZED_LIST_LIMIT = 100;
 
+/** Max distinct slugs per `readPageSizeRows` metadata batch during audit settlement. */
+const OVERSIZE_SETTLEMENT_SLUG_BATCH = 500;
+
+/** Bound a typed engine read by the active doctor statement deadline (including server-side cancellation and connection discard on Postgres). */
+async function runUnderStatementDeadline<T>(run: () => Promise<T>): Promise<T> {
+  const scope = currentStatementDeadline();
+  if (!scope || scope.deadlineAt === null) return run();
+  const left = scope.deadlineAt - Date.now();
+  if (left <= 0) {
+    scope.expired = true;
+    throw new StatementDeadlineError(Date.now() - scope.startedAt);
+  }
+  try {
+    return await withReadDeadline(scope.deadlineAt, run, AbortSignal.timeout(Math.max(1, left)));
+  } catch (error) {
+    if (error instanceof ReadDeadlineError) {
+      scope.expired = true;
+      throw new StatementDeadlineError(Date.now() - scope.startedAt);
+    }
+    if (deadlineFailure(error) && Date.now() >= scope.deadlineAt - 100) scope.expired = true;
+    throw error;
+  }
+}
+
 /**
  * Pure `PAGE_OVERSIZE_WARN` audit event eligible for settlement against live
- * page state. Bypass, hard/soft/flag, pattern/literal, mixed-reason, and
- * source-less events never settle automatically.
+ * page state. Bypass, hard/soft/flag, pattern/literal, mixed-reason,
+ * malformed, and source-less events never settle automatically.
  */
 function isPureOversizeWarnEvent(ev: ContentSanityAuditEvent): boolean {
   return ev.event_type === 'warn'
     && ev.bypass_active !== true
-    && ev.junk_pattern_matches.length === 0
-    && ev.literal_substring_matches.length === 0
-    && ev.reason_messages.length === 1
-    && ev.reason_messages[0]!.startsWith('PAGE_OVERSIZE_WARN:')
+    && Array.isArray(ev.junk_pattern_matches) && ev.junk_pattern_matches.length === 0
+    && Array.isArray(ev.literal_substring_matches) && ev.literal_substring_matches.length === 0
+    && Array.isArray(ev.reason_messages) && ev.reason_messages.length === 1
+    && typeof ev.reason_messages[0] === 'string'
+    && ev.reason_messages[0].startsWith('PAGE_OVERSIZE_WARN:')
     && typeof ev.slug === 'string' && ev.slug.length > 0
     && typeof ev.source_id === 'string' && ev.source_id.length > 0;
 }
@@ -55,46 +80,46 @@ async function settleOversizeWarnEvents(
     if (disabled) {
       return { activeEvents: [...events], settledCount: 0, bytesWarn: null };
     }
-    const refs: Array<{ slug: string; sourceId: string }> = [];
-    const seen = new Set<string>();
+    const slugsBySource = new Map<string, Set<string>>();
     for (let i = 0; i < events.length; i++) {
       if (!candidateFlags[i]) continue;
       const ev = events[i]!;
-      const key = pageSnapshotKey(ev.source_id, ev.slug);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      refs.push({ slug: ev.slug, sourceId: ev.source_id });
+      let set = slugsBySource.get(ev.source_id);
+      if (!set) {
+        set = new Set<string>();
+        slugsBySource.set(ev.source_id, set);
+      }
+      set.add(ev.slug);
     }
-    const knownSources = new Set((await engine.listAllSources({ includeArchived: true })).map(s => String(s.id)));
-    const snapshots = new Map<string, Awaited<ReturnType<BrainEngine['readPageSnapshot']>>>();
-    for (let offset = 0; offset < refs.length;) {
-      const batch = await engine.readPageSnapshotsBatch(refs.slice(offset), { includeDeleted: true, absentIsNull: true });
-      for (const [k, snap] of batch.snapshots) snapshots.set(k, snap);
-      if (batch.covered <= 0) break;
-      offset += batch.covered;
+    const knownSources = new Set(await engine.listSourceIds());
+    const stillOversized = new Set<string>();
+    for (const [sourceId, slugSet] of slugsBySource) {
+      if (!knownSources.has(sourceId)) continue;
+      const slugs = [...slugSet];
+      for (let offset = 0; offset < slugs.length; offset += OVERSIZE_SETTLEMENT_SLUG_BATCH) {
+        const chunk = slugs.slice(offset, offset + OVERSIZE_SETTLEMENT_SLUG_BATCH);
+        const rows = await runUnderStatementDeadline(() => engine.readPageSizeRows(sourceId, bytesWarn, chunk));
+        for (const row of rows) {
+          const bytes = row.bytes == null ? Number.NaN : Number(row.bytes);
+          if (!Number.isFinite(bytes) || bytes > bytesWarn) {
+            stillOversized.add(`${sourceId}\u0000${row.slug}`);
+          }
+        }
+      }
     }
     const activeEvents: ContentSanityAuditEvent[] = [];
     let settledCount = 0;
     for (let i = 0; i < events.length; i++) {
       const ev = events[i]!;
-      if (!candidateFlags[i]) {
+      if (!candidateFlags[i] || !knownSources.has(ev.source_id)) {
         activeEvents.push(ev);
         continue;
       }
-      const snap = snapshots.get(pageSnapshotKey(ev.source_id, ev.slug));
-      let settled = false;
-      if (snap) {
-        if (snap.page.deleted_at != null) {
-          settled = true;
-        } else if (!isSegmentedPage(snap.page) || snap.page.body_bytes != null) {
-          const bytes = pageBodyBytes(snap.page, { joinNewline: true });
-          if (Number.isFinite(bytes) && bytes <= bytesWarn) settled = true;
-        }
-      } else if (knownSources.has(ev.source_id)) {
-        settled = true;
+      if (stillOversized.has(`${ev.source_id}\u0000${ev.slug}`)) {
+        activeEvents.push(ev);
+      } else {
+        settledCount++;
       }
-      if (settled) settledCount++;
-      else activeEvents.push(ev);
     }
     return { activeEvents, settledCount, bytesWarn };
   } catch (err) { // silent-read-ok: failing closed on transient settlement read errors preserves every audit warning instead of clearing them

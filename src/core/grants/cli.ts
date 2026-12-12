@@ -4,7 +4,11 @@ import { isValidHolder } from '../takes-fence.ts';
 
 export function formatInactiveGrantSources(sources: InactiveGrantSources): string {
   const entries = (['write', 'read'] as const).flatMap(axis => sources[axis].map(({ id, status }) => `${axis} ${id} (${status})`));
-  return `Inactive sources: ${entries.join(', ')}. Rescope explicitly with --source <write-id> or --federated-read <read-id,...> using active sources.`;
+  const flags = [
+    sources.write.length > 0 ? '--source <write-id>' : null,
+    sources.read.length > 0 ? '--federated-read <read-id,...>' : null,
+  ].filter(Boolean).join(' and ');
+  return `Inactive sources: ${entries.join(', ')}. Rescope explicitly with ${flags} using active sources.`;
 }
 
 export interface RescopeGrantArgs {

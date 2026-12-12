@@ -161,7 +161,7 @@ describe('9. OAuth clients', () => {
     expect(report.before).not.toHaveProperty('inactive_sources');
     const human = await cli(...args);
     expect(human.exitCode).toBe(0);
-    expect(human.stdout).toMatch(/Inactive sources:.*write src-a \(archived\).*read src-b \(archived\).*read src-c \(missing\)/);
+    expect(human.stdout).toMatch(/Inactive sources:.*write src-a \(archived\).*read src-b \(archived\).*read src-c \(missing\).*--source <write-id> and --federated-read <read-id,\.\.\.>/);
     expect(human.stdout).toContain('No change made.');
     const rejected = await cli(...args, '--scopes', 'read', '--json');
     expect(rejected.exitCode).toBe(1);
