@@ -485,7 +485,7 @@ src/commands/serve-http-mcp.ts#callMcpTool	capability_refusal_swallowed	1	seen o
 src/commands/serve-http-mcp.ts#callMcpTool	catch_empty	1
 src/commands/serve-http-mcp.ts#listMcpTools	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#listMcpTools	catch_empty	1
-src/commands/serve-http-mcp.ts#mountMcp>handleMcpPost	promise_catch_empty	1
+src/commands/serve-http-mcp.ts#mountMcp<anon@3>	promise_catch_empty	1
 src/commands/serve-http-mcp.ts#recordMcpToolResult	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#recordMcpToolResult	catch_empty	2
 src/commands/serve-http-mcp.ts#rejectInsufficientMcpScope	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -2061,8 +2061,8 @@ src/mcp/http-transport.ts#startHttpTransport>fetch	promise_catch_empty	1
 src/mcp/instructions.ts#readInstructionContent	catch_empty	1
 src/mcp/result-rows.ts#resolveResultRowsMode	catch_empty	1
 src/mcp/server.ts#deferredBoot	promise_catch_empty	1
-src/mcp/server.ts#startMcpServer<anon@4>	catch_empty	1
 src/mcp/server.ts#startMcpServer>bootEngineDependents	catch_empty	1
+src/mcp/server.ts#startMcpServer>factory<anon@2>	catch_empty	1
 src/mcp/server.ts#stdioVisibleTools	catch_empty	1
 src/mcp/source-preflight.ts#assertStdioSourceBindable	capability_refusal_swallowed	1
 src/mcp/surface.ts#resolveAdvertisedSurface	catch_empty	1
