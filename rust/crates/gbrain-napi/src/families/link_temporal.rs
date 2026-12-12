@@ -8,6 +8,7 @@ use napi::bindgen_prelude::Object;
 use napi_derive::napi;
 use serde_json::Value;
 
+use crate::families::takes::whole;
 use crate::store_binding::{Brain, arg, required};
 
 #[napi]
@@ -360,10 +361,13 @@ impl Brain {
         &self,
         env: &'env Env,
         target: String,
-        cursor: i64,
-        end: i64,
+        cursor: f64,
+        end: f64,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
+            // A JS number, read whole or refused: napi's i64 cut 0.5 to 0 and read NaN as 0 (as timeline_queries.rs, M07).
+            let cursor = whole(cursor, "searchVectorBackfillBatch cursor")?;
+            let end = whole(end, "searchVectorBackfillBatch end")?;
             let cursor = u64::try_from(cursor).map_err(|_| {
                 gbrain_store::StoreError::invalid(
                     "searchVectorBackfillBatch cursor must not be negative",

@@ -205,12 +205,16 @@ export const replaceSearchVectorTriggerFunction: StoreMember<[target: 'pages' | 
 export const backfillSearchVectors: StoreMember<[target: 'pages' | 'chunks', opts: Pick<VectorBackfillOpts, 'lang' | 'checkpoint' | 'range' | 'tick'>], number> =
   async (brain, target, opts) => {
     storeLanguage('backfillSearchVectors', opts.lang);
+    // A window that does not move the cursor (range 0) would never end, and a fraction or a non-number names no id window.
+    const range = opts.range ?? BACKFILL_RANGE;
+    if (!Number.isSafeInteger(range) || range <= 0) {
+      throw Object.assign(new Error(`backfillSearchVectors range must be a positive whole number: ${range}`), { code: 'invalid_argument' });
+    }
     // The native index already reflects every stored row, but the pass keeps the SQL loop's bounded keyset cursor: it
     // resumes after the saved checkpoint, covers at most one id window per batch, ticks each batch and returns the rows covered.
     const key = checkpointKey(opts.checkpoint);
     const saved = Number(await storeCall({ member: 'backfillSearchVectors' }, () => brain.getConfig(key)));
     let cursor = Number.isFinite(saved) && saved > 0 ? saved : 0;
-    const range = opts.range ?? BACKFILL_RANGE;
     let hi: number | undefined;
     let total = 0;
     for (;;) {
