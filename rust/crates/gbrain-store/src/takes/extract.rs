@@ -78,6 +78,18 @@ impl Store {
             .map(|p| p.id))
     }
 
+    /// `readLivePageRevisionText(sourceId, slug)`: the knowledge revision of the live page, or `None`,
+    /// from the one snapshot that finds the page.
+    pub fn read_live_page_revision_text(
+        &self,
+        slug: &str,
+        source_id: &str,
+    ) -> Result<Option<String>> {
+        Ok(read_page(&*self.read()?, source_id, slug)?
+            .filter(|p| p.deleted_at_us.is_none())
+            .map(|p| p.knowledge_revision))
+    }
+
     /// `readPageTierRef(pageId)`: `{ source_id, slug, trust_tier }` of the page, deleted or not.
     pub fn read_page_tier_ref(&self, page_id: i64) -> Result<Option<Value>> {
         let Ok(page_id) = u64::try_from(page_id) else {
