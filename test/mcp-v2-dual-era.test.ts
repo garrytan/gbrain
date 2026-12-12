@@ -40,6 +40,8 @@ import {
   foregroundWindow,
 } from '../src/core/foreground-activity.ts';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
+import { mountMcp } from '../src/commands/serve-http-mcp.ts';
+import { OPERATION_MANIFEST } from '../src/core/operation-manifest.generated.ts';
 import { runHttpStatusServe } from '../src/commands/serve-http-status.ts';
 import { initialStatusState } from '../src/mcp/status-mode.ts';
 import { legacyToken } from './helpers/live-mcp-servers.ts';
@@ -638,6 +640,81 @@ describe('GST-6450 PR 1: dual-era HTTP, CORS, streaming 413, subscriptions/liste
 
       // Valid iss succeeds
       expect(await auth(approveFlow.provider, { serverUrl: srv.mcpUrl, authorizationCode: code, iss: approveRedirect.searchParams.get('iss')! })).toBe('AUTHORIZED');
+
+      // Self-reported 2026-07-28 _meta clientInfo must never spoof agent_name in mcp_request_log (named or nameless AuthInfo)
+      const oauthAccessToken = approveFlow.getTokens()?.access_token;
+      expect(oauthAccessToken).toBeTruthy();
+      const namedSpoof = await fetch(srv.mcpUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${oauthAccessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'MCP-Protocol-Version': MODERN_VERSION,
+          'Mcp-Method': 'tools/call',
+          'Mcp-Name': 'get_brain_identity',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 250, method: 'tools/call',
+          params: { name: 'get_brain_identity', arguments: {}, _meta: modernMeta('spoofed-agent') },
+        }),
+      });
+      expect(namedSpoof.status).toBe(200);
+      const namedRows = await engine.executeRaw<{ agent_name: string }>(
+        "SELECT agent_name FROM mcp_request_log WHERE token_name = $1 AND operation = 'get_brain_identity' ORDER BY id DESC LIMIT 1",
+        [client.client_id],
+      );
+      expect(namedRows[0]?.agent_name).toBe('rfc9207-v2-test');
+
+      // When AuthInfo carries no clientName, agent_name must fall back to verified clientId, never self-reported clientInfo
+      const namelessApp = express();
+      const namelessServer: Server = await new Promise(resolve => {
+        const s = namelessApp.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const namelessPort = (namelessServer.address() as AddressInfo).port;
+      const namelessBase = `http://127.0.0.1:${namelessPort}`;
+      const namelessHandle = mountMcp(namelessApp, {
+        engine,
+        config: null,
+        resourceVerifier: {
+          verifyAccessToken: async token => ({
+            token,
+            clientId: 'verified-nameless-client',
+            scopes: ['read'],
+            expiresAt: Math.floor(Date.now() / 1000) + 3600,
+            clientName: undefined,
+          }),
+        },
+        resourceMetadataUrl: `${namelessBase}/.well-known/oauth-protected-resource`,
+        mcpOperationsBase: OPERATION_MANIFEST.filter(op => !op.localOnly),
+        broadcastEvent: () => {},
+      } as any);
+      try {
+        const namelessRes = await fetch(`${namelessBase}/mcp`, {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer nameless-token',
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': MODERN_VERSION,
+            'Mcp-Method': 'tools/call',
+            'Mcp-Name': 'get_brain_identity',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0', id: 251, method: 'tools/call',
+            params: { name: 'get_brain_identity', arguments: {}, _meta: modernMeta('spoofed-agent') },
+          }),
+        });
+        expect(namelessRes.status).toBe(200);
+        const namelessRows = await engine.executeRaw<{ agent_name: string }>(
+          "SELECT agent_name FROM mcp_request_log WHERE token_name = 'verified-nameless-client' AND operation = 'get_brain_identity' ORDER BY id DESC LIMIT 1",
+        );
+        expect(namelessRows.length).toBe(1);
+        expect(namelessRows[0]!.agent_name).toBe('verified-nameless-client');
+      } finally {
+        await namelessHandle.close();
+        await new Promise<void>(resolve => { namelessServer.closeAllConnections?.(); namelessServer.close(() => resolve()); });
+      }
       expect(approveFlow.getTokens()?.access_token).toBeTruthy();
 
       // 2) Deny redirect also carries error=access_denied AND iss matching metadata.issuer

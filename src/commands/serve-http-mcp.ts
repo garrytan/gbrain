@@ -327,7 +327,7 @@ function createMcpRequestServer(
   const attributed = (extra: ServerContext) => {
     const clientName = requestClientInfo(server, extra)?.name;
     if (!clientName) return state;
-    return { ...state, clientName, agentName: authInfo.clientName ?? clientName };
+    return { ...state, clientName };
   };
   server.setRequestHandler('tools/list', async (_request, extra) => listMcpTools(ctx, attributed(extra)));
   server.setRequestHandler('tools/call', async (request, extra) => callMcpTool(ctx, attributed(extra), request,
