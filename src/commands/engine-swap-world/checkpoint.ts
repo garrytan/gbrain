@@ -12,7 +12,7 @@ import { PGlite } from '@electric-sql/pglite';
 import type { BrainEngine } from '../../core/engine.ts';
 import { getEmbeddedPgliteOptions } from '../../core/pglite-embedded-assets.ts';
 import { swapTableCounts, swapTableCountsOnPglite } from '../../core/engine-sql/engine-swap.ts';
-import { REAL_FS, type SwapFs } from './record.ts';
+import { REAL_FS, writeAll, type SwapFs } from './record.ts';
 
 export interface Checkpoint { path: string; sha256: string; bytes: number; tables: Record<string, number> }
 
@@ -39,7 +39,7 @@ export async function writeCheckpoint(primary: BrainEngine, path: string, fs: Sw
   const bytes = new Uint8Array(await (await db.dumpDataDir('none')).arrayBuffer());
   const fd = fs.open(path);
   try {
-    fs.write(fd, bytes);
+    writeAll(fs, fd, bytes);
     fs.fsync(fd);
   } finally {
     fs.close(fd);

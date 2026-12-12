@@ -78,7 +78,8 @@ export interface FailbackRecord {
 /** The filesystem calls the record makes; tests replace them, production never does. */
 export interface SwapFs {
   open(path: string): number;
-  write(fd: number, data: string | Uint8Array): void;
+  /** Writes some prefix of `data` and returns how many bytes it took, as write(2) does; it may take fewer than all. */
+  write(fd: number, data: Uint8Array): number;
   fsync(fd: number): void;
   close(fd: number): void;
   rename(from: string, to: string): void;
@@ -86,7 +87,7 @@ export interface SwapFs {
 
 export const REAL_FS: SwapFs = {
   open: path => openSync(path, 'w', 0o600),
-  write: (fd, data) => { if (typeof data === 'string') writeSync(fd, data); else writeSync(fd, data); },
+  write: (fd, data) => writeSync(fd, data),
   fsync: fd => fsyncSync(fd),
   close: fd => closeSync(fd),
   rename: (from, to) => renameSync(from, to),
@@ -135,13 +136,28 @@ export function readSwapRecord(path: string): SwapRecord | null {
   return record;
 }
 
+/**
+ * Writes every byte of `data` to `fd`: a write may take fewer bytes than asked, so it goes on from the first byte not
+ * written. A call that takes none (or claims more than it was given) throws, so an incomplete file is never fsynced or renamed.
+ */
+export function writeAll(fs: SwapFs, fd: number, data: Uint8Array): void {
+  let done = 0;
+  while (done < data.byteLength) {
+    const took = fs.write(fd, data.subarray(done));
+    if (!Number.isInteger(took) || took <= 0 || took > data.byteLength - done) {
+      throw new Error(`short write: ${done} of ${data.byteLength} bytes were written, then a write returned ${String(took)}`);
+    }
+    done += took;
+  }
+}
+
 /** Atomic replace: write a temp file, fsync it, rename over the record, fsync the directory. */
 export function writeSwapRecord(path: string, record: SwapRecord, fs: SwapFs = REAL_FS): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.tmp-${process.pid}`;
   const fd = fs.open(tmp);
   try {
-    fs.write(fd, `${JSON.stringify(record, null, 2)}\n`);
+    writeAll(fs, fd, new TextEncoder().encode(`${JSON.stringify(record, null, 2)}\n`));
     fs.fsync(fd);
   } finally {
     fs.close(fd);
