@@ -31,6 +31,7 @@ import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-eng
 import { isAbortedTransaction, mapStoreError, storeErrorCode } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
 import { throwIfFailedAtEnd } from './rust-engine/failed-statement.ts';
+import { rollbackFailure } from './rust-engine/rollback-failure.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { withSeededStore } from './rust-engine/seeded-store.ts';
 import { brainForSwapRun } from './rust-engine/swap-run.ts';
@@ -1033,7 +1034,9 @@ export class RustEngine implements BrainEngine {
         throwIfFailedAtEnd(scope);
       } catch (error) {
         scope.live = false;
-        await brain.rollbackTransaction().catch(() => undefined);
+        // A rollback that fails ends the call with that failure, not the callback's own error alone (rollback-failure.ts).
+        // A transaction `disconnect` ended (it freed the writer) was rolled back there: a second rollback has nothing to undo.
+        await brain.rollbackTransaction().catch((rollback: unknown) => { if (this._writer?.scope === scope) throw rollbackFailure(rollback, error); });
         throw error;
       }
       scope.live = false;

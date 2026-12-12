@@ -36,6 +36,7 @@ import { accessScopeHandle } from './access-self-check.ts';
 import { denied } from './session-refusal.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import { throwIfFailedAtEnd } from './failed-statement.ts';
+import { rollbackFailure } from './rollback-failure.ts';
 import { carryFoldersUnseeded, readView, type StoreBrain } from './store.ts';
 
 /** What an optimistic engine keeps about its open attempts (`disconnect` ends them). */
@@ -148,6 +149,12 @@ export function rustTransactionDeadlineMs(env: Readonly<Record<string, string | 
  */
 async function settle(step: Promise<unknown>): Promise<void> {
   await step.catch(() => undefined); // silent-read-ok: cleanup of an ended attempt, not a read
+}
+
+/** Rolls the attempt back for an abort; the rollback's failure, if any, rides on the abort as its cause (rollback-failure.ts). */
+async function rollbackFailed(brain: StoreBrain): Promise<unknown> {
+  try { await brain.rollbackTransaction(); } catch (rollback) { return rollbackFailure(rollback, undefined); }
+  return undefined;
 }
 
 /**
@@ -386,8 +393,7 @@ async function runAttempt<T>(
     // An abort that landed while this attempt waited (a run again queues for the keys it lost on) ends it before the
     // callback runs: a cancelled call never runs its callback again, and never commits.
     if (signal?.aborted) {
-      await settle(brain.rollbackTransaction());
-      throw transactionAborted(signal);
+      throw transactionAborted(signal, await rollbackFailed(brain));
     }
     let value: T;
     try {
@@ -416,8 +422,8 @@ async function runAttempt<T>(
       const conflicted = !only && (isConflict(error) || (!scope.ended && !isStoreFailure(error)
         // silent-read-ok: a failed probe means "not known to be a conflict"; the callback's own error is rethrown
         && await (brain.transactionConflicted() as Promise<boolean>).catch(() => false)));
-      // A rollback that fails (its ids could not be written forward) ends the call with that failure.
-      try { await brain.rollbackTransaction(); } catch (rollback) { if (conflicted) throw mapStoreError(rollback, { member: 'transaction' }); }
+      // A rollback that fails (its ids could not be written forward) ends the call with that failure, whatever ended the run.
+      try { await brain.rollbackTransaction(); } catch (rollback) { throw rollbackFailure(rollback, error); }
       if (conflicted) return { kind: 'conflict', error };
       throw error;
     }
@@ -425,8 +431,7 @@ async function runAttempt<T>(
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     // An abort while the callback ran rolls the attempt back, as Postgres does: nothing commits after a cancel.
     if (signal?.aborted) {
-      await settle(brain.rollbackTransaction());
-      throw transactionAborted(signal);
+      throw transactionAborted(signal, await rollbackFailed(brain));
     }
     if (only) {
       try { await brain.rollbackTransaction(); } catch (rollback) { throw mapStoreError(rollback, { member: 'transaction' }); }
