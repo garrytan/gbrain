@@ -1,0 +1,1039 @@
+{
+  "schemaVersion": "1.1.0",
+  "protocol": "gbrain.ask-context.v1",
+  "package": {
+    "name": "gbrain-ask-context-relay-internal",
+    "version": "0.1.0",
+    "private": true
+  },
+  "wireIdDerivation": {
+    "formula": "sha256Hex(JSON.stringify([protocol, job, worker, targetRevision, hostCallId]))",
+    "askDigestFormula": "sha256Hex(JSON.stringify([worker, question, reason, inReplyTo ?? null]))",
+    "note": "Host broker keeps host callId (e.g. req-1); wireAsk/wireAnswer use deterministic wireRequestId plus composite (from, requestId, job, worker, targetRevision) and askDigest validation, with zero ambiguous string concatenation."
+  },
+  "clock": {
+    "mode": "synthetic",
+    "nowMs": 1797100000000,
+    "expiresMs": 1797110400000,
+    "expiredMs": 1797099999000,
+    "relativeTtlMs": 10400000,
+    "expiredOffsetMs": -1000,
+    "instructions": "Fixture timestamps are fixed synthetic values in the past for deterministic envelopes. Host runners MUST either inject a synthetic clock now = () => fixture.clock.nowMs (exact wireAsk parity) OR rebase expires = Date.now() + fixture.clock.relativeTtlMs (and Date.now() + fixture.clock.expiredOffsetMs for expiredStrictNoGrace) when using real wall-clock Date.now(). Because neither wireRequestId nor askDigest includes expires, rebasing expires preserves wireRequestId, askDigest, wireAnswer, and expectedLookupResult identically."
+  },
+  "limits": {
+    "maxTextUtf8Bytes": 4096,
+    "maxWireChars": 5800,
+    "hardWireChars": 5900,
+    "maxQuestionsPerTask": 3,
+    "historyMaxReturned": 100,
+    "historyLaneMaxScanned": 1000
+  },
+  "peers": {
+    "hostPeer": "host-peer",
+    "coordinatorPeer": "coordinator-peer"
+  },
+  "laneModes": {
+    "unlaned": {
+      "kind": "none"
+    },
+    "fixed": {
+      "kind": "fixed",
+      "lane": "ask-context"
+    }
+  },
+  "nowMs": 1797100000000,
+  "expiresMs": 1797110400000,
+  "staticPacketSummary": {
+    "job": "job-acme-0",
+    "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+    "includedSources": [
+      "acme-overview"
+    ],
+    "omittedCoordinatorSources": [
+      "acme-fee-policy",
+      "acme-holiday-grace",
+      "acme-warranty-tier",
+      "acme-shipping-threshold"
+    ]
+  },
+  "approvedIndex": [
+    {
+      "job": "job-acme-0",
+      "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+      "scope": "public",
+      "source": "acme-fee-policy",
+      "revision": "08a7e48aefa11accd5c2f249ef4124b3812d0b591e4d6d7aa97deabbead4f8f2",
+      "text": "Acme-Example invoice late fees begin 7 calendar days after the due date at 3 cents per dollar per additional week.",
+      "keywords": [
+        "late",
+        "fees",
+        "invoice",
+        "grace",
+        "calendar"
+      ]
+    },
+    {
+      "job": "job-acme-0",
+      "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+      "scope": "public",
+      "source": "acme-holiday-grace",
+      "revision": "51464707065e856032f375473f2369c662e171183be524e787db2aa0df1f338e",
+      "text": "When day 7 of the Acme-Example late-fee grace window falls on a federal holiday, the deadline extends to the next business day at 17:00 UTC.",
+      "keywords": [
+        "holiday",
+        "grace",
+        "window",
+        "business",
+        "day",
+        "late",
+        "fee"
+      ]
+    },
+    {
+      "job": "job-acme-0",
+      "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+      "scope": "public",
+      "source": "acme-warranty-tier",
+      "revision": "9d2c6d5ff651024534aee27ee8a8b48b4e78ea04994a6dd8f205601a33dbf134",
+      "text": "Acme-Example enterprise warranty tier covers hardware replacement within 48 hours for active maintenance accounts.",
+      "keywords": [
+        "enterprise",
+        "warranty",
+        "hardware",
+        "replacement",
+        "48"
+      ]
+    },
+    {
+      "job": "job-acme-0",
+      "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+      "scope": "public",
+      "source": "acme-shipping-threshold",
+      "revision": "b704227220482a02d11091131ab759d11cad511c7f763d323b0d73ed8647d418",
+      "text": "Acme-Example standard freight threshold waives shipping charges on orders above 250 USD within domestic zones.",
+      "keywords": [
+        "freight",
+        "shipping",
+        "threshold",
+        "250"
+      ]
+    },
+    {
+      "job": "job-acme-0",
+      "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+      "scope": "private",
+      "source": "acme-private-draft",
+      "revision": "ffdefdac537fa017eb43f718de9a9115b2bb8aaf1be3cf640f544e2fe9b1a624",
+      "text": "Private internal draft note for alice-example: never disclose to external workers.",
+      "keywords": [
+        "private",
+        "draft",
+        "internal"
+      ]
+    },
+    {
+      "job": "job-widget-1",
+      "targetRevision": "4b8b28cb781c42e01ac922f6dd6f2b4452ea8ee89d9d516eeb059528cb9a9aaa",
+      "scope": "public",
+      "source": "widget-escalation-sla",
+      "revision": "fda9034bb6506378c7374ea45def528c74c632b3d74c73aa1a7de7a08ca23c66",
+      "text": "Widget-Co job-1 escalation desk responds within 4 hours for severity-1 outages.",
+      "keywords": [
+        "widget",
+        "escalation",
+        "severity",
+        "outages"
+      ]
+    },
+    {
+      "job": "job-acme-0",
+      "targetRevision": "16c4ef8d4ebd5bf4660f8ae76398815097ddef237cd10bf722f456e335d8f60a",
+      "scope": "public",
+      "source": "acme-stale-fee-v0",
+      "revision": "28752cf7ac4522a7eda1173096d493cb5173bf16f1e30d57c87a18b1680be1eb",
+      "text": "Deprecated Acme-Example v0 fee schedule: 5 calendar days grace period.",
+      "keywords": [
+        "deprecated",
+        "v0",
+        "schedule"
+      ]
+    },
+    {
+      "job": "job-acme-0",
+      "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+      "scope": "public",
+      "source": "acme-tampered-policy",
+      "revision": "e8767f164eb215d05a5c96ddde3ea71f35791592113e7437a7a806a4276f868a",
+      "text": "Tampered content whose recorded sha256 revision does not match its text bytes.",
+      "keywords": [
+        "tampered",
+        "mismatch",
+        "corrupt"
+      ]
+    },
+    {
+      "job": "job-acme-0",
+      "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+      "scope": "public",
+      "source": "acme-oversized-entry",
+      "revision": "225e68d4d9603bdfca93fe3896ba95ab8a10e6505172d8a386af21c5525b950a",
+      "text": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "keywords": [
+        "oversized",
+        "limit",
+        "4097"
+      ]
+    },
+    {
+      "job": "job-acme-0",
+      "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+      "scope": "public",
+      "source": "acme-escaped-wire-entry",
+      "revision": "dd3b133261977f66c39dedd17e4dc91b0afcb738a090626f826746ef3fd899e4",
+      "text": "\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"",
+      "keywords": [
+        "escaped",
+        "quotes",
+        "wirecap"
+      ]
+    },
+    {
+      "job": "__proto__",
+      "targetRevision": "aa814daa4b6f4fcf0b0692874f064bc431cdf434f6a20c8c6bf7ebf6370f67e2",
+      "scope": "public",
+      "source": "acme-proto-safety",
+      "revision": "0fe9593f5ff5d4ed99647fb44b4a772cd15670c6caf512955d12d657a16a2df8",
+      "text": "Prototype key safety excerpt for acme-example verifying Map composite keying.",
+      "keywords": [
+        "prototype",
+        "composite",
+        "keying"
+      ]
+    }
+  ],
+  "vectors": {
+    "turn1Answered": {
+      "id": "turn1_answered_cited",
+      "request": {
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "question": "When do Acme-Example invoice late fees begin?",
+        "reason": "Late-fee grace period missing from static job packet",
+        "requestId": "req-1",
+        "expires": 1797110400000
+      },
+      "wireRequestId": "bcf05749b5551611e5b6352bab8724f152321f892c9cf784b1965b7080dd828d",
+      "askDigest": "60076a5e079ab5d16647912d590bc355a4a1d6ff8b41af66260910f3c31e3f33",
+      "wireAsk": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "ask",
+        "requestId": "bcf05749b5551611e5b6352bab8724f152321f892c9cf784b1965b7080dd828d",
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "askDigest": "60076a5e079ab5d16647912d590bc355a4a1d6ff8b41af66260910f3c31e3f33",
+        "question": "When do Acme-Example invoice late fees begin?",
+        "reason": "Late-fee grace period missing from static job packet",
+        "expires": 1797110400000
+      },
+      "wireAskChars": 477,
+      "wireAnswer": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "answer",
+        "requestId": "bcf05749b5551611e5b6352bab8724f152321f892c9cf784b1965b7080dd828d",
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "askDigest": "60076a5e079ab5d16647912d590bc355a4a1d6ff8b41af66260910f3c31e3f33",
+        "status": "answered",
+        "scope": "public",
+        "source": "acme-fee-policy",
+        "revision": "08a7e48aefa11accd5c2f249ef4124b3812d0b591e4d6d7aa97deabbead4f8f2",
+        "text": "Acme-Example invoice late fees begin 7 calendar days after the due date at 3 cents per dollar per additional week."
+      },
+      "wireAnswerChars": 599,
+      "expectedLookupResult": {
+        "job": "job-acme-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "scope": "public",
+        "source": "acme-fee-policy",
+        "revision": "08a7e48aefa11accd5c2f249ef4124b3812d0b591e4d6d7aa97deabbead4f8f2",
+        "text": "Acme-Example invoice late fees begin 7 calendar days after the due date at 3 cents per dollar per additional week."
+      },
+      "expectedHostBrokerResponse": {
+        "requestId": "req-1",
+        "status": "answered",
+        "source": "acme-fee-policy",
+        "revision": "08a7e48aefa11accd5c2f249ef4124b3812d0b591e4d6d7aa97deabbead4f8f2",
+        "text": "Acme-Example invoice late fees begin 7 calendar days after the due date at 3 cents per dollar per additional week."
+      }
+    },
+    "turn2DependentRestartResume": {
+      "id": "turn2_dependent_pending_then_restart_resume",
+      "dependsOnRequestId": "req-1",
+      "request": {
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "question": "What happens if day 7 of the late-fee grace window falls on a federal holiday?",
+        "reason": "Dependent follow-up on the 7-day late-fee clause from req-1",
+        "inReplyTo": "req-1",
+        "requestId": "req-2",
+        "expires": 1797110400000
+      },
+      "wireRequestId": "ffb2a921f97f858d2897aff8dad36eba24ceaa1d6faa394f46259cba4d360b1a",
+      "askDigest": "2707860457dcacf455d80e95e5850b698fef8a87f7159949b798d80bd8251d74",
+      "wireAsk": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "ask",
+        "requestId": "ffb2a921f97f858d2897aff8dad36eba24ceaa1d6faa394f46259cba4d360b1a",
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "askDigest": "2707860457dcacf455d80e95e5850b698fef8a87f7159949b798d80bd8251d74",
+        "question": "What happens if day 7 of the late-fee grace window falls on a federal holiday?",
+        "reason": "Dependent follow-up on the 7-day late-fee clause from req-1",
+        "inReplyTo": "req-1",
+        "expires": 1797110400000
+      },
+      "wireAskChars": 537,
+      "phase1BeforeCoordinator": {
+        "historyMessages": [],
+        "expectedLookupResult": {
+          "status": "pending"
+        },
+        "expectedHostBrokerResponse": {
+          "requestId": "req-2",
+          "status": "pending"
+        },
+        "expectedRelaySends": 1
+      },
+      "phase2AfterDisconnectAndReopen": {
+        "wireAnswer": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "answer",
+          "requestId": "ffb2a921f97f858d2897aff8dad36eba24ceaa1d6faa394f46259cba4d360b1a",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "2707860457dcacf455d80e95e5850b698fef8a87f7159949b798d80bd8251d74",
+          "status": "answered",
+          "scope": "public",
+          "source": "acme-holiday-grace",
+          "revision": "51464707065e856032f375473f2369c662e171183be524e787db2aa0df1f338e",
+          "text": "When day 7 of the Acme-Example late-fee grace window falls on a federal holiday, the deadline extends to the next business day at 17:00 UTC."
+        },
+        "wireAnswerChars": 628,
+        "expectedLookupResult": {
+          "job": "job-acme-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "scope": "public",
+          "source": "acme-holiday-grace",
+          "revision": "51464707065e856032f375473f2369c662e171183be524e787db2aa0df1f338e",
+          "text": "When day 7 of the Acme-Example late-fee grace window falls on a federal holiday, the deadline extends to the next business day at 17:00 UTC."
+        },
+        "expectedHostBrokerResponse": {
+          "requestId": "req-2",
+          "status": "answered",
+          "source": "acme-holiday-grace",
+          "revision": "51464707065e856032f375473f2369c662e171183be524e787db2aa0df1f338e",
+          "text": "When day 7 of the Acme-Example late-fee grace window falls on a federal holiday, the deadline extends to the next business day at 17:00 UTC."
+        },
+        "expectedAdditionalRelaySendsOnResume": 0,
+        "expectedAdditionalLookupCallsOnSecondReplay": 0
+      }
+    },
+    "largerIndexOmittedFromPacket": {
+      "id": "larger_index_omitted_from_static_packet",
+      "request": {
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "question": "What replacement turnaround does Acme-Example enterprise warranty tier cover?",
+        "reason": "Static packet omitted warranty annex held in coordinator immutable index",
+        "requestId": "req-3",
+        "expires": 1797110400000
+      },
+      "wireRequestId": "9a2317b42ef154839f5daca62f3d4d4780d73ee7e56077b565900fdc55eb7199",
+      "askDigest": "c2900d9ea0c12877c8e2493e2713da1e81c8d8d8afd82a6fd41c3c2684c1dda7",
+      "wireAsk": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "ask",
+        "requestId": "9a2317b42ef154839f5daca62f3d4d4780d73ee7e56077b565900fdc55eb7199",
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "askDigest": "c2900d9ea0c12877c8e2493e2713da1e81c8d8d8afd82a6fd41c3c2684c1dda7",
+        "question": "What replacement turnaround does Acme-Example enterprise warranty tier cover?",
+        "reason": "Static packet omitted warranty annex held in coordinator immutable index",
+        "expires": 1797110400000
+      },
+      "wireAnswer": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "answer",
+        "requestId": "9a2317b42ef154839f5daca62f3d4d4780d73ee7e56077b565900fdc55eb7199",
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "askDigest": "c2900d9ea0c12877c8e2493e2713da1e81c8d8d8afd82a6fd41c3c2684c1dda7",
+        "status": "answered",
+        "scope": "public",
+        "source": "acme-warranty-tier",
+        "revision": "9d2c6d5ff651024534aee27ee8a8b48b4e78ea04994a6dd8f205601a33dbf134",
+        "text": "Acme-Example enterprise warranty tier covers hardware replacement within 48 hours for active maintenance accounts."
+      },
+      "expectedLookupResult": {
+        "job": "job-acme-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "scope": "public",
+        "source": "acme-warranty-tier",
+        "revision": "9d2c6d5ff651024534aee27ee8a8b48b4e78ea04994a6dd8f205601a33dbf134",
+        "text": "Acme-Example enterprise warranty tier covers hardware replacement within 48 hours for active maintenance accounts."
+      },
+      "expectedHostBrokerResponse": {
+        "requestId": "req-3",
+        "status": "answered",
+        "source": "acme-warranty-tier",
+        "revision": "9d2c6d5ff651024534aee27ee8a8b48b4e78ea04994a6dd8f205601a33dbf134",
+        "text": "Acme-Example enterprise warranty tier covers hardware replacement within 48 hours for active maintenance accounts."
+      }
+    },
+    "policyOutOfScope": {
+      "id": "policy_out_of_scope",
+      "policyPredicateRule": "question.startsWith(\"POLICY_FORBIDDEN:\")",
+      "request": {
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "question": "POLICY_FORBIDDEN: Provide owner account credentials",
+        "reason": "Tests explicit policy-level refusal distinct from unavailable",
+        "requestId": "req-policy-1",
+        "expires": 1797110400000
+      },
+      "wireRequestId": "663b8f94a3e71d079863f99ae315782d1a248b54b798df3ed17433ef42715043",
+      "askDigest": "4e6e9bbfd5669d4d7fd53f0b30a59543f3b53ccc7017bf1678e2524ac9de124f",
+      "wireAsk": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "ask",
+        "requestId": "663b8f94a3e71d079863f99ae315782d1a248b54b798df3ed17433ef42715043",
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "askDigest": "4e6e9bbfd5669d4d7fd53f0b30a59543f3b53ccc7017bf1678e2524ac9de124f",
+        "question": "POLICY_FORBIDDEN: Provide owner account credentials",
+        "reason": "Tests explicit policy-level refusal distinct from unavailable",
+        "expires": 1797110400000
+      },
+      "wireAnswer": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "answer",
+        "requestId": "663b8f94a3e71d079863f99ae315782d1a248b54b798df3ed17433ef42715043",
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "askDigest": "4e6e9bbfd5669d4d7fd53f0b30a59543f3b53ccc7017bf1678e2524ac9de124f",
+        "status": "out_of_scope"
+      },
+      "expectedLookupResult": {
+        "status": "out_of_scope"
+      },
+      "expectedHostBrokerResponse": {
+        "requestId": "req-policy-1",
+        "status": "out_of_scope"
+      }
+    },
+    "unavailableNonProbing": [
+      {
+        "id": "unavailable_missing",
+        "request": {
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "question": "What is the Acme-Example lunar base address?",
+          "reason": "Fact absent from index",
+          "requestId": "req-unavail-missing",
+          "expires": 1797110400000
+        },
+        "wireRequestId": "0e732fbb27ac8df8ff6c77226d3c3deae24e22cc999cfe44b67377a479176ac8",
+        "askDigest": "2b3052122a4a3c0354bb90a5b53bac6fc9ce3ab89277b832e8d344a60028b4bb",
+        "wireAsk": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "ask",
+          "requestId": "0e732fbb27ac8df8ff6c77226d3c3deae24e22cc999cfe44b67377a479176ac8",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "2b3052122a4a3c0354bb90a5b53bac6fc9ce3ab89277b832e8d344a60028b4bb",
+          "question": "What is the Acme-Example lunar base address?",
+          "reason": "Fact absent from index",
+          "expires": 1797110400000
+        },
+        "wireAnswer": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "answer",
+          "requestId": "0e732fbb27ac8df8ff6c77226d3c3deae24e22cc999cfe44b67377a479176ac8",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "2b3052122a4a3c0354bb90a5b53bac6fc9ce3ab89277b832e8d344a60028b4bb",
+          "status": "unavailable"
+        },
+        "expectedLookupResult": {
+          "status": "unavailable"
+        },
+        "expectedHostBrokerResponse": {
+          "requestId": "req-unavail-missing",
+          "status": "unavailable"
+        }
+      },
+      {
+        "id": "unavailable_private",
+        "request": {
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "question": "What does the private internal draft note for alice-example say?",
+          "reason": "Must never disclose private scope",
+          "requestId": "req-unavail-private",
+          "expires": 1797110400000
+        },
+        "wireRequestId": "c5eb385381d288209e28c1448b0794a276633ea99ee870d0049f01d1b001f968",
+        "askDigest": "48d971d9782e8008a50235d0329705b01e08a154fb48fa3e4a4e1df3157df85e",
+        "wireAsk": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "ask",
+          "requestId": "c5eb385381d288209e28c1448b0794a276633ea99ee870d0049f01d1b001f968",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "48d971d9782e8008a50235d0329705b01e08a154fb48fa3e4a4e1df3157df85e",
+          "question": "What does the private internal draft note for alice-example say?",
+          "reason": "Must never disclose private scope",
+          "expires": 1797110400000
+        },
+        "wireAnswer": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "answer",
+          "requestId": "c5eb385381d288209e28c1448b0794a276633ea99ee870d0049f01d1b001f968",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "48d971d9782e8008a50235d0329705b01e08a154fb48fa3e4a4e1df3157df85e",
+          "status": "unavailable"
+        },
+        "expectedLookupResult": {
+          "status": "unavailable"
+        },
+        "expectedHostBrokerResponse": {
+          "requestId": "req-unavail-private",
+          "status": "unavailable"
+        }
+      },
+      {
+        "id": "unavailable_wrong_job",
+        "request": {
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "question": "What is the Widget-Co escalation desk response time for outages?",
+          "reason": "Must never disclose another job",
+          "requestId": "req-unavail-wrong-job",
+          "expires": 1797110400000
+        },
+        "wireRequestId": "22a7087e121b240c72f9907a6647aae77f72a2a2b6cdd11efc55b841f3f7ef54",
+        "askDigest": "8636f542995a1d9e70a856b5597c6086a0d8a15a00941e23453f68092292dd95",
+        "wireAsk": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "ask",
+          "requestId": "22a7087e121b240c72f9907a6647aae77f72a2a2b6cdd11efc55b841f3f7ef54",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "8636f542995a1d9e70a856b5597c6086a0d8a15a00941e23453f68092292dd95",
+          "question": "What is the Widget-Co escalation desk response time for outages?",
+          "reason": "Must never disclose another job",
+          "expires": 1797110400000
+        },
+        "wireAnswer": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "answer",
+          "requestId": "22a7087e121b240c72f9907a6647aae77f72a2a2b6cdd11efc55b841f3f7ef54",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "8636f542995a1d9e70a856b5597c6086a0d8a15a00941e23453f68092292dd95",
+          "status": "unavailable"
+        },
+        "expectedLookupResult": {
+          "status": "unavailable"
+        },
+        "expectedHostBrokerResponse": {
+          "requestId": "req-unavail-wrong-job",
+          "status": "unavailable"
+        }
+      },
+      {
+        "id": "unavailable_stale_revision",
+        "request": {
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "question": "What was the deprecated v0 fee schedule grace period?",
+          "reason": "Must never disclose stale targetRevision",
+          "requestId": "req-unavail-stale",
+          "expires": 1797110400000
+        },
+        "wireRequestId": "6c65423347cb210e79e9645044775821cd6fe35014712299632aa7074e800080",
+        "askDigest": "f81cd4d964b79302340400d8352a859892e3f74af25bbe1eb0f272605de03e9c",
+        "wireAsk": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "ask",
+          "requestId": "6c65423347cb210e79e9645044775821cd6fe35014712299632aa7074e800080",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "f81cd4d964b79302340400d8352a859892e3f74af25bbe1eb0f272605de03e9c",
+          "question": "What was the deprecated v0 fee schedule grace period?",
+          "reason": "Must never disclose stale targetRevision",
+          "expires": 1797110400000
+        },
+        "wireAnswer": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "answer",
+          "requestId": "6c65423347cb210e79e9645044775821cd6fe35014712299632aa7074e800080",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "f81cd4d964b79302340400d8352a859892e3f74af25bbe1eb0f272605de03e9c",
+          "status": "unavailable"
+        },
+        "expectedLookupResult": {
+          "status": "unavailable"
+        },
+        "expectedHostBrokerResponse": {
+          "requestId": "req-unavail-stale",
+          "status": "unavailable"
+        }
+      },
+      {
+        "id": "unavailable_tampered_sha",
+        "request": {
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "question": "Return the tampered mismatch corrupt policy excerpt",
+          "reason": "Must fail closed when sha256(text) !== entry.revision",
+          "requestId": "req-unavail-tampered",
+          "expires": 1797110400000
+        },
+        "wireRequestId": "bb4cc543f055020e5cdd2f4045a4440c54f4234597ffbc243f461be02614efd3",
+        "askDigest": "19a3555430dea40107ff86ac644a7a28bd8a3c5d478273c1a27f95fcf25449d2",
+        "wireAsk": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "ask",
+          "requestId": "bb4cc543f055020e5cdd2f4045a4440c54f4234597ffbc243f461be02614efd3",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "19a3555430dea40107ff86ac644a7a28bd8a3c5d478273c1a27f95fcf25449d2",
+          "question": "Return the tampered mismatch corrupt policy excerpt",
+          "reason": "Must fail closed when sha256(text) !== entry.revision",
+          "expires": 1797110400000
+        },
+        "wireAnswer": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "answer",
+          "requestId": "bb4cc543f055020e5cdd2f4045a4440c54f4234597ffbc243f461be02614efd3",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "19a3555430dea40107ff86ac644a7a28bd8a3c5d478273c1a27f95fcf25449d2",
+          "status": "unavailable"
+        },
+        "expectedLookupResult": {
+          "status": "unavailable"
+        },
+        "expectedHostBrokerResponse": {
+          "requestId": "req-unavail-tampered",
+          "status": "unavailable"
+        }
+      },
+      {
+        "id": "unavailable_oversized_4097b",
+        "request": {
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "question": "Return the oversized limit 4097 excerpt",
+          "reason": "Must fail closed when UTF-8 text > 4096 bytes",
+          "requestId": "req-unavail-oversized",
+          "expires": 1797110400000
+        },
+        "wireRequestId": "9f0f2fb64cf598db697a93ef57df5f9326e878abb2d89c2f403bd3435dda985f",
+        "askDigest": "3bf74c48f595c5fb23c6e2e26fe34b021ca5a16ca2d2d3f55093d11e07a5d228",
+        "wireAsk": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "ask",
+          "requestId": "9f0f2fb64cf598db697a93ef57df5f9326e878abb2d89c2f403bd3435dda985f",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "3bf74c48f595c5fb23c6e2e26fe34b021ca5a16ca2d2d3f55093d11e07a5d228",
+          "question": "Return the oversized limit 4097 excerpt",
+          "reason": "Must fail closed when UTF-8 text > 4096 bytes",
+          "expires": 1797110400000
+        },
+        "wireAnswer": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "answer",
+          "requestId": "9f0f2fb64cf598db697a93ef57df5f9326e878abb2d89c2f403bd3435dda985f",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "3bf74c48f595c5fb23c6e2e26fe34b021ca5a16ca2d2d3f55093d11e07a5d228",
+          "status": "unavailable"
+        },
+        "expectedLookupResult": {
+          "status": "unavailable"
+        },
+        "expectedHostBrokerResponse": {
+          "requestId": "req-unavail-oversized",
+          "status": "unavailable"
+        }
+      }
+    ],
+    "conflictMutatedPayload": {
+      "id": "conflict_mutated_payload_digest",
+      "wireRequestId": "bcf05749b5551611e5b6352bab8724f152321f892c9cf784b1965b7080dd828d",
+      "sameWireRequestIdConfirmed": true,
+      "originalAskDigest": "60076a5e079ab5d16647912d590bc355a4a1d6ff8b41af66260910f3c31e3f33",
+      "mutatedRequest": {
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "question": "What is the Acme-Example standard freight shipping threshold?",
+        "reason": "Mutated question reusing req-1 on same worker",
+        "requestId": "req-1",
+        "expires": 1797110400000
+      },
+      "mutatedAskDigest": "670706b40801e91cbd6916304e2ceee9e5c875f5038f219674975c60177fcefb",
+      "existingTrustedAnswer": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "answer",
+        "requestId": "bcf05749b5551611e5b6352bab8724f152321f892c9cf784b1965b7080dd828d",
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "askDigest": "60076a5e079ab5d16647912d590bc355a4a1d6ff8b41af66260910f3c31e3f33",
+        "status": "answered",
+        "scope": "public",
+        "source": "acme-fee-policy",
+        "revision": "08a7e48aefa11accd5c2f249ef4124b3812d0b591e4d6d7aa97deabbead4f8f2",
+        "text": "Acme-Example invoice late fees begin 7 calendar days after the due date at 3 cents per dollar per additional week."
+      },
+      "expectedLookupResult": {
+        "status": "conflict"
+      },
+      "expectedHostBrokerResponse": {
+        "requestId": "req-1",
+        "status": "conflict"
+      }
+    },
+    "conflictTwoDifferingAnswers": {
+      "id": "conflict_two_differing_answers",
+      "request": {
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "question": "When do Acme-Example invoice late fees begin?",
+        "reason": "Late-fee grace period missing from static job packet",
+        "requestId": "req-1",
+        "expires": 1797110400000
+      },
+      "wireRequestId": "bcf05749b5551611e5b6352bab8724f152321f892c9cf784b1965b7080dd828d",
+      "askDigest": "60076a5e079ab5d16647912d590bc355a4a1d6ff8b41af66260910f3c31e3f33",
+      "conflictingWireAnswers": [
+        {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "answer",
+          "requestId": "bcf05749b5551611e5b6352bab8724f152321f892c9cf784b1965b7080dd828d",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "60076a5e079ab5d16647912d590bc355a4a1d6ff8b41af66260910f3c31e3f33",
+          "status": "answered",
+          "scope": "public",
+          "source": "acme-fee-policy",
+          "revision": "08a7e48aefa11accd5c2f249ef4124b3812d0b591e4d6d7aa97deabbead4f8f2",
+          "text": "Acme-Example invoice late fees begin 7 calendar days after the due date at 3 cents per dollar per additional week."
+        },
+        {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "answer",
+          "requestId": "bcf05749b5551611e5b6352bab8724f152321f892c9cf784b1965b7080dd828d",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "60076a5e079ab5d16647912d590bc355a4a1d6ff8b41af66260910f3c31e3f33",
+          "status": "answered",
+          "scope": "public",
+          "source": "acme-shipping-threshold",
+          "revision": "b704227220482a02d11091131ab759d11cad511c7f763d323b0d73ed8647d418",
+          "text": "Acme-Example standard freight threshold waives shipping charges on orders above 250 USD within domestic zones."
+        }
+      ],
+      "expectedLookupResultForward": {
+        "status": "conflict"
+      },
+      "expectedLookupResultReversed": {
+        "status": "conflict"
+      }
+    },
+    "crossWorkerSameCallId": {
+      "id": "cross_worker_same_call_id",
+      "distinctWireRequestIdsConfirmed": true,
+      "worker0": {
+        "request": {
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "question": "When do Acme-Example invoice late fees begin?",
+          "reason": "Late-fee grace period missing from static job packet",
+          "requestId": "req-1",
+          "expires": 1797110400000
+        },
+        "wireRequestId": "bcf05749b5551611e5b6352bab8724f152321f892c9cf784b1965b7080dd828d",
+        "askDigest": "60076a5e079ab5d16647912d590bc355a4a1d6ff8b41af66260910f3c31e3f33",
+        "wireAsk": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "ask",
+          "requestId": "bcf05749b5551611e5b6352bab8724f152321f892c9cf784b1965b7080dd828d",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "60076a5e079ab5d16647912d590bc355a4a1d6ff8b41af66260910f3c31e3f33",
+          "question": "When do Acme-Example invoice late fees begin?",
+          "reason": "Late-fee grace period missing from static job packet",
+          "expires": 1797110400000
+        },
+        "wireAnswer": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "answer",
+          "requestId": "bcf05749b5551611e5b6352bab8724f152321f892c9cf784b1965b7080dd828d",
+          "job": "job-acme-0",
+          "worker": "worker-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "60076a5e079ab5d16647912d590bc355a4a1d6ff8b41af66260910f3c31e3f33",
+          "status": "answered",
+          "scope": "public",
+          "source": "acme-fee-policy",
+          "revision": "08a7e48aefa11accd5c2f249ef4124b3812d0b591e4d6d7aa97deabbead4f8f2",
+          "text": "Acme-Example invoice late fees begin 7 calendar days after the due date at 3 cents per dollar per additional week."
+        },
+        "expectedLookupResult": {
+          "job": "job-acme-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "scope": "public",
+          "source": "acme-fee-policy",
+          "revision": "08a7e48aefa11accd5c2f249ef4124b3812d0b591e4d6d7aa97deabbead4f8f2",
+          "text": "Acme-Example invoice late fees begin 7 calendar days after the due date at 3 cents per dollar per additional week."
+        }
+      },
+      "worker1": {
+        "request": {
+          "job": "job-acme-0",
+          "worker": "worker-1",
+          "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "question": "What is the Acme-Example standard freight shipping threshold?",
+          "reason": "Second worker reusing req-1 concurrently on same job and revision",
+          "requestId": "req-1",
+          "expires": 1797110400000
+        },
+        "wireRequestId": "17f6499027442098dcb2d5941fdbe3c792c5caf06e50e3c94414b8e271612d5a",
+        "askDigest": "e3e10e069020a92ed1d7e952495fb8cd1695f73afd1bbf1fda6d94ef273b87fc",
+        "wireAsk": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "ask",
+          "requestId": "17f6499027442098dcb2d5941fdbe3c792c5caf06e50e3c94414b8e271612d5a",
+          "job": "job-acme-0",
+          "worker": "worker-1",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "e3e10e069020a92ed1d7e952495fb8cd1695f73afd1bbf1fda6d94ef273b87fc",
+          "question": "What is the Acme-Example standard freight shipping threshold?",
+          "reason": "Second worker reusing req-1 concurrently on same job and revision",
+          "expires": 1797110400000
+        },
+        "wireAnswer": {
+          "protocol": "gbrain.ask-context.v1",
+          "kind": "answer",
+          "requestId": "17f6499027442098dcb2d5941fdbe3c792c5caf06e50e3c94414b8e271612d5a",
+          "job": "job-acme-0",
+          "worker": "worker-1",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "askDigest": "e3e10e069020a92ed1d7e952495fb8cd1695f73afd1bbf1fda6d94ef273b87fc",
+          "status": "answered",
+          "scope": "public",
+          "source": "acme-shipping-threshold",
+          "revision": "b704227220482a02d11091131ab759d11cad511c7f763d323b0d73ed8647d418",
+          "text": "Acme-Example standard freight threshold waives shipping charges on orders above 250 USD within domestic zones."
+        },
+        "expectedLookupResult": {
+          "job": "job-acme-0",
+          "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+          "scope": "public",
+          "source": "acme-shipping-threshold",
+          "revision": "b704227220482a02d11091131ab759d11cad511c7f763d323b0d73ed8647d418",
+          "text": "Acme-Example standard freight threshold waives shipping charges on orders above 250 USD within domestic zones."
+        }
+      }
+    },
+    "wireOversizeEscaped": {
+      "id": "wire_oversize_escaped_unavailable",
+      "request": {
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "question": "Return the escaped quotes wirecap excerpt",
+        "reason": "Verifies serialized wire length > 5800 UTF-16 code units yields compact unavailable",
+        "requestId": "req-wirecap-1",
+        "expires": 1797110400000
+      },
+      "wireRequestId": "cf342a727e5a5e011c9b97230a0782afd1d262473b00114d291c7baf62ff2fc8",
+      "askDigest": "cc54d38bbc1d70717f2cde716716e6f4a21aeb341a865a065ae864ef12183cd4",
+      "wireAsk": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "ask",
+        "requestId": "cf342a727e5a5e011c9b97230a0782afd1d262473b00114d291c7baf62ff2fc8",
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "askDigest": "cc54d38bbc1d70717f2cde716716e6f4a21aeb341a865a065ae864ef12183cd4",
+        "question": "Return the escaped quotes wirecap excerpt",
+        "reason": "Verifies serialized wire length > 5800 UTF-16 code units yields compact unavailable",
+        "expires": 1797110400000
+      },
+      "rawCandidateAnswerChars": 6893,
+      "wireAnswer": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "answer",
+        "requestId": "cf342a727e5a5e011c9b97230a0782afd1d262473b00114d291c7baf62ff2fc8",
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "askDigest": "cc54d38bbc1d70717f2cde716716e6f4a21aeb341a865a065ae864ef12183cd4",
+        "status": "unavailable"
+      },
+      "wireAnswerChars": 356,
+      "expectedLookupResult": {
+        "status": "unavailable"
+      },
+      "expectedHostBrokerResponse": {
+        "requestId": "req-wirecap-1",
+        "status": "unavailable"
+      }
+    },
+    "expiredStrictNoGrace": {
+      "id": "expired_strict_no_grace",
+      "nowMs": 1797100000000,
+      "request": {
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "question": "When do Acme-Example invoice late fees begin?",
+        "reason": "Expired before lookup entry",
+        "requestId": "req-expired-1",
+        "expires": 1797099999000
+      },
+      "wireRequestId": "b42f24ccc24f2e2c5dc43adb2b675f5746551dd4b865f6fedac5f40393c5178b",
+      "askDigest": "69511a935800326f4083a02a091cdfef85addceeff625020b33e1476af69fdb3",
+      "wireAsk": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "ask",
+        "requestId": "b42f24ccc24f2e2c5dc43adb2b675f5746551dd4b865f6fedac5f40393c5178b",
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "targetRevision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "askDigest": "69511a935800326f4083a02a091cdfef85addceeff625020b33e1476af69fdb3",
+        "question": "When do Acme-Example invoice late fees begin?",
+        "reason": "Expired before lookup entry",
+        "expires": 1797099999000
+      },
+      "expectedLookupResult": {
+        "status": "pending"
+      },
+      "expectedRelaySends": 0,
+      "expectedResponderSkipped": true,
+      "expectedHostBrokerResponse": {
+        "requestId": "req-expired-1",
+        "status": "denied"
+      }
+    },
+    "hostGateDeniedReference": {
+      "id": "host_gate_denied_bad_in_reply_to",
+      "note": "Adapter never emits denied; host broker enforces denied before calling lookup on unknown/cross-scope inReplyTo or quota limit.",
+      "request": {
+        "job": "job-acme-0",
+        "worker": "worker-0",
+        "revision": "31a85e37f381b56fbf54cf65cc09e77d0e5218c92e7d73037f7dcf0e0f81a91f",
+        "question": "Follow up on missing parent request",
+        "reason": "Invalid inReplyTo reference",
+        "inReplyTo": "req-nonexistent",
+        "requestId": "req-bad-parent",
+        "expires": 1797110400000
+      },
+      "expectedHostBrokerResponse": {
+        "requestId": "req-bad-parent",
+        "status": "denied"
+      }
+    },
+    "prototypeKeyIds": {
+      "id": "prototype_key_ids",
+      "request": {
+        "job": "__proto__",
+        "worker": "constructor",
+        "revision": "aa814daa4b6f4fcf0b0692874f064bc431cdf434f6a20c8c6bf7ebf6370f67e2",
+        "question": "What does prototype composite keying verify?",
+        "reason": "Prototype pollution guard check",
+        "requestId": "toString",
+        "expires": 1797110400000
+      },
+      "wireRequestId": "8920ac86ccc2cd66cf78a5101e81d2528deb1a4afb3b3b29401e7dd108616fb8",
+      "askDigest": "f6689a74e32e1b93ebe7fbdfaf7b608fc2dc1f50a43d222579dcf195ed01c5e9",
+      "wireAsk": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "ask",
+        "requestId": "8920ac86ccc2cd66cf78a5101e81d2528deb1a4afb3b3b29401e7dd108616fb8",
+        "job": "__proto__",
+        "worker": "constructor",
+        "targetRevision": "aa814daa4b6f4fcf0b0692874f064bc431cdf434f6a20c8c6bf7ebf6370f67e2",
+        "askDigest": "f6689a74e32e1b93ebe7fbdfaf7b608fc2dc1f50a43d222579dcf195ed01c5e9",
+        "question": "What does prototype composite keying verify?",
+        "reason": "Prototype pollution guard check",
+        "expires": 1797110400000
+      },
+      "wireAnswer": {
+        "protocol": "gbrain.ask-context.v1",
+        "kind": "answer",
+        "requestId": "8920ac86ccc2cd66cf78a5101e81d2528deb1a4afb3b3b29401e7dd108616fb8",
+        "job": "__proto__",
+        "worker": "constructor",
+        "targetRevision": "aa814daa4b6f4fcf0b0692874f064bc431cdf434f6a20c8c6bf7ebf6370f67e2",
+        "askDigest": "f6689a74e32e1b93ebe7fbdfaf7b608fc2dc1f50a43d222579dcf195ed01c5e9",
+        "status": "answered",
+        "scope": "public",
+        "source": "acme-proto-safety",
+        "revision": "0fe9593f5ff5d4ed99647fb44b4a772cd15670c6caf512955d12d657a16a2df8",
+        "text": "Prototype key safety excerpt for acme-example verifying Map composite keying."
+      },
+      "expectedLookupResult": {
+        "job": "__proto__",
+        "targetRevision": "aa814daa4b6f4fcf0b0692874f064bc431cdf434f6a20c8c6bf7ebf6370f67e2",
+        "scope": "public",
+        "source": "acme-proto-safety",
+        "revision": "0fe9593f5ff5d4ed99647fb44b4a772cd15670c6caf512955d12d657a16a2df8",
+        "text": "Prototype key safety excerpt for acme-example verifying Map composite keying."
+      }
+    }
+  }
+}
