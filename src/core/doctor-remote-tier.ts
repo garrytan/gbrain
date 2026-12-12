@@ -283,7 +283,7 @@ async function emitRemoteFailure(
 }
 
 async function emitMalformedReply(
-  stage: 'request_tools' | 'get_brain_health',
+  stage: 'request_tools' | 'run_doctor' | 'get_brain_health',
   reason: string,
   req: { label: string; json: boolean },
 ): Promise<void> {

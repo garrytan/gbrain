@@ -381,6 +381,7 @@ describe('GST-6559 G1: source-bound resumable full repair across restart (real P
       failed: { 'stale-1': { attempts: 1, updatedAt: '2026-10-01T00:00:00Z' } },
       full: false,
       nowMs: Date.parse('2026-10-02T00:00:00Z'),
+      routesByOrg: false,
     });
     expect(plan.listed.map(s => s.id)).toEqual(['stale-1']);
     expect(plan.skippedUnchanged).toBe(0);
