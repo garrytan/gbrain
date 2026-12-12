@@ -314,6 +314,31 @@ for (const arm of arms) {
       expect(configEngine(w)).toBe('rust');
     }, 120_000);
 
+    // MIG-12: two pages with identical chunks but opposite projection freshness (sealed or not) are not equal, and failback copies the freshness.
+    const sealedOf = async (e: BrainEngine): Promise<boolean> => (await e.executeRaw<{ s: boolean }>(
+      `SELECT COALESCE(knowledge_revision IS NOT NULL AND text_projection_revision::text = knowledge_revision::text, false) AS s FROM pages WHERE slug = 'people/alice-example'`))[0]!.s;
+    // The primary is fenced at cutover, so its write goes through the run's own custody.
+    const REV = `'00000000-0000-4000-8000-0000000000a1'::uuid`;
+    const seal = (e: BrainEngine, on: boolean) => withGraduationRun(e, RUN, async tx => {
+      await tx.executeRaw(`UPDATE pages SET knowledge_revision = ${REV} WHERE slug = 'people/alice-example'`);
+      await tx.executeRaw(`UPDATE pages SET text_projection_revision = ${on ? REV : 'NULL'} WHERE slug = 'people/alice-example'`);
+    });
+    for (const [name, rustSealed] of [['sealed on Rust, unsealed on the old primary', true], ['unsealed on Rust, sealed on the old primary', false]] as const) {
+      scenario(`identical chunks, ${name}: the plan names the page and failback makes the freshness agree`, undefined, async w => {
+        await seal(w.rust, rustSealed); await seal(w.primary, !rustSealed);
+        expect([await sealedOf(w.rust), await sealedOf(w.primary)]).toEqual([rustSealed, !rustSealed]);
+        const check = await verifyFailback(w.rust, w.primary);
+        expect(check.ok).toBe(false);
+        expect(check.mismatches.map(m => `${m.part} ${m.key}`)).toEqual(['pages.chunks default/people/alice-example']);
+        const plan = await inHome(w, () => planFailback(w.deps));
+        expect(plan.pages).toMatchObject({ changed: 1, added: 0, removed: 0 });
+        const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+        expect(done.failback!.state).toBe('succeeded');
+        expect([await sealedOf(w.rust), await sealedOf(w.primary)]).toEqual([rustSealed, rustSealed]);
+        expect((await verifyFailback(w.rust, w.primary)).ok).toBe(true);
+      }, 180_000);
+    }
+
     if (arm.name === 'Postgres') scenario('an otherwise matching brain with only an unverifiable fact purge keeps Rust authority', undefined, async w => {
       // The ICU primary has differing fingerprint code points. This tombstone deliberately has no live fact: the
       // reverse guard must refuse on the purge itself, not because a current fact happens to be affected.

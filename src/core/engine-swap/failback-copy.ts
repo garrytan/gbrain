@@ -13,6 +13,7 @@ import type { ChunkInput } from '../types.ts';
 import { carryChunkMetadata } from '../embed-stale.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../chunkers/recursive.ts';
 import { normalizeAliasList } from '../search/alias-normalize.ts';
+import { sanitizeRemoteBody } from '../remote-body.ts';
 import { withGraduationRun } from '../persistence/graduation-schema.ts';
 import { withTrustBackfill, withTrustKeep, withTrustPromotion } from '../persistence/context.ts';
 import {
@@ -76,7 +77,7 @@ export async function diffBrains(rust: BrainEngine, primary: BrainEngine): Promi
     if (!parts.length) { if (r) counts.unchanged++; continue; }
     if (r && !p) counts.added++; else if (!r && p) counts.removed++; else counts.changed++;
     pages.push({ ref, parts, rust: r, primary: p });
-    hashParts.push([key, parts, r ? r.parts : null, r ? r.embeddings.map(e => (e ? hashOf(Array.from(e)) : null)) : null]);
+    hashParts.push([key, parts, r ? r.parts : null, r ? r.sealed : null, r ? r.embeddings.map(e => (e ? hashOf(Array.from(e)) : null)) : null]);
   }
   const [rSources, pSources] = await Promise.all([readSources(rust), readSources(primary)]);
   const sourceIds = [...new Set([...rSources.keys(), ...pSources.keys()])].sort();
@@ -160,6 +161,12 @@ async function writePage(tx: BrainEngine, d: PageDiff): Promise<void> {
       embedding: img.embeddings[i] ?? undefined, model: (c.model ?? undefined) as string | undefined, token_count: (c.token_count ?? undefined) as number | undefined,
     }));
     if (chunks.length) await tx.upsertChunks(ref.slug, chunks, { ...scope, pageId, ...(img.sealed ? { sealChunkerVersion: MARKDOWN_CHUNKER_VERSION } : {}) });
+    if (chunks.length && img.sealed) {
+      // The chunker stamp above is not the freshness: seal the text projection at the page's revision as an import does (sealImportedPage).
+      const live = await tx.getPage(ref.slug, scope);
+      const sealed = await tx.sealImportedPage(ref.slug, { sourceId: ref.source_id, revision: live?.knowledge_revision ?? null, timelineText: sanitizeRemoteBody(live?.timeline ?? ''), chunkerVersion: MARKDOWN_CHUNKER_VERSION });
+      if (sealed?.id !== pageId) throw new Error(`Page ${ref.slug} (source=${ref.source_id}) is not the page failback wrote`);
+    }
   }
   if (parts.has('raw')) {
     await deleteRawDataOfPage(tx, pageId);
