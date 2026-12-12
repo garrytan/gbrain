@@ -28,7 +28,7 @@ import { transactionAborted } from '../../postgres-engine/transaction-abort.ts';
 import { validateSlug } from '../../utils.ts';
 import type { RustEngine, RustTransactionScope } from '../../rust-engine.ts';
 import { opError } from '../../ops/contract.ts';
-import { cloneCallsSettled, cloneWritesSettled, newCloneCalls, type CloneCalls } from '../clone-calls.ts';
+import { cloneCallsSettled, cloneWritesSettled, nestedEnded, nestedStarted, newCloneCalls, orderedCallsBefore, type CloneCalls } from '../clone-calls.ts';
 import { insideNestedCallback, runInNestedCallback } from '../nested-callback.ts';
 import { assertSavepointNotFailed, assertNotFailed, clearFailureAt, failStatement } from '../failed-statement.ts';
 import { assertManagedHeld } from '../../persistence/managed-operations.ts';
@@ -321,11 +321,14 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
   scope.pendingChildren++;
   const siblings = engine._nestedPending;
   siblings.count++;
+  // Its place among the clone's writes and held calls (clone-calls.ts): those made before it settle before it opens.
+  const place = nestedStarted(engine);
   try {
     await previous.catch(() => undefined);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     // A write that started on this clone before this call must not land inside the savepoint (clone-calls.ts).
     await cloneWritesSettled(engine);
+    await orderedCallsBefore(engine, place);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     // The settings calls made before this one take effect first, as they would on one connection.
     await settingsSettled(scope);
@@ -388,6 +391,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
   } finally {
     scope.pendingChildren--;
     siblings.count--;
+    nestedEnded(engine, place);
     finished();
   }
 }

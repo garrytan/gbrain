@@ -2,11 +2,14 @@
  * The served member calls made on one transaction-bound clone (store-members/transactions.ts `boundEngine`), so the
  * clone's calls and its nested transactions keep the order PGLite and Postgres give them on their one connection:
  *
- *  - A write on the clone waits while a nested transaction started on that clone is pending, as a write that opens its
- *    own nested transaction there queues behind the open one. Otherwise the write would land inside the nested
- *    transaction's savepoint and be lost when that nested transaction rolls back.
- *  - A nested transaction opens its savepoint only after the writes already running on its clone have settled, so a
- *    write that started before it can never land inside it.
+ *  - The writes and the held members (`HELD_WHILE_NESTED`) made on the clone and its nested transactions are one stream,
+ *    each with its place in it, as the statements and savepoints sent on one connection are (page-state/transactions.ts
+ *    `childEnded`). Such a call waits for the nested transactions started on that clone before it, as a statement sent
+ *    while a nested transaction is open is held until it ends; otherwise a write would land inside the nested
+ *    transaction's savepoint and be lost when that nested transaction rolls back. It does not wait for a nested
+ *    transaction started after it.
+ *  - A nested transaction opens its savepoint only after those calls made on its clone before it have settled, so a write
+ *    or a held setting made before it can never land inside it, and its callback sees them.
  *  - A savepoint ends only after the calls made on its own clone have settled, so a write still pending when the
  *    nested transaction's callback ends is rolled back or kept with it, never written into its parent afterwards.
  *
@@ -29,6 +32,12 @@ export interface CloneCalls {
   running: number;
   /** Re-checked each time a count falls. */
   waiters: Array<() => void>;
+  /** The next place in the clone's stream: each write, held member call and nested transaction takes one. */
+  next: number;
+  /** The places of the writes and held member calls that have not settled. */
+  ordered: Set<number>;
+  /** The places of the nested transactions that have started and not ended (store-members/transactions.ts `savepoint`). */
+  nested: Set<number>;
 }
 
 /** What a transaction-bound clone carries for this module (store-members/transactions.ts `BoundEngine`). */
@@ -58,7 +67,7 @@ const OWN_ORDER: ReadonlySet<string> = new Set([
 const HELD_WHILE_NESTED: ReadonlySet<string> = new Set(['lockPageKeys', 'applyTransactionSettings', 'readTransactionSettings', 'declarePersistence']);
 
 export function newCloneCalls(): CloneCalls {
-  return { pending: 0, running: 0, waiters: [] };
+  return { pending: 0, running: 0, waiters: [], next: 0, ordered: new Set(), nested: new Set() };
 }
 
 function cloneOf(engine: object): Clone | null {
@@ -90,14 +99,22 @@ export function runServedCall<T>(engine: object, member: string, call: () => Pro
   return counted(clone, !OWN_ORDER.has(member) && !isReadMember(member), call, HELD_WHILE_NESTED.has(member) && !insideNestedCallback(engine));
 }
 
+/** True when `places` holds a place before `place`. */
+function anyBefore(places: ReadonlySet<number>, place: number): boolean {
+  for (const other of places) if (other < place) return true;
+  return false;
+}
+
 async function counted<T>(clone: Clone, write: boolean, call: () => Promise<T>, held = false): Promise<T> {
   const calls = clone._cloneCalls;
   calls.pending++;
+  // Its place in the clone's stream, taken at the call: the nested transactions started before it end first, and one
+  // started after it opens only once it has settled (`orderedCallsBefore`).
+  const place = write || held ? calls.next++ : undefined;
+  if (place !== undefined) calls.ordered.add(place);
   try {
-    // `_savepoints` settles when the newest nested transaction does; one started during the wait is waited for too.
-    if (held) while (clone._nestedPending.count > 0) await clone._savepoints.catch(() => undefined);
+    if (place !== undefined) await until(calls, () => !anyBefore(calls.nested, place));
     if (!write) return await call();
-    while (clone._nestedPending.count > 0) await clone._savepoints.catch(() => undefined);
     calls.running++;
     try {
       return await call();
@@ -106,9 +123,34 @@ async function counted<T>(clone: Clone, write: boolean, call: () => Promise<T>, 
       wake(calls);
     }
   } finally {
+    if (place !== undefined) calls.ordered.delete(place);
     calls.pending--;
     wake(calls);
   }
+}
+
+/** A nested transaction starts on `engine` (a clone): its place in the clone's stream, given back with `nestedEnded`. */
+export function nestedStarted(engine: object): number | undefined {
+  const clone = cloneOf(engine);
+  if (!clone) return undefined;
+  const place = clone._cloneCalls.next++;
+  clone._cloneCalls.nested.add(place);
+  return place;
+}
+
+/** The nested transaction at `place` on `engine` (a clone) has ended: the calls waiting for it go on. */
+export function nestedEnded(engine: object, place: number | undefined): void {
+  const clone = cloneOf(engine);
+  if (!clone || place === undefined) return;
+  clone._cloneCalls.nested.delete(place);
+  wake(clone._cloneCalls);
+}
+
+/** Settles once every write and held member call made on `engine` (a clone) before `place` has settled. */
+export function orderedCallsBefore(engine: object, place: number | undefined): Promise<void> {
+  const clone = cloneOf(engine);
+  if (!clone || place === undefined) return Promise.resolve();
+  return until(clone._cloneCalls, () => !anyBefore(clone._cloneCalls.ordered, place));
 }
 
 /** Settles once no write on `engine` (a clone) is running: before a nested transaction opens its savepoint there. */
