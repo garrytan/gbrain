@@ -6,8 +6,8 @@ You should ask the read policy (never the transport flag) for every read decisio
 served routes before you call it done.
 
 ## State
-- Base: `vorflux/mu-unitB` at 060865e1b3 (round 18 head). Head: **855f306f6a**, pushed fast-forward to
-  `vorflux/mu-unitB` from the linear work branch `vorflux/mu-r19` (152 commits, 0 merges, no rebase, no force push,
+- Base: `vorflux/mu-unitB` at 060865e1b3 (round 18 head). Head: **9feab09a97**, pushed fast-forward to
+  `vorflux/mu-unitB` from the linear work branch `vorflux/mu-r19` (155 commits, 0 merges, no rebase, no force push,
   no PR).
 - Not touched: trunk `rust-engine/multiuser` and `vorflux/multiuser-trunk7-backup` (both 52cfac9222).
 - No /autoplan and no /ship: an internal fix round under the brief (ruling EMBER-mu-r18-split-1, tag EMBER-mu-r19).
@@ -107,7 +107,7 @@ all 208 round 18 rows and all 114 round 18 open sites (CONVERTED 52, CONVERTED w
   check:openclaw-plugin, check:remote-privacy-reads, check:chunk-visibility, check:engine-sql-ratchet (+ dynamic,
   brands), check:jsonb, check:jsonb-params, check:postgres-lanes, check:getpage-scoped-write,
   check:engine-dynamic-import, check:test-isolation (full, 7144 non-serial unit files), the ratchet test 18/0.
-- At 855f306f6a: typecheck rc=0, check:remote-flag-reads, check:engine-dynamic-import and check:remote-privacy-reads
+- At 9feab09a97 (and 855f306f6a): typecheck rc=0, check:remote-flag-reads, check:engine-dynamic-import and check:remote-privacy-reads
   rc=0; module-size and function-size failures equal those below.
 - Same as base: check:page-body-readers 5 violations; check:module-size 4 FAIL (serve-http 953, hybrid 1566,
   error-registry 1712, facts 1507; base had 5, page-prepare is now 1480 < 1500); check:function-size 3 FAIL
@@ -123,7 +123,44 @@ all 208 round 18 rows and all 114 round 18 open sites (CONVERTED 52, CONVERTED w
 - The 5 new parity files pass on both routes but have no `rust-served-set.tsv` row (round 20).
 
 ## Rerun
-@RERUN@
+Lists: base `mu-r18/r18-rerun-files.txt` (1030 files) at 060865e1b3; head `head-rerun-files.txt` (the base list, the
+round's new tests and every test that imports a changed src file; 1096 files) at 3e4a82300d. Arms: pglite on every
+file, pg on the Postgres-lane files, embedded (Rust addon) on the engine-parity files. Each head-red file was then
+rerun at 9feab09a97 (only test, script, type, generated, layout and the 855f306f6a fix land after 3e4a82300d).
+
+| Arm | Base files / pass / fail / red | Head (3e4a82300d) | Head with the red files rerun at 9feab09a97 |
+|---|---|---|---|
+| pglite | 1030 / 13539 / 143 / 38 | 1096 / 13832 / 156 / 39 | 1096 / 13849 / 139 / 35 |
+| pg | 418 / 3705 / 13 / 11 | 470 / 3910 / 14 / 11 | 470 / 3910 / 14 / 11 |
+| embedded | 220 / 1567 / 0 / 0 | 225 / 1590 / 0 / 0 | 225 / 1590 / 0 / 0 |
+
+- New red at head vs base, and how each ended:
+  - guest-notes-stamp-access (pglite 6/1) and remote-admit-dispatchers (pglite 34/1): stale expectations from A1 and
+    M19, updated test-only (see Regressions); 7/0 and 35/0 at 9feab09a97.
+  - check-remote-flag-reads (6/12) and cli-flag-validation (37/1): red only because 3e4a82300d is before the ratchet
+    scope and the 51ba17dc53 regen; 18/0 and 38/0 at 9feab09a97.
+  - engine-surface-coverage (9/2) and entity-card-perf.slow (4/2): load flakes; 10/1 and 5/1 at 9feab09a97, the same
+    as base (the one base failure each: `disconnectDeadline` unclassified; the perf budget).
+  - requester-scope (pg 28/1): base red too (the base summary line lost its counts; the base log says 28/1, and pglite
+    is 28/1 at both).
+  - rust-arm-harness (new file, 45/1): the known date case, red at base as listed in the matrix.
+- Every other head-red file fails at 9feab09a97 with the same counts as at base (pglite 31 files, pg 10 files; requester-scope as above).
+- Green at head, red at base: access-who-can-read-owner-only, engine-parity/held-fence-cells, file-register,
+  forget-door-landed-gst2517 (pglite).
+- Base-red (pglite, unchanged): access-archived-personal-source.serial, access-labelled-only-fail-closed,
+  access-member-personal-sources{,.serial,-as.serial,-preview.serial}, access-owner-protected-sections-gst3058,
+  access-ungranted-member-writes, access-writes, disabled-member-write-parity, engine-sql-caller-raw-sql-pins,
+  engine-surface-coverage, entity-card-perf.slow, explicit-read-admission-5081, fact-relevance-entity-first,
+  facts-conversation-sites-sql-pin, gpt9-receipts-engine-parity, owner-private-fact-{edits,reads}-gst3064,
+  published-works-gates, relational-reads-sql-pin, remote-postgres-hook-budgets.serial, requester-scope,
+  rust-access-{derive,record,selfcheck-mode}.serial, rust-engine-capital-read, rust-engine-legacy-spelling-write,
+  rust-owner-ipc-remote-check.serial, rust-served-trust-floor-inventory, rust-session-owner-reads.serial,
+  search-operator-meeting-quote, search/output-redaction.serial, serve-stdio-roundtrip. Base-red (pg): the pg copies
+  of access-labelled-only-fail-closed, access-member-personal-sources, access-owner-protected-sections-gst3058,
+  access-ungranted-member-writes, access-writes, owner-private-fact-{edits,reads}-gst3064, published-works-gates,
+  requester-scope, rust-session-owner-reads.serial, search-operator-meeting-quote. Caveat (as in r18): the pglite arm
+  sets no addon, so the rust-* serial files run there without it.
+- Summaries: `/var/tmp/r19/s/{base,head}.summary`, final reruns `/var/tmp/r19/s/final/final.summary` (machine-local).
 
 ## Census (b2b0697c5e)
 `bun scripts/rust-census/census.ts`, Postgres arm on, 1649 s. cli 279: 235 equal, 18 differs, 13 refused, 13 skipped;
@@ -134,8 +171,8 @@ committed report was kept. 855f306f6a changes only a remote member's context_pac
 not run.
 
 ## Sizes vs 060865e1b3
-218 files, +9553/-951. Source: src 121 files +1105/-524 (119 without the 2 generated files, +1102/-521), rust 9 files
-+458/-18, plugins 1 file +24/-24 (generated bundle). Other: test 79 files +7124/-56, scripts 5 files +801/-307,
+220 files, +9564/-954 (at 9feab09a97). Source: src 121 files +1105/-524 (119 without the 2 generated files, +1102/-521), rust 9 files
++458/-18, plugins 1 file +24/-24 (generated bundle). Other: test 81 files +7135/-59, scripts 5 files +801/-307,
 .github 1 file +11/-4, docs 2 files +30/-18. facts.ts 1509 -> 1507; private-visibility.ts 1498 -> 1498; context.ts
 1356 -> 1376 (cap 1500); verbs.ts 1200 -> 1200; hybrid.ts 1566 -> 1566; search.ts 1503 -> 1503; page-prepare.ts
 1515 -> 1480.

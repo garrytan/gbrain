@@ -1,6 +1,6 @@
 # Round 19 inventory: every caller-flag read in src and plugins (supersedes inventory-r18.md)
 
-Branch `vorflux/mu-unitB`, head `855f306f6a` (fast-forward from `060865e1b3`). Ruling EMBER-mu-r18-split-1, tag EMBER-mu-r19.
+Branch `vorflux/mu-unitB`, head `9feab09a97` (fast-forward from `060865e1b3`). Ruling EMBER-mu-r18-split-1, tag EMBER-mu-r19.
 All commit SHAs below are the SHAs on `vorflux/mu-unitB`. Worker branch SHAs were mapped by `git patch-id`.
 
 TL;DR. We learned that a `--as` preview runs with `ctx.remote === false` but `applyRemoteReadPolicy: true`, so every
