@@ -511,7 +511,7 @@ function inlineDocument(doc: PageDocument): WindowDocument {
 
 /** Who a segmented page's markdown view is paged for: the stored body for the local CLI and (GST-3058) the owner's own credential reading every holder, else the read projection. */
 function markdownAudienceFor(ctx: OperationContext): 'trusted' | 'remote' {
-  return ctx.remote === false || storedFactsShown(readHolders(ctx), true) ? 'trusted' : 'remote';
+  return !appliesHiddenCitationPolicy(ctx) || storedFactsShown(readHolders(ctx), true) ? 'trusted' : 'remote'; // a --as preview pages as its member
 }
 
 /** GST-3058: the room marker's check (keepRoomBody) for a whole body this caller reads: remoteReadStrips over each column, with the rows held from world-only readers. */
