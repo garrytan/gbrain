@@ -187,6 +187,9 @@ test('extract_atoms records a credentials abort as provider_auth; an extract_fac
   expect(await rollupRow(engine, 'atoms')).toMatchObject({ halt_count: 1, halt_reasons: { provider_auth: 1 } });
 
   const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const fenceHoldReads: unknown[][] = [];
+  const sourceReads: unknown[][] = [];
+  const groupCounts: unknown[][] = [];
   const stub = {
     async executeRaw(sql: string, params: unknown[] = []) {
       calls.push({ sql: sql.replace(/\s+/g, ' '), params });
@@ -201,6 +204,11 @@ test('extract_atoms records a credentials abort as provider_auth; an extract_fac
     // The other cycle reads this run makes were raw statements the stub answered with no rows; their typed members answer none too.
     async listOntologyObservationSlugs() { return []; },
     async listDeletedPageSlugsWithActiveFacts() { return []; },
+    // The held fence read moved off executeRaw onto the typed listFenceHoldRows; the raw stub answered it with no rows.
+    async listFenceHoldRows(...args: unknown[]) { fenceHoldReads.push(args); return []; },
+    // The unfenced-facts scan read the sources table and counted its unfenced groups through executeRaw; the typed members answer none.
+    async listSourceRoutingRows(...args: unknown[]) { sourceReads.push(args); return []; },
+    async countUnfencedFactGroups(...args: unknown[]) { groupCounts.push(args); return []; },
     async listHeldMoveRows() { return []; },
     async listStruckHeldRows() { return []; },
     async getAllSlugs() { return []; }, async getPage() { return null; },
@@ -209,6 +217,9 @@ test('extract_atoms records a credentials abort as provider_auth; an extract_fac
   } as unknown as BrainEngine;
   expect((await runExtractFacts(stub, { slugs: [], sourceId: 'default' })).guardTriggered).toBe(true);
   const rollups = calls.filter(c => c.sql.includes('INSERT INTO extract_rollup_7d'));
+  expect(fenceHoldReads).toEqual([[['default'], ['fact_fence', 'take_fence'], undefined]]);
+  expect(sourceReads).toEqual([[]]);
+  expect(groupCounts).toEqual([[{ sourceId: 'default' }]]);
   expect(rollups).toHaveLength(1);
   expect(rollups[0]!.params[4]).toBe(0);
   expect(rollups[0]!.params[7]).toBe(1);

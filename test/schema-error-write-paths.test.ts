@@ -15,8 +15,11 @@ const unrelatedColumn = (relation: string) =>
 const missingTable = (table: string) => Object.assign(new Error(`relation "${table}" does not exist`), { code: '42P01' });
 
 /** A transaction handle whose statements throw `error` (the withdrawal-subject move, which runs outside a savepoint, succeeds). */
-function tx(error: Error): Pick<BrainEngine, 'transaction' | 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'> {
-  const savepoint = { executeRaw: async () => { throw error; } } as unknown as BrainEngine;
+function tx(error: Error, only: 'rekey' | 'all' = 'all', rekeyReads: unknown[][] = []): Pick<BrainEngine, 'transaction' | 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'> {
+  // The re-key's loser read is the typed member listRekeyLosers now (master ran it as a raw statement): it fails with the same error.
+  // With `only: 'rekey'` every other statement of the savepoint succeeds, so the error can only come through that typed member.
+  const savepoint = { executeRaw: async () => { if (only === 'all') throw error; return []; },
+    listRekeyLosers: async (...args: unknown[]) => { rekeyReads.push(args); throw error; } } as unknown as BrainEngine;
   return {
     transaction: (async <T>(fn: (t: BrainEngine) => Promise<T>) => fn(savepoint)) as BrainEngine['transaction'],
     executeRaw: (async () => []) as BrainEngine['executeRaw'],
@@ -37,6 +40,13 @@ describe('rename write paths rethrow an unrelated schema error (1.1)', () => {
     await expect(moveSlugBindings(tx(unrelatedColumn('facts')), 'default', 'old', 'new')).rejects.toThrow('zz_unrelated');
     await expect(moveSlugBindings(tx(missingTable('facts')), 'default', 'old', 'new')).resolves.toBeUndefined();
     await expect(moveSlugBindings(tx(missingTable('page_aliases')), 'default', 'old', 'new')).resolves.toBeUndefined();
+  });
+
+  test('moveSlugBindings: the typed re-key loser read rethrows an unrelated schema error and a missing facts table is skipped', async () => {
+    const reads: unknown[][] = [];
+    await expect(moveSlugBindings(tx(unrelatedColumn('facts'), 'rekey', reads), 'default', 'old', 'new')).rejects.toThrow('zz_unrelated');
+    expect(reads.map(args => args[0])).toEqual(['default']); // the loser read ran once, for the source being renamed in
+    await expect(moveSlugBindings(tx(missingTable('facts'), 'rekey'), 'default', 'old', 'new')).resolves.toBeUndefined();
   });
 });
 

@@ -1,6 +1,6 @@
 /**
  * The Rust store adapters of part 7b group t (7.5 takes, versions and receipt reads): the arguments they refuse before
- * dispatching to the store, the payloads they send, and the way readContentReceiptBinding composes its join.
+ * dispatching to the store, the payloads they send, and the one native read readContentReceiptBinding makes for its join.
  */
 import { expect, test } from 'bun:test';
 import * as adapters from '../src/core/rust-engine/store-members/part7b-7375-t.ts';
@@ -56,24 +56,16 @@ test('valid arguments reach the store with the payload its napi method takes', a
   ]);
 });
 
-test('readContentReceiptBinding answers the joined row only when every table of the join has its piece', async () => {
-  const incarnation = 'AAAAAAAA-0000-4000-8000-000000000001';
-  const binding = { source_incarnation: incarnation.toLowerCase(), worktree_id: 'w1', relative_path: 'skills/', owner_host_id: 'h1' };
-  const full = { readSourceState: { incarnation: incarnation.toLowerCase() }, getBrainIdentity: { brain_id: 'brain-1' }, getConfig: '{"version":1}',
-    getWorktreeBinding: binding, readHostBinding: { local_path: '/srv/owned' }, readWorktreeManifest: { digest: 'd', file_count: 1 } };
-  const run = async (answers: Record<string, unknown>) => adapters.readContentReceiptBinding(fakeBrain(answers).brain, 'owned');
-  expect(await run(full)).toEqual({ incarnation: incarnation.toLowerCase(), brain_id: 'brain-1', key: `shared_skills.content.v1.owned.${incarnation.toLowerCase()}`,
-    value: '{"version":1}', owner_host_id: 'h1', manifest: { digest: 'd', file_count: 1 }, worktree_root: '/srv/owned', relative_path: 'skills/' });
-  expect(await run({ ...full, readWorktreeManifest: null })).toMatchObject({ manifest: null });
-  // Each missing piece is no row, and the join stops reading once it is known.
-  expect(await run({ ...full, readSourceState: null })).toBeNull();
-  expect(await run({ ...full, getBrainIdentity: { brain_id: '' } })).toBeNull();
-  expect(await run({ ...full, getConfig: null })).toBeNull();
-  expect(await run({ ...full, getWorktreeBinding: null })).toBeNull();
-  expect(await run({ ...full, getWorktreeBinding: { ...binding, owner_host_id: null } })).toBeNull();
-  expect(await run({ ...full, getWorktreeBinding: { ...binding, source_incarnation: 'bbbbbbbb-0000-4000-8000-000000000002' } })).toBeNull(); // bound to another incarnation
-  expect(await run({ ...full, readHostBinding: null })).toBeNull();
-  const { brain, calls } = fakeBrain({ ...full, getConfig: null });
-  expect(await adapters.readContentReceiptBinding(brain, 'owned')).toBeNull();
-  expect(calls.map(call => call.method)).toEqual(['readSourceState', 'getBrainIdentity', 'getConfig']);
+test('readContentReceiptBinding makes one native read for the whole join and answers its row, or no row, as the store gave it', async () => {
+  // The store reads the source, brain identity, config, worktree and host bindings and the manifest under one snapshot
+  // (rust/crates/gbrain-store/src/persistence/worktrees.rs); a missing piece is its null, covered by
+  // rust/crates/gbrain-store/src/facts/single_snapshot_tests.rs and test/engine-parity/part7b-7375-t.test.ts.
+  const row = { incarnation: 'aaaaaaaa-0000-4000-8000-000000000001', brain_id: 'brain-1', key: 'shared_skills.content.v1.owned.aaaaaaaa-0000-4000-8000-000000000001',
+    value: '{"version":1}', owner_host_id: 'h1', manifest: { digest: 'd', file_count: 1 }, worktree_root: '/srv/owned', relative_path: 'skills/' };
+  const found = fakeBrain({ readContentReceiptBinding: row });
+  expect(await adapters.readContentReceiptBinding(found.brain, 'owned')).toEqual(row);
+  expect(found.calls).toEqual([{ method: 'readContentReceiptBinding', args: ['owned'] }]);
+  const missing = fakeBrain({ readContentReceiptBinding: null });
+  expect(await adapters.readContentReceiptBinding(missing.brain, 'owned')).toBeNull();
+  expect(missing.calls).toEqual([{ method: 'readContentReceiptBinding', args: ['owned'] }]);
 });
