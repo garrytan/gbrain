@@ -85,11 +85,7 @@ installed for that revision. `resolveSlugs` scans every page, and so does `listP
 - `content_hash` is the caller's, else SHA-256 of the canonical `{ title, type, compiled_truth,
   timeline, frontmatter, tags }` envelope. Two sample pages hash the same as the TypeScript
   `contentHash`; parity for every JSON number and string is not proven, so a caller that needs it
-  passes `content_hash`. The engine's `putPage` member passes one it computes with `contentHash` over
-  the text as JavaScript holds it, so two pages that differ only in a lone surrogate half hash apart, as on PGLite and Postgres. When the caller sent no hash, the page guard also looks up the hash the store itself computes
-  (a lone surrogate half as U+FFFD, tags in UTF-8 byte order), because purges recorded before that change hold it; a hash the
-  caller chose is checked as it is and nothing more. A `-0` in the frontmatter, which the member turns into `0`, is
-  put back (`negative_zero_paths`) before the store recomputes that hash.
+  passes `content_hash`.
 - An update clears `deleted_at`, sets `updated_at` and keeps `effective_date`,
   `effective_date_source`, `import_filename`, `source_path`, `source_kind`, `source_uri`,
   `ingested_via` and `ingested_at` when the new write leaves them out.
