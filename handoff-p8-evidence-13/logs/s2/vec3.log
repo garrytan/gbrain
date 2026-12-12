@@ -1,0 +1,23 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/take-vector-search.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: take vector search > searchTakesVector returns the full hit of every active embedded take, nearest first, with its score [399.64ms]
+(pass) engine parity: take vector search > searchTakesVector applies the allow-list, source scope, limit and the eligibility policy [294.33ms]
+(pass) engine parity: take vector search > searchTakesVector applies excludePrivate and a reader identity [326.23ms]
+(pass) engine parity: take vector search > searchTakesVector applies the tier floor to the take's stored tier [256.28ms]
+(pass) engine parity: take vector search > searchTakesVector drops a flagged take when suppressFlagged is set [242.52ms]
+(pass) engine parity: take vector search > searchTakesVector refuses a query vector of another width [217.58ms]
+(pass) the Rust arm compares 3 cases and stops on a typed refusal in 3 [0.11ms]
+[pglite arm] test/engine-parity/take-vector-search.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-vector-search.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-vector-search.test.ts: 3 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 0 fail
+ 76 expect() calls
+Ran 7 tests across 1 file. [6.16s]
+=== TOTAL: 7 pass, 0 fail, rc=0 (1 shared + 0 serial processes)

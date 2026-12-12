@@ -1,0 +1,19 @@
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > anomalies --json
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > find acme --json
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > find people/* --json
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > health --json
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > link-sources --json
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > salience --json
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > sources list --json
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > stats --by source,type --json
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > stats --json
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > tags people/alice-example --json
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > whoami --json
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > whois alice --json
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, a live sign-in app bound to another member (shared true)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, a live token bound to another member (shared true)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, an empty brain (shared false)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, an enabled member and no owner named (shared true)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, an enabled member besides the owner (shared true)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, only the owner and its own credentials (shared false)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, other holders that are all disabled, removed, revoked, deleted or unbound (shared false)

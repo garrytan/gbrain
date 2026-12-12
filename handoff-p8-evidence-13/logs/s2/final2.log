@@ -1,0 +1,34 @@
+=== process: 2 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/extract-takes.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the takes re-extract write > extractTakesFromDb projects a page fence, prunes and replaces the rows that left it, and keeps a more trusted take with a contest [666.91ms]
+(pass) engine parity: the takes re-extract write > extractTakesFromFs projects the checkout's fences onto their pages, skips a page not in the brain and a quarantined page [303.55ms]
+(pass) the Rust arm compares 0 cases and stops on a typed refusal in 2 [0.18ms]
+[pglite arm] test/engine-parity/extract-takes.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/extract-takes.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/extract-takes.test.ts: 0 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/take-vector-search.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: take vector search > searchTakesVector returns the full hit of every active embedded take, nearest first, with its score [537.56ms]
+(pass) engine parity: take vector search > searchTakesVector applies the allow-list, source scope, limit and the eligibility policy [332.05ms]
+(pass) engine parity: take vector search > searchTakesVector applies excludePrivate and a reader identity [418.84ms]
+(pass) engine parity: take vector search > searchTakesVector applies the tier floor to the take's stored tier [362.09ms]
+(pass) engine parity: take vector search > searchTakesVector drops a flagged take when suppressFlagged is set [342.33ms]
+(pass) engine parity: take vector search > searchTakesVector refuses a query vector of another width [331.63ms]
+(pass) the Rust arm compares 3 cases and stops on a typed refusal in 3 [0.16ms]
+[pglite arm] test/engine-parity/take-vector-search.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-vector-search.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-vector-search.test.ts: 3 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 10 pass
+ 0 fail
+ 105 expect() calls
+Ran 10 tests across 2 files. [13.44s]
+=== TOTAL: 10 pass, 0 fail, rc=0 (2 shared + 0 serial processes)

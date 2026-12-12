@@ -1,0 +1,68 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/locking-reads-read-only.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+44 |     sourceShareMissing: await readOnly(b, e, tx => tx.readSourceState('missing-source', { lock: 'share' })),
+45 |     configForUpdate: await readOnly(b, e, tx => tx.readConfigForUpdate('locking-reads.present')),
+46 |     configForUpdateMissing: await readOnly(b, e, tx => tx.readConfigForUpdate('locking-reads.missing')),
+47 |     forgetForUpdateMissing: await readOnly(b, e, tx => tx.readForgetTarget(forget(1_000_000, true))),
+48 |   };
+49 |   expect(out).toEqual({
+                   ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "configForUpdate": {
+-     "code": "25006",
+-     "message": "cannot execute SELECT FOR UPDATE in a read-only transaction",
++     "value": "value",
+    },
+    "configForUpdateMissing": {
+-     "code": "25006",
+-     "message": "cannot execute SELECT FOR UPDATE in a read-only transaction",
++     "value": null,
+    },
+    "forgetForUpdateMissing": {
+-     "code": "25006",
+-     "message": "cannot execute SELECT FOR UPDATE in a read-only transaction",
++     "value": null,
+    },
+    "sourceShare": {
+-     "code": "25006",
+-     "message": "cannot execute SELECT FOR SHARE in a read-only transaction",
++     "value": {
++       "archived": false,
++       "config": {
++         "federated": true,
++       },
++       "incarnation": "06f415a0-2bf4-4a43-8746-dbc46fdbcb8a",
++       "local_path": null,
++     },
+    },
+    "sourceShareMissing": {
+-     "code": "25006",
+-     "message": "cannot execute SELECT FOR SHARE in a read-only transaction",
++     "value": null,
+    },
+  }
+
+- Expected  - 10
++ Received  + 12
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/locking-reads-read-only.test.ts:49:15)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) a locking read inside a read-only transaction refuses with 25006 as SELECT FOR SHARE or FOR UPDATE does, for a present and a missing row [197.09ms]
+(pass) without the lock the same reads answer in a read-only transaction, and with it they answer in a read-write one [110.08ms]
+[pglite arm] test/engine-parity/locking-reads-read-only.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/locking-reads-read-only.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/locking-reads-read-only.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 1 fail
+ 16 expect() calls
+Ran 2 tests across 1 file. [3.69s]
+=== TOTAL: 1 pass, 1 fail, rc=1 (1 shared + 0 serial processes)

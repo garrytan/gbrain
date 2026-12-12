@@ -1,0 +1,72 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/delta-facts-provenance.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the eligibility policy of delta's facts read > listFactsKeyset with the eligibility option delta passes lists the same facts [213.75ms]
+59 |     const body = await callOp(engine, 'delta', { since: '2000-01-01T00:00:00Z' }, false);
+60 |     const got = {
+61 |       degraded: body.degraded_reason ?? null,
+62 |       facts: (body.facts as Array<Record<string, unknown>>).map(f => ({ fact: f.fact, provenance: f.provenance })),
+63 |     };
+64 |     expect(got).toEqual({ degraded: null, facts: [{ fact: 'alpha fact', provenance: 'mcp:remember' }, { fact: 'beta fact', provenance: 'cli:import' }] });
+                     ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "degraded": null,
+-   "facts": [
+-     {
+-       "fact": "alpha fact",
+-       "provenance": "mcp:remember",
+-     },
+-     {
+-       "fact": "beta fact",
+-       "provenance": "cli:import",
+-     },
+-   ],
++   "degraded": "facts",
++   "facts": [],
+  }
+
+- Expected  - 11
++ Received  + 2
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/delta-facts-provenance.test.ts:64:17)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: the provenance of the facts delta delivers > delta delivers each fact with its stored provenance and no degraded arm [183.13ms]
+(pass) engine parity: the provenance of the facts delta delivers > listFactProvenance lists the stored source of each fact of the source, by id [112.69ms]
+84 | 
+85 | // Part 8.6 pin: every case is served on the Rust engine; a typed refusal or a caught one there is the regression.
+86 | test('the Rust arm compares every case of this file, refusing none', () => {
+87 |   if (!rustArmRequested()) return;
+88 |   const tally = rustArmTally('test/engine-parity/delta-facts-provenance.test.ts');
+89 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
+                                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 3,
++   "compared": 0,
+    "diverged": 0,
+-   "refused": 0,
++   "refused": 2,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/delta-facts-provenance.test.ts:89:90)
+(fail) the Rust arm compares every case of this file, refusing none [0.22ms]
+[pglite arm] test/engine-parity/delta-facts-provenance.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/delta-facts-provenance.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/delta-facts-provenance.test.ts: 0 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 2 fail
+ 21 expect() calls
+Ran 4 tests across 1 file. [3.93s]
+=== TOTAL: 2 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

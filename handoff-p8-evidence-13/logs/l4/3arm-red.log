@@ -1,0 +1,72 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/cycle-locks.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: cycle locks > a free lock is acquired, a held lock is refused [177.28ms]
+(pass) engine parity: cycle locks > an expired lease is stolen once the steal grace has passed [102.77ms]
+(pass) engine parity: cycle locks > the steal grace protects an expired lease that refreshed recently [94.68ms]
+(pass) engine parity: cycle locks > refresh renews only the holder that owns the token [91.95ms]
+122 | 
+123 |   // These two cases read no lease row (readCycleLocks is not served on Rust), so the Rust arm compares them whole: whether
+124 |   // a refused TTL wrote anything is read back through who can take the lock next.
+125 |   parityTest('a TTL past the interval or timestamp range is refused and acquires nothing', { methods: ['acquireCycleLock'] }, async (engine) => {
+126 |     const field = await outcome(() => engine.acquireCycleLock('gbrain-fs:ttl', lease(451, TOKEN_A, { ttlMinutes: 1_000_000_000_000 })));
+127 |     expect(field).toEqual(FIELD_OVERFLOW);
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "code": "22015",
+-   "message": "interval field value out of range: "1000000000000 minutes"",
++   "value": {
++     "fence": "1797110515.768513",
++     "id": "gbrain-fs:ttl",
++   },
+  }
+
+- Expected  - 2
++ Received  + 4
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/cycle-locks.test.ts:127:19)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: cycle locks > a TTL past the interval or timestamp range is refused and acquires nothing [98.22ms]
+144 | 
+145 |   parityTest('a refresh TTL past the interval or timestamp range is refused and keeps the lease', { methods: ['acquireCycleLock', 'refreshCycleLock'] }, async (engine) => {
+146 |     await engine.acquireCycleLock('gbrain-cycle:ttl', lease(461, TOKEN_A));
+147 |     const holder = { holderPid: 461, acquisitionToken: TOKEN_A };
+148 |     const field = await outcome(() => engine.refreshCycleLock('gbrain-cycle:ttl', { ...holder, ttlMinutes: 1_000_000_000_000 }));
+149 |     expect(field).toEqual(FIELD_OVERFLOW);
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "code": "22015",
+-   "message": "interval field value out of range: "1000000000000 minutes"",
++   "value": true,
+  }
+
+- Expected  - 2
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/cycle-locks.test.ts:149:19)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: cycle locks > a refresh TTL past the interval or timestamp range is refused and keeps the lease [90.27ms]
+(pass) engine parity: cycle locks > release deletes the row only for the holder, and frees the lock [90.16ms]
+(pass) engine parity: cycle locks > readCycleLocks reads by id, by ids, stale, and all [95.45ms]
+(pass) engine parity: cycle locks > deleteCycleLock removes the row only for the observed holder [94.34ms]
+(pass) engine parity: cycle locks > deleteCycleLockIfStale removes only a holder that stopped refreshing [87.76ms]
+(pass) engine parity: cycle locks > listSourceLocalPaths returns every registered path and drops sources without one [98.77ms]
+[pglite arm] test/engine-parity/cycle-locks.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/cycle-locks.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/cycle-locks.test.ts: 1 equal to PGLite, 8 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 2 fail
+ 137 expect() calls
+Ran 11 tests across 1 file. [4.58s]
+=== TOTAL: 9 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

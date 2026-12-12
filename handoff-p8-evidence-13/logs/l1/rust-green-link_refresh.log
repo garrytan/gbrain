@@ -1,0 +1,26 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.19s
+     Running tests/link_refresh.rs (target/debug/build/gbrain-store/8017985e3a5d33aa/out/link_refresh-8017985e3a5d33aa)
+
+running 18 tests
+test duplicate_batch_leaves_relationship_state_unchanged ... ok
+test later_derived_origin_failure_rolls_back_links_and_state ... ok
+test add_link_refreshes ... ok
+test add_links_batch_refreshes ... ok
+test derived_batch_remove_recreate_resets_recorded_history_in_order ... ok
+test mixed_case_single_empty_replacement_retires_with_past_evidence ... ok
+test mixed_case_batch_empty_replacement_retires_with_past_evidence ... ok
+test refresh_failure_rolls_back_the_link_mutation ... ok
+test remove_link_refreshes ... ok
+test private_origin_cannot_disable_world_entity_privacy ... ok
+test replace_derived_link_refreshes ... ok
+test pack_override_and_brain_isolation_are_per_call ... ok
+test private_origin_never_creates_world_state ... ok
+test remove_links_by_pages_and_source_refreshes ... ok
+test replace_derived_links_batch_refreshes ... ok
+test uppercase_derived_origin_refreshes_the_published_links ... ok
+test retired_attended_origin_refusal_preserves_relationship_state ... ok
+test scoped_removal_preserves_temporal_keep_pairs_other_producers_and_sources ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.99s
+

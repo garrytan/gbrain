@@ -1,0 +1,116 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-nudge-backdated.test.ts:
+82 |       const found = seen.some(r => r.nudge_pattern === nudge.nudgePattern && r.wave_version === nudge.waveVersion
+83 |         && (byFiredAt ? Date.parse(r.fired_at) === Date.parse(nudge.firedAt) : Date.parse(r.fired_at) >= began));
+84 |       if (!found) await engine.insertTakeNudge(nudge);
+85 |       await until(() => owner.server.stats().active === 0);
+86 |       expect(owner.rows.map(r => [r.source_id, r.take_id, r.nudge_pattern, r.wave_version, r.fired_at]))
+87 |         .toEqual([['default', 7, 'stale-take', 'v9.9.9.0', '2020-01-01T00:00:00.000Z']]);
+              ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "default",
+      7,
+      "stale-take",
+      "v9.9.9.0",
+      "2020-01-01T00:00:00.000Z",
+    ],
++   [
++     "default",
++     7,
++     "stale-take",
++     "v9.9.9.0",
++     "2020-01-01T00:00:00.000Z",
++   ],
+  ]
+
+- Expected  - 0
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-owner-ipc-nudge-backdated.test.ts:87:10)
+(fail) a backdated nudge write whose reply was lost, then replayed by a caller that follows the advice > after a timeout, the nudge fired at 2020-01-01 is logged once [263.99ms]
+82 |       const found = seen.some(r => r.nudge_pattern === nudge.nudgePattern && r.wave_version === nudge.waveVersion
+83 |         && (byFiredAt ? Date.parse(r.fired_at) === Date.parse(nudge.firedAt) : Date.parse(r.fired_at) >= began));
+84 |       if (!found) await engine.insertTakeNudge(nudge);
+85 |       await until(() => owner.server.stats().active === 0);
+86 |       expect(owner.rows.map(r => [r.source_id, r.take_id, r.nudge_pattern, r.wave_version, r.fired_at]))
+87 |         .toEqual([['default', 7, 'stale-take', 'v9.9.9.0', '2020-01-01T00:00:00.000Z']]);
+              ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "default",
+      7,
+      "stale-take",
+      "v9.9.9.0",
+      "2020-01-01T00:00:00.000Z",
+    ],
++   [
++     "default",
++     7,
++     "stale-take",
++     "v9.9.9.0",
++     "2020-01-01T00:00:00.000Z",
++   ],
+  ]
+
+- Expected  - 0
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-owner-ipc-nudge-backdated.test.ts:87:10)
+(fail) a backdated nudge write whose reply was lost, then replayed by a caller that follows the advice > after a cancel, the nudge fired at 2020-01-01 is logged once [163.05ms]
+
+test/rust-owner-ipc-nudge-advice.test.ts:
+78 |   // Value: protects=the advice tells a caller to find the call's own row by what the call named, including the firedAt it
+79 |   // passed, so a committed backdated nudge is found and not replayed; fails_when=the advice limits the row to "fired since
+80 |   // the call began" and never names the firedAt; why_new=Astra audit part9-413: nothing pins insertTakeNudge's advice on
+81 |   // part 8; seam=none; no_claim=the wording (a proposal, change it together with this pin)
+82 |   test('names the firedAt the call passed, and the call-began window only when it passed none', () => {
+83 |     expect(confirmingReadAdvice('insertTakeNudge')).toBe(
+                                                         ^
+error: expect(received).toBe(expected)
+
+Expected: "Before you rerun insertTakeNudge, run listTakeNudges for that source and the take or proposal the call named (look for that pattern and wave, with the fired_at the call passed, or, when it passed none, fired since the call began) to see whether it committed; rerun it only if it did not. The owner answers that read only after the earlier insertTakeNudge call has ended, so what it finds is final."
+Received: "Before you rerun insertTakeNudge, run listTakeNudges for that source and the take or proposal the call named (look for that pattern and wave, fired since the call began) to see whether it committed; rerun it only if it did not. The owner answers that read only after the earlier insertTakeNudge call has ended, so what it finds is final."
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-owner-ipc-nudge-advice.test.ts:83:53)
+(fail) the advice for a lost insertTakeNudge reply > names the firedAt the call passed, and the call-began window only when it passed none [0.22ms]
+113 |       const rows = await engine.listTakeNudges({ sourceId: nudge.sourceId, takeId: nudge.takeId, nudgePattern: nudge.nudgePattern, waveVersion: nudge.waveVersion });
+114 |       // The four-key read finds the committed row whatever its fired_at: only the advised time test can lose it.
+115 |       expect(rows.map(r => r.fired_at)).toEqual([firedAt ?? expect.any(String)]);
+116 |       if (!advisedRow(error!.suggestion ?? '', nudge, startedAt, rows)) await engine.insertTakeNudge(nudge);
+117 |       await until(() => owner.server.stats().active === 0);
+118 |       expect(owner.rows.map(r => [r.source_id, r.take_id, r.nudge_pattern, r.wave_version])).toEqual([['default', 7, 'stale-take', 'v9.9.9.0']]);
+                                                                                                   ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "default",
+      7,
+      "stale-take",
+      "v9.9.9.0",
+    ],
++   [
++     "default",
++     7,
++     "stale-take",
++     "v9.9.9.0",
++   ],
+  ]
+
+- Expected  - 0
++ Received  + 6
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-owner-ipc-nudge-advice.test.ts:118:94)
+(fail) a nudge write whose reply was lost, then replayed by a caller that follows the advice > after a deadline, a call with a backdated firedAt (2020-01-01) is logged once [252.65ms]
+(pass) a nudge write whose reply was lost, then replayed by a caller that follows the advice > after a deadline, a call with no firedAt is logged once [254.83ms]
+
+ 1 pass
+ 4 fail
+ 11 expect() calls
+Ran 5 tests across 2 files. [1170.00ms]

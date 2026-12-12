@@ -1,0 +1,3 @@
+[vorflux/part8-audit 6ee719e103] Test: the open-twin scan on a Rust brain answers like PGLite and Postgres and never reaches the raw executeRaw stub (fails before the fix)
+ Date: Sat Dec 12 21:20:15 2026 +0000
+ 1 file changed, 20 insertions(+), 2 deletions(-)

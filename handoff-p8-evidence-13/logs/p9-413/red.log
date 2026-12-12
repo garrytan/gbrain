@@ -1,0 +1,70 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-nudge-backdated.test.ts:
+82 |       const found = seen.some(r => r.nudge_pattern === nudge.nudgePattern && r.wave_version === nudge.waveVersion
+83 |         && (byFiredAt ? Date.parse(r.fired_at) === Date.parse(nudge.firedAt) : Date.parse(r.fired_at) >= began));
+84 |       if (!found) await engine.insertTakeNudge(nudge);
+85 |       await until(() => owner.server.stats().active === 0);
+86 |       expect(owner.rows.map(r => [r.source_id, r.take_id, r.nudge_pattern, r.wave_version, r.fired_at]))
+87 |         .toEqual([['default', 7, 'stale-take', 'v9.9.9.0', '2020-01-01T00:00:00.000Z']]);
+              ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "default",
+      7,
+      "stale-take",
+      "v9.9.9.0",
+      "2020-01-01T00:00:00.000Z",
+    ],
++   [
++     "default",
++     7,
++     "stale-take",
++     "v9.9.9.0",
++     "2020-01-01T00:00:00.000Z",
++   ],
+  ]
+
+- Expected  - 0
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-owner-ipc-nudge-backdated.test.ts:87:10)
+(fail) a backdated nudge write whose reply was lost, then replayed by a caller that follows the advice > after a timeout, the nudge fired at 2020-01-01 is logged once [262.92ms]
+82 |       const found = seen.some(r => r.nudge_pattern === nudge.nudgePattern && r.wave_version === nudge.waveVersion
+83 |         && (byFiredAt ? Date.parse(r.fired_at) === Date.parse(nudge.firedAt) : Date.parse(r.fired_at) >= began));
+84 |       if (!found) await engine.insertTakeNudge(nudge);
+85 |       await until(() => owner.server.stats().active === 0);
+86 |       expect(owner.rows.map(r => [r.source_id, r.take_id, r.nudge_pattern, r.wave_version, r.fired_at]))
+87 |         .toEqual([['default', 7, 'stale-take', 'v9.9.9.0', '2020-01-01T00:00:00.000Z']]);
+              ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "default",
+      7,
+      "stale-take",
+      "v9.9.9.0",
+      "2020-01-01T00:00:00.000Z",
+    ],
++   [
++     "default",
++     7,
++     "stale-take",
++     "v9.9.9.0",
++     "2020-01-01T00:00:00.000Z",
++   ],
+  ]
+
+- Expected  - 0
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-owner-ipc-nudge-backdated.test.ts:87:10)
+(fail) a backdated nudge write whose reply was lost, then replayed by a caller that follows the advice > after a cancel, the nudge fired at 2020-01-01 is logged once [163.13ms]
+
+ 0 pass
+ 2 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [664.00ms]

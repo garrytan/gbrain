@@ -1,0 +1,12 @@
+$ bun scripts/check-postgres-lane-coverage.ts
+FAIL [postgres_arm_unlaned]: test/pilot-p8-g2-3-latest-grade-ties.test.ts:21 gates a PostgreSQL arm on DATABASE_URL (testBackends()) and no Postgres lane runs it
+  Why: the unit, serial and slow lanes unset DATABASE_URL, so this arm skips in every CI lane.
+  Fix: add test/pilot-p8-g2-3-latest-grade-ties.test.ts to test/postgres-unit-arms.txt (one line, in sorted order), or load it from a test/e2e/*-postgres.test.ts wrapper with registerPostgresTests
+  Docs: docs/TESTING.md#coverage-responsibilities-before-consolidation
+FAIL [postgres_arm_unlaned]: test/pilot-part8-193-exact-identity-nul.test.ts:18 gates a PostgreSQL arm on DATABASE_URL (testBackends()) and no Postgres lane runs it
+  Why: the unit, serial and slow lanes unset DATABASE_URL, so this arm skips in every CI lane.
+  Fix: add test/pilot-part8-193-exact-identity-nul.test.ts to test/postgres-unit-arms.txt (one line, in sorted order), or load it from a test/e2e/*-postgres.test.ts wrapper with registerPostgresTests
+  Docs: docs/TESTING.md#coverage-responsibilities-before-consolidation
+
+2 Postgres-arm lane problem(s).
+error: script "check:postgres-lanes" exited with code 1

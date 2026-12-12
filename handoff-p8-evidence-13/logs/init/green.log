@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-init-embed-upgrade.test.ts:
+(pass) init --force --embedding-model on a Rust brain refuses with one structured error and changes nothing [1011.20ms]
+(pass) the same refusal in text mode, without --force [999.19ms]
+(pass) init --force --rust over the existing store is a structured refusal, not internal_error [1365.49ms]
+(pass) TS reference: doctor on a keyless PGLite brain still suggests the in-place upgrade command [3950.58ms]
+(pass) doctor on a keyless Rust brain does not point at a command that does nothing [1414.91ms]
+
+test/init-rust.test.ts:
+(pass) init --rust creates an unmanaged Rust brain without edited config [632.31ms]
+(pass) init keeps existing unknown-flag error bytes [113.05ms]
+
+test/rust-init-concurrent.test.ts:
+(pass) an init that finds the store another init created after its existence check refuses and keeps that store's embedding identity [1411.75ms]
+
+test/init-rust-disconnect.test.ts:
+(pass) a failing disconnect does not turn a successful Rust init into a failure [528.45ms]
+(pass) a failing disconnect does not replace the primary init error [383.95ms]
+
+ 10 pass
+ 0 fail
+ 40 expect() calls
+Ran 10 tests across 4 files. [11.91s]

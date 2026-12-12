@@ -1,0 +1,17 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/pilot-p8-g2-3-latest-grade-ties.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) P8-G2-3: latest take grade has a deterministic winner on a graded_at tie > listLatestTakeGrades keeps the first primary-key row (bytes order) among grades that share the newest graded_at [258.39ms]
+[pglite arm] : 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] : 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] : 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+ 13 expect() calls
+Ran 1 test across 1 file. [3.66s]
+=== TOTAL: 1 pass, 0 fail, rc=0 (1 shared + 0 serial processes)

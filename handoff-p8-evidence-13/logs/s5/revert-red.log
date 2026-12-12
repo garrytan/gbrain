@@ -1,0 +1,114 @@
+bun test v1.4.5 (a7733435c)
+
+test/part5-refusal-other.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 5 legacy refusal product paths > sync tombstone scan retains SQL result and names its Rust loss [9.22ms]
+(pass) Part 5 legacy refusal product paths > synopsis-tier read retains SQL result and names its Rust loss [9.56ms]
+(pass) Part 5 legacy refusal product paths > closed-loop retry read retains SQL result and names its Rust loss [4.90ms]
+(pass) Part 5 legacy refusal product paths > two-pass hydration retains SQL result and the Rust engine serves it the same [6.44ms]
+(pass) Part 5 legacy refusal product paths > near-symbol anchors retain SQL result and the Rust engine serves it the same [4.13ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=executeRaw capability=raw_sql outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/p8/wt-a5/src/core/ops/contract.ts:206:13)
+      at refuse (/var/tmp/p8/wt-a5/src/core/rust-engine.ts:913:29)
+      at listMembers (/var/tmp/p8/wt-a5/src/core/access/members.ts:129:29)
+      at openTwins (/var/tmp/p8/wt-a5/src/core/access/open-twins.ts:25:34)
+      at <anonymous> (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:165:18)
+(fail) Part 5 legacy refusal product paths > open-twin scan retains SQL result and the Rust engine serves it the same, through the typed members only [7.33ms]
+(pass) Part 5 legacy refusal product paths > moved-page fallback queries retain SQL values and name separate Rust losses [3.28ms]
+(pass) Part 5 legacy refusal product paths > lineage and embedding helpers retain SQL values and name separate Rust losses [14.21ms]
+(pass) Part 5 legacy refusal product paths > existing guarded helper entries retain empty SQL results, with the served ones equal on Rust and the rest named Rust losses [60.21ms]
+(pass) Part 5 legacy refusal product paths > additional real helper entries retain empty SQL results and named Rust losses [8.84ms]
+(pass) Part 5 legacy refusal product paths > seeded legacy queries reach their SQL branches and retain exact Rust losses [70.90ms]
+Set source "part5-mode" contextual_retrieval_mode = title.
+Existing pages keep the contextual retrieval mode recorded when they were imported; the new mode applies to pages imported from now on.
+Pages with no recorded mode get one from: gbrain repair contextual-mode --source part5-mode --apply (preview first: gbrain repair contextual-mode --source part5-mode)
+Set source "part5-mode" contextual_retrieval_mode = title.
+Existing pages keep the contextual retrieval mode recorded when they were imported; the new mode applies to pages imported from now on.
+Pages with no recorded mode get one from: gbrain repair contextual-mode --source part5-mode --apply (preview first: gbrain repair contextual-mode --source part5-mode)
+(pass) Part 5 legacy refusal product paths > final real helpers retain SQL results and exact named Rust losses [12.82ms]
+(pass) Part 5 legacy refusal product paths > seeded repair paths retain SQL shapes and write effects [25.54ms]
+59 |     await run();
+60 |   } catch (error) {
+61 |     expect(isEngineCapabilityRefusal(error)).toBe(true);
+62 |     return error as Refusal;
+63 |   }
+64 |   throw new Error('expected the Rust product path to refuse');
+                 ^
+error: expected the Rust product path to refuse
+      at refusalOf (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:64:13)
+      at async <anonymous> (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:325:30)
+(fail) Part 5 legacy refusal product paths > operation-level guards retain SQL results and named Rust losses [20.10ms]
+(pass) Part 5 legacy refusal product paths > code-intel reads on a seeded code page give the same answer on PGLite, Postgres and Rust [65.70ms]
+(pass) Part 5 legacy refusal product paths > legacy raw-read helpers preserve callback mode and accept real engines [11.47ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=executeRaw capability=raw_sql outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/p8/wt-a5/src/core/ops/contract.ts:206:13)
+      at refuse (/var/tmp/p8/wt-a5/src/core/rust-engine.ts:913:29)
+      at listMembers (/var/tmp/p8/wt-a5/src/core/access/members.ts:129:29)
+      at openTwins (/var/tmp/p8/wt-a5/src/core/access/open-twins.ts:25:34)
+      at <anonymous> (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:378:42)
+(fail) Part 5 legacy refusal product paths > open-twin scan with an enabled member outside the change and a twin in another source gives the same answer on PGLite, Postgres and Rust [42.55ms]
+
+ 14 pass
+ 3 fail
+ 254 expect() calls
+Ran 17 tests across 1 file. [3.79s]

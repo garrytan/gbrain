@@ -1,0 +1,50 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/part5-refusal-other.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 5 legacy refusal product paths > sync tombstone scan retains SQL result and names its Rust loss [9.99ms]
+(pass) Part 5 legacy refusal product paths > synopsis-tier read retains SQL result and names its Rust loss [8.16ms]
+(pass) Part 5 legacy refusal product paths > closed-loop retry read retains SQL result and names its Rust loss [4.17ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 5 legacy refusal product paths > two-pass hydration retains SQL result and the Rust engine serves it the same [2737.10ms]
+(pass) Part 5 legacy refusal product paths > near-symbol anchors retain SQL result and the Rust engine serves it the same [6.06ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 5 legacy refusal product paths > open-twin scan retains SQL result and the Rust engine serves it the same, through the typed members only [2618.85ms]
+(pass) Part 5 legacy refusal product paths > moved-page fallback queries retain SQL values and name separate Rust losses [5.46ms]
+(pass) Part 5 legacy refusal product paths > lineage and embedding helpers retain SQL values and name separate Rust losses [14.76ms]
+(pass) Part 5 legacy refusal product paths > existing guarded helper entries retain empty SQL results, with the served ones equal on Rust and the rest named Rust losses [68.51ms]
+(pass) Part 5 legacy refusal product paths > additional real helper entries retain empty SQL results and named Rust losses [10.10ms]
+(pass) Part 5 legacy refusal product paths > seeded legacy queries reach their SQL branches and retain exact Rust losses [70.22ms]
+Set source "part5-mode" contextual_retrieval_mode = title.
+Existing pages keep the contextual retrieval mode recorded when they were imported; the new mode applies to pages imported from now on.
+Pages with no recorded mode get one from: gbrain repair contextual-mode --source part5-mode --apply (preview first: gbrain repair contextual-mode --source part5-mode)
+Set source "part5-mode" contextual_retrieval_mode = title.
+Existing pages keep the contextual retrieval mode recorded when they were imported; the new mode applies to pages imported from now on.
+Pages with no recorded mode get one from: gbrain repair contextual-mode --source part5-mode --apply (preview first: gbrain repair contextual-mode --source part5-mode)
+(pass) Part 5 legacy refusal product paths > final real helpers retain SQL results and exact named Rust losses [13.80ms]
+(pass) Part 5 legacy refusal product paths > seeded repair paths retain SQL shapes and write effects [24.17ms]
+60 |     await run();
+61 |   } catch (error) {
+62 |     expect(isEngineCapabilityRefusal(error)).toBe(true);
+63 |     return error as Refusal;
+64 |   }
+65 |   throw new Error('expected the Rust product path to refuse');
+                 ^
+error: expected the Rust product path to refuse
+      at refusalOf (/var/tmp/p8/wt/test/part5-refusal-other.test.ts:65:13)
+      at async <anonymous> (/var/tmp/p8/wt/test/part5-refusal-other.test.ts:382:30)
+(fail) Part 5 legacy refusal product paths > operation-level guards retain SQL results and named Rust losses [19.61ms]
+(pass) Part 5 legacy refusal product paths > legacy raw-read helpers preserve callback mode and accept real engines [11.98ms]
+
+ 14 pass
+ 1 fail
+ 258 expect() calls
+Ran 15 tests across 1 file. [9.12s]
+=== TOTAL: 14 pass, 1 fail, rc=1 (1 shared + 0 serial processes)

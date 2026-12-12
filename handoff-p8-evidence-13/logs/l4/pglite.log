@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/cycle-locks.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: cycle locks > a free lock is acquired, a held lock is refused [79.29ms]
+(pass) engine parity: cycle locks > an expired lease is stolen once the steal grace has passed [43.95ms]
+(pass) engine parity: cycle locks > the steal grace protects an expired lease that refreshed recently [43.81ms]
+(pass) engine parity: cycle locks > refresh renews only the holder that owns the token [44.32ms]
+(pass) engine parity: cycle locks > a TTL past the interval or timestamp range is refused and acquires nothing [44.77ms]
+(pass) engine parity: cycle locks > a refresh TTL past the interval or timestamp range is refused and keeps the lease [52.00ms]
+(pass) engine parity: cycle locks > release deletes the row only for the holder, and frees the lock [42.05ms]
+(pass) engine parity: cycle locks > readCycleLocks reads by id, by ids, stale, and all [40.46ms]
+(pass) engine parity: cycle locks > deleteCycleLock removes the row only for the observed holder [42.21ms]
+(pass) engine parity: cycle locks > deleteCycleLockIfStale removes only a holder that stopped refreshing [51.38ms]
+(pass) engine parity: cycle locks > listSourceLocalPaths returns every registered path and drops sources without one [52.45ms]
+[pglite arm] test/engine-parity/cycle-locks.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+
+ 11 pass
+ 0 fail
+ 64 expect() calls
+Ran 11 tests across 1 file. [2.79s]

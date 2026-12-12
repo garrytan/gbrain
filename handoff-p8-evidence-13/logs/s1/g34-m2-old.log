@@ -1,0 +1,30 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/zz-old-cli-reads-ops.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: extraction pending pages > listExtractionPendingPages lists unverified auto-extracted pages in scope, newest first [442.14ms]
+(pass) engine parity: extraction pending pages > listExtractionPendingPages skips held, pinned and archived pages and reads the source field as text [338.81ms]
+(pass) engine parity: extraction pending pages > listExtractionPendingPages applies the caller page policy before its limit [174.55ms]
+468 |  * file's trailing test pins the counts so a case that silently starts refusing (or comparing) where it did not fails
+469 |  * instead of still exiting 0.
+470 |  */
+471 | export function rustArmTally(file: string): RustTally {
+472 |   const tally = PARITY_TALLIES.get(file);
+473 |   if (!tally) throw new Error(`rustArmTally: no tally for ${file}; call it after the parity cases of that file registered`);
+                                                                                                                                ^
+error: rustArmTally: no tally for test/engine-parity/cli-reads-ops.test.ts; call it after the parity cases of that file registered
+      at rustArmTally (/var/tmp/p8/wt-a1/test/engine-parity/harness.ts:473:123)
+      at <anonymous> (/var/tmp/p8/wt-a1/test/engine-parity/zz-old-cli-reads-ops.test.ts:94:17)
+(fail) the Rust arm compares every case of this file, refusing none [0.20ms]
+[pglite arm] test/engine-parity/zz-old-cli-reads-ops.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-old-cli-reads-ops.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-old-cli-reads-ops.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 1 fail
+ 66 expect() calls
+Ran 4 tests across 1 file. [5.30s]
+=== TOTAL: 3 pass, 1 fail, rc=1 (1 shared + 0 serial processes)

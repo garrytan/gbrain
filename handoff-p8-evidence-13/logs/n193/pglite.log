@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/exact-identity-nul.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: a NUL byte in an exact identity probe > a NUL in any bound text parameter refuses with 22021 and the exact Postgres message [107.18ms]
+(pass) engine parity: a NUL byte in an exact identity probe > with emailsOnly a NUL in titleRaw or a phone is never bound, and the read answers [] [55.93ms]
+[pglite arm] test/engine-parity/exact-identity-nul.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+
+ 2 pass
+ 0 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [2.42s]

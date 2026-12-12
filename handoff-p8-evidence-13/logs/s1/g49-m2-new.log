@@ -1,0 +1,59 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-83-served.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+115 |       localPath: await served(backend, 'readSourceLocalPathForVerify', () => engine.readSourceLocalPathForVerify('files83')),
+116 |       exists: [await served(backend, 'sourceIdExists', () => engine.sourceIdExists('files83')), await served(backend, 'sourceIdExists', () => engine.sourceIdExists('nowhere'))],
+117 |     };
+118 |     expect(out).toMatchObject({ registered: true, hashed: true, unreadable: 1, localPath: '/var/brain/files83', exists: [true, false], url: null, urlOpen: 'cli/a.txt' });
+119 |     // claimFilePage moved op/d.txt to the other source's page; the owner row is exactly that, with the hash the row was written with.
+120 |     expect(out.owner).toEqual({ source_id: 'files83', page_id: 'files83:notes/open', content_hash: 'h-op/d.txt' });
+                            ^
+error: [pglite] expect(received).toEqual(expected)
+
+  {
+    "content_hash": "h-op/d.txt",
+-   "page_id": "files83:notes/open",
++   "page_id": null,
+    "source_id": "files83",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-a1/test/engine-parity/part8-83-served.test.ts:120:23)
+      at async <anonymous> (/var/tmp/p8/wt-a1/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: 8.3 members are served > the files members [210.33ms]
+(pass) engine parity: 8.3 members are served > the sources, sync heartbeat and bookkeeping members [226.10ms]
+(pass) engine parity: 8.3 members are served > an empty brain answers the owned-content, take count, read-only mark and head-blocker members [104.14ms]
+(pass) engine parity: 8.3 members are served > the git-gap census members [162.11ms]
+(pass) engine parity: 8.3 members are served > the git-gap source-wide rows keep a live page that awaits re-derivation [226.87ms]
+(pass) engine parity: 8.3 members are served > the git-gap newest pages order by the output columns before the limit [199.72ms]
+(pass) engine parity: 8.3 members are served > the carried 5/6 caller reads [242.29ms]
+(pass) engine parity: 8.3 members are served > populated owned content > a live path-bearing source makes the Rust engine refuse listOwnedContentRows by name; the SQL engines answer [] [114.99ms]
+[pglite arm] test/engine-parity/part8-83-served.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-83-served.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-83-served.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+50 |   'listSymbolLanguages', 'probeSlugSources', 'readCanonicalTwin', 'readDoctorSources', 'readImageSealProbe', 'readMeetingPage',
+51 |   'readPageIdInSource', 'readRetiredChunkVectors', 'readSoleSourceId', 'readTextMentionPages', 'writeOpCheckpointRecord',
+52 | ];
+53 | 
+54 | afterAll(() => {
+55 |   for (const backend of selected()) for (const name of MEMBERS) expect(reached.has(`${backend}:${name}`), `${backend}:${name} not reached`).toBe(true);
+                                                                                                                                                 ^
+error: postgres:claimFilePage not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt-a1/test/engine-parity/part8-83-served.test.ts:55:141)
+(fail) (unnamed) [0.23ms]
+
+ 7 pass
+ 2 fail
+ 174 expect() calls
+Ran 9 tests across 1 file. [4.94s]
+=== TOTAL: 7 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

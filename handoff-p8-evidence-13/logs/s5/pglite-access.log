@@ -1,0 +1,156 @@
+bun test v1.4.5 (a7733435c)
+
+test/access-members.test.ts:
+  Setting up brain schema (v350)...
+(pass) access members (pglite, repo-less) > add creates a member and its groups; ids are validated; an existing id is not edited [8.87ms]
+(pass) access members (pglite, repo-less) > groups: add with members, remove members, and a preview-first group removal [10.37ms]
+(pass) access members (pglite, repo-less) > who-can-read names the readers, the privacy layer and the enabled members they admit [19.29ms]
+(pass) access members (pglite, repo-less) > disable and enable are reversible; a disabled member gives no identity and no longer counts as a reader [6.40ms]
+(pass) access members (pglite, repo-less) > rm previews bound credentials and pages without writing, then tombstones; the id is never reused [34.76ms]
+(pass) access members (pglite, repo-less) > bindings: an unknown or disabled member is refused, none unbinds, may_act_for normalizes [6.26ms]
+(pass) access members (pglite, repo-less) > access check: two credentials of one member read as the same identity but keep their own grants [11.17ms]
+(pass) access members (pglite, repo-less) > GST-1158: a declared email is case-folded, validated and unique; set changes or clears it; rm frees it [55.72ms]
+(pass) access members (pglite, repo-less) > GST-1158: two concurrent declarations of one email refuse the second with email_taken, never a raw unique violation [5.84ms]
+(pass) access members (pglite, repo-less) > GST-1158: a member removed while its email is being set is refused as retired and keeps no email [6.83ms]
+
+test/label-repair-derived-stamps-gst2603.test.ts:
+  Setting up brain schema (v350)...
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 2 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 2 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+(pass) [pglite] label repairs over gbrain's own derived stamps on a managed git source > only the type stamp differs (a schema-pack retype, a renamed gbrain-base type): the pages are labelled and their files gain only the visibility line [2902.12ms]
+  Setting up brain schema (v350)...
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 1 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 1 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+(pass) [pglite] label repairs over gbrain's own derived stamps on a managed git source > only the grandfather stamp differs: the page is labelled, keeps the stamp, and its file gains only the visibility line [2266.78ms]
+  Setting up brain schema (v350)...
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 1 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 1 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+(pass) [pglite] label repairs over gbrain's own derived stamps on a managed git source > only legacy_type differs (the file already names the page's type): the page is labelled and keeps its retype record [2233.23ms]
+  Setting up brain schema (v350)...
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 4 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 4 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+(pass) [pglite] label repairs over gbrain's own derived stamps on a managed git source > a real key differs (a date, the tags): held in the preview with the key named, outside the approved set; the other pages apply, and a page edited since the preview declines alone with exit 0 [2452.11ms]
+  Setting up brain schema (v350)...
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 2 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 2 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+(pass) [pglite] label repairs over gbrain's own derived stamps on a managed git source > a page that differs by stamps and by a real key is held, naming the real key and never a stamp [1983.60ms]
+  Setting up brain schema (v350)...
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 2 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 2 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 2 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 2 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+(pass) [pglite] label repairs over gbrain's own derived stamps on a managed git source > the preview hash does not change when a held page's file changes, and the approved set still applies [2269.65ms]
+  Setting up brain schema (v350)...
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 6 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 6 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+(pass) [pglite] label repairs over gbrain's own derived stamps on a managed git source > a refusal mid-batch does not stop the other pages: stamped pages apply around a page edited since the preview and one whose label line can no longer be edited [3062.92ms]
+  Setting up brain schema (v350)...
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 6 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 6 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 5 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 5 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+(pass) [pglite] label repairs over gbrain's own derived stamps on a managed git source > label-edit refusals never count toward item_failures_systemic: five pages whose label line cannot be edited decline, the sixth applies, and the next preview holds them [2250.27ms]
+  Setting up brain schema (v350)...
+[persistence] phase=preparation reason=label_edit_refused message="default:notes/readers-1 was not written: its file's readable_by line cannot be edited as one line." request_id=383e989f-de2c-43eb-a16b-069c043f7011 operation=submit_job source=default slug=notes/readers-1 principal=local_cli elapsed_ms=66; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=label_edit_refused message="default:notes/readers-2 was not written: its file's readable_by line cannot be edited as one line." request_id=fa1ab9b6-1d2b-42a0-aec5-416235e08367 operation=submit_job source=default slug=notes/readers-2 principal=local_cli elapsed_ms=106; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=label_edit_refused message="default:notes/readers-3 was not written: its file's readable_by line cannot be edited as one line." request_id=107d3aa2-4b05-4d42-a4d2-68030ad29e52 operation=submit_job source=default slug=notes/readers-3 principal=local_cli elapsed_ms=142; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=label_edit_refused message="default:notes/readers-4 was not written: its file's readable_by line cannot be edited as one line." request_id=463c4d84-60ec-4389-af12-2b4dd1c1a8fe operation=submit_job source=default slug=notes/readers-4 principal=local_cli elapsed_ms=170; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=label_edit_refused message="default:notes/readers-5 was not written: its file's readable_by line cannot be edited as one line." request_id=7841d15c-e769-4e28-afc6-30af22b0ca13 operation=submit_job source=default slug=notes/readers-5 principal=local_cli elapsed_ms=192; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) [pglite] label repairs over gbrain's own derived stamps on a managed git source > a --readers apply declines pages whose readable_by line its file cannot take at publish: label_edit_refused, never item_failures_systemic, exit 0 [2554.45ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] label repairs over gbrain's own derived stamps on a managed git source > repair private-labels clears a label on a page with gbrain's stamps, changing only the label line [2222.66ms]
+  Setting up brain schema (v350)...
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 1 to repair in 0 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 1 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+[import] notes/retyped-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) [pglite] label repairs over derived stamps without managed persistence > a repo-less brain labels a stamped page in the database only [1511.52ms]
+  Setting up brain schema (v350)...
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 1 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 1 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+[import] notes/grand-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) [pglite] label repairs over derived stamps without managed persistence > a page whose file is in its source's checkout gets only the visibility line in that file [1640.74ms]
+  Setting up brain schema (v350)...
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 1 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 1 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+[import] notes/labelled-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[access] restamping: 2 pages scanned, 1 restamped
+(pass) [pglite] label repairs over derived stamps without managed persistence > an exact-page access rule is a readers list, not the private label: its named reader reads the page, which the label repair's private page hides from that reader [1639.47ms]
+  Setting up brain schema (v350)...
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 1 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 1 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+[repair.visibility.plan] start
+[repair.visibility.plan] reading pages
+[repair.visibility.plan] pages: 1 to repair in 1 ms
+[repair.visibility.plan] 1/1 (100%)
+[repair.visibility.plan] checking 1 item(s) against their files
+[repair.visibility.plan] 1/1 (100%) done
+[import] notes/shared-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) [pglite] label repairs over derived stamps without managed persistence > labelling a page in one source names the same-slug page another source leaves open, with its count and the covering command; a private twin is named nowhere [1567.13ms]
+  Setting up brain schema (v350)...
+[access] restamping: 1 pages scanned, 1 restamped
+(pass) [pglite] label repairs over derived stamps without managed persistence > ruling a page in one source names the same-slug page another source leaves open, with its count and the covering rule; a twin ruled for the same reader is named nowhere [1563.23ms]
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+  Setting up brain schema (v350)...
+[access] restamping: 1 pages scanned, 1 restamped
+(pass) [pglite] label repairs over derived stamps without managed persistence > a twin command for a rule that leaves the owner out keeps --allow-without-owner, so the printed command is accepted as printed (GST-2128) [1559.97ms]
+
+ 26 pass
+ 0 fail
+ 191 expect() calls
+Ran 26 tests across 2 files. [36.83s]

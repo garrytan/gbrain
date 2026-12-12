@@ -1,0 +1,8 @@
+$ bash scripts/check-module-size.sh
+FAIL: src/core/postgres-engine.ts is 3923 lines, over its 3920 ceiling.
+Why:  growing a size-ratcheted module is a conscious, reviewer-visible decision.
+Fix:  move new logic into a sibling module (preferred), or raise the ceiling to
+      3923 in scripts/module-size-limits.tsv in this same commit. Engine methods, BrainEngine
+      signatures, CLI help lines and interface fields cannot move: raise it.
+See:  CONTRIBUTING.md#where-does-my-change-go
+error: script "check:module-size" exited with code 1

@@ -1,0 +1,29 @@
+bun test v1.4.5 (a7733435c)
+
+test/part5-refusal-other.test.ts:
+  Setting up brain schema (v350)...
+(pass) Part 5 legacy SQL behavior smoke > seeded repair paths read and repair a real consolidation row [34.46ms]
+(pass) Part 5 legacy SQL behavior smoke > legacy raw-read helpers execute their real callback and engine paths [10.00ms]
+(skip) Part 5 legacy refusal product paths > (unnamed)
+(skip) Part 5 legacy refusal product paths > sync tombstone scan retains SQL result and names its Rust loss
+(skip) Part 5 legacy refusal product paths > synopsis-tier read retains SQL result and names its Rust loss
+(skip) Part 5 legacy refusal product paths > closed-loop retry read retains SQL result and names its Rust loss
+(skip) Part 5 legacy refusal product paths > two-pass hydration retains SQL result and the Rust engine serves it the same
+(skip) Part 5 legacy refusal product paths > near-symbol anchors retain SQL result and the Rust engine serves it the same
+(skip) Part 5 legacy refusal product paths > open-twin scan retains SQL result and the Rust engine serves it the same, through the typed members only
+(skip) Part 5 legacy refusal product paths > moved-page fallback queries retain SQL values and name separate Rust losses
+(skip) Part 5 legacy refusal product paths > lineage and embedding helpers retain SQL values and name separate Rust losses
+(skip) Part 5 legacy refusal product paths > existing guarded helper entries retain empty SQL results, with the served ones equal on Rust and the rest named Rust losses
+(skip) Part 5 legacy refusal product paths > additional real helper entries retain empty SQL results and named Rust losses
+(skip) Part 5 legacy refusal product paths > seeded legacy queries reach their SQL branches and retain exact Rust losses
+(skip) Part 5 legacy refusal product paths > final real helpers retain SQL results and exact named Rust losses
+(skip) Part 5 legacy refusal product paths > seeded repair paths retain SQL shapes and write effects
+(skip) Part 5 legacy refusal product paths > operation-level guards retain SQL results and named Rust losses
+(skip) Part 5 legacy refusal product paths > legacy raw-read helpers preserve callback mode and accept real engines
+(skip) Part 5 legacy refusal product paths > (unnamed)
+
+ 2 pass
+ 17 skip
+ 0 fail
+ 9 expect() calls
+Ran 19 tests across 1 file. [2.31s]

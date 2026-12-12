@@ -1,0 +1,6 @@
+❌ verify failed: 5/112 checks did not pass
+check-test-isolation: FAIL (2 violation(s))
+FAIL: scripts/silent-read-catches-baseline.tsv:1234 stale row: src/core/ops/facts.ts#withProvenance capability_refusal_swallowed: baseline 1, actual 0
+Why:  a catch that turns a failed read into an empty answer (or a Rust capability refusal into a quiet default) reads as "nothing found" or "healthy"; these sites only fall, and the Rust engine copies every one that stays.
+FAIL: scripts/engine-raw-sql-baseline.tsv:598 stale row: src/core/ops/facts.ts execute_raw: baseline 1, actual 0
+FAIL: src/core/search/embedding-column.ts execute_raw: baseline 0, actual 1

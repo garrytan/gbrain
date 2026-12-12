@@ -1,0 +1,220 @@
+=== process: 11 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/part7b-76-master-sql-pin.test.ts:
+(pass) readTakeClaim retains its master statement and bind vector [0.44ms]
+(pass) upsertTakeHorizon retains its master statement and bind vector [0.14ms]
+(pass) deleteTakeHorizon retains its master statement and bind vector [0.12ms]
+(pass) listTakeHorizons retains its master statement and bind vector [0.13ms]
+(pass) listHorizonScanRows retains its master statement and bind vector [0.07ms]
+(pass) readForecastPredictions retains its master statement and bind vector [0.07ms]
+(pass) readPredictionLedgerEvents retains its master statement and bind vector [0.05ms]
+(pass) readLatestTakeGrades retains its master statement and bind vector [0.05ms]
+(pass) readDreamDeferralReceipt retains its master statement and bind vector [0.08ms]
+(pass) listLaterPersistenceRequests retains its master statement and bind vector [0.06ms]
+(pass) listCommittedOutputRequests retains its master statement and bind vector [0.05ms]
+(pass) a null take list and a null source bind as null, not as an empty array [0.06ms]
+
+test/grade-takes.test.ts:
+(pass) parseJudgeOutput > parses clean JSON verdict [0.27ms]
+(pass) parseJudgeOutput > strips markdown fence [0.08ms]
+(pass) parseJudgeOutput > clamps confidence to [0,1] [0.05ms]
+(pass) parseJudgeOutput > returns null on invalid verdict label [0.03ms]
+(pass) parseJudgeOutput > returns null on missing fields [0.03ms]
+(pass) parseJudgeOutput > returns null on garbage input [0.04ms]
+(pass) parseJudgeOutput > a corrected second answer that agrees parses, keeping the lower confidence [0.08ms]
+(pass) parseJudgeOutput > prose before and after the object parses [0.04ms]
+(pass) parseJudgeOutput > two answers that disagree are no verdict [0.03ms]
+(pass) parseJudgeOutput > truncates reasoning longer than 400 chars [0.06ms]
+(pass) evidenceSignature > is deterministic over (evidence, judge_model_id) tuple [0.12ms]
+(pass) evidenceSignature > different evidence → different sig [0.03ms]
+(pass) evidenceSignature > different judge → different sig (judge swap invalidates cache) [0.03ms]
+(pass) takeIsOldEnough > returns true when since_date is older than minAgeMonths [3.70ms]
+(pass) takeIsOldEnough > returns false when since_date is recent [0.12ms]
+(pass) takeIsOldEnough > returns false when since_date is null [0.03ms]
+(pass) takeIsOldEnough > tolerates YYYY-MM format [0.03ms]
+(pass) takeIsOldEnough > returns false on unparseable since_date [0.02ms]
+(pass) runPhaseGradeTakes — phase integration > happy path: judge produces verdict, lands in take_grade_cache (applied=false default) [3.93ms]
+(pass) runPhaseGradeTakes — phase integration > D17: auto-resolve OFF by default — even high-confidence verdict does NOT mutate takes [7.34ms]
+(pass) runPhaseGradeTakes — phase integration > D12 conservative threshold: auto-resolve ON, confidence>=0.95 → applies [1.54ms]
+(pass) runPhaseGradeTakes — phase integration > auto-resolve ON but confidence below threshold → cached only, NOT applied [0.93ms]
+(pass) runPhaseGradeTakes — phase integration > unresolvable verdict NEVER auto-applies even at confidence=1.0 [0.81ms]
+(pass) runPhaseGradeTakes — phase integration > cache hit: (take, prompt, judge, evidence_sig) match → skip [0.25ms]
+(pass) runPhaseGradeTakes — phase integration > too-recent takes are skipped (minAgeMonths gate) [0.21ms]
+(pass) runPhaseGradeTakes — phase integration > judge throw on a single take logs warning + phase continues [1.67ms]
+(pass) runPhaseGradeTakes — phase integration > #3044: global judge error (401) halts on the FIRST hit, status fail (zero successes) [0.93ms]
+(pass) runPhaseGradeTakes — phase integration > #3044: bare rate-limit errors halt only after 3 CONSECUTIVE takes [1.81ms]
+(pass) runPhaseGradeTakes — phase integration > #3044: a successful judge call between rate limits resets the streak (no halt) [2.23ms]
+(pass) defaultJudge parse failure (#3910) > unparseable judge output rejects instead of resolving to a synthetic unresolvable verdict [0.43ms]
+(pass) defaultJudge parse failure (#3910) > control: valid verdict JSON resolves to the parsed verdict [0.12ms]
+(pass) defaultJudge parse failure (#3910) > phase: parse failure warns naming the take, writes NO cache row, and the take stays retryable [0.88ms]
+(pass) judge model follows the gateway chat model (label = actual) > configured chat_model drives the judge hint (full string) and the stored judge_model_id (bare tail) [0.77ms]
+(pass) grade_takes judge config, diagnostics, and budget alignment (#10938) > defaultJudge passes thinking: "off" and checkBudget uses the exact maxOutputTokens sent to chatFn [0.40ms]
+(pass) grade_takes judge config, diagnostics, and budget alignment (#10938) > defaultJudge parse failure includes stop_reason and output_tokens to distinguish truncation from malformed JSON [0.16ms]
+(pass) grade_takes judge config, diagnostics, and budget alignment (#10938) > checkBudget uses thinkingOffOutputCap on forced-thinking models so preflight matches gateway cap [0.55ms]
+(pass) grade_takes judge config, diagnostics, and budget alignment (#10938) > exponential parse-failure backoff progresses 24h -> 48h -> 96h -> parked at attempt 4, skips retrieval during cooldown/parking, and resets on model change [1.99ms]
+(pass) grade_takes judge config, diagnostics, and budget alignment (#10938) > native anthropic claude-opus-5-5 and claude-fable-5* send adaptive thinking at effort low with a 4096 cap, never thinking:off, while sonnet keeps thinking:off [0.47ms]
+(pass) grade_takes judge config, diagnostics, and budget alignment (#10938) > the phase budgets claude-fable-5-2 at the exact 4096 cap the judge call sends [0.25ms]
+(pass) grade_takes judge config, diagnostics, and budget alignment (#10938) > paginates past >500 backed-off takes to grade fresh take #501 [3.47ms]
+(pass) grade_takes judge config, diagnostics, and budget alignment (#10938) > zero-dollar phase budget makes zero evidence retrieval and zero judge calls [0.32ms]
+(pass) grade_takes judge config, diagnostics, and budget alignment (#10938) > mid-run take deletion/quarantine revalidates before retrieval and skips take #2 with zero retrieval or judge calls [0.40ms]
+[grade_takes] could not read parse backoff state: transient DB timeout
+[grade_takes] skipping backoff save because latest state could not be read: transient DB timeout
+(pass) grade_takes judge config, diagnostics, and budget alignment (#10938) > backoff store preserves concurrent entries and refuses to clobber on transient config read failures [0.42ms]
+[grade_takes] stored parse backoff state is not valid JSON; starting from an empty ledger
+[grade_takes] stored parse backoff state is not valid JSON; starting from an empty ledger
+(pass) grade_takes judge config, diagnostics, and budget alignment (#10938) > backed-off takes do not starve fresh takes in a small takeLimit window and corrupt backoff JSON degrades safely [0.86ms]
+(pass) grade_takes Pass-2 regressions (#10923, #10938) > servableEvidenceHits drops deleted, slug-replaced, quarantined and needs_rederive pages, fails closed per page, and rethrows capability refusals without unhandled rejections [11.60ms]
+(pass) grade_takes Pass-2 regressions (#10923, #10938) > paginates past >10,000 parked takes and revalidates takes beyond 10,000 rows on one page [68.26ms]
+(pass) grade_takes Pass-2 regressions (#10923, #10938) > a page deleted or quarantined while evidence is retrieved prevents the judge call and writes no cache row [0.53ms]
+(pass) grade_takes Pass-2 regressions (#10923, #10938) > a page deleted while the first judge runs prevents the ensemble dispatch and writes no cache row [0.58ms]
+(pass) grade_takes Pass-2 regressions (#10923, #10938) > editing a parked take's claim and failing once persists attempts 1, not the old parked entry [0.71ms]
+(pass) grade_takes Pass-2 regressions (#10923, #10938) > a changed judge call-options fingerprint unparks a parked entry, and an entry stored without one stays parked [0.52ms]
+(pass) grade_takes Pass-2 regressions (#10923, #10938) > a parse failure records the call-options fingerprint, and a later failure under new options starts at attempt 1 [0.43ms]
+(pass) grade_takes Pass-2 regressions (#10923, #10938) > skipping parked takes appends one warning and the run reports warn, not ok [0.32ms]
+(pass) grade_takes Pass-2 regressions (#10923, #10938) > saving failure 2,001 beside 2,000 parked entries evicts no parked entry and keeps the new cooldown [9.37ms]
+[grade_takes] could not read parse backoff state: transient DB timeout
+(pass) grade_takes Pass-2 regressions (#10923, #10938) > an unreadable parse backoff key stops the phase before any evidence retrieval or judge call, with a clear warning [0.32ms]
+
+test/calibration-owner-holder.test.ts:
+  Setting up brain schema (v350)...
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > resolves holder=self to owner identity slug + aliases when emotional_weight.user_holder is unset, generates profile, and keeps remote doctor free of ownerIdentity reads [233.86ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > explicit emotional_weight.user_holder naming another person does not merge ownerIdentity takes, and shared aliases stay excluded [106.55ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > works on repo-less brain when only emotional_weight.user_holder config is set [107.88ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > distinguishes unresolved/undated bets from unmapped holder in calibration_profile diagnostics [76.13ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > gbrain takes grades --limit 100 --json serializes bigint take_id and row_num safely [46.24ms]
+  Setting up brain schema (v350)...
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > takes scorecard --group-by holder runs a single journal scan without N+1 belief-ledger coverage queries [3265.27ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > resolveOwnerHolders and getCalibrationProfileOp fail closed when remote is true or omitted, validate holder, and keep canonical first [66.69ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > aggregateDomainScorecards aggregates scalar_brier, weighted_brier, and count_based across multi-holder aliases [79.57ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > cold-start diagnostics count non-bet takes and scope to source without misclassifying as unmapped_holder [55.56ms]
+  Setting up brain schema (v350)...
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > batchSlugCuts handles empty slugs, exact equivalence with coverageAt, and uncovered sources [1825.99ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > runCalibration --regenerate preserves owner alias aggregation instead of collapsing to canonical slug [96.30ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > runThink withCalibration fails closed when remote is omitted/true and respects source scoping [225.77ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > resolveOwnerHolders tolerates pre-migration access_member_sources/alias_text errors and ignores archived source aliases [72.93ms]
+(pass) calibration / lsd / takes owner-holder resolution (GST-4658) > rejects slash-shaped aliases on owner page, allows holder: null in MCP op, and omits existing_holders on remote cold-start [63.09ms]
+
+test/grade-takes-window.test.ts:
+  Setting up brain schema (v350)...
+(pass) grade_takes window (pglite) > too-recent takes do not fill the window, and it reads oldest-first [40.97ms]
+(pass) grade_takes window (pglite) > with auto-resolve off, graded takes leave the window and the next pass grades the takes behind them [27.01ms]
+(pass) grade_takes window (pglite) > a brain smaller than the window grades every eligible take once [18.99ms]
+(pass) grade_takes window (pglite) > #10923: soft-deleted page takes are never scanned or sent to the judge [13.58ms]
+(pass) grade_takes window (pglite) > #10923: quarantined and needs_rederive pages/takes are never scanned or sent to the judge [16.10ms]
+(pass) grade_takes window (pglite) > #10923: defaultEvidenceRetriever excludes deleted, quarantined, and needs_rederive pages from judge evidence [109.34ms]
+(pass) grade_takes window (pglite) > #10923: a page deleted while its take's evidence is retrieved never reaches the judge and writes no verdict [5.62ms]
+(pass) grade_takes window (pglite) > #10923: the oldest take on a page with more than 500 newer unresolved takes is still graded [78.29ms]
+(pass) grade_takes window (pglite) > #10938: a verdict cached on one window page does not skip the fresh take on the next page [119.19ms]
+(pass) grade_takes window (pglite) > #10938: 501 takes with older cached verdicts all regrade when evidence changes (offset advances past repeated full page) [9060.62ms]
+(pass) grade_takes window (pglite) > #10938: repeated unparseable judge replies record backoff, skip next cycle with 0 LLM calls, log stop_reason+output_tokens, and re-enable on evidence/model/prompt change [33.13ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) grade_takes window (postgres) > too-recent takes do not fill the window, and it reads oldest-first [30.89ms]
+(pass) grade_takes window (postgres) > with auto-resolve off, graded takes leave the window and the next pass grades the takes behind them [23.51ms]
+(pass) grade_takes window (postgres) > a brain smaller than the window grades every eligible take once [13.58ms]
+(pass) grade_takes window (postgres) > #10923: soft-deleted page takes are never scanned or sent to the judge [7.54ms]
+(pass) grade_takes window (postgres) > #10923: quarantined and needs_rederive pages/takes are never scanned or sent to the judge [10.30ms]
+(pass) grade_takes window (postgres) > #10923: defaultEvidenceRetriever excludes deleted, quarantined, and needs_rederive pages from judge evidence [93.39ms]
+(pass) grade_takes window (postgres) > #10923: a page deleted while its take's evidence is retrieved never reaches the judge and writes no verdict [18.87ms]
+(pass) grade_takes window (postgres) > #10923: the oldest take on a page with more than 500 newer unresolved takes is still graded [48.12ms]
+(pass) grade_takes window (postgres) > #10938: a verdict cached on one window page does not skip the fresh take on the next page [82.87ms]
+(pass) grade_takes window (postgres) > #10938: 501 takes with older cached verdicts all regrade when evidence changes (offset advances past repeated full page) [5905.79ms]
+(pass) grade_takes window (postgres) > #10938: repeated unparseable judge replies record backoff, skip next cycle with 0 LLM calls, log stop_reason+output_tokens, and re-enable on evidence/model/prompt change [27.35ms]
+
+test/grade-takes-auto-resolve-config.test.ts:
+  Setting up brain schema (v350)...
+(pass) grade_takes reads cycle.grade_takes.auto_resolve.enabled (#7542) > unset: the verdict is review-only and the take stays unresolved [34.02ms]
+(pass) grade_takes reads cycle.grade_takes.auto_resolve.enabled (#7542) > false: the verdict is review-only [15.28ms]
+(pass) grade_takes reads cycle.grade_takes.auto_resolve.enabled (#7542) > true: a verdict at or above 0.95 resolves the take [15.59ms]
+(pass) grade_takes reads cycle.grade_takes.auto_resolve.enabled (#7542) > true: a verdict below 0.95 stays review-only [10.22ms]
+[cycle.grade_takes] start
+[cycle.grade_takes] done
+[cycle.grade_takes] start
+[cycle.grade_takes] done
+(pass) grade_takes reads cycle.grade_takes.auto_resolve.enabled (#7542) > the scheduled cycle carries the key into the phase [54.07ms]
+
+test/pilot-p8-g2-3-latest-grade-ties.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) P8-G2-3: latest take grade has a deterministic winner on a graded_at tie > listLatestTakeGrades keeps the first primary-key row (bytes order) among grades that share the newest graded_at [340.63ms]
+[pglite arm] : 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] : 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] : 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/doctor-calibration-checks.test.ts:
+(pass) checkAbandonedThreads > zero count → ok with no-abandoned message [0.38ms]
+(pass) checkAbandonedThreads > non-zero count → ok with count + hint [0.11ms]
+(pass) checkAbandonedThreads > engine throw → warn with diagnostic (non-blocking) [1.45ms]
+(pass) checkCalibrationFreshness > no profile yet → ok cold-brain message [0.19ms]
+(pass) checkCalibrationFreshness > fresh profile (1 day old) → ok [0.20ms]
+(pass) checkCalibrationFreshness > stale profile (>7 days) → warn with regenerate hint [0.13ms]
+(pass) checkCalibrationFreshness > boundary: 7 days old → still ok (NOT warn) [0.13ms]
+(pass) checkCalibrationFreshness > engine throw → warn with diagnostic [0.23ms]
+(pass) checkGradeConfidenceDrift > fewer than 30 applied → ok placeholder [0.25ms]
+(pass) checkGradeConfidenceDrift > >= 30 applied → ok placeholder with math-pending note [0.09ms]
+(pass) checkGradeConfidenceDrift > engine throw → warn with diagnostic [0.16ms]
+(pass) checkVoiceGateHealth > no profile in window → ok [0.25ms]
+(pass) checkVoiceGateHealth > low fail rate → ok [0.09ms]
+(pass) checkVoiceGateHealth > 30%+ fail rate → warn telling the agent to report it (no pointer into gbrain source) [0.12ms]
+(pass) checkVoiceGateHealth > engine throw → warn with diagnostic [0.18ms]
+
+test/takes-grades-cli.test.ts:
+  Setting up brain schema (v350)...
+(pass) gbrain takes grades > lists the newest verdict per take, newest first, and leaves out deleted pages [2.84ms]
+(pass) gbrain takes grades > filters by verdict, confidence, applied state and limit [8.79ms]
+(pass) gbrain takes grades > marks a verdict measured only for a measured judge asked with the measured prompt [2.02ms]
+(pass) gbrain takes grades > an empty match says so [0.52ms]
+
+test/grade-takes-ensemble.test.ts:
+(pass) aggregateEnsemble > 3/3 unanimous → agreement=3, minConfidence = min across models [12.17ms]
+(pass) aggregateEnsemble > 2/3 majority → agreement=2, minConfidence across the two [0.18ms]
+(pass) aggregateEnsemble > 1/1/1 disagreement → winner picked deterministically (non-unresolvable preferred) [0.06ms]
+(pass) aggregateEnsemble > one 'unresolvable' doesn't tip a 2-vote majority toward the unresolvable label [0.05ms]
+(pass) aggregateEnsemble > all failed → verdict=unresolvable with agreement=0 (no auto-apply path) [0.07ms]
+(pass) aggregateEnsemble > two failed + one verdict → agreement=1 with the lone verdict [0.04ms]
+(pass) runPhaseGradeTakes ensemble — when does the tiebreaker fire? > useEnsemble=false (T4 default): ensemble never fires [2.26ms]
+(pass) runPhaseGradeTakes ensemble — when does the tiebreaker fire? > useEnsemble=true + confidence in [0.6, 0.95): ensemble fires [1.50ms]
+(pass) runPhaseGradeTakes ensemble — when does the tiebreaker fire? > useEnsemble=true + single-model >= 0.95: ensemble does NOT fire (single sufficient) [1.00ms]
+(pass) runPhaseGradeTakes ensemble — when does the tiebreaker fire? > useEnsemble=true + single-model < 0.6: ensemble does NOT fire (clearly review-only) [1.13ms]
+(pass) runPhaseGradeTakes ensemble — when does the tiebreaker fire? > useEnsemble=true + single-model returns 'unresolvable': ensemble does NOT fire [1.14ms]
+(pass) runPhaseGradeTakes ensemble — auto-apply rules > 3/3 unanimous + min conf >= 0.85 + autoResolve=true → applies [2.48ms]
+(pass) runPhaseGradeTakes ensemble — auto-apply rules > 2/3 majority + autoResolve=true → cache only, NOT applied [1.26ms]
+(pass) runPhaseGradeTakes ensemble — auto-apply rules > 3/3 unanimous but min conf BELOW threshold → cache only, NOT applied [1.11ms]
+(pass) runPhaseGradeTakes ensemble — auto-apply rules > one ensemble judge throws → that slot is null but rest aggregate (Promise.allSettled) [1.34ms]
+(pass) runPhaseGradeTakes ensemble — auto-apply rules > ensembleJudges empty array: ensemble path skipped even when useEnsemble=true [1.97ms]
+(pass) runPhaseGradeTakes ensemble — global-error halt (#3044) > auth rejection from an ensemble judge halts the take loop (warn: primary judge succeeded) [1.53ms]
+(pass) runPhaseGradeTakes ensemble — global-error halt (#3044) > rate-limited ensemble rejections feed the streak: halt on the 3rd consecutive take [3.49ms]
+
+test/engine-parity/part7b-76.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) take horizons: set, replace, read, scan and clear one take, with a missing take and a bad basis refused [404.30ms]
+(pass) take horizons: a calendar-impossible horizon date is refused by the date cast and stores nothing [215.18ms]
+(pass) forecast predictions: the active non-fact takes of live pages, filtered by source, holders, page prefix and date, in source, slug and row order [322.60ms]
+(pass) forecast predictions: a holder list is one read in UTF-8 byte order, an empty list matches nothing, and resolved_at is a Date [190.48ms]
+(pass) prediction ledger events: take events and first publications of each listed page's open lifetime, by event id, without backfill or ended lifetimes [228.25ms]
+(pass) latest take grades: the newest verdict of each listed take, with none for an ungraded take, even after its take is gone [263.90ms]
+(pass) dream journal reads: a deferral receipt by journal id, the later requests on a page, and the committed put_page rows of request ids [321.61ms]
+[pglite arm] test/engine-parity/part7b-76.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-76.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-76.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/take-wave-surface.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) grade listings and wave undo keep later manual resolutions and other waves [371.79ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.21ms]
+[pglite arm] test/engine-parity/take-wave-surface.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-wave-surface.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-wave-surface.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 154 pass
+ 0 fail
+ 818 expect() calls
+Ran 154 tests across 11 files. [46.04s]
+=== TOTAL: 154 pass, 0 fail, rc=0 (11 shared + 0 serial processes)

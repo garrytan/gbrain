@@ -1,0 +1,1370 @@
+=== process: 3 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/doctor-embedding-backlog.test.ts:
+(pass) embeddings doctor check: backlog > a large backlog warns with the count and the catch-up command [1.99ms]
+(pass) embeddings doctor check: backlog > a brain with no embeddings yet names the backlog too [0.22ms]
+(pass) embeddings doctor check: backlog > a mostly embedded brain stays ok but still reports its backlog [0.22ms]
+(pass) embeddings doctor check: backlog > a keyless brain is not applicable, never told to make paid calls [0.90ms]
+(pass) embeddings doctor check: backlog > a fully embedded brain keeps its message and carries no backlog [0.15ms]
+(pass) embeddings doctor check: backlog age > 95% coverage with 50k missing and an old pending chunk warns, with backlog and age in details [0.20ms]
+(pass) embeddings doctor check: backlog age > forced probe: 136,314 chunks missing at 90% coverage for days warns (ok on master) [0.18ms]
+(pass) embeddings doctor check: backlog age > the audited production shape (89%, 136,314 missing, days old) warns [0.16ms]
+(pass) embeddings doctor check: backlog age > a fresh brain mid-drain stays ok and still reports backlog, age and threshold [0.21ms]
+(pass) embeddings doctor check: backlog age > an old backlog under both size floors stays ok [0.19ms]
+(pass) embeddings doctor check: backlog age > a small brain mostly missing for days warns on the 1% floor [0.11ms]
+(pass) embeddings doctor check: backlog age > an age backfilled from created_at is labelled as such [0.15ms]
+(pass) embeddings doctor check: backlog age > pending chunks without a stamp leave the age unknown and the coverage rule decides [0.22ms]
+154 |   test('a keyless brain is info even with an old backlog', async () => {
+155 |     const [check] = await runCheck(ctxFor(0, 50_000, { embedding_disabled: 'true' }, { ageS: 90 * DAY }));
+156 |     expect(check.status).toBe('ok');
+157 |     expect(check.severity).toBe('info');
+158 |     expect(check.readiness_state).toBe('disabled_by_choice');
+159 |     expect(check.fix?.consent ?? []).not.toContain('paid');
+                                               ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "paid"
+Received: [ "credentials", "paid" ]
+
+      at <anonymous> (/var/tmp/p8/wt/test/doctor-embedding-backlog.test.ts:159:42)
+(fail) embeddings doctor check: backlog age > a keyless brain is info even with an old backlog [0.45ms]
+  Setting up brain schema (v350)...
+(pass) embeddings doctor check: pending age on a real brain [pglite] > an embedded chunk carries no pending stamp; a fresh insert without a vector does [198.93ms]
+(pass) embeddings doctor check: pending age on a real brain [pglite] > a fresh brain mid-drain stays ok [176.06ms]
+(pass) embeddings doctor check: pending age on a real brain [pglite] > an edited old page stays ok: its wait starts when the edit cleared the vector, not at created_at [124.99ms]
+(pass) embeddings doctor check: pending age on a real brain [pglite] > a model-swap invalidation actively draining stays ok [139.25ms]
+  Schema version 219 → 350 (131 migration(s) pending)
+  [220] persistence_request_preparation_attempts...
+  [220] ✓ persistence_request_preparation_attempts
+  [221] chunk_embedding_pending_since...
+  [221] stamping embedding_pending_since on chunks without a vector, 5000 rows per committed batch; an interrupted run resumes where it stopped: gbrain apply-migrations --yes
+  [221] wrote 1 content_chunks row(s)
+  [221] ✓ chunk_embedding_pending_since
+  [222] persistence_consumers...
+  building persistence_requests_committed_watermark on ~0 rows, then analyzing persistence_requests
+  [222] ✓ persistence_consumers
+  [223] persistence_serve_loop_indexes...
+  [223] ✓ persistence_serve_loop_indexes
+  [224] page_retrievals...
+  [224] ✓ page_retrievals
+  [225] drop_duplicate_embedding_null_index...
+  [225] ✓ drop_duplicate_embedding_null_index
+  [226] trust_tiers...
+  [226] ✓ trust_tiers
+  [227] write_gate...
+  [227] ✓ write_gate
+  [228] memory_purge...
+  [228] ✓ memory_purge
+  [229] trust_allow_rules...
+  [229] ✓ trust_allow_rules
+  [230] trust_generation...
+  [230] ✓ trust_generation
+  [231] fact_purge_lookup_indexes...
+  [231] ✓ fact_purge_lookup_indexes
+  [232] fts_cjk_boundary...
+  fts_cjk_boundary: keyword index splits CJK/Latin boundaries; rebuilt 0 page(s) and 0 chunk(s) with CJK text (#6370)
+  [232] ✓ fts_cjk_boundary
+  [233] oauth_client_registered_via...
+  [233] ✓ oauth_client_registered_via
+  [234] persistence_git_durability...
+  [234] ✓ persistence_git_durability
+  [235] pinned_questions...
+  [235] ✓ pinned_questions
+  [236] open_loops_counterparty_source...
+  [236] ✓ open_loops_counterparty_source
+  [237] facts_question_recall_indexes...
+  [237] ✓ facts_question_recall_indexes
+  [238] persistence_client_request_id...
+  [238] ✓ persistence_client_request_id
+  [239] extract_rollup_halt_reasons...
+  [239] ✓ extract_rollup_halt_reasons
+  [240] pages_name_lookup_indexes...
+  [240] ✓ pages_name_lookup_indexes
+  [241] persistence_request_slug_intent_index...
+  [241] ✓ persistence_request_slug_intent_index
+  [242] extract_atoms_partial_input...
+  [242] ✓ extract_atoms_partial_input
+  [243] persistence_consumer_process_start...
+  [243] ✓ persistence_consumer_process_start
+  [244] chunk_projected_spans...
+  [244] ✓ chunk_projected_spans
+  [245] page_search_vector_bounded_timeline...
+  page_search_vector_bounded_timeline: page keyword vectors index the first 65536 timeline characters; rebuilt 0 page(s) with longer timelines
+  [245] ✓ page_search_vector_bounded_timeline
+  [246] page_embedding_budget...
+  [246] ✓ page_embedding_budget
+  [247] page_extraction_state...
+  [247] ✓ page_extraction_state
+  [248] segmented_page_storage...
+  [248] ✓ segmented_page_storage
+  [249] belief_ledger...
+  [249] ✓ belief_ledger
+  [250] persistence_request_id_index...
+  [250] ✓ persistence_request_id_index
+  [251] take_horizons...
+  [251] ✓ take_horizons
+  [252] segmented_chunk_gc_index...
+  [252] ✓ segmented_chunk_gc_index
+  [253] page_view_digests...
+  [253] ✓ page_view_digests
+  [254] segment_reader_marks...
+  [254] ✓ segment_reader_marks
+  [255] page_body_staging_texts...
+  [255] ✓ page_body_staging_texts
+  [256] chunk_retirement_index...
+  [256] ✓ chunk_retirement_index
+  [257] pages_live_origin_key...
+  [257] ✓ pages_live_origin_key
+  [258] pages_links_extract_failure...
+  [258] ✓ pages_links_extract_failure
+  [259] ingest_log_marked_index...
+  [259] ✓ ingest_log_marked_index
+  [260] segmented_page_size_index...
+  [260] ✓ segmented_page_size_index
+  [261] persistence_request_transient_retries...
+  [261] ✓ persistence_request_transient_retries
+  [262] commit_notifier...
+  [262] ✓ commit_notifier
+  [263] try_jsonb_function...
+  [263] ✓ try_jsonb_function
+  [264] set_based_fact_insert_guards...
+  [264] ✓ set_based_fact_insert_guards
+  [265] derived_generations...
+  [265] ✓ derived_generations
+  [266] derived_generation_activations...
+  [266] ✓ derived_generation_activations
+  [267] pages_title_search_index...
+  [267] ✓ pages_title_search_index
+  [268] effect_claim_owner...
+  [268] ✓ effect_claim_owner
+  [269] links_supersedes_index...
+  [269] ✓ links_supersedes_index
+  [270] pages_source_created_index...
+  [270] ✓ pages_source_created_index
+  [271] facts_superseded_by_index...
+  [271] ✓ facts_superseded_by_index
+  [272] git_canonical_declared...
+  [272] ✓ git_canonical_declared
+  [273] segment_derivations...
+  [273] ✓ segment_derivations
+  [274] pages_withheld_source_path...
+  [274] ✓ pages_withheld_source_path
+  [275] rls_backfill_unguarded_tables...
+  [275] ✓ rls_backfill_unguarded_tables
+  [276] persistence_foreground_committed_index...
+  [276] ✓ persistence_foreground_committed_index
+  [277] function_search_path_pg_temp...
+  [277] ✓ function_search_path_pg_temp
+  [278] writer_fence_fail_closed...
+  [278] ✓ writer_fence_fail_closed
+  [279] outcome_markers_skip_purge_guard...
+  [279] ✓ outcome_markers_skip_purge_guard
+  [280] principal_private_pages...
+  [280] ✓ principal_private_pages
+  [281] derived_state_maintainers_fail_closed...
+  [281] ✓ derived_state_maintainers_fail_closed
+  [282] member_read_access...
+  [282] ✓ member_read_access
+  [283] folder_access_rules...
+  [283] ✓ folder_access_rules
+  [284] access_page_indexes...
+  [284] ✓ access_page_indexes
+  [285] slug_rename_history...
+  [285] ✓ slug_rename_history
+  [286] qm_actor_links...
+  [286] ✓ qm_actor_links
+  [287] multi_page_recovery_record...
+  [287] ✓ multi_page_recovery_record
+  [288] decide_proposals_claim_pair_index...
+  [288] ✓ decide_proposals_claim_pair_index
+  [289] page_change_reasons...
+  [289] ✓ page_change_reasons
+  [290] wake_subscriptions...
+  [290] ✓ wake_subscriptions
+  [291] persistence_request_replay_indexes...
+  [291] ✓ persistence_request_replay_indexes
+  [292] refresh_write_barrier...
+  [292] ✓ refresh_write_barrier
+  [293] qm_attest_sources...
+  [293] ✓ qm_attest_sources
+  [294] refresh_barrier_import_deferral...
+  [294] ✓ refresh_barrier_import_deferral
+  [295] refresh_retry_hint_history_index...
+  [295] ✓ refresh_retry_hint_history_index
+  [296] ingest_applied_captures...
+  [296] ✓ ingest_applied_captures
+  [297] chronicle_judge_window...
+  [297] ✓ chronicle_judge_window
+  [298] attest_read...
+  [298] ✓ attest_read
+  [299] access_member_sources...
+  [299] ✓ access_member_sources
+  [300] memory_proposals...
+  [300] ✓ memory_proposals
+  [301] member_email...
+  [301] ✓ member_email
+  [302] link_transitions_source...
+  [302] ✓ link_transitions_source
+  [303] access_page_rules...
+  [303] ✓ access_page_rules
+  [304] access_owner_origin...
+  [304] ✓ access_owner_origin
+  [305] access_lineage_designs...
+  [305] ✓ access_lineage_designs
+  [306] member_page_withdrawal_scope...
+  [306] ✓ member_page_withdrawal_scope
+  [307] page_label_guards...
+  [307] ✓ page_label_guards
+  [308] access_labelled_only...
+  [308] ✓ access_labelled_only
+  [309] requester_scope...
+  [309] ✓ requester_scope
+  [310] mcp_request_log_rollup...
+  [310] ✓ mcp_request_log_rollup
+  [311] concept_inputs_private...
+  [311] ✓ concept_inputs_private
+  [312] guest_notes...
+  [312] ✓ guest_notes
+  [313] wake_events...
+  [313] ✓ wake_events
+  [314] guest_notes_fail_closed...
+  [314] ✓ guest_notes_fail_closed
+  [315] facts_context_head_index...
+  [315] ✓ facts_context_head_index
+  [316] pages_source_type_index...
+  [316] ✓ pages_source_type_index
+  [317] pages_projection_waiting_index...
+  [317] ✓ pages_projection_waiting_index
+  [318] guard_ledgers_fail_closed...
+  [318] ✓ guard_ledgers_fail_closed
+  [319] principal_private_facts...
+  [319] ✓ principal_private_facts
+  [320] owner_only_lineage...
+  [320] ✓ owner_only_lineage
+  [321] unbacked_entity_keys_guards...
+  [321] ✓ unbacked_entity_keys_guards
+  [322] owner_only_marks...
+  [322] ✓ owner_only_marks
+  [323] token_read_shared...
+  [323] ✓ token_read_shared
+  [324] secret_store...
+  [324] ✓ secret_store
+  [325] entity_identity_reviews...
+  [325] ✓ entity_identity_reviews
+  [326] pages_title_lower_hash_index...
+  [326] ✓ pages_title_lower_hash_index
+  [327] access_handovers...
+  [327] ✓ access_handovers
+  [328] owner_only_reads_complete...
+  [328] ✓ owner_only_reads_complete
+  [329] serves_since_subsecond...
+  [329] ✓ serves_since_subsecond
+  [330] entity_identity_reviews_evidence...
+  [330] ✓ entity_identity_reviews_evidence
+  [331] access_read_log...
+  [331] ✓ access_read_log
+  [332] engine_writer_observations...
+  [332] ✓ engine_writer_observations
+  [333] hold_page_id...
+  [333] ✓ hold_page_id
+  [334] learning_items...
+  [334] ✓ learning_items
+  [335] pages_spelling_key_index...
+  [335] ✓ pages_spelling_key_index
+  [336] files_follow_page_slug...
+  [336] ✓ files_follow_page_slug
+  [337] write_gate_hold_rechecks...
+  [337] ✓ write_gate_hold_rechecks
+  [338] oauth_refresh_rotations...
+  [338] ✓ oauth_refresh_rotations
+  [339] facts_valid_from_nullable...
+  [339] ✓ facts_valid_from_nullable
+  [340] engine_writer_observations_write_protocol...
+  [340] ✓ engine_writer_observations_write_protocol
+  [341] atom_scan_input_digest...
+  [341] ✓ atom_scan_input_digest
+  [342] content_author_attribution...
+  [342] ✓ content_author_attribution
+  [343] content_author_backfill...
+  [343] ✓ content_author_backfill
+  [344] persistence_request_window_indexes...
+  [344] ✓ persistence_request_window_indexes
+  [345] managed_read_indexes...
+  [345] ✓ managed_read_indexes
+  [346] model_batches...
+  [346] ✓ model_batches
+  [347] people_candidates...
+  [347] ✓ people_candidates
+  [348] backfill_needs_rederive_source_id...
+  [348] ✓ backfill_needs_rederive_source_id
+  [349] index_unfinished_persistence_effects...
+  [349] ✓ index_unfinished_persistence_effects
+  [350] scope_page_withdrawal_guards...
+  [350] ✓ scope_page_withdrawal_guards
+  Schema version 219 → 350 (131 migration(s) pending)
+  [220] persistence_request_preparation_attempts...
+  [220] ✓ persistence_request_preparation_attempts
+  [221] chunk_embedding_pending_since...
+  [221] ✓ chunk_embedding_pending_since
+  [222] persistence_consumers...
+  building persistence_requests_committed_watermark on ~0 rows, then analyzing persistence_requests
+  [222] ✓ persistence_consumers
+  [223] persistence_serve_loop_indexes...
+  [223] ✓ persistence_serve_loop_indexes
+  [224] page_retrievals...
+  [224] ✓ page_retrievals
+  [225] drop_duplicate_embedding_null_index...
+  [225] ✓ drop_duplicate_embedding_null_index
+  [226] trust_tiers...
+  [226] ✓ trust_tiers
+  [227] write_gate...
+  [227] ✓ write_gate
+  [228] memory_purge...
+  [228] ✓ memory_purge
+  [229] trust_allow_rules...
+  [229] ✓ trust_allow_rules
+  [230] trust_generation...
+  [230] ✓ trust_generation
+  [231] fact_purge_lookup_indexes...
+  [231] ✓ fact_purge_lookup_indexes
+  [232] fts_cjk_boundary...
+  fts_cjk_boundary: keyword index splits CJK/Latin boundaries; rebuilt 0 page(s) and 0 chunk(s) with CJK text (#6370)
+  [232] ✓ fts_cjk_boundary
+  [233] oauth_client_registered_via...
+  [233] ✓ oauth_client_registered_via
+  [234] persistence_git_durability...
+  [234] ✓ persistence_git_durability
+  [235] pinned_questions...
+  [235] ✓ pinned_questions
+  [236] open_loops_counterparty_source...
+  [236] ✓ open_loops_counterparty_source
+  [237] facts_question_recall_indexes...
+  [237] ✓ facts_question_recall_indexes
+  [238] persistence_client_request_id...
+  [238] ✓ persistence_client_request_id
+  [239] extract_rollup_halt_reasons...
+  [239] ✓ extract_rollup_halt_reasons
+  [240] pages_name_lookup_indexes...
+  [240] ✓ pages_name_lookup_indexes
+  [241] persistence_request_slug_intent_index...
+  [241] ✓ persistence_request_slug_intent_index
+  [242] extract_atoms_partial_input...
+  [242] ✓ extract_atoms_partial_input
+  [243] persistence_consumer_process_start...
+  [243] ✓ persistence_consumer_process_start
+  [244] chunk_projected_spans...
+  [244] ✓ chunk_projected_spans
+  [245] page_search_vector_bounded_timeline...
+  page_search_vector_bounded_timeline: page keyword vectors index the first 65536 timeline characters; rebuilt 0 page(s) with longer timelines
+  [245] ✓ page_search_vector_bounded_timeline
+  [246] page_embedding_budget...
+  [246] ✓ page_embedding_budget
+  [247] page_extraction_state...
+  [247] ✓ page_extraction_state
+  [248] segmented_page_storage...
+  [248] ✓ segmented_page_storage
+  [249] belief_ledger...
+  [249] ✓ belief_ledger
+  [250] persistence_request_id_index...
+  [250] ✓ persistence_request_id_index
+  [251] take_horizons...
+  [251] ✓ take_horizons
+  [252] segmented_chunk_gc_index...
+  [252] ✓ segmented_chunk_gc_index
+  [253] page_view_digests...
+  [253] ✓ page_view_digests
+  [254] segment_reader_marks...
+  [254] ✓ segment_reader_marks
+  [255] page_body_staging_texts...
+  [255] ✓ page_body_staging_texts
+  [256] chunk_retirement_index...
+  [256] ✓ chunk_retirement_index
+  [257] pages_live_origin_key...
+  [257] ✓ pages_live_origin_key
+  [258] pages_links_extract_failure...
+  [258] ✓ pages_links_extract_failure
+  [259] ingest_log_marked_index...
+  [259] ✓ ingest_log_marked_index
+  [260] segmented_page_size_index...
+  [260] ✓ segmented_page_size_index
+  [261] persistence_request_transient_retries...
+  [261] ✓ persistence_request_transient_retries
+  [262] commit_notifier...
+  [262] ✓ commit_notifier
+  [263] try_jsonb_function...
+  [263] ✓ try_jsonb_function
+  [264] set_based_fact_insert_guards...
+  [264] ✓ set_based_fact_insert_guards
+  [265] derived_generations...
+  [265] ✓ derived_generations
+  [266] derived_generation_activations...
+  [266] ✓ derived_generation_activations
+  [267] pages_title_search_index...
+  [267] ✓ pages_title_search_index
+  [268] effect_claim_owner...
+  [268] ✓ effect_claim_owner
+  [269] links_supersedes_index...
+  [269] ✓ links_supersedes_index
+  [270] pages_source_created_index...
+  [270] ✓ pages_source_created_index
+  [271] facts_superseded_by_index...
+  [271] ✓ facts_superseded_by_index
+  [272] git_canonical_declared...
+  [272] ✓ git_canonical_declared
+  [273] segment_derivations...
+  [273] ✓ segment_derivations
+  [274] pages_withheld_source_path...
+  [274] ✓ pages_withheld_source_path
+  [275] rls_backfill_unguarded_tables...
+  [275] ✓ rls_backfill_unguarded_tables
+  [276] persistence_foreground_committed_index...
+  [276] ✓ persistence_foreground_committed_index
+  [277] function_search_path_pg_temp...
+  [277] ✓ function_search_path_pg_temp
+  [278] writer_fence_fail_closed...
+  [278] ✓ writer_fence_fail_closed
+  [279] outcome_markers_skip_purge_guard...
+  [279] ✓ outcome_markers_skip_purge_guard
+  [280] principal_private_pages...
+  [280] ✓ principal_private_pages
+  [281] derived_state_maintainers_fail_closed...
+  [281] ✓ derived_state_maintainers_fail_closed
+  [282] member_read_access...
+  [282] ✓ member_read_access
+  [283] folder_access_rules...
+  [283] ✓ folder_access_rules
+  [284] access_page_indexes...
+  [284] ✓ access_page_indexes
+  [285] slug_rename_history...
+  [285] ✓ slug_rename_history
+  [286] qm_actor_links...
+  [286] ✓ qm_actor_links
+  [287] multi_page_recovery_record...
+  [287] ✓ multi_page_recovery_record
+  [288] decide_proposals_claim_pair_index...
+  [288] ✓ decide_proposals_claim_pair_index
+  [289] page_change_reasons...
+  [289] ✓ page_change_reasons
+  [290] wake_subscriptions...
+  [290] ✓ wake_subscriptions
+  [291] persistence_request_replay_indexes...
+  [291] ✓ persistence_request_replay_indexes
+  [292] refresh_write_barrier...
+  [292] ✓ refresh_write_barrier
+  [293] qm_attest_sources...
+  [293] ✓ qm_attest_sources
+  [294] refresh_barrier_import_deferral...
+  [294] ✓ refresh_barrier_import_deferral
+  [295] refresh_retry_hint_history_index...
+  [295] ✓ refresh_retry_hint_history_index
+  [296] ingest_applied_captures...
+  [296] ✓ ingest_applied_captures
+  [297] chronicle_judge_window...
+  [297] ✓ chronicle_judge_window
+  [298] attest_read...
+  [298] ✓ attest_read
+  [299] access_member_sources...
+  [299] ✓ access_member_sources
+  [300] memory_proposals...
+  [300] ✓ memory_proposals
+  [301] member_email...
+  [301] ✓ member_email
+  [302] link_transitions_source...
+  [302] ✓ link_transitions_source
+  [303] access_page_rules...
+  [303] ✓ access_page_rules
+  [304] access_owner_origin...
+  [304] ✓ access_owner_origin
+  [305] access_lineage_designs...
+  [305] ✓ access_lineage_designs
+  [306] member_page_withdrawal_scope...
+  [306] ✓ member_page_withdrawal_scope
+  [307] page_label_guards...
+  [307] ✓ page_label_guards
+  [308] access_labelled_only...
+  [308] ✓ access_labelled_only
+  [309] requester_scope...
+  [309] ✓ requester_scope
+  [310] mcp_request_log_rollup...
+  [310] ✓ mcp_request_log_rollup
+  [311] concept_inputs_private...
+  [311] ✓ concept_inputs_private
+  [312] guest_notes...
+  [312] ✓ guest_notes
+  [313] wake_events...
+  [313] ✓ wake_events
+  [314] guest_notes_fail_closed...
+  [314] ✓ guest_notes_fail_closed
+  [315] facts_context_head_index...
+  [315] ✓ facts_context_head_index
+  [316] pages_source_type_index...
+  [316] ✓ pages_source_type_index
+  [317] pages_projection_waiting_index...
+  [317] ✓ pages_projection_waiting_index
+  [318] guard_ledgers_fail_closed...
+  [318] ✓ guard_ledgers_fail_closed
+  [319] principal_private_facts...
+  [319] ✓ principal_private_facts
+  [320] owner_only_lineage...
+  [320] ✓ owner_only_lineage
+  [321] unbacked_entity_keys_guards...
+  [321] ✓ unbacked_entity_keys_guards
+  [322] owner_only_marks...
+  [322] ✓ owner_only_marks
+  [323] token_read_shared...
+  [323] ✓ token_read_shared
+  [324] secret_store...
+  [324] ✓ secret_store
+  [325] entity_identity_reviews...
+  [325] ✓ entity_identity_reviews
+  [326] pages_title_lower_hash_index...
+  [326] ✓ pages_title_lower_hash_index
+  [327] access_handovers...
+  [327] ✓ access_handovers
+  [328] owner_only_reads_complete...
+  [328] ✓ owner_only_reads_complete
+  [329] serves_since_subsecond...
+  [329] ✓ serves_since_subsecond
+  [330] entity_identity_reviews_evidence...
+  [330] ✓ entity_identity_reviews_evidence
+  [331] access_read_log...
+  [331] ✓ access_read_log
+  [332] engine_writer_observations...
+  [332] ✓ engine_writer_observations
+  [333] hold_page_id...
+  [333] ✓ hold_page_id
+  [334] learning_items...
+  [334] ✓ learning_items
+  [335] pages_spelling_key_index...
+  [335] ✓ pages_spelling_key_index
+  [336] files_follow_page_slug...
+  [336] ✓ files_follow_page_slug
+  [337] write_gate_hold_rechecks...
+  [337] ✓ write_gate_hold_rechecks
+  [338] oauth_refresh_rotations...
+  [338] ✓ oauth_refresh_rotations
+  [339] facts_valid_from_nullable...
+  [339] ✓ facts_valid_from_nullable
+  [340] engine_writer_observations_write_protocol...
+  [340] ✓ engine_writer_observations_write_protocol
+  [341] atom_scan_input_digest...
+  [341] ✓ atom_scan_input_digest
+  [342] content_author_attribution...
+  [342] ✓ content_author_attribution
+  [343] content_author_backfill...
+  [343] ✓ content_author_backfill
+  [344] persistence_request_window_indexes...
+  [344] ✓ persistence_request_window_indexes
+  [345] managed_read_indexes...
+  [345] ✓ managed_read_indexes
+  [346] model_batches...
+  [346] ✓ model_batches
+  [347] people_candidates...
+  [347] ✓ people_candidates
+  [348] backfill_needs_rederive_source_id...
+  [348] ✓ backfill_needs_rederive_source_id
+  [349] index_unfinished_persistence_effects...
+  [349] ✓ index_unfinished_persistence_effects
+  [350] scope_page_withdrawal_guards...
+  [350] ✓ scope_page_withdrawal_guards
+(pass) embeddings doctor check: pending age on a real brain [pglite] > the migration backfills chunks already missing a vector to created_at once, and doctor labels that age [585.73ms]
+(pass) embeddings doctor check: pending age on a real brain [pglite] > a column rebuild stamps every chunk it emptied, keeping an older pending stamp [144.35ms]
+
+test/part7b-7375-t-rust-adapter.test.ts:
+(pass) an id or row number past 32 bits, or not an integer, is refused before the store is reached [0.86ms]
+(pass) valid arguments reach the store with the payload its napi method takes [0.51ms]
+10 | /** A brain that records every napi call and answers each method from `answers`; any other method fails the test. */
+11 | function fakeBrain(answers: Record<string, unknown> = {}): { brain: StoreBrain; calls: Calls } {
+12 |   const calls: Calls = [];
+13 |   const brain = new Proxy({}, { get: (_t, method: string) => async (...args: unknown[]) => {
+14 |     calls.push({ method, args });
+15 |     if (!(method in answers)) throw new Error(`unexpected store call ${method}`);
+                                             ^
+error: unexpected store call readContentReceiptBinding
+      at <anonymous> (/var/tmp/p8/wt/test/part7b-7375-t-rust-adapter.test.ts:15:41)
+      at storeCall (/var/tmp/p8/wt/src/core/rust-engine/store-members/common.ts:64:18)
+      at run (/var/tmp/p8/wt/test/part7b-7375-t-rust-adapter.test.ts:66:68)
+      at <anonymous> (/var/tmp/p8/wt/test/part7b-7375-t-rust-adapter.test.ts:67:16)
+(fail) readContentReceiptBinding answers the joined row only when every table of the join has its piece [0.41ms]
+
+test/migration-host-work-owed.test.ts:
+  Setting up brain schema (v350)...
+(pass) apply-migrations with a wedged migration that still owes host work > --list never calls it history, names the inspect step first and does not say up to date [846.67ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --list --json lists it with the read-only inspect as its fix, never as superseded [749.27ms]
+(pass) apply-migrations with a wedged migration that still owes host work > the inspect step it names runs on the wedged version and changes nothing [771.34ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --yes leaves it untouched and still exits 0 when a newer migration ran past it [687.67ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --yes still fails migrations_pending (exit 1) when nothing ran past it, with the inspect step as its fix [721.83ms]
+(pass) apply-migrations with a wedged migration that still owes host work > a superseded wedge of another migration that recorded host TODOs stays history, never owed host work [634.66ms]
+(pass) apply-migrations with a wedged migration that still owes host work > post-upgrade leaves it untouched and keeps its exit status [2446.15ms]
+(pass) apply-migrations with a wedged migration that still owes host work > a named run of it refuses with the read-only inspect as its fix, never a forced retry, and changes nothing [775.99ms]
+(pass) the other surfaces say the same thing > the connect and serve notice says nothing about it once a newer migration ran past it, as apply-migrations does [4.96ms]
+(pass) the other surfaces say the same thing > with nothing past it the notice names the read-only inspect and asks nothing [1.02ms]
+(pass) the other surfaces say the same thing > ordinary commands say nothing about it when it is all that is left, even with nothing past it; doctor still warns [322.57ms]
+(pass) the other surfaces say the same thing > with nothing past it an ordinary command still names a migration that has not run, never the wedge [0.62ms]
+(pass) the other surfaces say the same thing > doctor warns with the inspect step (a newer migration ran past it) [170.10ms]
+(pass) the other surfaces say the same thing > doctor warns with the inspect step (nothing ran past it) [170.77ms]
+(pass) the other surfaces say the same thing > the remote doctor reports it as a warning on the brain host [317.94ms]
+(pass) the other surfaces say the same thing > a superseded wedge of another migration that recorded host TODOs is not reported as owed host work [330.23ms]
+(pass) the other surfaces say the same thing > the doctor code has a registry row: gbrain errors explains it, its default fix is read-only and it never advises a forced retry [149.63ms]
+(pass) the other surfaces say the same thing > upgrade's failure line names the inspect step and no forced retry [0.95ms]
+299 |     ['recall', 'zebracorn', '--json'],
+300 |   ];
+301 |   async function expectQuiet(): Promise<void> {
+302 |     for (const args of ordinary) {
+303 |       const run = await cli(args);
+304 |       expect({ args, exitCode: run.exitCode }).toEqual({ args, exitCode: 0 });
+                                                     ^
+error: expect(received).toEqual(expected)
+
+  {
+    "args": [
+      "config",
+      "get",
+      "search.mode",
+    ],
+-   "exitCode": 0,
++   "exitCode": 1,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at expectQuiet (/var/tmp/p8/wt/test/migration-host-work-owed.test.ts:304:48)
+      at async <anonymous> (/var/tmp/p8/wt/test/migration-host-work-owed.test.ts:312:11)
+(fail) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > remember, recall and config get print nothing about it, with and without a database-only source [541.65ms]
+(pass) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > every command the advice names runs and exits 0 [2738.32ms]
+(pass) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > with a source in conflict, --dry-run and --yes name it with its code, never a forced retry, and ordinary commands stay quiet [4171.95ms]
+  Setting up brain schema (v350)...
+(pass) doctor, connected, reads which sources are in conflict now > names each source in conflict with its code and the user's decision, never a forced retry; quiet once none is left [76.50ms]
+(pass) doctor, connected, reads which sources are in conflict now > a source whose policy read fails is not inspected, so doctor keeps the warning with the inspect step [25.98ms]
+(pass) the advice for each conflict code > skills nobody declared: declare them, or take the source out with sources shared-skills <id> off [0.28ms]
+
+3 tests failed:
+(fail) embeddings doctor check: backlog age > a keyless brain is info even with an old backlog [0.45ms]
+(fail) readContentReceiptBinding answers the joined row only when every table of the join has its piece [0.41ms]
+(fail) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > remember, recall and config get print nothing about it, with and without a database-only source [541.65ms]
+
+ 44 pass
+ 3 fail
+ 229 expect() calls
+Ran 47 tests across 3 files. [30.75s]
+=== process: test/rust-cli-parity.serial.test.ts (serial, own process)
+bun test v1.4.5 (a7733435c)
+
+test/rust-cli-parity.serial.test.ts:
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > setup never ends in an untyped Rust failure [0.71ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > the CLI selects the Rust engine (a build without it must fail here, not pass as no-engine) [0.12ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > get people/alice-example --json [698.36ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > get companies/acme-example --json [711.62ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > list --json [650.27ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > list --type person --json [603.68ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > list --tag search --json [700.74ms]
+309 |       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+310 |       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
+311 |       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
+312 |       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
+313 |       if (!equal) {
+314 |         throw new Error(`${label(args)}: Rust stdout differs from the ${useMirror ? 'mirror' : 'PGLite'} stdout (exit ${rust.exitCode} vs ${ref.exitCode})\n${difference || `clock-decayed values differ: reference ${JSON.stringify(want.decayed)}, Rust ${JSON.stringify(got.decayed)}`}`);
+                        ^
+error: find people/* --json: Rust stdout differs from the mirror stdout (exit 0 vs 0)
+first difference at offset 58 (reference 199 chars, Rust 1605 chars)
+  reference: "ople/*\",\n  \"match\": \"glob\",\n  \"pages\": [],\n  \"total\": 0,\n  \"complete\": true,\n  \"limit\": 50,\n  \"hidden_prefixes\": [\n    \""
+  rust:      "ople/*\",\n  \"match\": \"glob\",\n  \"pages\": [\n    {\n      \"slug\": \"people/alice-example\",\n      \"source_id\": \"default\",\n     "
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:314:19)
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > find people/* --json [1203.23ms]
+309 |       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+310 |       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
+311 |       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
+312 |       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
+313 |       if (!equal) {
+314 |         throw new Error(`${label(args)}: Rust stdout differs from the ${useMirror ? 'mirror' : 'PGLite'} stdout (exit ${rust.exitCode} vs ${ref.exitCode})\n${difference || `clock-decayed values differ: reference ${JSON.stringify(want.decayed)}, Rust ${JSON.stringify(got.decayed)}`}`);
+                        ^
+error: find acme --json: Rust stdout differs from the mirror stdout (exit 0 vs 0)
+first difference at offset 54 (reference 195 chars, Rust 678 chars)
+  reference: " \"acme\",\n  \"match\": \"name\",\n  \"pages\": [],\n  \"total\": 0,\n  \"complete\": true,\n  \"limit\": 50,\n  \"hidden_prefixes\": [\n    \""
+  rust:      " \"acme\",\n  \"match\": \"name\",\n  \"pages\": [\n    {\n      \"slug\": \"companies/acme-example\",\n      \"source_id\": \"default\",\n   "
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:314:19)
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > find acme --json [1027.75ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > search keyword --match keyword --json [911.05ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > search "graph memory" --match keyword --json [1066.13ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > search-exact "graph memory" --json [672.28ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > query "keyword ranking" --no-expand --json [1288.88ms]
+309 |       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+310 |       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
+311 |       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
+312 |       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
+313 |       if (!equal) {
+314 |         throw new Error(`${label(args)}: Rust stdout differs from the ${useMirror ? 'mirror' : 'PGLite'} stdout (exit ${rust.exitCode} vs ${ref.exitCode})\n${difference || `clock-decayed values differ: reference ${JSON.stringify(want.decayed)}, Rust ${JSON.stringify(got.decayed)}`}`);
+                        ^
+error: tags people/alice-example --json: Rust stdout differs from the mirror stdout (exit 0 vs 0)
+first difference at offset 1 (reference 3 chars, Rust 32 chars)
+  reference: "[]\n"
+  rust:      "[\n  \"engineering\",\n  \"search\"\n]\n"
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:314:19)
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > tags people/alice-example --json [1645.42ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > links people/alice-example --json [811.72ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > backlinks companies/acme-example --json [883.17ms]
+309 |       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+310 |       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
+311 |       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
+312 |       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
+313 |       if (!equal) {
+314 |         throw new Error(`${label(args)}: Rust stdout differs from the ${useMirror ? 'mirror' : 'PGLite'} stdout (exit ${rust.exitCode} vs ${ref.exitCode})\n${difference || `clock-decayed values differ: reference ${JSON.stringify(want.decayed)}, Rust ${JSON.stringify(got.decayed)}`}`);
+                        ^
+error: link-sources --json: Rust stdout differs from the mirror stdout (exit 0 vs 0)
+first difference at offset 1 (reference 3 chars, Rust 59 chars)
+  reference: "[]\n"
+  rust:      "[\n  {\n    \"link_source\": \"markdown\",\n    \"count\": 54\n  }\n]\n"
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:314:19)
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > link-sources --json [1575.98ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > graph people/alice-example --depth 2 --json [886.92ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > wanted --json [824.67ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > timeline companies/acme-example --json [1713.08ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > history people/alice-example --json [1443.38ms]
+309 |       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+310 |       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
+311 |       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
+312 |       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
+313 |       if (!equal) {
+314 |         throw new Error(`${label(args)}: Rust stdout differs from the ${useMirror ? 'mirror' : 'PGLite'} stdout (exit ${rust.exitCode} vs ${ref.exitCode})\n${difference || `clock-decayed values differ: reference ${JSON.stringify(want.decayed)}, Rust ${JSON.stringify(got.decayed)}`}`);
+                        ^
+error: whois alice --json: Rust stdout differs from the mirror stdout (exit 0 vs 0)
+first difference at offset 129 (reference 155 chars, Rust 317 chars)
+  reference: "ypes_status\": \"resolved\",\n  \"matches\": [],\n  \"ambiguous\": false\n}\n"
+  rust:      "ypes_status\": \"resolved\",\n  \"matches\": [\n    {\n      \"slug\": \"people/alice-example\",\n      \"source_id\": \"default\",\n     "
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:314:19)
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > whois alice --json [1272.95ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > orphans --json [810.65ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > rank-entities --json [698.46ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > entity "Alice Example" --json [796.20ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > recall people/alice-example --json [662.45ms]
+309 |       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+310 |       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
+311 |       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
+312 |       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
+313 |       if (!equal) {
+314 |         throw new Error(`${label(args)}: Rust stdout differs from the ${useMirror ? 'mirror' : 'PGLite'} stdout (exit ${rust.exitCode} vs ${ref.exitCode})\n${difference || `clock-decayed values differ: reference ${JSON.stringify(want.decayed)}, Rust ${JSON.stringify(got.decayed)}`}`);
+                        ^
+error: salience --json: Rust stdout differs from the mirror stdout (exit 0 vs 0)
+first difference at offset 1 (reference 3 chars, Rust 5531 chars)
+  reference: "[]\n"
+  rust:      "[\n  {\n    \"slug\": \"companies/acme-example\",\n    \"source_id\": \"default\",\n    \"titl"
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:314:19)
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > salience --json [1444.32ms]
+309 |       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+310 |       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
+311 |       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
+312 |       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
+313 |       if (!equal) {
+314 |         throw new Error(`${label(args)}: Rust stdout differs from the ${useMirror ? 'mirror' : 'PGLite'} stdout (exit ${rust.exitCode} vs ${ref.exitCode})\n${difference || `clock-decayed values differ: reference ${JSON.stringify(want.decayed)}, Rust ${JSON.stringify(got.decayed)}`}`);
+                        ^
+error: anomalies --json: Rust stdout differs from the mirror stdout (exit 0 vs 0)
+first difference at offset 1 (reference 3 chars, Rust 3605 chars)
+  reference: "[]\n"
+  rust:      "[\n  {\n    \"cohort_kind\": \"tag\",\n    \"cohort_value\": \"search\",\n    \"count\": 6,\n   "
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:314:19)
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > anomalies --json [1505.18ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > day --date 2026-03-02 --json [1119.39ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > on-this-day --date 2026-03-02 --json [1155.27ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > since --date 2026-01-01 --json [1072.52ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > last-seen --entity people/alice-example --json [1112.60ms]
+309 |       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+310 |       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
+311 |       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
+312 |       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
+313 |       if (!equal) {
+314 |         throw new Error(`${label(args)}: Rust stdout differs from the ${useMirror ? 'mirror' : 'PGLite'} stdout (exit ${rust.exitCode} vs ${ref.exitCode})\n${difference || `clock-decayed values differ: reference ${JSON.stringify(want.decayed)}, Rust ${JSON.stringify(got.decayed)}`}`);
+                        ^
+error: stats --json: Rust stdout differs from the mirror stdout (exit 0 vs 0)
+first difference at offset 18 (reference 154 chars, Rust 249 chars)
+  reference: "{\n  \"page_count\": 0,\n  \"chunk_count\": 0,\n  \"embedded_count\": 0,\n  \"link_count\": 0,\n  \"tag_count\": "
+  rust:      "{\n  \"page_count\": 20,\n  \"chunk_count\": 34,\n  \"embedded_count\": 0,\n  \"link_count\": 54,\n  \"tag_count"
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:314:19)
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > stats --json [1407.57ms]
+309 |       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+310 |       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
+311 |       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
+312 |       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
+313 |       if (!equal) {
+314 |         throw new Error(`${label(args)}: Rust stdout differs from the ${useMirror ? 'mirror' : 'PGLite'} stdout (exit ${rust.exitCode} vs ${ref.exitCode})\n${difference || `clock-decayed values differ: reference ${JSON.stringify(want.decayed)}, Rust ${JSON.stringify(got.decayed)}`}`);
+                        ^
+error: stats --by source,type --json: Rust stdout differs from the mirror stdout (exit 0 vs 0)
+first difference at offset 128 (reference 171 chars, Rust 599 chars)
+  reference: "lapse_aliases\": false,\n  \"total_pages\": 0,\n  \"distinct_slugs\": 0,\n  \"groups\": []\n}\n"
+  rust:      "lapse_aliases\": false,\n  \"total_pages\": 20,\n  \"distinct_slugs\": 20,\n  \"groups\": [\n    {\n      \"source_id\": \"default\",\n  "
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:314:19)
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > stats --by source,type --json [1370.21ms]
+309 |       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+310 |       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
+311 |       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
+312 |       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
+313 |       if (!equal) {
+314 |         throw new Error(`${label(args)}: Rust stdout differs from the ${useMirror ? 'mirror' : 'PGLite'} stdout (exit ${rust.exitCode} vs ${ref.exitCode})\n${difference || `clock-decayed values differ: reference ${JSON.stringify(want.decayed)}, Rust ${JSON.stringify(got.decayed)}`}`);
+                        ^
+error: health --json: Rust stdout differs from the mirror stdout (exit 0 vs 0)
+first difference at offset 18 (reference 705 chars, Rust 1085 chars)
+  reference: "{\n  \"page_count\": 0,\n  \"linkable_page_count\": 0,\n  \"embed_coverage\": 1,\n  \"stale_pages\": 0,\n  \"orp"
+  rust:      "{\n  \"page_count\": 20,\n  \"linkable_page_count\": 20,\n  \"embed_coverage\": 0,\n  \"stale_pages\": 20,\n  \""
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:314:19)
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > health --json [1557.94ms]
+309 |       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+310 |       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
+311 |       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
+312 |       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
+313 |       if (!equal) {
+314 |         throw new Error(`${label(args)}: Rust stdout differs from the ${useMirror ? 'mirror' : 'PGLite'} stdout (exit ${rust.exitCode} vs ${ref.exitCode})\n${difference || `clock-decayed values differ: reference ${JSON.stringify(want.decayed)}, Rust ${JSON.stringify(got.decayed)}`}`);
+                        ^
+error: sources list --json: Rust stdout differs from the mirror stdout (exit 0 vs 0)
+first difference at offset 232 (reference 299 chars, Rust 300 chars)
+  reference: "trategy\": \"rebase\",\n      \"page_count\": 0,\n      \"last_sync_at\": null,\n      \"archived\": false\n    }\n  ]\n}\n"
+  rust:      "trategy\": \"rebase\",\n      \"page_count\": 20,\n      \"last_sync_at\": null,\n      \"archived\": false\n    }\n  ]\n}\n"
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:314:19)
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > sources list --json [1787.11ms]
+309 |       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+310 |       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
+311 |       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
+312 |       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
+313 |       if (!equal) {
+314 |         throw new Error(`${label(args)}: Rust stdout differs from the ${useMirror ? 'mirror' : 'PGLite'} stdout (exit ${rust.exitCode} vs ${ref.exitCode})\n${difference || `clock-decayed values differ: reference ${JSON.stringify(want.decayed)}, Rust ${JSON.stringify(got.decayed)}`}`);
+                        ^
+error: whoami --json: Rust stdout differs from the mirror stdout (exit 0 vs 0)
+first difference at offset 603 (reference 5506 chars, Rust 4450 chars)
+  reference: "keyword-only.\",\n      \"fix\": {\n        \"argv\": [\n          \"gbrain\",\n          \"init\",\n          \"--force\",\n          \"-"
+  rust:      "keyword-only.\",\n      \"fix\": {\n        \"consent\": [],\n        \"actor\": \"user\",\n        \"requires_exclusive\": false,\n    "
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:314:19)
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > whoami --json [1075.23ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > extraction-pending --json [779.44ms]
+(pass) the CLI on a Rust brain answers like the CLI on a PGLite brain > whoknows search --json [885.53ms]
+[rust cli parity] setup:
+  import <fixture> --no-embed --json | refused (executeRaw)
+  extract all --source db --json | equal (ran)
+[rust cli parity] commands:
+  get people/alice-example --json | refused (executeRaw)
+  get companies/acme-example --json | refused (executeRaw)
+  list --json | refused (listPages)
+  list --type person --json | refused (listPages)
+  list --tag search --json | refused (listPages)
+  find people/* --json | diverged (vs mirror, exit 0)
+  find acme --json | diverged (vs mirror, exit 0)
+  search keyword --match keyword --json | refused (readPageTrustRows)
+  search "graph memory" --match keyword --json | refused (readPageTrustRows)
+  search-exact "graph memory" --json | refused (executeRaw)
+  query "keyword ranking" --no-expand --json | refused (readPageTrustRows)
+  tags people/alice-example --json | diverged (vs mirror, exit 0)
+  links people/alice-example --json | refused (getLinks)
+  backlinks companies/acme-example --json | refused (getBacklinks)
+  link-sources --json | diverged (vs mirror, exit 0)
+  graph people/alice-example --depth 2 --json | refused (traverseGraph)
+  wanted --json | refused (executeRaw)
+  timeline companies/acme-example --json | equal (vs mirror)
+  history people/alice-example --json | equal (vs mirror)
+  whois alice --json | diverged (vs mirror, exit 0)
+  orphans --json | refused (executeRaw)
+  rank-entities --json | refused (executeRaw)
+  entity "Alice Example" --json | refused (executeRaw)
+  recall people/alice-example --json | refused (executeRaw)
+  salience --json | diverged (vs mirror, exit 0)
+  anomalies --json | diverged (vs mirror, exit 0)
+  day --date 2026-03-02 --json | equal (vs mirror)
+  on-this-day --date 2026-03-02 --json | equal (vs mirror)
+  since --date 2026-01-01 --json | equal (vs mirror)
+  last-seen --entity people/alice-example --json | equal (vs mirror)
+  stats --json | diverged (vs mirror, exit 0)
+  stats --by source,type --json | diverged (vs mirror, exit 0)
+  health --json | diverged (vs mirror, exit 0)
+  sources list --json | diverged (vs mirror, exit 0)
+  whoami --json | diverged (vs mirror, exit 0)
+  extraction-pending --json | refused (executeRaw)
+  whoknows search --json | refused (getSalienceScores)
+[rust cli parity] a Rust setup write was refused: reads were compared with the mirror (PGLite with the same completed writes)
+[rust cli parity] 6 equal, 19 refused, 12 diverged, 0 without a Rust engine
+431 |         await seedRust(rust.db, c.seed);
+432 |         const [pgRun, rustRun] = await Promise.all([cli(pg, ['whoami', '--json']), cli(rust, ['whoami', '--json'])]);
+433 |         expect(pgRun.exitCode).toBe(0);
+434 |         expect((parseJson(pgRun.stdout) as { shared?: unknown }).shared).toBe(c.shared);
+435 |         const bytes = (run: Run, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), run.stdout);
+436 |         expect({ exitCode: rustRun.exitCode, stdout: bytes(rustRun, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(pgRun, pg) });
+                                                                                   ^
+error: expect(received).toEqual(expected)
+
+@@ -23,45 +23,16 @@
+        "http_visible": true,
+        "state": "missing",
+        "reason": "not_configured",
+        "why": "No embedding model is configured, so search is keyword-only.",
+        "fix": {
+-         "argv": [
+-           "gbrain",
+-           "init",
+-           "--force",
+-           "--embedding-model",
+-           "voyage:voyage-4",
+-           "--embedding-dimensions",
+-           "1024",
+-           "--path",
+-           "<db>"
+-         ],
+-         "consent": [
+-           "credentials",
+-           "paid"
+-         ],
++         "consent": [],
+          "actor": "user",
+-         "why": "Embeddings are off, so search is keyword-only, and no configured embedding key fits this brain. Once the key is set this turns on voyage:voyage-4 (1024d) for the PGLite brain at <db>. Pages, facts and keyword search are kept; existing chunks and facts are queued for vectors, which `gbrain embed --stale` (or the next maintenance cycle) fills.",
+-         "user_message": "Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (VOYAGE_API_KEY), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are.",
+-         "verify": {
+-           "argv": [
+-             "gbrain",
+-             "doctor",
+-             "--only",
+-             "embeddings",
+-             "--json"
+-           ]
+-         },
+-         "docs": "docs/guides/search-modes.md",
+-         "requires_exclusive": true,
+-         "inputs": [
+-           {
+-             "name": "VOYAGE_API_KEY",
+-             "how": "Ask the user for an API key for Voyage AI; store it with `gbrain config set voyage_api_key <key>` (every gbrain process reads it), or export VOYAGE_API_KEY in the environment of every gbrain process. Then run the command."
+-           }
+-         ]
++         "requires_exclusive": false,
++         "why": "Embedding upgrade on a Rust brain is not available yet: there is no command that turns embeddings on for an existing Rust brain, so search stays keyword-only. Pages, facts and keyword search keep working.",
++         "user_message": "Semantic search cannot be turned on for a Rust brain yet; keyword search keeps working.",
++         "docs": "docs/guides/search-modes.md"
+        }
+      },
+      {
+        "capability": "chat_llm",
+        "tier": "config",
+
+- Expected  - 34
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:436:78)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, an empty brain (shared false) [3717.27ms]
+431 |         await seedRust(rust.db, c.seed);
+432 |         const [pgRun, rustRun] = await Promise.all([cli(pg, ['whoami', '--json']), cli(rust, ['whoami', '--json'])]);
+433 |         expect(pgRun.exitCode).toBe(0);
+434 |         expect((parseJson(pgRun.stdout) as { shared?: unknown }).shared).toBe(c.shared);
+435 |         const bytes = (run: Run, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), run.stdout);
+436 |         expect({ exitCode: rustRun.exitCode, stdout: bytes(rustRun, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(pgRun, pg) });
+                                                                                   ^
+error: expect(received).toEqual(expected)
+
+@@ -23,45 +23,16 @@
+        "http_visible": true,
+        "state": "missing",
+        "reason": "not_configured",
+        "why": "No embedding model is configured, so search is keyword-only.",
+        "fix": {
+-         "argv": [
+-           "gbrain",
+-           "init",
+-           "--force",
+-           "--embedding-model",
+-           "voyage:voyage-4",
+-           "--embedding-dimensions",
+-           "1024",
+-           "--path",
+-           "<db>"
+-         ],
+-         "consent": [
+-           "credentials",
+-           "paid"
+-         ],
++         "consent": [],
+          "actor": "user",
+-         "why": "Embeddings are off, so search is keyword-only, and no configured embedding key fits this brain. Once the key is set this turns on voyage:voyage-4 (1024d) for the PGLite brain at <db>. Pages, facts and keyword search are kept; existing chunks and facts are queued for vectors, which `gbrain embed --stale` (or the next maintenance cycle) fills.",
+-         "user_message": "Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (VOYAGE_API_KEY), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are.",
+-         "verify": {
+-           "argv": [
+-             "gbrain",
+-             "doctor",
+-             "--only",
+-             "embeddings",
+-             "--json"
+-           ]
+-         },
+-         "docs": "docs/guides/search-modes.md",
+-         "requires_exclusive": true,
+-         "inputs": [
+-           {
+-             "name": "VOYAGE_API_KEY",
+-             "how": "Ask the user for an API key for Voyage AI; store it with `gbrain config set voyage_api_key <key>` (every gbrain process reads it), or export VOYAGE_API_KEY in the environment of every gbrain process. Then run the command."
+-           }
+-         ]
++         "requires_exclusive": false,
++         "why": "Embedding upgrade on a Rust brain is not available yet: there is no command that turns embeddings on for an existing Rust brain, so search stays keyword-only. Pages, facts and keyword search keep working.",
++         "user_message": "Semantic search cannot be turned on for a Rust brain yet; keyword search keeps working.",
++         "docs": "docs/guides/search-modes.md"
+        }
+      },
+      {
+        "capability": "chat_llm",
+        "tier": "config",
+
+- Expected  - 34
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:436:78)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, only the owner and its own credentials (shared false) [3632.60ms]
+431 |         await seedRust(rust.db, c.seed);
+432 |         const [pgRun, rustRun] = await Promise.all([cli(pg, ['whoami', '--json']), cli(rust, ['whoami', '--json'])]);
+433 |         expect(pgRun.exitCode).toBe(0);
+434 |         expect((parseJson(pgRun.stdout) as { shared?: unknown }).shared).toBe(c.shared);
+435 |         const bytes = (run: Run, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), run.stdout);
+436 |         expect({ exitCode: rustRun.exitCode, stdout: bytes(rustRun, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(pgRun, pg) });
+                                                                                   ^
+error: expect(received).toEqual(expected)
+
+@@ -23,45 +23,16 @@
+        "http_visible": true,
+        "state": "missing",
+        "reason": "not_configured",
+        "why": "No embedding model is configured, so search is keyword-only.",
+        "fix": {
+-         "argv": [
+-           "gbrain",
+-           "init",
+-           "--force",
+-           "--embedding-model",
+-           "voyage:voyage-4",
+-           "--embedding-dimensions",
+-           "1024",
+-           "--path",
+-           "<db>"
+-         ],
+-         "consent": [
+-           "credentials",
+-           "paid"
+-         ],
++         "consent": [],
+          "actor": "user",
+-         "why": "Embeddings are off, so search is keyword-only, and no configured embedding key fits this brain. Once the key is set this turns on voyage:voyage-4 (1024d) for the PGLite brain at <db>. Pages, facts and keyword search are kept; existing chunks and facts are queued for vectors, which `gbrain embed --stale` (or the next maintenance cycle) fills.",
+-         "user_message": "Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (VOYAGE_API_KEY), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are.",
+-         "verify": {
+-           "argv": [
+-             "gbrain",
+-             "doctor",
+-             "--only",
+-             "embeddings",
+-             "--json"
+-           ]
+-         },
+-         "docs": "docs/guides/search-modes.md",
+-         "requires_exclusive": true,
+-         "inputs": [
+-           {
+-             "name": "VOYAGE_API_KEY",
+-             "how": "Ask the user for an API key for Voyage AI; store it with `gbrain config set voyage_api_key <key>` (every gbrain process reads it), or export VOYAGE_API_KEY in the environment of every gbrain process. Then run the command."
+-           }
+-         ]
++         "requires_exclusive": false,
++         "why": "Embedding upgrade on a Rust brain is not available yet: there is no command that turns embeddings on for an existing Rust brain, so search stays keyword-only. Pages, facts and keyword search keep working.",
++         "user_message": "Semantic search cannot be turned on for a Rust brain yet; keyword search keeps working.",
++         "docs": "docs/guides/search-modes.md"
+        }
+      },
+      {
+        "capability": "chat_llm",
+        "tier": "config",
+
+- Expected  - 34
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:436:78)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, other holders that are all disabled, removed, revoked, deleted or unbound (shared false) [4158.43ms]
+431 |         await seedRust(rust.db, c.seed);
+432 |         const [pgRun, rustRun] = await Promise.all([cli(pg, ['whoami', '--json']), cli(rust, ['whoami', '--json'])]);
+433 |         expect(pgRun.exitCode).toBe(0);
+434 |         expect((parseJson(pgRun.stdout) as { shared?: unknown }).shared).toBe(c.shared);
+435 |         const bytes = (run: Run, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), run.stdout);
+436 |         expect({ exitCode: rustRun.exitCode, stdout: bytes(rustRun, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(pgRun, pg) });
+                                                                                   ^
+error: expect(received).toEqual(expected)
+
+@@ -23,45 +23,16 @@
+        "http_visible": true,
+        "state": "missing",
+        "reason": "not_configured",
+        "why": "No embedding model is configured, so search is keyword-only.",
+        "fix": {
+-         "argv": [
+-           "gbrain",
+-           "init",
+-           "--force",
+-           "--embedding-model",
+-           "voyage:voyage-4",
+-           "--embedding-dimensions",
+-           "1024",
+-           "--path",
+-           "<db>"
+-         ],
+-         "consent": [
+-           "credentials",
+-           "paid"
+-         ],
++         "consent": [],
+          "actor": "user",
+-         "why": "Embeddings are off, so search is keyword-only, and no configured embedding key fits this brain. Once the key is set this turns on voyage:voyage-4 (1024d) for the PGLite brain at <db>. Pages, facts and keyword search are kept; existing chunks and facts are queued for vectors, which `gbrain embed --stale` (or the next maintenance cycle) fills.",
+-         "user_message": "Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (VOYAGE_API_KEY), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are.",
+-         "verify": {
+-           "argv": [
+-             "gbrain",
+-             "doctor",
+-             "--only",
+-             "embeddings",
+-             "--json"
+-           ]
+-         },
+-         "docs": "docs/guides/search-modes.md",
+-         "requires_exclusive": true,
+-         "inputs": [
+-           {
+-             "name": "VOYAGE_API_KEY",
+-             "how": "Ask the user for an API key for Voyage AI; store it with `gbrain config set voyage_api_key <key>` (every gbrain process reads it), or export VOYAGE_API_KEY in the environment of every gbrain process. Then run the command."
+-           }
+-         ]
++         "requires_exclusive": false,
++         "why": "Embedding upgrade on a Rust brain is not available yet: there is no command that turns embeddings on for an existing Rust brain, so search stays keyword-only. Pages, facts and keyword search keep working.",
++         "user_message": "Semantic search cannot be turned on for a Rust brain yet; keyword search keeps working.",
++         "docs": "docs/guides/search-modes.md"
+        }
+      },
+      {
+        "capability": "chat_llm",
+        "tier": "config",
+
+- Expected  - 34
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:436:78)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, an enabled member besides the owner (shared true) [5700.63ms]
+431 |         await seedRust(rust.db, c.seed);
+432 |         const [pgRun, rustRun] = await Promise.all([cli(pg, ['whoami', '--json']), cli(rust, ['whoami', '--json'])]);
+433 |         expect(pgRun.exitCode).toBe(0);
+434 |         expect((parseJson(pgRun.stdout) as { shared?: unknown }).shared).toBe(c.shared);
+435 |         const bytes = (run: Run, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), run.stdout);
+436 |         expect({ exitCode: rustRun.exitCode, stdout: bytes(rustRun, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(pgRun, pg) });
+                                                                                   ^
+error: expect(received).toEqual(expected)
+
+@@ -23,45 +23,16 @@
+        "http_visible": true,
+        "state": "missing",
+        "reason": "not_configured",
+        "why": "No embedding model is configured, so search is keyword-only.",
+        "fix": {
+-         "argv": [
+-           "gbrain",
+-           "init",
+-           "--force",
+-           "--embedding-model",
+-           "voyage:voyage-4",
+-           "--embedding-dimensions",
+-           "1024",
+-           "--path",
+-           "<db>"
+-         ],
+-         "consent": [
+-           "credentials",
+-           "paid"
+-         ],
++         "consent": [],
+          "actor": "user",
+-         "why": "Embeddings are off, so search is keyword-only, and no configured embedding key fits this brain. Once the key is set this turns on voyage:voyage-4 (1024d) for the PGLite brain at <db>. Pages, facts and keyword search are kept; existing chunks and facts are queued for vectors, which `gbrain embed --stale` (or the next maintenance cycle) fills.",
+-         "user_message": "Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (VOYAGE_API_KEY), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are.",
+-         "verify": {
+-           "argv": [
+-             "gbrain",
+-             "doctor",
+-             "--only",
+-             "embeddings",
+-             "--json"
+-           ]
+-         },
+-         "docs": "docs/guides/search-modes.md",
+-         "requires_exclusive": true,
+-         "inputs": [
+-           {
+-             "name": "VOYAGE_API_KEY",
+-             "how": "Ask the user for an API key for Voyage AI; store it with `gbrain config set voyage_api_key <key>` (every gbrain process reads it), or export VOYAGE_API_KEY in the environment of every gbrain process. Then run the command."
+-           }
+-         ]
++         "requires_exclusive": false,
++         "why": "Embedding upgrade on a Rust brain is not available yet: there is no command that turns embeddings on for an existing Rust brain, so search stays keyword-only. Pages, facts and keyword search keep working.",
++         "user_message": "Semantic search cannot be turned on for a Rust brain yet; keyword search keeps working.",
++         "docs": "docs/guides/search-modes.md"
+        }
+      },
+      {
+        "capability": "chat_llm",
+        "tier": "config",
+
+- Expected  - 34
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:436:78)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, an enabled member and no owner named (shared true) [5399.30ms]
+431 |         await seedRust(rust.db, c.seed);
+432 |         const [pgRun, rustRun] = await Promise.all([cli(pg, ['whoami', '--json']), cli(rust, ['whoami', '--json'])]);
+433 |         expect(pgRun.exitCode).toBe(0);
+434 |         expect((parseJson(pgRun.stdout) as { shared?: unknown }).shared).toBe(c.shared);
+435 |         const bytes = (run: Run, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), run.stdout);
+436 |         expect({ exitCode: rustRun.exitCode, stdout: bytes(rustRun, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(pgRun, pg) });
+                                                                                   ^
+error: expect(received).toEqual(expected)
+
+@@ -23,45 +23,16 @@
+        "http_visible": true,
+        "state": "missing",
+        "reason": "not_configured",
+        "why": "No embedding model is configured, so search is keyword-only.",
+        "fix": {
+-         "argv": [
+-           "gbrain",
+-           "init",
+-           "--force",
+-           "--embedding-model",
+-           "voyage:voyage-4",
+-           "--embedding-dimensions",
+-           "1024",
+-           "--path",
+-           "<db>"
+-         ],
+-         "consent": [
+-           "credentials",
+-           "paid"
+-         ],
++         "consent": [],
+          "actor": "user",
+-         "why": "Embeddings are off, so search is keyword-only, and no configured embedding key fits this brain. Once the key is set this turns on voyage:voyage-4 (1024d) for the PGLite brain at <db>. Pages, facts and keyword search are kept; existing chunks and facts are queued for vectors, which `gbrain embed --stale` (or the next maintenance cycle) fills.",
+-         "user_message": "Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (VOYAGE_API_KEY), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are.",
+-         "verify": {
+-           "argv": [
+-             "gbrain",
+-             "doctor",
+-             "--only",
+-             "embeddings",
+-             "--json"
+-           ]
+-         },
+-         "docs": "docs/guides/search-modes.md",
+-         "requires_exclusive": true,
+-         "inputs": [
+-           {
+-             "name": "VOYAGE_API_KEY",
+-             "how": "Ask the user for an API key for Voyage AI; store it with `gbrain config set voyage_api_key <key>` (every gbrain process reads it), or export VOYAGE_API_KEY in the environment of every gbrain process. Then run the command."
+-           }
+-         ]
++         "requires_exclusive": false,
++         "why": "Embedding upgrade on a Rust brain is not available yet: there is no command that turns embeddings on for an existing Rust brain, so search stays keyword-only. Pages, facts and keyword search keep working.",
++         "user_message": "Semantic search cannot be turned on for a Rust brain yet; keyword search keeps working.",
++         "docs": "docs/guides/search-modes.md"
+        }
+      },
+      {
+        "capability": "chat_llm",
+        "tier": "config",
+
+- Expected  - 34
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:436:78)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, a live token bound to another member (shared true) [5425.02ms]
+431 |         await seedRust(rust.db, c.seed);
+432 |         const [pgRun, rustRun] = await Promise.all([cli(pg, ['whoami', '--json']), cli(rust, ['whoami', '--json'])]);
+433 |         expect(pgRun.exitCode).toBe(0);
+434 |         expect((parseJson(pgRun.stdout) as { shared?: unknown }).shared).toBe(c.shared);
+435 |         const bytes = (run: Run, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), run.stdout);
+436 |         expect({ exitCode: rustRun.exitCode, stdout: bytes(rustRun, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(pgRun, pg) });
+                                                                                   ^
+error: expect(received).toEqual(expected)
+
+@@ -23,45 +23,16 @@
+        "http_visible": true,
+        "state": "missing",
+        "reason": "not_configured",
+        "why": "No embedding model is configured, so search is keyword-only.",
+        "fix": {
+-         "argv": [
+-           "gbrain",
+-           "init",
+-           "--force",
+-           "--embedding-model",
+-           "voyage:voyage-4",
+-           "--embedding-dimensions",
+-           "1024",
+-           "--path",
+-           "<db>"
+-         ],
+-         "consent": [
+-           "credentials",
+-           "paid"
+-         ],
++         "consent": [],
+          "actor": "user",
+-         "why": "Embeddings are off, so search is keyword-only, and no configured embedding key fits this brain. Once the key is set this turns on voyage:voyage-4 (1024d) for the PGLite brain at <db>. Pages, facts and keyword search are kept; existing chunks and facts are queued for vectors, which `gbrain embed --stale` (or the next maintenance cycle) fills.",
+-         "user_message": "Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (VOYAGE_API_KEY), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are.",
+-         "verify": {
+-           "argv": [
+-             "gbrain",
+-             "doctor",
+-             "--only",
+-             "embeddings",
+-             "--json"
+-           ]
+-         },
+-         "docs": "docs/guides/search-modes.md",
+-         "requires_exclusive": true,
+-         "inputs": [
+-           {
+-             "name": "VOYAGE_API_KEY",
+-             "how": "Ask the user for an API key for Voyage AI; store it with `gbrain config set voyage_api_key <key>` (every gbrain process reads it), or export VOYAGE_API_KEY in the environment of every gbrain process. Then run the command."
+-           }
+-         ]
++         "requires_exclusive": false,
++         "why": "Embedding upgrade on a Rust brain is not available yet: there is no command that turns embeddings on for an existing Rust brain, so search stays keyword-only. Pages, facts and keyword search keep working.",
++         "user_message": "Semantic search cannot be turned on for a Rust brain yet; keyword search keeps working.",
++         "docs": "docs/guides/search-modes.md"
+        }
+      },
+      {
+        "capability": "chat_llm",
+        "tier": "config",
+
+- Expected  - 34
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-cli-parity.serial.test.ts:436:78)
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, a live sign-in app bound to another member (shared true) [5319.05ms]
+
+19 tests failed:
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > find people/* --json [1203.23ms]
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > find acme --json [1027.75ms]
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > tags people/alice-example --json [1645.42ms]
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > link-sources --json [1575.98ms]
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > whois alice --json [1272.95ms]
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > salience --json [1444.32ms]
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > anomalies --json [1505.18ms]
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > stats --json [1407.57ms]
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > stats --by source,type --json [1370.21ms]
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > health --json [1557.94ms]
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > sources list --json [1787.11ms]
+(fail) the CLI on a Rust brain answers like the CLI on a PGLite brain > whoami --json [1075.23ms]
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, an empty brain (shared false) [3717.27ms]
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, only the owner and its own credentials (shared false) [3632.60ms]
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, other holders that are all disabled, removed, revoked, deleted or unbound (shared false) [4158.43ms]
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, an enabled member besides the owner (shared true) [5700.63ms]
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, an enabled member and no owner named (shared true) [5399.30ms]
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, a live token bound to another member (shared true) [5425.02ms]
+(fail) whoami on a Rust brain reports shared exactly as PGLite does > whoami --json, a live sign-in app bound to another member (shared true) [5319.05ms]
+
+ 27 pass
+ 19 fail
+ 68 expect() calls
+Ran 46 tests across 1 file. [82.12s]
+=== TOTAL: 71 pass, 22 fail, rc=1 (3 shared + 1 serial processes)

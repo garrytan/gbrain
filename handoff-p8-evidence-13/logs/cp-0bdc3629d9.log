@@ -1,0 +1,3 @@
+[vorflux/part8-audit 696a202a1a] Test: the extraction-pending parity case now checks the engine's own global newest-first order
+ Date: Sat Dec 12 21:06:03 2026 +0000
+ 1 file changed, 14 insertions(+), 7 deletions(-)

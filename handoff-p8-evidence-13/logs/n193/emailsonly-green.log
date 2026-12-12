@@ -1,0 +1,29 @@
+=== process: 2 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/pilot-part8-193-exact-identity-nul.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) part8-193: exact-identity NUL refusal matches the SQL error on every engine > listExactIdentityCandidates with a NUL in titleRaw returns SQLSTATE 22021 and the unprefixed SQL message [206.45ms]
+(pass) part8-193: exact-identity NUL refusal matches the SQL error on every engine > listExactIdentityCandidates with a NUL in an alias key returns SQLSTATE 22021 and the unprefixed SQL message [109.65ms]
+[pglite arm] : 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] : 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] : 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/exact-identity-nul.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: a NUL byte in an exact identity probe > a NUL in any bound text parameter refuses with 22021 and the exact Postgres message [204.56ms]
+(pass) engine parity: a NUL byte in an exact identity probe > with emailsOnly a NUL in titleRaw or a phone is never bound, and the read answers [] [106.74ms]
+(pass) engine parity: a NUL byte in an exact identity probe > with no probe arm a NUL in a source id is never bound, and the read answers [] [105.21ms]
+[pglite arm] test/engine-parity/exact-identity-nul.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/exact-identity-nul.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/exact-identity-nul.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 50 expect() calls
+Ran 5 tests across 2 files. [6.75s]
+=== TOTAL: 5 pass, 0 fail, rc=0 (2 shared + 0 serial processes)

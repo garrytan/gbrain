@@ -1,0 +1,228 @@
+=== process: 10 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/harness-shared-skills-notice-block.test.ts:
+(pass) resultBodyText reads content[0] and ignores appended notice blocks [0.39ms]
+  Setting up brain schema (v350)...
+GBrain HTTP MCP server running on port 0
+  Health: http://localhost:0/health
+  MCP:    http://localhost:0/mcp
+  Auth:   Bearer token required (create with: gbrain auth create <name>)
+  CORS:   default-deny. Set GBRAIN_HTTP_CORS_ORIGIN=https://your.app to allow browser clients.
+
+⚠️  Do NOT use open OAuth registration for remote MCP access.
+   Tokens are managed via: gbrain auth create/list/revoke
+(pass) installing shared skills on an upgraded brain survives the one-time behavior_changes notice [2353.60ms]
+
+test/agent-install-shared-skills.test.ts:
+  Setting up brain schema (v350)...
+(pass) approved local installation uses its own verified principal and fixed-source absolute router [77.95ms]
+(pass) existing memory-only installation never enrolls or silently widens its writer grant [4.61ms]
+(pass) changed source, remote context and missing own registration cannot borrow ambient authority [10.26ms]
+(pass) edited router is retained on repair and opt-out stops only this local membership [92.23ms]
+(pass) revoked local registration remains pending and is never silently replaced [5.43ms]
+(pass) lost writer access still removes unchanged owned router files while retaining pending enrollment cleanup [80.17ms]
+
+test/shared-skills-adapter.test.ts:
+(pass) qualified revision cache refreshes body and helper without notifications and never claims native activation [155.69ms]
+(pass) offline and partial enumeration block admission without deleting the prior authorized cache [75.92ms]
+(pass) ownership preflight preserves edits and leave reports retained files without changing identity [87.10ms]
+(pass) offline leave deactivates owned cache before remote acknowledgment and retries safely [98.06ms]
+(pass) rejoin clears stale leave warnings only after delivery succeeds and preserves a new failure [180.19ms]
+(pass) leave while fetching prevents activating downloaded revisions [70.24ms]
+(pass) lost acknowledgment resumes from durable files in a fresh adapter instance [138.65ms]
+(pass) two local adapter instances serialize refresh without losing the durable reference [161.40ms]
+(pass) admission rejects unusable detail {"usable":false} even when all file hashes match [102.02ms]
+(pass) admission rejects unusable detail {"delivery":"prose_only"} even when all file hashes match [95.98ms]
+(pass) admission rejects unusable detail {} even when all file hashes match [98.78ms]
+(pass) admission rejects unusable detail {"unavailable_requirements":["tool:missing-fixture"]} even when all file hashes match [100.29ms]
+(pass) admission rejects a blocked follow-policy skill instead of using its prior local copy [72.74ms]
+(pass) a thousand-skill authoritative view installs completely without the former 512-skill ceiling [15538.36ms]
+(pass) connect install performs approved enrollment while preserving unrelated harness config [463.18ms]
+(pass) memory-only install neither enrolls nor expands authority [19.81ms]
+(pass) launcher router uses registered CLI commands, exact schema flags and shell-safe absolute paths [77.47ms]
+
+test/shared-skills-admin-intent.test.ts:
+  Setting up brain schema (v350)...
+(pass) shared activation requires reviewed administration intent and binds the protocol transition [1546.99ms]
+  Setting up brain schema (v350)...
+(pass) shared administration never partially activates an unreviewed base protocol [1515.90ms]
+  Setting up brain schema (v350)...
+(pass) shared activation dry-run does not create a missing host identity [1441.00ms]
+
+test/shared-skills-brain-assertion.test.ts:
+  Setting up brain schema (v350)...
+GBrain HTTP MCP server running on port 0
+  Health: http://localhost:0/health
+  MCP:    http://localhost:0/mcp
+  Auth:   Bearer token required (create with: gbrain auth create <name>)
+  CORS:   default-deny. Set GBRAIN_HTTP_CORS_ORIGIN=https://your.app to allow browser clients.
+
+⚠️  Do NOT use open OAuth registration for remote MCP access.
+   Tokens are managed via: gbrain auth create/list/revoke
+(pass) expected shared skill brain identity asserts the connected database and never routes it [1767.61ms]
+
+test/bootstrap-shared-skills.test.ts:
+(pass) follow policy parser validates explicit values without silently widening [0.58ms]
+(pass) fresh parent follows the catalog with an owned native router and a registry-bounded self-member grant [83.60ms]
+(pass) a legacy installation upgrades memory without silently enrolling; explicit follow upgrades later [128.02ms]
+(pass) three managed harnesses get independent principals and native installation identities [313.68ms]
+(pass) follow rerun rotates mint-first, removes the old router and leaves before revoking its token [200.21ms]
+(pass) explicit opt-out leaves enrollment, preserves edited native files and never enables capture [123.26ms]
+(pass) follow failure stays pending without breaking memory or revoking the prior working enrollment [89.75ms]
+(pass) remove retains cleanup credentials and token IDs through a leave outage, then safely retries [132.66ms]
+(pass) a failed second mint leaves the first independent token recorded for removal [1.98ms]
+(pass) failed smoke revokes every fresh independent token without enrolling skills [7.75ms]
+(pass) remote registrar uses its supplied grant without opening or minting against the local brain [97.65ms]
+(pass) remote registrar lacking follow authority remains memory-capable with honest pending status [12.48ms]
+(pass) a shared supplied credential never conflates independent managed member identities [35.21ms]
+(pass) pending follow without any installed enrollment does not hold obsolete memory tokens live [35.69ms]
+(pass) a supplied single-harness follow rerun reuses its enrollment rather than leaving its replacement [122.66ms]
+(pass) status verifies each independent credential, not just the first healthy harness [211.69ms]
+(pass) #6798: --status prints the stale-epoch hint only for a superseded enrollment, and as a condition without the brain [71.14ms]
+(pass) implicit source binding preserves the existing federated source ceiling for each principal [250.78ms]
+(pass) an interrupted supplied-token removal remains visibly pending without owning a token to revoke [149.40ms]
+
+test/shared-skills-adoption-keeps-files.test.ts:
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a skill published with another file (a reference) refuses by name, and the checkout, sealed revision and reader view are unchanged [1667.77ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a skill published with the private flag refuses by name, and the checkout, sealed revision and reader view are unchanged [1628.70ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a skill published with requirements refuses by name, and the checkout, sealed revision and reader view are unchanged [1676.25ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a skill published with its own description (a routing override) refuses by name, and the checkout, sealed revision and reader view are unchanged [1626.47ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a skill published with a SKILL.md audience of its own refuses by name, and the checkout, sealed revision and reader view are unchanged [1644.73ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a skill published with a SKILL.md media type of its own refuses by name, and the checkout, sealed revision and reader view are unchanged [1610.19ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a prose-only sealed skill still adopts the reviewed edit [1691.32ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a new skill adopts, and the adoption retried after it committed replays the same revision [1616.48ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a frontmatter-private skill adopts, stays hidden, and a retry replays the same revision [1612.51ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a SKILL.md changed after review is refused, and the sealed revision is unchanged [1613.42ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a re-adoption over the journal byte limit refuses queue_capacity, publishes nothing and deletes nothing [1898.91ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a skill private through put_skill and frontmatter stays hidden when an edit drops the frontmatter marker [2192.76ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a SKILL.md added after the reviewed inventory is refused and not published [2038.86ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a prose-only skill sealed without tools_declared still adopts its reviewed edit [1751.26ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > an import that omits private for a private skill refuses and the skill stays hidden [1729.02ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > an import while skillpack.json declares an unpublished skill refuses, and the manifest keeps it [1711.00ms]
+  Setting up brain schema (v350)...
+(pass) re-adoption after a reviewed SKILL.md edit (PGLite) > a queued adoption from an older release is refused on resume before it touches the checkout [2282.05ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a skill published with another file (a reference) refuses by name, and the checkout, sealed revision and reader view are unchanged [2303.99ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a skill published with the private flag refuses by name, and the checkout, sealed revision and reader view are unchanged [3059.80ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a skill published with requirements refuses by name, and the checkout, sealed revision and reader view are unchanged [2997.23ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a skill published with its own description (a routing override) refuses by name, and the checkout, sealed revision and reader view are unchanged [2150.43ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a skill published with a SKILL.md audience of its own refuses by name, and the checkout, sealed revision and reader view are unchanged [2456.74ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a skill published with a SKILL.md media type of its own refuses by name, and the checkout, sealed revision and reader view are unchanged [2213.77ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a prose-only sealed skill still adopts the reviewed edit [2166.33ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a new skill adopts, and the adoption retried after it committed replays the same revision [2067.24ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a frontmatter-private skill adopts, stays hidden, and a retry replays the same revision [2139.48ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a SKILL.md changed after review is refused, and the sealed revision is unchanged [2303.01ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a re-adoption over the journal byte limit refuses queue_capacity, publishes nothing and deletes nothing [1952.25ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a skill private through put_skill and frontmatter stays hidden when an edit drops the frontmatter marker [2097.91ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a SKILL.md added after the reviewed inventory is refused and not published [2299.11ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a prose-only skill sealed without tools_declared still adopts its reviewed edit [2618.52ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > an import that omits private for a private skill refuses and the skill stays hidden [1850.33ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > an import while skillpack.json declares an unpublished skill refuses, and the manifest keeps it [1814.01ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) re-adoption after a reviewed SKILL.md edit (Postgres) > a queued adoption from an older release is refused on resume before it touches the checkout [1912.09ms]
+
+test/shared-skills-authority.test.ts:
+  Setting up brain schema (v350)...
+(pass) explicit shared-skills authority > membership refresh never shadows the existing local repository sync operation [0.63ms]
+(pass) explicit shared-skills authority > ordinary and administrator scopes never imply skill capabilities [0.39ms]
+(pass) explicit shared-skills authority > base scope and every explicit capability are required together [0.12ms]
+(pass) explicit shared-skills authority > an incomplete source fence never advertises self-membership operations [0.22ms]
+(pass) explicit shared-skills authority > new ordinary profiles do not inherit editor or member authority [1.05ms]
+(pass) explicit shared-skills authority > scope intersection cannot add editor authority to an old issued token [0.19ms]
+(pass) explicit shared-skills authority > host provisioning follows by default but preserves explicit operation ceilings [18.82ms]
+(pass) explicit shared-skills authority > an explicit profile regrant preserves prior follow consent unless changed separately [22.68ms]
+(pass) explicit shared-skills authority > a real memory writer cannot acquire durable skill write authority [8.54ms]
+(pass) explicit shared-skills authority > publication and replay check current editor permission after original admission [4.68ms]
+
+test/engine-parity/shared-skill-token-brain-wide.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) an issue that names a token another installation holds refuses as the brain-wide primary key and changes nothing [308.71ms]
+(pass) the Rust arm compares the case of this file, refusing none [0.09ms]
+[pglite arm] test/engine-parity/shared-skill-token-brain-wide.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/shared-skill-token-brain-wide.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/shared-skill-token-brain-wide.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/shared-skill-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: shared-skill membership > the catalog has no heads on an empty brain, and the brain id locks the same row the identity reads [284.01ms]
+(pass) engine parity: shared-skill membership > the follow sources are the live sources in both lists, by id; an archived source never binds [208.12ms]
+(pass) engine parity: shared-skill membership > a member reads only under its own principal; a re-enroll moves to the next epoch with its sequences reset [180.37ms]
+(pass) engine parity: shared-skill membership > a batch is reused for the same view, advances for a new one, reads only under its installation and epoch, and keeps the newest [223.70ms]
+(pass) engine parity: shared-skill membership > the migration rows list the members that follow a source, by adapter, with the approved incarnation and the acknowledged stage [174.49ms]
+(pass) engine parity: shared-skill membership > a stored head is listed with its policy and hides a private one; get_skill reads the revision and a new batch leases it [183.90ms]
+(pass) engine parity: shared-skill membership > the stored revision is the whole row the SQL reads [144.99ms]
+(pass) engine parity: shared-skill membership > an archived source hides its heads from the catalog [166.99ms]
+(pass) engine parity: shared-skill membership > hidePrivate casts metadata.private as Postgres casts text to boolean [374.52ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private text with 22P02, even past the limit [160.63ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private empty text with 22P02, even past the limit [158.54ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private number 2 with 22P02, even past the limit [168.97ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private object with 22P02, even past the limit [164.62ms]
+(pass) engine parity: shared-skill membership > a negative retainedBatches refuses with 2201W and rolls the issue back [147.14ms]
+(pass) engine parity: shared-skill membership > a rebind epoch past bigint refuses with 22003 and keeps the epoch [132.25ms]
+(pass) engine parity: shared-skill membership > a malformed uuid fails with 22P02 [108.35ms]
+(pass) shared-skill membership operations on the SQL arms > join, sync with an acknowledgment, replay, leave and re-join run end to end [184.84ms]
+(pass) shared-skill membership operations on the SQL arms > a published skill is followed by a join, read by get_skill and leased by the new batch [128.18ms]
+(pass) shared-skill membership operations on the SQL arms > a batch older than 24 hours is outside the replay window and the next issue drops it [89.63ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.17ms]
+[pglite arm] test/engine-parity/shared-skill-members.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/shared-skill-members.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/shared-skill-members.test.ts: 16 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 114 pass
+ 0 fail
+ 744 expect() calls
+Ran 114 tests across 10 files. [112.15s]
+=== TOTAL: 114 pass, 0 fail, rc=0 (10 shared + 0 serial processes)

@@ -1,0 +1,1464 @@
+=== process: 16 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/embedding-migration.test.ts:
+  Setting up brain schema (v350)...
+(pass) embedding migration excludes soft-deleted pages > guarded signature invalidation preserves tombstone vectors and invalidates live vectors [191.33ms]
+(pass) embedding migration excludes soft-deleted pages > raw signature invalidation preserves tombstone vectors and invalidates live vectors [113.67ms]
+(pass) embedding migration excludes soft-deleted pages > content drift invalidates only live chunks and preserves deleted chunk metadata [81.17ms]
+(pass) embedding migration excludes soft-deleted pages > counts and both cursor orders ignore tombstones while preserving their recoverable chunks [124.97ms]
+(pass) resolveMigrationTarget > requires provider:model shape [43.48ms]
+(pass) resolveMigrationTarget > unknown provider throws [39.99ms]
+(pass) resolveMigrationTarget > recipe default dims resolve (openai → 1536) [48.24ms]
+(pass) resolveMigrationTarget > explicit --dim wins over recipe default [43.03ms]
+(pass) resolveMigrationTarget > recipe with default_dims=0 requires --dim [41.41ms]
+(pass) #3391 includeNullSignature widening > countStaleChunks / sumStaleChunkChars include NULL-signature rows only with the flag [131.23ms]
+(pass) #3391 includeNullSignature widening > invalidateStaleSignatureEmbeddings with the flag NULLs legacy + drifted, keeps matching [119.63ms]
+(pass) #3391 includeNullSignature widening > default behavior unchanged: NULL signature stays grandfathered without the flag [83.85ms]
+(pass) planEmbeddingMigration > counts everything not in the target space, splits out NULL-signature chunks, prices it [131.07ms]
+(pass) planEmbeddingMigration > unknown pricing → price_known false, cost 0 [75.71ms]
+(pass) planEmbeddingMigration > resuming=true when the state marker matches the target [85.91ms]
+(pass) planEmbeddingMigration > reranker on the outgoing provider triggers the warning [62.69ms]
+(pass) applyEmbeddingMigration > env override refuses BEFORE any mutation [63.50ms]
+(pass) applyEmbeddingMigration > same-dim swap: no schema transition; invalidates legacy + drifted; writes config + state; purges cache [163.65ms]
+(pass) applyEmbeddingMigration > dim change: schema transition rebuilds the column at the target width; re-apply is a no-op [183.07ms]
+(pass) applyEmbeddingMigration > dim change transitions ALL THREE text-embedding-space columns (blocker: query_cache + facts were left at the old width) [118.49ms]
+(pass) applyEmbeddingMigration > #4252: a dim change keeps the facts btree indexes that read the embedding column (v237 idx_facts_unembedded) [117.65ms]
+(pass) applyEmbeddingMigration > post-transition the query cache can actually STORE a row at the new width [117.34ms]
+(pass) applyEmbeddingMigration > post-transition a fact embedding at the new width inserts (blocker: facts writes broke) [122.54ms]
+(pass) applyEmbeddingMigration > reconcilePageSignatures stamps fully-embedded pages and leaves partially-embedded ones alone [137.84ms]
+(pass) applyEmbeddingMigration > completeEmbeddingMigration clears the state marker and stamps completion [100.60ms]
+(pass) #4305 false target stamps + #4306 embed_skip-safe invalidation > #4305: plan, verify and --status all see chunks hidden behind a false target stamp [161.43ms]
+(pass) #4305 false target stamps + #4306 embed_skip-safe invalidation > #4305: bare-model-tail rows are NOT flagged (no surprise paid re-embed on pre-#3461 rows) [94.73ms]
+(pass) #4305 false target stamps + #4306 embed_skip-safe invalidation > #4305: apply clears the false stamp and re-invalidates the page [132.69ms]
+(pass) #4305 false target stamps + #4306 embed_skip-safe invalidation > #4306: invalidation preserves embed_skip pages' retained vectors [151.26ms]
+(pass) #4305 false target stamps + #4306 embed_skip-safe invalidation > #4306: guarded helper skips embed_skip on the signature-drift path too [74.93ms]
+(pass) #4305 false target stamps + #4306 embed_skip-safe invalidation > #10231: a database config that names the model without its provider is not converged; apply rewrites only the label [172.65ms]
+(pass) #4305 false target stamps + #4306 embed_skip-safe invalidation > #10231: only a label without any provider counts as the target model; another provider still clears companion vectors [54.64ms]
+(pass) #4305 false target stamps + #4306 embed_skip-safe invalidation > #4306: verify reports embed_skip NULL chunks without blocking completion [113.32ms]
+(pass) #4875 facts_pending excludes audit checkpoint rows > terminal / non-extractable / legacy checkpoints are not a pending embedding backlog [64.01ms]
+(pass) migrate_embeddings op contract > is admin + localOnly + mutating [38.69ms]
+(pass) migrate_embeddings op contract > remote callers are refused even if dispatch forgot the localOnly filter [43.37ms]
+(pass) migrate_embeddings op contract > without yes=true it returns the plan only (no mutation) [160.37ms]
+(pass) migrate_embeddings op contract > signature helper matches currentEmbeddingSignature shape [60.26ms]
+(pass) runSchemaTransition retained column and index regressions > preserves embedding_image and embedding_multimodal dimensions after text migration [195.95ms]
+(pass) runSchemaTransition retained column and index regressions > restores the partial WHERE predicate on idx_chunks_embedding_image [190.76ms]
+(pass) runSchemaTransition retained column and index regressions > preserves both partial stale indexes on content_chunks.embedding (#4252) [146.82ms]
+(pass) runSchemaTransition retained column and index regressions > skips the image index cleanly when both multimodal columns are absent [157.08ms]
+
+test/vector-embedding-parity.test.ts:
+  Setting up brain schema (v350)...
+(pass) vectors and embeddings (pglite) > searchVector: order, ties, best chunk per page, result keys [60.55ms]
+[gbrain] Warning: search limit clamped from Infinity to 100
+(pass) vectors and embeddings (pglite) > searchVector: limit and offset [161.42ms]
+(pass) vectors and embeddings (pglite) > searchVector: filters [419.41ms]
+(pass) vectors and embeddings (pglite) > searchVector: bad query vectors [19.64ms]
+(pass) vectors and embeddings (pglite) > searchVector: model and text-hash guard [86.66ms]
+(pass) vectors and embeddings (pglite) > cosinesByChunkIds: the text-space cosine of every served chunk with a vector [43.11ms]
+(pass) vectors and embeddings (pglite) > hybridSearch: fusion order over the vector arm [348.66ms]
+(pass) vectors and embeddings (pglite) > hybridSearch: ranking stages and page reads over a supersede link, an alias, a redirect and a generated page [1274.74ms]
+(pass) vectors and embeddings (pglite) > embedding reads: stored vectors and chunks with embeddings [14.37ms]
+(pass) vectors and embeddings (pglite) > stale chunks, signatures and invalidation [79.38ms]
+(pass) vectors and embeddings (pglite) > embedding state counts and rows [26.41ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) vectors and embeddings (postgres) > searchVector: order, ties, best chunk per page, result keys [28.01ms]
+[gbrain] Warning: search limit clamped from Infinity to 100
+(pass) vectors and embeddings (postgres) > searchVector: limit and offset [75.29ms]
+(pass) vectors and embeddings (postgres) > searchVector: filters [199.96ms]
+(pass) vectors and embeddings (postgres) > searchVector: bad query vectors [14.48ms]
+(pass) vectors and embeddings (postgres) > searchVector: model and text-hash guard [42.32ms]
+(pass) vectors and embeddings (postgres) > cosinesByChunkIds: the text-space cosine of every served chunk with a vector [17.98ms]
+(pass) vectors and embeddings (postgres) > hybridSearch: fusion order over the vector arm [89.16ms]
+(pass) vectors and embeddings (postgres) > hybridSearch: ranking stages and page reads over a supersede link, an alias, a redirect and a generated page [629.74ms]
+(pass) vectors and embeddings (postgres) > embedding reads: stored vectors and chunks with embeddings [8.20ms]
+(pass) vectors and embeddings (postgres) > stale chunks, signatures and invalidation [59.18ms]
+(pass) vectors and embeddings (postgres) > embedding state counts and rows [16.95ms]
+(pass) vectors and embeddings (rust) > searchVector: order, ties, best chunk per page, result keys [2.36ms]
+[gbrain] Warning: search limit clamped from Infinity to 100
+(pass) vectors and embeddings (rust) > searchVector: limit and offset [4.66ms]
+(pass) vectors and embeddings (rust) > searchVector: filters [10.59ms]
+(pass) vectors and embeddings (rust) > searchVector: bad query vectors [1.26ms]
+(pass) vectors and embeddings (rust) > searchVector: model and text-hash guard [3.92ms]
+(pass) vectors and embeddings (rust) > cosinesByChunkIds: the text-space cosine of every served chunk with a vector [3.87ms]
+(pass) vectors and embeddings (rust) > hybridSearch: fusion order over the vector arm [17.64ms]
+(pass) vectors and embeddings (rust) > hybridSearch: ranking stages and page reads over a supersede link, an alias, a redirect and a generated page [119.54ms]
+(skip) vectors and embeddings (rust) > embedding reads: stored vectors and chunks with embeddings
+(skip) vectors and embeddings (rust) > stale chunks, signatures and invalidation
+(skip) vectors and embeddings (rust) > embedding state counts and rows
+(pass) vectors and embeddings: engines agree > every shared case gives one answer on both engines [0.26ms]
+
+test/get-health-embedding-column.test.ts:
+  Setting up brain schema (v350)...
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) get_health embedding_column (PGLite) > names the registry-active column coverage was measured on [44.39ms]
+
+test/doctor-embedding-backlog.test.ts:
+(pass) embeddings doctor check: backlog > a large backlog warns with the count and the catch-up command [0.91ms]
+(pass) embeddings doctor check: backlog > a brain with no embeddings yet names the backlog too [0.20ms]
+(pass) embeddings doctor check: backlog > a mostly embedded brain stays ok but still reports its backlog [0.13ms]
+(pass) embeddings doctor check: backlog > a keyless brain is not applicable, never told to make paid calls [0.79ms]
+(pass) embeddings doctor check: backlog > a fully embedded brain keeps its message and carries no backlog [0.15ms]
+(pass) embeddings doctor check: backlog age > 95% coverage with 50k missing and an old pending chunk warns, with backlog and age in details [0.25ms]
+(pass) embeddings doctor check: backlog age > forced probe: 136,314 chunks missing at 90% coverage for days warns (ok on master) [0.18ms]
+(pass) embeddings doctor check: backlog age > the audited production shape (89%, 136,314 missing, days old) warns [0.13ms]
+(pass) embeddings doctor check: backlog age > a fresh brain mid-drain stays ok and still reports backlog, age and threshold [0.13ms]
+(pass) embeddings doctor check: backlog age > an old backlog under both size floors stays ok [0.15ms]
+(pass) embeddings doctor check: backlog age > a small brain mostly missing for days warns on the 1% floor [0.13ms]
+(pass) embeddings doctor check: backlog age > an age backfilled from created_at is labelled as such [0.14ms]
+(pass) embeddings doctor check: backlog age > pending chunks without a stamp leave the age unknown and the coverage rule decides [0.15ms]
+154 |   test('a keyless brain is info even with an old backlog', async () => {
+155 |     const [check] = await runCheck(ctxFor(0, 50_000, { embedding_disabled: 'true' }, { ageS: 90 * DAY }));
+156 |     expect(check.status).toBe('ok');
+157 |     expect(check.severity).toBe('info');
+158 |     expect(check.readiness_state).toBe('disabled_by_choice');
+159 |     expect(check.fix?.consent ?? []).not.toContain('paid');
+                                               ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "paid"
+Received: [ "credentials", "paid" ]
+
+      at <anonymous> (/var/tmp/p8/wt/test/doctor-embedding-backlog.test.ts:159:42)
+(fail) embeddings doctor check: backlog age > a keyless brain is info even with an old backlog [0.32ms]
+  Setting up brain schema (v350)...
+(pass) embeddings doctor check: pending age on a real brain [pglite] > an embedded chunk carries no pending stamp; a fresh insert without a vector does [139.55ms]
+(pass) embeddings doctor check: pending age on a real brain [pglite] > a fresh brain mid-drain stays ok [118.08ms]
+(pass) embeddings doctor check: pending age on a real brain [pglite] > an edited old page stays ok: its wait starts when the edit cleared the vector, not at created_at [98.91ms]
+(pass) embeddings doctor check: pending age on a real brain [pglite] > a model-swap invalidation actively draining stays ok [120.99ms]
+  Schema version 219 → 350 (131 migration(s) pending)
+  [220] persistence_request_preparation_attempts...
+  [220] ✓ persistence_request_preparation_attempts
+  [221] chunk_embedding_pending_since...
+  [221] stamping embedding_pending_since on chunks without a vector, 5000 rows per committed batch; an interrupted run resumes where it stopped: gbrain apply-migrations --yes
+  [221] wrote 1 content_chunks row(s)
+  [221] ✓ chunk_embedding_pending_since
+  [222] persistence_consumers...
+  building persistence_requests_committed_watermark on ~0 rows, then analyzing persistence_requests
+  [222] ✓ persistence_consumers
+  [223] persistence_serve_loop_indexes...
+  [223] ✓ persistence_serve_loop_indexes
+  [224] page_retrievals...
+  [224] ✓ page_retrievals
+  [225] drop_duplicate_embedding_null_index...
+  [225] ✓ drop_duplicate_embedding_null_index
+  [226] trust_tiers...
+  [226] ✓ trust_tiers
+  [227] write_gate...
+  [227] ✓ write_gate
+  [228] memory_purge...
+  [228] ✓ memory_purge
+  [229] trust_allow_rules...
+  [229] ✓ trust_allow_rules
+  [230] trust_generation...
+  [230] ✓ trust_generation
+  [231] fact_purge_lookup_indexes...
+  [231] ✓ fact_purge_lookup_indexes
+  [232] fts_cjk_boundary...
+  fts_cjk_boundary: keyword index splits CJK/Latin boundaries; rebuilt 0 page(s) and 0 chunk(s) with CJK text (#6370)
+  [232] ✓ fts_cjk_boundary
+  [233] oauth_client_registered_via...
+  [233] ✓ oauth_client_registered_via
+  [234] persistence_git_durability...
+  [234] ✓ persistence_git_durability
+  [235] pinned_questions...
+  [235] ✓ pinned_questions
+  [236] open_loops_counterparty_source...
+  [236] ✓ open_loops_counterparty_source
+  [237] facts_question_recall_indexes...
+  [237] ✓ facts_question_recall_indexes
+  [238] persistence_client_request_id...
+  [238] ✓ persistence_client_request_id
+  [239] extract_rollup_halt_reasons...
+  [239] ✓ extract_rollup_halt_reasons
+  [240] pages_name_lookup_indexes...
+  [240] ✓ pages_name_lookup_indexes
+  [241] persistence_request_slug_intent_index...
+  [241] ✓ persistence_request_slug_intent_index
+  [242] extract_atoms_partial_input...
+  [242] ✓ extract_atoms_partial_input
+  [243] persistence_consumer_process_start...
+  [243] ✓ persistence_consumer_process_start
+  [244] chunk_projected_spans...
+  [244] ✓ chunk_projected_spans
+  [245] page_search_vector_bounded_timeline...
+  page_search_vector_bounded_timeline: page keyword vectors index the first 65536 timeline characters; rebuilt 0 page(s) with longer timelines
+  [245] ✓ page_search_vector_bounded_timeline
+  [246] page_embedding_budget...
+  [246] ✓ page_embedding_budget
+  [247] page_extraction_state...
+  [247] ✓ page_extraction_state
+  [248] segmented_page_storage...
+  [248] ✓ segmented_page_storage
+  [249] belief_ledger...
+  [249] ✓ belief_ledger
+  [250] persistence_request_id_index...
+  [250] ✓ persistence_request_id_index
+  [251] take_horizons...
+  [251] ✓ take_horizons
+  [252] segmented_chunk_gc_index...
+  [252] ✓ segmented_chunk_gc_index
+  [253] page_view_digests...
+  [253] ✓ page_view_digests
+  [254] segment_reader_marks...
+  [254] ✓ segment_reader_marks
+  [255] page_body_staging_texts...
+  [255] ✓ page_body_staging_texts
+  [256] chunk_retirement_index...
+  [256] ✓ chunk_retirement_index
+  [257] pages_live_origin_key...
+  [257] ✓ pages_live_origin_key
+  [258] pages_links_extract_failure...
+  [258] ✓ pages_links_extract_failure
+  [259] ingest_log_marked_index...
+  [259] ✓ ingest_log_marked_index
+  [260] segmented_page_size_index...
+  [260] ✓ segmented_page_size_index
+  [261] persistence_request_transient_retries...
+  [261] ✓ persistence_request_transient_retries
+  [262] commit_notifier...
+  [262] ✓ commit_notifier
+  [263] try_jsonb_function...
+  [263] ✓ try_jsonb_function
+  [264] set_based_fact_insert_guards...
+  [264] ✓ set_based_fact_insert_guards
+  [265] derived_generations...
+  [265] ✓ derived_generations
+  [266] derived_generation_activations...
+  [266] ✓ derived_generation_activations
+  [267] pages_title_search_index...
+  [267] ✓ pages_title_search_index
+  [268] effect_claim_owner...
+  [268] ✓ effect_claim_owner
+  [269] links_supersedes_index...
+  [269] ✓ links_supersedes_index
+  [270] pages_source_created_index...
+  [270] ✓ pages_source_created_index
+  [271] facts_superseded_by_index...
+  [271] ✓ facts_superseded_by_index
+  [272] git_canonical_declared...
+  [272] ✓ git_canonical_declared
+  [273] segment_derivations...
+  [273] ✓ segment_derivations
+  [274] pages_withheld_source_path...
+  [274] ✓ pages_withheld_source_path
+  [275] rls_backfill_unguarded_tables...
+  [275] ✓ rls_backfill_unguarded_tables
+  [276] persistence_foreground_committed_index...
+  [276] ✓ persistence_foreground_committed_index
+  [277] function_search_path_pg_temp...
+  [277] ✓ function_search_path_pg_temp
+  [278] writer_fence_fail_closed...
+  [278] ✓ writer_fence_fail_closed
+  [279] outcome_markers_skip_purge_guard...
+  [279] ✓ outcome_markers_skip_purge_guard
+  [280] principal_private_pages...
+  [280] ✓ principal_private_pages
+  [281] derived_state_maintainers_fail_closed...
+  [281] ✓ derived_state_maintainers_fail_closed
+  [282] member_read_access...
+  [282] ✓ member_read_access
+  [283] folder_access_rules...
+  [283] ✓ folder_access_rules
+  [284] access_page_indexes...
+  [284] ✓ access_page_indexes
+  [285] slug_rename_history...
+  [285] ✓ slug_rename_history
+  [286] qm_actor_links...
+  [286] ✓ qm_actor_links
+  [287] multi_page_recovery_record...
+  [287] ✓ multi_page_recovery_record
+  [288] decide_proposals_claim_pair_index...
+  [288] ✓ decide_proposals_claim_pair_index
+  [289] page_change_reasons...
+  [289] ✓ page_change_reasons
+  [290] wake_subscriptions...
+  [290] ✓ wake_subscriptions
+  [291] persistence_request_replay_indexes...
+  [291] ✓ persistence_request_replay_indexes
+  [292] refresh_write_barrier...
+  [292] ✓ refresh_write_barrier
+  [293] qm_attest_sources...
+  [293] ✓ qm_attest_sources
+  [294] refresh_barrier_import_deferral...
+  [294] ✓ refresh_barrier_import_deferral
+  [295] refresh_retry_hint_history_index...
+  [295] ✓ refresh_retry_hint_history_index
+  [296] ingest_applied_captures...
+  [296] ✓ ingest_applied_captures
+  [297] chronicle_judge_window...
+  [297] ✓ chronicle_judge_window
+  [298] attest_read...
+  [298] ✓ attest_read
+  [299] access_member_sources...
+  [299] ✓ access_member_sources
+  [300] memory_proposals...
+  [300] ✓ memory_proposals
+  [301] member_email...
+  [301] ✓ member_email
+  [302] link_transitions_source...
+  [302] ✓ link_transitions_source
+  [303] access_page_rules...
+  [303] ✓ access_page_rules
+  [304] access_owner_origin...
+  [304] ✓ access_owner_origin
+  [305] access_lineage_designs...
+  [305] ✓ access_lineage_designs
+  [306] member_page_withdrawal_scope...
+  [306] ✓ member_page_withdrawal_scope
+  [307] page_label_guards...
+  [307] ✓ page_label_guards
+  [308] access_labelled_only...
+  [308] ✓ access_labelled_only
+  [309] requester_scope...
+  [309] ✓ requester_scope
+  [310] mcp_request_log_rollup...
+  [310] ✓ mcp_request_log_rollup
+  [311] concept_inputs_private...
+  [311] ✓ concept_inputs_private
+  [312] guest_notes...
+  [312] ✓ guest_notes
+  [313] wake_events...
+  [313] ✓ wake_events
+  [314] guest_notes_fail_closed...
+  [314] ✓ guest_notes_fail_closed
+  [315] facts_context_head_index...
+  [315] ✓ facts_context_head_index
+  [316] pages_source_type_index...
+  [316] ✓ pages_source_type_index
+  [317] pages_projection_waiting_index...
+  [317] ✓ pages_projection_waiting_index
+  [318] guard_ledgers_fail_closed...
+  [318] ✓ guard_ledgers_fail_closed
+  [319] principal_private_facts...
+  [319] ✓ principal_private_facts
+  [320] owner_only_lineage...
+  [320] ✓ owner_only_lineage
+  [321] unbacked_entity_keys_guards...
+  [321] ✓ unbacked_entity_keys_guards
+  [322] owner_only_marks...
+  [322] ✓ owner_only_marks
+  [323] token_read_shared...
+  [323] ✓ token_read_shared
+  [324] secret_store...
+  [324] ✓ secret_store
+  [325] entity_identity_reviews...
+  [325] ✓ entity_identity_reviews
+  [326] pages_title_lower_hash_index...
+  [326] ✓ pages_title_lower_hash_index
+  [327] access_handovers...
+  [327] ✓ access_handovers
+  [328] owner_only_reads_complete...
+  [328] ✓ owner_only_reads_complete
+  [329] serves_since_subsecond...
+  [329] ✓ serves_since_subsecond
+  [330] entity_identity_reviews_evidence...
+  [330] ✓ entity_identity_reviews_evidence
+  [331] access_read_log...
+  [331] ✓ access_read_log
+  [332] engine_writer_observations...
+  [332] ✓ engine_writer_observations
+  [333] hold_page_id...
+  [333] ✓ hold_page_id
+  [334] learning_items...
+  [334] ✓ learning_items
+  [335] pages_spelling_key_index...
+  [335] ✓ pages_spelling_key_index
+  [336] files_follow_page_slug...
+  [336] ✓ files_follow_page_slug
+  [337] write_gate_hold_rechecks...
+  [337] ✓ write_gate_hold_rechecks
+  [338] oauth_refresh_rotations...
+  [338] ✓ oauth_refresh_rotations
+  [339] facts_valid_from_nullable...
+  [339] ✓ facts_valid_from_nullable
+  [340] engine_writer_observations_write_protocol...
+  [340] ✓ engine_writer_observations_write_protocol
+  [341] atom_scan_input_digest...
+  [341] ✓ atom_scan_input_digest
+  [342] content_author_attribution...
+  [342] ✓ content_author_attribution
+  [343] content_author_backfill...
+  [343] ✓ content_author_backfill
+  [344] persistence_request_window_indexes...
+  [344] ✓ persistence_request_window_indexes
+  [345] managed_read_indexes...
+  [345] ✓ managed_read_indexes
+  [346] model_batches...
+  [346] ✓ model_batches
+  [347] people_candidates...
+  [347] ✓ people_candidates
+  [348] backfill_needs_rederive_source_id...
+  [348] ✓ backfill_needs_rederive_source_id
+  [349] index_unfinished_persistence_effects...
+  [349] ✓ index_unfinished_persistence_effects
+  [350] scope_page_withdrawal_guards...
+  [350] ✓ scope_page_withdrawal_guards
+  Schema version 219 → 350 (131 migration(s) pending)
+  [220] persistence_request_preparation_attempts...
+  [220] ✓ persistence_request_preparation_attempts
+  [221] chunk_embedding_pending_since...
+  [221] ✓ chunk_embedding_pending_since
+  [222] persistence_consumers...
+  building persistence_requests_committed_watermark on ~0 rows, then analyzing persistence_requests
+  [222] ✓ persistence_consumers
+  [223] persistence_serve_loop_indexes...
+  [223] ✓ persistence_serve_loop_indexes
+  [224] page_retrievals...
+  [224] ✓ page_retrievals
+  [225] drop_duplicate_embedding_null_index...
+  [225] ✓ drop_duplicate_embedding_null_index
+  [226] trust_tiers...
+  [226] ✓ trust_tiers
+  [227] write_gate...
+  [227] ✓ write_gate
+  [228] memory_purge...
+  [228] ✓ memory_purge
+  [229] trust_allow_rules...
+  [229] ✓ trust_allow_rules
+  [230] trust_generation...
+  [230] ✓ trust_generation
+  [231] fact_purge_lookup_indexes...
+  [231] ✓ fact_purge_lookup_indexes
+  [232] fts_cjk_boundary...
+  fts_cjk_boundary: keyword index splits CJK/Latin boundaries; rebuilt 0 page(s) and 0 chunk(s) with CJK text (#6370)
+  [232] ✓ fts_cjk_boundary
+  [233] oauth_client_registered_via...
+  [233] ✓ oauth_client_registered_via
+  [234] persistence_git_durability...
+  [234] ✓ persistence_git_durability
+  [235] pinned_questions...
+  [235] ✓ pinned_questions
+  [236] open_loops_counterparty_source...
+  [236] ✓ open_loops_counterparty_source
+  [237] facts_question_recall_indexes...
+  [237] ✓ facts_question_recall_indexes
+  [238] persistence_client_request_id...
+  [238] ✓ persistence_client_request_id
+  [239] extract_rollup_halt_reasons...
+  [239] ✓ extract_rollup_halt_reasons
+  [240] pages_name_lookup_indexes...
+  [240] ✓ pages_name_lookup_indexes
+  [241] persistence_request_slug_intent_index...
+  [241] ✓ persistence_request_slug_intent_index
+  [242] extract_atoms_partial_input...
+  [242] ✓ extract_atoms_partial_input
+  [243] persistence_consumer_process_start...
+  [243] ✓ persistence_consumer_process_start
+  [244] chunk_projected_spans...
+  [244] ✓ chunk_projected_spans
+  [245] page_search_vector_bounded_timeline...
+  page_search_vector_bounded_timeline: page keyword vectors index the first 65536 timeline characters; rebuilt 0 page(s) with longer timelines
+  [245] ✓ page_search_vector_bounded_timeline
+  [246] page_embedding_budget...
+  [246] ✓ page_embedding_budget
+  [247] page_extraction_state...
+  [247] ✓ page_extraction_state
+  [248] segmented_page_storage...
+  [248] ✓ segmented_page_storage
+  [249] belief_ledger...
+  [249] ✓ belief_ledger
+  [250] persistence_request_id_index...
+  [250] ✓ persistence_request_id_index
+  [251] take_horizons...
+  [251] ✓ take_horizons
+  [252] segmented_chunk_gc_index...
+  [252] ✓ segmented_chunk_gc_index
+  [253] page_view_digests...
+  [253] ✓ page_view_digests
+  [254] segment_reader_marks...
+  [254] ✓ segment_reader_marks
+  [255] page_body_staging_texts...
+  [255] ✓ page_body_staging_texts
+  [256] chunk_retirement_index...
+  [256] ✓ chunk_retirement_index
+  [257] pages_live_origin_key...
+  [257] ✓ pages_live_origin_key
+  [258] pages_links_extract_failure...
+  [258] ✓ pages_links_extract_failure
+  [259] ingest_log_marked_index...
+  [259] ✓ ingest_log_marked_index
+  [260] segmented_page_size_index...
+  [260] ✓ segmented_page_size_index
+  [261] persistence_request_transient_retries...
+  [261] ✓ persistence_request_transient_retries
+  [262] commit_notifier...
+  [262] ✓ commit_notifier
+  [263] try_jsonb_function...
+  [263] ✓ try_jsonb_function
+  [264] set_based_fact_insert_guards...
+  [264] ✓ set_based_fact_insert_guards
+  [265] derived_generations...
+  [265] ✓ derived_generations
+  [266] derived_generation_activations...
+  [266] ✓ derived_generation_activations
+  [267] pages_title_search_index...
+  [267] ✓ pages_title_search_index
+  [268] effect_claim_owner...
+  [268] ✓ effect_claim_owner
+  [269] links_supersedes_index...
+  [269] ✓ links_supersedes_index
+  [270] pages_source_created_index...
+  [270] ✓ pages_source_created_index
+  [271] facts_superseded_by_index...
+  [271] ✓ facts_superseded_by_index
+  [272] git_canonical_declared...
+  [272] ✓ git_canonical_declared
+  [273] segment_derivations...
+  [273] ✓ segment_derivations
+  [274] pages_withheld_source_path...
+  [274] ✓ pages_withheld_source_path
+  [275] rls_backfill_unguarded_tables...
+  [275] ✓ rls_backfill_unguarded_tables
+  [276] persistence_foreground_committed_index...
+  [276] ✓ persistence_foreground_committed_index
+  [277] function_search_path_pg_temp...
+  [277] ✓ function_search_path_pg_temp
+  [278] writer_fence_fail_closed...
+  [278] ✓ writer_fence_fail_closed
+  [279] outcome_markers_skip_purge_guard...
+  [279] ✓ outcome_markers_skip_purge_guard
+  [280] principal_private_pages...
+  [280] ✓ principal_private_pages
+  [281] derived_state_maintainers_fail_closed...
+  [281] ✓ derived_state_maintainers_fail_closed
+  [282] member_read_access...
+  [282] ✓ member_read_access
+  [283] folder_access_rules...
+  [283] ✓ folder_access_rules
+  [284] access_page_indexes...
+  [284] ✓ access_page_indexes
+  [285] slug_rename_history...
+  [285] ✓ slug_rename_history
+  [286] qm_actor_links...
+  [286] ✓ qm_actor_links
+  [287] multi_page_recovery_record...
+  [287] ✓ multi_page_recovery_record
+  [288] decide_proposals_claim_pair_index...
+  [288] ✓ decide_proposals_claim_pair_index
+  [289] page_change_reasons...
+  [289] ✓ page_change_reasons
+  [290] wake_subscriptions...
+  [290] ✓ wake_subscriptions
+  [291] persistence_request_replay_indexes...
+  [291] ✓ persistence_request_replay_indexes
+  [292] refresh_write_barrier...
+  [292] ✓ refresh_write_barrier
+  [293] qm_attest_sources...
+  [293] ✓ qm_attest_sources
+  [294] refresh_barrier_import_deferral...
+  [294] ✓ refresh_barrier_import_deferral
+  [295] refresh_retry_hint_history_index...
+  [295] ✓ refresh_retry_hint_history_index
+  [296] ingest_applied_captures...
+  [296] ✓ ingest_applied_captures
+  [297] chronicle_judge_window...
+  [297] ✓ chronicle_judge_window
+  [298] attest_read...
+  [298] ✓ attest_read
+  [299] access_member_sources...
+  [299] ✓ access_member_sources
+  [300] memory_proposals...
+  [300] ✓ memory_proposals
+  [301] member_email...
+  [301] ✓ member_email
+  [302] link_transitions_source...
+  [302] ✓ link_transitions_source
+  [303] access_page_rules...
+  [303] ✓ access_page_rules
+  [304] access_owner_origin...
+  [304] ✓ access_owner_origin
+  [305] access_lineage_designs...
+  [305] ✓ access_lineage_designs
+  [306] member_page_withdrawal_scope...
+  [306] ✓ member_page_withdrawal_scope
+  [307] page_label_guards...
+  [307] ✓ page_label_guards
+  [308] access_labelled_only...
+  [308] ✓ access_labelled_only
+  [309] requester_scope...
+  [309] ✓ requester_scope
+  [310] mcp_request_log_rollup...
+  [310] ✓ mcp_request_log_rollup
+  [311] concept_inputs_private...
+  [311] ✓ concept_inputs_private
+  [312] guest_notes...
+  [312] ✓ guest_notes
+  [313] wake_events...
+  [313] ✓ wake_events
+  [314] guest_notes_fail_closed...
+  [314] ✓ guest_notes_fail_closed
+  [315] facts_context_head_index...
+  [315] ✓ facts_context_head_index
+  [316] pages_source_type_index...
+  [316] ✓ pages_source_type_index
+  [317] pages_projection_waiting_index...
+  [317] ✓ pages_projection_waiting_index
+  [318] guard_ledgers_fail_closed...
+  [318] ✓ guard_ledgers_fail_closed
+  [319] principal_private_facts...
+  [319] ✓ principal_private_facts
+  [320] owner_only_lineage...
+  [320] ✓ owner_only_lineage
+  [321] unbacked_entity_keys_guards...
+  [321] ✓ unbacked_entity_keys_guards
+  [322] owner_only_marks...
+  [322] ✓ owner_only_marks
+  [323] token_read_shared...
+  [323] ✓ token_read_shared
+  [324] secret_store...
+  [324] ✓ secret_store
+  [325] entity_identity_reviews...
+  [325] ✓ entity_identity_reviews
+  [326] pages_title_lower_hash_index...
+  [326] ✓ pages_title_lower_hash_index
+  [327] access_handovers...
+  [327] ✓ access_handovers
+  [328] owner_only_reads_complete...
+  [328] ✓ owner_only_reads_complete
+  [329] serves_since_subsecond...
+  [329] ✓ serves_since_subsecond
+  [330] entity_identity_reviews_evidence...
+  [330] ✓ entity_identity_reviews_evidence
+  [331] access_read_log...
+  [331] ✓ access_read_log
+  [332] engine_writer_observations...
+  [332] ✓ engine_writer_observations
+  [333] hold_page_id...
+  [333] ✓ hold_page_id
+  [334] learning_items...
+  [334] ✓ learning_items
+  [335] pages_spelling_key_index...
+  [335] ✓ pages_spelling_key_index
+  [336] files_follow_page_slug...
+  [336] ✓ files_follow_page_slug
+  [337] write_gate_hold_rechecks...
+  [337] ✓ write_gate_hold_rechecks
+  [338] oauth_refresh_rotations...
+  [338] ✓ oauth_refresh_rotations
+  [339] facts_valid_from_nullable...
+  [339] ✓ facts_valid_from_nullable
+  [340] engine_writer_observations_write_protocol...
+  [340] ✓ engine_writer_observations_write_protocol
+  [341] atom_scan_input_digest...
+  [341] ✓ atom_scan_input_digest
+  [342] content_author_attribution...
+  [342] ✓ content_author_attribution
+  [343] content_author_backfill...
+  [343] ✓ content_author_backfill
+  [344] persistence_request_window_indexes...
+  [344] ✓ persistence_request_window_indexes
+  [345] managed_read_indexes...
+  [345] ✓ managed_read_indexes
+  [346] model_batches...
+  [346] ✓ model_batches
+  [347] people_candidates...
+  [347] ✓ people_candidates
+  [348] backfill_needs_rederive_source_id...
+  [348] ✓ backfill_needs_rederive_source_id
+  [349] index_unfinished_persistence_effects...
+  [349] ✓ index_unfinished_persistence_effects
+  [350] scope_page_withdrawal_guards...
+  [350] ✓ scope_page_withdrawal_guards
+(pass) embeddings doctor check: pending age on a real brain [pglite] > the migration backfills chunks already missing a vector to created_at once, and doctor labels that age [486.34ms]
+(pass) embeddings doctor check: pending age on a real brain [pglite] > a column rebuild stamps every chunk it emptied, keeping an older pending stamp [140.15ms]
+
+test/embedding-bare-model-label-8533.test.ts:
+  Setting up brain schema (v350)...
+(pass) #8533 a bare model label keeps its vector (pglite) > projection rebuild preserving embeddings keeps a chunk labelled openai:text-embedding-3-large [1686.41ms]
+  Setting up brain schema (v350)...
+(pass) #8533 a bare model label keeps its vector (pglite) > stale-signature invalidation keeps a chunk labelled openai:text-embedding-3-large [1562.45ms]
+  Setting up brain schema (v350)...
+(pass) #8533 a bare model label keeps its vector (pglite) > projection rebuild preserving embeddings keeps a chunk labelled text-embedding-3-large [1633.39ms]
+  Setting up brain schema (v350)...
+(pass) #8533 a bare model label keeps its vector (pglite) > stale-signature invalidation keeps a chunk labelled text-embedding-3-large [1473.19ms]
+  Setting up brain schema (v350)...
+(pass) #8533 a bare model label keeps its vector (pglite) > a bare label whose vector width differs from the target dimensions is still invalidated [1507.08ms]
+  Setting up brain schema (v350)...
+(pass) #8533 a bare model label keeps its vector (pglite) > an explicit different provider prefix is still invalidated by the stale-signature check [1495.22ms]
+  Setting up brain schema (v350)...
+(pass) #8533 a bare model label keeps its vector (pglite) > an explicit different provider prefix is still invalidated by a projection rebuild [1590.71ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #8533 a bare model label keeps its vector (postgres) > projection rebuild preserving embeddings keeps a chunk labelled openai:text-embedding-3-large [1241.12ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #8533 a bare model label keeps its vector (postgres) > stale-signature invalidation keeps a chunk labelled openai:text-embedding-3-large [1141.98ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #8533 a bare model label keeps its vector (postgres) > projection rebuild preserving embeddings keeps a chunk labelled text-embedding-3-large [1174.98ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #8533 a bare model label keeps its vector (postgres) > stale-signature invalidation keeps a chunk labelled text-embedding-3-large [1049.28ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #8533 a bare model label keeps its vector (postgres) > a bare label whose vector width differs from the target dimensions is still invalidated [1055.74ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #8533 a bare model label keeps its vector (postgres) > an explicit different provider prefix is still invalidated by the stale-signature check [1100.24ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #8533 a bare model label keeps its vector (postgres) > an explicit different provider prefix is still invalidated by a projection rebuild [1077.42ms]
+
+test/doctor-content-drift-sweep.test.ts:
+  Setting up brain schema (v350)...
+(pass) content_drift_sweep doctor check > ok before any sweep, warn while the latest batch failed, ok after a pass completes [60.72ms]
+
+test/embedding-signature-stale.test.ts:
+  Setting up brain schema (v350)...
+(pass) embedding_signature stale semantics > preserves only proven current chunks (guarded=false, null=false) (#5051) [127.75ms]
+(pass) embedding_signature stale semantics > preserves only proven current chunks (guarded=false, null=true) (#5051) [80.09ms]
+(pass) embedding_signature stale semantics > preserves only proven current chunks (guarded=true, null=false) (#5051) [82.50ms]
+(pass) embedding_signature stale semantics > preserves only proven current chunks (guarded=true, null=true) (#5051) [82.53ms]
+(pass) embedding_signature stale semantics > matching model and text cannot preserve vectors of the wrong width (#5051) [74.60ms]
+(pass) embedding_signature stale semantics > interrupted-drain completion stamps require a current text projection [72.83ms]
+(pass) embedding_signature stale semantics > completion stamps require matching vector width (#5051) [58.05ms]
+(pass) embedding_signature stale semantics > unparseable signatures never claim provenance or preserve unknown widths (#5051) [71.68ms]
+(pass) embedding_signature stale semantics > R-4 GRANDFATHER: NULL signature is never stale [60.03ms]
+(pass) embedding_signature stale semantics > signature MISMATCH (model swap) is counted as stale [60.75ms]
+(pass) embedding_signature stale semantics > MATCHING signature is not stale [59.64ms]
+(pass) embedding_signature stale semantics > invalidateStaleSignatureEmbeddings NULLs only mismatched; grandfathered + matching untouched [77.07ms]
+(pass) embedding_signature stale semantics > invalidate is sourceId-scoped [69.12ms]
+(pass) embedding_signature stale semantics > setPageEmbeddingSignature stamps the page [44.94ms]
+(pass) windowed stale-signature invalidation (#7148) > every page window gives the one-statement result (null=false, source=all) [1676.57ms]
+(pass) windowed stale-signature invalidation (#7148) > every page window gives the one-statement result (null=false, source=default) [1600.79ms]
+(pass) windowed stale-signature invalidation (#7148) > every page window gives the one-statement result (null=true, source=all) [1729.61ms]
+(pass) windowed stale-signature invalidation (#7148) > every page window gives the one-statement result (null=true, source=default) [1667.21ms]
+(pass) windowed stale-signature invalidation (#7148) > rejects a page window below one [46.22ms]
+(pass) windowed stale-signature invalidation (#7148) > hasSignatureDrift answers what the two-count pre-checks answered [553.30ms]
+
+test/operations-embedding-column.test.ts:
+(pass) query op — embedding_column param (D15) > declares embedding_column in params allowlist [0.11ms]
+(pass) query op — embedding_column param (D15) > description names registry + override semantics [0.14ms]
+(pass) query op — embedding_column param (D15) > embedding_column is NOT required (per-call override is optional) [0.03ms]
+(pass) search op — does NOT declare embedding_column (CDX-9) > does NOT include embedding_column in params (search is keyword-only) [0.03ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [10.71ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.40ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.35ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [828.57ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.10ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.05ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.11ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: upsertChronicleRow [1.60ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [0.74ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.42ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.68ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.41ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [0.78ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.45ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.68ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [4.87ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [3.66ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.80ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [5.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [0.95ms]
+
+test/embed-stale.test.ts:
+  Setting up brain schema (v350)...
+(pass) embedStaleForSource > empty stale set returns done:true with zero embedded [86.22ms]
+(pass) embedStaleForSource > embeds every stale chunk across multiple pages in one call [253.97ms]
+(pass) embedStaleForSource > respects batchSize for cursor pagination [160.31ms]
+(pass) embedStaleForSource > IRON-RULE: aborted mid-flight → aborted:true, partial progress preserved [140.31ms]
+(pass) embedStaleForSource > IRON-RULE: kill + resume — second call picks up via embedding-IS-NULL predicate [157.71ms]
+
+  [embed-stale] error on default/bad: intentional embed failure
+(pass) embedStaleForSource > per-page embedFn throw is logged but does NOT propagate [132.94ms]
+(pass) embedStaleForSource > source-scoped: does not touch other sources [124.23ms]
+(pass) embedStaleForSource > preserves modality and code-symbol metadata across the merge round-trip [106.16ms]
+(pass) contextual-retrieval wrapping on re-embed (#3507) > title-mode page: stale re-embed sends title-wrapped texts; fenced_code stays raw [105.69ms]
+(pass) contextual-retrieval wrapping on re-embed (#3507) > per_chunk_synopsis page: re-embed applies the title-tier wrapper and restamps honestly [105.85ms]
+(pass) contextual-retrieval wrapping on re-embed (#3507) > unstamped page (NULL mode) embeds raw chunk_text — convention preserved [101.08ms]
+
+  [embed-stale] embedded chunk(s) drifted from signature fixture-provider:embedding-v1:1280 but the embedder probe failed — SKIPPING invalidation (existing vectors preserved). Check embedding provider config/credentials.
+(pass) signature invalidation is probe-gated (#4283) > IRON-RULE: broken embedder + drifted signature → nothing is NULLed, run degrades to NULL-only [119.61ms]
+
+  [embed-stale] embedded chunk(s) drifted from signature fixture-provider:embedding-v1:1280 but the embedder probe failed — SKIPPING invalidation (existing vectors preserved). Check embedding provider config/credentials.
+(pass) signature invalidation is probe-gated (#4283) > wrong-dims probe result (signature lies about the vectors) also skips invalidation [87.05ms]
+(pass) signature invalidation is probe-gated (#4283) > working embedder → probe fires once, drifted chunks are invalidated, re-embedded, and counted [115.80ms]
+(pass) signature invalidation is probe-gated (#4283) > a drift pre-check that cannot count still invalidates (#7148) [118.72ms]
+(pass) signature invalidation is probe-gated (#4283) > no signature drift → no probe call (no embed spend on the common path) [103.00ms]
+(pass) content-drift staleness via embedded_text_hash (#4246) > upsert stamps md5(chunk_text) when an embedding lands; NULL when text changes without one [60.60ms]
+(pass) content-drift staleness via embedded_text_hash (#4246) > IRON-RULE: a drifted chunk is re-embedded from its CURRENT text; coverage stops lying [105.81ms]
+(pass) content-drift staleness via embedded_text_hash (#4246) > NULL hash (pre-v133 rows) is grandfathered — no upgrade re-embed spike [71.23ms]
+(pass) content-drift staleness via embedded_text_hash (#4246) > embed_skip pages are never invalidated (nothing would re-embed them) [71.75ms]
+(pass) content-drift staleness via embedded_text_hash (#4246) > source-scoped: drift in another source is untouched [73.99ms]
+(pass) embedStalePages (#4216 phase-end closure) > embeds ONLY the listed pages, stamps signature on full re-embeds, leaves the backlog alone [114.80ms]
+(pass) signature stamp for a page split across a cursor batch (#4825) > page straddling the batch boundary is stamped once its last chunk lands [160.71ms]
+(pass) provenance stamp resolves the active embedding column once per drain > the config lookups the signature ADDS do not grow with the page count [583.23ms]
+
+test/content-drift-sweep.test.ts:
+  Setting up brain schema (v350)...
+(pass) invalidateContentDriftBatch > examines at most limit rows past the cursor and keeps the eligibility rules [235.93ms]
+(pass) runContentDriftSweep > a stopped pass keeps its cursor and the next run finishes it [175.80ms]
+(pass) runContentDriftSweep > a completed multi-batch pass waits out the interval; 0 hours repeats it [138.60ms]
+(pass) runContentDriftSweep > a pass that fits in one batch runs on every call [101.24ms]
+(pass) runContentDriftSweep > source scopes keep separate cursors and touch only their source [101.76ms]
+(pass) runContentDriftSweep > a failed batch is reported and recorded, and the cursor stays before it [141.33ms]
+(pass) runContentDriftSweep > a lost lease propagates and leaves the batch uncommitted [71.54ms]
+(pass) runContentDriftSweep > embedStaleForSource reports the sweep and re-embeds what it invalidated [121.59ms]
+
+test/engine-parity/raw-sql.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: raw_sql > executeRaw binds parameters, returns typed rows and sees the typed writes [215.02ms]
+(pass) engine parity: raw_sql > executeRawDirect answers like executeRaw and joins an open transaction [99.47ms]
+(pass) engine parity: raw_sql > runMigration runs every statement of a multi-statement script [84.29ms]
+(pass) engine parity: raw_sql > keywordBoundedRead runs the read and returns its value; a throw propagates and the engine stays usable [96.23ms]
+[gbrain] entity lookup read failed (reported as degraded): provider_error
+(pass) engine parity: raw_sql > entity: a failed page lookup read is marked degraded, never found:false alone (Rust: typed raw_sql refusal) [190.19ms]
+[addLinksBatch] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTakesBatch] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTimelineEntriesBatch] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[updateTakeEmbeddings] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[upsertChunks] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+(pass) engine parity: raw_sql (Postgres read routes) > no write member runs on a read route, and every read route refuses a write statement [77.38ms]
+[pglite arm] test/engine-parity/raw-sql.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/raw-sql.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/raw-sql.test.ts: 0 equal to PGLite, 5 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/chunks.test.ts:
+  Setting up brain schema (v350)...
+[addLinksBatch] connection blip, retrying (attempt 2/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTakesBatch] connection blip, retrying (attempt 2/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTimelineEntriesBatch] connection blip, retrying (attempt 2/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[updateTakeEmbeddings] connection blip, retrying (attempt 2/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[upsertChunks] connection blip, retrying (attempt 2/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: chunks > upsertChunks stores chunks that getChunks serves only once the projection is sealed [249.43ms]
+(pass) engine parity: chunks > sealChunks replaces and seals chunks at the current revision; it refuses a stale revision, a deleted page and an unknown page [206.37ms]
+(pass) engine parity: chunks > sealChunks rolls back as one unit: a chunk write that fails after the old chunks were deleted leaves the old sealed set searchable [181.98ms]
+[addLinksBatch] connection blip, retrying (attempt 3/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTakesBatch] connection blip, retrying (attempt 3/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[updateTakeEmbeddings] connection blip, retrying (attempt 3/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+(pass) engine parity: chunks > upsertChunks replaces a page chunk set: edited text, new indexes, dropped tail [142.02ms]
+(pass) engine parity: chunks > upsertChunks keeps the id and vector of an embedded chunk that a new chunk above it shifts down [149.66ms]
+(pass) engine parity: chunks > getChunks includeEmbedding returns stored vectors; getChunksWithEmbeddings reads the full rows [134.87ms]
+(pass) engine parity: chunks > getChunkPage pages by chunk_index range and reports total and max index [131.77ms]
+[addTimelineEntriesBatch] connection blip, retrying (attempt 3/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+(pass) engine parity: chunks > getChunkWindows reads requested chunk ranges for authorized sealed pages only [168.37ms]
+(pass) engine parity: chunks > countStaleChunks, sumStaleChunkChars and listStaleChunks agree on which chunks lack a vector [204.22ms]
+(pass) engine parity: chunks > setPageEmbeddingSignature drives signature-aware stale counts and invalidateStaleSignatureEmbeddings [261.67ms]
+[upsertChunks] connection blip, retrying (attempt 3/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+(pass) engine parity: chunks > turning a page from a contextual retrieval tier back to none drops its vectors and signature [287.57ms]
+(pass) engine parity: chunks > invalidateContentDriftEmbeddings leaves vectors whose text still matches their embed-time hash [155.92ms]
+(pass) engine parity: chunks > countChunklessPagesWithContent and listChunklessPagesWithContent find pages that were never chunked [175.50ms]
+(pass) engine parity: chunks > readEmbeddingStateCounts and listEmbeddingStateRows classify every chunk and chunkless page [304.04ms]
+(pass) engine parity: chunks > deleteChunks removes every chunk of one page and leaves the others [147.04ms]
+(pass) engine parity: chunks > the same slug in two sources keeps separate chunk sets under sourceId scoping [180.80ms]
+[pglite arm] test/engine-parity/chunks.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/chunks.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/chunks.test.ts: 15 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/e2e/content-drift-sweep-postgres.test.ts:
+  Schema forward-reference gap detected, applying bootstrap
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #7117 content-drift sweep under statement_timeout (Postgres) > a cancelled drift pass keeps the batches before the cancel [1837.97ms]
+(pass) #7117 content-drift sweep under statement_timeout (Postgres) > the sweep reports the cancel, keeps its cursor, and the next run completes the pass [1825.02ms]
+
+test/e2e/migrate-embeddings-postgres.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) embedding migration (live Postgres + pgvector) > #3391 predicates behave identically to PGLite (engine parity) [74.54ms]
+(pass) embedding migration (live Postgres + pgvector) > full migration with a dimension change on real pgvector [187.46ms]
+(pass) embedding migration (live Postgres + pgvector) > #5334: smoke samples are distinct pages with a bounded title-prefixed query [80.20ms]
+
+test/e2e/stale-signature-invalidation-postgres.test.ts:
+(pass) #7148 stale-signature invalidation under statement_timeout (Postgres) > a full-corpus model swap is invalidated window by window inside the timeout [7832.59ms]
+(pass) #7148 stale-signature invalidation under statement_timeout (Postgres) > a window that still outruns the timeout rolls every window back [3321.09ms]
+
+3 tests skipped:
+(skip) vectors and embeddings (rust) > embedding reads: stored vectors and chunks with embeddings
+(skip) vectors and embeddings (rust) > stale chunks, signatures and invalidation
+(skip) vectors and embeddings (rust) > embedding state counts and rows
+
+
+1 tests failed:
+(fail) embeddings doctor check: backlog age > a keyless brain is info even with an old backlog [0.32ms]
+
+ 215 pass
+ 3 skip
+ 1 fail
+ 2121 expect() calls
+Ran 219 tests across 16 files. [84.95s]
+=== process: test/embed.serial.test.ts (serial, own process)
+bun test v1.4.5 (a7733435c)
+
+test/embed.serial.test.ts:
+[embed.pages] start
+[embed.pages] 10/20 (50%)
+[embed.pages] 20/20 (100%)
+Embedded 20 chunks across 20 pages
+[embed.pages] 20/20 (100%) done
+(pass) runEmbed --all (parallel) > runs embedBatch calls concurrently across pages [233.05ms]
+[embed] GBRAIN_EMBED_CONCURRENCY=10 is above the connection pool (3); using 3 workers. Raise GBRAIN_POOL_SIZE or lower GBRAIN_EMBED_CONCURRENCY to match.
+[embed.pages] start
+[embed.pages] 10/20 (50%)
+[embed.pages] 20/20 (100%)
+Embedded 20 chunks across 20 pages
+[embed.pages] 20/20 (100%) done
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 20 chunks across 20 pages
+(pass) runEmbed --all (parallel) > #5183: on Postgres neither embed loop runs more workers than the client pool [516.28ms]
+[embed.pages] start
+[embed.pages] 2/2 (100%)
+Embedded 2 chunks across 2 pages
+[embed.pages] 2/2 (100%) done
+(pass) runEmbed --all (parallel) > v0.41.31: stamps embedding_signature after embedding each page (--all) [31.66ms]
+Embedded 0 chunks across 10 pages
+(pass) runEmbed --all (parallel) > #1737 --all: pre-aborted signal embeds nothing (no embedBatch call) [0.62ms]
+(pass) runEmbed --all (parallel) > #1737 --stale: pre-aborted signal breaks the loop before listStaleChunks [0.34ms]
+(pass) runEmbed --all (parallel) > #1737 review catch: signal aborted during chunkless-page healing stops before invalidateStaleSignatureEmbeddings [0.97ms]
+(pass) runEmbed --all (parallel) > #4599 --stale: cleanup aborts an in-flight single-flight heartbeat refresh [26.10ms]
+[embed.pages] start
+[embed.pages] 5/5 (100%)
+Embedded 5 chunks across 5 pages
+[embed.pages] 5/5 (100%) done
+(pass) runEmbed --all (parallel) > respects GBRAIN_EMBED_CONCURRENCY=1 (serial) [160.14ms]
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+[embed.pages] start
+[embed.pages] 1/1 (100%)
+Embedded 1 chunks across 1 pages
+[embed.pages] 1/1 (100%) done
+(pass) runEmbed --all (parallel) > skips pages whose chunks are all already embedded when --stale [31.83ms]
+[dry-run] Would embed 6 stale chunks
+(pass) runEmbedCore --dry-run never calls the embedding model > dry-run --all with stale chunks: no embedBatch calls, accurate would_embed [0.64ms]
+[dry-run] Would embed 3 stale chunks
+(pass) runEmbedCore --dry-run never calls the embedding model > dry-run --stale emits no page progress, since it processes no pages [0.39ms]
+[dry-run] Would embed 3 stale chunks
+(pass) runEmbedCore --dry-run never calls the embedding model > dry-run --stale correctly identifies stale chunks (SQL-side path) [0.27ms]
+(pass) runEmbedCore --dry-run never calls the embedding model > dry-run --slugs on a single page counts stale chunks, no API calls [0.84ms]
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 3 chunks across 2 pages
+(pass) runEmbedCore --dry-run never calls the embedding model > non-dry-run path reports accurate embedded count (regression guard) [31.66ms]
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 0 chunks (0 stale found)
+(pass) runEmbedCore --stale egress fix (SQL-side filter) > zero stale chunks: countStaleChunks short-circuits, listPages never called [0.77ms]
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 3 chunks across 2 pages
+(pass) runEmbedCore --stale egress fix (SQL-side filter) > N stale chunks across M pages: only stale slugs re-fetched, exact stale set embedded, non-stale chunks preserved [32.26ms]
+[dry-run] Would embed 2 stale chunks
+(pass) runEmbedCore --stale egress fix (SQL-side filter) > --stale dry-run: counts stale via countStaleChunks (no listStaleChunks call), no embedBatch or upsertChunks [0.27ms]
+Embedded 2 chunks across 2 pages
+(pass) runEmbedCore --stale egress fix (SQL-side filter) > --all (non-stale) path is byte-identical: walks listPages and embeds every chunk [31.15ms]
+  [embed-retry] attempt 1/5, waiting 985ms...
+(pass) embedBatchWithBackoff (D2/D4/D4a/D8) > case 1: parses "try again in 248ms" form and retries [988.99ms]
+  [embed-retry] attempt 1/5, waiting 876ms...
+(pass) embedBatchWithBackoff (D2/D4/D4a/D8) > case 2: parses "try again in 1.5s" form and retries [878.24ms]
+(pass) embedBatchWithBackoff (D2/D4/D4a/D8) > case 3: unparseable rate-limit message uses RATE_LIMIT_FALLBACK_MS [0.30ms]
+(pass) embedBatchWithBackoff (D2/D4/D4a/D8) > case 4: non-retriable error rethrows immediately without retry [0.72ms]
+  [embed-retry] attempt 1/5, waiting 917ms...
+(pass) embedBatchWithBackoff (D2/D4/D4a/D8) > case 4b: 502 Bad Gateway retries then succeeds (#3966) [919.10ms]
+(pass) embedBatchWithBackoff (D2/D4/D4a/D8) > case 5: jitter range — same parsed delay produces non-identical sleeps across runs [0.51ms]
+  [embed-retry] attempt 1/5, waiting 6829ms...
+(pass) embedBatchWithBackoff (D2/D4/D4a/D8) > case 6: wall-clock budget mid-batch wakes the retry sleep and cancels mid-fetch [50.58ms]
+  [embed-retry] attempt 1/5, waiting 1107ms...
+(pass) embedBatchWithBackoff (D2/D4/D4a/D8) > case 7: AITransientError-shaped wrap with 429 cause triggers retry; 500 cause does not [1109.90ms]
+(pass) embedBatchWithBackoff (D2/D4/D4a/D8) > case 8: wrapper passes maxRetries:0 through to embedBatch (no SDK retry stack) [0.40ms]
+(pass) #3374 — transient network retry branch > classifier: structured codes, TimeoutError name, message fallback [0.53ms]
+(pass) #3374 — transient network retry branch > backoff: plain bounded exponential with jitter, capped [0.30ms]
+  [embed-retry] attempt 1/5, waiting 1174ms...
+(pass) #3374 — transient network retry branch > conn-reset retries then succeeds (no retry-after to parse) [1176.24ms]
+  [embed-retry] attempt 1/5, waiting 853ms...
+(pass) #3374 — transient network retry branch > Bun DNS ETIMEOUT retries then succeeds [855.26ms]
+  [embed-retry] attempt 1/5, waiting 873ms...
+(pass) #3374 — transient network retry branch > caller-initiated abort during the transient sleep bubbles out (never retried) [50.57ms]
+[gbrain] content-sanity: DB config lift failed (null is not an object (evaluating 'keys.sort')); falling back to file/env
+  [embed-retry] attempt 1/5, waiting 1028ms...
+(pass) #3374 — transient network retry branch > import-file path (#3374): a one-off conn reset no longer aborts the import [1046.71ms]
+  [embed] content-drift sweep (source:media-corpus) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 0 chunks (0 stale found)
+(pass) runEmbed CLI flag wiring (--stale --source) > --source <id> on CLI threads sourceId into countStaleChunks [2.00ms]
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 0 chunks (0 stale found)
+(pass) runEmbed CLI flag wiring (--stale --source) > --stale without --source passes undefined opts (back-compat fast path) [0.69ms]
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 0 chunks across 0 pages
+(pass) embedAllStale wall-clock budget end-to-end (D3 + D3a) > GBRAIN_EMBED_TIME_BUDGET_MS=N cuts the outer loop short on stuck workers [1.07ms]
+  [embed] content-drift sweep (source:default) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+
+  [embed] wall-clock budget (100ms) exceeded; exiting cleanly. Re-run picks up via partial index.
+Embedded 2 chunks across 2 pages
+(pass) embed --stale time-budget stop is loud (large-brain ceiling) > the result names the stop, the remaining stale chunks and the resume command [163.08ms]
+[consent] embed: no cost estimate, so the default $5.00 cap applies. Set your own with --max-usd <usd>.
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+[embed.pages] start
+
+  [embed] wall-clock budget (100ms) exceeded; exiting cleanly. Re-run picks up via partial index.
+[embed.pages] 2/10 (20%) done
+(pass) embed --stale time-budget stop is loud (large-brain ceiling) > the CLI prints the verdict on stdout and exits with the budget-stop status [166.96ms]
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 0 chunks (0 stale found)
+(pass) embed --stale time-budget stop is loud (large-brain ceiling) > a run that drains everything before the budget reports no stop [0.76ms]
+  [embed] content-drift sweep (source:media-corpus) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 0 chunks (0 stale found)
+(pass) embedAllStale --source threading (D7) > countStaleChunks receives the sourceId opt [0.63ms]
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 0 chunks (0 stale found)
+(pass) embedAllStale --source threading (D7) > countStaleChunks receives undefined opts when --source omitted (back-compat) [0.54ms]
+  [embed] content-drift sweep (source:media-corpus) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 1 chunks across 1 pages
+(pass) embedAllStale --source threading (D7) > listStaleChunks receives the sourceId in opts when running source-scoped [31.26ms]
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+[embed.pages] start
+[embed.pages] 1/1 (100%)
+Embedded 1 chunks across 1 pages
+[embed.pages] 1/1 (100%) done
+(pass) runEmbed preserves code-chunk metadata across re-embed (regression for #769) > --stale (autopilot path) updates embeddings without rewriting code metadata [31.99ms]
+[embed.pages] start
+[embed.pages] 1/1 (100%)
+Embedded 1 chunks across 1 pages
+[embed.pages] 1/1 (100%) done
+(pass) runEmbed preserves code-chunk metadata across re-embed (regression for #769) > --all (full re-embed) updates embeddings without rewriting code metadata [31.19ms]
+code-page: embedded 1 chunks
+(pass) runEmbed preserves code-chunk metadata across re-embed (regression for #769) > --slugs (per-page embed) updates embeddings without rewriting code metadata [31.66ms]
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 2 chunks across 1 pages
+(pass) embed --stale contextual-retrieval wrapping (#3507) > title-mode page: stale re-embed wraps prose with the title prefix; fenced_code stays raw [1.66ms]
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 2 chunks across 1 pages
+(pass) embed --stale contextual-retrieval wrapping (#3507) > per_chunk_synopsis page: fully re-embedded page restamps to the title tier [1.30ms]
+  [embed] content-drift sweep (all) completed a pass: 0 chunk(s) checked in 1 batch(es), 0 invalidated
+Embedded 2 chunks across 1 pages
+(pass) embed --stale contextual-retrieval wrapping (#3507) > page with no stored CR mode embeds raw chunk_text (convention preserved) [1.06ms]
+(pass) #3796 — attempt-scaled 429 wait floors (rolling TPM window) > tiny provider hints get floored, and the floor escalates per attempt [0.18ms]
+(pass) #3796 — attempt-scaled 429 wait floors (rolling TPM window) > a larger provider hint wins over the floor (Retry-After must be honored) [0.10ms]
+(pass) #3796 — attempt-scaled 429 wait floors (rolling TPM window) > cumulative floored wait spans the rolling TPM minute even at worst-case jitter [0.09ms]
+(pass) #3796 — attempt-scaled 429 wait floors (rolling TPM window) > attempts past the ladder clamp to the last floor [0.07ms]
+  [embed] no successful embed progress for 1s — aborting (stall watchdog, refs #4599); no embedding-API responses observed this run (drain wedged before/inside a call). Partial progress is banked (embedded=0); single-flight locks released; re-run to resume. Tune via GBRAIN_EMBED_STALL_ABORT_SECONDS (0 disables).
+(pass) #4599 stall watchdog (runEmbedCore --stale) > stall fires: single-flight locks released via the lock table, summary flushed, reason surfaces [1005.43ms]
+  [embed] no successful embed progress for 1s — aborting (stall watchdog, refs #4599); no embedding-API responses observed this run (drain wedged before/inside a call). Partial progress is banked (embedded=0); single-flight locks released; re-run to resume. Tune via GBRAIN_EMBED_STALL_ABORT_SECONDS (0 disables).
+(pass) #4599 stall watchdog (runEmbedCore --stale) > non-CLI caller path: returns the error result without process exit; handlers fail the job via assertEmbedNotStalled [1003.99ms]
+(pass) #4599 stall watchdog (runEmbedCore --stale) > watchdog does not fire while successful progress keeps landing [32.75ms]
+  [embed] lock heartbeat failed 3 consecutive times; aborting the drain rather than running without mutual exclusion.
+
+  [embed] aborted by caller (job timeout / lock loss / shutdown); exiting cleanly. Re-run picks up via partial index.
+(pass) #4647: heartbeat tick timeout — never-settling refresh > 3 consecutive refresh timeouts → lock_lost + drain abort [41.99ms]
+
+ 56 pass
+ 0 fail
+ 252 expect() calls
+Ran 56 tests across 1 file. [10.93s]
+=== process: test/embedding-recovery.serial.test.ts (serial, own process)
+bun test v1.4.5 (a7733435c)
+
+test/embedding-recovery.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses drift before authorization on repeated same-target attempts [598.34ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses null before authorization on repeated same-target attempts [355.52ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses unsealed before authorization on repeated same-target attempts [342.50ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses chunkless before authorization on repeated same-target attempts [337.54ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses signature before authorization on repeated same-target attempts [336.01ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses false-stamp before authorization on repeated same-target attempts [332.13ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived unsealed [304.18ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived null [255.13ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived drift [191.48ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived signature [187.89ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived chunkless [189.93ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: existing same-target authorization and uncertain debits survive repeated refusal [270.41ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: current retained control permits live migration without archived smoke input [383.37ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: null-hash retained control permits live migration without archived smoke input [435.58ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: drift preserves raw archived rows with brain scope [143.22ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: drift preserves raw archived rows with active source scope [144.05ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: raw-signature preserves raw archived rows with brain scope [145.18ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: raw-signature preserves raw archived rows with active source scope [145.09ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded-signature preserves raw archived rows with brain scope [141.43ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded-signature preserves raw archived rows with active source scope [143.39ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded-restamp preserves raw archived rows with brain scope [144.96ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded-restamp preserves raw archived rows with active source scope [146.04ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: false-stamp preserves raw archived rows with brain scope [144.33ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: false-stamp preserves raw archived rows with active source scope [144.75ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: reconcile preserves raw archived rows with brain scope [160.79ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: reconcile preserves raw archived rows with active source scope [157.55ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: smoke verification never sends archived-only current content [134.58ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: smoke rechecks a candidate archived after selection without dispatching it [138.02ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: active unsealed recovery progresses without repairing archived unsupported media [211.04ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: raw NULL-signature invalidation with includeNull=false [140.31ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: raw NULL-signature invalidation with includeNull=true [138.65ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded NULL-signature invalidation with includeNull=false [142.00ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded NULL-signature invalidation with includeNull=true [144.06ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain provider runs without a source lock and archive wins final installation [178.19ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: source provider runs without a source lock and archive wins final installation [190.98ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: smoke provider runs without a source lock and archive wins final installation [157.36ms]
+(skip) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: PostgreSQL serializes archive before invalidation
+(skip) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: PostgreSQL serializes invalidation before archive
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses null archived work without hiding active work [151.01ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses null archived work within its source [148.69ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves dry-run counts and archived null bytes [145.59ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses current archived work without hiding active work [148.47ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses current archived work within its source [146.04ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves dry-run counts and archived current bytes [139.73ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses unsealed archived work without hiding active work [153.37ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses unsealed archived work within its source [148.47ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves dry-run counts and archived unsealed bytes [145.89ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses chunkless archived work without hiding active work [148.83ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses chunkless archived work within its source [149.31ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves dry-run counts and archived chunkless bytes [153.64ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves active source-scoped admission with an identically named archive [163.48ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug reports an archive racing installation without holding provider locks [168.06ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses null archived work without hiding active work [171.54ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses null archived work within its source [154.10ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves dry-run counts and archived null bytes [145.29ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses current archived work without hiding active work [170.47ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses current archived work within its source [147.64ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves dry-run counts and archived current bytes [162.60ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses unsealed archived work without hiding active work [174.38ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses unsealed archived work within its source [150.39ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves dry-run counts and archived unsealed bytes [143.85ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses chunkless archived work without hiding active work [167.97ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses chunkless archived work within its source [150.67ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves dry-run counts and archived chunkless bytes [147.89ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves active source-scoped admission with an identically named archive [163.82ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs reports an archive racing installation without holding provider locks [162.97ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses null archived work without hiding active work [171.33ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses null archived work within its source [151.00ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves dry-run counts and archived null bytes [152.45ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses current archived work without hiding active work [162.53ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses current archived work within its source [152.43ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves dry-run counts and archived current bytes [149.54ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses unsealed archived work without hiding active work [165.06ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses unsealed archived work within its source [157.27ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves dry-run counts and archived unsealed bytes [147.39ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses chunkless archived work without hiding active work [167.44ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses chunkless archived work within its source [156.73ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves dry-run counts and archived chunkless bytes [155.80ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves active source-scoped admission with an identically named archive [185.12ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all reports an archive racing installation without holding provider locks [164.29ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug reports archive after sealed preparation before dispatch [223.61ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug reports archive after chunkless preparation before dispatch [164.42ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs reports archive after sealed preparation before dispatch [160.61ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs reports archive after chunkless preparation before dispatch [159.67ms]
+(pass) embedding recovery safety (pglite) > chunkless embed racing the resident projection rebuild > the embed re-reads and embeds the chunks the resident sealed instead of recording an unavailable page [263.01ms]
+(pass) embedding recovery safety (pglite) > chunkless embed racing the resident projection rebuild > an embed that keeps losing reports page_projection_conflict after the bounded retries [216.82ms]
+(pass) embedding recovery safety (pglite) > deleted legacy drift: unscoped invalidation preserves retained bytes and grandfathered controls [230.14ms]
+(pass) embedding recovery safety (pglite) > deleted legacy drift: scoped invalidation preserves retained bytes and grandfathered controls [238.08ms]
+(pass) embedding recovery safety (pglite) > deleted legacy drift: same-width migration completes and preserves deleted vector hash and timestamp [545.80ms]
+(pass) embedding recovery safety (pglite) > deleted completion retained vector: stale count and cost exclude only deleted rows [301.29ms]
+(pass) embedding recovery safety (pglite) > deleted completion retained vector: stale listing preserves all cursor branches and scopes [271.91ms]
+(pass) embedding recovery safety (pglite) > deleted completion retained vector: missing embedding health respects live and source scopes [191.06ms]
+(pass) embedding recovery safety (pglite) > deleted completion retained vector: same-width migration completes without changing deleted bytes [445.78ms]
+(pass) embedding recovery safety (pglite) > deleted completion NULL vector: stale count and cost exclude only deleted rows [298.67ms]
+(pass) embedding recovery safety (pglite) > deleted completion NULL vector: stale listing preserves all cursor branches and scopes [273.64ms]
+(pass) embedding recovery safety (pglite) > deleted completion NULL vector: missing embedding health respects live and source scopes [201.80ms]
+(pass) embedding recovery safety (pglite) > deleted completion NULL vector: same-width migration completes without changing deleted bytes [452.15ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: imported sealed image migrates model after stale embedding [440.38ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/4)
+[migrate] vector index idx_chunks_embedding ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_query_cache_embedding_hnsw (2/4)
+[migrate] vector index idx_query_cache_embedding_hnsw ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_facts_embedding_hnsw (3/4)
+[migrate] vector index idx_facts_embedding_hnsw ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_takes_embedding_hnsw (4/4)
+[migrate] vector index idx_takes_embedding_hnsw ready (0s)
+(pass) embedding recovery safety (pglite) > retention mutation parity: imported sealed image migrates width after stale embedding [494.72ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions same-target [416.04ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions resume-cleared [410.04ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions resume-first-clear [242.73ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions resume-first-width-clear [318.04ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions retarget-cleared-marker [248.93ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions pinned-fact-width [289.15ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: target-stamped archived legacy alias is not invalidated [141.15ms]
+(pass) embedding recovery safety (pglite) > legacy unsealed and already-zero pages recover through canonical projection before embedding [189.97ms]
+(pass) embedding recovery safety (pglite) > same-width migration counts and repairs facts with unknown generation, but skips TTL and audit rows [132.22ms]
+(pass) embedding recovery safety (pglite) > fact changes during provider work cannot install a late vector [81.96ms]
+(pass) embedding recovery safety (pglite) > nonfinite vectors never install and provider failure remains incomplete [69.01ms]
+(pass) embedding recovery safety (pglite) > duplicate cosine lookup withholds unknown and incompatible same-width generations [59.15ms]
+(pass) embedding recovery safety (pglite) > authorization debits before dispatch and an interrupted request cannot reset on resume [74.22ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > facts-only brain completes through the full orchestrator and records authorization [257.90ms]
+(pass) embedding recovery safety (pglite) > provider preflight outage preserves blocked page vectors and durable uncertain debit [155.38ms]
+(pass) embedding recovery safety (pglite) > losing migration ownership during provider work refuses schema or fact installation [135.14ms]
+(pass) embedding recovery safety (pglite) > source-enumeration failure never becomes an empty-brain migration [107.43ms]
+(pass) embedding recovery safety (pglite) > source creation during preflight stops the flow before destructive work [129.81ms]
+(pass) embedding recovery safety (pglite) > lease loss during the fact phase cannot install or mark complete [194.44ms]
+(pass) embedding recovery safety (pglite) > uncertain attempts remain charged while unknown pricing refuses dispatch [86.05ms]
+(pass) embedding recovery safety (pglite) > actual page vector search withholds incompatible and unknown same-width generations [137.41ms]
+(pass) embedding recovery safety (pglite) > unsupported projection refuses invalidation while preserving existing vectors [100.13ms]
+(pass) embedding recovery safety (pglite) > a text migration does not suppress the independent image vector column [91.51ms]
+(pass) embedding recovery safety (pglite) > archived unsealed projections refuse a destructive transition without losing vectors [92.34ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: archived-page-same-width [190.30ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: archived-page-width [215.59ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: archived-fact-same-width [164.99ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: archived-fact-width [161.98ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: skip-page-width [187.66ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: media-page-width [190.16ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: deleted-page-width [193.00ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal after normal archive after-plan [118.48ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal after normal archive before-ddl [122.21ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal after normal archive before-companions [112.16ms]
+(pass) embedding recovery safety (pglite) > retained vector flow refusal before-provider preserves vectors and configuration [119.19ms]
+(pass) embedding recovery safety (pglite) > retained vector flow refusal during-provider preserves vectors and configuration [127.38ms]
+(pass) embedding recovery safety (pglite) > retained vector guard preserves archived takes and refuses destructive companion changes [136.49ms]
+(pass) embedding recovery safety (pglite) > retained vector guard distinguishes intentionally retired fact vectors [205.77ms]
+(pass) embedding recovery safety (pglite) > retained vector guard fails closed on unreadable registry or unknown counts [61.39ms]
+
+  [embed-stale] error on default/synthetic-failed: Synthetic provider failure
+(pass) embedding recovery safety (pglite) > cursor EOF does not masquerade as completed work after a provider failure [104.43ms]
+(pass) embedding recovery safety (pglite) > a lowered authorization never silently reuses the previous higher cap [73.44ms]
+(pass) embedding recovery safety (pglite) > fresh cycle facts retain their captured vector identity and enter dedup without repair [128.30ms]
+(pass) embedding recovery safety (pglite) > stale projection recovery preserves grandfathered vectors until explicitly widened [165.67ms]
+(pass) embedding recovery safety (pglite) > stale projection recovery stops when aborted before preflight [70.59ms]
+(pass) embedding recovery safety (pglite) > stale projection recovery stops when aborted during probe [71.57ms]
+(pass) embedding recovery safety (pglite) > one stale invocation repairs and embeds more than one bounded projection batch [1707.05ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > one migration invocation repairs and embeds more than one bounded projection batch [2361.84ms]
+(pass) embedding recovery safety (pglite) > one standalone invocation repairs and embeds more than one bounded projection batch [1867.33ms]
+(pass) embedding recovery safety (pglite) > standalone recovery refuses grandfathered paid work with signature=%s [117.54ms]
+(pass) embedding recovery safety (pglite) > standalone recovery refuses grandfathered paid work with signature=%s [85.15ms]
+(pass) embedding recovery safety (pglite) > standalone recovery honors cancellation before preflight [68.43ms]
+(pass) embedding recovery safety (pglite) > standalone recovery honors cancellation during probe [70.59ms]
+(pass) embedding recovery safety (pglite) > standalone recovery honors cancellation expired deadline [66.20ms]
+(pass) embedding recovery safety (pglite) > standalone recovery refuses installation after its source lease is lost during the probe [72.23ms]
+(pass) embedding recovery safety (pglite) > background handler repairs and embeds pending pages under its actual source lease [225.05ms]
+(pass) embedding recovery safety (pglite) > an expired stale budget prevents probing or repairing pending projections [88.83ms]
+(pass) embedding recovery safety (pglite) > multi-batch projection recovery stops on cancellation and resumes the remaining work [1686.09ms]
+(skip) embedding recovery safety (pglite) > file publication holds the lease against a second PostgreSQL owner through the real publisher
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: migration refuses drift before authorization on repeated same-target attempts [194.02ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: migration refuses null before authorization on repeated same-target attempts [156.01ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: migration refuses unsealed before authorization on repeated same-target attempts [146.17ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: migration refuses chunkless before authorization on repeated same-target attempts [159.33ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: migration refuses signature before authorization on repeated same-target attempts [117.81ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: migration refuses false-stamp before authorization on repeated same-target attempts [132.92ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived unsealed [112.65ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived null [100.33ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived drift [73.17ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived signature [74.76ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived chunkless [74.99ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: existing same-target authorization and uncertain debits survive repeated refusal [130.84ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: current retained control permits live migration without archived smoke input [230.98ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: null-hash retained control permits live migration without archived smoke input [194.59ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: drift preserves raw archived rows with brain scope [41.52ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: drift preserves raw archived rows with active source scope [39.53ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: raw-signature preserves raw archived rows with brain scope [37.77ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: raw-signature preserves raw archived rows with active source scope [32.98ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: guarded-signature preserves raw archived rows with brain scope [30.60ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: guarded-signature preserves raw archived rows with active source scope [32.39ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: guarded-restamp preserves raw archived rows with brain scope [31.34ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: guarded-restamp preserves raw archived rows with active source scope [32.53ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: false-stamp preserves raw archived rows with brain scope [31.04ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: false-stamp preserves raw archived rows with active source scope [31.35ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: reconcile preserves raw archived rows with brain scope [43.80ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: reconcile preserves raw archived rows with active source scope [53.23ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: smoke verification never sends archived-only current content [33.26ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: smoke rechecks a candidate archived after selection without dispatching it [34.88ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: active unsealed recovery progresses without repairing archived unsupported media [85.81ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: raw NULL-signature invalidation with includeNull=false [31.95ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: raw NULL-signature invalidation with includeNull=true [31.45ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: guarded NULL-signature invalidation with includeNull=false [32.27ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: guarded NULL-signature invalidation with includeNull=true [30.84ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: plain provider runs without a source lock and archive wins final installation [51.98ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: source provider runs without a source lock and archive wins final installation [49.60ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: smoke provider runs without a source lock and archive wins final installation [41.40ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: PostgreSQL serializes archive before invalidation [45.95ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: PostgreSQL serializes invalidation before archive [35.44ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses null archived work without hiding active work [42.92ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses null archived work within its source [38.38ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug preserves dry-run counts and archived null bytes [35.10ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses current archived work without hiding active work [39.74ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses current archived work within its source [40.56ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug preserves dry-run counts and archived current bytes [34.57ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses unsealed archived work without hiding active work [38.91ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses unsealed archived work within its source [39.43ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug preserves dry-run counts and archived unsealed bytes [31.96ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses chunkless archived work without hiding active work [35.31ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses chunkless archived work within its source [37.69ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug preserves dry-run counts and archived chunkless bytes [33.95ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug preserves active source-scoped admission with an identically named archive [48.03ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug reports an archive racing installation without holding provider locks [37.36ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses null archived work without hiding active work [42.55ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses null archived work within its source [30.38ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs preserves dry-run counts and archived null bytes [29.06ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses current archived work without hiding active work [53.98ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses current archived work within its source [34.00ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs preserves dry-run counts and archived current bytes [28.94ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses unsealed archived work without hiding active work [42.60ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses unsealed archived work within its source [36.03ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs preserves dry-run counts and archived unsealed bytes [33.78ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses chunkless archived work without hiding active work [48.15ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses chunkless archived work within its source [33.97ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs preserves dry-run counts and archived chunkless bytes [35.04ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs preserves active source-scoped admission with an identically named archive [47.59ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs reports an archive racing installation without holding provider locks [46.74ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses null archived work without hiding active work [46.83ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses null archived work within its source [32.67ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all preserves dry-run counts and archived null bytes [29.66ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses current archived work without hiding active work [44.43ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses current archived work within its source [33.64ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all preserves dry-run counts and archived current bytes [34.35ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses unsealed archived work without hiding active work [44.00ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses unsealed archived work within its source [36.05ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all preserves dry-run counts and archived unsealed bytes [32.57ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses chunkless archived work without hiding active work [40.70ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses chunkless archived work within its source [38.87ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all preserves dry-run counts and archived chunkless bytes [32.68ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all preserves active source-scoped admission with an identically named archive [41.90ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all reports an archive racing installation without holding provider locks [51.79ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug reports archive after sealed preparation before dispatch [45.51ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug reports archive after chunkless preparation before dispatch [43.98ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs reports archive after sealed preparation before dispatch [44.65ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs reports archive after chunkless preparation before dispatch [43.25ms]
+(pass) embedding recovery safety (postgres) > chunkless embed racing the resident projection rebuild > the embed re-reads and embeds the chunks the resident sealed instead of recording an unavailable page [56.83ms]
+(pass) embedding recovery safety (postgres) > chunkless embed racing the resident projection rebuild > an embed that keeps losing reports page_projection_conflict after the bounded retries [77.02ms]
+(pass) embedding recovery safety (postgres) > deleted legacy drift: unscoped invalidation preserves retained bytes and grandfathered controls [95.58ms]
+(pass) embedding recovery safety (postgres) > deleted legacy drift: scoped invalidation preserves retained bytes and grandfathered controls [89.32ms]
+(pass) embedding recovery safety (postgres) > deleted legacy drift: same-width migration completes and preserves deleted vector hash and timestamp [282.43ms]
+(pass) embedding recovery safety (postgres) > deleted completion retained vector: stale count and cost exclude only deleted rows [148.22ms]
+(pass) embedding recovery safety (postgres) > deleted completion retained vector: stale listing preserves all cursor branches and scopes [118.02ms]
+(pass) embedding recovery safety (postgres) > deleted completion retained vector: missing embedding health respects live and source scopes [82.26ms]
+(pass) embedding recovery safety (postgres) > deleted completion retained vector: same-width migration completes without changing deleted bytes [250.01ms]
+(pass) embedding recovery safety (postgres) > deleted completion NULL vector: stale count and cost exclude only deleted rows [154.12ms]
+(pass) embedding recovery safety (postgres) > deleted completion NULL vector: stale listing preserves all cursor branches and scopes [126.87ms]
+(pass) embedding recovery safety (postgres) > deleted completion NULL vector: missing embedding health respects live and source scopes [87.27ms]
+(pass) embedding recovery safety (postgres) > deleted completion NULL vector: same-width migration completes without changing deleted bytes [266.66ms]
+(pass) embedding recovery safety (postgres) > retention mutation parity: imported sealed image migrates model after stale embedding [227.67ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/4)
+[migrate] vector index idx_chunks_embedding ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_query_cache_embedding_hnsw (2/4)
+[migrate] vector index idx_query_cache_embedding_hnsw ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_facts_embedding_hnsw (3/4)
+[migrate] vector index idx_facts_embedding_hnsw ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_takes_embedding_hnsw (4/4)
+[migrate] vector index idx_takes_embedding_hnsw ready (0s)
+(pass) embedding recovery safety (postgres) > retention mutation parity: imported sealed image migrates width after stale embedding [237.38ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (postgres) > retention mutation parity: archived companions same-target [214.96ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (postgres) > retention mutation parity: archived companions resume-cleared [215.72ms]
+(pass) embedding recovery safety (postgres) > retention mutation parity: archived companions resume-first-clear [92.86ms]
+(pass) embedding recovery safety (postgres) > retention mutation parity: archived companions resume-first-width-clear [86.83ms]
+(pass) embedding recovery safety (postgres) > retention mutation parity: archived companions retarget-cleared-marker [93.54ms]
+(pass) embedding recovery safety (postgres) > retention mutation parity: archived companions pinned-fact-width [101.88ms]
+(pass) embedding recovery safety (postgres) > retention mutation parity: target-stamped archived legacy alias is not invalidated [54.22ms]
+(pass) embedding recovery safety (postgres) > legacy unsealed and already-zero pages recover through canonical projection before embedding [73.85ms]
+(pass) embedding recovery safety (postgres) > same-width migration counts and repairs facts with unknown generation, but skips TTL and audit rows [43.01ms]
+(pass) embedding recovery safety (postgres) > fact changes during provider work cannot install a late vector [15.07ms]
+(pass) embedding recovery safety (postgres) > nonfinite vectors never install and provider failure remains incomplete [11.47ms]
+(pass) embedding recovery safety (postgres) > duplicate cosine lookup withholds unknown and incompatible same-width generations [11.47ms]
+(pass) embedding recovery safety (postgres) > authorization debits before dispatch and an interrupted request cannot reset on resume [21.46ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (postgres) > facts-only brain completes through the full orchestrator and records authorization [129.81ms]
+(pass) embedding recovery safety (postgres) > provider preflight outage preserves blocked page vectors and durable uncertain debit [56.77ms]
+(pass) embedding recovery safety (postgres) > losing migration ownership during provider work refuses schema or fact installation [47.53ms]
+(pass) embedding recovery safety (postgres) > source-enumeration failure never becomes an empty-brain migration [32.44ms]
+(pass) embedding recovery safety (postgres) > source creation during preflight stops the flow before destructive work [50.63ms]
+(pass) embedding recovery safety (postgres) > lease loss during the fact phase cannot install or mark complete [98.56ms]
+(pass) embedding recovery safety (postgres) > uncertain attempts remain charged while unknown pricing refuses dispatch [19.98ms]
+(pass) embedding recovery safety (postgres) > actual page vector search withholds incompatible and unknown same-width generations [45.50ms]
+(pass) embedding recovery safety (postgres) > unsupported projection refuses invalidation while preserving existing vectors [29.12ms]
+(pass) embedding recovery safety (postgres) > a text migration does not suppress the independent image vector column [19.79ms]
+(pass) embedding recovery safety (postgres) > archived unsealed projections refuse a destructive transition without losing vectors [30.25ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: archived-page-same-width [53.33ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: archived-page-width [48.59ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: archived-fact-same-width [40.71ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: archived-fact-width [40.56ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: skip-page-width [53.06ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: media-page-width [50.68ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: deleted-page-width [51.70ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal after normal archive after-plan [33.74ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal after normal archive before-ddl [42.31ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal after normal archive before-companions [36.18ms]
+(pass) embedding recovery safety (postgres) > retained vector flow refusal before-provider preserves vectors and configuration [47.27ms]
+(pass) embedding recovery safety (postgres) > retained vector flow refusal during-provider preserves vectors and configuration [50.46ms]
+(pass) embedding recovery safety (postgres) > retained vector guard preserves archived takes and refuses destructive companion changes [36.85ms]
+(pass) embedding recovery safety (postgres) > retained vector guard distinguishes intentionally retired fact vectors [69.60ms]
+(pass) embedding recovery safety (postgres) > retained vector guard fails closed on unreadable registry or unknown counts [12.68ms]
+
+  [embed-stale] error on default/synthetic-failed: Synthetic provider failure
+(pass) embedding recovery safety (postgres) > cursor EOF does not masquerade as completed work after a provider failure [33.00ms]
+(pass) embedding recovery safety (postgres) > a lowered authorization never silently reuses the previous higher cap [18.71ms]
+(pass) embedding recovery safety (postgres) > fresh cycle facts retain their captured vector identity and enter dedup without repair [44.90ms]
+(pass) embedding recovery safety (postgres) > stale projection recovery preserves grandfathered vectors until explicitly widened [77.21ms]
+(pass) embedding recovery safety (postgres) > stale projection recovery stops when aborted before preflight [15.47ms]
+(pass) embedding recovery safety (postgres) > stale projection recovery stops when aborted during probe [17.76ms]
+(pass) embedding recovery safety (postgres) > one stale invocation repairs and embeds more than one bounded projection batch [1415.39ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (postgres) > one migration invocation repairs and embeds more than one bounded projection batch [2466.72ms]
+(pass) embedding recovery safety (postgres) > one standalone invocation repairs and embeds more than one bounded projection batch [1504.69ms]
+(pass) embedding recovery safety (postgres) > standalone recovery refuses grandfathered paid work with signature=%s [22.52ms]
+(pass) embedding recovery safety (postgres) > standalone recovery refuses grandfathered paid work with signature=%s [24.47ms]
+(pass) embedding recovery safety (postgres) > standalone recovery honors cancellation before preflight [12.55ms]
+(pass) embedding recovery safety (postgres) > standalone recovery honors cancellation during probe [13.10ms]
+(pass) embedding recovery safety (postgres) > standalone recovery honors cancellation expired deadline [12.49ms]
+(pass) embedding recovery safety (postgres) > standalone recovery refuses installation after its source lease is lost during the probe [15.67ms]
+(pass) embedding recovery safety (postgres) > background handler repairs and embeds pending pages under its actual source lease [72.22ms]
+(pass) embedding recovery safety (postgres) > an expired stale budget prevents probing or repairing pending projections [30.42ms]
+(pass) embedding recovery safety (postgres) > multi-batch projection recovery stops on cancellation and resumes the remaining work [1589.43ms]
+(pass) embedding recovery safety (postgres) > file publication holds the lease against a second PostgreSQL owner through the real publisher [68.31ms]
+  Setting up brain schema (v350)...
+(pass) explicit archived admission: actual CLI refuses all three routes without leaking content or dispatching archives [7200.50ms]
+
+3 tests skipped:
+(skip) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: PostgreSQL serializes archive before invalidation
+(skip) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: PostgreSQL serializes invalidation before archive
+(skip) embedding recovery safety (pglite) > file publication holds the lease against a second PostgreSQL owner through the real publisher
+
+ 312 pass
+ 3 skip
+ 0 fail
+ 2178 expect() calls
+Ran 315 tests across 1 file. [62.35s]
+=== process: test/embed-stale-signature-pagination.serial.test.ts (serial, own process)
+bun test v1.4.5 (a7733435c)
+
+test/embed-stale-signature-pagination.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) embed --stale page-level signature reconciliation > signature drift preserves completed chunks across interrupted source drains (#5051) [364.52ms]
+(pass) embed --stale page-level signature reconciliation > fully current vectors with a stale page stamp converge without re-embedding (#5051) [125.96ms]
+(pass) embed --stale page-level signature reconciliation > page split across the 2,000-row cursor boundary is stamped after the pass [8670.76ms]
+
+  partial-failure: 1 chunk(s) failed to embed; embedded the other 2
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embed --stale page-level signature reconciliation > one failed chunk prevents the page signature stamp [259.87ms]
+  [embed] WARNING: 1 embedded chunk(s) sit on pages with no recorded embedding signature and were NOT invalidated — they remain in the previous model's embedding space. Re-run with --include-null-signature (or use `gbrain migrate embeddings`) to re-embed them.
+(pass) embed --stale page-level signature reconciliation > a chunk whose embedded_text_hash does not match current text is not stamped [144.28ms]
+  [embed] WARNING: 1 embedded chunk(s) sit on pages with no recorded embedding signature and were NOT invalidated — they remain in the previous model's embedding space. Re-run with --include-null-signature (or use `gbrain migrate embeddings`) to re-embed them.
+(pass) embed --stale page-level signature reconciliation > a preserved chunk from another model prevents the signature stamp [120.80ms]
+(pass) embed --stale page-level signature reconciliation > a normal single-batch page is still stamped [110.43ms]
+
+ 7 pass
+ 0 fail
+ 21 expect() calls
+Ran 7 tests across 1 file. [11.83s]
+=== TOTAL: 590 pass, 1 fail, rc=1 (16 shared + 3 serial processes)

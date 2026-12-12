@@ -1,0 +1,45 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/search/fact-reserve-capability-refusal.test.ts:
+  Setting up brain schema (v350)...
+(pass) applyFactsBlock with a refused slot-window read (pglite) > an engine that serves the read returns the dated facts [64.34ms]
+65 |       expect(rows.some(r => r.includes('night clerk'))).toBe(true);
+66 |     });
+67 | 
+68 |     test('a refused engine capability rejects with the refusal', async () => {
+69 |       await expect(block(rejecting(engine, 'listReadablePageSlugs', () => capabilityMissing('facts', 'listReadablePageSlugs'))))
+70 |         .rejects.toMatchObject({ code: 'engine_capability_missing' });
+                      ^
+error: expect(received).rejects.toMatchObject(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt-a4/test/search/fact-reserve-capability-refusal.test.ts:70:18)
+(fail) applyFactsBlock with a refused slot-window read (pglite) > a refused engine capability rejects with the refusal [23.80ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > any other lookup error still returns the dated facts [28.17ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) applyFactsBlock with a refused slot-window read (postgres) > an engine that serves the read returns the dated facts [34.21ms]
+65 |       expect(rows.some(r => r.includes('night clerk'))).toBe(true);
+66 |     });
+67 | 
+68 |     test('a refused engine capability rejects with the refusal', async () => {
+69 |       await expect(block(rejecting(engine, 'listReadablePageSlugs', () => capabilityMissing('facts', 'listReadablePageSlugs'))))
+70 |         .rejects.toMatchObject({ code: 'engine_capability_missing' });
+                      ^
+error: expect(received).rejects.toMatchObject(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt-a4/test/search/fact-reserve-capability-refusal.test.ts:70:18)
+(fail) applyFactsBlock with a refused slot-window read (postgres) > a refused engine capability rejects with the refusal [10.38ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > any other lookup error still returns the dated facts [13.40ms]
+
+ 4 pass
+ 2 fail
+ 6 expect() calls
+Ran 6 tests across 1 file. [3.63s]
+=== TOTAL: 4 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

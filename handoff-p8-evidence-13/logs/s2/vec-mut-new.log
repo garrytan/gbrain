@@ -1,0 +1,109 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/take-vector-search.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: take vector search > searchTakesVector returns the full hit of every active embedded take, nearest first, with its score [402.94ms]
+175 |       other: await claims({ sourceIds: ['vec-other'] }),
+176 |       arrayWins: await claims({ sourceId: 'default', sourceIds: ['vec-other'] }),
+177 |       emptyArray: await claims({ sourceId: 'vec-other', sourceIds: [] }),
+178 |       eligible: await claims({ eligibility: {} }),
+179 |     };
+180 |     expect(view).toEqual({
+                       ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "alice": [
+      "private take",
+      "open agent take",
+      "other source take",
+    ],
+    "arrayWins": [
++     "private take",
++     "quarantined take",
++     "open curated take",
++     "gone take",
++     "readers take",
++     "open agent take",
++     "open flagged take",
+      "other source take",
+    ],
+    "eligible": [
+      "private take",
+      "open curated take",
+      "readers take",
+      "open agent take",
+      "open flagged take",
+      "other source take",
+    ],
+    "emptyArray": [
++     "private take",
++     "quarantined take",
++     "open curated take",
++     "gone take",
++     "readers take",
++     "open agent take",
++     "open flagged take",
+      "other source take",
+    ],
+    "limit": [
+      "private take",
+      "quarantined take",
+    ],
+    "nobody": [],
+    "other": [
++     "private take",
++     "quarantined take",
++     "open curated take",
++     "gone take",
++     "readers take",
++     "open agent take",
++     "open flagged take",
+      "other source take",
+    ],
+  }
+
+- Expected  - 0
++ Received  + 21
+
+      at <anonymous> (/var/tmp/p8/wt-a2/test/engine-parity/take-vector-search.test.ts:180:18)
+      at async checkRustArm (/var/tmp/p8/wt-a2/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-a2/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: take vector search > searchTakesVector applies the allow-list, source scope, limit and the eligibility policy [294.88ms]
+(pass) engine parity: take vector search > searchTakesVector applies excludePrivate and a reader identity [312.30ms]
+(pass) engine parity: take vector search > searchTakesVector applies the tier floor to the take's stored tier [242.67ms]
+(pass) engine parity: take vector search > searchTakesVector drops a flagged take when suppressFlagged is set [236.12ms]
+(pass) engine parity: take vector search > searchTakesVector refuses a query vector of another width [229.07ms]
+252 | // Part 8.6 pin: the write-gate receipt is seeded only by the suppressFlagged case. The excludePrivate, tier-floor and
+253 | // suppressFlagged cases stop on a typed refusal, each pinned to its member at its `rustStops` call; the other three cases are compared with PGLite.
+254 | test('the Rust arm compares 3 cases and stops on a typed refusal in 3', () => {
+255 |   if (!rustArmRequested()) return;
+256 |   const tally = rustArmTally('test/engine-parity/take-vector-search.test.ts');
+257 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 3, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 3,
++   "compared": 2,
+    "diverged": 0,
+    "refused": 3,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-a2/test/engine-parity/take-vector-search.test.ts:257:90)
+(fail) the Rust arm compares 3 cases and stops on a typed refusal in 3 [0.25ms]
+[pglite arm] test/engine-parity/take-vector-search.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-vector-search.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-vector-search.test.ts: 2 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 2 fail
+ 72 expect() calls
+Ran 7 tests across 1 file. [5.45s]
+=== TOTAL: 5 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

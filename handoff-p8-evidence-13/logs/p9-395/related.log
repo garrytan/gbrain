@@ -1,0 +1,463 @@
+=== process: 16 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/facts-eligibility.test.ts:
+(pass) isFactsBackstopEligible — branches > TYPED-ONLY: type=meeting, slug=arbitrary → ok [0.37ms]
+(pass) isFactsBackstopEligible — branches > SLUG-ONLY: type=note (legacy default), slug=meetings/... → ok via rescue [0.08ms]
+(pass) isFactsBackstopEligible — branches > SLUG-ONLY: type=note, slug=personal/... → ok [0.04ms]
+(pass) isFactsBackstopEligible — branches > SLUG-ONLY: type=note, slug=daily/2026-05-09 → ok [0.04ms]
+(pass) isFactsBackstopEligible — branches > BOTH: type=meeting, slug=meetings/... → ok [0.03ms]
+(pass) isFactsBackstopEligible — branches > NEITHER: type=concept, slug=concepts/... → rejected with kind:concept reason [0.03ms]
+(pass) isFactsBackstopEligible — guards > null parsed → no_parsed_page [0.03ms]
+(pass) isFactsBackstopEligible — guards > undefined parsed → no_parsed_page [0.03ms]
+(pass) isFactsBackstopEligible — guards > subagent namespace (wiki/agents/...) is rejected even with eligible type [0.03ms]
+(pass) isFactsBackstopEligible — guards > dream_generated:true frontmatter is rejected (anti-loop) [0.03ms]
+(pass) isFactsBackstopEligible — guards > dream_generated:false (or missing) is fine [0.02ms]
+(pass) isFactsBackstopEligible — guards > body < 80 chars → too_short [0.02ms]
+(pass) isFactsBackstopEligible — guards > body exactly 80 chars → ok [0.02ms]
+(pass) isFactsBackstopEligible — guards > whitespace body collapses to too_short after trim [0.03ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=note on arbitrary slug → ok [0.03ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=meeting on arbitrary slug → ok [0.02ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=slack on arbitrary slug → ok [0.02ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=email on arbitrary slug → ok [0.03ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=calendar-event on arbitrary slug → ok [0.02ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=source on arbitrary slug → ok [0.01ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=writing on arbitrary slug → ok [0.02ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=person on non-rescued slug → rejected with kind:person [0.04ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=company on non-rescued slug → rejected with kind:company [0.02ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=deal on non-rescued slug → rejected with kind:deal [0.01ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=concept on non-rescued slug → rejected with kind:concept [0.01ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=atom on non-rescued slug → rejected with kind:atom [0.02ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=project on non-rescued slug → rejected with kind:project [0.01ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=image on non-rescued slug → rejected with kind:image [0.01ms]
+(pass) isFactsBackstopEligible — eligible-types coverage > type=code on non-rescued slug → rejected with kind:code [0.01ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: false opts the page out [0.03ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: "false" opts the page out [0.03ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: "no" opts the page out [0.01ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: "off" opts the page out [0.01ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: 0 opts the page out [0.04ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: "0" opts the page out [0.04ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: "OFF" opts the page out [0.04ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: " No " opts the page out [0.05ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: true leaves an eligible page eligible [0.06ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: "true" leaves an eligible page eligible [0.03ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: "yes" leaves an eligible page eligible [0.02ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: undefined leaves an eligible page eligible [0.01ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: null leaves an eligible page eligible [0.01ms]
+(pass) #6232 facts_backstop opt-out > facts_backstop: "maybe" leaves an eligible page eligible [0.01ms]
+(pass) #6232 facts_backstop opt-out > the meeting-ingestion skill writes opt-outs the predicate honors [4.90ms]
+(pass) isFactsBackstopEligible — quarantined pages > a quarantine marker makes an otherwise eligible page ineligible with reason quarantined [0.07ms]
+(pass) isFactsBackstopEligible — quarantined pages > a content_flag (searchable, warned) leaves the page eligible [0.03ms]
+(pass) isFactsBackstopEligible — conversation pipeline types > conversation skips with reason conversation_pipeline [0.05ms]
+(pass) isFactsBackstopEligible — conversation pipeline types > imessage skips with reason conversation_pipeline [0.02ms]
+(pass) isFactsBackstopEligible — conversation pipeline types > imessage-daily skips with reason conversation_pipeline [0.01ms]
+(pass) isFactsBackstopEligible — conversation pipeline types > slack-thread skips with reason conversation_pipeline [0.01ms]
+(pass) isFactsBackstopEligible — conversation pipeline types > slack-dm-day skips with reason conversation_pipeline [0.01ms]
+(pass) isFactsBackstopEligible — conversation pipeline types > email-digest skips with reason conversation_pipeline [0.02ms]
+(pass) isFactsBackstopEligible — conversation pipeline types > a non-conversation ineligible type keeps its kind reason [0.02ms]
+(pass) isFactsBackstopEligible — conversation pipeline types > a conversation page under a rescue prefix stays eligible [0.02ms]
+
+test/eligibility-registry.test.ts:
+(pass) read trust registry (ENG-14) > every read-scope operation is declared, and every declaration names a read-scope operation [0.26ms]
+(pass) read trust registry (ENG-14) > every filtered op takes min_trust; ops that take min_trust are filtered [0.21ms]
+(pass) read trust registry (ENG-14) > the retrieval and memory read surfaces are filtered [0.06ms]
+(pass) read trust registry (ENG-14) > propose_jobs cites page slugs, so a connection with a trust floor is refused [0.29ms]
+(pass) read trust registry (ENG-14) > an unlisted read op resolves to the strictest handling [0.03ms]
+(pass) dispatcher floor backstop (CEO-18) > a floored connection is refused a labeled read and allowed filtered, text-free and write ops [0.19ms]
+(pass) dispatcher floor backstop (CEO-18) > a connection without a floor reaches every read op [0.14ms]
+(pass) proactive surface registry (CEO-20) > each registered surface module calls proactiveEligibility with its id [0.44ms]
+(pass) proactive surface registry (CEO-20) > no source calls proactiveEligibility with an unregistered surface id [88.38ms]
+
+test/bench-member-access.test.ts:
+(pass) bench-member-access > a tiny run reports every cell and full member recall [9530.65ms]
+
+test/search-entity-facts-eligibility.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) entity facts hide quarantined-page and needs_rederive facts > search and query entity facts, local and remote [934.44ms]
+(pass) entity facts hide quarantined-page and needs_rederive facts > search entity facts apply the caller trust floor, as saved_facts does [167.55ms]
+(pass) entity facts hide quarantined-page and needs_rederive facts > trajectory, entity card count and local CLI recall [403.01ms]
+[recall] no facts for entity 'the'; matched 1 fact(s) by text — use --grep to force text matching.
+[recall] no facts for entity 'the'; matched 1 fact(s) by text — use --grep to force text matching.
+(pass) entity facts hide quarantined-page and needs_rederive facts > every other local CLI recall arm [79.70ms]
+(pass) entity facts hide quarantined-page and needs_rederive facts > a pinned question gathers no hidden fact, take or timeline row as evidence [67.18ms]
+  Setting up brain schema (v350)...
+(pass) consolidate never promotes a hidden fact into a take > quarantined-page and needs_rederive facts stay unconsolidated (PGLite) [76.48ms]
+
+test/facts-thin-client-provenance.test.ts:
+  Setting up brain schema (v350)...
+(pass) thin-client facts carry page provenance in facts.context (#4819) > precondition: a fresh seed leaves sources.local_path NULL for default [1.06ms]
+[facts] sources.local_path unset for source_id=default — falling through to DB-only inserts. Attach a working tree via `gbrain sources add default --path <dir>` to enable system-of-record fence writes.
+(pass) thin-client facts carry page provenance in facts.context (#4819) > legacy DB-only insert: context = page slug, source_markdown_slug stays NULL [58.12ms]
+(pass) thin-client facts carry page provenance in facts.context (#4819) > a caller-supplied sourceSlug still wins over the page slug [10.97ms]
+(pass) thin-client facts carry page provenance in facts.context (#4819) > the row survives an extract_facts reconcile of its fence-less page [44.67ms]
+
+test/part7b-7375-s-sql-scans.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listOriginTwinGroups lists each origin two live pages record, by origin, bounded by the limit [43.02ms]
+(pass) listAccessReaderDrift lists the pages whose stored readers differ from their frontmatter, by id, after a cursor [30.14ms]
+
+test/rust-engine-member-access.test.ts:
+(pass) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.97ms]
+(pass) Rust engine member access > every listed member is a served member of the engine [2.00ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.23ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.05ms]
+(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.04ms]
+
+test/rust-engine-private-reads.test.ts:
+  Setting up brain schema (v350)...
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > getLinks: the same bytes as PGLite, the private pages hidden, and shown again without the policy [32.26ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > getBacklinks: the same bytes as PGLite, the private pages hidden, and shown again without the policy [30.80ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > getTimeline: the same bytes as PGLite, the private pages hidden, and shown again without the policy [19.00ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > getPage: the same bytes as PGLite, the private pages hidden, and shown again without the policy [11.23ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > countKeywordPages: the same bytes as PGLite, the private pages hidden, and shown again without the policy [18.88ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > listPages: the same bytes as PGLite, the private pages hidden, and shown again without the policy [9.19ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > requireSafeChunks and an empty takesHoldersAllowList beside excludePrivate change no byte on either engine [168.21ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > a caller whose policy is wider than the store's, top-level minTrust and suppressFlagged, and link paging still refuse [3.15ms]
+(pass) the timeline eligibility policy on a Rust brain > no policy reads a quarantined and a soft-deleted page's entries; any policy object hides them (eligible_only) [81.97ms]
+(pass) the timeline eligibility policy on a Rust brain > a floor keeps the entries at or above it and hides the ones below (min_trust) [23.28ms]
+(pass) the timeline eligibility policy on a Rust brain > suppressFlagged hides an agent-written-or-lower entry with an activation flag, and only that entry (suppress_flagged) [41.58ms]
+(pass) a shadow sample of each read under excludePrivate > getLinks: the child compares it with the Rust engine and records a match with the private-read marker [35.38ms]
+(pass) a shadow sample of each read under excludePrivate > getBacklinks: the child compares it with the Rust engine and records a match with the private-read marker [33.24ms]
+(pass) a shadow sample of each read under excludePrivate > getTimeline: the child compares it with the Rust engine and records a match with the private-read marker [27.60ms]
+(pass) a shadow sample of each read under excludePrivate > getPage: the child compares it with the Rust engine and records a match with the private-read marker [19.37ms]
+(pass) a shadow sample of each read under excludePrivate > countKeywordPages: the child compares it with the Rust engine and records a match with the private-read marker [24.71ms]
+(pass) a shadow sample of each read under excludePrivate > listPages: the child compares it with the Rust engine and records a match with the private-read marker [18.07ms]
+  Setting up brain schema (v350)...
+(pass) the shadow read child stamps its own engine, so a seeded copy of a restricted brain still compares > the child replays a callerless excludePrivate read through its own open of the seeded copy, never an error row [972.74ms]
+(pass) the shadow read child stamps its own engine, so a seeded copy of a restricted brain still compares > caller records meet the same rules on a stamped copy: the record gates and the access guards refuse [885.41ms]
+  Setting up brain schema (v350)...
+(pass) the shadow read child stamps its own engine, so a seeded copy of a restricted brain still compares > a stamped copy of an UNRESTRICTED primary > a stamped copy of an UNRESTRICTED primary serves restricted:false fact and ontology records, matching the primary [983.24ms]
+(pass) a shadow sample of each read by a remote caller on a restricted brain > getLinks: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded) [28.70ms]
+(pass) a shadow sample of each read by a remote caller on a restricted brain > getBacklinks: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded) [27.97ms]
+(pass) a shadow sample of each read by a remote caller on a restricted brain > getTimeline: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded) [21.54ms]
+(pass) a shadow sample of each read by a remote caller on a restricted brain > getPage: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded) [18.44ms]
+(pass) a shadow sample of each read by a remote caller on a restricted brain > countKeywordPages: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded) [22.15ms]
+(pass) a shadow sample of each read by a remote caller on a restricted brain > listPages: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded) [17.73ms]
+(pass) a read with no private-page policy sends the store what it sent before > getLinks: the same store call with no policy and with a local caller's policy [0.26ms]
+(pass) a read with no private-page policy sends the store what it sent before > getBacklinks: the same store call with no policy and with a local caller's policy [0.04ms]
+(pass) a read with no private-page policy sends the store what it sent before > getTimeline: the same store call with no policy and with a local caller's policy [0.09ms]
+(pass) a read with no private-page policy sends the store what it sent before > getPage: the same store call with no policy and with a local caller's policy [0.04ms]
+(pass) a read with no private-page policy sends the store what it sent before > listPages: the same store call with no policy and with a local caller's policy [0.04ms]
+(pass) a read with no private-page policy sends the store what it sent before > countKeywordPages: the same store call with no policy and with a local caller's policy [0.19ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) a remote MCP read on a brain with members: a non-owner caller sees no page it may not read, and the Rust side refuses, never serves > bob-example reads neither alice-example's page nor a private page, and each Rust replay refuses by name [127.16ms]
+(pass) a remote MCP read on a brain with members: a non-owner caller sees no page it may not read, and the Rust side refuses, never serves > under bob-example's record the Rust brain itself serves no page: it refuses each read (folder_rules_unseeded) [2.59ms]
+(pass) a remote MCP read on a brain with members: a non-owner caller sees no page it may not read, and the Rust side refuses, never serves > alice-example reads her own page's timeline and no private page's; each Rust replay refuses by name [37.49ms]
+  Setting up brain schema (v350)...
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > getPage: a remote caller's sample keeps the public page and hides the owner-only one on both engines (match) [32.85ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > listPages: a remote caller's sample keeps the public page and hides the owner-only one on both engines (match) [30.14ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > countKeywordPages: a remote caller's sample keeps the public page and hides the owner-only one on both engines (match) [31.33ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > getTimeline: a callerless sample refuses under its own name, as the store keeps no timeline-row lineage (owner_only_lineage) [26.50ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > getPage: a callerless sample in the primary's engine scope compares under the same owner-only form (match) [20.50ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > listPages: a callerless sample in the primary's engine scope compares under the same owner-only form (match) [18.71ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > countKeywordPages: a callerless sample in the primary's engine scope compares under the same owner-only form (match) [23.57ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > getPage: a local caller record with no remote policy compares under the primary's owner-only form (match) [19.63ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > listPages: a public row only the Rust side returned is judged under the read's owner-only form, never as a leak [22.94ms]
+  Setting up brain schema (v350)...
+(pass) a page with a withdrawal or a purge: the Rust brain does not overlay them, so a private read refuses > getPage under excludePrivate refuses a page with a withdrawal and a source with a purge; without it, the stored page reads as before [1.98ms]
+(pass) a page with a withdrawal or a purge: the Rust brain does not overlay them, so a private read refuses > a private sample of such a page is recorded under its own name (withdrawal_overlay) [29.61ms]
+(pass) a page with a withdrawal or a purge: the Rust brain does not overlay them, so a private read refuses > a sample without excludePrivate of people/dana-example differs, never a match [21.11ms]
+(pass) a page with a withdrawal or a purge: the Rust brain does not overlay them, so a private read refuses > a sample without excludePrivate of people/erin-example differs, never a match [17.97ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getPage: a global ('*', 'unguarded') mark refuses the callerless sample under its own name (owner_only_closed) [30.67ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > listPages: a global ('*', 'unguarded') mark refuses the callerless sample under its own name (owner_only_closed) [31.45ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getLinks: a global ('*', 'unguarded') mark refuses the callerless sample under its own name (owner_only_closed) [41.52ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getBacklinks: a global ('*', 'unguarded') mark refuses the callerless sample under its own name (owner_only_closed) [28.65ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > countKeywordPages: a global ('*', 'unguarded') mark refuses the callerless sample under its own name (owner_only_closed) [23.82ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getTimeline: a global ('*', 'unguarded') mark refuses the callerless sample under its own name (owner_only_closed) [23.91ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getPage: a global ('*', 'row_security') mark refuses the callerless sample under its own name (owner_only_closed) [39.81ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > listPages: a global ('*', 'row_security') mark refuses the callerless sample under its own name (owner_only_closed) [31.15ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getLinks: a global ('*', 'row_security') mark refuses the callerless sample under its own name (owner_only_closed) [41.10ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getBacklinks: a global ('*', 'row_security') mark refuses the callerless sample under its own name (owner_only_closed) [28.03ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > countKeywordPages: a global ('*', 'row_security') mark refuses the callerless sample under its own name (owner_only_closed) [27.38ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getTimeline: a global ('*', 'row_security') mark refuses the callerless sample under its own name (owner_only_closed) [23.45ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > aliasCanonicalRefs: a global ('*', 'unguarded') mark refuses before its native read (owner_only_closed) [0.63ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > findTrajectory: a global ('*', 'unguarded') mark refuses before its native read (owner_only_closed) [0.53ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > aliasCanonicalRefs: a global ('*', 'row_security') mark refuses before its native read (owner_only_closed) [0.13ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > findTrajectory: a global ('*', 'row_security') mark refuses before its native read (owner_only_closed) [0.20ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getTimeline: a timeline-row mark the seed drops leaves the held flag on, so the guard holds, so the sample refuses (owner_only_lineage); a page read still compares [58.17ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > with no mark at all, every read compares (match): the refusals above come from the marks [137.78ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getPage: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [1.04ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > listPages: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.27ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > readPageSnapshot: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.64ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > searchKeywordPages: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.43ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getLinks: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.28ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getBacklinks: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.22ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getTimeline: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.19ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > countKeywordPages: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.25ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getPage: a caller with a private-readable grant refuses (private_grant), as the shadow reads its private pages as a leak [0.36ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > listPages: a caller with a private-readable grant refuses (private_grant), as the shadow reads its private pages as a leak [0.13ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > readPageSnapshot: a caller with a private-readable grant refuses (private_grant), as the shadow reads its private pages as a leak [0.11ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > searchKeywordPages: a caller with a private-readable grant refuses (private_grant), as the shadow reads its private pages as a leak [0.10ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getLinks: a caller with a private-readable grant reads the store (no page rows to misjudge) [0.27ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getBacklinks: a caller with a private-readable grant reads the store (no page rows to misjudge) [0.14ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getTimeline: a caller with a private-readable grant reads the store (no page rows to misjudge) [0.16ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > countKeywordPages: a caller with a private-readable grant reads the store (no page rows to misjudge) [0.18ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getPage: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.23ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > listPages: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.11ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > readPageSnapshot: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.17ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > searchKeywordPages: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.13ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getLinks: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.76ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getBacklinks: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.14ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getTimeline: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.10ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > countKeywordPages: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.17ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > readRetirementHop member_access: a restricted:false record on a seeded copy still refuses (the hop tier follows the same rule) [0.27ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > a missing brain handle fails closed under a restricted record, by name (folder_rules_unseeded) [0.62ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > empty inputs answer 0 and [] under a closed owner-only mark; a real query refuses owner_only_closed [1.09ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > the comparison-only stamp never survives spread, clone, a Proxy trap, or a nullish handle [0.40ms]
+  Setting up brain schema (v350)...
+(pass) caller records the store cannot judge refuse by name (no addon) > the owner socket a stamped shadow child serves > a socket client of a stamped shadow child still refuses by name, and a reopened store reads unstamped [946.61ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > the native flag caches through a Proxy get trap, and a seed transition sticks (own-property slots) [1.59ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > a stale non-promise value in the flag slot is never trusted: the cache is a promise or nothing [0.14ms]
+(pass) a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon) > isFolderRestricted refuses folder_rules_unseeded instead of answering unrestricted [0.35ms]
+(pass) a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon) > readFolderAccess refuses folder_rules_unseeded the same way, before any rule row [0.11ms]
+(pass) a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon) > a reader-only caller on a restricted brain refuses folder_rules_unseeded, as the record tier does [0.35ms]
+(pass) a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon) > tightenToStoredPage fails closed to private when the folder check refuses [0.15ms]
+(pass) a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon) > each folder member reads the seed id once before it refuses, and no rule row [0.11ms]
+(pass) a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon) > refuseUnmodelledLineage on a null brain under the lineage policy refuses by name, never a TypeError [0.20ms]
+(pass) the Rust link scope lists exactly the fields of EdgeTemporalOpts (link-validity.ts) [0.27ms]
+
+test/rust-owner-ipc-confirming-reads.test.ts:
+(pass) the confirming read for each forwarded write > every forwarded write has an entry, and no read or unknown member has one [9.81ms]
+(pass) the confirming read for each forwarded write > each member an entry names exists and only reads [0.48ms]
+(pass) the confirming read for each forwarded write > C1a reads are read-only routes and retrieval accounting remains a write [0.08ms]
+(pass) the confirming read for each forwarded write > transaction-opening reads use the writer gate [0.03ms]
+(pass) the confirming read for each forwarded write > Part 6 has 32 reads and 16 writes with the intended remote boundary [0.10ms]
+(pass) the confirming read for each forwarded write > insertFact names the facts read for that entity; a read says a rerun is safe [0.09ms]
+(pass) the confirming read for each forwarded write > Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry [0.42ms]
+(pass) the confirming read for each forwarded write > a purge replay and a Chronicle judge reservation require operator inspection [0.05ms]
+(pass) the confirming read for each forwarded write > additive writes whose named read cannot show the call's own increment never promise a safe rerun [0.05ms]
+(pass) the confirming read for each forwarded write > every advice row is either operator inspection, a safe rerun, or names real read members [1.22ms]
+(pass) the confirming read for each forwarded write > the holding-page prune advice states the per-call cap instead of promising a rerun deletes nothing more [0.07ms]
+(pass) the confirming read for each forwarded write > Own-33 idempotent and served-read advice names only recoverable output limits [0.06ms]
+(pass) a sent call whose answer never came back > cancel, deadline and owner exit after the send: unknown, retryable only for a read, with the confirming read [0.24ms]
+(pass) a sent call whose answer never came back > before the send nothing ran, so the answers stay as they were [0.06ms]
+(pass) the decide queue writes, whose confirming reads list only due rows > applyDecideReviewQueue and applyDecideSweepDeferred name the due-only rule [0.04ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > each error renders gbrain doctor --json as its fix, appended to the suggestion [0.46ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > over HTTP the socket path and the owner pid are redacted [0.55ms]
+
+test/engine-landing-members.test.ts:
+  Setting up brain schema (v350)...
+(pass) trust proposals > insert files one pending proposal per target, get reads it back, list filters by status, source and action [6.26ms]
+(pass) trust proposals > a proposal inserted in a transaction carries its attribution settings, and a locking read sees it [1.38ms]
+(pass) write gate holds and receipts > a repeated hold bumps its count, get and list read it back, and the list filters by status, kind and source [9.21ms]
+(pass) write gate holds and receipts > a hold on an existing page is bound to its permanent id, so a rename does not make a second hold [16.85ms]
+(pass) write gate holds and receipts > a fact hold that was released opens again on the same row when the same content is held once more [2.18ms]
+(pass) write gate holds and receipts > a fact hold that was dropped opens again on the same row when the same content is held once more [1.38ms]
+(pass) write gate holds and receipts > a take hold that was released opens again on the same row when the same content is held once more [0.89ms]
+(pass) write gate holds and receipts > a take hold that was dropped opens again on the same row when the same content is held once more [0.89ms]
+(pass) write gate holds and receipts > listing receipts of a target returns its receipts newest first, within the limit [2.24ms]
+(pass) page embedding budget > a held page refuses a grant until its hold opens, then grants the newest chunks that fit the cap and settles the spend [14.02ms]
+(pass) page embedding budget > a junk verdict holds an open page, and an approved grant raises the cap by the approved amount [6.18ms]
+(pass) page embedding budget > a lease is taken once, renewed and released only by its token, and an expired one is taken over [4.67ms]
+(pass) write requests > lockWriteRequest and lockWriteRequestsById return the rows they lock and nothing for an unknown id [8.63ms]
+(pass) write requests > renewWriteClaim extends a claim held under its token and records the phase, and refuses another token [5.41ms]
+(pass) write requests > compactTerminalIntent drops the intent, shrinks the reservation and releases the counters, and answers null for an unknown id [4.18ms]
+(pass) write requests > readCounterRows reads the existing counters of the keys in byte order and leaves out a missing key [0.72ms]
+(pass) write credentials > the grant of an OAuth client is read with its columns, null for an unknown client, and held FOR SHARE on request [3.14ms]
+(pass) write credentials > the grant of a legacy token is read with its grant columns and its revocation, null for an unknown token [3.72ms]
+(pass) write credentials > shareLockWriteCredential holds the OAuth client row and the token row for the rest of the transaction [2.95ms]
+(pass) publication effects > insertPublicationEffects queues the effects in order, skips one already queued and a gated one while auto-linking is off [6.94ms]
+(pass) publication effects > completeEffectRow and failEffectRow finish a claimed effect, readRequestEffects reports each, and a wrong token changes nothing [6.57ms]
+(pass) publication effects > lockEffectGuard share-locks the brain row and answers the owner and state of the effect worktree [2.37ms]
+(pass) transaction settings > beginSnapshotRead starts a repeatable-read transaction, read-only on request [1.23ms]
+(pass) transaction settings > requireSynchronousCommit turns synchronous commit on and setEffectTransactionLimits sets the lock and statement limits, for the transaction only [1.34ms]
+(pass) owned links > readOwnedLinks lists the edges a producer owns from a page and deleteOwnedLinks removes only the named ones of that producer [21.44ms]
+(pass) owned links > readLinkTargetPages answers the live pages among the slugs, readable for a trusted writer, and a page that names readers readable only to them [32.75ms]
+(pass) calibration profiles > insertCalibrationProfile stores a row and getLatestCalibrationProfile answers the newest one the filter allows [3.76ms]
+(pass) facts and purges > insertFactPurge stores one tombstone per source, visibility, subject and claim, and isFactPurged finds it [4.65ms]
+(pass) facts and purges > upsertPagePurges tombstones each content hash and a hash purged again takes the new slug [2.25ms]
+(pass) facts and purges > countPurgeProbe counts the rows a probe finds up to the bound and listPurgeProbeItems names them [25.20ms]
+(pass) facts and purges > listFactProvenance reads the stored source of the named facts of one source [5.20ms]
+(pass) facts and purges > listSlotRows answers the active conversation facts of the named slots in valid-from order under the pool scope [19.61ms]
+(pass) takes and page lookups > findTakeId answers the id of a page take by row number and readLivePageIdBySlug the id of a live page [10.12ms]
+(pass) takes and page lookups > findLiveTakeId answers the id of the take at a row number on the live page at a slug in a source [7.11ms]
+(pass) op checkpoints > deleteOpCheckpoint removes one checkpoint and its paths and leaves the others, and a missing one is a no-op [2.54ms]
+(pass) belief ledger > markBeliefCommits marks each publication with a committed event once, and never replaces a mark [3.98ms]
+(pass) belief ledger > readBeliefStateRows reads the stream pages with their takes, and the writer trust tier set in the transaction [30.75ms]
+(pass) segmented pages > readSegmentedEmbedPage answers a live sealed segmented page by id or by source and slug, and nothing for an unsealed, inline or missing page [46.10ms]
+(pass) sources > readSourceRow and lockSourceRow answer the source row and null for an unknown source, and the lock holds the row [2.29ms]
+(pass) sources > readScopeSourceConfigs reads the configs of the named sources, with or without a row lock, and leaves out a missing source [2.44ms]
+(pass) sources > readOwnerOnlySourcesPresent turns true once a source is marked owner-only, and readOwnerOnlySourceConfig reads one source config [2.44ms]
+(pass) sources > listGuestSourceIds answers the guest sources among the ids, by config flag or by a guest_sources row [1.91ms]
+(pass) access reads > readOauthClient reads the whole client row and answers null for an unknown client [1.49ms]
+(pass) access reads > readWriterSlugFence reads the slug prefixes of an OAuth client, its delegated ones, or a local writer, and null where none is stored [2.39ms]
+(pass) access reads > readMayActFor reads the list of a live token or client and the stdio config text, and null once revoked or deleted [2.90ms]
+(pass) access reads > readAudiencePrincipals answers the enabled members with their groups and the existing groups among the asserted ids [4.84ms]
+(pass) write request completion and reads > readWriteRequest and readWriteRequestById read an admitted request and answer null for an unknown one [3.33ms]
+(pass) write request completion and reads > completeWriteRow records the terminal state, releases the counters, reports purge tombstones on request, and refuses a result over the reservation [7.63ms]
+(pass) write gate receipts > upsertWriteGateReceipt records a receipt once per target, hash and detector version, and a repeat refreshes it and keeps the request id [2.41ms]
+(pass) purge statements > loadPurgeTarget reads a live fact of the source with its fingerprint and nothing for another source or an unknown id [3.22ms]
+(pass) purge statements > insertTakePurge stores a tombstone by claim hash or one per take claim of a page, and says whether it stored anything [9.27ms]
+(pass) purge statements > countPagePurgeTombstones counts the tombstones of one slug in one source [1.54ms]
+(pass) purge statements > listPurgeEffects lists the effects of a request in kind order and flags the ones that parked targets [2.67ms]
+(pass) purge statements > the review queue, review proposal and decide proposal deletes remove only the rows that name the facts, and say how many [4.53ms]
+(pass) purge statements > setPurgeProbeTimeout bounds the statements of its transaction only [0.89ms]
+(pass) purge statements > probePurgeDerivations counts the derivation rows after the cursor that hold a claim [14.16ms]
+(pass) embedding install > installChunkEmbeddings writes the vectors of the batch onto the chunks that still hold its text, and readEmbeddingCompletion reports each chunk [15.30ms]
+(pass) embedding install > lockEffectClaimRow answers the state and token of an effect and holds its row, and null for an unknown effect [3.27ms]
+(pass) embedding install > lockEmbeddingSwitch share-locks the embedding_disabled config row for the rest of the transaction [1.43ms]
+(pass) identity and page reads > listSlugAliases answers the aliases of one source with their canonical slugs [1.89ms]
+(pass) identity and page reads > readFolderAccess answers the folder rules the readers meet and every prefix that reads as nobody [4.77ms]
+(pass) identity and page reads > readLiveMember answers a live member with its groups through each binding and null for a disabled, unbound or unknown one [6.30ms]
+(pass) identity and page reads > readPageTrustRows reads the trust fields of pages by id and by source and slug, and leaves out a deleted page unless asked [13.50ms]
+(pass) identity and page reads > readReflexLiveKeys and readReflexPages answer the live pages of the scope that the slugs, titles or names pick out [15.54ms]
+(pass) identity and page reads > readWriteVisibilityProbe reports whether a hidden page names readers, whether any member is labelled-only, and whether the source is owner-only [27.16ms]
+(pass) writer administration > readWriterAdminState reads the topology as one document and takes the table locks on request inside a transaction [4.69ms]
+(pass) writer administration > writerAdminStore reads and records the operator lock and a worktree transfer inside the transaction it is taken in [7.37ms]
+(pass) writer administration > writerAdminStore refuses while the operator lock is set, and a rolled-back transaction leaves no lock behind [1.65ms]
+(pass) writer administration > worktreeClaimStore records a worktree, its host binding and its source binding, and reads them back inside the claim transaction [6.52ms]
+
+test/delta-cursor-integrity.test.ts:
+  Setting up brain schema (v350)...
+(pass) delta cursor integrity (pglite) > pages arm throws: neither the session nor the stateless cursor advances, and the next call delivers the page [85.10ms]
+(pass) delta cursor integrity (pglite) > facts arm throws while pages are delivered: pages advance, facts hold, and the facts arrive on the next call [55.15ms]
+(pass) delta cursor integrity (pglite) > deadline: injected latency leaves every arm unknown in one snapshot, and an unknown arm holds its cursor [448.76ms]
+(pass) delta cursor integrity (pglite) > budget-dropped facts re-surface; a duplicate cluster spanning the budget cut loses nothing [69.93ms]
+(pass) delta cursor integrity (pglite) > a budget too small for one waiting item says so with the budget that fits, and moves no cursor [19.70ms]
+(pass) delta cursor integrity (pglite) > session-state read error: retryable refusal, checkpoint kept, the next wake delivers from it [13.09ms]
+(pass) delta cursor integrity (pglite) > session-state write error: session_state degraded with a stateless continuation [18.19ms]
+(pass) delta cursor integrity (pglite) > first wake (including a GC-expired session) says the cursor started now and how to replay [4.23ms]
+(pass) delta cursor integrity (pglite) > a thread builder throw marks threads degraded and holds the time cursor [28.01ms]
+(pass) delta cursor integrity (pglite) > escalation: wait on the first two degraded wakes, report on the third; rendered on CLI, stdio and HTTP [37.19ms]
+(pass) delta cursor integrity (pglite) > stateless callers always get wait; concurrent degraded wakes count atomically [17.86ms]
+(pass) delta cursor integrity (pglite) > store down: the consecutive count falls back to the process and still escalates [4.65ms]
+(pass) delta cursor integrity (pglite) > 120 facts since the cursor drain with none lost (session and stateless cursor) [202.73ms]
+(pass) delta cursor integrity (pglite) > old request shape (since + since_slug only) loses nothing and resets the slug when it clamps [118.36ms]
+(pass) delta cursor integrity (pglite) > an unpageable same-timestamp boundary refuses legacy callers with delta_cursor_upgrade_required; the cursor drains it [125.03ms]
+(pass) delta cursor integrity (pglite) > replay: a gap larger than both arm limits drains statelessly without moving the session cursor [240.59ms]
+(pass) delta cursor integrity (pglite) > a >limit page cluster inside ONE millisecond drains with no re-delivery (microsecond keyset binds exactly on both engines) [136.67ms]
+(pass) delta cursor integrity (pglite) > cursor validation: malformed, out-of-range and non-integer ids are invalid_params [12.73ms]
+(pass) delta cursor integrity (pglite) > since outside years 0001-9999 (year 0000, 10000, negative) is invalid_params naming the range [2.49ms]
+(pass) delta cursor integrity (pglite) > migration v208 initializes an existing row's facts cursor from last_wake_at [2.77ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) delta cursor integrity (postgres) > pages arm throws: neither the session nor the stateless cursor advances, and the next call delivers the page [51.81ms]
+(pass) delta cursor integrity (postgres) > facts arm throws while pages are delivered: pages advance, facts hold, and the facts arrive on the next call [40.39ms]
+(pass) delta cursor integrity (postgres) > deadline: injected latency leaves every arm unknown in one snapshot, and an unknown arm holds its cursor [445.90ms]
+(pass) delta cursor integrity (postgres) > budget-dropped facts re-surface; a duplicate cluster spanning the budget cut loses nothing [68.34ms]
+(pass) delta cursor integrity (postgres) > a budget too small for one waiting item says so with the budget that fits, and moves no cursor [21.92ms]
+(pass) delta cursor integrity (postgres) > session-state read error: retryable refusal, checkpoint kept, the next wake delivers from it [17.42ms]
+(pass) delta cursor integrity (postgres) > session-state write error: session_state degraded with a stateless continuation [20.78ms]
+(pass) delta cursor integrity (postgres) > first wake (including a GC-expired session) says the cursor started now and how to replay [3.72ms]
+(pass) delta cursor integrity (postgres) > a thread builder throw marks threads degraded and holds the time cursor [25.21ms]
+(pass) delta cursor integrity (postgres) > escalation: wait on the first two degraded wakes, report on the third; rendered on CLI, stdio and HTTP [33.73ms]
+(pass) delta cursor integrity (postgres) > stateless callers always get wait; concurrent degraded wakes count atomically [27.76ms]
+(pass) delta cursor integrity (postgres) > store down: the consecutive count falls back to the process and still escalates [33.49ms]
+(pass) delta cursor integrity (postgres) > 120 facts since the cursor drain with none lost (session and stateless cursor) [221.76ms]
+(pass) delta cursor integrity (postgres) > old request shape (since + since_slug only) loses nothing and resets the slug when it clamps [136.96ms]
+(pass) delta cursor integrity (postgres) > an unpageable same-timestamp boundary refuses legacy callers with delta_cursor_upgrade_required; the cursor drains it [127.76ms]
+(pass) delta cursor integrity (postgres) > replay: a gap larger than both arm limits drains statelessly without moving the session cursor [190.29ms]
+(pass) delta cursor integrity (postgres) > a >limit page cluster inside ONE millisecond drains with no re-delivery (microsecond keyset binds exactly on both engines) [116.43ms]
+(pass) delta cursor integrity (postgres) > cursor validation: malformed, out-of-range and non-integer ids are invalid_params [14.52ms]
+(pass) delta cursor integrity (postgres) > since outside years 0001-9999 (year 0000, 10000, negative) is invalid_params naming the range [8.01ms]
+(pass) delta cursor integrity (postgres) > migration v208 initializes an existing row's facts cursor from last_wake_at [2.23ms]
+(pass) delta cursor integrity (postgres) > commit visibility: a transaction committing within the lag is delivered; beyond it, the documented bound [2361.77ms]
+
+test/delta-beliefs-link-context-2957.test.ts:
+  Setting up brain schema (v350)...
+(pass) GST-2957 delta beliefs link context (pglite) > a world-only remote caller gets the link change without its stored context; the local CLI keeps it [4823.54ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) GST-2957 delta beliefs link context (postgres) > a world-only remote caller gets the link change without its stored context; the local CLI keeps it [4187.67ms]
+
+test/engine-parity/recall-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the candidate-pool reads of a recall > listNearestFacts ranks by cosine under the model and width filters, and cuts at the limit [278.55ms]
+(pass) engine parity: the candidate-pool reads of a recall > listSlotRows reads the active conversation slot rows of slots in two sources, and leaves out ended, superseded and unhashed rows [127.14ms]
+(pass) engine parity: the candidate-pool reads of a recall > listCallOffCueFacts matches the cue words whole, newest first, and listPoolUnbackedKeys skips an entity whose page is live [207.27ms]
+(pass) engine parity: the candidate-pool reads of a recall > listPooledFactRows reads the whole rows of the named ids the pool still admits, each once (the SQL sets no order: compared by fact text) [133.63ms]
+[pglite arm] test/engine-parity/recall-members.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/recall-members.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/recall-members.test.ts: 2 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/facts.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: facts > insertFact stores defaults and every supplied field; listFactsByEntity reads it back [201.23ms]
+(pass) engine parity: facts > listFactsByEntity orders newest valid_from first and pages with limit/offset [129.21ms]
+(pass) engine parity: facts > listFactsByEntity filters by kind, visibility, session, grep (wildcards literal) and consolidation [233.61ms]
+(pass) engine parity: facts > expireFact (forget) hides a fact from active reads, keeps history, and is idempotent [122.70ms]
+(pass) engine parity: facts > expireFact with supersededBy/successorFrom records the successor and ends validity [115.72ms]
+(pass) engine parity: facts > insertFact with supersedeId inserts the successor and closes the old fact atomically [130.73ms]
+(pass) engine parity: facts > listSupersessions filters by since, visibility and limit, newest supersession first [131.12ms]
+(pass) engine parity: facts > activeOnly reads drop validity-lapsed rows; activeOnly:false keeps them [118.97ms]
+(pass) engine parity: facts > listFactsSince windows on creation time, or on event time with eventTime [109.37ms]
+(pass) engine parity: facts > listFactsSince narrows by entity, session, kind, visibility, grep and audit rows before the limit [134.17ms]
+(pass) engine parity: facts > listFactsBySession returns a session newest first and honors filters and paging [140.81ms]
+(pass) engine parity: facts > listFactsKeyset pages oldest-first by (created_at, id) with no gaps or repeats, across two rows that share a timestamp [160.44ms]
+(pass) engine parity: facts > listFactsKeyset applies visibility, entity, session, grep and audit narrowing before the limit [124.10ms]
+(pass) engine parity: facts > insertFacts stores fence rows in order, resolves superseded-by row refs, and skips duplicate row numbers [132.98ms]
+(pass) engine parity: facts > insertFacts deleteForPageFirst replaces a page atomically; deleteFactsForPage spares excluded source prefixes and other pages [139.54ms]
+(pass) engine parity: facts > countUnconsolidatedFacts counts active entity-bound facts and ignores audit rows [150.57ms]
+(pass) engine parity: facts > findCandidateDuplicates (recency arm) returns active same-entity facts newest first, capped by k [130.12ms]
+(pass) engine parity: facts > findCandidateDuplicates (embedding arm) ranks by cosine and only compares same-model current vectors [126.86ms]
+(pass) engine parity: facts > findCandidateDuplicates (keyword arm) ranks the entity bucket by shared terms [102.25ms]
+(pass) engine parity: facts > findTrajectory returns the typed-claim history chronologically, world-only unless local [156.58ms]
+(pass) engine parity: facts > findTrajectory: an explicit empty sourceIds array keeps the SQL master output while Rust refuses its unmodelled empty scope [104.68ms]
+(pass) engine parity: facts > trajectory regressions and scorecard red flags read the metric direction: churn down is fine, burn up and arr down regress [137.22ms]
+(pass) engine parity: facts > getFactsHealth partitions active/expired/consolidated and ranks top entities [161.80ms]
+(pass) engine parity: facts > findCandidateDuplicates (keyword arm) orders by ts_rank_cd then newest, stems and drops audit, inactive, speaker and member rows [186.65ms]
+(pass) engine parity: facts > insertFact and insertFacts store a vector rounded to halfvec, with the model and text hash only when a model is named [129.86ms]
+(pass) engine parity: facts > insertFact refuses a vector of the wrong width, a NaN, an empty vector and a value past the halfvec range [121.93ms]
+(pass) engine parity: facts > findCandidateDuplicates (embedding arm) orders by halfvec cosine distance and skips rows with no model, another model, another width or an audit source [160.32ms]
+(pass) engine parity: facts > findCandidateDuplicates (keyword arm) with an embedding keeps only rows whose vector is comparable, in keyword order [124.15ms]
+(pass) engine parity: facts > findTrajectory returns a point's vector only when it comes from the brain's embedding model and the text is current [124.71ms]
+(pass) engine parity: facts > excludePrivate hides facts whose provenance, entity or holding page the private-provenance policy hides [1528.63ms]
+(pass) engine parity: facts > listSupersessions and findTrajectory apply the private-provenance policy under excludePrivate [743.52ms]
+(pass) engine parity: facts > excludePrivate follows the rename history to a private origin after a later rename drops the alias (#8920) [234.09ms]
+(pass) engine parity: facts > excludePrivate follows a slug alias from a renamed page to its restricted page [250.82ms]
+(pass) engine parity: facts > deletePages drops the aliases and rename history of a purged page, so excludePrivate stops following them [270.31ms]
+(pass) engine parity: facts > purgeDeletedPages drops the aliases and rename history of a purged page, so excludePrivate stops following them [297.44ms]
+[pglite arm] test/engine-parity/facts.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/facts.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/facts.test.ts: 34 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/first-day-fact-bindings.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: first-day fact bindings > lockSourceShared permits the source write in its transaction [202.81ms]
+(pass) engine parity: first-day fact bindings > listFactsToRetireFromPage selects session and exact or pattern context only [126.34ms]
+(pass) engine parity: first-day fact bindings > listLexicalContestCandidates respects trust, source and member-page boundaries [124.82ms]
+(pass) engine parity: first-day fact bindings > listRestatedPrivateCopies requires a stronger same-entity private row and no world copy [106.48ms]
+(pass) engine parity: first-day fact bindings > pruneHoldingPageVersions keeps the newest versions past the retention and per-write caps and is idempotent [545.00ms]
+(pass) engine parity: first-day fact bindings > readClaimWithdrawal distinguishes hidden provenance from own-page and visible ledger rows [208.17ms]
+(pass) engine parity: first-day fact bindings > readFactVisibility never returns another source fact [93.56ms]
+(pass) engine parity: first-day fact bindings > readMemberPageWithdrawal applies the members own-page and readable provenance rules [315.98ms]
+(pass) engine parity: first-day fact bindings > readMemberPageWithdrawal counts a backing row with no pages row for an owner with no member principal [159.93ms]
+(pass) engine parity: first-day fact bindings > readMemberPageWithdrawal judges the owner by the owner read rule, which an owner-only source does not close [163.79ms]
+(pass) engine parity: first-day fact bindings > readReplacementTarget enforces source and private provenance with explicit own-page override [137.68ms]
+(pass) engine parity: first-day fact bindings > readPendingWriteReceipt matches the principal and request and returns queued state [99.50ms]
+(pass) engine parity: first-day fact bindings > keyless managed remember saves new, replacement and holding-page facts (the Rust arm stops on raw_sql) [1166.04ms]
+[pglite arm] test/engine-parity/first-day-fact-bindings.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/first-day-fact-bindings.test.ts: 13 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/first-day-fact-bindings.test.ts: 12 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/delta-facts-provenance.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the eligibility policy of delta's facts read > listFactsKeyset with the eligibility option delta passes lists the same facts [183.64ms]
+(pass) engine parity: the provenance of the facts delta delivers > delta delivers each fact with its stored provenance and no degraded arm [136.70ms]
+(pass) engine parity: the provenance of the facts delta delivers > listFactProvenance lists the stored source of each fact of the source, by id [94.09ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.11ms]
+[pglite arm] test/engine-parity/delta-facts-provenance.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/delta-facts-provenance.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/delta-facts-provenance.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 370 pass
+ 0 fail
+ 4249 expect() calls
+Ran 370 tests across 16 files. [90.00s]
+=== TOTAL: 370 pass, 0 fail, rc=0 (16 shared + 0 serial processes)

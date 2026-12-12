@@ -1,0 +1,36 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 55.98s
+     Running tests/jobs.rs (target/debug/build/gbrain-store/51f8efd51f1bc552/out/jobs-51f8efd51f1bc552)
+
+running 15 tests
+test a_cycle_lock_ttl_past_the_interval_or_timestamp_range_is_refused_and_writes_nothing ... FAILED
+test admit_job_runs_as_a_statement_of_an_open_transaction ... ok
+test a_queue_name_with_a_nul_byte_is_refused_and_never_claimed_by_another_queue ... ok
+test a_capacity_probe_answers_a_coalesce_or_capacity_and_writes_nothing ... ok
+test a_lease_renews_only_for_its_token_and_an_expired_one_is_reclaimed ... ok
+test admit_inside_a_transaction_is_one_statement ... ok
+test a_released_key_is_kept_in_non_object_data_as_jsonb_concatenation_keeps_it ... ok
+test a_token_roll_up_that_overflows_an_integer_refuses_the_completion ... ok
+test an_idempotency_key_coalesces_and_a_dead_holder_releases_it ... ok
+test list_jobs_filters_and_orders_newest_first ... ok
+test quota_backpressure_and_parent_checks_refuse_or_coalesce ... ok
+test completing_the_last_child_rolls_tokens_up_and_wakes_the_parent ... ok
+test the_idempotency_key_step_alone_coalesces_frees_or_hands_back_a_conflict ... ok
+test two_workers_claiming_at_once_never_get_the_same_job ... ok
+test many_workers_with_jobs_arriving_claim_and_complete_each_job_once ... ok
+
+failures:
+
+---- a_cycle_lock_ttl_past_the_interval_or_timestamp_range_is_refused_and_writes_nothing stdout ----
+
+thread 'a_cycle_lock_ttl_past_the_interval_or_timestamp_range_is_refused_and_writes_nothing' (656258) panicked at crates/gbrain-store/src/jobs.rs:1690:33:
+attempt to add with overflow
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_cycle_lock_ttl_past_the_interval_or_timestamp_range_is_refused_and_writes_nothing
+
+test result: FAILED. 14 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.71s
+
+error: test failed, to rerun pass `-p gbrain-store --test jobs`

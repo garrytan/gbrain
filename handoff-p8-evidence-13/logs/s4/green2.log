@@ -1,0 +1,238 @@
+=== process: 7 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/hybrid-arm-rethrow.test.ts:
+[gbrain] searchKeyword arm failed (fail-open, keyword candidates skipped): provider_error
+[gbrain] searchTitles arm failed (fail-open, title candidates skipped): provider_error
+(pass) hybridSearch both-lexical-arms-FAILED rethrow > BOTH arms reject with a DB-access-class error → rethrows the keyword error (identity) [15.21ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) hybridSearch both-lexical-arms-FAILED rethrow > keyword arm access-fails but titles SUCCEEDS with zero rows → NO rethrow (DB proven alive) [12.94ms]
+(pass) hybridSearch both-lexical-arms-FAILED rethrow > titles arm access-fails but keyword SUCCEEDS with zero rows → NO rethrow (symmetric) [2.56ms]
+(pass) hybridSearch both-lexical-arms-FAILED rethrow > BOTH arms reject with NON-access errors → fail-open preserved, no rethrow [1.79ms]
+(pass) a failed lexical arm is stamped in meta.degraded (#5324) > keyword arm failure → keyword_arm_failed; title arm failure → title_arm_failed [3.35ms]
+(pass) a failed lexical arm is stamped in meta.degraded (#5324) > a Postgres statement timeout (SQLSTATE 57014) is stamped reason timeout, not provider_error (#6495) [2.09ms]
+(pass) a failed lexical arm is stamped in meta.degraded (#5324) > healthy arms stamp neither stage [1.26ms]
+(pass) a refused lexical option reaches the caller > a refused keyword arm rethrows the refusal (identity), not an empty result [0.73ms]
+(pass) a refused lexical option reaches the caller > a refused title arm rethrows the refusal (identity), not an empty result [0.73ms]
+(pass) a refused lexical option reaches the caller > the envelope form of the refusal is rethrown too [1.01ms]
+(pass) no PGLite or Postgres path raises engine_capability_missing > sqlEngineKind returns for pglite and postgres and refuses anything else [0.19ms]
+(pass) no PGLite or Postgres path raises engine_capability_missing > outside the Rust engine only sqlEngineKind calls capabilityMissing [2763.58ms]
+(pass) no PGLite or Postgres path raises engine_capability_missing > the MCP remote-caller refusal never fires on PGLite or Postgres [0.53ms]
+
+test/part7-facts-rust-adapter.test.ts:
+(pass) clearConversationPageFacts pre-abort dispatches no native store call [0.51ms]
+(pass) deleteConversationOutcomeRows pre-abort dispatches no native store call [0.08ms]
+(pass) expireAndDetachFact pre-abort dispatches no native store call [0.09ms]
+(pass) expireFactInPlace pre-abort dispatches no native store call [0.05ms]
+(pass) expireFactsByIds pre-abort dispatches no native store call [0.09ms]
+(pass) factsOrAliasesMayMatch pre-abort dispatches no native store call [0.06ms]
+(pass) readStaleFactEmbeddingCensus pre-abort dispatches no native store call [0.04ms]
+(pass) listStaleFactEmbeddingBatch pre-abort dispatches no native store call [0.04ms]
+(pass) installFactEmbeddings pre-abort dispatches no native store call [0.16ms]
+(pass) linkConversationFact pre-abort dispatches no native store call [0.53ms]
+(pass) lockPageById pre-abort dispatches no native store call [0.06ms]
+(pass) maxConversationRowNum pre-abort dispatches no native store call [0.05ms]
+(pass) moveConversationSourceWindows pre-abort dispatches no native store call [0.04ms]
+(pass) narrowConversationExpiredCopies pre-abort dispatches no native store call [0.38ms]
+(pass) placeRelinkedFact pre-abort dispatches no native store call [0.11ms]
+(pass) scanUnfencedFactRows pre-abort dispatches no native store call [0.06ms]
+(pass) setFactSupersededBy pre-abort dispatches no native store call [0.06ms]
+(pass) stampConversationSourceWindows pre-abort dispatches no native store call [0.06ms]
+(pass) updateFenceFactCells pre-abort dispatches no native store call [0.04ms]
+(pass) adoptFactIntoFence pre-abort dispatches no native store call [0.04ms]
+(pass) clearFenceHoldRows pre-abort dispatches no native store call [0.04ms]
+(pass) moveKeptFactRows pre-abort dispatches no native store call [0.04ms]
+(pass) setRowTrustTier pre-abort dispatches no native store call [0.04ms]
+(pass) settleFactsReconcile pre-abort dispatches no native store call [0.04ms]
+(pass) lockReconcileRevision pre-abort dispatches no native store call [0.03ms]
+(pass) selectFactsReconcileDrain pre-abort dispatches no native store call [0.04ms]
+(pass) expireFactsOfGonePages pre-abort dispatches no native store call [0.05ms]
+(pass) heldEntityPageDeleted pre-abort dispatches no native store call [0.06ms]
+(pass) heldTargetPageLive pre-abort dispatches no native store call [0.06ms]
+(pass) heldMoveDue pre-abort dispatches no native store call [0.06ms]
+(pass) lockAgentWritebackSetting pre-abort dispatches no native store call [0.04ms]
+(pass) linkSupersededFact pre-abort dispatches no native store call [0.07ms]
+(pass) expireFactsByWithdrawal pre-abort dispatches no native store call [0.04ms]
+(pass) setPurgeEffectData pre-abort dispatches no native store call [0.06ms]
+(pass) lockApprovedFacts pre-abort dispatches no native store call [0.08ms]
+(pass) expireApprovedFacts pre-abort dispatches no native store call [0.05ms]
+(pass) replaceVersionChangeReasons pre-abort dispatches no native store call [0.04ms]
+(pass) facts adapters preserve object and positional N-API payload shapes [0.39ms]
+(pass) fact id members refuse a string id that is not plain decimal digits, before any native call [0.75ms]
+(pass) updateFenceFactCells sends only the permitted cells; extra properties cannot redirect the explicit fact or source [0.22ms]
+(pass) supersedeDuplicateFacts pre-abort dispatches no native store call [0.35ms]
+(pass) linkStruckDuplicateFacts pre-abort dispatches no native store call [0.13ms]
+(pass) restoreExtractorFact pre-abort dispatches no native store call [0.12ms]
+(pass) moveFactClaimDates pre-abort dispatches no native store call [0.14ms]
+(pass) detachFenceRowFacts pre-abort dispatches no native store call [0.09ms]
+(pass) pruneHoldingPageVersions pre-abort dispatches no native store call [0.24ms]
+(pass) setTakeSupersededBy pre-abort dispatches no native store call [0.23ms]
+(pass) insertFactWithdrawal pre-abort dispatches no native store call [0.10ms]
+(pass) setTakeSupersededBy refuses a row number or pointer outside signed 32 bits [0.43ms]
+
+test/search/temporal-date-boost-and-headers.test.ts:
+(pass) chunk-header: contentChunkDate & formatChunkHeader > accepts content-derived date sources and rejects row-write fallbacks or invalid dates [0.37ms]
+(pass) chunk-header: contentChunkDate & formatChunkHeader > formatChunkHeader formats [YYYY-MM-DD | Title], strips control/bidi chars, and degrades gracefully [0.32ms]
+(pass) chunk-header: contentChunkDate & formatChunkHeader > CLI formatSearchRow surfaces [YYYY-MM-DD | Title] on content-dated rows and keeps undated rows identical [0.26ms]
+(pass) chunk-header: contentChunkDate & formatChunkHeader > CLI renderRecallVerbResult prints [YYYY-MM-DD] alongside title on content-dated rows [2.37ms]
+(pass) temporal-date-boost: deterministic query parser > parses exact dates (Month Day Year, Day Month Year, ISO) [1.12ms]
+(pass) temporal-date-boost: deterministic query parser > parses month + year and early/mid/late/end qualifiers [0.24ms]
+(pass) temporal-date-boost: deterministic query parser > parses seasonal windows including early/mid/late/end of summer 2023 and winter 2023 [1.04ms]
+(pass) temporal-date-boost: deterministic query parser > returns null on non-temporal queries, bare un-yeared months/seasons, quotes, durations, and invalid dates [0.21ms]
+(pass) temporal-date-boost: deterministic query parser > matches effective_date and title dates while ignoring row-write fallback dates [0.53ms]
+(pass) temporal-date-boost: deterministic query parser > applyTemporalDateBoost is strictly a no-op on non-temporal queries and bounded on temporal queries [0.61ms]
+  Setting up brain schema (v350)...
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > keyless exact-date query rescues and ranks December 4, 2023 #1 without leaking private or row-write pages [456.09ms]
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > keyless seasonal window query ("end of summer 2023") rescues and ranks August 26, 2023 #1 [273.20ms]
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > title-only month+year ("May 2023") rescues page whose date sits only in title [229.25ms]
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > respects explicit caller beforeDate bound (never rescues past caller --until) [163.02ms]
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > honors exclusive --until day boundary and exclusive legacy afterDate boundary on temporal rescue [556.74ms]
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > post-rerank applyTemporalDateBoost preserves feedback_boost ordering among unboosted rows [0.97ms]
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > fetchTemporalDateRescue preserves ResolvedColumn descriptor and strips response telemetry callbacks [0.70ms]
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > abstains on directional boundaries, numbering prefixes, and coarse titles contradicting exact content dates [1.54ms]
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > pure-date rescue preserves search visibility filters (no quarantined/pinned leaks) and merge prefers exact vector hits over full near lexical list [79.55ms]
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > preserves sub-millisecond since bounds, exclusive next-day end, orFallback=false, and Rust capability fail-open [2.15ms]
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > hybrid + reranker path: passes [date | title] header to reranker on temporal queries and preserves rank [190.94ms]
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > non-temporal query invariance: zero temporal_date_boost and normal lexical ranking [109.55ms]
+(pass) temporal-date-boost + recall headers: end-to-end PGLite retrieval regression > MCP/ops recall preserves content-derived effective_date and effective_date_source on page results [376.64ms]
+
+test/search/supersede-check-currency.test.ts:
+  Setting up brain schema (v350)...
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > a healthy search flags the outdated page and ranks it below (control) [184.38ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[gbrain] supersession check failed (timeout; fail-open, results may include outdated pages)
+(pass) supersession check currency (PGLite) > a failed supersession check reports supersede_check_failed (timeout) in hybridSearch meta [104.59ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > the marker only adds information: a failed check returns the same rows as a healthy search without the marker [95.80ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > any other read error reports reason provider_error, and no raw error text reaches the marker [64.13ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > the supersession warning names only the failure class, never the raw error text or its code [47.65ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) supersession check currency (PGLite) > a brain whose links table does not exist yet stays silent (no edges can exist) [44.48ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > a healthy search with no supersedes edge reports nothing [34.97ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[gbrain] supersession check failed (timeout; fail-open, results may include outdated pages)
+(pass) supersession check currency (PGLite) > search: _meta.degraded names the stage and the CLI notice says results may include outdated pages [234.19ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > query: _meta.degraded names the stage and the CLI notice says results may include outdated pages [96.77ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > one process: search before any supersedes link, add the link, search again — the outdated page is flagged and ranks below [47.65ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > search (default cache): a link added between two calls reorders the second call [116.55ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > query (default cache): a link added between two calls reorders the second call [131.94ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > a link written by another process (straight into the table) is seen at once, with no in-process write to invalidate [47.37ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > probe queries per search (the existence probe) > a brain with a supersedes link: the first search probes once, the next searches issue no probe query (the cached yes) [76.19ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > probe queries per search (the existence probe) > a brain with no supersedes link probes on every search, and the first search after a link is added already sees it [69.77ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > exact-lookup tier (identity slot) > a slug-shaped query for the outdated page: its identity-slot read fails -> the page still comes back, with the degraded marker [37.60ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > exact-lookup tier (identity slot) > search for the outdated page's slug: the tier's read fails -> the page takes rank 1 and _meta.degraded names supersede_check_failed [121.82ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > exact-lookup tier (identity slot) > query for the outdated page's slug: the tier's read fails -> the page takes rank 1 and _meta.degraded names supersede_check_failed [84.68ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > exact-lookup tier (identity slot) > healthy: the tier keeps the replaced page out of the identity slot and no marker is reported [69.66ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > exact-lookup tier (identity slot) > healthy: the replaced page never wins the identity slot, and no marker is stamped [33.78ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > exact-lookup tier (identity slot) > a refused engine capability reaches the caller, not an empty identity slot [62.12ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > exact-lookup tier (identity slot) > a refused capability that lands while the reranker is in flight reaches the caller and is never an unhandled rejection [274.61ms]
+[import] notes/pricing-v1: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/pricing-v2: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) supersession check currency (PGLite) > exact-lookup tier (identity slot) > the supersession read gets the page-read policy only, never the tier's own filters (a store that refuses unknown options must not refuse a healthy read) [43.15ms]
+
+test/search/post-fusion-concurrent-reads.test.ts:
+(pass) runPostFusionStages — id-keyed reads run concurrently > every enabled read is issued before any of them resolves [11.71ms]
+(pass) runPostFusionStages — id-keyed reads run concurrently > disabled stages issue no read [0.53ms]
+(pass) runPostFusionStages — id-keyed reads run concurrently > final scores, stamps and order equal the sequential stages bit for bit [1.06ms]
+(pass) runPostFusionStages — id-keyed reads run concurrently > a rejecting backlinks read skips only its own stage [2.68ms]
+(pass) runPostFusionStages — id-keyed reads run concurrently > a rejecting salience read skips only its own stage [2.52ms]
+(pass) runPostFusionStages — id-keyed reads run concurrently > a rejecting dates read skips only its own stage [2.48ms]
+(pass) runPostFusionStages — id-keyed reads run concurrently > a rejecting graph read skips only its own stage [2.45ms]
+(pass) runPostFusionStages — id-keyed reads run concurrently > a rejecting alias read skips only its own stage [2.54ms]
+(pass) runPostFusionStages — id-keyed reads run concurrently > a rejecting supersede-probe read skips only its own stage [1.74ms]
+(pass) runPostFusionStages — id-keyed reads run concurrently > a rejecting supersede read skips only its own stage [1.53ms]
+(pass) runPostFusionStages — id-keyed reads run concurrently > a refused engine capability on the alias read propagates [0.37ms]
+(pass) runPostFusionStages — id-keyed reads run concurrently > a refused engine capability on the supersede-probe read propagates [0.23ms]
+(pass) runPostFusionStages — id-keyed reads run concurrently > a refused engine capability on the supersede read propagates [0.26ms]
+
+test/search/supersede-downrank.test.ts:
+  Setting up brain schema (v350)...
+(pass) applySupersedeDownrank > live same-source edge downranks and stamps [174.72ms]
+(pass) applySupersedeDownrank > soft-deleted superseder no longer downranks [110.97ms]
+(pass) applySupersedeDownrank > cross-source edge is ignored — no downrank, no superseded_by leak [150.09ms]
+(pass) applySupersedeDownrank > existence gate: zero-edge brain skips the downrank query; a zero-edge answer is never memoized [86.75ms]
+(pass) applySupersedeDownrank > a positive probe is memoized: once edges exist the stage runs without re-probing [108.13ms]
+(pass) applySupersedeDownrank > an edge minted after a zero-edge probe is seen by the very next call [102.57ms]
+(pass) applySupersedeDownrank > probe fail-open: a probe error never kills the stage [72.59ms]
+(pass) applySupersedeDownrank > a failed downrank read rejects (the post-fusion stage reports supersede_check_failed); a missing links table is an empty answer [76.17ms]
+(pass) applySupersedeDownrank > a refused engine capability propagates from the probe and the read [92.19ms]
+
+test/search/multihop-query-retrieval.test.ts:
+  Setting up brain schema (v350)...
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > B1: default reranker topNIn tracks caller limit (capped at 50) > limit: 40 expands default balanced topNIn from 25 to 40, limit: 80 caps at 50, limit: 10 keeps 25 [1255.76ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > B2: 2-chunk conversation sibling pre-rerank + 1-chunk post-rerank dedup > multi-chunk conversation page: chunk 1 outscores chunk 0 at rerank and survives as the single post-rerank chunk [163.97ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > B2: 2-chunk conversation sibling pre-rerank + 1-chunk post-rerank dedup > bounded sibling read (<= 6 chunks/page) picks highest-cosine sibling so at most 2 chunks/page reach reranker [115.80ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > B2: 2-chunk conversation sibling pre-rerank + 1-chunk post-rerank dedup > fail-open when reranker errors: sibling chunks do NOT leak into unreranked output [80.42ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > B3: rare-term lexical tail admission without RRF distortion (#3617 guard) > strict.length === 0: rare-term candidate never votes in RRF when reranker off, but enters reranker tail when enabled [640.16ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > B3: rare-term lexical tail admission without RRF distortion (#3617 guard) > 1 <= strict.length < 5: scarce strict matches still admit rare-term candidate into reranker tail without voting in RRF [687.04ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > B3: rare-term lexical tail admission without RRF distortion (#3617 guard) > rare-term admission is capped at <= 6 candidates [722.62ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Visibility parity on sibling reads (remote=true / private / quarantine / archived / safe-chunks / source scope) > excludePrivate + requireSafeChunks never leaks private, quarantined, archived-source, unsealed, or cross-source sibling chunks [491.56ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Visibility parity on sibling reads (remote=true / private / quarantine / archived / safe-chunks / source scope) > capability refusal on getChunkWindows fails closed without crashing search or leaking siblings [229.35ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Visibility parity on sibling reads (remote=true / private / quarantine / archived / safe-chunks / source scope) > negative query operator (-term) filters excluded sibling chunks before rerank [77.91ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Visibility parity on sibling reads (remote=true / private / quarantine / archived / safe-chunks / source scope) > post-rerank 1-chunk/conversation collapse runs BEFORE enforceTokenBudget and preserves room for next session [99.31ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Visibility parity on sibling reads (remote=true / private / quarantine / archived / safe-chunks / source scope) > strict.length >= 5 suppresses B3 rare-term tail admission [523.81ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Pass 1 review hardening — egress, trust, pagination, diverse_pool_depth, topNOut, rare-tail stamps > minTrust and suppressFlagged skip B2 conversation sibling expansion cleanly [148.72ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Pass 1 review hardening — egress, trust, pagination, diverse_pool_depth, topNOut, rare-tail stamps > diverse_pool_depth > 0 preserves one row per session by skipping B2 sibling admission [76.00ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Pass 1 review hardening — egress, trust, pagination, diverse_pool_depth, topNOut, rare-tail stamps > topNOut slices AFTER dedupConversationChunks so 2 winning chunks of one conversation never underfill [94.19ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Pass 1 review hardening — egress, trust, pagination, diverse_pool_depth, topNOut, rare-tail stamps > pagination across offset > 0 keeps B3 rare-lex admissions consistent without skipping displaced rows [221.05ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Pass 1 review hardening — egress, trust, pagination, diverse_pool_depth, topNOut, rare-tail stamps > rare-tail admitted rows receive supersession and unverified extraction stamps [191.97ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Pass 1 review hardening — egress, trust, pagination, diverse_pool_depth, topNOut, rare-tail stamps > Jev egress deny check blocks denied tail source promoted into rerankInput before calling provider [175.23ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Step 11 outside-voice fixes — keyword_fill strip, persisted top_n_in, generated provenance, conversation head cap > public search and query operations preserve B3 orFill rare hit at rank 1 without keyword_fill stripping [317.76ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Step 11 outside-voice fixes — keyword_fill strip, persisted top_n_in, generated provenance, conversation head cap > persisted search.reranker.top_n_in config override is never overridden by large caller limit [284.84ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Step 11 outside-voice fixes — keyword_fill strip, persisted top_n_in, generated provenance, conversation head cap > rare-tail admitted generated page receives provenance=generated stamp [174.86ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Step 11 outside-voice fixes — keyword_fill strip, persisted top_n_in, generated provenance, conversation head cap > pre-existing >2 chunks of one conversation page are capped to 2ch/page in rerank head with backfill [113.11ms]
+(pass) GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite) > Step 11 outside-voice fixes — keyword_fill strip, persisted top_n_in, generated provenance, conversation head cap > keyless reranker skips B2/B3 pre-rerank DB round-trips while preserving reranker_skipped:no_key [55.17ms]
+(pass) GST-6233 Step A — pure helper invariants (B1, B2, B3, cache key) > resolveEffectiveRerankerOpts tracks req.limit up to 50 when topNIn is unset and honors explicit overrides [0.29ms]
+(pass) GST-6233 Step A — pure helper invariants (B1, B2, B3, cache key) > knobsHash distinguishes limit: 10 vs limit: 40 so cached results never cross-serve across topNIn expansion [0.54ms]
+(pass) GST-6233 Step A — pure helper invariants (B1, B2, B3, cache key) > dedupConversationChunks collapses duplicate conversation chunks by composite (source_id, slug) and leaves notes untouched [0.16ms]
+(pass) GST-6233 Step A — pure helper invariants (B1, B2, B3, cache key) > selectRareLexRerankCandidates skips existing keys, ignores non-relaxed rows, deduplicates across sources, and caps at 6 [0.13ms]
+(pass) GST-6233 Step A — pure helper invariants (B1, B2, B3, cache key) > resolveEffectiveRerankerOpts preserves persisted modeInput.overrides.reranker_top_n_in cap [0.10ms]
+(pass) GST-6233 Step A — pure helper invariants (B1, B2, B3, cache key) > assembleRerankPool preserves unrelated chunk_id=0 tail rows and enforces session cap across head+tail [0.25ms]
+(pass) GST-6233 Step A — pure helper invariants (B1, B2, B3, cache key) > capConversationHead caps pre-existing >2 chunks per conversation and backfills freed slots [0.12ms]
+
+ 160 pass
+ 0 fail
+ 523 expect() calls
+Ran 160 tests across 7 files. [26.82s]
+=== TOTAL: 160 pass, 0 fail, rc=0 (7 shared + 0 serial processes)

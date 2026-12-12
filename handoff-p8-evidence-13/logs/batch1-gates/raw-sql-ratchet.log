@@ -1,0 +1,10 @@
+$ bun scripts/check-engine-raw-sql-ratchet.ts
+FAIL: scripts/engine-raw-sql-baseline.tsv:598 stale row: src/core/ops/facts.ts execute_raw: baseline 1, actual 0
+      Fix:  lower the row to 0 (delete it); counts only fall (or: bun scripts/check-engine-raw-sql-ratchet.ts --prune)
+FAIL: src/core/search/embedding-column.ts execute_raw: baseline 0, actual 1
+      Fix:  call a typed engine method instead (add one: SQL in src/core/engine-sql/<domain>.ts, both engines delegate; CONTRIBUTING.md "Storage method"); a moved file carries its row with it in the same PR
+      If the site must stay until its area is converted: raise the row (or add it) in this PR with a note column saying why.
+Why:  raw SQL outside the engines falls, and a raise needs a written reason; it moves behind typed engine methods (D6, docs/designs/RUST_ENGINE.md "Track 2 rules").
+See:  docs/ci-guards.md#engine-raw-sql-ratchet
+check-engine-raw-sql-ratchet: 2 violation(s)
+error: script "check:engine-raw-sql-ratchet" exited with code 1

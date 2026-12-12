@@ -1,0 +1,44 @@
+bun test v1.4.5 (a7733435c)
+
+test/part5-refusal-other.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 5 legacy refusal product paths > sync tombstone scan retains SQL result and names its Rust loss [9.25ms]
+(pass) Part 5 legacy refusal product paths > synopsis-tier read retains SQL result and names its Rust loss [8.32ms]
+(pass) Part 5 legacy refusal product paths > closed-loop retry read retains SQL result and names its Rust loss [4.25ms]
+(pass) Part 5 legacy refusal product paths > two-pass hydration retains SQL result and the Rust engine serves it the same [6.08ms]
+(pass) Part 5 legacy refusal product paths > near-symbol anchors retain SQL result and the Rust engine serves it the same [4.36ms]
+(pass) Part 5 legacy refusal product paths > open-twin scan retains SQL result and the Rust engine serves it the same, through the typed members only [10.88ms]
+(pass) Part 5 legacy refusal product paths > moved-page fallback queries retain SQL values and name separate Rust losses [3.43ms]
+(pass) Part 5 legacy refusal product paths > lineage and embedding helpers retain SQL values and name separate Rust losses [14.59ms]
+(pass) Part 5 legacy refusal product paths > existing guarded helper entries retain empty SQL results, with the served ones equal on Rust and the rest named Rust losses [59.97ms]
+(pass) Part 5 legacy refusal product paths > additional real helper entries retain empty SQL results and named Rust losses [9.19ms]
+(pass) Part 5 legacy refusal product paths > seeded legacy queries reach their SQL branches and retain exact Rust losses [72.18ms]
+Set source "part5-mode" contextual_retrieval_mode = title.
+Existing pages keep the contextual retrieval mode recorded when they were imported; the new mode applies to pages imported from now on.
+Pages with no recorded mode get one from: gbrain repair contextual-mode --source part5-mode --apply (preview first: gbrain repair contextual-mode --source part5-mode)
+Set source "part5-mode" contextual_retrieval_mode = title.
+Existing pages keep the contextual retrieval mode recorded when they were imported; the new mode applies to pages imported from now on.
+Pages with no recorded mode get one from: gbrain repair contextual-mode --source part5-mode --apply (preview first: gbrain repair contextual-mode --source part5-mode)
+(pass) Part 5 legacy refusal product paths > final real helpers retain SQL results and exact named Rust losses [11.92ms]
+(pass) Part 5 legacy refusal product paths > seeded repair paths retain SQL shapes and write effects [23.69ms]
+59 |     await run();
+60 |   } catch (error) {
+61 |     expect(isEngineCapabilityRefusal(error)).toBe(true);
+62 |     return error as Refusal;
+63 |   }
+64 |   throw new Error('expected the Rust product path to refuse');
+                 ^
+error: expected the Rust product path to refuse
+      at refusalOf (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:64:13)
+      at async <anonymous> (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:325:30)
+(fail) Part 5 legacy refusal product paths > operation-level guards retain SQL results and named Rust losses [18.78ms]
+(pass) Part 5 legacy refusal product paths > code-intel reads on a seeded code page give the same answer on PGLite, Postgres and Rust [62.65ms]
+(pass) Part 5 legacy refusal product paths > legacy raw-read helpers preserve callback mode and accept real engines [9.90ms]
+(pass) Part 5 legacy refusal product paths > open-twin scan with an enabled member outside the change and a twin in another source gives the same answer on PGLite, Postgres and Rust [50.14ms]
+
+ 16 pass
+ 1 fail
+ 258 expect() calls
+Ran 17 tests across 1 file. [3.82s]

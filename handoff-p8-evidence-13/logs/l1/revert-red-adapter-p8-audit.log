@@ -1,0 +1,105 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/derived-link-options.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a publication with no options writes the temporal evidence of the origin body [1613.86ms]
+(pass) lineGrammar: the prepared settings range the links when the generation still matches [416.61ms]
+(pass) lineGrammar: a moved generation refuses and writes nothing [174.42ms]
+(pass) lineGrammar: ranges off in the prepared settings store no inline transitions [215.50ms]
+(pass) temporalBody: the evidence comes from the prepared body, not the stored one [262.99ms]
+(pass) wanted: the origin's unresolved references are replaced with its links [300.89ms]
+(pass) wanted: a name row with no readAt refuses and writes nothing [156.04ms]
+(pass) batch: every option on every origin, in one transaction [293.93ms]
+(pass) batch: a moved generation on one origin refuses the whole batch [139.81ms]
+(pass) a caller-read origin snapshot publishes inside the caller's transaction [219.03ms]
+559 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+560 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+561 |   const reference = c.reference!;
+562 |   let same = true;
+563 |   try {
+564 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+@@ -47,11 +47,11 @@
+        "live": [
+          "people/alice-example>companies/acme-example:works_at:markdown:ended:[{"from":"2019-02-01","until":"2025-03-01"}]:2019-02-01:retired",
+          "people/alice-example>companies/widget-co:works_at:markdown:live:[{"from":"2025-03-01","until":null}]:2025-03-01:",
+        ],
+      },
+-     "error": "TypeError: A page guard requires an exact sourceId",
++     "error": "Error: A page guard requires an exact sourceId",
+      "written": {
+        "created": 2,
+        "removed": 0,
+      },
+    },
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:564:55)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) an origin with an empty sourceId is refused and every source keeps its links [219.48ms]
+559 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+560 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+561 |   const reference = c.reference!;
+562 |   let same = true;
+563 |   try {
+564 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+@@ -47,11 +47,11 @@
+        "live": [
+          "people/alice-example>companies/acme-example:works_at:markdown:ended:[{"from":"2019-02-01","until":"2025-03-01"}]:2019-02-01:retired",
+          "people/alice-example>companies/widget-co:works_at:markdown:live:[{"from":"2025-03-01","until":null}]:2025-03-01:",
+        ],
+      },
+-     "error": "TypeError: A page guard requires an exact sourceId",
++     "error": "Error: A page guard requires an exact sourceId",
+      "written": {
+        "created": 2,
+        "removed": 0,
+      },
+    },
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:564:55)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) batch: an origin with an empty sourceId refuses the whole batch and every source keeps its links [220.17ms]
+199 | 
+200 | // The Rust store serves every option: a typed refusal in any case fails here.
+201 | test('the Rust arm compares every derived-link option case, refusing none', () => {
+202 |   if (!rustArmRequested()) return;
+203 |   const tally = rustArmTally('test/engine-parity/derived-link-options.test.ts');
+204 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 12, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 12,
++   "compared": 10,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/derived-link-options.test.ts:204:90)
+(fail) the Rust arm compares every derived-link option case, refusing none [0.27ms]
+[pglite arm] test/engine-parity/derived-link-options.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/derived-link-options.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/derived-link-options.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 10 pass
+ 3 fail
+ 89 expect() calls
+Ran 13 tests across 1 file. [10.45s]
+=== TOTAL: 10 pass, 3 fail, rc=1 (1 shared + 0 serial processes)

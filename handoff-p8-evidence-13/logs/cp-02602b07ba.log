@@ -1,0 +1,3 @@
+[vorflux/part8-audit 366665c6b0] Make the Rust CLI parity test compare stdout bytes, and fail a command that loses the Rust engine
+ Date: Sat Dec 12 21:19:49 2026 +0000
+ 1 file changed, 73 insertions(+), 62 deletions(-)

@@ -1,0 +1,71 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/search/fact-reserve-capability-refusal.test.ts:
+  Setting up brain schema (v350)...
+(pass) applyFactsBlock with a refused slot-window read (pglite) > an engine that serves the read returns the dated facts [103.31ms]
+65 |       expect(rows.some(r => r.includes('night clerk'))).toBe(true);
+66 |     });
+67 | 
+68 |     test('a refused engine capability rejects with the refusal', async () => {
+69 |       await expect(block(rejecting(engine, 'listReadablePageSlugs', () => capabilityMissing('facts', 'listReadablePageSlugs'))))
+70 |         .rejects.toMatchObject({ code: 'engine_capability_missing' });
+                      ^
+error: expect(received).rejects.toMatchObject(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt-a4/test/search/fact-reserve-capability-refusal.test.ts:70:18)
+(fail) applyFactsBlock with a refused slot-window read (pglite) > a refused engine capability rejects with the refusal [29.39ms]
+70 |         .rejects.toMatchObject({ code: 'engine_capability_missing' });
+71 |     });
+72 | 
+73 |     test('any other lookup error still returns the dated facts', async () => {
+74 |       const rows = await block(rejecting(engine, 'listReadablePageSlugs', () => new Error('transient read failure')));
+75 |       expect(rows.length).toBe(2);
+                               ^
+error: expect(received).toBe(expected)
+
+Expected: 2
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt-a4/test/search/fact-reserve-capability-refusal.test.ts:75:27)
+(fail) applyFactsBlock with a refused slot-window read (pglite) > any other lookup error still returns the dated facts [22.40ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) applyFactsBlock with a refused slot-window read (postgres) > an engine that serves the read returns the dated facts [50.78ms]
+65 |       expect(rows.some(r => r.includes('night clerk'))).toBe(true);
+66 |     });
+67 | 
+68 |     test('a refused engine capability rejects with the refusal', async () => {
+69 |       await expect(block(rejecting(engine, 'listReadablePageSlugs', () => capabilityMissing('facts', 'listReadablePageSlugs'))))
+70 |         .rejects.toMatchObject({ code: 'engine_capability_missing' });
+                      ^
+error: expect(received).rejects.toMatchObject(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt-a4/test/search/fact-reserve-capability-refusal.test.ts:70:18)
+(fail) applyFactsBlock with a refused slot-window read (postgres) > a refused engine capability rejects with the refusal [18.49ms]
+70 |         .rejects.toMatchObject({ code: 'engine_capability_missing' });
+71 |     });
+72 | 
+73 |     test('any other lookup error still returns the dated facts', async () => {
+74 |       const rows = await block(rejecting(engine, 'listReadablePageSlugs', () => new Error('transient read failure')));
+75 |       expect(rows.length).toBe(2);
+                               ^
+error: expect(received).toBe(expected)
+
+Expected: 2
+Received: 0
+
+      at <anonymous> (/var/tmp/p8/wt-a4/test/search/fact-reserve-capability-refusal.test.ts:75:27)
+(fail) applyFactsBlock with a refused slot-window read (postgres) > any other lookup error still returns the dated facts [13.84ms]
+
+ 2 pass
+ 4 fail
+ 6 expect() calls
+Ran 6 tests across 1 file. [5.18s]
+=== TOTAL: 2 pass, 4 fail, rc=1 (1 shared + 0 serial processes)

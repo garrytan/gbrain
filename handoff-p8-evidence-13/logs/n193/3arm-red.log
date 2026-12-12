@@ -1,0 +1,106 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/exact-identity-nul.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+49 |       aliasKeys: await read(engine, { aliasKeys: ['al\u0000ice'] }),
+50 |       emails: await read(engine, { emails: ['al\u0000ice@example.com'] }),
+51 |       phones: await read(engine, { phones: ['415\u0000555'] }),
+52 |       sourceIds: await read(engine, { titleRaw: 'Alice' }, { sourceIds: ['def\u0000ault'] }),
+53 |     };
+54 |     expect(view).toEqual({
+                      ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "aliasKeys": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "invalid_argument",
++     "message": "listExactIdentityCandidates: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "basenames": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "invalid_argument",
++     "message": "listExactIdentityCandidates: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "emails": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "invalid_argument",
++     "message": "listExactIdentityCandidates: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "phones": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "invalid_argument",
++     "message": "listExactIdentityCandidates: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "sourceIds": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "invalid_argument",
++     "message": "listExactIdentityCandidates: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "titleKeys": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "invalid_argument",
++     "message": "listExactIdentityCandidates: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "titleRaw": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "invalid_argument",
++     "message": "listExactIdentityCandidates: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+  }
+
+- Expected  - 14
++ Received  + 14
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/exact-identity-nul.test.ts:54:18)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in an exact identity probe > a NUL in any bound text parameter refuses with 22021 and the exact Postgres message [220.41ms]
+62 |     await seed(engine);
+63 |     const view = {
+64 |       titleRaw: await read(engine, { titleRaw: 'Al\u0000ice' }, { emailsOnly: true }),
+65 |       phones: await read(engine, { phones: ['415\u0000555'] }, { emailsOnly: true }),
+66 |     };
+67 |     expect(view).toEqual({ titleRaw: { value: [] }, phones: { value: [] } });
+                      ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "phones": {
+-     "value": [],
++     "code": "invalid_argument",
++     "message": "listExactIdentityCandidates: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "titleRaw": {
+-     "value": [],
++     "code": "invalid_argument",
++     "message": "listExactIdentityCandidates: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+  }
+
+- Expected  - 2
++ Received  + 4
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/exact-identity-nul.test.ts:67:18)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in an exact identity probe > with emailsOnly a NUL in titleRaw or a phone is never bound, and the read answers [] [116.48ms]
+[pglite arm] test/engine-parity/exact-identity-nul.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/exact-identity-nul.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/exact-identity-nul.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 2 fail
+ 12 expect() calls
+Ran 2 tests across 1 file. [3.69s]
+=== TOTAL: 0 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

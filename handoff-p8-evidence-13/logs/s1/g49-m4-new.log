@@ -1,0 +1,175 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-83-served.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: 8.3 members are served > the files members [414.46ms]
+(pass) engine parity: 8.3 members are served > the sources, sync heartbeat and bookkeeping members [180.37ms]
+(pass) engine parity: 8.3 members are served > an empty brain answers the owned-content, take count, read-only mark and head-blocker members [106.06ms]
+(pass) engine parity: 8.3 members are served > the git-gap census members [161.21ms]
+(pass) engine parity: 8.3 members are served > the git-gap source-wide rows keep a live page that awaits re-derivation [252.40ms]
+(pass) engine parity: 8.3 members are served > the git-gap newest pages order by the output columns before the limit [211.75ms]
+322 |       mentions: await served(backend, 'readTextMentionPages', async () => (await engine.readTextMentionPages(['default', 'carry83'], ['notes/alpha']))
+323 |         .map(r => ({ ...r, date: r.date !== null && !Number.isNaN(Date.parse(String(r.date))) ? 'instant' : r.date }))
+324 |         .sort((a, b) => (a.source_id < b.source_id ? -1 : a.source_id > b.source_id ? 1 : 0))),
+325 |     };
+326 |     expect(out.typePairs).toEqual([{ source_id: 'carry83', type: 'note' }, { source_id: 'default', type: 'code' }, { source_id: 'default', type: 'meeting' }, { source_id: 'default', type: 'note' }]);
+327 |     expect(out).toMatchObject({ facts: ['alpha fact'], languages: ['typescript'], supported: [0], supportedPython: [1], supportedBoth: [0, 1], unsupported: [], meeting: { slug: 'meetings/2026-01-02-standup' }, pageIds: [true, null], pageIdOtherSource: true });
+                      ^
+error: [pglite] expect(received).toMatchObject(expected)
+
+  {
++   "aliasTargets": [
++     [],
++     [],
++   ],
++   "canonical": [],
++   "coverage": [
++     {
++       "matched": 0,
++       "sampleSize": 2,
++     },
++     {
++       "matched": 0,
++       "sampleSize": 2,
++     },
++   ],
++   "datedMeetings": 0,
++   "emailAlias": [],
++   "entities": [
++     2,
++     2,
++   ],
+    "facts": [
+      "alpha fact",
+    ],
+    "languages": [
+      "typescript",
+    ],
+    "meeting": {
+      "slug": "meetings/2026-01-02-standup",
++     "source_path": null,
+    },
++   "mentions": [
++     {
++       "date": "instant",
++       "frontmatter": {},
++       "slug": "notes/alpha",
++       "source_id": "carry83",
++       "title": "Alpha elsewhere",
++       "type": "note",
++     },
++     {
++       "date": "instant",
++       "frontmatter": {},
++       "slug": "notes/alpha",
++       "source_id": "default",
++       "title": "Alpha",
++       "type": "note",
++     },
++   ],
+    "pageIdOtherSource": true,
+    "pageIds": [
+      true,
+      null,
+    ],
++   "qualified": [
++     [
++       "run",
++     ],
++     [
++       "run",
++     ],
++   ],
++   "retired": [
++     [],
++     [],
++   ],
++   "seal": null,
++   "slugSources": [
++     {
++       "slug": "notes/alpha",
++       "source_id": "carry83",
++     },
++     {
++       "slug": "notes/alpha",
++       "source_id": "default",
++     },
++     {
++       "slug": "notes/missing",
++       "source_id": null,
++     },
++   ],
+    "supported": [
+-     0,
++     1,
+    ],
+    "supportedBoth": [
+-     0,
+      1,
++     -1,
+    ],
+    "supportedPython": [
+-     1,
++     -1,
++   ],
++   "twins": [
++     {
++       "slug": "notes/alpha",
++       "source_id": "carry83",
++       "twin_of": "default",
++     },
++   ],
++   "typePairs": [
++     {
++       "source_id": "carry83",
++       "type": "note",
++     },
++     {
++       "source_id": "default",
++       "type": "code",
++     },
++     {
++       "source_id": "default",
++       "type": "meeting",
++     },
++     {
++       "source_id": "default",
++       "type": "note",
++     },
+    ],
+    "unsupported": [],
+  }
+
+- Expected  - 3
++ Received  + 95
+
+      at <anonymous> (/var/tmp/p8/wt-a1/test/engine-parity/part8-83-served.test.ts:327:17)
+      at async <anonymous> (/var/tmp/p8/wt-a1/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: 8.3 members are served > the carried 5/6 caller reads [137.10ms]
+(pass) engine parity: 8.3 members are served > populated owned content > a live path-bearing source makes the Rust engine refuse listOwnedContentRows by name; the SQL engines answer [] [98.54ms]
+[pglite arm] test/engine-parity/part8-83-served.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-83-served.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-83-served.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+50 |   'listSymbolLanguages', 'probeSlugSources', 'readCanonicalTwin', 'readDoctorSources', 'readImageSealProbe', 'readMeetingPage',
+51 |   'readPageIdInSource', 'readRetiredChunkVectors', 'readSoleSourceId', 'readTextMentionPages', 'writeOpCheckpointRecord',
+52 | ];
+53 | 
+54 | afterAll(() => {
+55 |   for (const backend of selected()) for (const name of MEMBERS) expect(reached.has(`${backend}:${name}`), `${backend}:${name} not reached`).toBe(true);
+                                                                                                                                                 ^
+error: postgres:countDatedMeetingPages not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p8/wt-a1/test/engine-parity/part8-83-served.test.ts:55:141)
+(fail) (unnamed) [0.33ms]
+
+ 7 pass
+ 2 fail
+ 214 expect() calls
+Ran 9 tests across 1 file. [5.07s]
+=== TOTAL: 7 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

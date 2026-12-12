@@ -1,0 +1,86 @@
+bun test v1.4.5 (a7733435c)
+
+test/part5-refusal-other.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 5 legacy refusal product paths > sync tombstone scan retains SQL result and names its Rust loss [14.06ms]
+(pass) Part 5 legacy refusal product paths > synopsis-tier read retains SQL result and names its Rust loss [11.87ms]
+(pass) Part 5 legacy refusal product paths > closed-loop retry read retains SQL result and names its Rust loss [5.87ms]
+56 |     await run();
+57 |   } catch (error) {
+58 |     expect(isEngineCapabilityRefusal(error)).toBe(true);
+59 |     return error as Refusal;
+60 |   }
+61 |   throw new Error('expected the Rust product path to refuse');
+                 ^
+error: expected the Rust product path to refuse
+      at refusalOf (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:61:13)
+      at async <anonymous> (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:147:30)
+(fail) Part 5 legacy refusal product paths > two-pass hydration retains SQL result and names its Rust loss [8.65ms]
+56 |     await run();
+57 |   } catch (error) {
+58 |     expect(isEngineCapabilityRefusal(error)).toBe(true);
+59 |     return error as Refusal;
+60 |   }
+61 |   throw new Error('expected the Rust product path to refuse');
+                 ^
+error: expected the Rust product path to refuse
+      at refusalOf (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:61:13)
+      at async <anonymous> (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:153:30)
+(fail) Part 5 legacy refusal product paths > near-symbol anchors retain SQL result and name their Rust loss [4.34ms]
+62 | }
+63 | 
+64 | function expectRawSqlMember(error: Refusal, member: string): void {
+65 |   expect(error.code).toBe('engine_capability_missing');
+66 |   expect(error.reason).toBe('raw_sql');
+67 |   expect(error.detail).toBe(`member=${member} capability=raw_sql outcome=none written=nothing`);
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: "member=listOpenTwinRows capability=raw_sql outcome=none written=nothing"
+Received: "member=executeRaw capability=raw_sql outcome=none written=nothing"
+
+      at expectRawSqlMember (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:67:24)
+      at <anonymous> (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:159:5)
+(fail) Part 5 legacy refusal product paths > open-twin scan names its Rust loss before its access reads [9.81ms]
+(pass) Part 5 legacy refusal product paths > moved-page fallback queries retain SQL values and name separate Rust losses [3.73ms]
+(pass) Part 5 legacy refusal product paths > lineage and embedding helpers retain SQL values and name separate Rust losses [19.04ms]
+56 |     await run();
+57 |   } catch (error) {
+58 |     expect(isEngineCapabilityRefusal(error)).toBe(true);
+59 |     return error as Refusal;
+60 |   }
+61 |   throw new Error('expected the Rust product path to refuse');
+                 ^
+error: expected the Rust product path to refuse
+      at refusalOf (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:61:13)
+      at async <anonymous> (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:206:65)
+(fail) Part 5 legacy refusal product paths > existing guarded helper entries retain empty SQL results and named Rust losses [83.18ms]
+(pass) Part 5 legacy refusal product paths > additional real helper entries retain empty SQL results and named Rust losses [12.62ms]
+(pass) Part 5 legacy refusal product paths > seeded legacy queries reach their SQL branches and retain exact Rust losses [117.55ms]
+Set source "part5-mode" contextual_retrieval_mode = title.
+Existing pages keep the contextual retrieval mode recorded when they were imported; the new mode applies to pages imported from now on.
+Pages with no recorded mode get one from: gbrain repair contextual-mode --source part5-mode --apply (preview first: gbrain repair contextual-mode --source part5-mode)
+Set source "part5-mode" contextual_retrieval_mode = title.
+Existing pages keep the contextual retrieval mode recorded when they were imported; the new mode applies to pages imported from now on.
+Pages with no recorded mode get one from: gbrain repair contextual-mode --source part5-mode --apply (preview first: gbrain repair contextual-mode --source part5-mode)
+(pass) Part 5 legacy refusal product paths > final real helpers retain SQL results and exact named Rust losses [16.83ms]
+(pass) Part 5 legacy refusal product paths > seeded repair paths retain SQL shapes and write effects [35.93ms]
+56 |     await run();
+57 |   } catch (error) {
+58 |     expect(isEngineCapabilityRefusal(error)).toBe(true);
+59 |     return error as Refusal;
+60 |   }
+61 |   throw new Error('expected the Rust product path to refuse');
+                 ^
+error: expected the Rust product path to refuse
+      at refusalOf (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:61:13)
+      at async <anonymous> (/var/tmp/p8/wt-a5/test/part5-refusal-other.test.ts:318:30)
+(fail) Part 5 legacy refusal product paths > operation-level guards retain SQL results and named Rust losses [120.54ms]
+(pass) Part 5 legacy refusal product paths > legacy raw-read helpers preserve callback mode and accept real engines [28.60ms]
+
+ 10 pass
+ 5 fail
+ 231 expect() calls
+Ran 15 tests across 1 file. [6.16s]

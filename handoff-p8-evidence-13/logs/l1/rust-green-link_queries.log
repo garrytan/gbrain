@@ -1,0 +1,28 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 07s
+     Running tests/link_queries.rs (target/debug/build/gbrain-store/18ad03523d539453/out/link_queries-18ad03523d539453)
+
+running 20 tests
+test projection_readiness_generation_is_null_inside_a_transaction ... ok
+test projection_readiness_generation_moves_only_on_a_commit ... ok
+test probe_page_types_reports_each_set_and_lists_types_only_when_one_has_none ... ok
+test relational_chain_hop_orients_edges ... ok
+test orphans_backlinks_and_adjacency ... ok
+test attended_origins_are_self_attended_body_or_frontmatter_links_of_one_source ... ok
+test ranking_reads_under_exclude_private_hide_private_targets_linkers_and_origins ... ok
+test relational_fanout_refuses_a_seed_whose_id_key_is_missing ... ok
+test long_page_sizes_count_served_bodies_in_characters_and_bytes ... ok
+test relational_fanout_refuses_a_seed_whose_id_key_points_at_no_record ... ok
+test relational_fanout_walks_typed_edges ... ok
+test replace_derived_links_refuses_an_origin_with_an_empty_source_and_keeps_every_link ... ok
+test replace_derived_links_refuses_a_stale_revision_and_a_bad_uuid ... ok
+test remove_by_pages_and_source_and_list_link_sources ... ok
+test replace_derived_links_preserve_existing_keeps_unchanged_rows ... ok
+test replace_derived_links_swaps_the_origin_edges_and_keeps_manual_ones ... ok
+test search_reads_pages_linking_to ... ok
+test replace_derived_links_accepts_meeting_and_transcript_attendance_origins_only ... ok
+test search_reads_supersede_probe_and_slugs ... ok
+test retired_attendance_origins_refuse_forward_and_reversed_rows_without_persisting_a_batch ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+

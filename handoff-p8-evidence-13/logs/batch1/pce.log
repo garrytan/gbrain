@@ -1,0 +1,33 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/persistence-contextual-embedding.test.ts:
+  Setting up brain schema (v350)...
+(pass) pglite: coordinated deferred contextual embeddings > global title [444.25ms]
+(pass) pglite: coordinated deferred contextual embeddings > source none [214.42ms]
+(pass) pglite: coordinated deferred contextual embeddings > source title overrides conservative [180.35ms]
+(pass) pglite: coordinated deferred contextual embeddings > source synopsis retains existing free title fallback [183.44ms]
+(pass) pglite: coordinated deferred contextual embeddings > trusted frontmatter none [175.18ms]
+(pass) pglite: coordinated deferred contextual embeddings > trusted synopsis retains existing free title fallback [165.30ms]
+(pass) pglite: coordinated deferred contextual embeddings > untrusted frontmatter cannot override source [177.46ms]
+(pass) pglite: coordinated deferred contextual embeddings > kill switch overrides trusted frontmatter [150.20ms]
+(pass) pglite: coordinated deferred contextual embeddings > a transient source-policy read retries the same request instead of using global mode [953.39ms]
+(pass) pglite: coordinated deferred contextual embeddings > title replacement while provider is running rejects old wrapped vectors [353.13ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres: coordinated deferred contextual embeddings > global title [254.20ms]
+(pass) postgres: coordinated deferred contextual embeddings > source none [277.96ms]
+(pass) postgres: coordinated deferred contextual embeddings > source title overrides conservative [137.49ms]
+(pass) postgres: coordinated deferred contextual embeddings > source synopsis retains existing free title fallback [138.98ms]
+(pass) postgres: coordinated deferred contextual embeddings > trusted frontmatter none [209.75ms]
+(pass) postgres: coordinated deferred contextual embeddings > trusted synopsis retains existing free title fallback [129.55ms]
+(pass) postgres: coordinated deferred contextual embeddings > untrusted frontmatter cannot override source [113.44ms]
+(pass) postgres: coordinated deferred contextual embeddings > kill switch overrides trusted frontmatter [121.99ms]
+(pass) postgres: coordinated deferred contextual embeddings > a transient source-policy read retries the same request instead of using global mode [938.34ms]
+(pass) postgres: coordinated deferred contextual embeddings > title replacement while provider is running rejects old wrapped vectors [232.63ms]
+
+ 20 pass
+ 0 fail
+ 244 expect() calls
+Ran 20 tests across 1 file. [10.20s]
+=== TOTAL: 20 pass, 0 fail, rc=0 (1 shared + 0 serial processes)

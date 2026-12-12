@@ -1,0 +1,29 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 02s
+     Running tests/shared_skill_members.rs (target/debug/build/gbrain-store/fe5a5f5d88e58f0d/out/shared_skill_members-fe5a5f5d88e58f0d)
+
+running 8 tests
+test token_secret_is_seeded_hex_and_stable ... ok
+test enrollable_sources_skip_archived_and_filter_by_both_lists ... ok
+test a_delivery_token_another_installation_holds_refuses_as_the_brain_wide_primary_key ... FAILED
+test a_negative_retained_batches_refuses_and_rolls_the_issue_back ... ok
+test delivery_batch_outside_the_replay_window_is_unread_and_pruned ... ok
+test the_epoch_and_sequence_counters_refuse_to_pass_their_column_types ... ok
+test enroll_inserts_then_rejoins_at_the_next_epoch_and_refuses_a_second_installation ... ok
+test issue_reuses_advances_retains_and_acknowledges_with_the_greater_sequence ... ok
+
+failures:
+
+---- a_delivery_token_another_installation_holds_refuses_as_the_brain_wide_primary_key stdout ----
+
+thread 'a_delivery_token_another_installation_holds_refuses_as_the_brain_wide_primary_key' (668968) panicked at crates/gbrain-store/tests/shared_skill_members.rs:292:58:
+called `Result::unwrap_err()` on an `Ok` value: Object {"batch": Object {"token": String("00000001-0000-4000-8000-000000000000"), "epoch": Number(1), "sequence": Number(1), "view_token": String("v1"), "authority_digest": String("a"), "revisions": Array [], "acknowledged_at": Null, "evidence": Null}, "created": Bool(true), "issuedSequence": Number(1)}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_delivery_token_another_installation_holds_refuses_as_the_brain_wide_primary_key
+
+test result: FAILED. 7 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+error: test failed, to rerun pass `-p gbrain-store --test shared_skill_members`

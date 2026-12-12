@@ -1,0 +1,53 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/shared-skill-token-brain-wide.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+24 |   }
+25 |   if (code !== 'constraint_violation') return error;
+26 |   const constraint = /\(constraint ([a-z0-9_]+)\)$/.exec(error.message)?.[1];
+27 |   const pgCode = constraint ? PG_CODE.find(([re]) => re.test(constraint))?.[1] : undefined;
+28 |   if (!constraint || !pgCode) return error;
+29 |   return Object.assign(new Error(error.message.replace(/ \(constraint [a-z0-9_]+\)$/, '')), { code: pgCode, constraint_name: constraint });
+                                ^
+error: [rust] duplicate key value violates unique constraint "shared_skill_delivery_batches_installation_id_epoch_sequence_key": Key (installation_id, epoch, sequence)=(d0000000-0000-4000-8000-0000000000b2, 1, 1) already exists.
+ constraint_name: "shared_skill_delivery_batches_installation_id_epoch_sequence_key",
+       code: "23505"
+
+      at asPostgresError (/var/tmp/p8/wt/src/core/rust-engine/store-members/shared-skill-call.ts:29:28)
+      at sharedSkillCall (/var/tmp/p8/wt/src/core/rust-engine/store-members/shared-skill-call.ts:36:11)
+      at async <anonymous> (/var/tmp/p8/wt/src/core/rust-engine/store-members/part8-87.ts:57:21)
+      at async _runAdmitted (/var/tmp/p8/wt/src/core/rust-engine.ts:543:34)
+(fail) an issue that names a token another installation holds refuses as the brain-wide primary key and changes nothing [261.38ms]
+75 |   });
+76 |   return out;
+77 | });
+78 | 
+79 | test.skipIf(!rustArmRequested())('the Rust arm compares the case of this file, refusing none', () => {
+80 |   expect(rustArmTally('test/engine-parity/shared-skill-token-brain-wide.test.ts')).toEqual({ compared: 1, refused: 0, diverged: 0 });
+                                                                                        ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 1,
++   "compared": 0,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/shared-skill-token-brain-wide.test.ts:80:84)
+(fail) the Rust arm compares the case of this file, refusing none [0.20ms]
+[pglite arm] test/engine-parity/shared-skill-token-brain-wide.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/shared-skill-token-brain-wide.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/shared-skill-token-brain-wide.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 2 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [5.04s]
+=== TOTAL: 0 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

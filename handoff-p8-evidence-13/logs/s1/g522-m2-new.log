@@ -1,0 +1,177 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/shared-skill-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: shared-skill membership > the catalog has no heads on an empty brain, and the brain id locks the same row the identity reads [367.05ms]
+(pass) engine parity: shared-skill membership > the follow sources are the live sources in both lists, by id; an archived source never binds [222.26ms]
+233 |       otherPrincipal: await engine.readSharedSkillMember({ installationId: A, principalKind: 'local_writer', principalId: 'writer-b' }) ?? null,
+234 |       otherKind: await engine.readSharedSkillMember({ installationId: A, principalKind: 'oauth_client', principalId: 'writer-a' }) ?? null,
+235 |       otherAdapter: await engine.readSharedSkillMember({ principalKind: 'local_writer', principalId: 'writer-a', adapter: 'claude-code' }) ?? null,
+236 |       issued: row(issued), rejoined: row(rejoined), rebound: row(rebound), left: row(left),
+237 |     };
+238 |     expect(result).toEqual({
+                         ^
+error: [pglite] expect(received).toEqual(expected)
+
+@@ -15,11 +15,11 @@
+        "sources": {},
+      },
+      "installation_id": "d0000000-0000-4000-8000-0000000000a1",
+      "issued_sequence": 1,
+      "join_count": 1,
+-     "join_window": "instant",
++     "join_window": "out-of-range instant 1970-01-01T00:00:00.000Z",
+      "joined_at": "instant",
+      "last_seen_at": "instant",
+      "principal_id": "writer-a",
+      "principal_kind": "local_writer",
+    },
+@@ -39,11 +39,11 @@
+        "sources": {},
+      },
+      "installation_id": "d0000000-0000-4000-8000-0000000000a1",
+      "issued_sequence": 0,
+      "join_count": 2,
+-     "join_window": "instant",
++     "join_window": "out-of-range instant 1970-01-01T00:00:00.000Z",
+      "joined_at": "instant",
+      "last_seen_at": "instant",
+      "principal_id": "writer-a",
+      "principal_kind": "local_writer",
+    },
+@@ -64,11 +64,11 @@
+        "sources": {},
+      },
+      "installation_id": "d0000000-0000-4000-8000-0000000000a1",
+      "issued_sequence": 0,
+      "join_count": 1,
+-     "join_window": "instant",
++     "join_window": "out-of-range instant 1970-01-01T00:00:00.000Z",
+      "joined_at": "instant",
+      "last_seen_at": "instant",
+      "principal_id": "writer-a",
+      "principal_kind": "local_writer",
+    },
+@@ -88,11 +88,11 @@
+        "sources": {},
+      },
+      "installation_id": "d0000000-0000-4000-8000-0000000000a1",
+      "issued_sequence": 0,
+      "join_count": 2,
+-     "join_window": "instant",
++     "join_window": "out-of-range instant 1970-01-01T00:00:00.000Z",
+      "joined_at": "instant",
+      "last_seen_at": "instant",
+      "principal_id": "writer-a",
+      "principal_kind": "local_writer",
+    },
+@@ -110,11 +110,11 @@
+        "sources": {},
+      },
+      "installation_id": "d0000000-0000-4000-8000-0000000000a1",
+      "issued_sequence": 0,
+      "join_count": 2,
+-     "join_window": "instant",
++     "join_window": "out-of-range instant 1970-01-01T00:00:00.000Z",
+      "joined_at": "instant",
+      "last_seen_at": "instant",
+      "principal_id": "writer-a",
+      "principal_kind": "local_writer",
+    },
+
+- Expected  - 5
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt-a1/test/engine-parity/shared-skill-members.test.ts:238:20)
+      at async <anonymous> (/var/tmp/p8/wt-a1/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: shared-skill membership > a member reads only under its own principal; a re-enroll moves to the next epoch with its sequences reset [97.27ms]
+310 |       acknowledged_at: null, evidence: null });
+311 |     const readBatch = (token: string, epoch: number, sequence: number, view: string, over: Record<string, unknown> = {}) => ({ ...issuedBatch(token, epoch, sequence, view),
+312 |       installation_id: A, issued_at: 'instant', ...over });
+313 |     const writerA = { installation_id: A, principal_kind: 'local_writer', principal_id: 'writer-a', adapter: 'generic', brain_id: true,
+314 |       joined_at: 'instant', last_seen_at: 'instant', join_window: 'instant', follow_policy: POLICY, active: true, join_count: 1 };
+315 |     expect(result).toEqual({
+                         ^
+error: [pglite] expect(received).toEqual(expected)
+
+@@ -41,11 +41,11 @@
+          "sources": {},
+        },
+        "installation_id": "d0000000-0000-4000-8000-0000000000a1",
+        "issued_sequence": 1,
+        "join_count": 1,
+-       "join_window": "instant",
++       "join_window": "out-of-range instant 1970-01-01T00:00:00.000Z",
+        "joined_at": "instant",
+        "last_seen_at": "instant",
+        "principal_id": "writer-a",
+        "principal_kind": "local_writer",
+      },
+@@ -85,11 +85,11 @@
+        "sources": {},
+      },
+      "installation_id": "d0000000-0000-4000-8000-0000000000a1",
+      "issued_sequence": 2,
+      "join_count": 1,
+-     "join_window": "instant",
++     "join_window": "out-of-range instant 1970-01-01T00:00:00.000Z",
+      "joined_at": "instant",
+      "last_seen_at": "instant",
+      "principal_id": "writer-a",
+      "principal_kind": "local_writer",
+    },
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-a1/test/engine-parity/shared-skill-members.test.ts:315:20)
+      at async <anonymous> (/var/tmp/p8/wt-a1/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: shared-skill membership > a batch is reused for the same view, advances for a new one, reads only under its installation and epoch, and keeps the newest [106.16ms]
+(pass) engine parity: shared-skill membership > the migration rows list the members that follow a source, by adapter, with the approved incarnation and the acknowledged stage [259.00ms]
+(pass) engine parity: shared-skill membership > a stored head is listed with its policy and hides a private one; get_skill reads the revision and a new batch leases it [312.96ms]
+(pass) engine parity: shared-skill membership > the stored revision is the whole row the SQL reads [184.72ms]
+(pass) engine parity: shared-skill membership > an archived source hides its heads from the catalog [201.94ms]
+(pass) engine parity: shared-skill membership > hidePrivate casts metadata.private as Postgres casts text to boolean [542.65ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private text with 22P02, even past the limit [216.71ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private empty text with 22P02, even past the limit [291.90ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private number 2 with 22P02, even past the limit [279.92ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private object with 22P02, even past the limit [417.07ms]
+(pass) engine parity: shared-skill membership > a negative retainedBatches refuses with 2201W and rolls the issue back [194.66ms]
+(pass) engine parity: shared-skill membership > a rebind epoch past bigint refuses with 22003 and keeps the epoch [164.98ms]
+(pass) engine parity: shared-skill membership > a malformed uuid fails with 22P02 [135.68ms]
+(pass) shared-skill membership operations on the SQL arms > join, sync with an acknowledgment, replay, leave and re-join run end to end [419.55ms]
+(pass) shared-skill membership operations on the SQL arms > a published skill is followed by a join, read by get_skill and leased by the new batch [155.85ms]
+(pass) shared-skill membership operations on the SQL arms > a batch older than 24 hours is outside the replay window and the next issue drops it [127.61ms]
+619 | 
+620 | // These members must be served by the Rust store: a typed refusal on any of them fails here and in the cases.
+621 | test('the Rust arm compares every case of this file, refusing none', () => {
+622 |   if (!rustArmRequested()) return;
+623 |   const tally = rustArmTally('test/engine-parity/shared-skill-members.test.ts');
+624 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 16, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 16,
++   "compared": 14,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-a1/test/engine-parity/shared-skill-members.test.ts:624:90)
+(fail) the Rust arm compares every case of this file, refusing none [0.87ms]
+[pglite arm] test/engine-parity/shared-skill-members.test.ts: 14 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/shared-skill-members.test.ts: 14 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/shared-skill-members.test.ts: 14 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 17 pass
+ 3 fail
+ 185 expect() calls
+Ran 20 tests across 1 file. [13.27s]
+=== TOTAL: 17 pass, 3 fail, rc=1 (1 shared + 0 serial processes)

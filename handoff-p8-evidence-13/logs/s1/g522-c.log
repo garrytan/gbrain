@@ -1,0 +1,36 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/shared-skill-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: shared-skill membership > the catalog has no heads on an empty brain, and the brain id locks the same row the identity reads [463.59ms]
+(pass) engine parity: shared-skill membership > the follow sources are the live sources in both lists, by id; an archived source never binds [225.61ms]
+(pass) engine parity: shared-skill membership > a member reads only under its own principal; a re-enroll moves to the next epoch with its sequences reset [395.57ms]
+(pass) engine parity: shared-skill membership > a batch is reused for the same view, advances for a new one, reads only under its installation and epoch, and keeps the newest [355.56ms]
+(pass) engine parity: shared-skill membership > the migration rows list the members that follow a source, by adapter, with the approved incarnation and the acknowledged stage [354.37ms]
+(pass) engine parity: shared-skill membership > a stored head is listed with its policy and hides a private one; get_skill reads the revision and a new batch leases it [303.05ms]
+(pass) engine parity: shared-skill membership > the stored revision is the whole row the SQL reads [207.10ms]
+(pass) engine parity: shared-skill membership > an archived source hides its heads from the catalog [386.51ms]
+(pass) engine parity: shared-skill membership > hidePrivate casts metadata.private as Postgres casts text to boolean [598.33ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private text with 22P02, even past the limit [179.96ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private empty text with 22P02, even past the limit [274.16ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private number 2 with 22P02, even past the limit [311.81ms]
+(pass) engine parity: shared-skill membership > hidePrivate refuses a private object with 22P02, even past the limit [480.29ms]
+(pass) engine parity: shared-skill membership > a negative retainedBatches refuses with 2201W and rolls the issue back [218.08ms]
+(pass) engine parity: shared-skill membership > a rebind epoch past bigint refuses with 22003 and keeps the epoch [349.97ms]
+(pass) engine parity: shared-skill membership > a malformed uuid fails with 22P02 [153.60ms]
+(pass) shared-skill membership operations on the SQL arms > join, sync with an acknowledgment, replay, leave and re-join run end to end [635.70ms]
+(pass) shared-skill membership operations on the SQL arms > a published skill is followed by a join, read by get_skill and leased by the new batch [221.24ms]
+(pass) shared-skill membership operations on the SQL arms > a batch older than 24 hours is outside the replay window and the next issue drops it [152.41ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.18ms]
+[pglite arm] test/engine-parity/shared-skill-members.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/shared-skill-members.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/shared-skill-members.test.ts: 16 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 20 pass
+ 0 fail
+ 201 expect() calls
+Ran 20 tests across 1 file. [14.70s]
+=== TOTAL: 20 pass, 0 fail, rc=0 (1 shared + 0 serial processes)

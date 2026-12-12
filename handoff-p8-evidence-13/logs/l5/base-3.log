@@ -1,0 +1,81 @@
+=== process: 2 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/part7b-7375-t-rust-adapter.test.ts:
+(pass) an id or row number past 32 bits, or not an integer, is refused before the store is reached [0.78ms]
+(pass) valid arguments reach the store with the payload its napi method takes [0.35ms]
+10 | /** A brain that records every napi call and answers each method from `answers`; any other method fails the test. */
+11 | function fakeBrain(answers: Record<string, unknown> = {}): { brain: StoreBrain; calls: Calls } {
+12 |   const calls: Calls = [];
+13 |   const brain = new Proxy({}, { get: (_t, method: string) => async (...args: unknown[]) => {
+14 |     calls.push({ method, args });
+15 |     if (!(method in answers)) throw new Error(`unexpected store call ${method}`);
+                                             ^
+error: unexpected store call readContentReceiptBinding
+      at <anonymous> (/var/tmp/p8/wt/test/part7b-7375-t-rust-adapter.test.ts:15:41)
+      at storeCall (/var/tmp/p8/wt/src/core/rust-engine/store-members/common.ts:64:18)
+      at run (/var/tmp/p8/wt/test/part7b-7375-t-rust-adapter.test.ts:64:68)
+      at <anonymous> (/var/tmp/p8/wt/test/part7b-7375-t-rust-adapter.test.ts:65:16)
+(fail) readContentReceiptBinding answers the joined row only when every table of the join has its piece [0.40ms]
+
+test/migration-host-work-owed.test.ts:
+  Setting up brain schema (v350)...
+(pass) apply-migrations with a wedged migration that still owes host work > --list never calls it history, names the inspect step first and does not say up to date [563.34ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --list --json lists it with the read-only inspect as its fix, never as superseded [557.98ms]
+(pass) apply-migrations with a wedged migration that still owes host work > the inspect step it names runs on the wedged version and changes nothing [594.23ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --yes leaves it untouched and still exits 0 when a newer migration ran past it [556.86ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --yes still fails migrations_pending (exit 1) when nothing ran past it, with the inspect step as its fix [570.74ms]
+(pass) apply-migrations with a wedged migration that still owes host work > a superseded wedge of another migration that recorded host TODOs stays history, never owed host work [560.55ms]
+(pass) apply-migrations with a wedged migration that still owes host work > post-upgrade leaves it untouched and keeps its exit status [1734.38ms]
+(pass) apply-migrations with a wedged migration that still owes host work > a named run of it refuses with the read-only inspect as its fix, never a forced retry, and changes nothing [560.25ms]
+(pass) the other surfaces say the same thing > the connect and serve notice says nothing about it once a newer migration ran past it, as apply-migrations does [3.03ms]
+(pass) the other surfaces say the same thing > with nothing past it the notice names the read-only inspect and asks nothing [0.77ms]
+(pass) the other surfaces say the same thing > ordinary commands say nothing about it when it is all that is left, even with nothing past it; doctor still warns [245.17ms]
+(pass) the other surfaces say the same thing > with nothing past it an ordinary command still names a migration that has not run, never the wedge [0.53ms]
+(pass) the other surfaces say the same thing > doctor warns with the inspect step (a newer migration ran past it) [147.00ms]
+(pass) the other surfaces say the same thing > doctor warns with the inspect step (nothing ran past it) [144.41ms]
+(pass) the other surfaces say the same thing > the remote doctor reports it as a warning on the brain host [290.79ms]
+(pass) the other surfaces say the same thing > a superseded wedge of another migration that recorded host TODOs is not reported as owed host work [268.45ms]
+(pass) the other surfaces say the same thing > the doctor code has a registry row: gbrain errors explains it, its default fix is read-only and it never advises a forced retry [99.04ms]
+(pass) the other surfaces say the same thing > upgrade's failure line names the inspect step and no forced retry [0.74ms]
+299 |     ['recall', 'zebracorn', '--json'],
+300 |   ];
+301 |   async function expectQuiet(): Promise<void> {
+302 |     for (const args of ordinary) {
+303 |       const run = await cli(args);
+304 |       expect({ args, exitCode: run.exitCode }).toEqual({ args, exitCode: 0 });
+                                                     ^
+error: expect(received).toEqual(expected)
+
+  {
+    "args": [
+      "config",
+      "get",
+      "search.mode",
+    ],
+-   "exitCode": 0,
++   "exitCode": 1,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at expectQuiet (/var/tmp/p8/wt/test/migration-host-work-owed.test.ts:304:48)
+      at async <anonymous> (/var/tmp/p8/wt/test/migration-host-work-owed.test.ts:312:11)
+(fail) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > remember, recall and config get print nothing about it, with and without a database-only source [384.94ms]
+(pass) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > every command the advice names runs and exits 0 [2183.03ms]
+(pass) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > with a source in conflict, --dry-run and --yes name it with its code, never a forced retry, and ordinary commands stay quiet [3762.33ms]
+  Setting up brain schema (v350)...
+(pass) doctor, connected, reads which sources are in conflict now > names each source in conflict with its code and the user's decision, never a forced retry; quiet once none is left [73.98ms]
+(pass) doctor, connected, reads which sources are in conflict now > a source whose policy read fails is not inspected, so doctor keeps the warning with the inspect step [24.58ms]
+(pass) the advice for each conflict code > skills nobody declared: declare them, or take the source out with sources shared-skills <id> off [0.23ms]
+
+2 tests failed:
+(fail) readContentReceiptBinding answers the joined row only when every table of the join has its piece [0.40ms]
+(fail) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > remember, recall and config get print nothing about it, with and without a database-only source [384.94ms]
+
+ 25 pass
+ 2 fail
+ 165 expect() calls
+Ran 27 tests across 2 files. [22.48s]
+=== TOTAL: 25 pass, 2 fail, rc=1 (2 shared + 0 serial processes)

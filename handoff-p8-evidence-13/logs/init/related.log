@@ -1,0 +1,184 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-init-embedding-width.serial.test.ts:
+(pass) gbrain init --embedding-model ollama:all-minilm records 384 on every engine > pglite: case 1, a fresh init exits 0 and records the model at 384 [3328.77ms]
+(skip) gbrain init --embedding-model ollama:all-minilm records 384 on every engine > postgres: case 1, a fresh init exits 0 and records the model at 384
+(pass) gbrain init --embedding-model ollama:all-minilm records 384 on every engine > rust: case 1, a fresh init exits 0 and records the model at 384 [1072.41ms]
+(pass) gbrain init --embedding-model ollama:all-minilm records 384 on every engine > pglite: case 2, vector and hybrid search over a 384-wide corpus [4292.29ms]
+(skip) gbrain init --embedding-model ollama:all-minilm records 384 on every engine > postgres: case 2, vector and hybrid search over a 384-wide corpus
+(pass) gbrain init --embedding-model ollama:all-minilm records 384 on every engine > pglite: case 3, init on an existing 1024-wide brain with the 384-wide model still refuses [4720.81ms]
+(skip) gbrain init --embedding-model ollama:all-minilm records 384 on every engine > postgres: case 3, init on an existing 1024-wide brain with the 384-wide model still refuses
+
+ 4 pass
+ 3 skip
+ 0 fail
+ 32 expect() calls
+Ran 7 tests across 1 file. [13.63s]
+bun test v1.4.5 (a7733435c)
+
+test/rust-init-db-only.serial.test.ts:
+(pass) gbrain init --rust is the database-only init on the Rust engine > pglite --db-only (the reference) [3262.87ms]
+(skip) gbrain init --rust is the database-only init on the Rust engine > postgres --db-only equals the reference
+(pass) gbrain init --rust is the database-only init on the Rust engine > rust: the same receipt and sources, the engine and store path aside [1898.16ms]
+(pass) gbrain init --rust is the database-only init on the Rust engine > rust with --content-root or --git is refused by name, and no brain is created [802.98ms]
+
+ 3 pass
+ 1 skip
+ 0 fail
+ 18 expect() calls
+Ran 4 tests across 1 file. [6.14s]
+bun test v1.4.5 (a7733435c)
+
+test/rust-init-audit-options.test.ts:
+(pass) TS reference: PGLite init persists an explicit --search-mode and pins --surface in its notices [10155.42ms]
+(pass) Rust init honors explicit --search-mode and --surface or refuses them before writing anything [11814.56ms]
+
+test/rust-init-audit-config.test.ts:
+(pass) TS reference: forced PGLite init keeps unrelated existing settings [10018.15ms]
+(pass) forced Rust init keeps unrelated existing settings, including explicit opt-outs [11538.31ms]
+
+test/cli-flag-registry-master-rows.test.ts:
+(pass) CLI flag registry rows match master > features row is master's row [0.10ms]
+(pass) CLI flag registry rows match master > gbrain features accepts --force and --embedding-model like master [0.20ms]
+(pass) CLI flag registry rows match master > only gbrain init takes --rust [0.17ms]
+
+test/rust-init-embed-upgrade.test.ts:
+(pass) init --force --embedding-model on a Rust brain refuses with one structured error and changes nothing [1053.18ms]
+(pass) the same refusal in text mode, without --force [1069.53ms]
+(pass) init --force --rust over the existing store is a structured refusal, not internal_error [1434.36ms]
+(pass) TS reference: doctor on a keyless PGLite brain still suggests the in-place upgrade command [4099.83ms]
+(pass) doctor on a keyless Rust brain does not point at a command that does nothing [1372.96ms]
+
+test/rust-init-no-embed-hint.test.ts:
+(pass) TS reference: init --pglite --no-embedding prints the deferred-setup line [3058.11ms]
+(pass) init --rust --no-embedding prints the deferred-setup line, without naming a command that does nothing [1306.15ms]
+
+test/rust-init-audit-routing.test.ts:
+(pass) TS reference: keyless PGLite init advertises an upgrade that keeps the PGLite engine [10145.62ms]
+(pass) keyless Rust init never advertises a command that moves the brain off the Rust store [11801.23ms]
+
+test/init-rust.test.ts:
+(pass) init --rust creates an unmanaged Rust brain without edited config [860.13ms]
+(pass) init keeps existing unknown-flag error bytes [178.90ms]
+
+test/rust-init-audit-errors.test.ts:
+(pass) TS reference: PGLite init reports a failed embedding preflight as config_error/preflight_failed [733.49ms]
+(pass) Rust init reports a failed embedding preflight the same structured way [632.76ms]
+
+test/rust-init-concurrent.test.ts:
+(pass) an init that finds the store another init created after its existence check refuses and keeps that store's embedding identity [1775.38ms]
+
+test/init-rust-disconnect.test.ts:
+(pass) a failing disconnect does not turn a successful Rust init into a failure [679.66ms]
+(pass) a failing disconnect does not replace the primary init error [470.59ms]
+
+test/engine-parity/source-state-direct.test.ts:
+  Setting up brain schema (v350)...
+(pass) a source reads its incarnation, archived flag, local path and config; an unknown id reads null [124.47ms]
+(pass) the shared-skill source policy reads the same source state on every engine [79.73ms]
+[pglite arm] test/engine-parity/source-state-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+
+test/scripts/fresh-init-report.test.ts:
+(pass) fresh-init diagnostic report > finding 2 boundary control [70.84ms]
+(pass) fresh-init diagnostic report > finding 3 boundary control [34.09ms]
+(pass) fresh-init diagnostic report > finding 4 boundary control [34.72ms]
+(pass) fresh-init diagnostic report > finding 6 boundary control [33.23ms]
+(pass) fresh-init diagnostic report > finding 7 boundary control [7.88ms]
+(pass) fresh-init diagnostic report > finding 1 diagnostic publication cannot block the existing engine pre-gate [0.74ms]
+(pass) fresh-init diagnostic report > finding 5 setup validates the requested engine instead of cross-engine equality [0.12ms]
+(pass) fresh-init diagnostic report > committed import and remember polls keep separate notice blocks [34.22ms]
+(pass) fresh-init diagnostic report > nightly keeps the diagnostic nonblocking and publishes its evidence [0.64ms]
+(pass) fresh-init diagnostic report > partial MCP imports cannot pass and wire refusals preserve codes [0.13ms]
+(pass) fresh-init diagnostic report > typed refusals keep their operator code [0.11ms]
+(pass) fresh-init diagnostic report > recall needs the saved fact rather than a page-search echo [0.07ms]
+(pass) fresh-init diagnostic report > equivalent generated identifiers retain their internal relationships [0.14ms]
+(pass) fresh-init diagnostic report > identical failures on both engines remain failures [0.07ms]
+(pass) fresh-init diagnostic report > a failed reference cannot validate a successful candidate [0.04ms]
+(pass) fresh-init diagnostic report > content differences remain visible; named volatile fields do not [0.06ms]
+(pass) fresh-init diagnostic report > the summary names every arm, surface, verb, refusal and runtime [0.10ms]
+(pass) fresh-init diagnostic second review round > CLI recall is judged on stdout while stderr notices stay as evidence [33.49ms]
+(pass) fresh-init diagnostic second review round > a pending MCP remember polls the receipt id nested in write_request [32.97ms]
+(pass) fresh-init diagnostic second review round > a remember that outlives the commit wait is polled from the production pending envelope [33.36ms]
+(pass) fresh-init diagnostic second review round > a remember refused with a finished receipt is a failure and is not polled [32.67ms]
+(pass) fresh-init diagnostic second review round > a short import is failed in the checkpoint before the embedding wait starts [32.52ms]
+(pass) fresh-init diagnostic second review round > a refused import keeps its refusal code instead of a count failure [30.74ms]
+(pass) fresh-init diagnostic second review round > an init that reports another engine stops that arm [20.10ms]
+(pass) fresh-init diagnostic second review round > each checkpoint replaces report.json by rename, never by rewriting it in place [32.54ms]
+
+test/scripts/engine-pregate.test.ts:
+(pass) classifyCases > seedOutcome keeps why the entity seed failed, so the issue router can tell the known refusal from a new one [0.15ms]
+(pass) classifyCases > a failed case whose call refused is a refusal with the error text, never a pass [0.27ms]
+(pass) classifyCases > the fence case is an expected difference over the CLI and a plain difference over MCP [0.16ms]
+(pass) classifyCases > the fence case over the CLI stays a difference when it fails for any other reason [0.05ms]
+(pass) classifyCases > any other failing CLI case stays a difference [0.05ms]
+(pass) startEmbedProxy > caches nothing from a malformed upstream response: each index once, at the expected width, finite numbers [6.89ms]
+(pass) startEmbedProxy > a cached vector that cannot be read, is cut short or holds NaN is a miss, embedded again and stored over [3.59ms]
+(pass) startEmbedProxy > answers cached texts locally and sends only misses upstream [3.52ms]
+(pass) startEmbedProxy > refuses an upstream redirect with a 502 and never follows it, for embeddings and pass-through calls [3.08ms]
+(pass) startEmbedProxy > refuses a model it does not serve and never asks upstream for it [2.77ms]
+(pass) startEmbedProxy > given the model digest, refuses and caches nothing while the local model differs, and serves once it matches [3.54ms]
+(pass) run completeness and paid-provider environment > the proxy waits longer than the gateway does for an embedding [0.11ms]
+(pass) run completeness and paid-provider environment > a run with a failed question is not complete [0.12ms]
+(pass) run completeness and paid-provider environment > a sample the question budget cut short is incomplete: it gets no delta and never becomes the baseline [91.44ms]
+(pass) run completeness and paid-provider environment > matches provider keys and embedding overrides, not the local endpoint or database [0.24ms]
+(pass) run completeness and paid-provider environment > the search has no timeout of its own, so the question drain waits for the search itself [0.51ms]
+(pass) the embedding model digest > reads the digest of the tag from /api/tags, without the /v1 suffix, and refuses a missing model [3.43ms]
+(pass) the embedding model digest > the workflow keys the embedding cache on the pulled digest, after the pull [0.26ms]
+(pass) scripts/engine-pregate-baseline.json > records the same sample the nightly workflow draws [0.14ms]
+(pass) scripts/engine-pregate-baseline.json > holds all four metrics for every arm of PGLite and Postgres [0.24ms]
+(pass) timeouts and the Rust build check > settlesWithin reports whether a question finished within the wait [20.36ms]
+(pass) timeouts and the Rust build check > the workflow removes a cached addon before the build and fails unless this run built it [0.18ms]
+(pass) baseline sample and report endpoint > a baseline of another sample gives no comparison [0.16ms]
+(pass) baseline sample and report endpoint > a partial refresh keeps the engines it did not measure, only on the same sample [0.11ms]
+(pass) baseline sample and report endpoint > a baseline with another embedding model, width, top-k or page naming is refused with the reason [0.14ms]
+(pass) baseline sample and report endpoint > an engine's settings come from its config and the vector widths the proxy returned [0.11ms]
+(pass) baseline sample and report endpoint > the endpoint label drops user information, path and query [0.07ms]
+(pass) workParent > puts the scratch brains outside any Git worktree [1.98ms]
+(pass) neutral page names > no slug or page text holds a session id or the word answer; one session gives one slug [0.51ms]
+(pass) the mode each arm ran > a hybrid search without its vector arm ran as keyword and is not scored as hybrid [0.36ms]
+(pass) the mode each arm ran > the keyword arm may skip embedding; a ranking-only stage is not degraded; no meta is degraded [0.10ms]
+(pass) the mode each arm ran > a vector search whose candidate pool came back incomplete is degraded, not scored as a full vector run [0.08ms]
+(pass) cancelling questions and bounded cleanup > a question past its deadline is aborted and the next question still runs [20.61ms]
+(pass) cancelling questions and bounded cleanup > a question that ignores the abort stops the loop within the bound [50.63ms]
+(pass) cancelling questions and bounded cleanup > a question whose store did not close stops the run, so no restore runs over that store [0.44ms]
+(pass) cancelling questions and bounded cleanup > a timed-out question whose close then fails also stops the run [20.48ms]
+(pass) cancelling questions and bounded cleanup > a database setup past its deadline stops the run, since every later restore would wait the same [20.64ms]
+(pass) cancelling questions and bounded cleanup > the next question waits for a cancelled one to settle before it starts [80.56ms]
+(pass) cancelling questions and bounded cleanup > a store whose open fails is still closed; a close that fails then stops the run [0.56ms]
+(pass) cancelling questions and bounded cleanup > a CREATE DATABASE past its deadline is cancelled and fails with the statement [30.51ms]
+(pass) cancelling questions and bounded cleanup > a failed snapshot drop reaches the caller, so cleanup records it [2.20ms]
+(pass) cancelling questions and bounded cleanup > a restore puts back a file that changed at the same size in the same second [53.50ms]
+(pass) cancelling questions and bounded cleanup > a restore whose copy hangs is killed at its limit and stops the engine, so the run still reaches its report [604.01ms]
+(pass) cancelling questions and bounded cleanup > a timed-out restore also kills the copy's own child processes, so none keeps writing or holds the run [304.06ms]
+(pass) cancelling questions and bounded cleanup > a killed copy whose worker keeps the output pipes open still ends at a hard deadline, so the run reaches its report [1205.08ms]
+(pass) cancelling questions and bounded cleanup > a call whose child keeps its pipes after the kill ends at the hard deadline, on a timeout and on a cancel [805.11ms]
+(pass) cancelling questions and bounded cleanup > all questions share one time budget: a slow search on every question stops the loop, not the step [91.10ms]
+(pass) cancelling questions and bounded cleanup > a question that hangs past the shared budget ends at the budget, not the per-question timeout [79.55ms]
+(pass) cancelling questions and bounded cleanup > the engine budgets keep the whole run inside the 90-minute workflow step [0.20ms]
+(pass) cancelling questions and bounded cleanup > the scratch directory is removed when the run throws [0.45ms]
+(pass) cancelling questions and bounded cleanup > a cleanup step that never ends returns an error within its bound; one that throws never throws [30.38ms]
+(pass) database URL and embedding endpoint > the password leaves the URL and a database parameter cannot pick another database [0.22ms]
+(pass) database URL and embedding endpoint > the embedding endpoint must be this machine [0.18ms]
+(pass) a gbrain call past its timeout > is killed and rejects with cli_timeout, never resolves as an answer [206.94ms]
+(pass) a gbrain call past its timeout > one run deadline caps the total time of all calls, not only each call [500.49ms]
+(pass) a gbrain call past its timeout > init, the import smoke and both verb suites take the run deadline [0.60ms]
+(pass) a gbrain call past its timeout > a child that cannot start rejects instead of crashing the run [0.91ms]
+(pass) a gbrain call past its timeout > stops a conformance surface: later calls fail at once and the timeout is kept for the caller [0.31ms]
+(pass) a gbrain call past its timeout > stops the LongMemEval run of that engine after the question it hit [0.14ms]
+(pass) a gbrain call past its timeout > fails that engine only: the next engine still runs and the report keeps both [0.84ms]
+(pass) the Rust arm > is selected the way gbrain selects it: init keeps a config that names the rust engine [515.66ms]
+(pass) the Rust arm > init that reports another engine or rewrites the config is a failure [0.13ms]
+(pass) the Rust arm > passes only when it ran, its init passed and the brain worked; anything else is a visible FAIL [0.32ms]
+(pass) the Rust arm > a config-only init is not a working brain: a store that never opens or a retrieval that never ran fails [0.17ms]
+(pass) the Rust arm > a question counts as scored only with a scored arm; Rust with no usable score fails retrieval [0.16ms]
+(pass) the Rust arm > Rust retrieval passes only with no error, no degraded arm and every arm scored on every question [0.18ms]
+(pass) the Rust arm > the known gap with any other Rust failure in the same run is not reported as only the known gap [0.59ms]
+(pass) the Rust arm > the known import gap on master stays a FAIL and says plainly that it is expected [0.20ms]
+(pass) the Rust arm > the workflow fails unless the report says the Rust engine passed [0.05ms]
+(pass) a keyword search that finds nothing > scores 0 and counts in the mean, for the keyword and the hybrid arm [0.17ms]
+(pass) the dataset download and the report upload > each download try and the step are bounded; the upload includes hidden paths [0.10ms]
+
+ 121 pass
+ 0 fail
+ 588 expect() calls
+Ran 121 tests across 13 files. [92.56s]

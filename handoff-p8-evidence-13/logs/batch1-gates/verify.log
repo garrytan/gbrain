@@ -1,0 +1,84 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=600s, logs=/tmp/gbrain-verify-REeSms)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): check:search-path 52s, typecheck 51s, check:newlines 34s, check:module-size 32s, check:test-placeholders 19s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 5/112 checks did not pass
+Failed: check:rust-engine-status check:test-isolation check:silent-read-catches check:engine-raw-sql-ratchet check:regen-all
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- check:rust-engine-status (rc=1) ---
+$ bun scripts/build-rust-engine-status.ts --check
+internal/docs/designs/rust-engine/status.md is stale. Run: bun run build:rust-engine-status
+error: script "check:rust-engine-status" exited with code 1
+
+--- check:test-isolation (rc=1) ---
+$ bash scripts/check-test-isolation.sh
+ERROR: test/part5-refusal-other.test.ts
+       rule R3: new PGLiteEngine(...) outside beforeAll() context (>50 lines); move into beforeAll
+         77:  const fresh = new PGLiteEngine();
+ERROR: test/search/fact-reserve-capability-refusal.test.ts
+       rule R4: creates PGLiteEngine but missing afterAll(() => engine.disconnect()); engine leaks across files in the shard process
+
+check-test-isolation: FAIL (2 violation(s))
+
+Fix:
+  - For env mutations, use withEnv() from test/helpers/with-env.ts
+  - For mock.module(), rename to *.serial.test.ts (quarantine)
+  - For PGLiteEngine, follow the canonical pattern in
+    test/helpers/reset-pglite.ts JSDoc and CLAUDE.md.
+  - For configureGateway(), call resetGateway() in afterAll; it
+    puts back the preload's baseline gateway for the next file.
+  - For currentExitCode(), reset the verdict in beforeEach (or right
+    before the run it checks) with _resetCliExitVerdictForTests().
+  - For __unconfigureGatewayForTests(), call resetGateway() in
+    afterEach or afterAll; it puts back the preload's baseline gateway.
+  - For a scratch directory, use mkdtempSync(join(tmpdir(), '...')).
+  - For a process-global hook (R9), call its named undo from afterEach
+    or afterAll.
+
+Or, if this is a baseline file from before the lint shipped,
+add it to scripts/check-test-isolation.allowlist (with a TODO
+comment naming the sweep PR that will remove it).
+error: script "check:test-isolation" exited with code 1
+
+--- check:silent-read-catches (rc=1) ---
+$ bun scripts/check-silent-read-catches.ts
+FAIL: scripts/silent-read-catches-baseline.tsv:1234 stale row: src/core/ops/facts.ts#withProvenance capability_refusal_swallowed: baseline 1, actual 0
+      Fix:  lower the row to 0 (delete it); counts only fall (or: bun scripts/check-silent-read-catches.ts --prune)
+Why:  a catch that turns a failed read into an empty answer (or a Rust capability refusal into a quiet default) reads as "nothing found" or "healthy"; these sites only fall, and the Rust engine copies every one that stays.
+See:  docs/ci-guards.md#silent-read-catches
+check-silent-read-catches: 1 violation(s)
+error: script "check:silent-read-catches" exited with code 1
+
+--- check:engine-raw-sql-ratchet (rc=1) ---
+$ bun scripts/check-engine-raw-sql-ratchet.ts
+FAIL: scripts/engine-raw-sql-baseline.tsv:598 stale row: src/core/ops/facts.ts execute_raw: baseline 1, actual 0
+      Fix:  lower the row to 0 (delete it); counts only fall (or: bun scripts/check-engine-raw-sql-ratchet.ts --prune)
+FAIL: src/core/search/embedding-column.ts execute_raw: baseline 0, actual 1
+      Fix:  call a typed engine method instead (add one: SQL in src/core/engine-sql/<domain>.ts, both engines delegate; CONTRIBUTING.md "Storage method"); a moved file carries its row with it in the same PR
+      If the site must stay until its area is converted: raise the row (or add it) in this PR with a note column saying why.
+Why:  raw SQL outside the engines falls, and a raise needs a written reason; it moves behind typed engine methods (D6, docs/designs/RUST_ENGINE.md "Track 2 rules").
+See:  docs/ci-guards.md#engine-raw-sql-ratchet
+check-engine-raw-sql-ratchet: 2 violation(s)
+error: script "check:engine-raw-sql-ratchet" exited with code 1
+
+--- check:regen-all (rc=1) ---
+$ bun scripts/regen-all.ts --check
+STALE shadow adapter digests (check: bun scripts/build-adapter-digests.ts --check)
+  | src/shadow/adapter-digests.generated.ts is stale (an adapter file changed). Run: bun scripts/build-adapter-digests.ts
+STALE Rust engine status page (internal/docs/designs/rust-engine/status.md) (check: bun scripts/build-rust-engine-status.ts --check)
+  | internal/docs/designs/rust-engine/status.md is stale. Run: bun run build:rust-engine-status
+regen:all --check: 2 generated artifact(s) stale: shadow adapter digests, Rust engine status page (internal/docs/designs/rust-engine/status.md)
+Why: a committed artifact no longer matches its generator, so CI fails the freshness gate.
+Fix: bun run regen:all   (then commit the changed files it lists)
+Docs: docs/RELEASING.md#generated-artifacts
+error: script "check:regen-all" exited with code 1
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=72s | pass=106 fail=5 skip=1
+[verify-parallel] per-check logs kept in /tmp/gbrain-verify-REeSms (outcomes.tsv lists every check)
+error: script "verify" exited with code 1

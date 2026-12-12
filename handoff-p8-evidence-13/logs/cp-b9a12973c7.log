@@ -1,0 +1,5 @@
+Auto-merging test/postgres-unit-arms.txt
+[vorflux/part8-audit f556116054] Test: a refused slot-window read must stop the facts block, not return the pages unchanged (fails before the fix)
+ Date: Sat Dec 12 21:06:45 2026 +0000
+ 2 files changed, 79 insertions(+)
+ create mode 100644 test/search/fact-reserve-capability-refusal.test.ts

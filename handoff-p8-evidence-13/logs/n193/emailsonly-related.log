@@ -1,0 +1,129 @@
+=== process: 7 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/pilot-part8-193-exact-identity-nul.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) part8-193: exact-identity NUL refusal matches the SQL error on every engine > listExactIdentityCandidates with a NUL in titleRaw returns SQLSTATE 22021 and the unprefixed SQL message [202.79ms]
+(pass) part8-193: exact-identity NUL refusal matches the SQL error on every engine > listExactIdentityCandidates with a NUL in an alias key returns SQLSTATE 22021 and the unprefixed SQL message [110.33ms]
+[pglite arm] : 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] : 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] : 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/setup-identity.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: fresh setup and embedding identity > readChunkVectorColumn reads the embedding width and the fixed image and multimodal widths [195.01ms]
+(pass) engine parity: fresh setup and embedding identity > readEmbeddingIdentity reads the configured model with the stored width, before and after a vector is stored [152.76ms]
+(pass) engine parity: fresh setup and embedding identity > listEmbeddingStores names the four tables that carry an embedding column in the order the embedding commands visit them [84.16ms]
+(pass) engine parity: fresh setup and embedding identity > hasStoredVectors is false for empty stores and true once a chunk, a fact or a take holds a vector [221.56ms]
+(pass) engine parity: fresh setup and embedding identity > readContentSetupSource reads a registered source and nothing for an archived or unknown one [94.30ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: fresh setup and embedding identity > readFreshContentDatabase is true until the schema exists and false after initSchema [2966.71ms]
+(pass) engine parity: fresh setup and embedding identity > keptEmbeddingIdentity and the embedding_plane_disagreement check read the stored identity the same way [164.35ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: fresh setup and embedding identity > initialized embedding schema identity remains visible inside a transaction [1307.73ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: fresh setup and embedding identity > reopened brains retain embedding stores and warn about disabled file settings over stored vectors [2811.22ms]
+(pass) engine parity: fresh setup and embedding identity > setupSharedBrainContent refuses an archived or unregistered source from the engine read before it touches anything else [116.64ms]
+(pass) engine parity: fresh setup and embedding identity > setupSharedBrainContent reads the source and the existing pages through the engine and prints the same receipt (the Rust engine stops at the source policy read, which is not one of these members) [114.47ms]
+[pglite arm] test/engine-parity/setup-identity.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/setup-identity.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/setup-identity.test.ts: 10 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/hidden-exact-identity.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: a hidden page at an aliased slug fails closed > a private page at an aliased slug answers nothing to a remote read, never the alias target in its place [464.23ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > a page that names other readers at an aliased slug answers nothing to a remote read, never the alias target [369.19ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a named member, a hidden page at an aliased slug answers nothing, a visible one itself [475.27ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a labelled-only member, a hidden page at an aliased slug answers nothing, a visible one itself [443.15ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for an audience of two members, a hidden page at an aliased slug answers nothing, a visible one itself [492.72ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for an owner read, a hidden page at an aliased slug answers nothing, a visible one itself [427.78ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > for a caller with a private-readable grant, a hidden page at an aliased slug answers nothing, a visible one itself [434.11ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > over two allowed sources, a hidden page at an aliased slug answers nothing in its source and adds no candidate [556.59ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > over two allowed sources, fetch by a legacy id opens the other source's page past a hidden one, never its alias target [389.50ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > fetch of a hidden page's id at a slug with a readable stale alias gives the plain not-found, never the alias target [251.12ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers nothing for a hidden page at an aliased slug, never the alias target [72.20ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers as the SQL engines do for each caller record, or refuses the caller by name [327.35ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust store answers a hidden page over two allowed sources as the SQL engines do, adding no candidate [71.27ms]
+(pass) engine parity: a hidden page at an aliased slug fails closed > the Rust arm compares and refuses the same number of cases as it does today [0.12ms]
+[pglite arm] test/engine-parity/hidden-exact-identity.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/hidden-exact-identity.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/hidden-exact-identity.test.ts: 6 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/access-identity-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) readLiveMember names the live member a credential, the config or an id points at [212.47ms]
+(pass) readMayActFor answers a live credential list and the stdio config text [120.39ms]
+(pass) readAudiencePrincipals names the enabled members and the existing groups [97.35ms]
+(pass) hasLabelledOnlyMember counts disabled and removed members and stays once set [94.60ms]
+(pass) readAccessMembers lists by id, by declared email, and all, removed ones only when asked [99.36ms]
+(pass) readLinkedMember names the enabled member a trusted system link points at [96.65ms]
+(pass) the labelled-only test keeps counting a removed member, and the owner is exempt [90.68ms]
+(pass) readFolderAccess lists the rules the readers meet and every prefix that reads as nobody [103.45ms]
+[pglite arm] test/engine-parity/access-identity-direct.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/access-identity-direct.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/access-identity-direct.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/exact-identity-nul.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: a NUL byte in an exact identity probe > a NUL in any bound text parameter refuses with 22021 and the exact Postgres message [190.73ms]
+(pass) engine parity: a NUL byte in an exact identity probe > with emailsOnly a NUL in titleRaw or a phone is never bound, and the read answers [] [101.56ms]
+(pass) engine parity: a NUL byte in an exact identity probe > with no probe arm a NUL in a source id is never bound, and the read answers [] [95.86ms]
+[pglite arm] test/engine-parity/exact-identity-nul.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/exact-identity-nul.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/exact-identity-nul.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/exact-identity-copy-meta.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: exact identity copy metadata > listExactIdentityCandidates with includeCopyMeta projects copy pointers and identity links; without it the row has none [245.39ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.11ms]
+[pglite arm] test/engine-parity/exact-identity-copy-meta.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/exact-identity-copy-meta.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/exact-identity-copy-meta.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/rank-identity-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by title, slug basename and email inside the named sources and types [224.39ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates reads email arrays, folds title case, skips archived and (remote) quarantined pages [190.62ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by a page alias row inside the named sources, live pages only [156.89ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates for a remote caller with excludePrivate leaves out private and reader-named pages before the limit [160.69ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a page by its phone digits in every value shape, and emailsOnly drops the phone and title arms [198.60ms]
+(pass) engine parity: identity and ranking reads > whois by a phone number matches the canonical number, honours the country code setting and hides private pages from a remote caller [233.61ms]
+(pass) engine parity: identity and ranking reads > rankEntities folds retired pages along their redirect chains and counts distinct edges [281.07ms]
+(pass) engine parity: identity and ranking reads > rankEntities for a remote caller with excludePrivate leaves out private pages [124.96ms]
+(pass) engine parity: identity and ranking reads > rankEntities and listExactIdentityCandidates apply the remote caller's page policy: readers, grants and counts [239.76ms]
+(pass) engine parity: identity and ranking reads > rankEntities ranks entity pages by inbound links in scope [180.34ms]
+(pass) engine parity: identity and ranking reads > readRankCoverage counts only the pages the remote caller may read [192.98ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.09ms]
+(pass) the Rust member refuses includeMarked by name and sends the store nothing [0.23ms]
+[pglite arm] test/engine-parity/rank-identity-members.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/rank-identity-members.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/rank-identity-members.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 53 pass
+ 0 fail
+ 1116 expect() calls
+Ran 53 tests across 7 files. [35.95s]
+=== TOTAL: 53 pass, 0 fail, rc=0 (7 shared + 0 serial processes)

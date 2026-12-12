@@ -1,0 +1,775 @@
+=== process: 43 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/ns-read-move-parity.test.ts:
+(pass) the Postgres members send master's statement text (no database) > hasExtractedEvents, readMaxTimelineEntryId and hasNotifierCoverage send the call site's text and binds [2.18ms]
+(pass) the Postgres members send master's statement text (no database) > the open-loop members send master's text: the upsert and its guard exactly, the list with its limit bound, the card read with the tie-break and a spliced limit [0.69ms]
+(pass) the Postgres members send master's statement text (no database) > the admission read sends master's text byte for byte, privacy probe included, and the source-state read the callers' text [0.51ms]
+(pass) the Postgres members send master's statement text (no database) > the repair/timeline reads send the call site's text and binds [0.49ms]
+(pass) the Postgres members send master's statement text (no database) > the segmented sample sends master's text with the limit spelled as the literal master spliced in [0.26ms]
+  Setting up brain schema (v350)...
+(pass) moved reads before and after (pglite) > hasExtractedEvents: an extracted generation with events is true; empty, pending, skipped, failed and another source are false [149.02ms]
+(pass) moved reads before and after (pglite) > readMaxTimelineEntryId: 0 on an empty table, the largest id after inserts, the new largest after the largest is deleted [59.76ms]
+(pass) moved reads before and after (pglite) > hasNotifierCoverage: false with no row or only unobserved rows, true once any row is observed [47.40ms]
+(pass) moved reads before and after (pglite) > storedTimelineRowsByPageIds: the own rows of the named pages, event rows and other pages left out [80.65ms]
+(pass) moved reads before and after (pglite) > countSegmentedTimelinePages: live segmented pages with own rows, soft-deleted, event-only and row-less pages left out [77.71ms]
+(pass) moved reads before and after (pglite) > countSegmentedTimelinePages names at most the limit, the lowest page ids first [75.55ms]
+(pass) moved reads before and after (pglite) > countTimelineCommentMarkupRows: summary or source carrying comment markers on live pages, own rows only [78.10ms]
+(pass) moved reads before and after (pglite) > readAdmissionSource answers what the admission statement answered: unknown, plain, pathed, archived and guest sources [47.12ms]
+(pass) moved reads before and after (pglite) > readSourceState answers what the callers' statement answered: unknown, plain, pathed, archived [42.75ms]
+(pass) moved reads before and after (pglite) > listTimelineOrphanPages answers what timeline-extract.ts asked: live pages after the id with own rows, by id, within the limit and source [79.32ms]
+(pass) moved reads before and after (pglite) > listOpenLoops answers what loops-store.ts asked, for every filter and limit [63.40ms]
+(pass) moved reads before and after (pglite) > listOpenLoops clamps a limit above 1000 to 1000 rows, as the spliced literal did [76.95ms]
+(pass) moved reads before and after (pglite) > readEntityOpenLoops answers what entity-card.ts asked: its source only, a loop with no counterparty source on its own source, newest first [55.37ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) moved reads before and after (postgres) > hasExtractedEvents: an extracted generation with events is true; empty, pending, skipped, failed and another source are false [79.23ms]
+(pass) moved reads before and after (postgres) > readMaxTimelineEntryId: 0 on an empty table, the largest id after inserts, the new largest after the largest is deleted [21.06ms]
+(pass) moved reads before and after (postgres) > hasNotifierCoverage: false with no row or only unobserved rows, true once any row is observed [12.86ms]
+(pass) moved reads before and after (postgres) > storedTimelineRowsByPageIds: the own rows of the named pages, event rows and other pages left out [28.76ms]
+(pass) moved reads before and after (postgres) > countSegmentedTimelinePages: live segmented pages with own rows, soft-deleted, event-only and row-less pages left out [30.85ms]
+(pass) moved reads before and after (postgres) > countSegmentedTimelinePages names at most the limit, the lowest page ids first [25.77ms]
+(pass) moved reads before and after (postgres) > countTimelineCommentMarkupRows: summary or source carrying comment markers on live pages, own rows only [25.51ms]
+(pass) moved reads before and after (postgres) > readAdmissionSource answers what the admission statement answered: unknown, plain, pathed, archived and guest sources [13.23ms]
+(pass) moved reads before and after (postgres) > readSourceState answers what the callers' statement answered: unknown, plain, pathed, archived [11.33ms]
+(pass) moved reads before and after (postgres) > listTimelineOrphanPages answers what timeline-extract.ts asked: live pages after the id with own rows, by id, within the limit and source [30.43ms]
+(pass) moved reads before and after (postgres) > listOpenLoops answers what loops-store.ts asked, for every filter and limit [23.98ms]
+(pass) moved reads before and after (postgres) > listOpenLoops clamps a limit above 1000 to 1000 rows, as the spliced literal did [26.43ms]
+(pass) moved reads before and after (postgres) > readEntityOpenLoops answers what entity-card.ts asked: its source only, a loop with no counterparty source on its own source, newest first [16.14ms]
+  Setting up brain schema (v350)...
+(pass) the Rust members before and after: master's loop reads on PGLite against Rust > listOpenLoops on Rust returns the rows master's statement returns on PGLite, for every filter and limit [10.16ms]
+(pass) the Rust members before and after: master's loop reads on PGLite against Rust > readEntityOpenLoops on Rust returns the rows master's statement returns on PGLite: its source only, newest first [2.54ms]
+
+test/shared-skills-setup.test.ts:
+(pass) combined content root setup > dry-run uses the persistent brain ID and makes no directory or checkpoint [2.63ms]
+(pass) combined content root setup > preserves selected existing root and refuses a competing root [0.69ms]
+(pass) combined content root setup > keeps DB-only explicit, including an existing database without a root [0.32ms]
+(pass) combined content root setup > thin clients never query a local database or create a host repository [0.10ms]
+(pass) combined content root setup > refuses a nonempty unowned root, missing existing root and symlink [0.45ms]
+(pass) combined content root setup > resolves a symlinked ancestor above the brain home and a chosen root (#9925) [0.50ms]
+(pass) combined content root setup > still refuses a symlink inside the brain-owned content tree [0.54ms]
+(pass) combined content root setup > a root inside another Git worktree is refused before any checkpoint names it, so --content-root still works (#10287) [6.16ms]
+(pass) combined content root setup > --git whose git init fails inside another worktree is still refused, never claimed as the parent repository [5.31ms]
+(pass) combined content root setup > the existing-ancestor walk stops at a missing filesystem root instead of looping [0.09ms]
+(pass) combined content root setup > preserves the isolated installation memory path [0.25ms]
+(pass) combined content root setup > malformed checkpoint cannot become owned authority [0.17ms]
+(pass) staged skill migration > maps true to prose-only, preserves false and leaves unset consent-required [0.17ms]
+(pass) staged skill migration > dry-run inventories exact source files without writes or permission changes [2.83ms]
+(pass) staged skill migration > retries interrupted inventory without modifying bytes, then detects edits [1.51ms]
+(pass) staged skill migration > preserves exclusions and private content without adopting new publication authority [0.73ms]
+(pass) staged skill migration > rejects malformed manifests and unsafe dependency closure [0.75ms]
+(pass) staged skill migration > skills on an owned root with no skillpack.json are a conflict coded shared_skills_unmanifested, and nothing is written [5.29ms]
+(pass) staged skill migration > DB-only migration remains action-required and creates no replacement pages [0.29ms]
+(pass) staged skill migration > host-global assignment recognizes a registered complete manifest, but not undeclared skills [0.95ms]
+(pass) packaged default skills > useful self-contained prose has release pinning, hashes and licensing [0.15ms]
+(pass) packaged default skills > compiled bundle works without the source checkout or ambient working directory [312.96ms]
+(pass) shared-skills migration recovery (#5569, #5476, A-NEW-4) > an inventory that never completed is retaken at the corrected root instead of conflicting (#5569) [1.28ms]
+(pass) shared-skills migration recovery (#5569, #5476, A-NEW-4) > a completed inventory still refuses a moved root (#5569) [1.39ms]
+(pass) shared-skills migration recovery (#5569, #5476, A-NEW-4) > a reviewed inventory change is accepted only by its exact digest (#5476) [2.27ms]
+(pass) shared-skills migration recovery (#5569, #5476, A-NEW-4) > a pack one adoption cannot publish is refused at inventory, not after it (A-NEW-4) [9.99ms]
+
+test/memory-mutation-reads-sql-pin.test.ts:
+(pass) the source reads send the old remember and forget statements [0.57ms]
+(pass) readRemoteForgetTier sends the old remote forget guard read, with and without the remote floor [0.52ms]
+(pass) readForgetTarget sends the forget target read, under the floor, on a member page and locked [0.41ms]
+(pass) the forget reach reads send the old refuseForgetReachingOtherCopies statements [0.56ms]
+(pass) ownerReachesFact sends the old owner reach statement, with and without a member identity [0.88ms]
+
+test/part7b-7375-t-rust-adapter.test.ts:
+(pass) an id or row number past 32 bits, or not an integer, is refused before the store is reached [0.47ms]
+10 | /** A brain that records every napi call and answers each method from `answers`; any other method fails the test. */
+11 | function fakeBrain(answers: Record<string, unknown> = {}): { brain: StoreBrain; calls: Calls } {
+12 |   const calls: Calls = [];
+13 |   const brain = new Proxy({}, { get: (_t, method: string) => async (...args: unknown[]) => {
+14 |     calls.push({ method, args });
+15 |     if (!(method in answers)) throw new Error(`unexpected store call ${method}`);
+                                             ^
+error: unexpected store call pingStoreWith
+      at <anonymous> (/var/tmp/p8/wt/test/part7b-7375-t-rust-adapter.test.ts:15:41)
+      at storeCall (/var/tmp/p8/wt/src/core/rust-engine/store-members/common.ts:64:18)
+      at lockingReadCheck (/var/tmp/p8/wt/src/core/rust-engine/store-members/common.ts:76:9)
+      at <anonymous> (/var/tmp/p8/wt/src/core/rust-engine/store-members/part7b-7375-t.ts:47:9)
+      at <anonymous> (/var/tmp/p8/wt/test/part7b-7375-t-rust-adapter.test.ts:46:25)
+(fail) valid arguments reach the store with the payload its napi method takes [0.56ms]
+10 | /** A brain that records every napi call and answers each method from `answers`; any other method fails the test. */
+11 | function fakeBrain(answers: Record<string, unknown> = {}): { brain: StoreBrain; calls: Calls } {
+12 |   const calls: Calls = [];
+13 |   const brain = new Proxy({}, { get: (_t, method: string) => async (...args: unknown[]) => {
+14 |     calls.push({ method, args });
+15 |     if (!(method in answers)) throw new Error(`unexpected store call ${method}`);
+                                             ^
+error: unexpected store call readContentReceiptBinding
+      at <anonymous> (/var/tmp/p8/wt/test/part7b-7375-t-rust-adapter.test.ts:15:41)
+      at storeCall (/var/tmp/p8/wt/src/core/rust-engine/store-members/common.ts:64:18)
+      at run (/var/tmp/p8/wt/test/part7b-7375-t-rust-adapter.test.ts:64:68)
+      at <anonymous> (/var/tmp/p8/wt/test/part7b-7375-t-rust-adapter.test.ts:65:16)
+(fail) readContentReceiptBinding answers the joined row only when every table of the join has its piece [0.30ms]
+
+test/doctor-schema-error-predicates.test.ts:
+  Setting up brain schema (v350)...
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > links_extraction_lag: an unrelated 42703 is not ok [4.48ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > links_extraction_lag: an unrelated 42P01 is not ok [1.15ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > links_extraction_lag: the named pre-migration object (column "links_extracted_at" does not exist) still degrades to ok [0.77ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > facts_extraction_health: an unrelated 42703 is not ok [1.17ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > facts_extraction_health: an unrelated 42P01 is not ok [0.21ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > facts_extraction_health: the named pre-migration object (relation "ingest_log" does not exist) still degrades to ok [0.19ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > facts_extraction_health: the named pre-migration object (column "source_id" does not exist) still degrades to ok [0.14ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > effective_date_health: an unrelated 42703 is not ok [0.31ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > effective_date_health: an unrelated 42P01 is not ok [0.05ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > effective_date_health: the named pre-migration object (column "effective_date_source" does not exist) still degrades to ok [0.03ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > salience_health: an unrelated 42703 is not ok [0.26ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > salience_health: an unrelated 42P01 is not ok [0.07ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > salience_health: the named pre-migration object (column "emotional_weight" does not exist) still degrades to ok [0.03ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > salience_health: the named pre-migration object (relation "takes" does not exist) still degrades to ok [0.02ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > oauth_client_scope_health: an unrelated 42703 is not ok [89.21ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > oauth_client_scope_health: an unrelated 42P01 is not ok [0.18ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > oauth_client_scope_health: the named pre-migration object (relation "oauth_clients" does not exist) still degrades to ok [0.06ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > oauth_client_scope_health: the named pre-migration object (column "federated_read" does not exist) still degrades to ok [0.06ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > oauth_confidential_client_health: an unrelated 42703 is not ok [0.36ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > oauth_confidential_client_health: an unrelated 42P01 is not ok [0.12ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > oauth_confidential_client_health: the named pre-migration object (relation "oauth_clients" does not exist) still degrades to ok [0.05ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > stale_locks: an unrelated 42703 is not ok [0.43ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > stale_locks: an unrelated 42P01 is not ok [0.05ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > stale_locks: the named pre-migration object (relation "gbrain_cycle_locks" does not exist) still degrades to ok [0.03ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > trust_scan: an unrelated 42703 is not ok [0.54ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > trust_scan: an unrelated 42P01 is not ok [0.09ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > trust_scan: the named pre-migration object (column "trust_tier" does not exist) still degrades to ok [0.05ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > trust_scan: the named pre-migration object (relation "takes" does not exist) still degrades to ok [0.03ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > trust_sources_unclaimed: an unrelated 42703 is not ok [0.44ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > trust_sources_unclaimed: an unrelated 42P01 is not ok [0.06ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > trust_sources_unclaimed: the named pre-migration object (column "trust_tier" does not exist) still degrades to ok [0.06ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > trust_tiers: an unrelated 42703 is not ok [0.40ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > trust_tiers: an unrelated 42P01 is not ok [0.05ms]
+(pass) doctor checks fed an unrelated missing column or table report the real error (1.1) > trust_tiers: the named pre-migration object (column "trust_tier" does not exist) still degrades to ok [0.05ms]
+(pass) message-only swallows name their objects (1.1) > canonical_content_writes: an unrelated missing column is reported, a missing persistence table is not [0.48ms]
+(pass) message-only swallows name their objects (1.1) > shared_skills_sources: an unrelated missing column is reported, a pre-archived sources table is not [2.37ms]
+(pass) message-only swallows name their objects (1.1) > volunteer_channels: only a missing context_volunteer_events table reads as a pre-v117 brain [0.39ms]
+
+test/decide-read-request-abort.test.ts:
+(pass) every decideRead member has a case [1.45ms]
+(pass) control: executeRaw refuses a statement of an aborted request and sends nothing [0.54ms]
+(pass) readDecideState refuses inside an aborted request, as executeRaw did, and sends no statement [0.20ms]
+(pass) dailyDecideSpend refuses inside an aborted request, as executeRaw did, and sends no statement [0.06ms]
+(pass) listDecideReceiptStats refuses inside an aborted request, as executeRaw did, and sends no statement [0.05ms]
+(pass) decideSlotUsage refuses inside an aborted request, as executeRaw did, and sends no statement [0.04ms]
+(pass) listDecideResolvedModels refuses inside an aborted request, as executeRaw did, and sends no statement [0.04ms]
+(pass) listDecideMixedModelDecisions refuses inside an aborted request, as executeRaw did, and sends no statement [0.03ms]
+(pass) listDecideCalibrations refuses inside an aborted request, as executeRaw did, and sends no statement [0.04ms]
+(pass) every moved member that routes through the abort check has a case [0.86ms]
+(pass) readSourceState refuses inside an aborted request and sends no statement [0.19ms]
+(pass) readSourceStateShareLock refuses inside an aborted request and sends no statement [0.09ms]
+(pass) readAdmissionSource refuses inside an aborted request and sends no statement [0.04ms]
+(pass) hasSharedSkillPack refuses inside an aborted request and sends no statement [0.05ms]
+(pass) sharedSkillPackTablePresent refuses inside an aborted request and sends no statement [0.04ms]
+(pass) listSharedSkillPackRoots refuses inside an aborted request and sends no statement [0.03ms]
+(pass) getWorktreeBinding refuses inside an aborted request and sends no statement [0.08ms]
+(pass) hasExtractedEvents refuses inside an aborted request and sends no statement [0.06ms]
+(pass) listActiveAccessMembers refuses inside an aborted request and sends no statement [0.07ms]
+(pass) hasLabelledOnlyMember refuses inside an aborted request and sends no statement [0.06ms]
+(pass) hasNonOwnerAccessHolder refuses inside an aborted request and sends no statement [0.07ms]
+(pass) listAccessTokens refuses inside an aborted request and sends no statement [0.05ms]
+(pass) hasNotifierCoverage refuses inside an aborted request and sends no statement [0.04ms]
+(pass) readOpCheckpointKeys refuses inside an aborted request and sends no statement [0.04ms]
+(pass) readOpCheckpointRecord refuses inside an aborted request and sends no statement [0.08ms]
+(pass) readHealthMemoClock refuses inside an aborted request and sends no statement [0.11ms]
+(pass) listSynopsisSourceIds refuses inside an aborted request and sends no statement [0.08ms]
+(pass) expireMemoryProposals refuses inside an aborted request and sends no statement [0.06ms]
+(pass) listAwaitingMemoryProposals refuses inside an aborted request and sends no statement [0.05ms]
+(pass) readMemoryProposal refuses inside an aborted request and sends no statement [0.04ms]
+(pass) purgeMemoryProposals refuses inside an aborted request and sends no statement [0.03ms]
+(pass) readPendingProposalSummary refuses inside an aborted request and sends no statement [0.03ms]
+(pass) listMemoryProposalRows refuses inside an aborted request and sends no statement [0.04ms]
+(pass) listOwnerProposalRows refuses inside an aborted request and sends no statement [0.06ms]
+(pass) attachSourcePath refuses inside an aborted request and sends no statement [0.04ms]
+(pass) sampleEffectiveDates refuses inside an aborted request and sends no statement [0.05ms]
+(pass) sampleEffectiveDateSources refuses inside an aborted request and sends no statement [0.07ms]
+(pass) readMaxTimelineEntryId refuses inside an aborted request and sends no statement [0.06ms]
+(pass) listStoredTimelineRowsOrdered refuses inside an aborted request and sends no statement [0.06ms]
+(pass) deleteTimelineRows refuses inside an aborted request and sends no statement [0.03ms]
+(pass) storedTimelineRowsByPageIds refuses inside an aborted request and sends no statement [0.03ms]
+(pass) countSegmentedTimelinePages refuses inside an aborted request and sends no statement [0.04ms]
+(pass) countTimelineCommentMarkupRows refuses inside an aborted request and sends no statement [0.03ms]
+(pass) listTimelineOrphanPages refuses inside an aborted request and sends no statement [0.07ms]
+(pass) upsertOpenLoop refuses inside an aborted request and sends no statement [0.04ms]
+(pass) closeOpenLoop refuses inside an aborted request and sends no statement [0.04ms]
+(pass) listOpenLoops refuses inside an aborted request and sends no statement [0.02ms]
+(pass) readEntityOpenLoops refuses inside an aborted request and sends no statement [0.03ms]
+(pass) countOpenLoopsByCounterpartyEmail refuses inside an aborted request and sends no statement [0.04ms]
+(pass) countSegmentedTimelinePages sends no sample statement when the request aborts during the count [0.27ms]
+(pass) upsertOpenLoop sends no row lookup when the request aborts during the insert [0.27ms]
+
+test/mirror-read-only-flag-value.test.ts:
+  Setting up brain schema (v350)...
+(pass) mirror_read_only flag values > true reads as read-only [4.94ms]
+(pass) mirror_read_only flag values > "true" reads as read-only [1.30ms]
+(pass) mirror_read_only flag values > false reads as writable [1.11ms]
+(pass) mirror_read_only flag values > "false" reads as writable [0.76ms]
+(pass) mirror_read_only flag values > "TRUE" reads as writable [1.08ms]
+(pass) mirror_read_only flag values > null reads as writable [1.00ms]
+(pass) mirror_read_only flag values > ["true"] reads as writable [0.94ms]
+(pass) mirror_read_only flag values > [true] reads as writable [0.67ms]
+(pass) mirror_read_only flag values > [[true]] reads as writable [0.53ms]
+(pass) mirror_read_only flag values > a source with no flag is writable [0.63ms]
+
+test/rust-engine-store-limit-callers.test.ts:
+(pass) embedding doctor requires the Rust query_cache adapter to answer false, not refuse [7.73ms]
+(pass) embedding doctor changes from healthy to unknown when query_cache refuses [0.76ms]
+(pass) company profile requires the Rust routing row to keep its unstored receipt false [0.39ms]
+(pass) company profile propagates an unstored company receipt capability refusal [0.10ms]
+
+test/migration-host-work-owed.test.ts:
+  Setting up brain schema (v350)...
+(pass) apply-migrations with a wedged migration that still owes host work > --list never calls it history, names the inspect step first and does not say up to date [581.17ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --list --json lists it with the read-only inspect as its fix, never as superseded [570.29ms]
+(pass) apply-migrations with a wedged migration that still owes host work > the inspect step it names runs on the wedged version and changes nothing [616.01ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --yes leaves it untouched and still exits 0 when a newer migration ran past it [590.25ms]
+(pass) apply-migrations with a wedged migration that still owes host work > --yes still fails migrations_pending (exit 1) when nothing ran past it, with the inspect step as its fix [639.52ms]
+(pass) apply-migrations with a wedged migration that still owes host work > a superseded wedge of another migration that recorded host TODOs stays history, never owed host work [629.24ms]
+(pass) apply-migrations with a wedged migration that still owes host work > post-upgrade leaves it untouched and keeps its exit status [1886.71ms]
+(pass) apply-migrations with a wedged migration that still owes host work > a named run of it refuses with the read-only inspect as its fix, never a forced retry, and changes nothing [574.71ms]
+(pass) the other surfaces say the same thing > the connect and serve notice says nothing about it once a newer migration ran past it, as apply-migrations does [2.86ms]
+(pass) the other surfaces say the same thing > with nothing past it the notice names the read-only inspect and asks nothing [0.61ms]
+(pass) the other surfaces say the same thing > ordinary commands say nothing about it when it is all that is left, even with nothing past it; doctor still warns [416.58ms]
+(pass) the other surfaces say the same thing > with nothing past it an ordinary command still names a migration that has not run, never the wedge [0.57ms]
+(pass) the other surfaces say the same thing > doctor warns with the inspect step (a newer migration ran past it) [152.93ms]
+(pass) the other surfaces say the same thing > doctor warns with the inspect step (nothing ran past it) [150.69ms]
+(pass) the other surfaces say the same thing > the remote doctor reports it as a warning on the brain host [295.10ms]
+(pass) the other surfaces say the same thing > a superseded wedge of another migration that recorded host TODOs is not reported as owed host work [285.24ms]
+(pass) the other surfaces say the same thing > the doctor code has a registry row: gbrain errors explains it, its default fix is read-only and it never advises a forced retry [109.08ms]
+(pass) the other surfaces say the same thing > upgrade's failure line names the inspect step and no forced retry [0.63ms]
+299 |     ['recall', 'zebracorn', '--json'],
+300 |   ];
+301 |   async function expectQuiet(): Promise<void> {
+302 |     for (const args of ordinary) {
+303 |       const run = await cli(args);
+304 |       expect({ args, exitCode: run.exitCode }).toEqual({ args, exitCode: 0 });
+                                                     ^
+error: expect(received).toEqual(expected)
+
+  {
+    "args": [
+      "config",
+      "get",
+      "search.mode",
+    ],
+-   "exitCode": 0,
++   "exitCode": 1,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at expectQuiet (/var/tmp/p8/wt/test/migration-host-work-owed.test.ts:304:48)
+      at async <anonymous> (/var/tmp/p8/wt/test/migration-host-work-owed.test.ts:312:11)
+(fail) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > remember, recall and config get print nothing about it, with and without a database-only source [391.92ms]
+(pass) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > every command the advice names runs and exits 0 [2313.55ms]
+(pass) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > with a source in conflict, --dry-run and --yes name it with its code, never a forced retry, and ordinary commands stay quiet [3899.11ms]
+  Setting up brain schema (v350)...
+(pass) doctor, connected, reads which sources are in conflict now > names each source in conflict with its code and the user's decision, never a forced retry; quiet once none is left [72.34ms]
+(pass) doctor, connected, reads which sources are in conflict now > a source whose policy read fails is not inspected, so doctor keeps the warning with the inspect step [25.57ms]
+(pass) the advice for each conflict code > skills nobody declared: declare them, or take the source out with sources shared-skills <id> off [0.25ms]
+
+test/part7b-7375-t-master-sql-pin.test.ts:
+(pass) listAcceptedTakeRemovals keeps its master statement and bind vector, with and without a proposal id [3.18ms]
+(pass) readArchivedVersionBody keeps its master statement and bind vector and answers the first row or null [0.23ms]
+(pass) readTakeRowTier keeps its master statement and bind vector and answers the first row or null [0.15ms]
+(pass) listTakePointers, listTakeSupersedeReceipts and listTakeSupersessionCandidates keep their master statements and bind vectors [0.24ms]
+(pass) readVersionContent keeps its master statement and bind vector and answers the first row or null [0.20ms]
+(pass) readContentReceiptBinding and readConfigForUpdate keep their master statements and bind vectors [0.29ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.61ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [2.14ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.55ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [839.37ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.06ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.10ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: upsertChronicleRow [1.54ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [0.67ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.46ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.57ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.07ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.48ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [0.72ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.41ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.67ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.03ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [5.07ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [4.43ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [1.07ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [7.22ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.46ms]
+
+test/write-misc-sql-pin.test.ts:
+(pass) readSourceState sends the old statement and binds [0.97ms]
+(pass) readSourceState (share lock) sends the old statement and binds [10.29ms]
+(pass) readAdmissionSource sends the old statement and binds [0.14ms]
+(pass) sharedSkillPackTablePresent sends the old statement and binds [0.16ms]
+(pass) hasNotifierCoverage sends the old statement and binds [0.09ms]
+(pass) readOpCheckpointKeys sends the old statement and binds [0.32ms]
+(pass) readHealthMemoClock sends the old statement and binds [0.14ms]
+(pass) listSynopsisSourceIds sends the old statement and binds [0.10ms]
+(pass) listSharedSkillPackRoots sends the old statement and binds [0.07ms]
+(pass) getWorktreeBinding sends the old statement and binds [0.12ms]
+(pass) hasExtractedEvents sends the old statement and binds [0.05ms]
+(pass) listActiveAccessMembers sends the old statement and binds [0.08ms]
+(pass) hasLabelledOnlyMember sends the old statement and binds [0.09ms]
+(pass) hasNonOwnerAccessHolder sends the old statement and binds [0.08ms]
+(pass) listAccessTokens sends the old statement and binds [0.05ms]
+(pass) attachSourcePath sends the old statement and binds [0.16ms]
+(pass) expireMemoryProposals sends the old statement and binds [0.15ms]
+(pass) listAwaitingMemoryProposals sends the old statement and binds [0.17ms]
+(pass) readMemoryProposal sends the old statement and binds [0.18ms]
+(pass) readPendingProposalSummary sends the old statement and binds [0.11ms]
+(pass) listMemoryProposalRows sends the old statement and binds [0.07ms]
+(pass) listOwnerProposalRows sends the old statement and binds [0.05ms]
+(pass) purgeMemoryProposals sends the old statement and binds [0.08ms]
+
+test/engine-parity/checkpoint-validation-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) sync checkpoint validation selects a matching open receipt and excludes other worktrees [202.77ms]
+(pass) checkpoint reads accept brace-wrapped and compact UUIDs, including self-request exclusion [110.45ms]
+[pglite arm] test/engine-parity/checkpoint-validation-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/checkpoint-validation-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/checkpoint-validation-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/page-purge-journal-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) page purge journal scans retain source fences and keyset bounds [183.46ms]
+(pass) page purge receipt redaction clears intent and clamps terminal byte release [97.75ms]
+[pglite arm] test/engine-parity/page-purge-journal-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-purge-journal-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-purge-journal-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/lane-claim-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) lane claim reads preserve absent rows and released request reclamation refuses missing ids [178.16ms]
+(pass) lane claim stamps preserve row identity and token-fenced transient charges increment once [104.51ms]
+[pglite arm] test/engine-parity/lane-claim-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/lane-claim-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/lane-claim-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7b-7375-f.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listContactRowPages lists live inline pages with two or more contact rows by id, past a cursor, among slugs, within a limit [266.91ms]
+(pass) listSplitFactsPages lists inline pages with a facts fence in both sections and segmented pages with one in both regions [227.02ms]
+(pass) listAtomFenceCandidates and listPageTruths read world atoms whose source page names a fence and the compiled truth of pages [217.96ms]
+(pass) listConnectorFencePages lists live connector-source pages with a fence in the timeline, or the segmented ones [211.88ms]
+(pass) listDateBulletPages lists live inline pages holding a dated bullet, past a cursor, among slugs, within a limit [186.04ms]
+(pass) listMaterializedMarkerPages lists live pages whose body holds a materialized-row marker, past a cursor [174.05ms]
+(pass) listTimelineMarkupRows lists non-event rows with comment markup on live pages, by source scope or page, also inside a transaction [251.07ms]
+(pass) the published-request lookup of the repairs answers canonical ids for any UUID spelling, as master's request_id::text did [94.19ms]
+[pglite arm] test/engine-parity/part7b-7375-f.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-7375-f.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-7375-f.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7b-76.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) take horizons: set, replace, read, scan and clear one take, with a missing take and a bad basis refused [278.93ms]
+(pass) take horizons: a calendar-impossible horizon date is refused by the date cast and stores nothing [112.19ms]
+(pass) forecast predictions: the active non-fact takes of live pages, filtered by source, holders, page prefix and date, in source, slug and row order [153.18ms]
+(pass) forecast predictions: a holder list is one read in UTF-8 byte order, an empty list matches nothing, and resolved_at is a Date [122.01ms]
+(pass) prediction ledger events: take events and first publications of each listed page's open lifetime, by event id, without backfill or ended lifetimes [136.93ms]
+(pass) latest take grades: the newest verdict of each listed take, with none for an ungraded take, even after its take is gone [116.02ms]
+(pass) dream journal reads: a deferral receipt by journal id, the later requests on a page, and the committed put_page rows of request ids [143.98ms]
+[pglite arm] test/engine-parity/part7b-76.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-76.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-76.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7b-71b.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listFreshExtractionOutcomes lists the unexpired audit rows of the named pages, the preferred source first [212.04ms]
+(pass) listFreshExtractionOutcomes carries each row's context, which is how a noise-scrubber outcome reopens [102.32ms]
+(pass) listFenceRowGroups groups fenced rows per page with their row numbers and whether all are expired, and keeps the cli rows apart [95.43ms]
+(pass) countLegacyFactsPending counts the unfenced rows of live entity pages in a source with a checkout [184.11ms]
+(pass) findBulkFactDays finds the days that clear the thresholds, with their top sources and self-dated claims [138.04ms]
+(pass) the fence row reads name the occupant of a row number, the largest row number of a page and each numbered row's expiry and successor [129.06ms]
+(pass) listHeldWideningFactIds names the facts a pending, rejected or undone visibility proposal still holds, and no others [120.82ms]
+(pass) the deleted-page reads name the rows to expire, the page body and the pages that still hold active rows [139.29ms]
+(pass) listOntologyObservationSlugs lists the root pages that source an active ontology observation [128.48ms]
+(pass) listHeldFactRows reads the held rows of a holding page and how long each waited, listFencedFactsOfMissingPages the fenced rows of a missing page [184.49ms]
+(pass) listFactsReconcileBacklog lists the due pages that hold a fence or fence rows with their invalid mark, in byte order, and leaves out settled, fenceless and deleted pages [194.08ms]
+(pass) readHeldAccessState reads whether the access state is readable, an exact page rule covers the entity and a folder rule restricts it [132.54ms]
+(pass) listHeldMoveRows lists a holding page's live held rows and listStruckHeldRows its struck ones, keyed by page and entity [229.83ms]
+(pass) the held rows of a nested holding page and a soft-deleted holding page are listed in byte order by page, entity and id [218.78ms]
+(pass) readHeldRowVisibility says whether every reader can read a live page, null for none, and reads only the asked source [255.86ms]
+(pass) readHeldConfigValue reads one config row, null when unset, and an empty value stays empty [112.61ms]
+(pass) readHeldPageLocation reads a live page's file path and URI, null for a deleted or missing page, with or without a time bound [172.60ms]
+(pass) readHeldVersionsEdited reads the segmented versions a held-fact move did not edit, 0 when none was recorded [162.02ms]
+(pass) the held and fence reads answer on a transaction handle as they do on the root engine [199.52ms]
+(pass) the fence reads on a transaction handle see the transaction's own uncommitted row (master read them on the transaction) [138.35ms]
+(pass) listClaimConflictPairs and countClaimConflictPairs find the active same-slot claims with different values, newest over oldest, capped [179.59ms]
+(pass) listClaimConflictPairs buckets claims by cadence, keeps owned pages apart and leaves out the pairs a proposal covers [260.37ms]
+(pass) listUnarchivedSourceRows and listAllUnarchivedSourceIds list the sources that are not archived, by id [132.29ms]
+(pass) readLiveFactEntityPage reads one live page of the source, none for a deleted, missing or other-source page, and none under the floor for a private one [180.78ms]
+(pass) listContestedProposalPairs lists the pending proposals naming a fact, both facts readable under the policy, in proposal order [316.42ms]
+(pass) listFactSourcePages names the live page each fact was written on, never the fact's own entity page or a deleted or missing page [176.19ms]
+(pass) listFactHoldingRefs names each fact's source, holding page and entity, and an unknown id adds nothing [106.68ms]
+(pass) listTypedClaimFactsAtPages returns the typed-claim facts held on the named pages about the named entities [113.66ms]
+(pass) readFactWrittenDates gives each fact the UTC day it is valid from, or was saved when it has no event date; a missing or repeated id adds nothing [127.35ms]
+(pass) listReadablePageSlugs keeps the live pages the read scope admits in the asked source, at most the limit [155.59ms]
+(pass) listExistingPageFacts lists a page's fact rows by row number then id, without a cli row or a struck row that has no row number [151.06ms]
+(pass) listPageDateFields reads the frontmatter and import filename of each named page, a deleted page too [126.85ms]
+(pass) listAdmittedPageDateFields keeps the named live pages the scope admits, and answers a ref listed twice twice [148.77ms]
+(pass) listReadableEntityPages lists the live pages of any source with the slugs that the scope admits [144.13ms]
+(pass) listSlugHolderSourceIds lists the sources holding a live page of the slug, ordered by source id, and not a deleted or other page [135.53ms]
+[pglite arm] test/engine-parity/part7b-71b.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-71b.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-71b.test.ts: 35 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7b-7375-t.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listTakePointers answers each take of the page with its stored pointer, and nothing for another or a missing page [210.89ms]
+(pass) readTakeRowTier answers the take at the page row with its stored tier, and null for another row, page or a missing one [117.89ms]
+(pass) listTakeSupersessionCandidates lists the live pages of the sources holding a struck take or a superseded-by source cell, by id [174.73ms]
+(pass) listTakeSupersedeReceipts answers the committed takes_supersede outcomes of the page, or of its slug when a request recorded no page [180.49ms]
+(pass) listAcceptedTakeRemovals joins each accepted forget proposal to the takes_remove request that applied it, by proposal id [258.67ms]
+(pass) readArchivedVersionBody answers the newest version of the page that the request archived, and null for another request or page [205.16ms]
+(pass) readVersionContent answers the content columns of the version, and null for another page or a missing version [116.09ms]
+(pass) readConfigForUpdate answers the stored value inside the caller's transaction and sees that transaction's own write, null for a missing key [103.28ms]
+(pass) readContentReceiptBinding answers the receipt with its owner binding, and null for a source missing any piece of it [108.51ms]
+[pglite arm] test/engine-parity/part7b-7375-t.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-7375-t.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-7375-t.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7b-71a.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) countPageConversationFacts and countActiveConversationFacts count the live extractor rows of one page and skip audit, expired and foreign rows [180.03ms]
+(pass) countConversationWindowFacts and countConversationFactsOutsideWindows follow the anchored window keys and keep unanchored rows outside [111.56ms]
+(pass) countConversationPagesToExtract counts pages with no outcome row, all with force, and drops an OpenClaw cron page unless its job is allowed [153.86ms]
+(pass) countConversationPagesToExtract keeps SQL three-valued cron logic: an absent or null harness drops a cron-shaped page that no allowed job names, a different harness keeps it [165.45ms]
+(pass) countEmbeddedFactsAmong counts only the named facts that carry an embedding [131.03ms]
+(pass) findSameClaimFenceRow finds the page fence row of a claim and source, and findOntologyTwin the page row that shares an observation key [131.35ms]
+(pass) the persistence reads find a spent batch request, list its pending members, read a stored entry and the writer counters [111.52ms]
+(pass) listConversationBatchRequests reads an attempt as the int4 Postgres reads, spellings and refusals included [130.85ms]
+(pass) listClearedRelinkedFacts returns the prior relinked rows of the asked claims, with the carried flag the active scope decides [125.03ms]
+(pass) the relink planners list pages by unlinked rows, skip tried claims, and read the unlinked and unbacked rows with the master filters [111.65ms]
+(pass) listEntityHintPages reads the live pages of the asked slugs with the retired and folder-restricted flags [122.68ms]
+(pass) listHeldFactSlots lists a page slot rows and readConversationSlotValueHash reads the newest extractor value at or before a date [97.99ms]
+(pass) listMergedEntityAliases returns an alias whose page is gone and whose canonical page is live, and no other alias [127.11ms]
+(pass) listPurgeTombstoneMatches reports the claim positions that match a purge tombstone, never an outcome row [94.47ms]
+(pass) readRelinkSource reads an active source and answers null for an unknown one [81.13ms]
+(pass) the relink bookkeeping members read the newest extractor row, the re-extract outcome row, a fact context, and keep and delete the attempt memos [124.74ms]
+[pglite arm] test/engine-parity/part7b-71a.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-71a.test.ts: 16 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-71a.test.ts: 16 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/page-purge-reads-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: page purge members, called directly > listPurgeClaimFacts, listPurgeClaimTakes, listPurgeSegmentClaims, listPageMirrorFacts and listPageMirrorTakeHashes answer for a page, an empty page, another source and an unknown id [381.15ms]
+(pass) engine parity: page purge members, called directly > listQueuedPagePurges lists the queued purge requests of a source after a sequence, by sequence, each with its page [161.13ms]
+(pass) engine parity: page purge members, called directly > readPurgePageBody, listPageVersionBodiesForPurge, listPageVersionSourcePaths and countPageCascadeRows read the page's stored body, versions and cascade [263.88ms]
+(pass) engine parity: page purge members, called directly > insertPageFactPurges tombstones each distinct claim with canonical, compact, and braced UUID request ids, outcome markers apart [264.20ms]
+(pass) engine parity: page purge members, called directly > listPageLinkStreams names the stream of every link to or from the page, the origin page's slug when it has one [245.30ms]
+(pass) engine parity: page purge members, called directly > deletePurgedPageFacts deletes the page's facts, filed or extracted and the outcome marker too, in its source only [235.71ms]
+[pglite arm] test/engine-parity/page-purge-reads-direct.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-purge-reads-direct.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-purge-reads-direct.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7-exact21.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) settleFactsReconcile records a complete outcome so a fenced page stops draining, and a deferred page stays due [284.50ms]
+(pass) settleFactsReconcile at a stale revision records nothing for a page that moved on [108.68ms]
+(pass) lockReconcileRevision confirms the live revision, rejects a stale one and a missing page [96.54ms]
+(pass) selectFactsReconcileDrain bulk-settles fenceless pages, returns only fenced ones and honors pageLimit [126.34ms]
+(pass) expireFactsOfGonePages expires the gone slugs' filed and about facts and keeps a control slug's [135.68ms]
+(pass) heldEntityPageDeleted sees a soft-deleted page and not a live or missing one [114.60ms]
+(pass) heldTargetPageLive sees a live page and not a soft-deleted or missing one [114.84ms]
+(pass) heldMoveDue is false for a held row no rule narrows and for a source with no rows [114.77ms]
+(pass) lockSourceShared resolves on a live source and a missing one and writes nothing [106.00ms]
+(pass) lockAgentWritebackSetting resolves on the setting key and a write lands after it [86.15ms]
+(pass) linkSupersededFact points the old fact at its replacement and leaves a control pair unlinked [90.52ms]
+(pass) expireFactsByWithdrawal expires every live copy of the claim at its subject and keeps a different claim [87.57ms]
+(pass) setPurgeEffectData replaces one Git effect data wholesale and leaves a control effect untouched [93.68ms]
+(pass) lockApprovedFacts holds the batch and expireApprovedFacts expires exactly the named active facts [87.34ms]
+(pass) replaceVersionChangeReasons replaces only the versions still holding the reason they were named with [117.91ms]
+(pass) supersedeDuplicateFacts expires the named live same-claim copies as superseded by the kept row and leaves the kept row alone [120.27ms]
+(pass) linkStruckDuplicateFacts links already-expired unlinked copies to the kept row and leaves live and linked rows alone [111.22ms]
+(pass) restoreExtractorFact revives an expired unpositioned fact only at the exact previewed expiry text [108.74ms]
+(pass) moveFactClaimDates moves each still-previewed database-only claim to UTC midnight of its day and leaves edited rows alone [107.19ms]
+(pass) detachFenceRowFacts clears the row number and fence page of the named row only [100.82ms]
+(pass) setTakeSupersededBy points a stored take at its successor, clears it again and leaves other rows alone [118.55ms]
+[pglite arm] test/engine-parity/part7-exact21.test.ts: 21 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-exact21.test.ts: 21 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-exact21.test.ts: 21 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/locking-reads-read-only.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a locking read inside a read-only transaction refuses with 25006 as SELECT FOR SHARE or FOR UPDATE does, for a present and a missing row [167.06ms]
+(pass) without the lock the same reads answer in a read-only transaction, and with it they answer in a read-write one [91.10ms]
+[pglite arm] test/engine-parity/locking-reads-read-only.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/locking-reads-read-only.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/locking-reads-read-only.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/embedding-noop-settle.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the no-op embedding settle finds a queued effect whose page already carries current vectors and settles it once [261.15ms]
+(pass) with no embedding effect queued the no-op settle finds nothing, reads no candidates and settles nothing [87.58ms]
+[pglite arm] test/engine-parity/embedding-noop-settle.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/embedding-noop-settle.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/embedding-noop-settle.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7b-7375-s.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) countLiveFileBackedPages counts the live pages of one source that record an origin [252.42ms]
+(pass) listOriginTwinGroups lists the origins two live pages record, by origin and bounded by the limit [153.05ms]
+(pass) listLegacyOriginPairs pairs a page recording prefix+origin with the live page recording the origin [215.66ms]
+(pass) countSegmentedOriginPages and listSegmentedSourcePageSlugs read the live segmented pages [316.90ms]
+(pass) listProvenAttributionTargets and countUnfilledAttribution read the rows a committed request proves [310.75ms]
+(pass) listProvenAttributionTargets refuses a table attribution-backfill does not fill, before any read [79.33ms]
+(pass) listFailedWriteRequests lists the refused requests of a source, by sequence, and one by id [170.99ms]
+(pass) listFailedWriteRequests lists a moved-entity fact request only when asked, and drops one a later request recovered [137.64ms]
+(pass) listAccessReaderDrift lists no page whose stored readers differ from its frontmatter, on every arm [108.52ms]
+(pass) listSourceIncarnations lists the named sources that exist by id, with the incarnation the source reads [90.28ms]
+[pglite arm] test/engine-parity/part7b-7375-s.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-7375-s.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-7375-s.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/retained-sources-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) retained source probe returns no rows for empty input [167.61ms]
+(pass) retained source probe does not invent recovery state for existing or missing sources [87.44ms]
+(pass) retained source probe returns a bound source with a real recovery record [106.05ms]
+[pglite arm] test/engine-parity/retained-sources-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/retained-sources-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/retained-sources-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7b-74-a2.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) listDuplicateFactRows lists same-claim active facts in group order and leaves unique, expired and excluded-source facts out [222.49ms]
+(pass) listFactsOnValidDay lists the active facts that start on a UTC day, with the day their validity ends [140.99ms]
+[gbrain] warn code=pg_statement_build_failed error=BUILD_FAILED pool=read sql=SELECT_facts cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+[gbrain] warn code=pg_statement_build_failed error=BUILD_FAILED pool=read sql=SELECT_facts cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+[gbrain] warn code=pg_statement_build_failed error=BUILD_FAILED pool=read sql=SELECT_facts cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+[gbrain] warn code=pg_statement_build_failed error=BUILD_FAILED pool=read sql=SELECT_facts cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+(pass) listFactsOnValidDay rejects a day that is not on the calendar as the date cast does, and serves the real ones [119.88ms]
+(pass) listLiveDuplicateRows keeps the named facts that still state the claim, and drops a moved-on or retired copy [134.80ms]
+(pass) hasDatabaseOnlyClaim is true only for a database-only fact of that entity with that exact claim [122.19ms]
+(pass) readLivePageByPath finds the live page recorded at a path and nothing for a deleted page, another source or path [136.69ms]
+(pass) readSourceCloneRow answers a source's checkout path and config, and null for an unknown source [119.14ms]
+(pass) readFactRestorePage returns the live page with its body and the largest fact row it holds, and null for a deleted or missing page [191.66ms]
+(pass) listOntologyFactCandidates lists moved ontology observations with their withdrawn, consolidated and duplicate verdicts [170.77ms]
+(pass) listExtractorFactsForClassification lists expired fenceless extractor facts of a page with their page evidence [187.62ms]
+(pass) listCommittedRestorePages lists the pages whose restore committed under this preview or one of the named requests [133.58ms]
+(pass) listUnwithdrawnFacts lists an expired unnumbered fact a fence generation retired, and nothing for a held, active or edited one [151.94ms]
+[pglite arm] test/engine-parity/part7b-74-a2.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7b-74-a2.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7b-74-a2.test.ts: 12 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/purge-plan-reads-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) purge planning page reads retain source and missing-page fences [190.57ms]
+(pass) staging part-edge reads refuse when Rust has no staging store [79.56ms]
+(pass) purge planning fact scans return populated matching candidates [91.90ms]
+(pass) purge planning staged-body and request scans return no false matches [82.96ms]
+(pass) purge planning staging and journal scans return populated claim holders [119.81ms]
+[pglite arm] test/engine-parity/purge-plan-reads-direct.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/purge-plan-reads-direct.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/purge-plan-reads-direct.test.ts: 4 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/memory-mutation-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: memory mutation reads > readSourceWriteRow and readSourceLocalPath read the source row a memory write admits against [176.17ms]
+(pass) engine parity: memory mutation reads > readRemoteForgetTier reads the tier of a world fact a remote forget targets, under the remote floor [413.65ms]
+(pass) engine parity: memory mutation reads > readForgetTarget reads the fact a forget names, under the caller visibility, the remote floor or a member page [342.89ms]
+[pglite arm] test/engine-parity/memory-mutation-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/memory-mutation-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/memory-mutation-reads.test.ts: 1 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/source-state-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a source reads its incarnation, archived flag, local path and config; an unknown id reads null [168.90ms]
+(pass) the shared-skill source policy reads the same source state on every engine [98.95ms]
+[pglite arm] test/engine-parity/source-state-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/source-state-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/source-state-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/worktree-admission-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) unknown worktrees have no binding or refresh and refresh completion changes nothing [180.04ms]
+(pass) import-held counts exclude absent requests for each principal scope [89.17ms]
+(pass) a bound source passes only its own incarnation and generation during an active refresh [112.10ms]
+(pass) admission refuses unmodelled consumer capability and counts a real deferred import hold [104.69ms]
+[pglite arm] test/engine-parity/worktree-admission-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/worktree-admission-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/worktree-admission-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/idle-probe-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) idle work probe counts a queued effect but excludes it when effects are paused [213.96ms]
+[pglite arm] test/engine-parity/idle-probe-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/idle-probe-direct.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/idle-probe-direct.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/effect-settle-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the claim read finds a due queued effect, and a claimed effect leaves it until released [179.02ms]
+(pass) retry requeues the claimed effect with the reason and a wait, and only under its own token [90.83ms]
+(pass) a busy retry keeps the busy streak and writer_busy, and an advance records the scan cursor [101.54ms]
+(pass) a requeue replaces the data and reason, and a park fails the effect as targets_parked [104.12ms]
+(pass) the mirror gate read lists the unsettled withdrawal mirror of a request and nothing for an unknown one [93.67ms]
+[pglite arm] test/engine-parity/effect-settle-direct.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/effect-settle-direct.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/effect-settle-direct.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/claim-lifecycle-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) claim selection returns a queued request and stale claim recovery retains its identity [235.80ms]
+(pass) host consumer reads preserve empty state [82.34ms]
+(pass) stale claim expiry aborts before it can write [79.43ms]
+(pass) heartbeat writes abort before writes independently of consumer reads [122.09ms]
+[pglite arm] test/engine-parity/claim-lifecycle-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/claim-lifecycle-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/claim-lifecycle-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part6-sources-proof.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Part 6a sources capability proof > doctor source rows keep a typed guest row, a config-only guest, live checkout roots, and an isolated pending roster after archiving another populated source [188.00ms]
+(pass) Part 6a sources capability proof > default source file counts distinguish file-backed live pages, unbacked live pages, and a deleted file-backed page [142.25ms]
+(pass) Part 6a sources capability proof > adopted skill-pack source enumeration includes a current-incarnation live head and excludes an ordinary populated source [116.45ms]
+(pass) Part 6a sources capability proof > trust claim targets classify claimed, ordinary, connector, and archived source rows without widening a named scope [93.99ms]
+(pass) Part 6a sources capability proof > source controls distinguish the sole default source, a stale historic source, fresh rows, and a persisted upstream observation [94.27ms]
+(pass) checkout roots include only the requested host bindings, preserve null source identity, and deduplicate paths [105.25ms]
+(pass) pending roster reads committed sync anchors and host roots for live bound pathless sources [101.20ms]
+(pass) doctor source projections retain sync anchors, source modes, all-source drift rows, and SQL missing-source validation [95.53ms]
+(pass) sole-source and stale-source reads distinguish populated fresh and historical sources without the Part 5 freshness reader [96.79ms]
+(pass) source rename changes only the display name, preserves identity and pages, and ignores unknown IDs [116.67ms]
+(pass) sources rename CLI preserves exact output and reaches typed members on every engine [88.43ms]
+[pglite arm] test/engine-parity/part6-sources-proof.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-sources-proof.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-sources-proof.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/sync-admission-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) admission reads select each named request once and fence the admitting principal [179.59ms]
+(pass) sync admission stamps preserve value and database time with isolated effect probes [88.67ms]
+[pglite arm] test/engine-parity/sync-admission-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/sync-admission-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/sync-admission-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/remirror-effects-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) remirror and withdrawal effect inserts are idempotent per kind and preserve first stored data [156.65ms]
+(pass) effects for an absent source insert nothing and unknown request reads stay empty [68.48ms]
+[pglite arm] test/engine-parity/remirror-effects-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/remirror-effects-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/remirror-effects-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/persistence-watermark-dates-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) populated write watermarks return pending and source timestamps as Dates [169.89ms]
+(pass) host consumer lease reads refuse rather than claim no running consumer [83.07ms]
+(pass) native watermark snapshot excludes a queued request after source creation between reads [39.33ms]
+(pass) native watermark snapshot excludes a queued request after source recreation between reads [33.12ms]
+(pass) native watermark keeps transaction-local and nested writes and missing-source global maximum [31.39ms]
+[pglite arm] test/engine-parity/persistence-watermark-dates-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/persistence-watermark-dates-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/persistence-watermark-dates-direct.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/page-purge-sweep-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: page purge sweep members, called directly > deletePurgedPageFiles removes the file records of the page in its source, and the gate receipt and timeline members answer for a brain with none [216.91ms]
+(pass) engine parity: page purge sweep members, called directly > deletePurgedPageGateReceipts and deletePurgedPageFiles remove what names the page, in its source only, and answer zero for ids that name nothing [167.47ms]
+(pass) engine parity: page purge sweep members, called directly > listPageTimelineReceipts lists a slug's add_timeline_entry receipts, and its edit_page diffs when asked, in sequence order after a cursor, up to a limit, in its source only [230.46ms]
+(pass) engine parity: page purge sweep members, called directly > the segment members answer a page's shas, manifest rows and stagings, and sweep claim texts a chunk at a time [152.88ms]
+[pglite arm] test/engine-parity/page-purge-sweep-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-purge-sweep-direct.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-purge-sweep-direct.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/journal-group-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) grouped journal admission and receipt lists preserve order and filters [177.81ms]
+(pass) journal cancellation checks state and result size before releasing a reservation [101.04ms]
+[pglite arm] test/engine-parity/journal-group-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/journal-group-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/journal-group-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/journal-receipt-reads-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) writer registrations paginate without secrets and remain visible after revocation [172.46ms]
+(pass) missing requests and topology receipts do not invent principal state [83.90ms]
+(pass) journal progress, outstanding counts and recovery scans return populated typed rows [97.35ms]
+[pglite arm] test/engine-parity/journal-receipt-reads-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/journal-receipt-reads-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/journal-receipt-reads-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/effect-claim-stamp-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) effect claim stamps the selected row token owner and attempt count [182.98ms]
+(pass) effect claim returns no row for a missing effect ID [86.52ms]
+[pglite arm] test/engine-parity/effect-claim-stamp-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/effect-claim-stamp-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/effect-claim-stamp-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+3 tests failed:
+(fail) valid arguments reach the store with the payload its napi method takes [0.56ms]
+(fail) readContentReceiptBinding answers the joined row only when every table of the join has its piece [0.30ms]
+(fail) the box ledger shape: three old partial rows for v0.53.0 and a newer migration completed > remember, recall and config get print nothing about it, with and without a database-only source [391.92ms]
+
+ 433 pass
+ 3 fail
+ 4864 expect() calls
+Ran 436 tests across 42 files. [139.78s]
+=== TOTAL: 433 pass, 3 fail, rc=1 (43 shared + 0 serial processes)

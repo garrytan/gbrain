@@ -1,0 +1,36 @@
+=== process: 2 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/part5-refusal-other.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+39 | import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
+40 | import { memoryBrain } from './helpers/setup-serves-box.ts';
+41 | 
+42 | const productRequested = process.env.RUN_PART5_LEGACY_PRODUCT_TESTS === '1';
+43 | if (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' && !productRequested) {
+44 |   throw new Error('Required legacy-product lane needs RUN_PART5_LEGACY_PRODUCT_TESTS=1; refusing to skip');
+                 ^
+error: Required legacy-product lane needs RUN_PART5_LEGACY_PRODUCT_TESTS=1; refusing to skip
+      at /var/tmp/p8/wt/test/part5-refusal-other.test.ts:44:13
+-------------------------------
+
+
+test/search/fact-reserve-capability-refusal.test.ts:
+  Setting up brain schema (v350)...
+(pass) applyFactsBlock with a refused slot-window read (pglite) > an engine that serves the read returns the dated facts [63.50ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > a refused engine capability rejects with the refusal [22.91ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > any other lookup error still returns the dated facts [27.32ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) applyFactsBlock with a refused slot-window read (postgres) > an engine that serves the read returns the dated facts [34.49ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > a refused engine capability rejects with the refusal [9.91ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > any other lookup error still returns the dated facts [14.98ms]
+
+ 6 pass
+ 1 fail
+ 1 error
+ 8 expect() calls
+Ran 7 tests across 2 files. [3.78s]
+=== TOTAL: 6 pass, 1 fail, rc=1 (2 shared + 0 serial processes)

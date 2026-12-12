@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-probe-s5.test.ts:
+  Setting up brain schema (v350)...
+PROBE listRestorableAtoms pglite ok [] || rust ERR member=listRestorableAtoms capability=raw_sql outcome=none written=nothing
+PROBE countKeptAtomRetirements pglite ok {"origin_gone":0,"replaced":0,"older_generation":0} || rust ERR member=countKeptAtomRetirements capability=raw_sql outcome=none written=nothing
+PROBE listSymbolLanguages pglite ok [] || rust ok []
+PROBE listSupportedChunkIds pglite ok ["Set"] || rust ok ["Set"]
+PROBE listStaleAtoms pglite ok [] || rust ERR member=listStaleAtoms capability=raw_sql outcome=none written=nothing
+PROBE listChronicleEventVisibilityRows pglite ok {"changes":[],"rows":[],"residuals":{"events_origin_gone":0}} || rust ERR member=listChronicleEventVisibilityRows capability=raw_sql outcome=none written=nothing
+PROBE listAliasOnlyPrivatePages pglite ok {"changes":[],"rows":[],"residuals":{}} || rust ERR member=listAliasOnlyPrivatePages capability=raw_sql outcome=none written=nothing
+PROBE listNamedVisibilityRows pglite ok {"changes":[],"rows":[],"residuals":{"named_already_private":0,"named_not_found":0}} || rust ERR member=listNamedVisibilityRows capability=raw_sql outcome=none written=nothing
+PROBE countOpenFactReasons pglite ok {"eligible":{},"excluded":{}} || rust ERR member=countOpenFactReasons capability=raw_sql outcome=none written=nothing
+PROBE hydrate pglite ok [] || rust ok []
+PROBE anchors pglite ok [] || rust ok []
+(pass) probe > probe [97.65ms]
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [3.75s]

@@ -1,0 +1,7 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+test/engine-parity/shared-skill-member-grants-direct.test.ts(114,35): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type '{ expires_at: number; created_at?: number | undefined; token_hash?: string | undefined; token_type?: string | undefined; client_id?: string | undefined; scopes?: string[] | null | undefined; resource?: string | ... 1 more ... | undefined; grant_type?: string | null; family_id?: string | null; }' is not assignable to parameter of type '{ created_at: number; expires_at: number | null; token_hash: string; token_type: string; client_id: string; scopes: string[] | null; resource: string | null; grant_type?: string | null; family_id?: string | null; }'.
+      Types of property 'created_at' are incompatible.
+        Type 'number | undefined' is not assignable to type 'number'.
+          Type 'undefined' is not assignable to type 'number'.

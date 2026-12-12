@@ -1,0 +1,37 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-init-concurrent.test.ts:
+59 |     const firstDone = await first;
+60 |     const read = await spawnChild(homeB, ['read', store]);
+61 |     expect({
+62 |       first: { code: firstDone.code, error: errorOf(firstDone.out), result: resultOf(firstDone.out), configSaved: existsSync(join(homeA, '.gbrain/config.json')) },
+63 |       identity: resultOf(read.out),
+64 |     }).toEqual({
+            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "first": {
+-     "code": 1,
+-     "configSaved": false,
+-     "error": "config_error",
+-     "result": null,
++     "code": 0,
++     "configSaved": true,
++     "error": null,
++     "result": "RESULT initialised",
+    },
+-   "identity": "RESULT {"embedding_model":"openai:text-embedding-3-small","embedding_dimensions":"1536"}",
++   "identity": "RESULT {"embedding_model":"openai:text-embedding-3-small","embedding_dimensions":"512"}",
+  }
+
+- Expected  - 5
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt/test/rust-init-concurrent.test.ts:64:8)
+(fail) an init that finds the store another init created after its existence check refuses and keeps that store's embedding identity [1435.54ms]
+
+ 0 pass
+ 1 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [1.54s]

@@ -1,0 +1,75 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/exact-identity-nul.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: a NUL byte in an exact identity probe > a NUL in any bound text parameter refuses with 22021 and the exact Postgres message [211.03ms]
+63 |     await seed(engine);
+64 |     const view = {
+65 |       titleRaw: await read(engine, { titleRaw: 'Al\u0000ice' }, { emailsOnly: true }),
+66 |       phones: await read(engine, { phones: ['415\u0000555'] }, { emailsOnly: true }),
+67 |     };
+68 |     expect(view).toEqual({ titleRaw: { value: [] }, phones: { value: [] } });
+                      ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "phones": {
+-     "value": [],
++     "code": "22021",
++     "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "titleRaw": {
+-     "value": [],
++     "code": "22021",
++     "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+  }
+
+- Expected  - 2
++ Received  + 4
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/exact-identity-nul.test.ts:68:18)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in an exact identity probe > with emailsOnly a NUL in titleRaw or a phone is never bound, and the read answers [] [110.70ms]
+73 |     await seed(engine);
+74 |     const view = {
+75 |       noProbes: await read(engine, {}, { sourceIds: ['def\u0000ault'] }),
+76 |       emailsOnlyTitle: await read(engine, { titleRaw: 'Alice' }, { sourceIds: ['def\u0000ault'], emailsOnly: true }),
+77 |     };
+78 |     expect(view).toEqual({ noProbes: { value: [] }, emailsOnlyTitle: { value: [] } });
+                      ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "emailsOnlyTitle": {
+-     "value": [],
++     "code": "22021",
++     "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "noProbes": {
+-     "value": [],
++     "code": "22021",
++     "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+  }
+
+- Expected  - 2
++ Received  + 4
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/exact-identity-nul.test.ts:78:18)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in an exact identity probe > with no probe arm a NUL in a source id is never bound, and the read answers [] [109.26ms]
+[pglite arm] test/engine-parity/exact-identity-nul.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/exact-identity-nul.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/exact-identity-nul.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 2 fail
+ 22 expect() calls
+Ran 3 tests across 1 file. [3.82s]
+=== TOTAL: 1 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

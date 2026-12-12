@@ -1,0 +1,3 @@
+[vorflux/part8-audit e4448cc166] The open-twin scan reads the brain's members through the typed member list, so a Rust brain answers it instead of refusing on the raw SQL stub
+ Date: Sat Dec 12 21:20:58 2026 +0000
+ 3 files changed, 13 insertions(+), 4 deletions(-)

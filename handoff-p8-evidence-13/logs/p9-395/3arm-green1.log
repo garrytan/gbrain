@@ -1,0 +1,30 @@
+=== process: 2 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/delta-facts-provenance.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the eligibility policy of delta's facts read > listFactsKeyset with the eligibility option delta passes lists the same facts [206.26ms]
+(pass) engine parity: the provenance of the facts delta delivers > delta delivers each fact with its stored provenance and no degraded arm [173.97ms]
+(pass) engine parity: the provenance of the facts delta delivers > listFactProvenance lists the stored source of each fact of the source, by id [104.90ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.14ms]
+[pglite arm] test/engine-parity/delta-facts-provenance.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/delta-facts-provenance.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/delta-facts-provenance.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/take-nudges-backdated.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: a backdated take nudge read by its four keys > insertTakeNudge keeps firedAt 2020-01-01 and listTakeNudges by source, take, pattern and wave returns it [173.03ms]
+(pass) the Rust arm compares the backdated-nudge case, refusing none [0.08ms]
+[pglite arm] test/engine-parity/take-nudges-backdated.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-nudges-backdated.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-nudges-backdated.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 51 expect() calls
+Ran 6 tests across 2 files. [6.62s]
+=== TOTAL: 6 pass, 0 fail, rc=0 (2 shared + 0 serial processes)

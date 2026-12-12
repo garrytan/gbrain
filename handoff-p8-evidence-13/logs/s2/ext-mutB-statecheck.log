@@ -1,0 +1,91 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/extract-takes.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the takes re-extract write > extractTakesFromDb projects a page fence, prunes and replaces the rows that left it, and keeps a more trusted take with a contest [1689.13ms]
+109 |     thrown = error;
+110 |     observed = (error as { code?: unknown } | null)?.code === 'engine_capability_missing' ? `refused ${refusalLabel(error)}`
+111 |       : `failed ${(error as { code?: string } | null)?.code ?? (error as Error | null)?.name}: ${(error as Error | null)?.message}`;
+112 |   }
+113 |   expect({ stop: observed, calls }).toEqual({ stop: `refused ${expected.refusal}`, calls });
+114 |   expect(await state()).toEqual(before);
+                              ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "generations": [
+      {
+        "live": false,
+        "slug": "people/takes-example",
+      },
+      {
+        "live": false,
+        "slug": "people/quarantined-example",
+      },
+    ],
+    "holds": [],
+    "proposals": null,
+    "takes": [
+      {
+        "slug": "people/takes-example",
+        "takes": [],
+      },
+      {
+        "slug": "people/quarantined-example",
+-       "takes": [],
++       "takes": [
++         [
++           99,
++           "mutant take",
++           "take",
++           "garry",
++           0.5,
++           null,
++           null,
++         ],
++       ],
+      },
+    ],
+  }
+
+- Expected  - 1
++ Received  + 11
+ (the case had caught 1 typed refusal(s) before this)
+      at rustStop (/var/tmp/p8/wt-a2/test/engine-parity/extract-takes.test.ts:114:25)
+      at async <anonymous> (/var/tmp/p8/wt-a2/test/engine-parity/extract-takes.test.ts:226:20)
+      at async checkRustArm (/var/tmp/p8/wt-a2/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-a2/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: the takes re-extract write > extractTakesFromFs projects the checkout's fences onto their pages, skips a page not in the brain and a quarantined page [573.83ms]
+237 | 
+238 | // Part 8.6 pin: the stop of each case is pinned at its `rustStop` call (extractTakesFromDb: listCoveredSources/persistence_journal; extractTakesFromFs: executeRaw/raw_sql). This tally only counts them: another member refusing first, or a case that returns, fails that case.
+239 | test('the Rust arm compares 0 cases and stops on a typed refusal in 2', () => {
+240 |   if (!rustArmRequested()) return;
+241 |   const tally = rustArmTally('test/engine-parity/extract-takes.test.ts');
+242 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 0, refused: 2, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "compared": 0,
+    "diverged": 0,
+-   "refused": 2,
++   "refused": 1,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-a2/test/engine-parity/extract-takes.test.ts:242:90)
+(fail) the Rust arm compares 0 cases and stops on a typed refusal in 2 [0.56ms]
+[pglite arm] test/engine-parity/extract-takes.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/extract-takes.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/extract-takes.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 2 fail
+ 28 expect() calls
+Ran 3 tests across 1 file. [13.73s]
+=== TOTAL: 1 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

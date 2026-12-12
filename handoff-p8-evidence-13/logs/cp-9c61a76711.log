@@ -1,0 +1,3 @@
+[vorflux/part8-audit 6ab0e672f9] Test: fold the seeded parity checks into the existing legacy-product cases on fresh engines, so the lane still runs exactly 15 tests
+ Date: Sat Dec 12 21:25:05 2026 +0000
+ 1 file changed, 58 insertions(+), 39 deletions(-)
