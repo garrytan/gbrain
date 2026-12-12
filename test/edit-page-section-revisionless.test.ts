@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { ALL_SOURCES, NO_SOURCES } from '../src/core/source-id.ts';
 import { loadConfig, type GBrainConfig } from '../src/core/config.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { OperationError, provesNotAdmitted, type AuthInfo, type OperationContext } from '../src/core/ops/contract.ts';
@@ -556,6 +557,29 @@ for (const kind of testBackends()) {
         expect(oauthMissing.isError).toBe(true);
         expect(oauthMissing.json.code).toBe('invalid_params');
         expect(oauthMissing.text).toContain('source_id');
+
+        const implicitWrite = { ...oauthAuth, sourceId: undefined, allowedSources: [otherSource] };
+        const beforeDefault = await engine.readPageSnapshot(twinSlug, { sourceId: 'default' });
+        const beforeTeam = await engine.readPageSnapshot(twinSlug, { sourceId: otherSource });
+        const appendUnscoped = (auth: AuthInfo, sourceId = 'default') => callMcp(engine, 'edit_page', {
+          slug: twinSlug, request_id: randomUUID(),
+          section: { heading: 'Status', mode: 'append', content: '- Wrong twin' },
+        }, { sourceId, auth });
+        for (const sourceId of [NO_SOURCES, ALL_SOURCES]) {
+          expect((await appendUnscoped({ ...oauthAuth, sourceId, allowedSources: [] }, sourceId)).isError).toBe(true);
+        }
+        const implicitMissing = await appendUnscoped(implicitWrite);
+        const afterDefault = await engine.readPageSnapshot(twinSlug, { sourceId: 'default' });
+        const afterTeam = await engine.readPageSnapshot(twinSlug, { sourceId: otherSource });
+        expect({ code: implicitMissing.json.code, body: afterDefault!.page.compiled_truth, revision: afterDefault!.revision })
+          .toEqual({ code: 'invalid_params', body: beforeDefault!.page.compiled_truth, revision: beforeDefault!.revision });
+        expect(implicitMissing.text).toContain('source_id');
+        expect(afterTeam!.revision).toBe(beforeTeam!.revision);
+        const implicitSingle = await callMcp(engine, 'edit_page', {
+          slug: twinSlug, request_id: randomUUID(),
+          section: { heading: 'Status', mode: 'append', content: '- Same source' },
+        }, { sourceId: 'default', auth: { ...implicitWrite, allowedSources: ['default'] } });
+        expect(implicitSingle.isError).toBe(false);
 
         // 2. Remote stdio federated omitting source_id -> invalid_params
         const stdioMissing = await callMcp(engine, 'edit_page', {

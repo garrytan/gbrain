@@ -17,18 +17,15 @@
  * `[gbrain-bridge]`. The lifecycle (signals, bounded EOF drain, MCP_STDIO=1,
  * parent watchdog) is local serve's, from stdio-lifecycle.ts.
  */
-import { randomUUID } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { RenderContext } from '../core/agent-output.ts';
 import { configDir, type GBrainConfig } from '../core/config.ts';
 import { suggestNearest } from '../core/levenshtein.ts';
-import { forwardRemoteToolCall, listRemoteToolDefs, RemoteMcpError, type RemoteToolDefs } from '../core/mcp-client.ts';
+import { forwardRemoteToolCall, listRemoteToolDefs, RemoteMcpError, withForwardRequestId, type RemoteToolDefs } from '../core/mcp-client.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import type { Operation, OperationMeta } from '../core/ops/contract.ts';
-import { isPersistenceIpcMutation } from '../core/persistence/ipc.ts';
-import { isRevisionlessSectionEdit } from '../core/persistence/page-edit.ts';
 import { VERSION } from '../version.ts';
 import { hiddenToolHint, paramNotOnSurface } from './hidden-tool-hint.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, resolveMcpInstructions } from './instructions.ts';
@@ -632,8 +629,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   const relay = async (name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined): Promise<CallToolResult> => {
     const op = byName.get(name);
     const audience = meta?.on_behalf_of !== undefined;
-    const skipAutoRequestId = name === 'edit_page' && isRevisionlessSectionEdit(args);
-    const baseArgs = isPersistenceIpcMutation(name) && !skipAutoRequestId && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
+    const baseArgs = withForwardRequestId(name, args);
     const { sent, localAreaFilter } = name === 'request_tools'
       ? prepareNarrowAreaRelay(baseArgs, bridgeCatalogBounds(session).allowedOps)
       : { sent: baseArgs, localAreaFilter: undefined };

@@ -444,7 +444,7 @@ async function multipleEditSources(ctx: OperationContext): Promise<boolean> {
   }
   if (ctx.auth?.allowedSources !== undefined) {
     const reachable = new Set(ctx.auth.allowedSources);
-    if (ctx.auth.sourceId) reachable.add(ctx.auth.sourceId);
+    reachable.add(grantedWriteSource(ctx));
     return reachable.size > 1;
   }
   const binding = ctx.explicitReadBinding?.sourceIds ?? ctx.localFederatedSourceIds;

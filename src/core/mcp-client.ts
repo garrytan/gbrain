@@ -19,6 +19,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { isPersistenceIpcMutation } from './persistence/ipc.ts';
+import { isRevisionlessSectionEdit } from './persistence/page-edit.ts';
 import { replayWhilePending } from './persistence/write-wait.ts';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -616,14 +617,24 @@ export interface ForwardRemoteToolOptions extends RemoteClientOptions {
   admit?: (server: { name?: string; version?: string } | undefined) => CallToolResult | null;
 }
 
+export function withForwardRequestId(toolName: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (!isPersistenceIpcMutation(toolName) || args.request_id !== undefined || args.dry_run === true) return args;
+  if (toolName === 'edit_page') {
+    const edit = args.expected_revision === null || args.expected_revision === '' ? { ...args, expected_revision: undefined } : args;
+    if (isRevisionlessSectionEdit(edit)) return args;
+  }
+  return { ...args, request_id: randomUUID() };
+}
+
 /**
  * The stdio bridge's call path: send one tool call to the remote serve and
  * return its `CallToolResult` exactly as the host answered, `isError`
  * envelopes and pending write receipts included (`callRemoteTool` turns those
  * into thrown errors). Same token handling as `callRemoteTool`: a cached
  * token, and one re-mint and resend only after an explicit HTTP 401, which
- * refused the request; nothing else is ever replayed. A persistence mutation
- * gets one `request_id` before the first send, kept across that resend.
+ * refused the request; nothing else is ever replayed. Journaled writes keep
+ * one `request_id` across that resend. Revision-less section additions must
+ * supply their own: the host treats null and empty revisions as omitted.
  * Only a transport failure throws: a RemoteMcpError carrying `request_id`
  * (when one was sent) and `submission_status` (`unknown` once the request
  * left, `not_sent` before).
@@ -635,7 +646,7 @@ export async function forwardRemoteToolCall(
   opts: ForwardRemoteToolOptions = {},
 ): Promise<CallToolResult> {
   const remote = requireRemoteMcp(config);
-  const sent = isPersistenceIpcMutation(toolName) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
+  const sent = withForwardRequestId(toolName, args);
   const requestId = isPersistenceIpcMutation(toolName) && isWriteRequestId(sent.request_id) ? sent.request_id : undefined;
   let submitted = false;
   const { signal, cleanup } = buildAbortController(opts);
