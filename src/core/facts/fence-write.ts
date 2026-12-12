@@ -404,7 +404,8 @@ export async function writeFactsToFence(
 
   return withPageLock(
     target.slug,
-    async function append(): Promise<FenceWriteResult> {
+    async (): Promise<FenceWriteResult> => {
+      for (;;) {
       facts = await keepFenceFacts(engine, target, facts);
       const withdrawnSkipped = inputCount > facts.length ? { withdrawnSkipped: inputCount - facts.length } : {};
       if (!facts.length) return { inserted: 0, ids: [], ...withdrawnSkipped };
@@ -606,7 +607,7 @@ export async function writeFactsToFence(
       if ('retry' in result) {
         rmSync(tmpPath, { force: true });
         facts = result.retry;
-        return append();
+        continue;
       }
       // v0.46 (#3014) — an unresolvable `superseded by #N` reference (self
       // / dangling / struck target) leaves superseded_by NULL; log it rather
@@ -626,6 +627,7 @@ export async function writeFactsToFence(
         );
       }
       return { inserted: result.inserted, ids: result.ids, ...withdrawnSkipped };
+      }
     },
     { timeoutMs: 5_000 },
   );
