@@ -12,8 +12,10 @@
  *  - Why existing coverage misses it: the reads ran through `executeRaw` inside cycle/extract-takes.ts and
  *    trust/fence-guard.ts, which the parity cases cannot call (D18); test/extract-takes*.test.ts run PGLite only.
  *  - Rust: neither case is compared; both stop on a typed refusal, each pinned to its member and capability (`rustStop`):
- *    `extractTakesFromDb` on `listCoveredSources` (`persistence_journal`, not an 8.6 member) and `extractTakesFromFs` on the
- *    `executeRaw` (`raw_sql`) of cycle/extract-takes.ts that part 7's caller conversion owns. The take-fence generation
+ *    `extractTakesFromDb` on `insertTrustProposal` (`pages`): the reconcile reads, the prune and the upsert run on typed
+ *    members, and the case stops where trust/fence-guard.ts `contestHeldRows` files the owner proposal for the held
+ *    operator-curated rows. `extractTakesFromFs` stops on the `executeRaw` (`raw_sql`) of cycle/extract-takes.ts that
+ *    part 7's caller conversion owns. The take-fence generation
  *    (generations/publish.ts `publishFenceGeneration`) and the taint edges (trust/taint.ts `recordTaintEdges`) are served by
  *    the store but are not reached on Rust until those stops are served.
  *  - Seam: `withWriteTrustSettings` stamps the operator-curated take (the transaction-local `gbrain.write_trust_tier`
@@ -109,7 +111,7 @@ const summary = (r: Awaited<ReturnType<typeof extractTakesFromDb>>) => ({ scanne
 describe('engine parity: the takes re-extract write', () => {
   parityTest('extractTakesFromDb projects a page fence, prunes and replaces the rows that left it, and keeps a more trusted take with a contest', {
     methods: ['putPage', 'listAllPageRefs', 'getPage', 'addTakesBatch', 'listActiveTakesForPages', 'readRowTrustRows', 'listTrustProposals'],
-  }, async (engine, backend) => rustStop(backend, 'refused listCoveredSources/persistence_journal', async () => {
+  }, async (engine, backend) => rustStop(backend, 'refused insertTrustProposal/pages', async () => {
     const page = await engine.putPage(SLUG, { type: 'person', title: 'Takes Example', compiled_truth: FIRST, timeline: '' });
     const first = summary(await extractTakesFromDb(engine, {}));
     const afterFirst = await storedTakes(engine, page.id);
@@ -163,7 +165,7 @@ describe('engine parity: the takes re-extract write', () => {
   }));
 });
 
-// Part 8.6 pin: the stop of each case is pinned at its `rustStop` call (extractTakesFromDb: listCoveredSources/persistence_journal; extractTakesFromFs: executeRaw/raw_sql). This tally only counts them: another member refusing first, or a case that returns, fails that case.
+// Part 8.6 pin: the stop of each case is pinned at its `rustStop` call (extractTakesFromDb: insertTrustProposal/pages; extractTakesFromFs: executeRaw/raw_sql). This tally only counts them: another member refusing first, or a case that returns, fails that case.
 test('the Rust arm compares 0 cases and stops on a typed refusal in 2', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/extract-takes.test.ts');
