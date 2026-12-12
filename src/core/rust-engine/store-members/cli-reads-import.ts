@@ -9,6 +9,7 @@ import type { SyncDispatchRow } from '../../engine-sql/sync-dispatch.ts';
 import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { storeNativeCached } from './private-provenance.ts';
 import { readBrainMode } from './writer-release.ts';
 
 export const listSourceRecords: StoreMember<[], SourceRecordRow[]> = async (brain) => {
@@ -64,8 +65,16 @@ export const insertCanonicalTimelineRows: StoreMember<[pageId: number, rows: Can
   await storeCall({ member: 'insertCanonicalTimelineRows' }, () => brain.insertCanonicalTimelineRows(pageId, rows));
 };
 
-/** Trust tier, write origin, activation and guest flags of pages by id and by (source, slug). */
-export const readPageTrustRows: StoreMember<[lookup: PageTrustLookup], PageTrustRow[]> = (brain, lookup) =>
-  storeCall({ member: 'readPageTrustRows' }, () => brain.readPageTrustRows({
+/**
+ * Trust tier, write origin, activation and guest flags of pages by id and by (source, slug). A store the shadow seed
+ * wrote refuses (`suppress_flagged_unseeded`), the comparison-only copy too: the seed copies no write-gate receipts
+ * (seed/not_copied.rs), which `flagged` is computed from, so a page flagged on the primary would read unflagged.
+ */
+export const readPageTrustRows: StoreMember<[lookup: PageTrustLookup], PageTrustRow[]> = async (brain, lookup) => {
+  if ((await storeNativeCached(brain)) !== true) {
+    refuseMember('readPageTrustRows', 'flagged: the store holds no write-gate receipts of a seeded brain', 'suppress_flagged_unseeded');
+  }
+  return storeCall({ member: 'readPageTrustRows' }, () => brain.readPageTrustRows({
     ids: [...(lookup.ids ?? [])], keys: [...(lookup.keys ?? [])], includeDeleted: lookup.includeDeleted === true,
   }));
+};
