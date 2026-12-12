@@ -287,6 +287,8 @@ export interface OpenRustStoreOptions {
    * store to the seeded-store number (rust/docs/store/format.md, format 28).
    */
   keepSeedFormat?: boolean;
+  /** False: the directory must already hold a brain; nothing is created and the open rejects `store_missing`. */
+  createMissing?: boolean;
 }
 
 /** Opens (or creates) the brain store at `databasePath`. A second open of the same directory rejects `rust_store_locked`. */
@@ -295,7 +297,9 @@ export async function openRustStore(addon: object, databasePath: string, options
   const pool = new Pool(STORE_POOL_THREADS);
   const brain = new Brain(pool);
   try {
-    await brain.open(databasePath, { schemaVersion: LATEST_SCHEMA_VERSION, createdBy: 'gbrain', ...(options.keepSeedFormat ? { keepSeedFormat: true } : {}) });
+    await brain.open(databasePath, { schemaVersion: LATEST_SCHEMA_VERSION, createdBy: 'gbrain', ...(options.keepSeedFormat ? { keepSeedFormat: true } : {}),
+      // Sent only when the store must already be there, so every other open sends what it always sent.
+      ...(options.createMissing === false ? { createMissing: false } : {}) });
   } catch (error) {
     await pool.shutdown(0).catch(() => undefined);
     throw mapStoreError(error, { member: 'connect' });

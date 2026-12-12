@@ -8,7 +8,7 @@
  * (in process or over the owner socket), a fence call that creates a missing store.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
@@ -79,6 +79,33 @@ let root: string;
     const missing = join(root, 'missing');
     expect(await defaultStoreFence(missing, { env: ADDON_ENV })('read', 'run-c').then(() => 'served', () => 'refused')).toBe('refused');
     expect(existsSync(join(missing, 'store'))).toBe(false);
+  }, 60_000);
+
+  test('a directory that holds no store is refused brain_missing and left as it was: nothing is created or fenced', async () => {
+    const empty = join(root, 'empty-mount');
+    mkdirSync(empty);
+    const stray = join(root, 'stray-files');
+    mkdirSync(stray);
+    writeFileSync(join(stray, 'notes.txt'), 'not a store');
+    for (const dir of [empty, stray]) {
+      const before = readdirSync(dir).sort();
+      for (const op of ['install', 'read', 'accept'] as const) {
+        const error = await defaultStoreFence(dir, { env: ADDON_ENV })(op, 'run-d').then(() => null, (e: unknown) => e as OperationError & { reason?: string });
+        expect({ dir, op, code: error?.code, reason: error?.reason }).toEqual({ dir, op, code: 'brain_missing', reason: 'missing_brain' });
+        expect(error!.message).toBe(`There is no Rust store at ${dir}, so nothing was fenced.`);
+      }
+      expect(readdirSync(dir).sort()).toEqual(before);
+    }
+  }, 60_000);
+
+  test('an engine opened with createStore false never creates the store in a folder that holds none, even past the pre-check', async () => {
+    const dir = join(root, 'no-create');
+    mkdirSync(dir);
+    const engine = openRustEngine({ addon, databasePath: dir, createStore: false });
+    const failure = await engine.connect({ engine: 'rust', database_path: dir } as never).then(() => null, (e: unknown) => e as { code?: string });
+    await engine.disconnect().catch(() => undefined);
+    expect(failure).not.toBeNull();
+    expect(readdirSync(dir).filter(f => f === 'FORMAT' || f === 'records.redb')).toEqual([]);
   }, 60_000);
 
   test('a remote caller is refused in process and over the owner socket, and no fence is put in place', async () => {

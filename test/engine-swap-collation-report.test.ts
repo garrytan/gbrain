@@ -35,6 +35,19 @@ describe('the collation_order_differs report', () => {
     }
   });
 
+  test('a collation named without a provider is named in the explanation, never printed as null', () => {
+    for (const [p, name] of [[probe('en_US.UTF-8', null), 'en_US.UTF-8'], [probe('en_US.UTF-8', null, 'en-US'), 'en_US.UTF-8, ICU or builtin locale en-US']] as const) {
+      const r = collationReport('postgres', p);
+      expect(r.applies).toBe(true);
+      expect(r.why).toBe(`the source collation ${name} does not sort text in byte order; the Rust engine does`);
+      expect(r.lines[0]).toBe(`Named loss collation_order_differs: ${r.why}. These lists answer differently after the swap (report only, never a refusal):`);
+      expect(JSON.stringify(r)).not.toContain('null null');
+      expect(r.lines.join('\n')).not.toMatch(/collation null|\(provider /);
+    }
+    // With a provider the explanation is unchanged.
+    expect(collationReport('postgres', probe('en_US.UTF-8', 'c')).why).toBe('the source collation en_US.UTF-8 (provider c) does not sort text in byte order; the Rust engine does');
+  });
+
   test('a C or POSIX Postgres source and a PGLite brain sort in byte order already: no report', () => {
     for (const p of [probe('C', 'c'), probe('POSIX', 'c'), probe('C', 'b', 'C'), probe('C.UTF-8', 'b', 'C.UTF-8')]) {
       expect({ p, applies: collationReport('postgres', p).applies }).toEqual({ p, applies: false });
@@ -48,6 +61,14 @@ describe('the collation_order_differs report', () => {
     expect(r.why).toContain('not known');
     expect(r.sites.reordered.length).toBe(COLLATION_SITES.filter(s => s.class === 'reordered').length);
     expect(r.lines).toContain(REPAIR_PREVIEW_LINE);
+  });
+
+  test('the extract-mentions alias order is a listed site, pointing at the alias read that sorts it', () => {
+    const site = COLLATION_SITES.find(s => s.command === 'gbrain extract mentions --explain --json (aliases)');
+    expect(site).toMatchObject({ key: 'alias_norm', class: 'reordered', site: 'src/core/engine-sql/mention-reads.ts:64' });
+    const r = collationReport('postgres', probe('en_US.UTF-8', 'c'));
+    expect(r.sites.reordered.map(s => s.command)).toContain('gbrain extract mentions --explain --json (aliases)');
+    expect(r.lines.join('\n')).toContain('gbrain extract mentions --explain --json (aliases): alias_norm (src/core/engine-sql/mention-reads.ts:64); aliases with case, accents or punctuation change order');
   });
 
   test('every site names its command, its sort and one class; the unchanged sites are counted, not listed', () => {
