@@ -1448,7 +1448,9 @@ function endedWritePending(error: unknown): boolean {
 function checkPendingStop(name: string, pin: NonNullable<ParityCaseOpts['rustPendingStop']>, pinText: string, error: unknown,
   refusals: unknown[]): void {
   const message = String((error as Error | null)?.message ?? error);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(pin.due) || Number.isNaN(Date.parse(`${pin.due}T00:00:00Z`))) {
+  // Date.parse rolls an impossible day over (2099-02-30 reads as 2099-03-02), so the day must read back as itself.
+  const day = Date.parse(`${pin.due}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(pin.due) || Number.isNaN(day) || new Date(day).toISOString().slice(0, 10) !== pin.due) {
     throw new Error(`[rust] "${name}": the rustPendingStop pin for ${pin.member} has a due date that is not an ISO date (${JSON.stringify(pin.due)}); write YYYY-MM-DD`);
   }
   if (pin.due < today()) throw new Error(`[rust] "${name}": the rustPendingStop pin for ${pin.member} (${pin.owner}) was due ${pin.due} and has passed; fix the member or move the date`);
