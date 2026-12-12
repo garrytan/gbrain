@@ -54,3 +54,9 @@ export async function listLiveTakesByIds(raw: EngineRawRead, ids: number[], poli
   return raw<LiveTakeRow>(`${LIVE_TAKES_HEAD}${pageSql}${holderSql}${policy.excludePrivate ? ownerOnlyTakeAllowedSql('t') : ''}
         AND ${projectionEligibleSql('takes', 't', floor ? { floor } : undefined)}`, params);
 }
+
+/** The newest captured queries, at most `limit`. */
+export async function listEvalCandidateQueries(raw: EngineRawRead, limit: number): Promise<string[]> {
+  const rows = await raw<{ query: string }>(`SELECT query FROM eval_candidates WHERE query IS NOT NULL ORDER BY id DESC LIMIT $1`, [limit]);
+  return rows.map(r => r.query);
+}
