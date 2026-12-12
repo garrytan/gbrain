@@ -25,7 +25,7 @@ import { invalidParam, readFix } from './op-fix.ts';
 import { assertExplicitSourceLive, federatedSearchScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { hasScope } from '../scope.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 import { frontmatterHandle } from '../by-mention.ts';
 import type { KnownNamesRow } from '../engine-sql/known-names.ts';
 import { encodedFrameBytes, resultByteCap } from '../egress-budget.ts';
@@ -145,7 +145,7 @@ async function selfRegisteredClient(ctx: OperationContext): Promise<boolean> {
  * else needs the known_names scope (or admin), which only an operator grants.
  */
 async function assertMayRead(ctx: OperationContext): Promise<string> {
-  if (ctx.remote === false) return 'local';
+  if (!appliesHiddenCitationPolicy(ctx)) return 'local';
   const access = currentCallerAccess();
   const unbound = access.identity.length === 0 && access.audience === null && access.audienceIdentities.length === 0;
   const partition = access.owner ? 'owner' : unbound ? 'unbound' : `member:${[...access.identity].sort().join(',')}`;
