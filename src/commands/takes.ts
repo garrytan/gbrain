@@ -431,7 +431,7 @@ async function cmdGrades(engine: BrainEngine, args: string[]): Promise<void> {
          JOIN takes t ON t.id = g.take_id
          JOIN pages p ON p.id = t.page_id
         WHERE p.deleted_at IS NULL
-        ORDER BY g.take_id, g.graded_at DESC
+        ORDER BY g.take_id, g.graded_at DESC, g.prompt_version COLLATE "C", g.judge_model_id COLLATE "C", g.evidence_signature COLLATE "C"
      ) latest
      WHERE ($1::text IS NULL OR verdict = $1)
        AND ($2::real IS NULL OR confidence >= $2)
