@@ -4,6 +4,7 @@
  */
 import type { NotifierHostSourceRow, NotifierLeaseClaim, NotifierLeaseClaimInput, NotifierLeaseHolder } from '../../engine-sql/notifier.ts';
 import { storeCall, type StoreMember } from './common.ts';
+import { checkPgIntegers } from './pg-integer.ts';
 
 export const recordNotifierSyncerHost: StoreMember<[sourceId: string, hostId: string], void> = async (brain, sourceId, hostId) => {
   await storeCall({ member: 'recordNotifierSyncerHost', sourceId }, () => brain.recordNotifierSyncerHost(sourceId, hostId));
@@ -16,8 +17,12 @@ export const pruneSatisfiedWantedMarkers: StoreMember<[sourceIds: string[]], voi
 /** The store stamps microseconds; the SQL engines read an expiry back as a millisecond ISO string. */
 const msHolder = (h: NotifierLeaseHolder): NotifierLeaseHolder => ({ ...h, expires_at: new Date(h.expires_at).toISOString() });
 
-/** The fencing token when this resident owns the host's lease, else the live holder. */
+/**
+ * The fencing token when this resident owns the host's lease, else the live holder. The SQL binds pid to an integer
+ * column and the rounded lease length through `::int`, so each is checked as int4 first, in parameter order.
+ */
 export const claimNotifierLease: StoreMember<[l: NotifierLeaseClaimInput], NotifierLeaseClaim> = async (brain, l) => {
+  checkPgIntegers('int4', l.pid, Math.max(1, Math.round(l.leaseMs)));
   const claim = await storeCall({ member: 'claimNotifierLease' }, () =>
     brain.claimNotifierLease({ hostId: l.hostId, ownerId: l.ownerId, kind: l.kind, pid: l.pid, leaseMs: l.leaseMs })) as NotifierLeaseClaim;
   if (claim.owner || claim.holder === null) return claim;

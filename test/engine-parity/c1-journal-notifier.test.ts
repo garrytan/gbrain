@@ -91,6 +91,35 @@ describe('engine parity: C1 journal notifier lease', () => {
     return answers;
   });
 
+  // The SQL binds pid ($4) to an integer column and the rounded lease length ($5) through ::int, so Postgres reads each
+  // as int4 text in parameter order: past the range is 22003, a fraction or NaN is 22P02.
+  parityTest('claimNotifierLease checks pid and lease length as Postgres integers, pid first', {
+    methods: ['claimNotifierLease'],
+  }, async engine => {
+    const claim = (hostId: string, pid: number, leaseMs: number) =>
+      strictly(() => engine.claimNotifierLease({ hostId, ownerId: 'owner-int', kind: 'serve', pid, leaseMs }))
+        .then(r => r, (e: { code?: string; message?: string }) => `${e.code ?? 'no code'}: ${e.message ?? ''}`);
+    const answers = {
+      leaseRounds: await claim(HOST_A, 404, 1.4),
+      leaseMax: await claim(HOST_B, 2147483647, 2147483647),
+      leasePastRange: await claim(HOST_A, 404, 2147483648),
+      leaseNaN: await claim(HOST_A, 404, Number.NaN),
+      pidPastRange: await claim(HOST_A, 2147483648, 60_000),
+      pidFraction: await claim(HOST_A, 1.5, 60_000),
+      pidBeforeLease: await claim(HOST_A, 2147483648, 2147483648),
+    };
+    expect(answers).toEqual({
+      leaseRounds: { owner: true, fence: 1 },
+      leaseMax: { owner: true, fence: 1 },
+      leasePastRange: '22003: value "2147483648" is out of range for type integer',
+      leaseNaN: '22P02: invalid input syntax for type integer: "NaN"',
+      pidPastRange: '22003: value "2147483648" is out of range for type integer',
+      pidFraction: '22P02: invalid input syntax for type integer: "1.5"',
+      pidBeforeLease: '22003: value "2147483648" is out of range for type integer',
+    });
+    return answers;
+  });
+
   parityTest('holdsLease is true only for the owner, with its fence, while the lease is live', {
     methods: ['holdsNotifierLease'],
     timeout: 60000,
@@ -179,5 +208,5 @@ describe('engine parity: C1 journal notifier lease', () => {
 test('the Rust arm compares every C1 journal notifier case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-notifier.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
 });

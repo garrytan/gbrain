@@ -243,7 +243,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/noop-settle.ts", "f3473937b18c3e3f4bd0eb87f63a32dca3b25a5dadd675b560e2ac0d6d25d464"],
 
-  ["store-members/notifier.ts", "a4ccd336881bf0ca253d91b875f9c829b26586ee36824ee99e5005927da0737a"],
+  ["store-members/notifier.ts", "4cc93a1905feebab01ce0cc88bf9132355b93d46ee4c2cc533e27293d0da639c"],
 
   ["store-members/oauth-client-reads.ts", "525ec046aae135e2155ab96e6691d0408c3a834c815a5bb4284d18b17e34a4f8"],
 

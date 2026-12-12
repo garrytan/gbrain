@@ -1896,7 +1896,7 @@ listMentionSourceIds	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 readPageStampTimes	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 pruneSatisfiedWantedMarkers	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 recordNotifierSyncerHost	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
-claimNotifierLease	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
+claimNotifierLease	sync_routing_notifier_direct	yes	2	no	yes	yes	serves
 holdsNotifierLease	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 releaseNotifierLease	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 listNotifierHostSourceRows	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
