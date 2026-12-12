@@ -37,6 +37,7 @@
  */
 
 import { estimateTokens } from '../../core/search/token-budget.ts';
+import type { PricingOverrides } from '../../core/budget/reservation-cost.ts';
 import { isAbstentionQuestion } from './metrics.ts';
 import { redactSecrets, sha256Hex, stableStringify } from './run-config.ts';
 import {
@@ -244,10 +245,11 @@ export function estimateJudgePromptTokens(q: { question: string; answer: string 
 export function estimateJudgeRunUsd(
   model: string,
   items: ReadonlyArray<{ question: string; answer: string; hypothesisTokens: number }>,
+  overrides?: PricingOverrides,
 ): number | null {
   let total = 0;
   for (const it of items) {
-    const usd = estimateJudgeCallUsd(model, estimateJudgePromptTokens(it, it.hypothesisTokens), JUDGE_MAX_TOKENS);
+    const usd = estimateJudgeCallUsd(model, estimateJudgePromptTokens(it, it.hypothesisTokens), JUDGE_MAX_TOKENS, overrides);
     if (usd === null) return null;
     total += usd;
   }
@@ -260,6 +262,7 @@ export function estimateJudgeRunUsd(
 
 export interface JudgeLaneContext {
   client: JudgeChatFn;
+  overrides?: PricingOverrides;
   model: string;
   ledger: BudgetLedger;
   /** The `judge_config_hash` to stamp on a row (per-row reader pins may differ on a backfill). */
@@ -365,23 +368,30 @@ export async function judgeRow(
     judge_prompt_version: JUDGE_PROMPT_VERSION,
     judge_config_hash: configHash,
   };
-  const projected = estimateJudgeCallUsd(ctx.model, estimateTokens(prompt), JUDGE_MAX_TOKENS);
-  if (!ctx.ledger.canAfford(projected)) {
+  const projected = estimateJudgeCallUsd(ctx.model, estimateTokens(prompt), JUDGE_MAX_TOKENS, ctx.overrides);
+  const hold = ctx.ledger.reserve(projected);
+  if (hold === null) {
     ctx.ledger.markSkipped();
     return { judge_skipped: 'budget', judge_model_snapshot: null, judge_raw: '', judge_cost_usd: null, judge_attempts: 0, ...common };
   }
-  const outcome = await runJudge({
-    client: ctx.client,
-    model: ctx.model,
-    prompt,
-    maxTokens: JUDGE_MAX_TOKENS,
-    temperature: JUDGE_TEMPERATURE,
-    parse: classifyJudgeResponse,
-    retries: ctx.retries,
-    backoffMs: ctx.backoffMs,
-    sleep: ctx.sleep,
-  });
-  ctx.ledger.record(outcome.cost_usd);
+  let outcome;
+  try {
+    outcome = await runJudge({
+      client: ctx.client,
+      model: ctx.model,
+      overrides: ctx.overrides,
+      prompt,
+      maxTokens: JUDGE_MAX_TOKENS,
+      temperature: JUDGE_TEMPERATURE,
+      parse: classifyJudgeResponse,
+      retries: ctx.retries,
+      backoffMs: ctx.backoffMs,
+      sleep: ctx.sleep,
+    });
+  } finally {
+    const fallbackCap = projected !== null ? projected * Math.max(1, outcome?.attempts ?? 1) : null;
+    ctx.ledger.settle(hold, outcome?.cost_usd ?? null, fallbackCap);
+  }
   if (outcome.kind === 'error') return errorJudgeFields(ctx, kind, configHash, outcome, outcome);
   return {
     judge_correct: outcome.verdict === 'correct',

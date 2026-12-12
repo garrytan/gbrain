@@ -17,13 +17,16 @@ import { join } from 'path';
 
 import { chat as gwChat, thinkingOffOutputCap } from '../ai/gateway.ts';
 import { isNativeAnthropicAdaptiveOnly } from '../ai/thinking-off.ts';
-import type { ChatMessage } from '../ai/gateway.ts';
+import type { ChatMessage, ChatResult } from '../ai/gateway.ts';
 import { aggregate } from './aggregate.ts';
 import type { AggregateResult, SlotResult } from './aggregate.ts';
 import { parseModelJSON } from './json-repair.ts';
 import { receiptName, sha8 } from './receipt-name.ts';
 import { writeReceipt } from './receipt-write.ts';
-import { canonicalLookup } from '../model-pricing.ts';
+import { canonicalLookup, priceAtPromptSize } from '../model-pricing.ts';
+import { cacheBuckets, evalChatCostUsd, knownChatUsage, type ChatCallUsage } from '../budget/chat-usage.ts';
+import { overrideFor, type PricingOverrides } from '../budget/reservation-cost.ts';
+import { estimateTokens } from '../search/token-budget.ts';
 import { TIER_DEFAULTS } from '../model-config.ts';
 
 export const RECEIPT_SCHEMA_VERSION = 1;
@@ -124,7 +127,12 @@ export interface RunEvalOpts {
    * failed JSON/schema parsing. Returning false skips the retry (e.g. when a
    * batch run's `--max-usd` cap has no remaining headroom).
    */
-  canRetry?: (slot: SlotConfig) => boolean;
+  canRetry?: (slot: SlotConfig, context?: { cycle: number; correctionInputTokens: number; firstAttemptInputTokens?: number }) => boolean;
+  canDispatch?: (slot: SlotConfig, context: { cycle: number; inputTokens: number }) => boolean;
+  onCallSettled?: (event: {
+    slot: SlotConfig; cycle: number; isRetry: boolean; reservedInputTokens: number;
+    usage?: ChatResult['usage']; unknownUsage: boolean;
+  }) => void;
 }
 
 export type ProgressEvent =
@@ -187,6 +195,7 @@ export async function runEval(opts: RunEvalOpts): Promise<RunEvalResult> {
   const cycleReceipts: CycleReceipt[] = [];
   let finalAggregate: AggregateResult | null = null;
   let finalReceiptPath = '';
+  const measuredInputByModel = new Map<string, number>();
 
   for (let cycle = 1; cycle <= cycles; cycle++) {
     opts.onProgress?.({ kind: 'cycle_start', cycle, total: cycles });
@@ -200,6 +209,9 @@ export async function runEval(opts: RunEvalOpts): Promise<RunEvalResult> {
       maxTokens: opts.maxTokens ?? 4000,
       abortSignal: opts.abortSignal,
       canRetry: opts.canRetry,
+      canDispatch: opts.canDispatch,
+      onCallSettled: opts.onCallSettled,
+      measuredInputByModel,
       cycle,
       onProgress: opts.onProgress,
     });
@@ -250,7 +262,7 @@ export async function runEval(opts: RunEvalOpts): Promise<RunEvalResult> {
   return { finalAggregate, cycles: cycleReceipts, finalReceiptPath };
 }
 
-interface OneCycleOpts {
+interface OneCycleOpts extends Pick<RunEvalOpts, 'canDispatch' | 'canRetry' | 'onCallSettled'> {
   task: string;
   output: string;
   dimensions: string[];
@@ -258,7 +270,7 @@ interface OneCycleOpts {
   slots: SlotConfig[];
   maxTokens: number;
   abortSignal?: AbortSignal;
-  canRetry?: (slot: SlotConfig) => boolean;
+  measuredInputByModel: Map<string, number>;
   cycle: number;
   onProgress?: (event: ProgressEvent) => void;
 }
@@ -336,9 +348,9 @@ async function callSlot(
   const start = Date.now();
   const callOpts = resolveCrossModalSlotCallOptions(slot.model, opts.maxTokens);
   const parseOpts = opts.expectedDimensions ? { expectedDimensions: opts.expectedDimensions } : undefined;
-  const invoke = (userPrompt: string) => {
+  const invoke = async (userPrompt: string, reservedInputTokens: number, isRetry: boolean) => {
     const messages: ChatMessage[] = [{ role: 'user', content: userPrompt }];
-    return gwChat({
+    const result = await gwChat({
       model: slot.model,
       system: EVALUATOR_SYSTEM_PROMPT,
       messages,
@@ -348,22 +360,45 @@ async function callSlot(
       ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
       ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
     });
+    const known = knownChatUsage(result.usage);
+    if (known && !isRetry) {
+      opts.measuredInputByModel.set(slot.model, Math.max(opts.measuredInputByModel.get(slot.model) ?? 0, result.usage.input_tokens));
+    }
+    opts.onCallSettled?.({
+      slot, cycle: opts.cycle, isRetry, reservedInputTokens,
+      usage: result.usage, unknownUsage: !known,
+    });
+    return result;
   };
+  const promptTokens = Math.max(
+    ESTIMATED_INPUT_TOKENS,
+    estimateCrossModalPromptTextTokens(prompt),
+    opts.measuredInputByModel.get(slot.model) ?? 0,
+  );
+  if (opts.canDispatch?.(slot, { cycle: opts.cycle, inputTokens: promptTokens }) === false) {
+    return { ok: false, modelId: slot.model, error: 'budget_exhausted: skipped before dispatch' };
+  }
   try {
-    const result = await invoke(prompt);
+    const result = await invoke(prompt, promptTokens, false);
     let parsed;
     try {
       parsed = parseModelJSON(result.text ?? '', parseOpts);
     } catch (firstParseErr) {
       const firstSafe = formatSafeSlotParseError(firstParseErr);
-      if (opts.abortSignal?.aborted || (opts.canRetry && !opts.canRetry(slot))) {
+      const corrPrompt = buildCorrectionPrompt(prompt, firstParseErr, opts.expectedDimensions);
+      const firstMeasured = knownChatUsage(result.usage) ? result.usage.input_tokens : 0;
+      const correctionInputTokens = Math.max(
+        ESTIMATED_INPUT_TOKENS, estimateCrossModalPromptTextTokens(corrPrompt),
+        firstMeasured > 0 ? firstMeasured + estimateTokens(corrPrompt.slice(prompt.length)) : 0,
+      );
+      if (opts.abortSignal?.aborted || opts.canRetry?.(slot, {
+        cycle: opts.cycle, correctionInputTokens, ...(firstMeasured > 0 ? { firstAttemptInputTokens: firstMeasured } : {}),
+      }) === false) {
         throw new Error(firstSafe);
       }
       let retryResult;
       try {
-        retryResult = await invoke(
-          buildCorrectionPrompt(prompt, firstParseErr, opts.expectedDimensions),
-        );
+        retryResult = await invoke(corrPrompt, correctionInputTokens, true);
       } catch (retryInvokeErr) {
         throw new Error(
           `first attempt: ${firstSafe}; after correction retry: ${errorMessage(retryInvokeErr)}`,
@@ -524,7 +559,21 @@ export interface CostEstimate {
   notes: string[];
 }
 
-const ESTIMATED_INPUT_TOKENS = 5000;
+export const ESTIMATED_INPUT_TOKENS = 5000;
+
+export function estimateCrossModalPromptTextTokens(promptText: string): number {
+  return estimateTokens(EVALUATOR_SYSTEM_PROMPT) + estimateTokens(promptText);
+}
+
+export function estimateCrossModalPromptTokens(task: string, dimensions: string[], output: string): number {
+  return estimateCrossModalPromptTextTokens(buildPrompt(task, dimensions, output));
+}
+
+export function priceCrossModalCallMicros(model: string, usage?: ChatCallUsage | null, overrides?: PricingOverrides): number | null {
+  if (!knownChatUsage(usage)) return null;
+  const usd = evalChatCostUsd(model, usage.input_tokens, usage.output_tokens, overrides, cacheBuckets(usage));
+  return usd === null ? null : Math.ceil(usd * 1_000_000);
+}
 
 /**
  * Exact upper-bound cost for one slot call in integer microdollars
@@ -532,14 +581,15 @@ const ESTIMATED_INPUT_TOKENS = 5000;
  * pricing entry on file. Used by budget gates so sub-cent calls do not round
  * to $0 and unpriced models are never silently treated as free.
  */
-export function estimateSlotCallMicros(slot: SlotConfig, maxTokens: number): number | null {
+export function estimateSlotCallMicros(slot: SlotConfig, maxTokens: number, inputTokens = ESTIMATED_INPUT_TOKENS, overrides?: PricingOverrides): number | null {
   const cap = resolveCrossModalSlotCallOptions(slot.model, maxTokens).budgetedOutputTokens;
-  const p = canonicalLookup(slot.model);
-  if (!p) return null;
-  return Math.ceil(ESTIMATED_INPUT_TOKENS * p.input + cap * p.output);
+  const raw = overrideFor(slot.model, overrides) ?? canonicalLookup(slot.model);
+  if (!raw) return null;
+  const p = priceAtPromptSize(raw, inputTokens);
+  return Math.ceil(inputTokens * p.input + cap * p.output);
 }
 
-export function estimateCost(slots: SlotConfig[], cycles: number, maxTokens: number): CostEstimate {
+export function estimateCost(slots: SlotConfig[], cycles: number, maxTokens: number, inputTokens = ESTIMATED_INPUT_TOKENS, overrides?: PricingOverrides): CostEstimate {
   // Per-call cost = (input_tokens × input_price + output_tokens × output_price) / 1e6.
   // Without knowing prompt size, estimate input ~5k tokens (a SKILL.md + scoring rubric).
   //
@@ -561,18 +611,19 @@ export function estimateCost(slots: SlotConfig[], cycles: number, maxTokens: num
     if (cap !== maxTokens) {
       notes.push(`(${slot.model}): cannot turn thinking off; its calls send and are priced at a ${cap}-token output cap`);
     }
-    const p = canonicalLookup(slot.model);
-    if (!p) {
+    const raw = overrideFor(slot.model, overrides) ?? canonicalLookup(slot.model);
+    if (!raw) {
       notes.push(`(${slot.model}): no pricing on file; cost estimate may be low`);
       continue;
     }
-    const cost = (ESTIMATED_INPUT_TOKENS * p.input + cap * p.output) / 1_000_000;
+    const p = priceAtPromptSize(raw, inputTokens);
+    const cost = (inputTokens * p.input + cap * p.output) / 1_000_000;
     perCycle += cost;
   }
   return {
     perCycleUSD: round2(perCycle),
     perRunMaxUSD: round2(perCycle * cycles),
-    perCallTokens: ESTIMATED_INPUT_TOKENS + largestCap,
+    perCallTokens: inputTokens + largestCap,
     notes,
   };
 }

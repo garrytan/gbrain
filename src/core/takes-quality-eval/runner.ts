@@ -40,6 +40,8 @@ import type { TakesQualityCorrection, TakesQualityReceipt } from './receipt.ts';
 import { estimateCost, getPricing, unpricedUnderCapError, unpricedWarning } from './pricing.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
+import { cacheBuckets, knownChatUsage, type ChatCallUsage } from '../budget/chat-usage.ts';
+import { estimateTokens } from '../search/token-budget.ts';
 import { DEFAULT_CYCLES_NONTTY } from '../eval/cycle-default.ts';
 import { TIER_DEFAULTS } from '../model-config.ts';
 
@@ -66,6 +68,7 @@ export const JUDGE_MAX_TOKENS = 2000;
 export const JUDGE_ADAPTIVE_MAX_TOKENS = 4096;
 /** Assumed judge prompt size for the pre-call projection (real usage is counted after each call). */
 const PROJECTED_INPUT_TOKENS = 5000;
+export const TAKES_JUDGE_SYSTEM_PROMPT = 'You are an evaluation judge. Return strict JSON in the requested shape. Do not include markdown fences in your final response.';
 
 export interface TakesJudgeCallOptions {
   maxTokens: number;
@@ -92,8 +95,8 @@ export function resolveTakesJudgeCallOptions(modelId: string, requestedMaxTokens
 }
 
 /** Worst-case price of one judge call (or correction) to `modelId`, or null when unpriced. */
-export function judgeCallCostUsd(modelId: string, overrides?: PricingOverrides): number | null {
-  return estimateCost(modelId, PROJECTED_INPUT_TOKENS, resolveTakesJudgeCallOptions(modelId).budgetedOutputTokens, overrides);
+export function judgeCallCostUsd(modelId: string, overrides?: PricingOverrides, inputTokens = PROJECTED_INPUT_TOKENS): number | null {
+  return estimateCost(modelId, inputTokens, resolveTakesJudgeCallOptions(modelId).budgetedOutputTokens, overrides);
 }
 
 // Matches gbrain eval cross-modal's 3-provider frontier panel (Google,
@@ -217,16 +220,18 @@ async function sampleTakesAsText(
   return { takesText: lines.join('\n'), nTakes: rows.length };
 }
 
+type JudgeSlot = SlotResult & { _usage?: ChatCallUsage; _unknownUsage?: boolean };
+
 async function callOneModel(
   modelId: string,
   systemPrompt: string,
   abortSignal?: AbortSignal,
-): Promise<SlotResult & { _usage?: { input_tokens: number; output_tokens: number } }> {
+): Promise<JudgeSlot> {
   try {
     const callOpts = resolveTakesJudgeCallOptions(modelId);
     const result = await chat({
       model: modelId,
-      system: 'You are an evaluation judge. Return strict JSON in the requested shape. Do not include markdown fences in your final response.',
+      system: TAKES_JUDGE_SYSTEM_PROMPT,
       messages: [{ role: 'user', content: systemPrompt }],
       maxTokens: callOpts.maxTokens,
       abortSignal,
@@ -234,21 +239,22 @@ async function callOneModel(
       ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
       ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
     });
+    const usage = { _usage: result.usage, _unknownUsage: !knownChatUsage(result.usage) };
     try {
       const parsed = parseModelJSON(result.text);
       return {
         ok: true,
         modelId,
         parsed,
-        _usage: { input_tokens: result.usage.input_tokens, output_tokens: result.usage.output_tokens },
-      } as SlotResult & { _usage: { input_tokens: number; output_tokens: number } };
+        ...usage,
+      };
     } catch (parseErr) {
       return {
         ok: false,
         modelId,
         error: `parse_failed: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`,
-        _usage: { input_tokens: result.usage.input_tokens, output_tokens: result.usage.output_tokens },
-      } as SlotResult & { _usage: { input_tokens: number; output_tokens: number } };
+        ...usage,
+      };
     }
   } catch (err) {
     return {
@@ -341,7 +347,23 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
   }
 
   const successes_per_cycle: number[] = [];
+  const systemTokens = estimateTokens(TAKES_JUDGE_SYSTEM_PROMPT);
+  const basePromptInputTokens = Math.max(PROJECTED_INPUT_TOKENS, systemTokens + estimateTokens(prompt));
+  const measuredInputTokensByModel = new Map<string, number>();
   let cumulativeCost = 0;
+  let unknownBudgetHold = 0;
+  const settle = (slot: JudgeSlot, projected: number | null) => {
+    const { modelId, _usage: usage } = slot;
+    if (knownChatUsage(usage)) {
+      measuredInputTokensByModel.set(modelId, Math.max(measuredInputTokensByModel.get(modelId) ?? 0, usage.input_tokens));
+      const usd = estimateCost(modelId, usage.input_tokens, usage.output_tokens, overrides, cacheBuckets(usage));
+      if (usd !== null) {
+        cumulativeCost += usd;
+        return;
+      }
+    }
+    if (budgetUsd !== null && (slot._unknownUsage || usage)) unknownBudgetHold += projected ?? 0;
+  };
   let budgetAborted = false;
   let lastAggregate: AggregateResult | null = null;
   const corrections: TakesQualityCorrection[] = [];
@@ -355,13 +377,18 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
     // Project the worst-case spend for runnable judges in this cycle if budget
     // is set (~5k input tokens plus each runnable judge's output cap). Unavailable
     // slots are not called and are recorded as provider_unavailable in the receipt.
+    const projectedByModel = new Map<string, number>();
     if (budgetUsd !== null) {
       let projected = 0;
       for (const m of models) {
         if (unavailableSet.has(m)) continue;
-        projected += judgeCallCostUsd(m, overrides) ?? 0;
+        const inputEst = Math.max(basePromptInputTokens, measuredInputTokensByModel.get(m) ?? 0);
+        const callEst = judgeCallCostUsd(m, overrides, inputEst);
+        if (callEst === null) throw unpricedUnderCapError(m, budgetUsd);
+        projectedByModel.set(m, callEst);
+        projected += callEst;
       }
-      if (cumulativeCost + projected > budgetUsd) {
+      if (cumulativeCost + unknownBudgetHold + projected > budgetUsd) {
         process.stderr.write(
           `[eval takes-quality] budget cap hit: cumulative=$${cumulativeCost.toFixed(2)} ` +
           `projected_next=$${projected.toFixed(2)} cap=$${budgetUsd.toFixed(2)}; aborting before cycle ${cycle + 1}\n`,
@@ -382,16 +409,13 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
           : callOneModel(m, prompt, opts.abortSignal),
       ),
     );
-    const slots: SlotResult[] = [];
+    const slots: JudgeSlot[] = [];
     for (let i = 0; i < settled.length; i++) {
       const s = settled[i];
       const m = models[i];
       if (s.status === 'fulfilled') {
-        const r = s.value as SlotResult & { _usage?: { input_tokens: number; output_tokens: number } };
-        if (r._usage) {
-          cumulativeCost += estimateCost(m, r._usage.input_tokens, r._usage.output_tokens, overrides) ?? 0;
-        }
-        slots.push(r);
+        settle(s.value, projectedByModel.get(m) ?? null);
+        slots.push(s.value);
       } else {
         slots.push({ ok: false, modelId: m, error: `allSettled_rejected: ${String(s.reason)}` });
       }
@@ -402,15 +426,23 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
       const firstError = slotFormatFailure(slots[i]!);
       if (!firstError) continue;
       const m = models[i]!;
+      const corrPrompt = correctionPrompt(prompt, firstError);
+      const firstUsage = slots[i]!._usage;
+      const firstMeasured = knownChatUsage(firstUsage) ? firstUsage.input_tokens : 0;
+      const corrInputTokens = Math.max(
+        PROJECTED_INPUT_TOKENS, systemTokens + estimateTokens(corrPrompt), measuredInputTokensByModel.get(m) ?? 0,
+        firstMeasured > 0 ? firstMeasured + estimateTokens(corrPrompt.slice(prompt.length)) : 0,
+      );
+      const corrProjected = judgeCallCostUsd(m, overrides, corrInputTokens);
       const skipped = opts.abortSignal?.aborted ? 'aborted'
-        : budgetUsd !== null && cumulativeCost + (judgeCallCostUsd(m, overrides) ?? 0) > budgetUsd ? 'budget'
+        : budgetUsd !== null && (corrProjected === null || cumulativeCost + unknownBudgetHold + corrProjected > budgetUsd) ? 'budget'
         : null;
       if (skipped) {
         corrections.push({ cycle, modelId: m, first_error: firstError, corrected: null, skipped_reason: skipped });
         continue;
       }
-      const retry = await callOneModel(m, correctionPrompt(prompt, firstError), opts.abortSignal);
-      if (retry._usage) cumulativeCost += estimateCost(m, retry._usage.input_tokens, retry._usage.output_tokens, overrides) ?? 0;
+      const retry = await callOneModel(m, corrPrompt, opts.abortSignal);
+      settle(retry, corrProjected);
       const retryError = retry.ok ? slotFormatFailure(retry) : retry.error;
       corrections.push({
         cycle, modelId: m, first_error: firstError,

@@ -1,0 +1,412 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  __setChatTransportForTests, __setGenerateTextTransportForTests, chat, configureGateway, resetGateway, type ChatResult,
+} from '../src/core/ai/gateway.ts';
+import { chatCallUsd, dailyLedger, FENCE_REPAIR_LEDGER, settleChatCallUsd } from '../src/core/budget/daily-ledger.ts';
+import { callJudgment } from '../src/core/content-repair/llm.ts';
+import { judgmentParticipant } from '../src/core/content-repair/judgment.ts';
+import { attemptStore } from '../src/core/fence-repair/attempts.ts';
+import { pageSha, type FenceTarget } from '../src/core/fence-repair/repair-io.ts';
+import { analyzeFences, runTier3 } from '../src/core/fence-repair/repair-tiers.ts';
+import { recordPeopleLabelConsent, synthesizePeopleCyclePhase } from '../src/core/people/synthesize.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { BudgetLedger, judgeCallCostUsd, runJudge } from '../src/eval/shared/judge-runner.ts';
+import { judgeRow } from '../src/eval/longmemeval/judge.ts';
+import { judgePreflight, runJudgeBackfill } from '../src/eval/longmemeval/judge-lane.ts';
+import { estimateCost as takesCost } from '../src/core/takes-quality-eval/pricing.ts';
+import { runEval as runTakes, judgeCallCostUsd as projectedTakes, TAKES_JUDGE_SYSTEM_PROMPT } from '../src/core/takes-quality-eval/runner.ts';
+import { renderJudgePrompt, RUBRIC_DIMENSIONS } from '../src/core/takes-quality-eval/rubric.ts';
+import { estimateTokens } from '../src/core/search/token-budget.ts';
+import {
+  estimateCost, estimateCrossModalPromptTokens, estimateSlotCallMicros, priceCrossModalCallMicros, runEval,
+} from '../src/core/cross-modal-eval/runner.ts';
+import { runEvalCrossModal } from '../src/commands/eval-cross-modal.ts';
+
+const astra = 'openai:gpt-6.3-astra';
+const haiku = 'anthropic:claude-haiku-5-5';
+const tiers = [
+  { model: astra, threshold: 272_000, cap: 3, short: [8, 40, 0.4], long: [16, 60, 0.8] },
+  { model: haiku, threshold: 100_000, cap: 0.05, short: [0.1, 0.5, 0.01], long: [0.5, 2.5, 0.05] },
+] as const;
+const row = { question_id: 'q1', question_type: 'multi-session', question: 'Which?', answer: 'one', hypothesis: 'one' };
+const usage = (input_tokens: number, output_tokens = 0) => ({ input_tokens, output_tokens, cache_read_tokens: 0, cache_creation_tokens: 0 });
+const reply = (model: string, text = 'yes', counts: ChatResult['usage'] = usage(100)): ChatResult =>
+  ({ text, model, providerId: model.split(':')[0]!, stopReason: 'end', blocks: [], usage: counts });
+const valid = JSON.stringify({ scores: { QUALITY: { score: 10, feedback: 'ok' } }, improvements: [] });
+const takesValid = JSON.stringify({ scores: Object.fromEntries(RUBRIC_DIMENSIONS.map(k => [k, { score: 9 }])), improvements: [] });
+const judgeOpts = { model: astra, prompt: 'judge', maxTokens: 16, temperature: 0, parse: () => 'correct' as const, backoffMs: 0 };
+let dir: string;
+let calls: number;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'long-prompt-caps-'));
+  configureGateway({ env: {} });
+  calls = 0;
+  __setChatTransportForTests(async opts => { calls++; return reply(opts.model!, valid); });
+});
+
+afterEach(() => {
+  __setChatTransportForTests(null);
+  __setGenerateTextTransportForTests(null);
+  resetGateway();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function takes(claim: string, model: string, budgetUsd: number) {
+  const engine = {
+    getConfig: async () => null,
+    executeRaw: async () => [{ claim, kind: 'fact', holder: 'world', weight: 1 }],
+  } as unknown as BrainEngine;
+  return runTakes(engine, { models: [model], budgetUsd, cycles: 1 });
+}
+
+function flags(model: string) {
+  return ['--dimensions', 'QUALITY', '--cycles', '1', '--max-tokens', '1000',
+    '--slot-a-model', model, '--slot-b-model', model, '--slot-c-model', model];
+}
+
+function batch(model: string, cap: number, hypotheses: string[], implicit = false) {
+  const path = join(dir, 'input.jsonl');
+  writeFileSync(path, hypotheses.map((hypothesis, i) => JSON.stringify({ ...row, question_id: `q${i}`, hypothesis })).join('\n'));
+  return runEvalCrossModal([
+    '--batch', path, '--output', join(dir, 'summary.json'), '--max-usd', String(cap), '--concurrent', '1',
+    ...(implicit ? [] : ['--limit', String(hypotheses.length)]), ...flags(model),
+  ], { useConfiguredGateway: true });
+}
+
+for (const { model, threshold, cap, short, long } of tiers) {
+  test(`${model}: prices the whole request at the tier selected by total input`, () => {
+    for (const [tokens, [input, output, read]] of [[threshold, short], [threshold + 1, long]] as const) {
+      const total = (tokens * input + output) / 1e6;
+      const cached = (input + (tokens - 1) * read + output) / 1e6;
+      const counts = { ...usage(tokens, 1), cache_read_tokens: tokens - 1 };
+      expect(chatCallUsd(model, { inputTokens: tokens, outputTokens: 1 }).usd).toBeCloseTo(total, 12);
+      expect(judgeCallCostUsd(model, usage(tokens, 1))).toBeCloseTo(total, 12);
+      expect(takesCost(model, tokens, 1)).toBeCloseTo(total, 12);
+      expect(estimateSlotCallMicros({ id: 'A', model }, 1, tokens)).toBe(Math.ceil(tokens * input + output));
+      expect(settleChatCallUsd(model, counts, 9).usd).toBeCloseTo(cached, 12);
+      expect(judgeCallCostUsd(model, counts)).toBeCloseTo(cached, 12);
+      expect(takesCost(model, tokens, 1, undefined, { cacheReadTokens: tokens - 1 })).toBeCloseTo(cached, 12);
+      expect(priceCrossModalCallMicros(model, counts)).toBe(Math.ceil(cached * 1e6));
+    }
+  });
+
+  test(`${model}: long rendered prompts refuse before judge, takes and batch dispatch`, async () => {
+    const hypothesis = 'x'.repeat(threshold * 4);
+    const input = { ...row, hypothesis };
+    const preflight = judgePreflight({
+      judgeModel: model, maxUsd: cap, yes: false, available: true, live: [], readerMaxTokens: 0, backfill: [input],
+    });
+    expect(preflight).toMatchObject({ ok: false, exitCode: 2 });
+    expect(await judgeRow(input, { client: chat, model, ledger: new BudgetLedger(cap, null), configHashFor: () => 'test' }))
+      .toMatchObject({ judge_skipped: 'budget', judge_attempts: 0, judge_cost_usd: null });
+    expect(await takes(hypothesis, model, cap)).toMatchObject({ budgetAborted: true, receipt: { cycles_run: 0, cost_usd: 0 } });
+    expect(await batch(model, cap, [hypothesis])).toBe(1);
+    if (model === astra) expect(await batch(model, 1, [hypothesis], true)).toBe(1);
+    expect(calls).toBe(0);
+  });
+}
+
+test('split and aggregate cache writes, flat and tiered overrides, and omitted write rates', () => {
+  for (const [tokens, input, write] of [[100_000, 0.1, 0.125], [100_001, 0.5, 0.625]] as const) {
+    const counts = { ...usage(tokens), cache_creation_tokens: 100, cache_write_5m_tokens: 40, cache_write_1h_tokens: 60 };
+    const expected = ((tokens - 100) * input + 40 * write + 60 * input * 2) / 1e6;
+    expect(judgeCallCostUsd(haiku, counts)).toBeCloseTo(expected, 12);
+    expect(settleChatCallUsd(haiku, counts, 9).usd).toBeCloseTo(expected, 12);
+    expect(takesCost(haiku, tokens, 0, undefined, { cacheWriteTokens: 100, cacheWrite5mTokens: 40, cacheWrite1hTokens: 60 }))
+      .toBeCloseTo(expected, 12);
+    expect(priceCrossModalCallMicros(haiku, counts)).toBe(Math.ceil(expected * 1e6));
+  }
+  const flat = { [haiku]: { input: 3, output: 7 } };
+  const hourly = { ...usage(100_001), cache_creation_tokens: 100_001, cache_write_ttl: '1h' as const };
+  expect(judgeCallCostUsd(haiku, hourly, flat)).toBeCloseTo(0.300003, 12);
+  expect(settleChatCallUsd(haiku, hourly, 1, flat).usd).toBeCloseTo(0.300003, 12);
+  expect(takesCost(haiku, 100_001, 0, flat)).toBeCloseTo(0.300003, 12);
+  const tiered = { [astra]: { input: 1, output: 1, long_prompt: { threshold_tokens: 10, input: 4, output: 5 } } };
+  for (const [input, micros] of [[10, 11], [11, 49]] as const) {
+    expect(estimateSlotCallMicros({ id: 'A', model: astra }, 1, input, tiered)).toBe(micros);
+    expect(judgeCallCostUsd(astra, usage(input, 1), tiered)).toBeCloseTo(micros / 1e6, 12);
+    expect(chatCallUsd(astra, { inputTokens: input, outputTokens: 1 }, tiered).usd).toBeCloseTo(micros / 1e6, 12);
+    expect(takesCost(astra, input, 1, tiered)).toBeCloseTo(micros / 1e6, 12);
+  }
+});
+
+test('judge retry charges each reported attempt separately, including failed calls', async () => {
+  const outcome = await runJudge({ ...judgeOpts, client: async () => {
+    if (++calls === 1) throw Object.assign(new Error('timeout'), { usage: usage(150_000) });
+    return reply(astra, 'yes', usage(150_000));
+  } });
+  expect(outcome.usage).toEqual({ input_tokens: 300_000, output_tokens: 0 });
+  expect(outcome.cost_usd).toBeCloseTo(2.4, 12);
+  const terminal = await runJudge({ ...judgeOpts, client: async () => {
+    throw Object.assign(new Error('failed'), { usage: usage(300_000) });
+  } });
+  expect(terminal.cost_usd).toBeCloseTo(4.8, 12);
+});
+
+test('in-flight backfill reservations block a concurrent call and release after settlement', async () => {
+  const ledger = new BudgetLedger(1, null);
+  const rows = ['a', 'b'].map(question_id => ({ ...row, question_id, hypothesis: 'x'.repeat(400_000) }));
+  const result = await runJudgeBackfill(rows, {
+    model: astra, ledger, configHashFor: () => 'test',
+    client: async () => { calls++; await Promise.resolve(); return reply(astra, 'yes', usage(100_000)); },
+  }, { concurrency: 2, questionByQid: new Map() });
+  expect(result).toEqual({ judged: 1, skipped: 1, errors: 0 });
+  expect(calls).toBe(1);
+  expect(ledger.inFlightUsd).toBe(0);
+  expect(ledger.actualUsd).toBeCloseTo(0.8, 12);
+  expect(ledger.canAfford(null)).toBe(false);
+  expect(ledger.canAfford(NaN)).toBe(false);
+  expect(ledger.canAfford(-1)).toBe(false);
+});
+
+test('an explicit judge override funds preflight and settlement; a thrown retry hook releases its reservation', async () => {
+  const model = 'ollama:example';
+  const args = { judgeModel: model, maxUsd: 1, yes: false, available: true, live: [], readerMaxTokens: 0, backfill: [row] };
+  expect(judgePreflight(args).ok).toBe(false);
+  const overrides = { [model]: { input: 1, output: 3 } };
+  const preflight = judgePreflight({ ...args, overrides });
+  if (!preflight.ok) throw new Error(preflight.message);
+  const { ledger } = preflight;
+  const ctx = { model, ledger, overrides, configHashFor: () => 'test' };
+  const result = await judgeRow(row, { ...ctx, client: async () => reply(model, 'yes', usage(100_000)) });
+  expect(result.judge_cost_usd).toBeCloseTo(0.1, 12);
+  await expect(judgeRow(row, {
+    ...ctx, client: async () => { throw new Error('timeout'); }, sleep: async () => { throw new Error('interrupted'); },
+  })).rejects.toThrow('interrupted');
+  expect(ledger.inFlightUsd).toBe(0);
+  expect(ledger.actualUsd).toBeCloseTo(0.1, 12);
+  expect(ledger.unknownHoldUsd).toBeGreaterThan(0);
+});
+
+test('SDK unknown usage holds cap headroom without inventing actual spend', async () => {
+  __setChatTransportForTests(null);
+  configureGateway({ chat_model: haiku, env: { ANTHROPIC_API_KEY: 'synthetic' } });
+  __setGenerateTextTransportForTests(async () => ({
+    content: [{ type: 'text', text: 'yes' }], finishReason: 'stop', ...(calls++ ? { usage: {} } : {}),
+  }) as never);
+  const first = await chat({ model: haiku, messages: [{ role: 'user', content: 'test' }] });
+  expect(first.usage.unknown_usage).toBe(true);
+  expect(settleChatCallUsd(haiku, first.usage, 0.5)).toEqual({ usd: 0.5, estimated: true, source: 'fallback' });
+  expect((await runJudge({ ...judgeOpts, model: haiku, client: chat })).cost_usd).toBeNull();
+  const ledger = new BudgetLedger(0.012, null);
+  const ctx = { client: chat, model: haiku, ledger, configHashFor: () => 'test' };
+  const input = { ...row, hypothesis: 'x'.repeat(300_000) };
+  expect((await judgeRow(input, ctx)).judge_cost_usd).toBeNull();
+  expect(ledger.snapshot()).toMatchObject({ actual_usd: 0, unpriced_calls: 1, calls: 1 });
+  expect(ledger.unknownHoldUsd).toBeGreaterThan(0.007);
+  expect((await judgeRow(input, ctx)).judge_skipped).toBe('budget');
+  expect(calls).toBe(3);
+  expect(priceCrossModalCallMicros(haiku, first.usage)).toBeNull();
+  expect(takesCost(haiku, 0, 0, undefined, { unknownUsage: true })).toBeNull();
+  for (const bad of [NaN, Infinity, -1]) {
+    expect(judgeCallCostUsd(haiku, usage(bad))).toBeNull();
+    expect(judgeCallCostUsd(haiku, { ...usage(10, 1), cache_read_tokens: bad })).toBeNull();
+    expect(settleChatCallUsd(haiku, usage(1, bad), 0.5).source).toBe('fallback');
+    expect(settleChatCallUsd(haiku, { ...usage(10, 1), cache_write_5m_tokens: bad }, 0.5).source).toBe('fallback');
+    expect(takesCost(haiku, bad, 0)).toBeNull();
+    expect(takesCost(haiku, 10, 1, undefined, { cacheReadTokens: bad })).toBeNull();
+    expect(priceCrossModalCallMicros(haiku, usage(1, bad))).toBeNull();
+    expect(priceCrossModalCallMicros(haiku, { ...usage(10, 1), cache_creation_tokens: bad })).toBeNull();
+  }
+});
+
+test('multi-attempt judge unknown usage scales fallback hold by attempts', async () => {
+  const input = { ...row, hypothesis: 'x'.repeat(300_000) };
+  const ledger = new BudgetLedger(0.02, null);
+  let attempt = 0;
+  const ctx = {
+    model: haiku, ledger, configHashFor: () => 'test', backoffMs: 0,
+    client: async () => {
+      attempt++;
+      if (attempt === 1) throw Object.assign(new Error('timeout'), { usage: usage(75_000) });
+      return reply(haiku, 'yes', { ...usage(0), unknown_usage: true });
+    },
+  };
+  const first = await judgeRow(input, ctx);
+  expect(first.judge_cost_usd).toBeNull();
+  expect(first.judge_attempts).toBe(2);
+  expect(ledger.unknownHoldUsd).toBeGreaterThan(0.015);
+  expect((await judgeRow(input, ctx)).judge_skipped).toBe('budget');
+  expect(attempt).toBe(2);
+});
+
+test('SDK split cache usage reaches the settlement helper without double counting', async () => {
+  __setChatTransportForTests(null);
+  configureGateway({ chat_model: haiku, env: { ANTHROPIC_API_KEY: 'synthetic' } });
+  __setGenerateTextTransportForTests(async () => ({
+    content: [{ type: 'text', text: 'yes' }], finishReason: 'stop',
+    usage: { inputTokens: 100_001, outputTokens: 0, raw: { cache_creation: { ephemeral_5m_input_tokens: 1, ephemeral_1h_input_tokens: 2 } } },
+  }) as never);
+  const result = await chat({ model: haiku, messages: [{ role: 'user', content: 'test' }],
+    providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } } });
+  expect(result.usage).toMatchObject({ input_tokens: 100_001, cache_creation_tokens: 3, cache_write_5m_tokens: 1, cache_write_1h_tokens: 2, cache_write_ttl: '1h' });
+  expect(settleChatCallUsd(haiku, result.usage, 1).usd).toBeCloseTo((99_998 * 0.5 + 0.625 + 2) / 1e6, 12);
+});
+
+test('takes corrections honor the measured floor, settle each short call, and keep unknown holds out of receipts', async () => {
+  __setChatTransportForTests(async () => { calls++; return reply(astra, 'bad', usage(272_000)); });
+  const measured = await takes('short', astra, 5);
+  expect(measured.receipt.corrections?.[0]?.skipped_reason).toBe('budget');
+  expect(measured.receipt.cost_usd).toBe(2.176);
+  expect(calls).toBe(1);
+  __setChatTransportForTests(async () => reply(astra, ++calls === 2 ? 'bad' : takesValid, usage(150_000)));
+  const retried = await takes('short', astra, 3);
+  expect(retried.receipt.corrections?.[0]?.corrected).toBe('valid');
+  expect(retried.receipt.cost_usd).toBe(2.4);
+  expect(calls).toBe(3);
+  __setChatTransportForTests(async () => { calls++; return reply(astra, 'bad', { ...usage(0), unknown_usage: true }); });
+  const unknown = await takes('short', astra, projectedTakes(astra)!);
+  expect(unknown.receipt.cost_usd).toBe(0);
+  expect(unknown.receipt.corrections?.[0]?.skipped_reason).toBe('budget');
+  expect(calls).toBe(4);
+});
+
+test('takes correction can cross a tier on the rendered suffix alone', async () => {
+  const { prompt } = renderJudgePrompt('- fact | holder=world | weight=1 | since=— | src=—\n  ');
+  const overhead = estimateTokens(TAKES_JUDGE_SYSTEM_PROMPT) + estimateTokens(prompt);
+  __setChatTransportForTests(async () => { calls++; return reply(haiku, 'bad', usage(100)); });
+  const result = await takes('x'.repeat(4 * (100_000 - overhead)), haiku, 0.025);
+  expect(calls).toBe(1);
+  expect(result.receipt.corrections?.[0]?.skipped_reason).toBe('budget');
+});
+
+test('batch prices rows in order and blocks retries and later dispatch after a dense prompt overruns', async () => {
+  expect(await batch(haiku, 0.003, ['one', 'x'.repeat(400_000)], true)).toBe(0);
+  expect(calls).toBe(3);
+  __setChatTransportForTests(async () => { calls++; return reply(haiku, 'bad', usage(100)); });
+  expect(await batch(haiku, 0.003, ['one'])).toBe(2);
+  expect(calls).toBe(6);
+  __setChatTransportForTests(async () => { calls++; return reply(haiku, 'bad', usage(100_001)); });
+  expect(await batch(haiku, 0.01, ['one', 'two'])).toBe(2);
+  expect(calls).toBe(9);
+});
+
+test('batch reserves a measured correction at its own tier and counts overruns from retries', async () => {
+  __setChatTransportForTests(async () => reply(haiku, ++calls === 1 ? 'bad' : valid, usage(calls === 1 ? 100_000 : 1)));
+  expect(await batch(haiku, 0.03, ['one'])).toBe(0);
+  expect(calls).toBe(3);
+  __setChatTransportForTests(async () => reply(haiku, ++calls === 4 ? 'bad' : valid, usage(calls === 7 ? 100_001 : 1)));
+  expect(await batch(haiku, 0.008, ['one', 'two'])).toBe(2);
+  expect(calls).toBe(7);
+});
+
+test('batch multi-cycle upgrades cycle 2 preflight to cycle 1 measured input floor', async () => {
+  const path = join(dir, 'cycles2.jsonl');
+  writeFileSync(path, JSON.stringify({ ...row, question_id: 'q0', hypothesis: 'dense' }));
+  __setChatTransportForTests(async () => { calls++; return reply(haiku, valid, usage(150_000)); });
+  const code = await runEvalCrossModal([
+    '--batch', path, '--output', join(dir, 'summary2.json'), '--max-usd', '0.25', '--concurrent', '1',
+    '--limit', '1', '--dimensions', 'QUALITY', '--cycles', '2', '--max-tokens', '1000',
+    '--slot-a-model', haiku, '--slot-b-model', haiku, '--slot-c-model', haiku,
+  ], { useConfiguredGateway: true });
+  expect(code).toBe(0);
+  expect(calls).toBe(3);
+});
+
+test('cross-modal correction measures the suffix above the first input and settles per attempt', async () => {
+  const costs: Array<number | null> = [];
+  let correctionTokens = 0;
+  __setChatTransportForTests(async () => reply(astra, ++calls === 1 ? 'bad' : valid, usage(272_000)));
+  await runEval({ task: 'check', output: 'sample', dimensions: ['QUALITY'], slots: [{ id: 'A', model: astra }], cycles: 1, receiptDir: dir,
+    canRetry: (_, ctx) => { correctionTokens = ctx!.correctionInputTokens; return true; },
+    onCallSettled: event => costs.push(priceCrossModalCallMicros(event.slot.model, event.usage)),
+  });
+  expect(correctionTokens).toBeGreaterThan(272_000);
+  expect(costs).toEqual([2_176_000, 2_176_000]);
+});
+
+test('single-task banner quotes the rendered long tier without gating dispatch', async () => {
+  const output = 'x'.repeat(1_088_000);
+  const path = join(dir, 'sample.txt');
+  writeFileSync(path, output);
+  const tokens = estimateCrossModalPromptTokens('check', ['QUALITY'], output);
+  const estimate = estimateCost(['A', 'B', 'C'].map(id => ({ model: astra, id })), 1, 1000, tokens);
+  expect(estimate.perCycleUSD).toBeGreaterThan(13);
+  const write = process.stderr.write;
+  let banner = '';
+  try {
+    process.stderr.write = ((chunk: string) => { banner += chunk; return true; }) as typeof write;
+    expect(await runEvalCrossModal(['--task', 'check', '--output', path, '--receipt-dir', dir, ...flags(astra)],
+      { useConfiguredGateway: true })).toBe(0);
+  } finally {
+    process.stderr.write = write;
+  }
+  expect(banner).toContain(`~$${estimate.perCycleUSD.toFixed(2)}/cycle`);
+  expect(calls).toBe(3);
+});
+
+describe('daily repair and people caps', () => {
+  let engine: PGLiteEngine;
+  const header = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|';
+  let incarnation: string;
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
+    incarnation = source!.incarnation;
+  }, 120_000);
+  afterAll(async () => { await engine.disconnect(); });
+
+  async function fence(model: string, cap: number, claim: string) {
+    const slug = `test/fence-${claim.length}`;
+    const page = {
+      compiled_truth: `<!--- gbrain:facts:begin -->\n${header}\n| 1 | ${claim} | fact | 0.8 | private | low | 2026-02-01 |\n<!--- gbrain:facts:end -->\n`,
+      timeline: '',
+    };
+    const target = {
+      mode: 'db', sourceId: 'default', key: slug, slug, path: null, sourcePath: null, page, content: null,
+      before: pageSha(page), snapshot: null, hold: null, ctx: { pageVisibility: 'private' },
+    } as FenceTarget;
+    const analysis = await analyzeFences(engine, target, { pageId: null });
+    if (analysis.status !== 'llm') throw new Error(`unexpected fixture analysis: ${analysis.status}`);
+    return runTier3(target, analysis, incarnation, {
+      ledger: dailyLedger(engine, FENCE_REPAIR_LEDGER), store: attemptStore(engine), model, capSource: 'user',
+      perPageUsd: cap, perDayUsd: 50, timeoutMs: 30_000, now: () => new Date(),
+    });
+  }
+
+  for (const { model, threshold, cap } of tiers) {
+    test(`${model}: fence, content and people refuse before dispatch`, async () => {
+      const text = 'x'.repeat(threshold * 3);
+      expect(await fence(model, cap, text)).toMatchObject({ reason: 'budget_exhausted', spentUsd: 0 });
+      const path = `test/held-${threshold}.md`;
+      const held = judgmentParticipant({ path, slug: 'test/held', content: 'body', otherSlug: null });
+      const judgment = await callJudgment(engine, model, {
+        held: { ...held, head_lines: [text] }, named: null, reason: 'frontmatter_slug_conflict',
+      }, {
+        sourceId: 'default', incarnation, path, capSource: 'user', perPageUsd: cap, perDayUsd: 50, timeoutMs: 30_000,
+        memo: { heldSha256: 'a'.repeat(64), namedSha256: null, heldPageId: null, namedPageId: null },
+      });
+      expect(judgment).toMatchObject({ reason: 'budget_exhausted', spentUsd: 0 });
+      await engine.executeRaw("DELETE FROM facts WHERE entity_slug = 'alex-example'");
+      for (const [i, day] of [12, 12, 8, 8, 2].entries()) {
+        await engine.executeRaw(`INSERT INTO facts(source_id,entity_slug,fact,kind,source,visibility,confidence,source_markdown_slug,created_at)
+          VALUES('default','alex-example',$1,'fact','cli:extract-conversation-facts','private',0.9,$2,$3::timestamptz)`,
+        [`note ${i}: ${text.slice(0, text.length / 5)}`, `conversations/day-${day}/chat-example`, new Date(Date.now() - day * 86400000).toISOString()]);
+      }
+      await engine.setConfig('cycle.synthesize_people.enabled', 'true');
+      await engine.setConfig('cycle.synthesize_people.model', model);
+      await engine.setConfig('cycle.synthesize_people.max_daily_cost_usd', String(cap));
+      await recordPeopleLabelConsent(engine);
+      expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ stopped: 'budget_exhausted', spent_usd: 0 });
+      expect(calls).toBe(0);
+    });
+  }
+
+  test('fence correction settles each short attempt at its own rate', async () => {
+    const fixed = `${header}\n| 1 | synthetic | fact | 0.8 | private | low | 2026-02-01 |  |  |  |`;
+    const extra = `${fixed}\n| 2 | added | fact | 1.0 | private | low |  |  |  |  |`;
+    __setChatTransportForTests(async () => reply(astra, ++calls === 1 ? extra : fixed, usage(150_000)));
+    const result = await fence(astra, 3, 'synthetic');
+    expect(result.ok).toBe(true);
+    expect(result.spentUsd).toBeCloseTo(2.4, 10);
+    expect(calls).toBe(2);
+  });
+});

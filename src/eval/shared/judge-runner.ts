@@ -25,6 +25,8 @@
 
 import type { ChatOpts, ChatResult } from '../../core/ai/gateway.ts';
 import { canonicalLookup } from '../../core/model-pricing.ts';
+import { cacheBuckets, evalChatCostUsd, knownChatUsage, type ChatCallUsage } from '../../core/budget/chat-usage.ts';
+import { overrideFor, type PricingOverrides } from '../../core/budget/reservation-cost.ts';
 
 /** The judge chat seam: the gateway's `chat` in production, a canned fn in tests. */
 export type JudgeChatFn = (opts: ChatOpts) => Promise<ChatResult>;
@@ -35,10 +37,7 @@ export type JudgeVerdict = 'correct' | 'incorrect';
 export type JudgeErrorClass = 'timeout' | 'rate_limit' | 'empty' | 'refusal' | 'malformed' | 'provider_error';
 export const JUDGE_ERROR_CLASSES: readonly JudgeErrorClass[] = Object.freeze(['timeout', 'rate_limit', 'empty', 'refusal', 'malformed', 'provider_error']);
 
-export interface JudgeUsage {
-  input_tokens: number;
-  output_tokens: number;
-}
+export type JudgeUsage = ChatCallUsage;
 
 interface JudgeOutcomeBase {
   /** Requested `provider:model` id. */
@@ -60,6 +59,7 @@ export type JudgeOutcome =
 
 export interface RunJudgeOpts {
   client: JudgeChatFn;
+  overrides?: PricingOverrides;
   model: string;
   /** The single user message (the official scorers send exactly one). */
   prompt: string;
@@ -104,19 +104,18 @@ export function classifyJudgeTransportError(err: unknown): Extract<JudgeErrorCla
 }
 
 /** Cost of one call from returned usage; null when the model has no canonical price. */
-export function judgeCallCostUsd(model: string, usage: JudgeUsage): number | null {
-  const p = canonicalLookup(model);
-  if (!p) return null;
-  return (usage.input_tokens / 1_000_000) * p.input + (usage.output_tokens / 1_000_000) * p.output;
+export function judgeCallCostUsd(model: string, usage: JudgeUsage, overrides?: PricingOverrides): number | null {
+  if (!knownChatUsage(usage)) return null;
+  return evalChatCostUsd(model, usage.input_tokens, usage.output_tokens, overrides, cacheBuckets(usage));
 }
 
 /** Pre-call estimate from token counts; null when unpriced. */
-export function estimateJudgeCallUsd(model: string, inputTokens: number, outputTokens: number): number | null {
-  return judgeCallCostUsd(model, { input_tokens: inputTokens, output_tokens: outputTokens });
+export function estimateJudgeCallUsd(model: string, inputTokens: number, outputTokens: number, overrides?: PricingOverrides): number | null {
+  return evalChatCostUsd(model, inputTokens, outputTokens, overrides);
 }
 
-export function isJudgeModelPriced(model: string): boolean {
-  return canonicalLookup(model) !== undefined;
+export function isJudgeModelPriced(model: string, overrides?: PricingOverrides): boolean {
+  return !!(overrideFor(model, overrides) ?? canonicalLookup(model));
 }
 
 /**
@@ -129,6 +128,22 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
   const backoffMs = opts.backoffMs ?? 500;
   const sleep = opts.sleep ?? defaultSleep;
   const usage: JudgeUsage = { input_tokens: 0, output_tokens: 0 };
+  let costUsd: number | null = isJudgeModelPriced(opts.model, opts.overrides) ? 0 : null;
+  const account = (attempt?: JudgeUsage) => {
+    if (!knownChatUsage(attempt)) {
+      usage.unknown_usage = true;
+      costUsd = null;
+      return;
+    }
+    usage.input_tokens += attempt.input_tokens;
+    usage.output_tokens += attempt.output_tokens;
+    for (const key of ['cache_read_tokens', 'cache_creation_tokens', 'cache_write_5m_tokens', 'cache_write_1h_tokens'] as const) {
+      if (attempt[key]) usage[key] = (usage[key] ?? 0) + attempt[key];
+    }
+    if (attempt.cache_write_ttl) usage.cache_write_ttl = attempt.cache_write_ttl;
+    const cost = judgeCallCostUsd(opts.model, attempt, opts.overrides);
+    costUsd = costUsd === null || cost === null ? null : costUsd + cost;
+  };
   let attempts = 0;
   let responseModel: string | null = null;
   const base = (raw: string): JudgeOutcomeBase => ({
@@ -136,7 +151,7 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
     response_model: responseModel,
     raw,
     usage: { ...usage },
-    cost_usd: judgeCallCostUsd(opts.model, usage),
+    cost_usd: costUsd,
     attempts,
   });
 
@@ -154,6 +169,8 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
         allowFallback: false,
       });
     } catch (err) {
+      const failedUsage = (err as { usage?: JudgeUsage } | null)?.usage;
+      if (failedUsage) account(failedUsage);
       const cls = classifyJudgeTransportError(err);
       const retryable = cls === 'timeout' || cls === 'rate_limit';
       if (retryable && attempt < retries && !opts.signal?.aborted) {
@@ -162,8 +179,7 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
       }
       return { kind: 'error', judge_error: cls, detail: err instanceof Error ? err.message : String(err), ...base('') };
     }
-    usage.input_tokens += res.usage?.input_tokens ?? 0;
-    usage.output_tokens += res.usage?.output_tokens ?? 0;
+    account(res.usage);
     responseModel = res.responseModel ?? null;
     const raw = typeof res.text === 'string' ? res.text : '';
     if (res.stopReason === 'refusal' || res.stopReason === 'content_filter') {
@@ -189,6 +205,8 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
  */
 export class BudgetLedger {
   actualUsd = 0;
+  unknownHoldUsd = 0;
+  inFlightUsd = 0;
   calls = 0;
   unpricedCalls = 0;
   skipped = 0;
@@ -197,7 +215,23 @@ export class BudgetLedger {
 
   canAfford(nextUsd: number | null): boolean {
     if (this.maxUsd === null) return true;
-    return this.actualUsd + (nextUsd ?? 0) <= this.maxUsd;
+    if (nextUsd === null || !Number.isFinite(nextUsd) || nextUsd < 0) return false;
+    return this.actualUsd + this.unknownHoldUsd + this.inFlightUsd + nextUsd <= this.maxUsd;
+  }
+
+  reserve(projectedUsd: number | null): number | null {
+    if (!this.canAfford(projectedUsd)) return null;
+    const hold = projectedUsd !== null && Number.isFinite(projectedUsd) && projectedUsd > 0 ? projectedUsd : 0;
+    this.inFlightUsd += hold;
+    return hold;
+  }
+
+  settle(holdUsd: number, costUsd: number | null, fallbackCapUsd?: number | null): void {
+    this.inFlightUsd = Math.max(0, this.inFlightUsd - holdUsd);
+    this.record(costUsd);
+    if (costUsd === null && fallbackCapUsd != null && Number.isFinite(fallbackCapUsd) && fallbackCapUsd > 0) {
+      this.unknownHoldUsd += fallbackCapUsd;
+    }
   }
 
   record(costUsd: number | null): void {
@@ -211,7 +245,7 @@ export class BudgetLedger {
   }
 
   get exhausted(): boolean {
-    return this.maxUsd !== null && this.actualUsd > this.maxUsd;
+    return this.maxUsd !== null && this.actualUsd + this.unknownHoldUsd > this.maxUsd;
   }
 
   snapshot(): { max_usd: number | null; estimate_usd: number | null; actual_usd: number; calls: number; unpriced_calls: number; skipped: number } {
