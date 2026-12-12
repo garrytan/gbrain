@@ -65,3 +65,17 @@ Every green log covers the 3 arms (each case runs on PGLite, Postgres and Rust).
 - own, item 7 links options plus the two EMBER-c1-unit4-p8-1 fixes (76ff565473..e046d2830d): +409/-177 (tests: +230/-14)
 - carried: imp +177/-45, flagreg +66/-18
 - inherited: 7b +6100/-828
+
+## Addendum (logs committed at handoff 4)
+
+All logs named above are now in `logs/`. Also added:
+- Item 8 (worker branch vorflux/part8-item8 = 8fefb79af0): `item8-red.log` (0/12), `item8-revert-red.log` (0/13),
+  `item8-green.log` (13/0, Rust 11/0/0), `item8-final-rust-arm.log` (192/0), `item8-gates.txt` and `item8-gate-*.log`,
+  `item8-regen*.log`, `item8-existing.log`, `item8-lineage-rerun.log`.
+- `lineage-base-e046.log`: part5-lineage-closed-direct on base e046d2830d also fails on the [postgres] arm with
+  `shadow_seed_fingerprint_context` (17 pass / 1 fail), so that failure is pre-existing, not item 8's.
+- G5-40 (vorflux/part8-g540 = 466c1aed65): `G540-red.log` (12/1), `G540-green.log` (13/0).
+- `G540-sweep-partial/`: Rust-arm sweep with the G5-40 fix, stopped at handoff. 144 of 343 parity files ran, all rc=0,
+  0 "never called" flips. The 145th log is cut off. Files 146-343 were NOT run. G5-40 revert-red was NOT run.
+- repair33: `r33-e046.log`, `r33-7b-9f7deeca95.log`, `r33-7b-43b1d4e9d7.log` (11/2 on all three).
+- NOT run: the item 8 checkpoint (ckpt-8fefb79af0) was stopped before its targeted run and gates.

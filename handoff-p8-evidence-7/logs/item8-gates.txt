@@ -1,0 +1,7 @@
+typecheck rc=0
+check:engine-raw-sql-ratchet rc=0
+check:module-size rc=0
+check:function-size rc=0
+check:engine-sql-ratchet rc=0
+check:page-body-readers rc=0
+check:engine-sql-dynamic rc=0
