@@ -1,0 +1,85 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-remote-mark-tools.test.ts:
+  Setting up brain schema (v350)...
+Minion worker stopped.
+(pass) a locally queued job: the model-chosen write is remote, the job's own write is not > a subagent put_page tool call is refused before any write reaches the owner; the job's own putPage still reaches it [122.99ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+[eval-capture] secondary failure logging also failed: OperationError: logEvalCaptureFailure cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.
+ suggestion: "Run it in the process that owns the brain (for example through gbrain serve tools), or stop the owner process and run it again.",
+       docs: undefined,
+     detail: "member=logEvalCaptureFailure capability=eval_capture outcome=none written=nothing via=owner_ipc",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "eval_capture",
+        why: "Another process owns this brain and this process reaches it over the owner socket. Transactions and callbacks do not cross that socket, and a page write, a memory write or an import opens a transaction, so it cannot run from this process yet.",
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain-part9/src/core/ops/contract.ts:206:13)
+      at request (/code/garrytan/gbrain-part9/src/core/rust-engine/owner-ipc/client.ts:321:31)
+
+[notifier] reading source freshness failed: hasNotifierCoverage cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.
+(pass) SkillOpt tool calls are remote callers > rollout: brain_search sends only remote reads, and its eval-capture write is refused before it is sent [208.53ms]
+[eval-capture] secondary failure logging also failed: OperationError: logEvalCaptureFailure cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.
+ suggestion: "Run it in the process that owns the brain (for example through gbrain serve tools), or stop the owner process and run it again.",
+       docs: undefined,
+     detail: "member=logEvalCaptureFailure capability=eval_capture outcome=none written=nothing via=owner_ipc",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "eval_capture",
+        why: "Another process owns this brain and this process reaches it over the owner socket. Transactions and callbacks do not cross that socket, and a page write, a memory write or an import opens a transaction, so it cannot run from this process yet.",
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain-part9/src/core/ops/contract.ts:206:13)
+      at request (/code/garrytan/gbrain-part9/src/core/rust-engine/owner-ipc/client.ts:321:31)
+
+[notifier] reading source freshness failed: hasNotifierCoverage cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.
+(pass) SkillOpt tool calls are remote callers > write-capture: brain_search sends only remote reads, and its eval-capture write is refused before it is sent [117.54ms]
+(pass) the mark each handler runs under > remote: true and an unset remote mark the handler; remote: false does not, unless an outer handler is remote [0.44ms]
+(pass) the mark each handler runs under > the real get_page handler reads the engine as a remote caller for a remote context and as a local one for a local context [60.11ms]
+(pass) a local caller's own writes on a Rust brain still reach the owner > the CLI: an operation called with the CLI's context writes through the owner; the same call with remote unset is refused [11.31ms]
+[minions] job_spend_basis {"job_id":2,"name":"autopilot-cycle","basis":"unrecorded","cap_usd":null,"cap_source":null,"why":"No submit-time spend authorization exists for this job; it runs under its producer's own budget (client daily budget, cycle budget, configured embedding caps or --max-usd), if any."}
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+Minion worker stopped.
+(pass) a local caller's own writes on a Rust brain still reach the owner > a minion handler: a locally queued autopilot-cycle job writes through the owner as a local caller [110.34ms]
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+(pass) a local caller's own writes on a Rust brain still reach the owner > the cycle: runCycle writes through the owner as a local caller [6.48ms]
+(pass) a local caller's own writes on a Rust brain still reach the owner > bootstrap verify: every check calls the owner as a local caller; the roundtrip stops on the transactions refusal, not the remote one [70.34ms]
+(pass) a local caller's own writes on a Rust brain still reach the owner > Apple Contacts person facts: remember is called as a local caller and stops on the transactions refusal, not the remote one [46.49ms]
+
+ 10 pass
+ 0 fail
+ 53 expect() calls
+Ran 10 tests across 1 file. [3.06s]

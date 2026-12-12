@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/export-surface-golden.test.ts:
+(pass) export-surface golden > runtime export names per subpath and engine prototype methods match master [296.44ms]
+(pass) export-surface golden > .d.ts-level type surface per subpath matches master [29875.66ms]
+(pass) export-surface golden > every registered error code (RegistryCode) is still registered [0.72ms]
+(pass) export-surface golden > external consumer fixture imports every subpath through the package name [4.33ms]
+
+ 4 pass
+ 0 fail
+ 105 expect() calls
+Ran 4 tests across 1 file. [30.51s]

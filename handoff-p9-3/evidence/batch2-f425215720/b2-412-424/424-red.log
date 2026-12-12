@@ -1,0 +1,51 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/pages.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: pages > putPage then getPage round-trips the page [168.93ms]
+(pass) engine parity: pages > putPage on an existing slug updates in place [116.85ms]
+(pass) engine parity: pages > softDeletePage hides a page; restorePage brings it back [128.23ms]
+(pass) engine parity: pages > deletePage removes the page for good [121.93ms]
+(pass) engine parity: pages > listPages filters by type, tag, prefix and limit [118.93ms]
+(pass) engine parity: pages > resolveSlugs matches exact and partial slugs [97.77ms]
+(pass) engine parity: pages > addTag, getTags and removeTag keep a set per page [100.16ms]
+(pass) engine parity: pages > pages are scoped per source [82.45ms]
+(pass) engine parity: pages > readPageSnapshot and readPageSnapshotsBatch return page, tags and a revision [117.57ms]
+(pass) engine parity: pages > putPage refuses a stale expectedRevision [90.65ms]
+(pass) engine parity: pages > putPage records source_path and refuses a second live page of the same file [133.88ms]
+(pass) engine parity: pages > lockPageKeys holds keys inside a transaction [94.39ms]
+(pass) engine parity: pages > findDuplicatePage(s) match by content hash or frontmatter id, never the page itself [88.37ms]
+(pass) engine parity: pages > deletePages and softDeletePages report only real transitions [132.86ms]
+(pass) engine parity: pages > purgeDeletedPages only purges tombstones past the cutoff [151.55ms]
+(pass) engine parity: pages > purgeDeletedPages refuses an age that is NaN, negative or not finite, and deletes nothing [92.40ms]
+343 |       const idOf = async (slug: string) => (await engine.getPage(slug, { includeDeleted: true }))!.id;
+344 |       const b = await idOf('notes/b');
+345 |       const c = await idOf('notes/c');
+346 |       // Every engine serves onlyIds: a typed refusal is turned into a plain failure, so the Rust arm cannot pass by refusing.
+347 |       const purge = (opts: { dryRun?: boolean; excludeIds?: number[]; onlyIds: number[] }) =>
+348 |         engine.purgeDeletedPages(0, opts).catch((e: unknown) => { throw new Error(`purgeDeletedPages refused ${JSON.stringify(opts)}: ${(e as Error).message}`); });
+                                                                                  ^
+error: [rust] purgeDeletedPages refused {"onlyIds":[]}: This brain's engine does not support purgeDeletedPages (option onlyIds) yet (it needs the pages capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/var/tmp/p9/wt-b2/test/engine-parity/pages.test.ts:348:77)
+(fail) engine parity: pages > purgeDeletedPages with onlyIds purges only those tombstones, and an empty list purges none [164.17ms]
+(pass) engine parity: pages > purgeDeletedPages keeps retired pages inside their hold windows [221.61ms]
+(pass) engine parity: pages > purgeDeletedPages skips excludeIds and treats an empty list as no filter [171.11ms]
+(pass) engine parity: pages > resolveSlugsByPaths maps stored source paths to slugs [89.86ms]
+(pass) engine parity: pages > findPages matches name, prefix and glob patterns [98.79ms]
+(pass) engine parity: pages > countPagesBy counts live pages per source and type [113.06ms]
+(pass) engine parity: pages > listAllPageRefs lists every (source, slug) pair in order [105.08ms]
+(pass) engine parity: pages > listAllSources and updateSourceConfig merge config [77.41ms]
+(pass) engine parity: pages > same slug in two sources stays separate [103.39ms]
+(pass) engine parity: pages > listPrefixSampledPages and listCorpusSample sample live pages [101.75ms]
+(pass) engine parity: pages > listEntityKeyRows: live, unretired pages of the types, only the named keys, keyset-paged [106.01ms]
+(pass) engine parity: pages > listIdentityDecisions / applyIdentityDecisions: decisions by (source, slug), confirmed members linked, missing pages pending [106.34ms]
+[pglite arm] test/engine-parity/pages.test.ts: 28 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/pages.test.ts: 24 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+1 tests failed:
+(fail) engine parity: pages > purgeDeletedPages with onlyIds purges only those tombstones, and an empty list purges none [164.17ms]
+
+ 27 pass
+ 1 fail
+ 331 expect() calls
+Ran 28 tests across 1 file. [5.62s]

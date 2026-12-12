@@ -1,0 +1,26 @@
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p9/wt-d1/rust/crates/gbrain-sim)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p9/wt-d1/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 17s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a0b9d3dc90d7fbdc/out/gbrain_store-a0b9d3dc90d7fbdc)
+
+running 17 tests
+test links::link_read::tests::context_cut_follows_left ... ok
+test links::link_read::tests::from_type_matches_stored_untyped_and_aliases ... ok
+test links::link_read::tests::dates_are_checked_only_when_the_filter_renders_them ... ok
+test cli_reads::reads::tests::redirect_target_reads_wiki_links_paths_and_md ... ok
+test seed::tests::links_keep_ids_and_index_keys ... ok
+test seed::history::tests::wanted_links_keep_checked_at_first_seen_and_the_row_key ... ok
+test generations::needs_rederive::tests::marked_page_is_absent_from_search_listing_links_and_chunks ... ok
+test seed::follow::tests::a_changed_page_keeps_its_chunks_links_and_tags ... ok
+test seed::follow::tests::a_deleted_page_takes_its_chunks_links_tags_and_their_entries ... ok
+test seed::follow::tests::swaps::two_links_swap_their_types_in_one_call_and_across_two ... ok
+test wanted_links::tests::page_hard_delete_removes_its_wanted_rows ... ok
+test wanted_links::tests::live_slug_target_is_pending_and_hidden_until_deleted ... ok
+test wanted_links::tests::replace_refuses_duplicates_and_missing_origins ... ok
+test wanted_links::tests::replace_keeps_first_seen_and_deletes_only_named_producers ... ok
+test wanted_links::tests::stale_origins_follow_target_updates ... ok
+test wanted_links::tests::source_delete_through_the_cascade_removes_wanted_rows_of_that_source_only ... ok
+test wanted_links::tests::source_delete_removes_wanted_rows_of_that_source_only ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 1782 filtered out; finished in 0.10s
+

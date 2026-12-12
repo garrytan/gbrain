@@ -1,0 +1,35 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-managed-storage.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap refuses a brain that uses managed storage (pglite) > a managed brain is refused with managed_storage, before any criterion is read, and nothing is written [11.23ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > managed storage turned on during the settled-status wait is refused with managed_storage [61.47ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > the human-readable refusal names managed storage and the guide [1.93ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > an unmanaged brain still gets its plan [32.79ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > a READY shadow on a stable epoch gives a READY plan; after the last storage-mode check only the epoch file is read [17.42ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > an epoch that opens during the last storage-mode check refuses evidence_epoch_changed, never READY on the old epoch [17.79ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > managed storage turned on during any read after the first status read refuses managed_storage, never READY [15.25ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > the plan never judges an older status than one it read: a same-epoch privacy divergence it saw is not READY [14.17ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > --resume of a run whose write fence is not up reads the plan again: a plan that is not ready refuses before the run starts, and the record does not move [45.29ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > --resume of a checkpointed run whose write fence is up on only some tables reads the plan again: an OAuth client added on an unfenced table since the stop refuses the resume [87.32ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > --resume refused on a managed brain whose write fence is up on only some tables says those tables refuse writes, never that the brain takes writes [49.18ms]
+(pass) engine swap refuses a brain that uses managed storage (pglite) > --resume of a run that already succeeded is refused with nothing to resume, on an unmanaged brain and on a managed one [3.18ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine swap refuses a brain that uses managed storage (postgres) > a managed brain is refused with managed_storage, before any criterion is read, and nothing is written [6.39ms]
+(pass) engine swap refuses a brain that uses managed storage (postgres) > managed storage turned on during the settled-status wait is refused with managed_storage [23.39ms]
+(pass) engine swap refuses a brain that uses managed storage (postgres) > the human-readable refusal names managed storage and the guide [3.27ms]
+(pass) engine swap refuses a brain that uses managed storage (postgres) > an unmanaged brain still gets its plan [17.26ms]
+(pass) engine swap refuses a brain that uses managed storage (postgres) > a READY shadow on a stable epoch gives a READY plan; after the last storage-mode check only the epoch file is read [16.56ms]
+(pass) engine swap refuses a brain that uses managed storage (postgres) > an epoch that opens during the last storage-mode check refuses evidence_epoch_changed, never READY on the old epoch [16.73ms]
+(pass) engine swap refuses a brain that uses managed storage (postgres) > managed storage turned on during any read after the first status read refuses managed_storage, never READY [15.92ms]
+(pass) engine swap refuses a brain that uses managed storage (postgres) > the plan never judges an older status than one it read: a same-epoch privacy divergence it saw is not READY [15.47ms]
+(pass) engine swap refuses a brain that uses managed storage (postgres) > --resume of a run whose write fence is not up reads the plan again: a plan that is not ready refuses before the run starts, and the record does not move [41.21ms]
+(pass) engine swap refuses a brain that uses managed storage (postgres) > --resume of a checkpointed run whose write fence is up on only some tables reads the plan again: an OAuth client added on an unfenced table since the stop refuses the resume [69.86ms]
+(pass) engine swap refuses a brain that uses managed storage (postgres) > --resume refused on a managed brain whose write fence is up on only some tables says those tables refuse writes, never that the brain takes writes [43.89ms]
+(pass) engine swap refuses a brain that uses managed storage (postgres) > --resume of a run that already succeeded is refused with nothing to resume, on an unmanaged brain and on a managed one [4.68ms]
+
+ 24 pass
+ 0 fail
+ 154 expect() calls
+Ran 24 tests across 1 file. [7.16s]

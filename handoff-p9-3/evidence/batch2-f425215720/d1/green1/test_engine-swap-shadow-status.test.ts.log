@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-shadow-status.test.ts:
+  Setting up brain schema (v350)...
+(pass) the engine swap reads the shadow status document > the swap reads exactly the document `gbrain engine shadow status --json` prints [6.09ms]
+(pass) the engine swap reads the shadow status document > the epoch re-check names the epoch the status document names, and none when no epoch or no shadow [91.42ms]
+(pass) the engine swap reads the shadow status document > no shadow for this brain: NOT READY with reason no_shadow, pointing at `gbrain engine shadow start` [36.01ms]
+(pass) the engine swap reads the shadow status document > a failed fingerprint probe in the shadow files fails criterion 7 [29.51ms]
+(pass) the engine swap reads the shadow status document > extra fields the shadow adds under fingerprints.probe are ignored; criterion 7 still passes [28.12ms]
+(pass) the engine swap reads the shadow status document > the evaluator names no_shadow for a missing document [0.21ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) the production `gbrain engine swap` command > it hands its open brain to the status document: criterion 11 reads the brain's own writer rows [175.10ms]
+(pass) the production `gbrain engine swap` command > a brain whose evidence table is broken leaves the writer fields out: criterion 11 is missing, never pass [132.61ms]
+
+ 8 pass
+ 0 fail
+ 32 expect() calls
+Ran 8 tests across 1 file. [5.81s]

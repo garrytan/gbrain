@@ -1,0 +1,74 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-kill.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) an engine swap killed mid-run > a SIGKILL at planned leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust [10231.73ms]
+  Setting up brain schema (v350)...
+(pass) an engine swap killed mid-run > a SIGKILL at checkpointed leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust [9525.66ms]
+  Setting up brain schema (v350)...
+(pass) an engine swap killed mid-run > a SIGKILL at fenced leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust [9447.68ms]
+  Setting up brain schema (v350)...
+(pass) an engine swap killed mid-run > a SIGKILL at verified leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust [9458.37ms]
+  Setting up brain schema (v350)...
+(pass) an engine swap killed mid-run > a SIGKILL at switched leaves one engine, a fence exactly when recorded and every page once; --resume finishes on Rust [9328.29ms]
+  Setting up brain schema (v350)...
+(pass) an engine swap killed around the Rust store fence > a SIGKILL at store_fenced leaves the store fenced until the probe passed; --resume finishes [9541.76ms]
+  Setting up brain schema (v350)...
+155 |         log = bin.log;
+156 |         resumed = child(['resume-cli', home], { PATH: bin.PATH });
+157 |       } else {
+158 |         resumed = child(['resume', home]);
+159 |       }
+160 |       expect({ status: resumed.status, err: resumed.status === 0 ? '' : resumed.err }).toEqual({ status: 0, err: '' });
+                                                                                             ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "err": "",
+-   "status": 0,
++   "err": 
++ "engine_swap_refused: The swap is refused: a fresh process did not open the Rust engine at the store (it saw postgres).
++ "
++ ,
++   "status": 1,
+  }
+
+- Expected  - 2
++ Received  + 5
+
+      at <anonymous> (/code/garrytan/gbrain-part9/test/engine-swap-kill.serial.test.ts:160:88)
+(fail) an engine swap killed around the Rust store fence > a SIGKILL at config_published leaves the store fenced until the probe passed; --resume finishes through the command [8867.10ms]
+  Setting up brain schema (v350)...
+155 |         log = bin.log;
+156 |         resumed = child(['resume-cli', home], { PATH: bin.PATH });
+157 |       } else {
+158 |         resumed = child(['resume', home]);
+159 |       }
+160 |       expect({ status: resumed.status, err: resumed.status === 0 ? '' : resumed.err }).toEqual({ status: 0, err: '' });
+                                                                                             ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "err": "",
+-   "status": 0,
++   "err": 
++ "engine_swap_refused: The swap is refused: a fresh process did not open the Rust engine at the store (it saw postgres).
++ "
++ ,
++   "status": 1,
+  }
+
+- Expected  - 2
++ Received  + 5
+
+      at <anonymous> (/code/garrytan/gbrain-part9/test/engine-swap-kill.serial.test.ts:160:88)
+(fail) an engine swap killed around the Rust store fence > a SIGKILL at probe_wait leaves the store fenced until the probe passed; --resume finishes through the command [8982.94ms]
+  Setting up brain schema (v350)...
+(pass) an engine swap killed around the Rust store fence > a SIGKILL at store_accepted leaves the store fenced until the probe passed; --resume finishes through the command [9432.61ms]
+  Setting up brain schema (v350)...
+(pass) an engine swap killed around the Rust store fence > a SIGKILL at primary_cutover leaves the store fenced until the probe passed; --resume finishes through the command [9379.19ms]
+
+ 8 pass
+ 2 fail
+ 79 expect() calls
+Ran 10 tests across 1 file. [94.86s]

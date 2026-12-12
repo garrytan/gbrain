@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/recall-facts-calibration-6590.test.ts:
+  Setting up brain schema (v350)...
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) #6590 recall facts_calibration > a question ranked by semantic matching on an unmeasured model carries facts_calibration; one notice per session [417.92ms]
+(pass) #6590 recall facts_calibration > no semantic matching (keyless brain) means no facts_calibration; facts_degraded keeps its closed reason [85.22ms]
+(pass) #6590 recall facts_calibration > a newest-first recall (no question) has no facts_calibration [93.50ms]
+(pass) #6590 recall facts_calibration > the field is declared in the recall response schema and the notice code is registered [0.12ms]
+
+ 4 pass
+ 0 fail
+ 16 expect() calls
+Ran 4 tests across 1 file. [2.89s]

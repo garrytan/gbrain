@@ -1,0 +1,68 @@
+bun test v1.4.5 (a7733435c)
+
+test/test-sprawl-ratchet-registry.test.ts:
+(pass) test sprawl ratchet (GST-5529) > no two test files under test/ have identical normalized source [468.45ms]
+(pass) test sprawl ratchet (GST-5529) > no standalone purely-static migration-*.test.ts / migrations-*.test.ts metadata stubs [3.28ms]
+(pass) test sprawl ratchet (GST-5529) > KNOBS_HASH_VERSION exact-value pins live only in test/search-mode.test.ts [404.72ms]
+(pass) test sprawl ratchet (GST-5529) > static-migration classifier rejects a synthetic static stub and allows behavioral tests [0.20ms]
+
+test/engine-gateway.test.ts:
+(pass) engine_scope_missing > an engine without settings.ai refuses embed, chat and rerank; no process key or process gateway is used and nothing is sent [1161.82ms]
+(pass) engine_scope_missing > a provider the settings do not name refuses while the named one answers [904.58ms]
+(pass) engine_scope_missing > a disconnected engine drops its gateway: its next call refuses [911.62ms]
+(pass) two engines in one process > each call reaches its own engine's provider, key, base URL and model; the same query is never served across engines [1831.41ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) two engines in one process > an operation handler runs in its engine's scope: query embeds with that engine's key, no scope entered by the host [3167.34ms]
+(pass) settings.ai validation > each malformed ai setting refuses engine_settings_invalid, names the setting and never echoes the key [0.98ms]
+(pass) process base URLs never reach an engine > an engine that names a provider without baseUrl calls that provider's default endpoint [925.54ms]
+(pass) process base URLs never reach an engine > a directly built Anthropic client takes only the engine's key and endpoint, and refuses without its provider [2601.39ms]
+(pass) keys stay scrubbed past disconnect and in shared slots > two providers that read one key slot open when given the same key [906.93ms]
+  Setting up brain schema (v350)...
+[gbrain] Error [embedding_auth_failed]: The OpenAI embedding provider rejected its key (HTTP 401); no API key is set in this process (OPENAI_API_KEY or openai_api_key), so it authenticated another way (an injected gateway environment or a token such as Azure Entra).
+Fix: Run `gbrain config set openai_api_key <valid key>`, restart that process, then run `gbrain embed --stale`.
+Docs: docs/guides/write-refusals.md#embedding_auth_failed
+(pass) keys stay scrubbed past disconnect and in shared slots > a call still in flight when its engine disconnects (1 times) scrubs that engine's key from its error [1379.23ms]
+  Setting up brain schema (v350)...
+(pass) keys stay scrubbed past disconnect and in shared slots > a call still in flight when its engine disconnects (2 times) scrubs that engine's key from its error [1360.41ms]
+(pass) availability follows the engine's providers > a keyless provider the engine does not name reads as unavailable [876.82ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) chat usage and unscoped calls > chat usage lands in the in-scope engine's database, and a local-scope call never books to an embedded engine [4491.34ms]
+(pass) chat usage and unscoped calls > a process holding an embedded engine refuses an unscoped AI call engine_scope_required, also with a process gateway; a local scope uses it [897.67ms]
+(pass) facts queue > a queued facts job runs in the scope it was enqueued from, whichever engine started the pump [1808.46ms]
+(pass) search reranking on an engine > search uses the engine's settings.ai.models.reranker unless the brain or the call names one [897.37ms]
+(pass) search reranking on an engine > a reranker provider the engine was not given is a quiet no_key skip, not a provider failure [893.88ms]
+  Setting up brain schema (v350)...
+(pass) the subagent handler's Anthropic client > a provider error that echoes the engine's key leaves the handler scrubbed [1371.16ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) the subagent handler's Anthropic client > is built for the handler's engine, whatever scope built the handler, and only when a job calls it [2751.91ms]
+  Setting up brain schema (v350)...
+(pass) the persistence consumer stays in its engine's scope > a wake from outside every scope still ticks for the consumer's engine [1516.03ms]
+  Setting up brain schema (v350)...
+(pass) the gateway follows engineKey > a page transaction, a forwarding proxy and a recovered degraded engine share their engine's gateway [1379.36ms]
+(pass) an engine that openEngine did not open > keeps the process gateway byte for byte, in its own scope and with embedded engines open [903.07ms]
+(pass) keys stay out of errors, logs, doctor output and read-back > a canary key never appears anywhere the engine reports [5020.06ms]
+
+test/scripts/serial-files.test.ts:
+warning: weights missing at /var/tmp/p9/wt-d2/.context/shard-weights/serial-weights.json; using uniform fallback weights
+(pass) run-serial-tests.sh contract > discovers every *.serial.test.ts file [97.17ms]
+(pass) run-serial-tests.sh contract > passes --max-concurrency=1 to bun test [0.14ms]
+warning: weights missing at /var/tmp/p9/wt-d2/.context/shard-weights/serial-weights.json; using uniform fallback weights
+(pass) run-serial-tests.sh contract > disjoint from run-unit-shard.sh (a file is never in both passes) [164.24ms]
+warning: weights missing at /var/tmp/p9/wt-d2/.context/shard-weights/serial-weights.json; using uniform fallback weights
+(pass) EXCLUSIVE_FILES (pooled-runner opt-out) guards > every exclusive entry exists on disk and is discovered by the runner [59.72ms]
+(pass) EXCLUSIVE_FILES (pooled-runner opt-out) guards > the exclusive list does not silently grow (quarantine-growth guard) [0.09ms]
+(pass) EXCLUSIVE_FILES (pooled-runner opt-out) guards > a missing exit sentinel is a failure, never a silent pass [0.06ms]
+(pass) scripts/serial-files.tsv (serial lane manifest) > lists exactly the serial files on disk, each with a class and a real reason [14.34ms]
+(pass) scripts/serial-files.tsv (serial lane manifest) > a complete manifest passes [0.20ms]
+(pass) scripts/serial-files.tsv (serial lane manifest) > an unlisted serial file fails with the isolation check and the row to add [0.10ms]
+(pass) scripts/serial-files.tsv (serial lane manifest) > a listed file that no longer exists fails with the row to delete [0.04ms]
+(pass) scripts/serial-files.tsv (serial lane manifest) > boilerplate, empty and wrong-evidence rows fail [0.12ms]
+
+ 38 pass
+ 0 fail
+ 649 expect() calls
+Ran 38 tests across 3 files. [39.79s]

@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-pg-fence.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a swap run on a Postgres primary > the database under test sorts text in an ICU locale, not byte order [0.75ms]
+(pass) a swap run on a Postgres primary > the final digest walks keys in byte order on an ICU database [37.58ms]
+(pass) a swap run on a Postgres primary > the fence refuses every other session; only the run writes; cutover keeps the fence [54.41ms]
+(pass) a swap run on a Postgres primary > a resumed run repairs a fence trigger that went missing, and keeps the run row [18.72ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the fingerprint guard on a Postgres primary > a clean probe passes and is recorded [697.38ms]
+(pass) the fingerprint guard on a Postgres primary > a stored fact with a differing code point stops the swap with fingerprint_semantics_differ [682.39ms]
+(pass) the fingerprint guard on a Postgres primary > an affected fact stops the swap even when the record says pass [683.42ms]
+(pass) the fingerprint guard on a Postgres primary > a probe error stops the swap; it never reads as a pass [683.24ms]
+(pass) the fingerprint guard on a Postgres primary > a primary without the fingerprint functions stops the swap instead of passing unchecked [4.38ms]
+
+ 9 pass
+ 0 fail
+ 26 expect() calls
+Ran 9 tests across 1 file. [13.55s]

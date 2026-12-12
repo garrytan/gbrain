@@ -1,0 +1,24 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p9/wt-b2/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 40.10s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a0b9d3dc90d7fbdc/out/gbrain_store-a0b9d3dc90d7fbdc)
+
+running 1 test
+test page_ops::tests::the_purge_with_only_ids_takes_only_those_pages ... FAILED
+
+failures:
+
+---- page_ops::tests::the_purge_with_only_ids_takes_only_those_pages stdout ----
+
+thread 'page_ops::tests::the_purge_with_only_ids_takes_only_those_pages' (399298) panicked at crates/gbrain-store/src/page_ops.rs:1980:9:
+assertion `left == right` failed
+  left: ["notes/a", "notes/b", "notes/c"]
+ right: []
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    page_ops::tests::the_purge_with_only_ids_takes_only_those_pages
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1798 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

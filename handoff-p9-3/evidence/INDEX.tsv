@@ -756,3 +756,155 @@ sweep-merge3-pinned-pg16/test_rust-owner-ipc-orphans.test.ts.log	21	0
 rawsql-30ff4ddb98-cb7f780e47-8385caadf2/raw-sql-at-30ff4ddb98.log	5	1	engine parity: raw_sql (Postgres read routes) > no write member runs on a read route, and every read route refuses a write statement [73.44ms]
 rawsql-30ff4ddb98-cb7f780e47-8385caadf2/raw-sql-at-8385caadf2.log	6	0	
 rawsql-30ff4ddb98-cb7f780e47-8385caadf2/raw-sql-at-cb7f780e47.log	6	0	
+batch2-f425215720/b2-412-424/412-green.log	52	0	
+batch2-f425215720/b2-412-424/412-mark.log	10	0	
+batch2-f425215720/b2-412-424/412-red.log	12	2	a client of the owner, for a remote caller > the calibration profile read is a remote read: a remote caller is sent it and gets the owner answer [1.05ms]
+batch2-f425215720/b2-412-424/412-revertred.log	12	2	a client of the owner, for a remote caller > the calibration profile read is a remote read: a remote caller is sent it and gets the owner answer [1.10ms]
+batch2-f425215720/b2-412-424/424-build.log			
+batch2-f425215720/b2-412-424/424-green.log	56	0	
+batch2-f425215720/b2-412-424/424-red.log	27	1	engine parity: pages > purgeDeletedPages with onlyIds purges only those tombstones, and an empty list purges none [164.17ms]
+batch2-f425215720/b2-412-424/424-revertred-rust.log	0	1	
+batch2-f425215720/b2-412-424/424-revertred-ts.log	27	1	engine parity: pages > purgeDeletedPages with onlyIds purges only those tombstones, and an empty list purges none [164.90ms]
+batch2-f425215720/b2-412-424/424-rust-green.log	20	0	
+batch2-f425215720/b2-412-424/424-rust-red.log	0	1	
+batch2-f425215720/b2-412-424/tc.log			
+batch2-f425215720/b2f-final/gates/function-size.log			
+batch2-f425215720/b2f-final/gates/master-preserved.log			
+batch2-f425215720/b2f-final/gates/module-size.log			
+batch2-f425215720/b2f-final/gates/postgres-lanes.log			
+batch2-f425215720/b2f-final/gates/raw-sql-ratchet.log			
+batch2-f425215720/b2f-final/gates/regen-all.log			
+batch2-f425215720/b2f-final/gates/rust-ci-evidence.log	12	0	
+batch2-f425215720/b2f-final/gates/store-boundary-tests.log	281	0	
+batch2-f425215720/b2f-final/gates/store-boundary.log			
+batch2-f425215720/b2f-final/gates/typecheck.log			
+batch2-f425215720/b2f-final/gates/verify.log			
+batch2-f425215720/b2f-final/sweep0/test_calibration-cli.test.ts.log	23	0	
+batch2-f425215720/b2f-final/sweep0/test_calibration-profile.test.ts.log	24	0	
+batch2-f425215720/b2f-final/sweep0/test_concept-rebuild-holds-unmanaged-9653.test.ts.log	6	0	
+batch2-f425215720/b2f-final/sweep0/test_concept-rebuild-races-9653.test.ts.log	20	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-gateway.test.ts.log	23	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-parity_calibration-profiles-direct.test.ts.log	4	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-parity_coverage.test.ts.log	11	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-parity_links.test.ts.log	27	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-parity_raw-sql.test.ts.log	5	1	engine parity: raw_sql (Postgres read routes) > no write member runs on a read route, and every read route refuses a write statement [73.64ms]
+batch2-f425215720/b2f-final/sweep0/test_engine-surface-coverage.test.ts.log	22	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-swap-collation-report.test.ts.log	9	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-swap-failback-sequence.test.ts.log	14	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-swap-kill.serial.test.ts.log	8	2	an engine swap killed around the Rust store fence > a SIGKILL at config_published leaves the store fenced until the probe passed; --resume finishes through the command [9744.55ms]
+batch2-f425215720/b2f-final/sweep0/test_engine-swap-pg-fence.test.ts.log	9	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-swap-pg-source.test.ts.log	9	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-swap-policy-freeze.test.ts.log	5	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-swap-record-write.test.ts.log	6	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-swap-refusals-s5b.test.ts.log	19	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-swap-run.serial.test.ts.log	40	0	
+batch2-f425215720/b2f-final/sweep0/test_engine-swap-shadow-status.test.ts.log	8	0	
+batch2-f425215720/b2f-final/sweep0/test_export-surface-golden.test.ts.log	4	0	
+batch2-f425215720/b2f-final/sweep0/test_page-row-deleters-guard-6712.test.ts.log	2	0	
+batch2-f425215720/b2f-final/sweep0/test_postgres-rls-scope-inventory.test.ts.log	1	0	
+batch2-f425215720/b2f-final/sweep0/test_remediation-command-resolution.test.ts.log	4	1	#3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves [1.26ms]
+batch2-f425215720/b2f-final/sweep0/test_rust-owner-ipc-codec.test.ts.log	16	0	
+batch2-f425215720/b2f-final/sweep0/test_rust-owner-ipc-facts-remote.test.ts.log	3	0	
+batch2-f425215720/b2f-final/sweep0/test_rust-owner-ipc-limits.test.ts.log	14	0	
+batch2-f425215720/b2f-final/sweep0/test_rust-owner-ipc-peer.test.ts.log	10	0	
+batch2-f425215720/b2f-final/sweep0/test_rust-owner-ipc-remote-scope.test.ts.log	6	0	
+batch2-f425215720/b2f-final/sweep0/test_rust-owner-ipc.test.ts.log	50	0	
+batch2-f425215720/b2f-final/sweep0/test_test-sprawl-ratchet-registry.test.ts.log	4	0	
+batch2-f425215720/b2f-final/sweep0/test_trust-owner-ipc.test.ts.log	6	0	
+batch2-f425215720/b2f-final/sweep1/test_calibration-owner-holder.test.ts.log	14	0	
+batch2-f425215720/b2f-final/sweep1/test_concept-rebuild-holds-managed-9653.test.ts.log	6	0	
+batch2-f425215720/b2f-final/sweep1/test_concept-rebuild-purge-9653.test.ts.log	16	0	
+batch2-f425215720/b2f-final/sweep1/test_doctor-calibration-checks.test.ts.log	15	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-landing-members.test.ts.log	69	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-parity_calibration-profiles.test.ts.log	3	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-parity_hard-delete-holds.test.ts.log	3	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-parity_pages.test.ts.log	28	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-sql-sql-text.test.ts.log	15	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-swap-cli.test.ts.log	63	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-swap-failback-cli.test.ts.log	5	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-swap-failback.test.ts.log	38	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-swap-managed-storage.test.ts.log	24	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-swap-pg-partition.test.ts.log	3	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-swap-policy-dec3.test.ts.log	6	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-swap-readiness.test.ts.log	111	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-swap-refresh-drain.test.ts.log	28	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-swap-run-postgres.serial.test.ts.log	2	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-swap-seed-block.test.ts.log	8	0	
+batch2-f425215720/b2f-final/sweep1/test_engine-swap-store-fence-owner.test.ts.log	5	0	
+batch2-f425215720/b2f-final/sweep1/test_google-status-linked-sources-refusal.serial.test.ts.log	1	0	
+batch2-f425215720/b2f-final/sweep1/test_part5-rule409-surface-absence.test.ts.log	2	0	
+batch2-f425215720/b2f-final/sweep1/test_recall-facts-calibration-6590.test.ts.log	4	0	
+batch2-f425215720/b2f-final/sweep1/test_remote-read-floor.test.ts.log	1	1	the remote read floor > every plain fragment call outside private-visibility.ts is a listed write-side, maintenance or classification site [190.75ms]
+batch2-f425215720/b2f-final/sweep1/test_rust-owner-ipc-confirming-reads.test.ts.log	17	0	
+batch2-f425215720/b2f-final/sweep1/test_rust-owner-ipc-frames.test.ts.log	21	0	
+batch2-f425215720/b2f-final/sweep1/test_rust-owner-ipc-orphans.test.ts.log	21	0	
+batch2-f425215720/b2f-final/sweep1/test_rust-owner-ipc-remote-mark-tools.test.ts.log	10	0	
+batch2-f425215720/b2f-final/sweep1/test_rust-owner-ipc-remote.test.ts.log	14	0	
+batch2-f425215720/b2f-final/sweep1/test_scripts_serial-files.test.ts.log	11	0	
+batch2-f425215720/b2f-final/sweep1/test_think-with-calibration.test.ts.log	11	0	
+batch2-f425215720/d1/base2f/test_engine-swap-kill.serial.test.ts.log	8	2	an engine swap killed around the Rust store fence > a SIGKILL at config_published leaves the store fenced until the probe passed; --resume finishes through the command [8867.10ms]
+batch2-f425215720/d1/base2f/test_remote-read-floor.test.ts.log	1	1	the remote read floor > every plain fragment call outside private-visibility.ts is a listed write-side, maintenance or classification site [190.79ms]
+batch2-f425215720/d1/build.log			
+batch2-f425215720/d1/clippy.log			
+batch2-f425215720/d1/cov.log			
+batch2-f425215720/d1/gates2/function-size.log			
+batch2-f425215720/d1/gates2/master-preserved.log			
+batch2-f425215720/d1/gates2/module-size.log			
+batch2-f425215720/d1/gates2/postgres-lanes.log			
+batch2-f425215720/d1/gates2/raw-sql-ratchet.log			
+batch2-f425215720/d1/gates2/regen-all.log			
+batch2-f425215720/d1/gates2/rust-ci-evidence.log	12	0	
+batch2-f425215720/d1/gates2/store-boundary-tests.log	281	0	
+batch2-f425215720/d1/gates2/store-boundary.log			
+batch2-f425215720/d1/gates2/typecheck.log			
+batch2-f425215720/d1/gates2/verify.log			
+batch2-f425215720/d1/goldens.log	20	0	
+batch2-f425215720/d1/green-failback.log	2	0	
+batch2-f425215720/d1/green1/test_engine-landing-members.test.ts.log	69	0	
+batch2-f425215720/d1/green1/test_engine-parity_links.test.ts.log	27	0	
+batch2-f425215720/d1/green1/test_engine-sql-sql-text.test.ts.log	15	0	
+batch2-f425215720/d1/green1/test_engine-surface-coverage.test.ts.log	22	0	
+batch2-f425215720/d1/green1/test_engine-swap-cli.test.ts.log	63	0	
+batch2-f425215720/d1/green1/test_engine-swap-collation-report.test.ts.log	9	0	
+batch2-f425215720/d1/green1/test_engine-swap-failback-cli.test.ts.log	5	0	
+batch2-f425215720/d1/green1/test_engine-swap-failback-sequence.test.ts.log	14	0	
+batch2-f425215720/d1/green1/test_engine-swap-failback.test.ts.log	38	0	
+batch2-f425215720/d1/green1/test_engine-swap-kill.serial.test.ts.log	8	2	an engine swap killed around the Rust store fence > a SIGKILL at config_published leaves the store fenced until the probe passed; --resume finishes through the command [9030.82ms]
+batch2-f425215720/d1/green1/test_engine-swap-managed-storage.test.ts.log	24	0	
+batch2-f425215720/d1/green1/test_engine-swap-pg-fence.test.ts.log	9	0	
+batch2-f425215720/d1/green1/test_engine-swap-pg-partition.test.ts.log	3	0	
+batch2-f425215720/d1/green1/test_engine-swap-pg-source.test.ts.log	9	0	
+batch2-f425215720/d1/green1/test_engine-swap-policy-dec3.test.ts.log	6	0	
+batch2-f425215720/d1/green1/test_engine-swap-policy-freeze.test.ts.log	5	0	
+batch2-f425215720/d1/green1/test_engine-swap-readiness.test.ts.log	111	0	
+batch2-f425215720/d1/green1/test_engine-swap-record-write.test.ts.log	6	0	
+batch2-f425215720/d1/green1/test_engine-swap-refresh-drain.test.ts.log	28	0	
+batch2-f425215720/d1/green1/test_engine-swap-refusals-s5b.test.ts.log	19	0	
+batch2-f425215720/d1/green1/test_engine-swap-run-postgres.serial.test.ts.log	2	0	
+batch2-f425215720/d1/green1/test_engine-swap-run.serial.test.ts.log	40	0	
+batch2-f425215720/d1/green1/test_engine-swap-seed-block.test.ts.log	8	0	
+batch2-f425215720/d1/green1/test_engine-swap-shadow-status.test.ts.log	8	0	
+batch2-f425215720/d1/green1/test_engine-swap-store-fence-owner.test.ts.log	5	0	
+batch2-f425215720/d1/green1/test_export-surface-golden.test.ts.log	4	0	
+batch2-f425215720/d1/green1/test_part5-rule409-surface-absence.test.ts.log	1	1	Rule409 historical additions exactly match the implemented C1a and Part 6 allow-lists [66.91ms]
+batch2-f425215720/d1/green1/test_postgres-rls-scope-inventory.test.ts.log	1	0	
+batch2-f425215720/d1/green1/test_remote-read-floor.test.ts.log	1	1	the remote read floor > every plain fragment call outside private-visibility.ts is a listed write-side, maintenance or classification site [174.45ms]
+batch2-f425215720/d1/napi.log	36	0	
+batch2-f425215720/d1/red-failback.log	0	2	engine swap run on PGLite > a link from a live page to a page soft-deleted on the Rust engine survives failback: restoring the target on the old primary brings the link back [8291.05ms]
+batch2-f425215720/d1/red-parity.log	26	1	engine parity: relational fan-out > listPageLinksForFailback returns every link row of one page, soft-deleted targets, origins and from page included [91.51ms]
+batch2-f425215720/d1/regen.log			
+batch2-f425215720/d1/revert-red-failback.log	0	2	engine swap run on PGLite > a link from a live page to a page soft-deleted on the Rust engine survives failback: restoring the target on the old primary brings the link back [8205.08ms]
+batch2-f425215720/d1/revert-red-rust-parity.log	26	1	engine parity: relational fan-out > listPageLinksForFailback returns every link row of one page, soft-deleted targets, origins and from page included [211.55ms]
+batch2-f425215720/d1/rrf-0184bc7b9d.log	1	1	the remote read floor > every plain fragment call outside private-visibility.ts is a listed write-side, maintenance or classification site [179.80ms]
+batch2-f425215720/d1/rrf-30ff4ddb98.log	1	1	the remote read floor > every plain fragment call outside private-visibility.ts is a listed write-side, maintenance or classification site [181.39ms]
+batch2-f425215720/d1/rrf-cb7f780e47.log	1	1	the remote read floor > every plain fragment call outside private-visibility.ts is a listed write-side, maintenance or classification site [181.15ms]
+batch2-f425215720/d1/sb.log	281	0	
+batch2-f425215720/d1/store-links.log	17	0	
+batch2-f425215720/d1/tc.log			
+batch2-f425215720/d2/d2-page-row-deleters-guard-6712.log	1	1	no page-row deleter outside the reviewed callers [321.88ms]
+batch2-f425215720/d2/d2-remediation-command-resolution.log	3	2	#3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves [1.34ms]
+batch2-f425215720/d2/d2-test-sprawl-ratchet-registry.log	3	1	test sprawl ratchet (GST-5529) > no two test files under test/ have identical normalized source [468.39ms]
+batch2-f425215720/d2/gateway-isolation.log			
+batch2-f425215720/d2/green-gateway.log	38	0	
+batch2-f425215720/d2/green-remediation.log	4	1	#3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves [1.29ms]
+batch2-f425215720/d2/red-serial-files.log	10	1	scripts/serial-files.tsv (serial lane manifest) > lists exactly the serial files on disk, each with a class and a real reason [15.14ms]

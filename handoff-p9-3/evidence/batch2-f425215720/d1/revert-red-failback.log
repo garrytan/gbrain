@@ -1,0 +1,49 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+604 |     const back = await inHome(w, () => runFailback(failback, plan.plan_hash));
+605 |     expect(back.failback!.state).toBe('succeeded');
+606 |     expect((await verifyFailback(rust, w.primary)).mismatches).toEqual([]);
+607 |     expect(await w.primary.getPage('notes/target-example', { sourceId: 'default' })).toBeNull();
+608 |     expect(await w.primary.restorePage('notes/target-example', { sourceId: 'default' })).toBe(true);
+609 |     expect(await linkKeys(w.primary, 'notes/hub-example')).toEqual(['notes/target-example:cites:hub to target']);
+                                                                 ^
+error: expect(received).toEqual(expected)
+
+- [
+-   "notes/target-example:cites:hub to target",
+- ]
++ []
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-d1/test/engine-swap-run.serial.test.ts:609:60)
+(fail) engine swap run on PGLite > a link from a live page to a page soft-deleted on the Rust engine survives failback: restoring the target on the old primary brings the link back [8205.08ms]
+  Setting up brain schema (v350)...
+627 |     const plan = await inHome(w, () => planFailback(failback));
+628 |     const back = await inHome(w, () => runFailback(failback, plan.plan_hash));
+629 |     expect(back.failback!.state).toBe('succeeded');
+630 |     expect((await verifyFailback(rust, w.primary)).mismatches).toEqual([]);
+631 |     expect(await w.primary.restorePage('notes/source-example', { sourceId: 'default' })).toBe(true);
+632 |     expect(await linkKeys(w.primary, 'notes/source-example')).toEqual(['notes/new-target-example:cites:new link']);
+                                                                    ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "notes/new-target-example:cites:new link",
++   "notes/old-target-example:cites:old link",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p9/wt-d1/test/engine-swap-run.serial.test.ts:632:63)
+(fail) engine swap run on PGLite > a page whose links changed on the Rust engine before it was soft-deleted there carries the Rust links to the old primary [10350.12ms]
+
+ 0 pass
+ 38 filtered out
+ 2 fail
+ 11 expect() calls
+Ran 2 tests across 1 file. [19.02s]

@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/calibration-profile.test.ts:
+(pass) parsePatternStatementsOutput > splits newline-separated statements [0.42ms]
+(pass) parsePatternStatementsOutput > strips numbered list markers if the LLM emits them [0.08ms]
+(pass) parsePatternStatementsOutput > caps at 4 statements [0.06ms]
+(pass) parsePatternStatementsOutput > drops empty lines and excessively long lines [0.05ms]
+(pass) parsePatternStatementsOutput > returns [] on empty input [0.05ms]
+(pass) parseBiasTagsOutput > parses clean kebab-case tags [0.15ms]
+(pass) parseBiasTagsOutput > strips markdown fence [0.04ms]
+(pass) parseBiasTagsOutput > lowercases input + drops non-kebab-case [0.04ms]
+(pass) parseBiasTagsOutput > caps at 4 tags [0.07ms]
+(pass) parseBiasTagsOutput > returns [] on malformed input [0.02ms]
+(pass) pickFallbackSlots > over-confident direction when brier > 0.25 [0.05ms]
+(pass) pickFallbackSlots > mostly-right direction when brier <= 0.25 [0.03ms]
+(pass) pickFallbackSlots > zero resolved → "overall" domain, 0/0 [0.03ms]
+(pass) runPhaseCalibrationProfile — phase integration > cold-brain skip: <5 resolved → no row written, status=ok [2.30ms]
+(pass) runPhaseCalibrationProfile — phase integration > happy path: row written with passed voice gate [9.18ms]
+(pass) runPhaseCalibrationProfile — phase integration > default model is a provider-prefixed id, persisted to model_id (#2451) [0.48ms]
+(pass) runPhaseCalibrationProfile — phase integration > calibration + voice-gate tier defaults are provider-prefixed (#2451) [0.08ms]
+(pass) runPhaseCalibrationProfile — phase integration > voice gate rejects both attempts → template fallback written, voice_gate_passed=false [1.60ms]
+(pass) runPhaseCalibrationProfile — phase integration > grade_completion is plumbed through to the row [0.40ms]
+(pass) runPhaseCalibrationProfile — phase integration > bias_tags_generator failure logs warning + phase continues [0.32ms]
+(pass) runPhaseCalibrationProfile — phase integration > source_id from ctx scope reaches the INSERT params [0.37ms]
+(pass) runPhaseCalibrationProfile — phase integration > cold-brain summary uses resolved owner holder self when user_holder unset [0.19ms]
+(pass) runPhaseCalibrationProfile — phase integration > configured user_holder overrides the default in the cold-brain summary [0.63ms]
+(pass) generator model follows the gateway chat model > configured chat_model drives the generator hint and the persisted model_id [0.61ms]
+
+ 24 pass
+ 0 fail
+ 57 expect() calls
+Ran 24 tests across 1 file. [467.00ms]

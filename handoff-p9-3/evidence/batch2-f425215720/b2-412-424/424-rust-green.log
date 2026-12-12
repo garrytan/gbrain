@@ -1,0 +1,28 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p9/wt-b2/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 54.00s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a0b9d3dc90d7fbdc/out/gbrain_store-a0b9d3dc90d7fbdc)
+
+running 20 tests
+test page_ops::tests::json_text_is_the_jsonb_text_form ... ok
+test page_ops::tests::like_matches_postgres_patterns ... ok
+test page_ops::tests::a_hold_window_is_open_only_while_deleted_at_is_after_its_start ... ok
+test page_ops::relational::tests::readable_entity_pages_match_and_admit_in_one_snapshot ... ok
+test page_ops::relational::tests::readable_entity_pages_in_a_transaction_read_its_own_writes ... ok
+test page_ops::tests::slug_prefix_takes_two_segments ... ok
+test page_ops::retrievals::tests::records_known_pages_once_per_window ... ok
+test page_ops::tests::a_snapshot_batch_sends_a_segmented_body_as_null_and_counts_it_as_no_bytes ... ok
+test page_ops::tests::a_live_atom_with_the_same_hash_does_not_replace_a_retirement ... ok
+test page_ops::retrievals::tests::a_hard_delete_drops_the_record ... ok
+test page_ops::tests::revert_refuses_a_segmented_page_and_writes_nothing ... ok
+test page_ops::tests::revert_refuses_a_segmented_version_of_an_inline_page ... ok
+test page_ops::tests::revert_without_a_source_checks_only_the_pages_that_own_the_version ... ok
+test page_ops::tests::the_samplers_name_the_first_embedded_chunk ... ok
+test page_ops::tests::the_purge_keeps_a_restorable_atom_for_30_days_past_a_short_restore_window ... ok
+test page_ops::tests::the_purge_with_only_ids_takes_only_those_pages ... ok
+test page_ops::tests::the_samplers_leave_segmented_pages_out ... ok
+test page_ops::tests::the_purge_keeps_a_derived_retirement_for_the_restore_window ... ok
+test page_ops::tests::the_restore_window_reads_generations_restore_days_with_the_pglite_fallback ... ok
+test page_ops::tests::the_purge_releases_an_atom_that_cannot_be_restored ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 1779 filtered out; finished in 0.13s
+

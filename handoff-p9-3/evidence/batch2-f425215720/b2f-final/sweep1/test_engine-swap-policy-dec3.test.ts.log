@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-policy-dec3.test.ts:
+(pass) the opt-in short shadow: 2 days for every opt-in brain until the end of Dec 13 PST > the shipped override is the B1 ruling: 2 days for every opt-in brain until the end of Dec 13 PST [0.34ms]
+(pass) the opt-in short shadow: 2 days for every opt-in brain until the end of Dec 13 PST > a brain that is not the owner's gets 2 days too, and so does a brain with no persistence identity [1.71ms]
+(pass) the opt-in short shadow: 2 days for every opt-in brain until the end of Dec 13 PST > the override ends at the end of Dec 13 PST: 14 days stand from that instant on [0.32ms]
+(pass) the opt-in short shadow: 2 days for every opt-in brain until the end of Dec 13 PST > every other criterion still gates: a 3-day epoch with a lagging follower fails criterion 1 [0.40ms]
+(pass) shadow days count only on the exact Rust build > a new Rust build opens a new epoch, and criterion 1 counts its days from the new start, override or not [1.04ms]
+(pass) shadow days count only on the exact Rust build > renaming or re-dating the override leaves the evidence epoch input unchanged, so no running shadow restarts [0.06ms]
+
+ 6 pass
+ 0 fail
+ 29 expect() calls
+Ran 6 tests across 1 file. [231.00ms]

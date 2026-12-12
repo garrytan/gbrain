@@ -1,0 +1,77 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-remote.test.ts:
+(pass) a client of the owner, for a remote caller > every member of the remote read list is a forwarded member, and no write is on it [0.58ms]
+(pass) a client of the owner, for a remote caller > Part 6 remote reads cross the owner socket, while a diagnostic read is refused before it reaches the owner [3.11ms]
+(pass) a client of the owner, for a remote caller > writes, transaction-opening reads, and managed store factories are refused with engine_capability_missing and the owner never runs them [0.56ms]
+(pass) a client of the owner, for a remote caller > a local caller is refused the chronicle store factory too, since its statements run on the engine that made it [0.17ms]
+(pass) a client of the owner, for a remote caller > the local writer list is a local-only read: a local caller is sent it, a remote caller is refused it [0.56ms]
+(pass) a client of the owner, for a remote caller > the calibration profile read is a remote read: a remote caller is sent it and gets the owner answer [0.39ms]
+(pass) a client of the owner, for a remote caller > a read is sent and answered [0.37ms]
+(pass) a client of the owner, for a remote caller > readSourcesNotReadable is a remote read, while writes remain refused [0.39ms]
+(pass) a client of the owner, for a remote caller > a job whose submission authority is not the application is a remote caller too [0.40ms]
+(pass) a client of the owner, for a remote caller > a whole operation from a remote caller is refused; a local one is sent [0.60ms]
+(pass) a client of the owner, for a remote verified writer with no other remote marker > a remote verified writer alone refuses a write and a whole operation, and a cli writer sends both [1.67ms]
+(pass) a client of the owner, for a local caller > a write is sent as before, outside any scope and inside a local one [0.62ms]
+(pass) a real Rust owner and client > a remote client transports every permitted Part 6 read through a live owner store [71.00ms]
+  Setting up brain schema (v350)...
+(pass) the MCP dispatch marks its handler remote or local > engine members a remote get_page calls see a remote caller, and a local one does not [109.23ms]
+
+test/engine-parity/pages.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: pages > putPage then getPage round-trips the page [143.31ms]
+(pass) engine parity: pages > putPage on an existing slug updates in place [131.08ms]
+(pass) engine parity: pages > softDeletePage hides a page; restorePage brings it back [135.45ms]
+(pass) engine parity: pages > deletePage removes the page for good [118.75ms]
+(pass) engine parity: pages > listPages filters by type, tag, prefix and limit [147.38ms]
+(pass) engine parity: pages > resolveSlugs matches exact and partial slugs [117.61ms]
+(pass) engine parity: pages > addTag, getTags and removeTag keep a set per page [145.75ms]
+(pass) engine parity: pages > pages are scoped per source [112.05ms]
+(pass) engine parity: pages > readPageSnapshot and readPageSnapshotsBatch return page, tags and a revision [139.34ms]
+(pass) engine parity: pages > putPage refuses a stale expectedRevision [103.76ms]
+(pass) engine parity: pages > putPage records source_path and refuses a second live page of the same file [147.01ms]
+(pass) engine parity: pages > lockPageKeys holds keys inside a transaction [102.40ms]
+(pass) engine parity: pages > findDuplicatePage(s) match by content hash or frontmatter id, never the page itself [101.22ms]
+(pass) engine parity: pages > deletePages and softDeletePages report only real transitions [172.32ms]
+(pass) engine parity: pages > purgeDeletedPages only purges tombstones past the cutoff [169.87ms]
+(pass) engine parity: pages > purgeDeletedPages refuses an age that is NaN, negative or not finite, and deletes nothing [117.30ms]
+(pass) engine parity: pages > purgeDeletedPages with onlyIds purges only those tombstones, and an empty list purges none [232.46ms]
+(pass) engine parity: pages > purgeDeletedPages keeps retired pages inside their hold windows [269.73ms]
+(pass) engine parity: pages > purgeDeletedPages skips excludeIds and treats an empty list as no filter [197.34ms]
+(pass) engine parity: pages > resolveSlugsByPaths maps stored source paths to slugs [108.74ms]
+(pass) engine parity: pages > findPages matches name, prefix and glob patterns [130.44ms]
+(pass) engine parity: pages > countPagesBy counts live pages per source and type [117.36ms]
+(pass) engine parity: pages > listAllPageRefs lists every (source, slug) pair in order [108.24ms]
+(pass) engine parity: pages > listAllSources and updateSourceConfig merge config [82.34ms]
+(pass) engine parity: pages > same slug in two sources stays separate [108.82ms]
+(pass) engine parity: pages > listPrefixSampledPages and listCorpusSample sample live pages [112.58ms]
+(pass) engine parity: pages > listEntityKeyRows: live, unretired pages of the types, only the named keys, keyset-paged [121.94ms]
+(pass) engine parity: pages > listIdentityDecisions / applyIdentityDecisions: decisions by (source, slug), confirmed members linked, missing pages pending [135.37ms]
+[pglite arm] test/engine-parity/pages.test.ts: 28 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/pages.test.ts: 25 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/hard-delete-holds.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: a hard delete drops the page's write-gate holds > deletePages drops the deleted slug's holds and their receipts, in its source only [196.92ms]
+(pass) engine parity: a hard delete drops the page's write-gate holds > purgeDeletedPages drops the holds last seen up to the soft delete and keeps one that arrived after it [270.39ms]
+(pass) engine parity: a hard delete drops the page's write-gate holds > the single deletePage leaves the page's holds and their receipts in place [132.35ms]
+[pglite arm] test/engine-parity/hard-delete-holds.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/hard-delete-holds.test.ts: 0 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [1086.74ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [558.79ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [33.56ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [28.87ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [22.56ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [21.09ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [27.77ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [348.29ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [6.38ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.14ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.10ms]
+
+ 56 pass
+ 0 fail
+ 4603 expect() calls
+Ran 56 tests across 4 files. [16.84s]

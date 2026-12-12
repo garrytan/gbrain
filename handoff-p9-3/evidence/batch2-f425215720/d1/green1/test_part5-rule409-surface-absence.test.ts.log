@@ -1,0 +1,36 @@
+bun test v1.4.5 (a7733435c)
+
+test/part5-rule409-surface-absence.test.ts:
+(pass) Rule409 historical surface fixture is complete, unique, and sorted [0.40ms]
+166 | 
+167 | test('Rule409 historical additions exactly match the implemented C1a and Part 6 allow-lists', () => {
+168 |   const currentMethods = new Set(interfaceMethods());
+169 |   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
+170 | 
+171 |   expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART8_84_CARRIED_ALLOWED, ...PART8_82_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED, ...PART9_CARRIED_ALLOWED, ...RANK_IDENTITY_ALLOWED])].sort());
+                             ^
+error: expect(received).toEqual(expected)
+
+@@ -28,11 +28,10 @@
+    "listFileClaimCandidates",
+    "listFileRowsForVerify",
+    "listKeysReadingSource",
+    "listLiveSlugOrigins",
+    "listMentionSourceIds",
+-   "listPageLinksForFailback",
+    "listPathTwinSlugs",
+    "listQualifiedSymbolNames",
+    "listQuarantinedSlugs",
+    "listRepairScanPages",
+    "listSourceIncarnations",
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/var/tmp/p9/wt-d1/test/part5-rule409-surface-absence.test.ts:171:24)
+(fail) Rule409 historical additions exactly match the implemented C1a and Part 6 allow-lists [66.91ms]
+
+ 1 pass
+ 1 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [536.00ms]

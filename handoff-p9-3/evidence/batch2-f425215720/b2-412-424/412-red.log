@@ -1,0 +1,71 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-remote.test.ts:
+(pass) a client of the owner, for a remote caller > every member of the remote read list is a forwarded member, and no write is on it [0.43ms]
+(pass) a client of the owner, for a remote caller > Part 6 remote reads cross the owner socket, while a diagnostic read is refused before it reaches the owner [2.27ms]
+(pass) a client of the owner, for a remote caller > writes, transaction-opening reads, and managed store factories are refused with engine_capability_missing and the owner never runs them [0.36ms]
+(pass) a client of the owner, for a remote caller > a local caller is refused the chronicle store factory too, since its statements run on the engine that made it [0.13ms]
+(pass) a client of the owner, for a remote caller > the local writer list is a local-only read: a local caller is sent it, a remote caller is refused it [0.36ms]
+157 |   // fails_when=the read is on the local-only list or missing from the remote read list, so the client refuses it with
+158 |   // engine_capability_missing before it is sent; why_new=part9-412/414, the read became served without a remote route;
+159 |   // seam=a recording owner on the real socket; no_claim=the profile row parity (calibration-profiles-direct covers it)
+160 |   test('the calibration profile read is a remote read: a remote caller is sent it and gets the owner answer', async () => {
+161 |     ran.length = 0;
+162 |     expect(OWNER_IPC_REMOTE_READS.has('getLatestCalibrationProfile')).toBe(true);
+                                                                            ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/p9/wt-b2/test/rust-owner-ipc-remote.test.ts:162:71)
+(fail) a client of the owner, for a remote caller > the calibration profile read is a remote read: a remote caller is sent it and gets the owner answer [1.05ms]
+(pass) a client of the owner, for a remote caller > a read is sent and answered [0.32ms]
+(pass) a client of the owner, for a remote caller > readSourcesNotReadable is a remote read, while writes remain refused [0.32ms]
+(pass) a client of the owner, for a remote caller > a job whose submission authority is not the application is a remote caller too [0.29ms]
+(pass) a client of the owner, for a remote caller > a whole operation from a remote caller is refused; a local one is sent [0.38ms]
+(pass) a client of the owner, for a remote verified writer with no other remote marker > a remote verified writer alone refuses a write and a whole operation, and a cli writer sends both [1.05ms]
+(pass) a client of the owner, for a local caller > a write is sent as before, outside any scope and inside a local one [0.53ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: getLatestCalibrationProfile cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.
+ suggestion: "Run it in the process that owns the brain (for example through gbrain serve tools), or stop the owner process and run it again.",
+       docs: undefined,
+     detail: "member=getLatestCalibrationProfile capability=eval_capture outcome=none written=nothing via=owner_ipc",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "eval_capture",
+        why: "Another process owns this brain and this process reaches it over the owner socket. Transactions and callbacks do not cross that socket, and a page write, a memory write or an import opens a transaction, so it cannot run from this process yet.",
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/p9/wt-b2/src/core/ops/contract.ts:206:13)
+      at request (/var/tmp/p9/wt-b2/src/core/rust-engine/owner-ipc/client.ts:321:31)
+      at viaOwner (/var/tmp/p9/wt-b2/src/core/rust-engine/owner-ipc/client.ts:504:14)
+      at run (node:async_hooks:144:29)
+      at <anonymous> (/var/tmp/p9/wt-b2/test/rust-owner-ipc-remote.test.ts:304:20)
+(fail) a real Rust owner and client > a remote client transports every permitted Part 6 read through a live owner store [299.85ms]
+  Setting up brain schema (v350)...
+(pass) the MCP dispatch marks its handler remote or local > engine members a remote get_page calls see a remote caller, and a local one does not [77.42ms]
+
+ 12 pass
+ 2 fail
+ 132 expect() calls
+Ran 14 tests across 1 file. [4.05s]

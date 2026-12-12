@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/think-with-calibration.test.ts:
+(pass) buildThinkSystemPrompt — anti-bias rewrite rules (E1) > withCalibration:false omits the anti-bias section (R1 regression guard) [0.34ms]
+(pass) buildThinkSystemPrompt — anti-bias rewrite rules (E1) > withCalibration omitted entirely → same as false (R1) [0.07ms]
+(pass) buildThinkSystemPrompt — anti-bias rewrite rules (E1) > withCalibration:true adds anti-bias rules including PRIOR + COUNTER-PRIOR + bias-tag reference [0.05ms]
+(pass) buildThinkSystemPrompt — anti-bias rewrite rules (E1) > withCalibration:true preserves existing rules (Hard rules section) [0.04ms]
+(pass) buildCalibrationBlock > happy path emits holder + patterns + tags + brier [0.08ms]
+(pass) buildCalibrationBlock > null brier is omitted from the block (not "Brier null") [0.05ms]
+(pass) buildCalibrationBlock > empty patterns + empty tags still produces well-formed block [0.03ms]
+(pass) buildThinkUserMessage — D22 placement (E1) > without calibration: question first, then retrieval, then instruction (regression R1) [0.12ms]
+(pass) buildThinkUserMessage — D22 placement (E1) > with calibration: retrieval → calibration → question → instruction (D22 placement) [0.07ms]
+(pass) buildThinkUserMessage — D22 placement (E1) > with calibration + graph: retrieval (including graph) before calibration [0.05ms]
+(pass) buildThinkUserMessage — D22 placement (E1) > empty retrieval blocks render placeholders without breaking shape [0.03ms]
+
+ 11 pass
+ 0 fail
+ 37 expect() calls
+Ran 11 tests across 1 file. [200.00ms]

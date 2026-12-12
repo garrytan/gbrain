@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-policy-freeze.test.ts:
+(pass) the frozen readiness policy > policyHash() of the shipped policy is the frozen value [0.37ms]
+(pass) the frozen readiness policy > the hash covers exactly the version, criterion 1 duration and the unwaivable list [0.11ms]
+(pass) the frozen readiness policy > brain_ref is not an input: binding the override to a brain leaves the hash unchanged [0.09ms]
+(pass) the frozen readiness policy > the hash moves when a frozen input moves, so the pin is not vacuous [0.03ms]
+(pass) the frozen readiness policy > the shipped override is the B1 ruling: two days for every brain without managed storage, until the end of Dec 13 PST [0.05ms]
+
+ 5 pass
+ 0 fail
+ 17 expect() calls
+Ran 5 tests across 1 file. [108.00ms]

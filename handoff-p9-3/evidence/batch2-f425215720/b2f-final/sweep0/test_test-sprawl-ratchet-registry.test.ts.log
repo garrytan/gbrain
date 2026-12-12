@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/test-sprawl-ratchet-registry.test.ts:
+(pass) test sprawl ratchet (GST-5529) > no two test files under test/ have identical normalized source [466.47ms]
+(pass) test sprawl ratchet (GST-5529) > no standalone purely-static migration-*.test.ts / migrations-*.test.ts metadata stubs [3.12ms]
+(pass) test sprawl ratchet (GST-5529) > KNOBS_HASH_VERSION exact-value pins live only in test/search-mode.test.ts [403.17ms]
+(pass) test sprawl ratchet (GST-5529) > static-migration classifier rejects a synthetic static stub and allows behavioral tests [0.17ms]
+
+ 4 pass
+ 0 fail
+ 9 expect() calls
+Ran 4 tests across 1 file. [1088.00ms]

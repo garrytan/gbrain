@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-store-fence-owner.test.ts:
+(pass) the engine swap store fence through the owner > with an owner running, the fence call reaches it; the owner refuses its own writes until the run accepts [75.44ms]
+(pass) the engine swap store fence through the owner > with no owner, the fence call opens the store itself and never creates a missing one [74.88ms]
+(pass) the engine swap store fence through the owner > a directory that holds no store is refused brain_missing and left as it was: nothing is created or fenced [10.20ms]
+(pass) the engine swap store fence through the owner > an engine opened with createStore false never creates the store in a folder that holds none, even past the pre-check [1.59ms]
+(pass) the engine swap store fence through the owner > a remote caller is refused in process and over the owner socket, and no fence is put in place [35.99ms]
+
+ 5 pass
+ 0 fail
+ 33 expect() calls
+Ran 5 tests across 1 file. [606.00ms]

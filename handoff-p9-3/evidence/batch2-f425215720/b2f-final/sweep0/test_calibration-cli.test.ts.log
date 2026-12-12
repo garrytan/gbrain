@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/calibration-cli.test.ts:
+(pass) parseArgs > empty args: defaults applied (no holder, no flags) [0.37ms]
+(pass) parseArgs > --holder <id> [0.11ms]
+(pass) parseArgs > --json flag [0.06ms]
+(pass) parseArgs > --regenerate flag [0.04ms]
+(pass) parseArgs > --source <id> (so the reachable command can target a non-default source) [0.03ms]
+(pass) parseArgs > --undo-wave <version> [0.03ms]
+(pass) parseArgs > ab-report subcommand [0.06ms]
+(pass) getLatestProfile > returns the row when holder matches [0.34ms]
+(pass) getLatestProfile > returns null when no profile exists [0.12ms]
+(pass) getLatestProfile > source-scoped query: scalar sourceId filters to that source [0.11ms]
+(pass) getLatestProfile > federated array filters to any of the listed sources [0.14ms]
+(pass) getLatestProfile > no source filter when neither sourceId nor sourceIds is passed [0.10ms]
+(pass) getLatestProfile > the id stays text so JSON.stringify is safe (#2450; the engine member now does the bigint-to-text coercion) [0.20ms]
+(pass) formatProfileText > null profile prints helpful cold-brain message [0.15ms]
+(pass) formatProfileText > happy profile prints Brier + accuracy + patterns + bias tags [5.35ms]
+(pass) formatProfileText > partial-grade row prints "60% graded" note [0.10ms]
+(pass) formatProfileText > voice-gate-failed row prints template-fallback note [0.05ms]
+(pass) formatProfileText > published=true is annotated [0.03ms]
+(pass) getCalibrationProfileOp (MCP) > defaults holder to "self" when omitted (config emotional_weight.user_holder unset) [0.65ms]
+(pass) getCalibrationProfileOp (MCP) > routes through sourceScopeOpts: scalar source-bound client gets source-scoped result [0.14ms]
+(pass) getCalibrationProfileOp (MCP) > federated read scope sees the union of allowed sources [0.13ms]
+(pass) getCalibrationProfileOp (MCP) > returns null for unknown holder without throwing [0.07ms]
+(pass) getCalibrationProfileOp (MCP) > throws on empty/non-string holder [0.11ms]
+
+ 23 pass
+ 0 fail
+ 34 expect() calls
+Ran 23 tests across 1 file. [458.00ms]

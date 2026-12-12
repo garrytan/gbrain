@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-swap-run.serial.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a link from a live page to a page soft-deleted on the Rust engine survives failback: restoring the target on the old primary brings the link back [8041.12ms]
+  Setting up brain schema (v350)...
+(pass) engine swap run on PGLite > a page whose links changed on the Rust engine before it was soft-deleted there carries the Rust links to the old primary [7577.39ms]
+
+ 2 pass
+ 38 filtered out
+ 0 fail
+ 12 expect() calls
+Ran 2 tests across 1 file. [16.04s]
