@@ -124,6 +124,11 @@ export async function holdsNotifierLease(exec: RawExec, hostId: string, ownerId:
   return rows.length > 0;
 }
 
+/** Expires the host's lease now, only while `ownerId` still holds it, so a clean stop hands over at once. */
+export async function releaseNotifierLease(exec: RawExec, hostId: string, ownerId: string): Promise<void> {
+  await exec.executeRaw('UPDATE sync_notifier_leases SET expires_at = now() WHERE host_id = $1 AND owner_id = $2', [hostId, ownerId]);
+}
+
 /** One source as the resident's host source list reads it: its checkout, managed binding and recorded syncer host. */
 export interface NotifierHostSourceRow { id: string; local_path: string | null; last_commit: string | null; bound: boolean; owner: string | null; root: string | null; syncer: string | null; config: unknown }
 

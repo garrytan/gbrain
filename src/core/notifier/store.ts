@@ -198,8 +198,8 @@ export async function holdsLease(engine: Pick<BrainEngine, 'holdsNotifierLease'>
 }
 
 /** Releases the lease only while this resident still holds it, so a clean stop hands over at once. */
-export async function releaseLease(engine: Exec, hostId: string, ownerId: string): Promise<void> {
-  await engine.executeRaw('UPDATE sync_notifier_leases SET expires_at = now() WHERE host_id = $1 AND owner_id = $2', [hostId, ownerId]);
+export async function releaseLease(engine: Pick<BrainEngine, 'releaseNotifierLease'>, hostId: string, ownerId: string): Promise<void> {
+  await engine.releaseNotifierLease(hostId, ownerId);
 }
 
 // ── Per-source state and coverage ────────────────────────────────────────────

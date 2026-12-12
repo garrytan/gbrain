@@ -8,6 +8,7 @@ export const PERSISTENCE_MEMBERS = {
   claimNotifierLease: 'persistence_journal',
   listNotifierHostSourceRows: 'persistence_journal',
   holdsNotifierLease: 'persistence_journal',
+  releaseNotifierLease: 'persistence_journal',
   pruneSatisfiedWantedMarkers: 'persistence_journal',
   readSharedSkillServingEpoch: 'persistence_journal',
   readAccessTokenMemberGrant: 'persistence_journal',

@@ -626,6 +626,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     recordNotifierSyncerHost(sourceId: string, hostId: string) { return notifierImpl.recordNotifierSyncerHost(this.autocommitSql, sourceId, hostId); }
     claimNotifierLease(l: notifierImpl.NotifierLeaseClaimInput) { return notifierImpl.claimNotifierLease(this.autocommitSql, l); }
     holdsNotifierLease(hostId: string, ownerId: string, fence: number) { return notifierImpl.holdsNotifierLease(this.autocommitSql, hostId, ownerId, fence); }
+    releaseNotifierLease(hostId: string, ownerId: string) { return notifierImpl.releaseNotifierLease(this.autocommitSql, hostId, ownerId); }
     listNotifierHostSourceRows() { return notifierImpl.listNotifierHostSourceRows(unscopedExecutor(this.autocommitSql, 'notifier: unscoped on master (the resident listed its host sources through executeRaw)')); }
     async readOpCheckpointDoc(op: string, fingerprint: string) { return takeProposals.readOpCheckpointDoc(this, op, fingerprint); }
     queueWakeForget(wakeUser: string, memberId: string | null) { return jobsWake.queueWakeForget(this, wakeUser, memberId); }

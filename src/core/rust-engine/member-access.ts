@@ -519,6 +519,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'pruneSatisfiedWantedMarkers',
   'recordNotifierSyncerHost',
   'claimNotifierLease',
+  'releaseNotifierLease',
   'admitJob',
   'insertAccessToken',
   'revokeAccessTokensNamed',

@@ -107,6 +107,8 @@ export interface Part5FacadeMembers {
   claimNotifierLease(l: import('../engine-sql/notifier.ts').NotifierLeaseClaimInput): Promise<import('../engine-sql/notifier.ts').NotifierLeaseClaim>;
   /** The fencing check before a start: the host's lease is still the owner's, with its fence, and unexpired. */
   holdsNotifierLease(hostId: string, ownerId: string, fence: number): Promise<boolean>;
+  /** Expires the host's lease now, only while the owner still holds it, so a clean stop hands over at once. */
+  releaseNotifierLease(hostId: string, ownerId: string): Promise<void>;
   /** Every source that is not archived, with its managed binding and recorded syncer host, in id order (the resident's host source list). */
   listNotifierHostSourceRows(): Promise<import('../engine-sql/notifier.ts').NotifierHostSourceRow[]>;
 }

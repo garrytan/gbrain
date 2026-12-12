@@ -357,7 +357,7 @@ The resident commit notifier's host lease, host source list, per-source rows and
 clock (`sync-pending.ts` `readFirstDue`) and the drain lease holder's progress (`persistence/sync-lease.ts`).
 The notifier code reads and writes these rows with `executeRaw` (`src/core/notifier/store.ts`,
 `status.ts`), which a Rust brain refuses with `raw_sql`. `claimNotifierLease` (`claimLease`),
-`holdsNotifierLease` (`holdsLease`) and `listNotifierHostSourceRows` (`listHostSources`) are BrainEngine members this engine serves through the native methods
+`holdsNotifierLease` (`holdsLease`), `releaseNotifierLease` (`releaseLease`) and `listNotifierHostSourceRows` (`listHostSources`) are BrainEngine members this engine serves through the native methods
 below. `readNotifierStatusRows` and `hasNotifierCoverage` are BrainEngine members classified `persistence_journal` and
 refuse; the other names above are not members, and no TypeScript member calls their native methods. Named limit: the
 host source list reads every source as a classic source (`bound` false), so a managed brain's resident skips every

@@ -25,7 +25,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listHostSources } from '../../src/core/notifier/resident.ts';
-import { claimLease, holdsLease } from '../../src/core/notifier/store.ts';
+import { claimLease, holdsLease, releaseLease } from '../../src/core/notifier/store.ts';
 import { createSource, parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -109,6 +109,28 @@ describe('engine parity: C1 journal notifier lease', () => {
     return answers;
   });
 
+  parityTest('releaseLease expires only the caller\'s own lease, so the next claim takes over at once', {
+    methods: ['releaseNotifierLease'],
+    timeout: 60000,
+  }, async engine => {
+    const claim = (hostId: string, ownerId: string, pid: number) =>
+      strictly(() => claimLease(engine, { hostId, ownerId, kind: 'autopilot', pid, leaseMs: 60_000 }));
+    const release = (hostId: string, ownerId: string) => strictly(() => releaseLease(engine, hostId, ownerId));
+    const holds = (hostId: string, ownerId: string, fence: number) => strictly(() => holdsLease(engine, hostId, ownerId, fence));
+    await claim(HOST_A, 'owner-1', 101);
+    await claim(HOST_B, 'owner-4', 404);
+    await release(HOST_A, 'owner-2');
+    const afterOtherOwner = await holds(HOST_A, 'owner-1', 1);
+    await release(HOST_A, 'owner-1');
+    const afterOwn = await holds(HOST_A, 'owner-1', 1);
+    const otherHostKept = await holds(HOST_B, 'owner-4', 1);
+    await release('c1000000-0000-4000-8000-00000000a0ff', 'owner-1');
+    const takeover = await claim(HOST_A, 'owner-2', 202);
+    const answers = { afterOtherOwner, afterOwn, otherHostKept, takeover };
+    expect(answers).toEqual({ afterOtherOwner: true, afterOwn: false, otherHostKept: true, takeover: { owner: true, fence: 2 } });
+    return answers;
+  });
+
   parityTest('listHostSources lists the classic sources this host syncs and says why it skips the others', {
     methods: ['listNotifierHostSourceRows'],
     timeout: 60000,
@@ -147,5 +169,5 @@ describe('engine parity: C1 journal notifier lease', () => {
 test('the Rust arm compares every C1 journal notifier case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-notifier.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
 });

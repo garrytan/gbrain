@@ -34,3 +34,8 @@ export const listNotifierHostSourceRows: StoreMember<[], NotifierHostSourceRow[]
 /** The fencing check: the lease is still the owner's, with its fence, and unexpired. */
 export const holdsNotifierLease: StoreMember<[hostId: string, ownerId: string, fence: number], boolean> = (brain, hostId, ownerId, fence) =>
   storeCall({ member: 'holdsNotifierLease' }, () => brain.holdsNotifierLease(hostId, ownerId, fence)) as Promise<boolean>;
+
+/** Expires the owner's own lease now, in one store write. */
+export const releaseNotifierLease: StoreMember<[hostId: string, ownerId: string], void> = async (brain, hostId, ownerId) => {
+  await storeCall({ member: 'releaseNotifierLease' }, () => brain.releaseNotifierLease(hostId, ownerId));
+};
