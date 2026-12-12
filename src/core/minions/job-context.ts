@@ -66,6 +66,6 @@ export function buildJobContext(
       return queue.readInbox(job.id, lockToken);
     },
   };
-  Object.defineProperty(ctx, LOCK_TOKEN_SYMBOL, { value: lockToken });
+  Object.defineProperty(ctx, LOCK_TOKEN_SYMBOL, { value: lockToken, enumerable: true });
   return ctx;
 }

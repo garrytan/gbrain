@@ -20,19 +20,42 @@ import { getCurrentBudgetTracker } from '../../src/core/ai/gateway.ts';
 import { BudgetExhausted } from '../../src/core/budget/budget-tracker.ts';
 import { beginBackfillAttempt, readEmbedBackfill24hLedger } from '../../src/core/embed-backfill-spend.ts';
 import { buildJobContext } from '../../src/core/minions/job-context.ts';
+import { jobSpendAuthorization, runWithJobSpend } from '../../src/core/minions/spend-authorization.ts';
 import type { EmbedStaleResult } from '../../src/core/embed-stale.ts';
 
 const describeE2E = hasDatabase() ? describe : describe.skip;
 const SOURCE = 'g3-spend-example';
 const HOUR = 60 * 60 * 1000;
 const MIN = 60 * 1000;
+const budgetKey = `embed-backfill:${SOURCE}`;
 
 async function resetSourceState() {
   const engine = getEngine();
+  await engine.executeRaw('DELETE FROM mcp_spend_reservations WHERE budget_key = $1', [budgetKey]);
   await engine.executeRaw("DELETE FROM minion_jobs WHERE name = 'embed-backfill'");
   await engine.executeRaw(
     "DELETE FROM config WHERE key IN ('embed.backfill_max_usd', 'embed.backfill_max_usd_per_source_24h', 'spend.posture', 'embed.backfill_cooldown_min', 'pricing.overrides')",
   );
+}
+
+function ledger(nowMs = Date.now()) {
+  return readEmbedBackfill24hLedger(getEngine(), SOURCE, { nowMs, defaultJobCapUsd: 10 });
+}
+
+async function claim(queue: MinionQueue, token: string) {
+  const job = await queue.claim(token, 60_000, 'default', ['embed-backfill']);
+  if (!job) throw new Error('expected a waiting backfill');
+  const signal = new AbortController().signal;
+  return { job, ctx: buildJobContext(getEngine(), queue, job, token, signal, signal) };
+}
+
+async function startBackfill(opts: { remove_on_complete?: boolean; remove_on_fail?: boolean } = {}) {
+  const engine = getEngine();
+  const queue = new MinionQueue(engine);
+  await queue.add('embed-backfill', { sourceId: SOURCE, maxCostUsd: 4 }, opts);
+  const { job, ctx } = await claim(queue, 'first');
+  const attempt = await beginBackfillAttempt(engine, ctx, SOURCE, 2, 25, 10);
+  return { queue, id: job.id, attempt };
 }
 
 describeE2E('E2E (Postgres 16): Astra W1 G3 — real-USD 24h embed-backfill spend cap', () => {
@@ -45,6 +68,7 @@ describeE2E('E2E (Postgres 16): Astra W1 G3 — real-USD 24h embed-backfill spen
   });
 
   afterAll(async () => {
+    await resetSourceState();
     await teardownDB();
   });
 
@@ -603,7 +627,7 @@ describeE2E('E2E (Postgres 16): Astra W1 G3 — real-USD 24h embed-backfill spen
     expect(attempt2.capUsd).toBeCloseTo(4.0, 4);
 
     // Explicit 0 reservedBudgetUsd on a waiting job must reserve $0, not fall back to $10 default
-    await engine.executeRaw("DELETE FROM minion_jobs WHERE name = 'embed-backfill'");
+    await resetSourceState();
     await engine.executeRaw(
       `INSERT INTO minion_jobs (name, status, submission_authority, claim_generation, data, created_at, updated_at)
        VALUES ('embed-backfill', 'waiting', '{"kind":"trusted_local"}'::jsonb, 0, $1::text::jsonb, now(), now())`,
@@ -735,5 +759,120 @@ describeE2E('E2E (Postgres 16): Astra W1 G3 — real-USD 24h embed-backfill spen
       new AbortController().signal,
     );
     await expect(beginBackfillAttempt(engine, workerBCtx, SOURCE, 10.0, 25.0, 10.0)).rejects.toThrow(/claim|active/i);
+  });
+
+  test('a spend-authorized handler cannot book an attempt after another worker reclaims the job', async () => {
+    const engine = getEngine();
+    const queue = new MinionQueue(engine);
+    const spendAuthorization = jobSpendAuthorization({ consented_effects: ['paid'], cap_usd: 5, cap_source: 'user', via: 'max_usd' },
+      { command: 'jobs submit embed-backfill' });
+    await queue.add('embed-backfill', { sourceId: SOURCE }, {}, { spendAuthorization });
+    const first = await claim(queue, 'first');
+    await engine.executeRaw("UPDATE minion_jobs SET lock_until = now() - interval '1 hour' WHERE id = $1", [first.job.id]);
+    await queue.handleStalled(0);
+    const second = await claim(queue, 'second');
+    expect(second.job.id).toBe(first.job.id);
+    await beginBackfillAttempt(engine, second.ctx, SOURCE, 2, 25, 10);
+    const before = await queue.getJob(first.job.id);
+    await expect(runWithJobSpend(engine, first.job, first.ctx, async ctx => {
+      expect(ctx.spend?.record.group_id).toBe(spendAuthorization.group_id);
+      return beginBackfillAttempt(engine, ctx, SOURCE, 2, 25, 10);
+    })).rejects.toThrow(/claim|active/i);
+    expect((await queue.getJob(first.job.id))?.progress).toEqual(before?.progress);
+  });
+
+  for (const removal of ['removeJob', 'remove_on_complete', 'remove_on_fail', 'prune']) {
+    test(`${removal} preserves charges and interrupted holds until their 24h expiry`, async () => {
+      const engine = getEngine();
+      const { queue, id, attempt } = await startBackfill({
+        remove_on_complete: removal === 'remove_on_complete', remove_on_fail: removal === 'remove_on_fail',
+      });
+      const clean = removal === 'remove_on_complete' || removal === 'removeJob';
+      await attempt.save(0.2);
+      await attempt.save(0.75, {}, clean ? 'success' : undefined);
+      if (clean) await queue.completeJob(id, 'first', { spentUsd: 0.75 });
+      else if (removal === 'prune') await queue.cancelJob(id);
+      else await queue.failJob(id, 'first', 'interrupted', 'dead');
+      if (removal === 'removeJob') expect(await queue.removeJob(id)).toBe(true);
+      if (removal === 'prune') expect(await queue.prune({ olderThan: new Date(Date.now() + MIN) })).toBe(1);
+      expect(await queue.getJob(id)).toBeNull();
+      const now = Date.now();
+      const retained = await ledger(now + 23 * HOUR);
+      expect(retained.settled24hUsd).toBeCloseTo(0.75, 6);
+      expect(retained.unknownCostUsd).toBeCloseTo(clean ? 0 : 1.25, 6);
+      expect(retained.reservedUsd).toBe(0);
+      expect((await ledger(now + 24 * HOUR + MIN)).totalAccountedUsd).toBe(0);
+      const rows = await engine.executeRaw<{ provider: string; status: string; actual: number; job_id: number | null; client_id: string | null }>(
+        `SELECT provider, status, actual_cents::float AS actual, job_id, client_id FROM mcp_spend_reservations
+         WHERE budget_key = $1 ORDER BY provider, actual_cents`, [budgetKey]);
+      expect(rows).toEqual([
+        { provider: 'embed-backfill:charge', status: 'settled', actual: 20, job_id: null, client_id: null },
+        { provider: 'embed-backfill:charge', status: 'settled', actual: 55, job_id: null, client_id: null },
+        { provider: 'embed-backfill:hold', status: clean ? 'settled' : 'expired', actual: 75, job_id: null, client_id: null },
+      ]);
+    });
+  }
+
+  for (const legacy of [true, false]) {
+    test(`retry and reclaim do not revive a 25h-old interrupted ${legacy ? 'legacy' : 'durable'} hold`, async () => {
+      const engine = getEngine();
+      const { queue, id } = await startBackfill();
+      const old = new Date(Date.now() - 25 * HOUR).toISOString();
+      await engine.executeRaw(
+        `UPDATE minion_jobs SET status = 'dead', finished_at = $2, updated_at = $2, lock_token = NULL,
+          progress = jsonb_set(progress, '{spend_attempts,0,updated_at}', to_jsonb($2::timestamptz)) WHERE id = $1`, [id, old]);
+      if (legacy) await engine.executeRaw('DELETE FROM mcp_spend_reservations WHERE budget_key = $1', [budgetKey]);
+      else await engine.executeRaw(`UPDATE mcp_spend_reservations SET created_at = $2::timestamptz,
+        expires_at = $2::timestamptz + interval '24 hours' WHERE budget_key = $1`, [budgetKey, old]);
+      expect((await queue.retryJob(id))?.status).toBe('waiting');
+      const { ctx } = await claim(queue, 'retry');
+      const next = await beginBackfillAttempt(engine, ctx, SOURCE, 4, 3, 10);
+      await next.save(0, {}, 'success');
+      await queue.completeJob(id, 'retry');
+      expect((await ledger()).totalAccountedUsd).toBe(0);
+      expect(next.capUsd).toBe(2);
+      const [row] = await engine.executeRaw<{ at: string }>(
+        `SELECT progress #>> '{spend_attempts,0,interrupted_at}' AS at FROM minion_jobs WHERE id = $1`, [id]);
+      expect(new Date(row.at).getTime()).toBe(Date.parse(old));
+    });
+  }
+
+  test('deleting a progress-only interrupted job preserves only unexpired amounts at their original times', async () => {
+    const engine = getEngine();
+    const { queue, id, attempt } = await startBackfill();
+    await attempt.save(0.5);
+    await engine.executeRaw('DELETE FROM mcp_spend_reservations WHERE budget_key = $1', [budgetKey]);
+    const now = Date.now();
+    const charged = new Date(now - 22 * HOUR).toISOString();
+    const interrupted = new Date(now - 20 * HOUR).toISOString();
+    await engine.executeRaw(
+      `UPDATE minion_jobs SET status = 'dead', finished_at = $2, lock_token = NULL,
+       progress = jsonb_set(progress, '{spend_attempts,0,charges,0,at}', to_jsonb($3::text)) WHERE id = $1`,
+      [id, interrupted, charged]);
+    expect(await queue.removeJob(id)).toBe(true);
+    expect(await ledger(now)).toMatchObject({ settled24hUsd: 0.5, unknownCostUsd: 1.5, totalAccountedUsd: 2 });
+    expect((await ledger(now + 2 * HOUR)).totalAccountedUsd).toBe(1.5);
+    expect((await ledger(now + 4 * HOUR)).totalAccountedUsd).toBe(0);
+  });
+
+  test('a deleted job’s durable charge constrains competing submissions across a bucket boundary', async () => {
+    const engine = getEngine();
+    const { queue, id, attempt } = await startBackfill();
+    await attempt.save(1.99, {}, 'success');
+    await queue.completeJob(id, 'first');
+    await queue.removeJob(id);
+    await engine.setConfig('embed.backfill_max_usd_per_source_24h', '2');
+    const boundary = Math.ceil(Date.now() / (5 * MIN)) * 5 * MIN;
+    const other = new PostgresEngine();
+    await other.connect({ database_url: process.env.DATABASE_URL! });
+    try {
+      const results = await Promise.all([engine, other].map((db, i) => submitEmbedBackfill(db, SOURCE, {
+        reason: 'durable-race', cooldownMinOverride: 0, nowMs: boundary + (i ? 1 : -1),
+      })));
+      expect(results.filter(r => r.status === 'submitted')).toHaveLength(1);
+      expect((await ledger(boundary + 1)).reservedUsd).toBeCloseTo(0.01, 6);
+    } finally {
+      await other.disconnect();
+    }
   });
 });

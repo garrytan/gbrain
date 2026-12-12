@@ -21,7 +21,7 @@
  *     rotation (via configureGateway()) invalidates stale entries.
  */
 
-import { normalizeChatSdkUsage, reservationCostUsd } from '../budget/reservation-cost.ts';
+import { normalizeChatSdkUsage } from '../budget/reservation-cost.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import type { embedMany, generateObject, generateText, JSONSchema7, Output } from 'ai';
 import { jsonSchema } from '@ai-sdk/provider-utils';
@@ -38,7 +38,7 @@ import { z } from 'zod';
 import { admitSingleEmbedReservation, DEFAULT_CHARS_PER_TOKEN, DEFAULT_SAFETY_FACTOR, capBatchItems, embedRequestMaxInputTokens, planEmbedRequests, rerankRequestMaxInputTokens, runAdmittedEmbedBatches, splitEmbedHalf, truncateEmbedInputs, withAdmittedEmbedBatch } from './embed-batch-plan.ts';
 export { splitByTokenBudget, capBatchItems, NO_BATCH_CAP_SUB_BATCH_ITEMS } from './embed-batch-plan.ts';
 import { BudgetTracker, type BudgetReservation } from '../budget/budget-tracker.ts';
-import { failedCallUsage, failedChatBudgetRecord, recordOnTracker } from './budget-record.ts';
+import { failedCallUsage, failedChatBudgetRecord, partialChatCostUsd, recordOnTracker } from './budget-record.ts';
 import { estimateChatInputTokens } from './chat-input-estimate.ts';
 import { MULTIMODAL_IMAGE_TOKEN_CEILING, OCR_MAX_OUTPUT_TOKENS, OCR_SYSTEM_PROMPT, ocrInputTokenCeiling } from './image-token-ceilings.ts';
 import { chatWithFallback, normalizeChatFallbackChain } from './chat-fallback.ts';
@@ -653,8 +653,8 @@ async function resolveGatewayModels(engine: BrainEngine): Promise<AIGatewayConfi
   // the existing provider prefix from cfg so the gateway keeps routing to
   // the right recipe. If the resolved string already contains a `:`, it
   // came from a `provider:model` override and we use it as-is.
-  const expansion = resolveConfiguredModelId(newExpansion, cfg.expansion_model ?? DEFAULT_EXPANSION_MODEL, Boolean(dbExpansion || expansionEffective?.source === 'file_pin' || expansionEffective?.source === 'env_model'));
-  const chat = resolveConfiguredModelId(newChat, cfg.chat_model ?? DEFAULT_CHAT_MODEL, Boolean(dbChat || chatEffective?.source === 'file_pin' || chatEffective?.source === 'env_model'));
+  const expansion = resolveConfiguredModelId(newExpansion, cfg.expansion_model ?? DEFAULT_EXPANSION_MODEL, Boolean(dbExpansion || expansionDetailed.source === 'env' || expansionEffective?.source === 'file_pin' || expansionEffective?.source === 'env_model'));
+  const chat = resolveConfiguredModelId(newChat, cfg.chat_model ?? DEFAULT_CHAT_MODEL, Boolean(dbChat || chatDetailed.source === 'env' || chatEffective?.source === 'file_pin' || chatEffective?.source === 'env_model'));
 
   processState.config = { ...cfg, expansion_model: expansion.full, chat_model: chat.full };
   setGatewayModelSource('expansion', expansion.full, dbExpansion ? { source: 'config_key', origin: 'expansion_model' } : gatewayModelSource('expansion', expansionDetailed, expansionEffective));
@@ -3615,8 +3615,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     const n = normalizeChatSdkUsage(usage, metadata, cacheWriteTtl);
     if (!lane) {
       recorded = true;
-      const fallbackCostUsd = n.unknownUsage ? reservationCostUsd(modelStrEarly, 'chat', estimatedInputTokens, maxOutputTokens,
-        tracker?.pricingOverrides, { cacheWriteTtl }) ?? undefined : undefined;
+      const fallbackCostUsd = n.unknownUsage ? partialChatCostUsd(modelStrEarly, n, estimatedInputTokens, maxOutputTokens, tracker?.pricingOverrides) : undefined;
       recordOnTracker(tracker, { ...chatRecord, modelId, ...n, inputTokens: n.totalInputTokens, fallbackCostUsd });
       recordChatUsage({ model: modelId, provider, usage: {
         input_tokens: n.totalInputTokens, output_tokens: n.outputTokens, uncached_input_tokens: n.uncachedInputTokens,

@@ -36,7 +36,7 @@ import { embeddingWriteTarget } from './page-state/projections.ts';
 import { budgetRowAppliesFilter } from './page-size-policy.ts';
 import { readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX, type OversizedFact } from './facts/embedding-identity.ts';
 import { resolveMaxChunkTokens } from './embedding-input-limit.ts';
-import { reservationCostUsd } from './budget/reservation-cost.ts';
+import { effectiveEmbeddingRatePerMTok } from './budget/reservation-cost.ts';
 import { loadPricingOverrides } from './budget/budget-tracker.ts';
 import { estimatePageEmbedUsd, listBudgetLimitedPages } from './page-embedding-budget.ts';
 import {
@@ -233,19 +233,17 @@ export async function heldEmbedArgv(engine: BrainEngine, args: readonly string[]
 export async function heldApprovalUsd(engine: BrainEngine, args: readonly string[]): Promise<number | undefined> {
   const { maxUsd } = parseConsentFlags(args);
   if (maxUsd === null || args.includes('--dry-run')) return undefined;
-  const { embedWouldSpend, embeddingProviderIsFree } = await import('./embed-consent.ts');
   const { embeddingsDisabled } = await import('./embedding-disabled.ts');
   const { getEmbeddingModel, isAvailable } = await import('./ai/gateway.ts');
   const unchanged = 'nothing ran: every hold and per-page cap is unchanged';
-  if (await embedWouldSpend(engine)) {
+  if (!(await embeddingsDisabled(engine)) && isAvailable('embedding')) {
     const model = getEmbeddingModel();
-    if (reservationCostUsd(model, 'embed', 1, 0, await loadPricingOverrides(engine)) !== null) return maxUsd;
+    if (effectiveEmbeddingRatePerMTok(engine, model, await loadPricingOverrides(engine)) !== null) return maxUsd;
     const { noPricingFix, noPricingGuidance, noPricingMessage } = await import('./budget/no-pricing.ts');
     const guidance = noPricingGuidance(model, 'embed');
     throw opError('no_pricing', `[embed] ${noPricingMessage(guidance, { capUsd: maxUsd })} (${unchanged}.)`, 'Register the model\'s price, then re-run the approval.',
       { why: 'A paid run under a user cap refuses an unpriced model at its first provider call, after the hold would already be released.', fix: noPricingFix(guidance) });
   }
-  if (!(await embeddingsDisabled(engine)) && isAvailable('embedding') && await embeddingProviderIsFree()) return maxUsd;
   throw opError('embedding_unavailable', `[embed] Embeddings are unavailable on this brain (disabled, or the provider has no credentials), so --max-usd ${maxUsd} approves nothing; ${unchanged}.`,
     'Check the provider with gbrain doctor --only embedding_provider --json, fix it, then re-run the approval.',
     { why: 'Releasing a hold without a run that can embed would save the approval with nothing embedded.' });

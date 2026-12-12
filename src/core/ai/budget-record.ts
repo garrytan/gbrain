@@ -11,8 +11,20 @@ import {
   type BudgetKind,
   type BudgetTracker,
 } from '../budget/budget-tracker.ts';
-import { normalizeChatSdkUsage, type CacheWriteTtl } from '../budget/chat-pricing.ts';
-import { reservationCostUsd } from '../budget/reservation-cost.ts';
+import { normalizeChatSdkUsage, priceChatUsage, type CacheWriteTtl } from '../budget/chat-pricing.ts';
+import { reservationCostUsd, type PricingOverrides } from '../budget/reservation-cost.ts';
+
+export function partialChatCostUsd(modelId: string, usage: ReturnType<typeof normalizeChatSdkUsage>,
+  estimatedInputTokens: number, maxOutputTokens: number, overrides?: PricingOverrides): number | undefined {
+  const input = Math.max(estimatedInputTokens, usage.totalInputTokens);
+  const output = Math.max(maxOutputTokens, usage.outputTokens);
+  const ceiling = reservationCostUsd(modelId, 'chat', input, output, overrides, usage);
+  if (ceiling === null) return undefined;
+  const measured = priceChatUsage({ ...usage, modelId, overrides,
+    uncachedInputTokens: usage.totalInputTokens ? usage.uncachedInputTokens : estimatedInputTokens,
+    outputTokens: usage.outputTokens || maxOutputTokens });
+  return Math.max(ceiling, measured ?? 0);
+}
 
 export function recordOnTracker(tracker: BudgetTracker | null, actual: BudgetActualUsage & { kind?: BudgetKind }): void {
   if (!tracker) return;

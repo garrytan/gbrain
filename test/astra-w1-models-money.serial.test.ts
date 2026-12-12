@@ -45,6 +45,7 @@ import {
   requireEmbedBackfillConsent,
 } from '../src/core/embed-consent.ts';
 import { run as runEmbedCli } from '../src/cli/commands/embed.ts';
+import { heldApprovalUsd } from '../src/core/held-embedding.ts';
 import { parseReindexCodeDelegateArgs } from '../src/commands/reindex-code-delegate.ts';
 import { runSources } from '../src/commands/sources.ts';
 import { importImageFile } from '../src/core/import-file.ts';
@@ -131,6 +132,18 @@ describe('Astra W1 — J1: local/slash model identity parity', () => {
 
       expect(getChatModel()).toBe('ollama:llama3');
       expect(getExpansionModel()).toBe('ollama:llama3:8b');
+    });
+  });
+
+  test('GBRAIN_MODEL pins chat and expansion to Ollama even on OpenRouter bases', async () => {
+    await withEnv({ GBRAIN_MODEL: 'ollama/llama3:8b' }, async () => {
+      configureGateway({
+        chat_model: 'openrouter:anthropic/claude-sonnet-5-5',
+        expansion_model: 'openrouter:anthropic/claude-haiku-5-5',
+        env: { OPENROUTER_API_KEY: 'unused' },
+      });
+      await reconfigureGatewayWithEngine(engine);
+      expect([getChatModel(), getExpansionModel()]).toEqual(['ollama:llama3:8b', 'ollama:llama3:8b']);
     });
   });
 
@@ -593,6 +606,30 @@ describe('Astra W1 — J3: prompt-cache pricing parity (BudgetTracker === real P
     expect(ledger.rows[0].cost_usd).toBeNull();
   });
 
+  for (const { side, usage, expected } of [
+    { side: 'input', usage: { inputTokens: 8_000 }, expected: (8_000 * 4 + 16 * 20) / 1e6 },
+    { side: 'output', usage: { outputTokens: 500 }, expected: (2_000 * 4 + 500 * 20) / 1e6 },
+    {
+      side: 'cached input',
+      usage: { inputTokenDetails: { noCacheTokens: 1_000, cacheReadTokens: 1_000, cacheWriteTokens: 6_000 },
+        cache_creation: { ephemeral_1h_input_tokens: 6_000 } },
+      expected: (1_000 * 4 + 1_000 * 0.2 + 6_000 * 8 + 16 * 20) / 1e6,
+    },
+  ]) {
+    test(`partial telemetry: keep measured ${side} plus missing-side reservation, not a settled ledger price`, async () => {
+      configureGateway({ chat_model: 'anthropic:claude-opus-5-5', env: { ANTHROPIC_API_KEY: 'unused' } });
+      __setGenerateTextTransportForTests(async () => ({
+        content: [{ type: 'text', text: 'ok' }], finishReason: 'stop', usage,
+      }) as any);
+      const tracker = new BudgetTracker({ maxCostUsd: 1, label: 'partial-usage' });
+      await withBudgetTracker(tracker, () => chat({
+        messages: [{ role: 'user', content: 'x'.repeat(8_000) }], maxTokens: 16,
+      }));
+      expect((await readLedgerSum()).rows.map(r => r.cost_usd)).toEqual([null]);
+      expect(tracker.totalSpent).toBeCloseTo(expected, 10);
+    });
+  }
+
   test('pricing.overrides apply identically across BudgetTracker and PGLite chat_usage_log', async () => {
     await engine.setConfig(
       'pricing.overrides',
@@ -726,6 +763,22 @@ describe('Astra W1 — J4: pricing.overrides + --max-usd + micro-cap formatting 
       embedding_dimensions: 1536,
       env: { OPENAI_API_KEY: 'sk-test-key' },
     });
+  });
+
+  test('zero-rate override permits held and slug approval only with available embeddings', async () => {
+    const model = 'openai:text-embedding-3-small';
+    await engine.setConfig('pricing.overrides', JSON.stringify({ [model]: { input: 0 } }));
+    const args = ['--held', '--max-usd', '2'];
+    expect(await heldApprovalUsd(engine, args)).toBe(2);
+    expect(await heldApprovalUsd(engine, ['--slugs', 'notes/alpha', '--max-usd', '2'])).toBe(2);
+    await engine.setConfig('embedding_disabled', 'true');
+    try {
+      await expect(heldApprovalUsd(engine, args)).rejects.toMatchObject({ code: 'embedding_unavailable' });
+    } finally {
+      await engine.executeRaw("DELETE FROM config WHERE key = 'embedding_disabled'");
+    }
+    configureGateway({ embedding_model: model, embedding_dimensions: 1536, env: {} });
+    await expect(heldApprovalUsd(engine, args)).rejects.toMatchObject({ code: 'embedding_unavailable' });
   });
 
   test('reindex consent honors pricing.overrides ($4.00/MTok vs $0.02/MTok) and never rounds $0.001 cap to $0.00', async () => {
