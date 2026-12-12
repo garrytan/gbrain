@@ -150,6 +150,55 @@ describe('engine parity: edge inputs', () => {
     );
   }
 
+  // The page `type` is trimmed and lowercased the JavaScript way before it is matched, so a BOM or a next-line character
+  // around "meeting" decides the verdict, and the same holds for `legacy_type` on source and note pages. Each case
+  // varies the page type and `legacy_type` on its own.
+  const attendanceTypes: Array<[string, string, string, Record<string, unknown>]> = [
+    ['page type meeting', 'meeting', 'notes/edge-origin', {}],
+    ['page type leading BOM', `${BOM}meeting`, 'notes/edge-origin', {}],
+    ['page type trailing BOM', `meeting${BOM}`, 'notes/edge-origin', {}],
+    ['page type leading NEL', `${NEL}meeting`, 'notes/edge-origin', {}],
+    ['page type trailing NEL', `call${NEL}`, 'notes/edge-origin', {}],
+    ['page type upper case and padded', '  TRANSCRIPT  ', 'notes/edge-origin', {}],
+    ['page type no-break space', `${NBSP}conversation${NBSP}`, 'notes/edge-origin', {}],
+    ['page type dotted capital I', `conversat${DOTTED_CAPITAL_I}on`, 'notes/edge-origin', {}],
+    ['page type not an origin type', 'person', 'notes/edge-origin', {}],
+    ['source page type with a trailing BOM and a meeting subtype', `source${BOM}`, 'sources/edge-origin', { subtype: 'meeting' }],
+    ['source page type with a leading NEL and a meeting subtype', `${NEL}source`, 'sources/edge-origin', { subtype: 'meeting' }],
+    ['source page type padded and upper case with a meeting subtype', '  Source ', 'sources/edge-origin', { subtype: 'meeting' }],
+    ['source page with a meeting slug prefix', 'source', 'meetings/edge-origin', {}],
+    ['source page with a slug prefix that is not one', 'source', 'sources/meetings-edge-origin', {}],
+    ['source legacy_type meeting', 'source', 'sources/edge-origin', { legacy_type: 'meeting' }],
+    ['source legacy_type leading BOM', 'source', 'sources/edge-origin', { legacy_type: `${BOM}meeting` }],
+    ['source legacy_type trailing NEL', 'source', 'sources/edge-origin', { legacy_type: `meeting${NEL}` }],
+    ['source legacy_type NEL before call', 'source', 'sources/edge-origin', { legacy_type: `${NEL}call` }],
+    ['source legacy_type padded and mixed case', 'source', 'sources/edge-origin', { legacy_type: '  Transcript ' }],
+    ['source legacy_type ideographic space', 'source', 'sources/edge-origin', { legacy_type: `${IDEOGRAPHIC_SPACE}meeting` }],
+    ['source legacy_type conversation (not a source subtype)', 'source', 'sources/edge-origin', { legacy_type: 'conversation' }],
+    ['source legacy_type a number', 'source', 'sources/edge-origin', { legacy_type: 5 }],
+    ['source legacy_type null', 'source', 'sources/edge-origin', { legacy_type: null }],
+    ['source legacy_type a list holding meeting', 'source', 'sources/edge-origin', { legacy_type: ['meeting'] }],
+    ['source legacy_type an object', 'source', 'sources/edge-origin', { legacy_type: { name: 'meeting' } }],
+    ['source subtype a number and legacy_type meeting', 'source', 'sources/edge-origin', { subtype: 5, legacy_type: 'meeting' }],
+    ['note legacy_type meeting', 'note', 'notes/edge-origin', { legacy_type: 'meeting' }],
+    ['note legacy_type leading BOM', 'note', 'notes/edge-origin', { legacy_type: `${BOM}call` }],
+    ['note legacy_type trailing NEL', 'note', 'notes/edge-origin', { legacy_type: `transcript${NEL}` }],
+    ['note legacy_type padded and mixed case', 'note', 'notes/edge-origin', { legacy_type: ' Meeting\t' }],
+    ['note legacy_type conversation (not a note subtype)', 'note', 'notes/edge-origin', { legacy_type: 'conversation' }],
+    ['note legacy_type a number', 'note', 'notes/edge-origin', { legacy_type: 7 }],
+    ['note with a meeting subtype only', 'note', 'notes/edge-origin', { subtype: 'meeting' }],
+    ['note page type with a trailing BOM and legacy_type meeting', `note${BOM}`, 'notes/edge-origin', { legacy_type: 'meeting' }],
+    ['note page type with a leading NEL and legacy_type meeting', `${NEL}note`, 'notes/edge-origin', { legacy_type: 'meeting' }],
+    ['page type meeting with an unrelated legacy_type', 'meeting', 'notes/edge-origin', { legacy_type: 'person' }],
+  ];
+  for (const [label, type, slug, frontmatter] of attendanceTypes) {
+    parityTest(
+      `attendance origin: ${label}`,
+      { methods: ['replaceDerivedLinks', 'readPageSnapshot', 'putPage'] },
+      async (engine) => attendanceVerdict(engine, { type, slug, frontmatter }),
+    );
+  }
+
   // Page text comes back unchanged (titles, body, timeline), or every arm refuses it. A lone surrogate is part of the
   // loop: every arm must store it as U+FFFD or every arm must refuse it, in the title, the body and the timeline.
   for (const [label, text] of EDGE_TEXTS) {
