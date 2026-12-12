@@ -37,6 +37,9 @@ if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
 }
 
 interface Run { exitCode: number; stdout: string; stderr: string }
+// A stop before v0.53.0, in each form apply-migrations prints (src/commands/apply-migrations.ts): "failed (...); the
+// chain stopped there.", "has failed phases (reported status=...)" and "reported status=failed.".
+const EARLIER_STOP = /Migration v0\.(?:[0-9]|[1-4][0-9]|5[0-2])\.\d+(?:\.\d+)? (?:failed|has failed phases|reported status=failed)/;
 let home = '';
 
 function env(): Record<string, string> {
@@ -85,11 +88,25 @@ describe.skipIf(!HAVE_ADDON)('apply-migrations on a fresh Rust brain', () => {
       smokeFailed: /jobs smoke\)/.test(text),
       stoppedAtV0530: /Migration v0\.53\.0 failed \(content-checkpoints: [^\n]*needs the raw_sql capability/.test(applied.stdout + applied.stderr),
       ownerUnavailable: /owner_unavailable/.test(text),
-      earlierStop: /Migration v0\.(?:[0-9]|[1-4][0-9]|5[0-2])\.\d+(?:\.\d+)? (?:failed|has failed phases)/.test(text),
+      earlierStop: EARLIER_STOP.test(text),
     }, text.slice(0, 4000)).toEqual({
       afterInit: { '0.11.0': 'complete', '0.14.0': 'complete', '0.22.4': 'complete', '0.28.0': 'complete', '0.53.0': 'partial' },
       v0110Smoke: 'complete', exitCode: 1, v0530Failed: ['content-checkpoints'], smokeFailed: false,
       stoppedAtV0530: true, ownerUnavailable: false, earlierStop: false,
     });
   }, 300_000);
+});
+
+test('the earlier-stop pattern matches every stop form apply-migrations prints, and not the v0.53.0 stop', () => {
+  const samples = [
+    'Error [migration_failed]: Migration v0.14.0 failed (schema: needs the raw_sql capability); the chain stopped there.',
+    'Migration v0.14.0 has failed phases (reported status=partial); recording as partial.',
+    'Migration v0.14.0 reported status=failed.',
+  ];
+  expect(samples.map(line => EARLIER_STOP.test(line))).toEqual([true, true, true]);
+  expect([
+    'Migration v0.53.0 failed (content-checkpoints: needs the raw_sql capability); the chain stopped there.',
+    'Migration v0.53.0 reported status=failed.',
+    'Migration v0.14.0 complete.',
+  ].map(line => EARLIER_STOP.test(line))).toEqual([false, false, false]);
 });
