@@ -684,7 +684,16 @@ impl Store {
                 "getTimeline: the eligibility option is not supported by the rust engine",
             ));
         }
-        no_nul("getTimeline", &[("slug", slug)])?;
+        // The after and before bounds are cast with `::date` like the slug's text: a NUL byte in either is text Postgres cannot
+        // hold (22021), ahead of the date it would be (Gemini round 8 G4).
+        no_nul(
+            "getTimeline",
+            &[
+                ("slug", slug),
+                ("after", options.after.as_deref().unwrap_or("")),
+                ("before", options.before.as_deref().unwrap_or("")),
+            ],
+        )?;
         let limit = match options.limit {
             None | Some(0) => 100,
             Some(n) if n < 0 => {
