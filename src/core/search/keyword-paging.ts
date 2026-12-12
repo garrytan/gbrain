@@ -255,11 +255,13 @@ async function readVisibleRows(engine: BrainEngine, queryText: string, opts: Sea
   const skip = paging.cursor ? paging.cursor.skip ?? 0 : paging.offset, want = skip + limit + 1, out: SearchResult[] = [];
   let after: KeywordPageAfter | undefined = paging.cursor ?? undefined;
   for (let read = 0; out.length < want;) {
-    const batch = await engine.searchKeywordPages(queryText, opts, { limit: want, ...(after ? { after } : { offset: 0 }) });
+    // A batch never asks past the bound, so a deep offset reads at most KEYWORD_COUNT_CAP rows in all.
+    const ask = Math.min(want, KEYWORD_COUNT_CAP - read);
+    const batch = await engine.searchKeywordPages(queryText, opts, { limit: ask, ...(after ? { after } : { offset: 0 }) });
     read += batch.length;
     out.push(...await visible(batch));
     const last = batch[batch.length - 1];
-    if (batch.length < want || !last) break;
+    if (batch.length < ask || !last) break;
     after = { score: last.score, page_id: last.page_id };
     if (read >= KEYWORD_COUNT_CAP && out.length < want) return { rows: out.slice(skip), bound: { after, passed: Math.min(skip, out.length), skip: Math.max(0, skip - out.length) } };
   }
