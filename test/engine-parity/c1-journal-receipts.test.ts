@@ -22,6 +22,7 @@ import { COMPACTABLE_RECEIPTS_SQL } from '../../src/core/engine-sql/persistence-
 import { compactWriteReceipts, compactWriteReceiptsDetailed, NEWEST_SYNC_RECEIPT_EXCLUSION, OPEN_SYNC_CURSOR_EXCLUSION } from '../../src/core/persistence/journal.ts';
 import { UNRESOLVED_CALLER_REFUSAL_SQL } from '../../src/core/persistence/terminal-classify.ts';
 import { parityArms, rustArmTally } from './harness.ts';
+import { seedWorktree } from './persistence-fixtures.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -41,8 +42,8 @@ async function strictly<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Admits one queued remember request for the local writer; returns its journal id. */
-async function admit(engine: BrainEngine, requestId: string): Promise<string> {
+/** Admits one queued remember request for the local writer (`over` replaces fields); returns its journal id. */
+async function admit(engine: BrainEngine, requestId: string, over: Record<string, unknown> = {}): Promise<string> {
   const source = await engine.readSourceMembership('default');
   await engine.lockPersistenceCounters(KEYS);
   return (await engine.insertWriteRequest({
@@ -50,8 +51,8 @@ async function admit(engine: BrainEngine, requestId: string): Promise<string> {
     sourceIncarnation: source!.incarnation, pageId: null, slug: 'people/alice-example', worktreeId: null, topologyGeneration: null,
     digest: 'd'.repeat(64), intent: { kind: 'remember', slug: 'people/alice-example' }, authority: { scopes: ['write'] }, intentBytes: 100,
     terminalReservation: 4096, targetKind: 'page', protocolVersion: 1, admitterVersion: 'parity', admitterHostId: null, counterKeys: KEYS,
-    clientRequestId: null, state: 'queued', deferredRefreshId: null,
-  })).id;
+    clientRequestId: null, state: 'queued', deferredRefreshId: null, ...over,
+  } as Parameters<BrainEngine['insertWriteRequest']>[0])).id;
 }
 
 /** Completes an admitted request as committed; returns its journal id. */
@@ -65,7 +66,80 @@ async function complete(engine: BrainEngine, id: string): Promise<string> {
   return id;
 }
 
+/** A committed managed-sync receipt (`submit_job` on the sync slug) carrying `intent`, on `worktreeId` when given. */
+async function syncReceipt(engine: BrainEngine, requestId: string, intent: Record<string, unknown>, worktreeId: string | null = null): Promise<string> {
+  return complete(engine, await admit(engine, requestId, { operation: 'submit_job', slug: '__managed_sync__', worktreeId, intent: { kind: 'managed_sync_import', ...intent } }));
+}
+
+/** The request ids `listCompactableReceipts` returns with a cutoff one day ahead (every finished receipt is old enough). */
+async function listed(engine: BrainEngine): Promise<string[]> {
+  return (await strictly(() => engine.listCompactableReceipts<{ request_id: string }>(-1))).map(r => r.request_id);
+}
+
+const rid = (n: number) => `b0000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+
 describe('engine parity: C1 journal receipt compaction', () => {
+  // The three exclusions compaction keeps, each with the receipt next to it that SQL does compact.
+  parityTest('compaction keeps the receipt of a managed-sync run that is not done and lists the run that is done', {
+    methods: ['listCompactableReceipts', 'insertOpCheckpointIfAbsent'],
+    timeout: 60000,
+  }, async engine => {
+    await syncReceipt(engine, rid(0x101), { runId: 'run-open' });
+    await syncReceipt(engine, rid(0x102), { runId: 'run-done' });
+    await engine.insertOpCheckpointIfAbsent('managed-sync', 'default:run-open', [{ runId: 'run-open', done: false }]);
+    await engine.insertOpCheckpointIfAbsent('managed-sync', 'default:run-done', [{ runId: 'run-done', done: true }]);
+    const ids = await listed(engine);
+    expect(ids).toEqual([rid(0x102)]);
+    return ids;
+  });
+
+  parityTest('compaction keeps the receipt of an open managed-sync pass and lists the closed pass', {
+    methods: ['listCompactableReceipts', 'insertOpCheckpointIfAbsent'],
+    timeout: 60000,
+  }, async engine => {
+    await syncReceipt(engine, rid(0x201), { passId: 'pass-open' });
+    await syncReceipt(engine, rid(0x202), { passId: 'pass-closed' });
+    await engine.insertOpCheckpointIfAbsent('managed-sync-pass', 'default:pass-open', [{ telemetry: { pass_id: 'pass-open', outcome: 'open' } }]);
+    await engine.insertOpCheckpointIfAbsent('managed-sync-pass', 'default:pass-closed', [{ telemetry: { pass_id: 'pass-closed', outcome: 'closed' } }]);
+    const ids = await listed(engine);
+    expect(ids).toEqual([rid(0x202)]);
+    return ids;
+  });
+
+  parityTest("compaction keeps a worktree's newest committed managed-sync receipt and lists its older one", {
+    methods: ['listCompactableReceipts'],
+    timeout: 60000,
+  }, async engine => {
+    const worktree = await seedWorktree(engine);
+    await syncReceipt(engine, rid(0x301), { passId: 'pass-w-old' }, worktree);
+    await syncReceipt(engine, rid(0x302), { passId: 'pass-w-new' }, worktree);
+    const ids = await listed(engine);
+    expect(ids).toEqual([rid(0x301)]);
+    return ids;
+  });
+
+  // The kept receipts finish first, so a filter after the 100-row cut would fill the window with them.
+  parityTest('with more than 100 candidates the kept receipts that sort first leave the 100 oldest others', {
+    methods: ['listCompactableReceipts', 'insertOpCheckpointIfAbsent'],
+    timeout: 180000,
+  }, async engine => {
+    const worktree = await seedWorktree(engine);
+    await syncReceipt(engine, rid(0x401), { runId: 'run-open' });
+    await syncReceipt(engine, rid(0x402), { passId: 'pass-open' });
+    await syncReceipt(engine, rid(0x403), { passId: 'pass-w' }, worktree);
+    await engine.insertOpCheckpointIfAbsent('managed-sync', 'default:run-open', [{ runId: 'run-open', done: false }]);
+    await engine.insertOpCheckpointIfAbsent('managed-sync-pass', 'default:pass-open', [{ telemetry: { pass_id: 'pass-open', outcome: 'open' } }]);
+    const plain: string[] = [];
+    for (let i = 0; i < 102; i++) {
+      await complete(engine, await admit(engine, rid(0x500 + i)));
+      plain.push(rid(0x500 + i));
+    }
+    const ids = await listed(engine);
+    expect(ids).toEqual(plain.slice(0, 100));
+    return ids;
+  });
+
+
   parityTest('a compaction pass over receipts inside the retention window compacts and skips nothing', {
     methods: ['listCompactableReceipts'],
     timeout: 60000,
@@ -101,5 +175,5 @@ test('the compaction listing is the statement the journal built from its fragmen
 test('the Rust arm compares every C1 journal receipt case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-receipts.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
 });

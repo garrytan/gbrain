@@ -2262,3 +2262,97 @@ fn compactable_receipts_order_by_completed_at_then_sequence_and_skip_unfinished_
     let expected_five: Vec<&str> = batch_ids[100..].iter().map(String::as_str).collect();
     assert_eq!(first_five, expected_five);
 }
+
+/// A committed managed-sync receipt (`submit_job` on the sync slug) with `intent`, on `worktree` when given.
+fn sync_receipt(store: &Store, request: &str, intent: Value, worktree: Option<&str>) -> String {
+    let mut input = insert_input(store, request, "__managed_sync__", intent);
+    input.operation = "submit_job".to_string();
+    input.worktree_id = worktree.map(str::to_string);
+    store.lock_persistence_counters(&keys()).unwrap();
+    let id = store.insert_write_request(&input).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    store.stamp_write_claim(&stamp(&id, 1000.0, None)).unwrap();
+    store
+        .complete_write_row(&completion(&id, "committed", 512))
+        .unwrap()
+        .unwrap();
+    id
+}
+
+#[test]
+fn compaction_keeps_open_sync_receipts_and_each_worktrees_newest_before_the_100_row_cut() {
+    let dir = TempDir::new("persist-compactable-sync");
+    let store = open(&dir);
+    let worktree = "e0000000-0000-4000-8000-0000000000e1";
+    let wt: gbrain_store::persistence::WorktreeInsert =
+        serde_json::from_value(json!({ "id": worktree })).unwrap();
+    store.insert_worktree(&wt).unwrap();
+    let req = |n: u32| format!("b3000000-0000-4000-8000-{n:012}");
+    let sync = |n: u32, intent: Value, wt: Option<&str>| {
+        let mut intent = intent;
+        intent["kind"] = json!("managed_sync_import");
+        sync_receipt(&store, &req(n), intent, wt)
+    };
+    let _open_run = sync(1, json!({ "runId": "run-open" }), None);
+    let done_run = sync(2, json!({ "runId": "run-done" }), None);
+    let _open_pass = sync(3, json!({ "passId": "pass-open" }), None);
+    let closed_pass = sync(4, json!({ "passId": "pass-closed" }), None);
+    let older = sync(5, json!({ "passId": "pass-w-old" }), Some(worktree));
+    let _newest = sync(6, json!({ "passId": "pass-w-new" }), Some(worktree));
+    let checkpoint = |op: &str, fp: &str, keys: Value| {
+        store
+            .write_op_checkpoint_record(op, fp, Some(&keys))
+            .unwrap();
+    };
+    checkpoint(
+        "managed-sync",
+        "default:run-open",
+        json!([{ "runId": "run-open", "done": false }]),
+    );
+    checkpoint(
+        "managed-sync",
+        "default:run-done",
+        json!([{ "runId": "run-done", "done": true }]),
+    );
+    checkpoint(
+        "managed-sync-pass",
+        "default:pass-open",
+        json!([{ "telemetry": { "pass_id": "pass-open", "outcome": "open" } }]),
+    );
+    checkpoint(
+        "managed-sync-pass",
+        "default:pass-closed",
+        json!([{ "telemetry": { "pass_id": "pass-closed", "outcome": "closed" } }]),
+    );
+    let ids = |rows: Vec<Value>| -> Vec<String> {
+        rows.iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        ids(store.list_compactable_receipts(-1.0).unwrap()),
+        vec![done_run.clone(), closed_pass.clone(), older.clone()]
+    );
+    // 99 later plain receipts: the three kept receipts finished first, so a filter after the cut
+    // would push the last plain receipt out of the 100-row window.
+    let mut plain = vec![done_run, closed_pass, older];
+    for n in 100..199u32 {
+        plain.push(
+            settled(
+                &store,
+                &req(n),
+                &format!("notes/p-{n}"),
+                json!({}),
+                "committed",
+            )["id"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    let listed = ids(store.list_compactable_receipts(-1.0).unwrap());
+    assert_eq!(listed.len(), 100);
+    assert_eq!(listed, plain[..100].to_vec());
+}
