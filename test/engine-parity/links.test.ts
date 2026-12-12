@@ -748,6 +748,37 @@ describe('engine parity: relational fan-out ties and ordering', () => {
   );
 
   parityTest(
+    'relationalFanout breaks a tie between parallel links by the edge text, for link types that collation orders differently from bytes',
+    { methods: ['relationalFanout', 'addLink'] },
+    async (engine, backend) => {
+      await person(engine, 'people/coll-tie-from');
+      await company(engine, 'companies/coll-tie-to');
+      // Parallel links of different types give walks with the same slug path, so only the edge text tells them apart.
+      // The types are added largest-bytes first, so a pick by row order would not be the smallest edge text.
+      const types = ['\u4e2d', '\u00c9mployed', 'works_at', 'employed', 'a_b', 'a-b', 'Works_at', 'A', '_early'];
+      for (const t of types) await engine.addLink('people/coll-tie-from', 'companies/coll-tie-to', '', t, 'manual');
+      const edge = (t: string) => `people/coll-tie-from|${t}|companies/coll-tie-to`;
+      const all = types.map(edge);
+      const model = [edge(byBytes(types)[0]!)];
+      const pick = async (opts: RelationalFanoutOpts) => {
+        const rows = await engine.relationalFanout(['people/coll-tie-from'], { limit: 50, ...opts });
+        expect(rows.map((r) => r.slug)).toEqual(['companies/coll-tie-to']);
+        return edgesOf(rows[0]!);
+      };
+      const out = await pick({ direction: 'out' });
+      expect(all).toContain(out[0]!);
+      // The same pick with a type filter that keeps only two of the types.
+      const kept = ['employed', 'a_b'];
+      const typed = await pick({ direction: 'out', linkTypes: kept });
+      expect(kept.map(edge)).toContain(typed[0]!);
+      return {
+        out: orderedLike(backend, out, model, all),
+        typed: orderedLike(backend, typed, [edge(byBytes(kept)[0]!)], kept.map(edge)),
+      };
+    },
+  );
+
+  parityTest(
     'relationalFanout orders tied destinations of different sources by source id, for ids with digits and hyphens',
     { methods: ['relationalFanout', 'addLink', 'putPage'] },
     async (engine, backend) => {
