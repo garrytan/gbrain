@@ -220,6 +220,7 @@ test/engine-parity/derivation-claim-forms-direct.test.ts
 test/engine-parity/derivation-edges-write-direct.test.ts
 test/engine-parity/derivation-record-direct.test.ts
 test/engine-parity/derivation-sweep-direct.test.ts
+test/engine-parity/derived-link-options.test.ts
 test/engine-parity/doctor-callers-typed.test.ts
 test/engine-parity/doctor-fence-census.test.ts
 test/engine-parity/doctor-search.test.ts
