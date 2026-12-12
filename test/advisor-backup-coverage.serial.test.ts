@@ -21,6 +21,8 @@ import { join } from 'node:path';
 import { collectBackupCoverage } from '../src/core/advisor/collect-backup-coverage.ts';
 import { COLLECTORS } from '../src/core/advisor/run.ts';
 import type { AdvisorContext } from '../src/core/advisor/types.ts';
+import { listSourceRecords } from '../src/core/engine-sql/cli-reads-import.ts';
+import type { RawQuery } from '../src/core/engine-sql/executor.ts';
 import {
   BACKUP_STATUS_SCHEMA_VERSION,
   __setBackupIntervalForTests,
@@ -128,6 +130,8 @@ function makeEngine(opts: { sources?: SourceFixture[]; pageCount?: number } = {}
       if (/from\s+pages/i.test(sql)) return [{ n: opts.pageCount ?? 0 }];
       return [];
     },
+    // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
+    listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
   };
   return { engine: engine as unknown as AdvisorContext['engine'], calls };
 }
@@ -256,6 +260,8 @@ describe('collectBackupCoverage remote (remote:true)', () => {
       executeRaw: async () => {
         throw new Error('remote collect must not query the engine');
       },
+      // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
+      listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
     } as unknown as AdvisorContext['engine'];
 
     const findings = await collectBackupCoverage.collect(ctx(engine, { remote: true }));
@@ -504,6 +510,8 @@ describe('collectBackupCoverage — GBRAIN_BACKUP_CHECK=0', () => {
       executeRaw: async () => {
         throw new Error('disabled collect must not query the engine');
       },
+      // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
+      listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
     } as unknown as AdvisorContext['engine'];
 
     const local = await collectBackupCoverage.collect(ctx(throwing));
