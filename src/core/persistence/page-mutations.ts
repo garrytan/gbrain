@@ -234,7 +234,7 @@ async function resolveCaptureFile(ctx: OperationContext, sourceId: string, p: Re
 export function pendingAwareResponse(ctx: OperationContext, row: WriteRequest): Record<string, unknown> {
   try { return writeResponse(row, { retryAfterMs: estimatedRetryAfterMs(ctx.engine, 1), waiterOnlyOwner: waiterOnlyOwner(ctx.engine) }); } catch (error) {
     // #5929: a trusted local caller is told when an owner on another build ran the failed attempt.
-    const mismatch = ctx.remote === false ? ownerBuildMismatch(row.error_detail, VERSION) : null;
+    const mismatch = !appliesHiddenCitationPolicy(ctx) ? ownerBuildMismatch(row.error_detail, VERSION) : null;
     if (mismatch && error instanceof OperationError) { error.why = mismatch.why; error.fix = mismatch.fix; }
     throw error;
   }
