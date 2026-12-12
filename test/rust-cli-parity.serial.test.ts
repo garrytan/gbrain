@@ -20,11 +20,13 @@
  *
  * Each command ends in one of three states:
  *  - `equal`: the Rust brain printed the same bytes as the reference brain (after the replacements above).
- *  - `refused`: the command failed with the typed `engine_capability_missing` refusal; the table names the member.
+ *  - `refused`: the command failed with the typed `engine_capability_missing` refusal naming a member of the documented
+ *    unsupported list (test/engine-parity/rust-arm.ts); the table names the member.
  *  - `diverged`: anything else (other output, an untyped error, output that is not JSON). The test fails on it: a
  *    wrong answer is never acceptable.
  *
- * A refusal that names no member fails the test. A build whose CLI cannot select the Rust engine (it reports
+ * A refusal that names no member, or a member the store serves or the list does not hold, fails the test: that is a
+ * claimed command newly refused. A build whose CLI cannot select the Rust engine (it reports
  * `Unknown engine type: "rust"`) fails the "selects the Rust engine" test, and a command that reports a missing engine
  * after setup selected Rust fails too: neither is a pass. Only a run with no addon at all skips this block. The table
  * goes to stdout at the end of the file.

@@ -145,7 +145,8 @@ export const UNNAMED_MEMBER = 'unknown member';
  *
  * Nothing that did not answer passes quietly:
  *  - after setup selected the Rust engine, a command that reports there is no Rust engine fails;
- *  - a typed capability refusal must name its member.
+ *  - a typed capability refusal must name its member, and that member must be one the documented unsupported list holds.
+ *    A refusal naming a member the store serves means a command the engine claims was newly refused.
  */
 export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean; isUnsupportedMember: (member: string) => boolean }): RustRunVerdict {
   if (engineMissing(rust)) {
@@ -157,5 +158,8 @@ export function classifyRustRun(rust: Run, options: { setupSelectedRust: boolean
   const member = refusedMember(rust);
   if (member === null) return { state: 'ran', member: null, failure: null };
   if (member === UNNAMED_MEMBER) return { state: 'refused', member, failure: 'the capability refusal names no member, so it cannot be matched to the documented unsupported list' };
+  if (!options.isUnsupportedMember(member)) {
+    return { state: 'refused', member, failure: `the capability refusal names ${member}, which the documented unsupported list does not hold (a member the engine serves, or an unknown one: a claimed command was newly refused)` };
+  }
   return { state: 'refused', member, failure: null };
 }
