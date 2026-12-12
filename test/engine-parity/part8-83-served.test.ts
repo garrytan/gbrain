@@ -15,6 +15,7 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { createSource, parityArms } from './harness.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -189,6 +190,58 @@ describe('engine parity: 8.3 members are served', () => {
     };
     expect(out).toMatchObject({ live: 2, newest: 1, source: { local_path: '/var/brain/gap83' }, missing: null });
     return out;
+  });
+
+  // Astra 6.3 P8-G1-1. The source-wide census statements (fence page missing, link groups) carry no rederive filter, so a
+  // live page awaiting re-derivation still counts as a page and its links still count; only the newest/unread/batch reads
+  // hide it. The Rust arm counted such a page as missing and dropped its links.
+  parityTest('the git-gap source-wide rows keep a live page that awaits re-derivation', { methods: [
+    'readGitGapSourceRows', 'countGitGapLivePages', 'putPage', 'getPage', 'addLink', 'insertFacts', 'deletePage', 'markNeedsRederive',
+  ] }, async (engine: BrainEngine, backend) => {
+    await createSource(engine, backend, 'gaprd', {}, '/var/brain/gaprd');
+    const opts = { sourceId: 'gaprd' };
+    for (const slug of ['notes/marked', 'notes/visible', 'notes/gone', 'notes/anchor']) await engine.putPage(slug, note(slug), opts);
+    for (const from of ['notes/marked', 'notes/visible', 'notes/gone']) await engine.addLink(from, 'notes/anchor', 'manual ref', 'references', 'manual', undefined, undefined, { fromSourceId: 'gaprd', toSourceId: 'gaprd' });
+    for (const slug of ['notes/marked', 'notes/visible', 'notes/gone', 'notes/nowhere']) {
+      await engine.insertFacts([{ fact: `fenced on ${slug}`, entity_slug: null, visibility: 'world', source: 'test', embedding: null, row_num: 1, source_markdown_slug: slug }], { source_id: 'gaprd' });
+    }
+    await engine.deletePage('notes/gone', opts);
+    const read = async () => JSON.parse(JSON.stringify(await served(backend, 'readGitGapSourceRows', () => engine.readGitGapSourceRows('gaprd', ['frontmatter'], 'sync-hold'))));
+    const before = await read();
+    const marked = (await engine.getPage('notes/marked', opts))!;
+    // The Rust arm holds the typed markNeedsRederive on its native store (retention-purge-direct.test.ts does the same).
+    if (backend === 'rust') await (engine as unknown as RustEngine).openStore('readGitGapSourceRows').brain.markNeedsRederive({ table: 'pages', ids: [String(marked.id)], sourceId: 'gaprd', requestId: null, reason: 'input_purged', hiddenNow: [] });
+    else await engine.markNeedsRederive('pages', [String(marked.id)], 'gaprd', null, 'input_purged', []);
+    const live = await served(backend, 'countGitGapLivePages', () => engine.countGitGapLivePages('gaprd', { includeRederiveHidden: true }));
+    const after = await read();
+    const out = { live, before: { fencePageMissing: before.fencePageMissing, links: before.links }, after: { fencePageMissing: after.fencePageMissing, links: after.links } };
+    // Two pages (marked, visible) are live and link out; the deleted page and the missing slug are the two missing fence pages.
+    expect(live).toEqual({ n: 2, hidden: 1 });
+    expect(out.before).toEqual({ fencePageMissing: 2, links: [{ link_source: 'manual', n: 2 }] });
+    expect(out.after).toEqual(out.before);
+    return out;
+  });
+
+  // Astra 6.3 P8-G1-2. `ORDER BY updated_at DESC, id DESC` binds to the OUTPUT columns: the timestamp text cut to the second,
+  // then `id::text`. A page updated later in the same second with a lower id does not win, and "9" sorts above "10".
+  parityTest('the git-gap newest pages order by the output columns before the limit', { methods: [
+    'listGitGapNewestPages', 'readGitGapPageBatch', 'putPage',
+  ] }, async (engine: BrainEngine, backend) => {
+    const slugs = Array.from({ length: 12 }, (_, i) => `notes/p${String(i + 1).padStart(2, '0')}`);
+    for (const slug of slugs) await engine.putPage(slug, note(slug));
+    await engine.putPage(slugs[0]!, { ...note(slugs[0]!), compiled_truth: 'changed last' });
+    const batch = await served(backend, 'readGitGapPageBatch', () => engine.readGitGapPageBatch('default', { after: '0' }));
+    const slugOf = new Map(batch.map(r => [r.id, r.slug]));
+    const all = await served(backend, 'listGitGapNewestPages', () => engine.listGitGapNewestPages('default', 50));
+    const byText = (a: string, b: string) => (a < b ? 1 : a > b ? -1 : 0);
+    const expected = [...all].sort((a, b) => byText(a.updated_at, b.updated_at) || byText(a.id, b.id)).map(r => r.id);
+    expect(all.map(r => r.id)).toEqual(expected);
+    expect(all).toHaveLength(12);
+    for (const limit of [1, 3, 7]) {
+      const top = await served(backend, 'listGitGapNewestPages', () => engine.listGitGapNewestPages('default', limit));
+      expect(top.map(r => r.id)).toEqual(expected.slice(0, limit));
+    }
+    return { all: all.map(r => slugOf.get(r.id)) };
   });
 
   parityTest('the carried 5/6 caller reads', { methods: [
