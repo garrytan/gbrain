@@ -107,11 +107,7 @@ export interface ExtractTakesResult {
  * that slug (e.g. file on disk that hasn't been imported yet).
  */
 async function getPageIdForSlug(engine: BrainEngine, slug: string, sourceId: string): Promise<number | null> {
-  const rows = await engine.executeRaw<{ id: number }>(
-    `SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL LIMIT 1`,
-    [slug, sourceId],
-  );
-  return rows[0]?.id ?? null;
+  return engine.readLivePageIdBySlug(slug, sourceId);
 }
 
 /** The tier a takes reconcile restates the page at: its page's tier, capped as a projection (upsertProjectedTakes). */
@@ -212,10 +208,10 @@ async function upsertProjectedTakes(engine: BrainEngine, rows: TakeBatchInput[],
       const count = allowed.length ? await tx.addTakesBatch(allowed) : 0;
       for (const [i, r] of allowed.entries()) {
         const page = pages.get(r.page_id);
-        const [take] = await tx.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id=$1 AND row_num=$2', [r.page_id, r.row_num]);
-        if (!take || !page) continue;
-        await recordTaintEdges(tx, { table: 'takes', id: Number(take.id), sourceId: page.source_id }, [page.input]);
-        if (await recordFlaggedRow(tx, flags[i], { table: 'takes', id: Number(take.id), sourceId: page.source_id }) !== null) tally.flagged++;
+        const takeId = await tx.findTakeId(r.page_id, r.row_num);
+        if (takeId === null || !page) continue;
+        await recordTaintEdges(tx, { table: 'takes', id: takeId, sourceId: page.source_id }, [page.input]);
+        if (await recordFlaggedRow(tx, flags[i], { table: 'takes', id: takeId, sourceId: page.source_id }) !== null) tally.flagged++;
       }
       return count;
     };
