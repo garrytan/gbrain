@@ -194,6 +194,7 @@ test/engine-parity/c1-carry-resolve.test.ts
 test/engine-parity/c1-carry-trust-reads.test.ts
 test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-journal-effects.test.ts
+test/engine-parity/c1-journal-held.test.ts
 test/engine-parity/c1-journal-movement.test.ts
 test/engine-parity/c1-journal-notifier.test.ts
 test/engine-parity/c1-journal-put-pages.test.ts

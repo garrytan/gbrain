@@ -13,7 +13,7 @@ import type { ClaimExpiry, ClaimHeadSpec } from '../engine-sql/persistence-claim
 import type { ReceiptBudget } from '../engine-sql/persistence-housekeeping.ts';
 import type { LocalWriterListRow } from '../engine-sql/persistence-state.ts';
 import type { WriteRequestProgress, OutstandingBySource } from '../engine-sql/persistence-journal.ts';
-import type { GitHoldRecordsQuery, GitHoldReportInputs } from '../engine-sql/sync-hold-reads.ts';
+import type { GitHoldRecordsQuery, GitHoldReportInputs, HeldCoverageRow } from '../engine-sql/sync-hold-reads.ts';
 import type { GitHoldSummaryWeights, SyncConversion, SyncPassRowRead, SyncPassRowWrite, GitHoldListingRow } from '../engine-sql/sync-hold-store.ts';
 import type { RefreshTiming, WorktreeAdmission, WorktreeAdmissionKey } from '../engine-sql/persistence-admission.ts';
 /**
@@ -134,6 +134,8 @@ export interface PersistenceMembers {
   listLocalWriters(opts: { before: string | null; limit: number }): Promise<LocalWriterListRow[]>;
   revokeLocalWriterRow(id: string): Promise<boolean>;
   readGitHoldRecords<R = Record<string, unknown>>(opts?: GitHoldRecordsQuery): Promise<Array<{ record: R }>>;
+  /** The held-file summary rows of unarchived sources' current incarnations with a held file, by source id; null reads every source. */
+  readHeldCoverageRows(sourceIds: string[] | null): Promise<HeldCoverageRow[]>;
   readGitHoldRetryRequest(fingerprint: string): Promise<Array<{ paths?: unknown }> | null>;
   readGitHoldReportInputs(sourceId: string, fingerprint: string): Promise<GitHoldReportInputs>;
   lockGitHoldSummary(sourceId: string, incarnation: string): Promise<number>;

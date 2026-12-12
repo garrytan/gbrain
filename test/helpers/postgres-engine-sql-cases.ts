@@ -238,6 +238,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'holdsNotifierLease': OOS.c1_journal,
   'listNotifierHostSourceRows': OOS.c1_journal,
   'listSourceBindingsForMovement': OOS.c1_journal,
+  'readHeldCoverageRows': OOS.c1_journal,
   'readLiveSyncJobId': OOS.c1_journal,
   'readSourceMovementRows': OOS.c1_journal,
   'releaseNotifierLease': OOS.c1_journal,

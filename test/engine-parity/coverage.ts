@@ -436,6 +436,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   sync_routing_notifier_direct: ['recordNotifierSyncerHost','pruneSatisfiedWantedMarkers','claimNotifierLease','listNotifierHostSourceRows','holdsNotifierLease','releaseNotifierLease'],
   sync_routing_job_admission_direct: ['admitJob'],
   sync_movement_direct: ['listSourceBindingsForMovement', 'readSourceMovementRows', 'readLiveSyncJobId'],
+  held_reads_direct: ['readHeldCoverageRows'],
   part7_facts_exact21: ['clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
     'expireFactsByIds', 'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
     'installFactEmbeddings', 'linkConversationFact', 'lockPageById', 'maxConversationRowNum',
