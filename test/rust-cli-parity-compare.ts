@@ -226,6 +226,21 @@ export function staleUnsupportedRefusals(list: readonly UnsupportedRefusal[], ro
   return stale;
 }
 
+/**
+ * The stale entries of both refusal lists, judged once every command case has put its row in `table`; null while a case is
+ * still missing, so the verdict does not depend on the order the tests ran in (`bun test --randomize`) or on a filtered run.
+ */
+export function staleListEntries(input: {
+  commands: number; table: readonly TableRow[]; setupRows: readonly TableRow[];
+  optionRefusals: readonly OptionRefusal[]; unsupportedRefusals: readonly UnsupportedRefusal[];
+}): string[] | null {
+  if (input.table.length < input.commands) return null;
+  return [
+    ...staleOptionRefusals(input.optionRefusals, input.table),
+    ...staleUnsupportedRefusals(input.unsupportedRefusals, [...input.setupRows, ...input.table]),
+  ];
+}
+
 /** What `refusedMember` reports for a capability refusal that names no member. */
 export const UNNAMED_MEMBER = 'unknown member';
 

@@ -53,7 +53,7 @@ import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
 import { rustRefusal } from './engine-parity/rust-arm.ts';
-import { classifyRustRun, parseJson, sameAnswer, staleOptionRefusals, staleUnsupportedRefusals, type PathMarks, type Run } from './rust-cli-parity-compare.ts';
+import { classifyRustRun, parseJson, sameAnswer, staleListEntries, type PathMarks, type Run } from './rust-cli-parity-compare.ts';
 import { OPTION_REFUSALS } from './rust-cli-parity-option-refusals.ts';
 import { UNSUPPORTED_REFUSALS } from './rust-cli-parity-unsupported-refusals.ts';
 
@@ -206,6 +206,13 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
   afterAll(() => {
     printTable();
     if (root) rmSync(root, { recursive: true, force: true });
+    // The list checks read the table every command case fills, so they run here, once the last case has finished, and not
+    // as tests of their own (their order against the command cases is random under --randomize). A filtered run leaves
+    // cases out, and then the lists cannot be judged. Without a Rust engine no command refused anything, so the engine
+    // test above already failed.
+    if (rustArm !== 'on') return;
+    const stale = staleListEntries({ commands: COMMANDS.length, table, setupRows, optionRefusals: OPTION_REFUSALS, unsupportedRefusals: UNSUPPORTED_REFUSALS });
+    if (stale !== null && stale.length > 0) throw new Error(`the refusal lists name entries no command raises any more:\n${stale.join('\n')}`);
   });
 
   test('setup never ends in an untyped Rust failure', () => {
@@ -251,17 +258,6 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       }
     }, 240_000);
   }
-
-  test('every entry of the option-refusal list is still raised by exactly the command it names', () => {
-    // Without a Rust engine no command refused anything, so the list cannot be judged; the engine test above already failed.
-    if (rustArm !== 'on') return;
-    expect(staleOptionRefusals(OPTION_REFUSALS, table)).toEqual([]);
-  });
-
-  test('every entry of the unsupported-refusal list is still raised by exactly the command it names', () => {
-    if (rustArm !== 'on') return;
-    expect(staleUnsupportedRefusals(UNSUPPORTED_REFUSALS, [...setupRows, ...table])).toEqual([]);
-  });
 });
 
 // ---- whoami `shared` on brains with members, tokens and sign-in apps ----------------------------------------------
