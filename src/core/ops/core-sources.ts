@@ -55,5 +55,6 @@ async function readingMembers(ctx: OperationContext): Promise<string[] | null> {
   else if (access.actor?.member) members.push(access.actor.member);
   else if (access.audience && !access.owner) members.push(boundMemberId(access.identity) ?? '');
   if (bound) members.push(bound);
-  return members.length ? members : null;
+  // A bound key acting for its own member reads as that member once (Gemini round 8 G6).
+  return members.length ? [...new Set(members)] : null;
 }
