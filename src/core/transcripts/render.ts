@@ -344,6 +344,11 @@ function speakerLabel(m: TranscriptMessage): string {
   return cleaned || (m.role === 'user' ? 'User' : 'Assistant');
 }
 
+/** Exact single-block anchor+text rendering a transcript turn produces on archive/ingest pages. */
+export function formatRenderedTurnBlock(m: TranscriptMessage, fallbackTs: string): string {
+  return `**${speakerLabel(m)}** (${anchorTimestamp(m.timestamp || fallbackTs)}): ${neutralizeOutsideText(m.text)}`;
+}
+
 /** GST-3216: the speaker_owner marker for one page's messages, when the adapter showed the user-role turns are the owner's. */
 function speakerOwnerOf(messages: readonly TranscriptMessage[], basis: NonNullable<TranscriptSessionMeta['ownerBasis']>, member: string | null): SpeakerOwnerMarker | null {
   return speakerOwnerFromTurns(messages.map((m) => ({ label: speakerLabel(m), owner: m.role === 'user' })), basis, member);

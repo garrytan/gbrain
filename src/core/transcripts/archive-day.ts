@@ -23,7 +23,7 @@ import { readSegmentedBody } from '../page-body/ingest.ts';
 import { slugifySegment } from '../sync.ts';
 import type { ParsedSession, TranscriptFormat, TranscriptMessage } from './types.ts';
 import { transcriptFullId, transcriptSlugId } from './types.ts';
-import { renderPartContent, renderSessionParts, scanOnlyTurns, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
+import { formatRenderedTurnBlock, renderPartContent, renderSessionParts, scanOnlyTurns, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, applyRedaction, planRedaction, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -395,24 +395,68 @@ export function renderPlainAllNoiseFallback(
   return { rendered: plain, contentHash: plainHash, omitTakeaway };
 }
 
-async function readStoredTruthBody(engine: BrainEngine, sourceId: string, page: { id: number } & Parameters<typeof isSegmentedPage>[0]): Promise<string> {
+async function readStoredBodyRegions(engine: BrainEngine, sourceId: string, page: { id: number } & Parameters<typeof isSegmentedPage>[0]): Promise<{ truthText: string; historyText: string }> {
   if (isSegmentedPage(page)) {
-    const chunks: string[] = [];
-    const dec = new TextDecoder();
+    const truthChunks: string[] = [];
+    const historyChunks: string[] = [];
+    const truthDec = new TextDecoder();
+    const historyDec = new TextDecoder();
     for await (const seg of readSegmentedBody(engine, page.id, sourceId)) {
-      if (seg.region === 'truth') chunks.push(dec.decode(seg.bytes, { stream: true }));
+      if (seg.region === 'truth') truthChunks.push(truthDec.decode(seg.bytes, { stream: true }));
+      else historyChunks.push(historyDec.decode(seg.bytes, { stream: true }));
     }
-    chunks.push(dec.decode());
-    return chunks.join('');
+    truthChunks.push(truthDec.decode());
+    historyChunks.push(historyDec.decode());
+    return { truthText: truthChunks.join(''), historyText: historyChunks.join('') };
   }
-  return (await inlineRegions(engine, page.id)).truth;
+  const raw = await inlineRegions(engine, page.id);
+  const historyText = Object.entries(raw).find(([k]) => k !== 'truth')?.[1] ?? '';
+  return { truthText: raw.truth, historyText };
+}
+
+export interface DirectTurnReplacement { from: string; to: string }
+
+/**
+ * Exact anchored-turn replacements for retained turns that fresh redactSession directly
+ * redacted (e.g. a short <8-char dangling-label secret handed off by a filtered notice
+ * that never enters echoValues). Matching the exact rendered turn block scopes replacement
+ * strictly to that turn while preserving compacted/missing turns untouched.
+ */
+export function buildDirectTurnReplacements(
+  rawMessages: readonly TranscriptMessage[],
+  slice: DaySlice,
+  fallbackStartTs?: string,
+): DirectTurnReplacement[] {
+  const firstTs = slice.messages.find(m => m.timestamp)?.timestamp ?? fallbackStartTs ?? '';
+  let lastTs = firstTs;
+  const out: DirectTurnReplacement[] = [];
+  for (let k = 0; k < slice.messages.length; k++) {
+    const redactedMsg = slice.messages[k]!;
+    const ts = redactedMsg.timestamp || lastTs;
+    lastTs = ts;
+    const rawMsg = rawMessages[slice.indexes[k]!];
+    if (!rawMsg || (rawMsg.text === redactedMsg.text && rawMsg.speaker === redactedMsg.speaker)) continue;
+    if (!ts) continue;
+    const from = formatRenderedTurnBlock(rawMsg, ts);
+    const to = formatRenderedTurnBlock(redactedMsg, ts);
+    if (from !== to) out.push({ from, to });
+  }
+  return out;
+}
+
+function applyDirectTurnReplacements(text: string, replacements: readonly DirectTurnReplacement[] | undefined): string {
+  if (!replacements?.length || !text) return text;
+  let out = text;
+  for (const r of replacements) out = out.replaceAll(r.from, r.to);
+  return out;
 }
 
 /**
  * Inspect the existing archived page part(s) for `before` against current session
- * `echoValues` and redaction rules. Returns null when zero stored bytes change
- * (preserving compacted/human history without rewriting); returns re-redacted
- * parts in place when stored pages actually hold unredacted secret bytes.
+ * `echoValues`, direct turn redactions, and redaction rules. Returns null when zero
+ * stored bytes change (preserving compacted/human history without rewriting); returns
+ * re-redacted parts in place preserving canonical page fields (type/title/tags) and
+ * both truth and timeline regions when stored pages hold unredacted secret bytes.
  */
 export async function reRedactStoredDayParts(opts: {
   engine: BrainEngine;
@@ -423,8 +467,9 @@ export async function reRedactStoredDayParts(opts: {
   day: string;
   echoValues: EchoDictionary | undefined;
   patterns: readonly ImportRedactionPattern[];
+  directReplacements?: readonly DirectTurnReplacement[];
 }): Promise<{ parts: RenderedPart[]; contentHash: string; redactions: number } | null> {
-  const { engine, sourceId, before, harness, conversationKey, day, echoValues, patterns } = opts;
+  const { engine, sourceId, before, harness, conversationKey, day, echoValues, patterns, directReplacements } = opts;
   if (!before.slug) return null;
   const partCount = Math.max(1, before.parts ?? 1);
   const parts: RenderedPart[] = [];
@@ -435,9 +480,16 @@ export async function reRedactStoredDayParts(opts: {
     const slug = partNum === 1 ? before.slug : before.slug + '-p' + partNum;
     const page = await engine.getPage(slug, { sourceId });
     if (!page) return null;
-    const body = await readStoredTruthBody(engine, sourceId, page);
-    const nextBody = redactStoredArchiveText(body, echoValues, patterns);
-    const fm = { ...(page.frontmatter ?? {}) } as Record<string, unknown>;
+    const { truthText, historyText } = await readStoredBodyRegions(engine, sourceId, page);
+    const nextTruth = redactStoredArchiveText(applyDirectTurnReplacements(truthText, directReplacements), echoValues, patterns);
+    const nextHistory = historyText ? redactStoredArchiveText(applyDirectTurnReplacements(historyText, directReplacements), echoValues, patterns) : '';
+    const tags = await engine.getTags(slug, { sourceId });
+    const fm: Record<string, unknown> = {
+      ...(page.type ? { type: page.type } : {}),
+      ...(page.title ? { title: page.title } : {}),
+      ...(tags.length ? { tags } : {}),
+      ...(page.frontmatter ?? {}),
+    };
     const rawTitle = typeof fm.title === 'string' ? fm.title : undefined;
     const nextTitle = rawTitle !== undefined ? redactStoredArchiveText(rawTitle, echoValues, patterns) : undefined;
     const taRaw = fm.transcript_archive && typeof fm.transcript_archive === 'object'
@@ -445,9 +497,10 @@ export async function reRedactStoredDayParts(opts: {
       : undefined;
     const rawCron = typeof taRaw?.cron_job === 'string' ? taRaw.cron_job : undefined;
     const nextCron = rawCron !== undefined ? redactStoredArchiveText(rawCron, echoValues, patterns) : undefined;
-    if (nextBody !== body || nextTitle !== rawTitle || nextCron !== rawCron) changed = true;
+    if (nextTruth !== truthText || nextHistory !== historyText || nextTitle !== rawTitle || nextCron !== rawCron) changed = true;
     if (nextTitle !== undefined) fm.title = nextTitle;
-    const partCounts = redactionCounts([], nextCron ? nextBody + '\n' + nextCron : nextBody);
+    const combinedBody = nextHistory ? nextTruth + '\n\n<!-- timeline -->\n\n' + nextHistory : nextTruth;
+    const partCounts = redactionCounts([], nextCron ? combinedBody + '\n' + nextCron : combinedBody);
     totalRedactions += Object.values(partCounts).reduce((a, b) => a + b, 0);
     if (taRaw) {
       if (nextCron !== undefined) taRaw.cron_job = nextCron;
@@ -455,7 +508,7 @@ export async function reRedactStoredDayParts(opts: {
       fm.transcript_archive = taRaw;
     }
     const frontmatterId = typeof fm.id === 'string' ? fm.id : archiveDayId(harness, conversationKey, day, partNum);
-    parts.push({ slug, part: partNum, frontmatterId, frontmatter: fm, body: nextBody, content: renderPartContent(fm, nextBody) });
+    parts.push({ slug, part: partNum, frontmatterId, frontmatter: fm, body: combinedBody, content: renderPartContent(fm, combinedBody) });
   }
   if (!changed) return null;
   return { parts, contentHash: createHash('sha256').update(parts.map(p => p.content).join('\u0000')).digest('hex'), redactions: totalRedactions };

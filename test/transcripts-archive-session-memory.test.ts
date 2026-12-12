@@ -1321,6 +1321,102 @@ for (const backend of testBackends()) {
       expect(pageFAfter.body).not.toContain('proc_501');
       expect(pageFAfter.body).not.toContain('proc_502');
 
+      // G. Newer noise:true day syncs session_source on early unchanged return so cap=1 backfill never starves older echo days.
+      const CAP_SECRET = ['Mz5Kp8', 'capstarve', '3307'].join('-');
+      const g2Sec = Math.floor(Date.parse('2026-12-02T10:00:00.000Z') / 1000);
+      const g3Sec = Math.floor(Date.parse('2026-12-03T10:00:00.000Z') / 1000);
+      const hermesRootG = join(makeTmp('gb-hermes-comb-g-'), 'hermes');
+      mkdirSync(hermesRootG, { recursive: true });
+      const dbPathG = join(hermesRootG, 'state.db');
+      const dbG1 = new Database(dbPathG);
+      dbG1.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT, started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT);
+        CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL, tool_call_id TEXT, tool_name TEXT, display_kind TEXT);
+      `);
+      dbG1.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-cap-noise', 'cli', g2Sec);
+      const insG = dbG1.prepare('INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)');
+      insG.run('s-cap-noise', 'assistant', 'Older bare value ' + CAP_SECRET, g2Sec, null);
+      insG.run('s-cap-noise', 'assistant', '[tool: Bash]', g3Sec, null);
+      dbG1.close();
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      await engine.setConfig(ARCHIVE_BACKFILL_CAP_KEY, '5');
+      const readerG = fileReader({ format: 'hermes', root: hermesRootG, extension: '.db' });
+      const bfG0 = await runTranscriptArchive(engine, {
+        mode: 'backfill', from: '2026-12-02', to: '2026-12-03', readers: [readerG], now: new Date('2026-12-08T14:00:00.000Z'),
+      });
+      expect(bfG0.written).toBe(1);
+      expect(bfG0.skipped_noise).toBe(1);
+      // Append ONLY a filtered notice labelling CAP_SECRET, then backfill twice with cap=1
+      const dbG2 = new Database(dbPathG);
+      dbG2.prepare('INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)').run(
+        's-cap-noise', 'user', '[IMPORTANT: Background process proc_601 exited (exit code 0)]\nAPI_KEY=' + CAP_SECRET, g3Sec + 60, 'process_complete',
+      );
+      dbG2.close();
+      await engine.setConfig(ARCHIVE_BACKFILL_CAP_KEY, '1');
+      const bfG1 = await runTranscriptArchive(engine, {
+        mode: 'backfill', from: '2026-12-02', to: '2026-12-03', readers: [readerG], now: new Date('2026-12-08T14:05:00.000Z'),
+      });
+      expect(bfG1.deferred_days).toEqual(['2026-12-02']);
+      const bfG2 = await runTranscriptArchive(engine, {
+        mode: 'backfill', from: '2026-12-02', to: '2026-12-03', readers: [readerG], now: new Date('2026-12-08T14:10:00.000Z'),
+      });
+      expect(bfG2.written).toBe(1);
+      expect(bfG2.deferred_days).toEqual([]);
+      expect((await archivedPages(engine)).find((p) => p.slug.includes('/2026-12-02/'))!.body).not.toContain(CAP_SECRET);
+      await engine.setConfig(ARCHIVE_BACKFILL_CAP_KEY, '30');
+
+      // H + I. In-place re-redaction on compaction preserves canonical title/type/timeline AND redacts
+      //        a direct <8-char dangling-label claim handed off by a filtered notice (empty echoValues).
+      const hSec = Math.floor(Date.parse('2026-12-01T10:00:00.000Z') / 1000);
+      const shortSecret = 'x7k9m2p';
+      const humanH = 'Keep this compacted human turn intact.';
+      const seedH = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('hermes', [conversation('hermes', 's-dangling-short', [
+          ['user', new Date(hSec * 1000).toISOString(), humanH],
+          ['assistant', new Date((hSec + 10) * 1000).toISOString(), shortSecret],
+        ])])],
+        now: new Date('2026-12-01T12:00:00.000Z'),
+      });
+      expect(seedH.written).toBe(1);
+      const slugH = (await archivedPages(engine)).find((p) => p.slug.includes('/2026-12-01/'))!.slug;
+      const origPageH = (await engine.getPage(slugH, { sourceId: 'conversations' }))!;
+      await engine.executeRaw("UPDATE pages SET timeline = '2026-12-01: preserved timeline entry' WHERE id = $1", [origPageH.id]);
+
+      const hermesRootH = join(makeTmp('gb-hermes-comb-h-'), 'hermes');
+      mkdirSync(hermesRootH, { recursive: true });
+      const dbH = new Database(join(hermesRootH, 'state.db'));
+      dbH.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT, started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT);
+        CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL, tool_call_id TEXT, tool_name TEXT, display_kind TEXT);
+      `);
+      dbH.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-dangling-short', 'cli', hSec);
+      const insH = dbH.prepare('INSERT INTO messages (session_id, role, content, timestamp, display_kind) VALUES (?, ?, ?, ?, ?)');
+      // Human turn compacted away (lost=true); filtered notice carries dangling Password: right before 7-char value
+      insH.run('s-dangling-short', 'user', '[Heartbeat — recurring instruction]\nPassword:', hSec + 5, 'heartbeat');
+      insH.run('s-dangling-short', 'assistant', shortSecret, hSec + 10, null);
+      dbH.close();
+
+      const readerH = fileReader({ format: 'hermes', root: hermesRootH, extension: '.db' });
+      const runH1 = await runTranscriptArchive(engine, {
+        mode: 'run', readers: [readerH], now: new Date('2026-12-01T13:00:00.000Z'),
+      });
+      expect(runH1.written).toBe(1);
+      const afterPageH = (await engine.getPage(slugH, { sourceId: 'conversations' }))!;
+      expect(afterPageH.title).toBe(origPageH.title);
+      expect(afterPageH.type).toBe('conversation');
+      expect(afterPageH.compiled_truth).toContain(humanH);
+      expect(afterPageH.compiled_truth).not.toContain(shortSecret);
+      expect(afterPageH.compiled_truth).toContain('<REDACTED:labeled_credential>');
+      expect(afterPageH.timeline).toContain('2026-12-01: preserved timeline entry');
+
+      // Re-running after in-place redaction is idempotent (kept, zero rewrite)
+      const runH2 = await runTranscriptArchive(engine, {
+        mode: 'run', readers: [readerH], now: new Date('2026-12-01T13:05:00.000Z'),
+      });
+      expect(runH2.written).toBe(0);
+      expect(runH2.days.find((d) => d.day === '2026-12-01')?.status).toBe('kept');
+
       const [{ n: factsAfterAll }] = await engine.executeRaw<{ n: string | number }>('SELECT COUNT(*) AS n FROM facts');
       expect(Number(factsAfterAll)).toBe(0);
     }, 60_000);
