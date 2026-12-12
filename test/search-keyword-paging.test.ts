@@ -21,16 +21,23 @@
  * keyword counts or keyword-mode paging (new surface); (4) no new seam: the
  * unavailable-count tests wrap the real engine.
  */
+import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { operations } from '../src/core/operations.ts';
+import { renderCliError } from '../src/core/agent-output.ts';
+import { parseOpArgs } from '../src/cli/main.ts';
 import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
+import type { McpSurface } from '../src/mcp/surface.ts';
 import { errorCodeRow } from '../src/core/error-docs.ts';
 import { countKeywordMatches, readKeywordPage, searchCountLine } from '../src/core/search/keyword-paging.ts';
 import { safeChunksFilter } from '../src/core/search/safe-chunks.ts';
 import { withEnv } from './helpers/with-env.ts';
 import {
-  DOMINANT_CHUNKS, DOMINANT_SLUG, MANY_PAGES, MIXED_TYPES, TERM, callSearch, seedKeywordCorpus, seedPage, walkKeyword,
+  DOMINANT_CHUNKS, DOMINANT_SLUG, FILTERED_SEEDS, FILTER_TERM, MANY_PAGES, MIXED_TYPES, TERM, callSearch,
+  cleanupFilteredKeywordCorpus, federatedMcpOpts, seedFilteredKeywordCorpus, seedKeywordCorpus, seedPage,
+  visibleNextFromMcp, walkKeyword, walkKeywordMcp,
 } from './helpers/keyword-paging-fixture.ts';
 
 const REMOTE = { remote: true, transport: 'http' as const, sourceId: 'default' };
@@ -421,5 +428,251 @@ describe('visibility: untrusted callers never count private text', () => {
     } finally {
       await engine.executeRaw(`DELETE FROM pages WHERE slug IN ('notes/fenced', 'notes/private-marmoset')`);
     }
+  });
+});
+
+describe('filtered keyword paging, cursor binding, and restart advice (GST-6558)', () => {
+  const legacyFingerprint = (query: string, types: unknown = null, sourceId: unknown = null) =>
+    createHash('sha256').update(JSON.stringify([query, types, sourceId])).digest('base64url').slice(0, 12);
+  const decodeRawCursor = (raw: string) => JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as Record<string, unknown>;
+  const encodeRawCursor = (obj: Record<string, unknown>) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const searchOp = operations.find(o => o.name === 'search')!;
+  const mcpWith = (args: Record<string, unknown>, opts = federatedMcpOpts()) =>
+    withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(engine, 'search', args, opts));
+
+  beforeAll(async () => {
+    await seedFilteredKeywordCorpus(engine);
+  }, 120_000);
+
+  afterAll(async () => {
+    await cleanupFilteredKeywordCorpus(engine);
+  });
+
+  test('pagination conformance: limit 1 walk equals one-shot across where, source_ids, min_trust, and combined filters', async () => {
+    const cases: Array<{ label: string; surface: McpSurface; params: Record<string, unknown>; expectedCount: number }> = [
+      { label: 'where single scalar', surface: 'full', params: { query: FILTER_TERM, where: { status: 'active' } }, expectedCount: 5 },
+      { label: 'where multi-key', surface: 'full', params: { query: FILTER_TERM, where: { status: 'active', cycle: 2024 } }, expectedCount: 3 },
+      { label: 'where string numeric', surface: 'full', params: { query: FILTER_TERM, where: { cycle: '2024' } }, expectedCount: 6 },
+      { label: 'where array values + types', surface: 'full', params: { query: FILTER_TERM, types: ['meeting'], where: { status: ['active', 'retired'] } }, expectedCount: 2 },
+      { label: 'source_ids on core', surface: 'core', params: { query: FILTER_TERM, source_ids: ['other'] }, expectedCount: 4 },
+      { label: 'source_ids on starter', surface: 'starter', params: { query: FILTER_TERM, source_ids: ['other'] }, expectedCount: 4 },
+      { label: 'source_ids on full', surface: 'full', params: { query: FILTER_TERM, source_ids: ['other'] }, expectedCount: 4 },
+      { label: 'source_ids multi + __all__ on starter', surface: 'starter', params: { query: FILTER_TERM, source_id: '__all__', source_ids: ['other', 'default'] }, expectedCount: 8 },
+      { label: 'min_trust operator_curated on full', surface: 'full', params: { query: FILTER_TERM, min_trust: 'operator_curated' }, expectedCount: 4 },
+      { label: 'min_trust agent_written on full', surface: 'full', params: { query: FILTER_TERM, min_trust: 'agent_written' }, expectedCount: 6 },
+      { label: 'combined types + where + source_ids + min_trust', surface: 'full', params: { query: FILTER_TERM, types: ['note'], where: { status: 'active' }, source_ids: ['other'], min_trust: 'operator_curated' }, expectedCount: 2 },
+    ];
+    for (const c of cases) {
+      const opts = federatedMcpOpts({ surface: c.surface });
+      const oneShot = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => walkKeywordMcp(engine, { ...c.params, limit: 50 }, () => opts));
+      expect(oneShot.results.every(r => !r.isError), `${c.label}: one-shot errored`).toBe(true);
+      expect(oneShot.keys.length, `${c.label}: one-shot count`).toBe(c.expectedCount);
+      const walked = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => walkKeywordMcp(engine, { ...c.params, limit: 1 }, () => opts));
+      expect(walked.results.every(r => !r.isError), `${c.label}: walk errored`).toBe(true);
+      expect(walked.keys, `${c.label}: limit=1 walk must match one-shot`).toEqual(oneShot.keys);
+      expect(walked.totals.every(t => t === c.expectedCount), `${c.label}: total drifted across pages: ${JSON.stringify(walked.totals)}`).toBe(true);
+      expect(walked.shownRanges, `${c.label}: shown ranges`).toEqual(Array.from({ length: c.expectedCount }, (_, i) => [i + 1, i + 1]));
+    }
+  });
+
+  test('surface denial controls: where and min_trust stay denied on core and starter', async () => {
+    for (const surface of ['core', 'starter'] as const) {
+      const opts = federatedMcpOpts({ surface });
+      for (const extra of [{ where: { status: 'active' } }, { min_trust: 'operator_curated' }]) {
+        const res = await mcpWith({ query: FILTER_TERM, match: 'keyword', limit: 1, ...extra }, opts);
+        expect(res.isError).toBe(true);
+        expect(JSON.parse(res.content[0]!.text).code).toBe('param_not_on_surface');
+      }
+    }
+  });
+
+  test('canonicalization accepts equivalent filter forms and rejects semantically distinct types or tampering', async () => {
+    const opts = federatedMcpOpts({ surface: 'full' });
+    const p1 = await mcpWith({ query: FILTER_TERM, match: 'keyword', limit: 1, types: ['note', 'meeting'], where: { cycle: 2024, status: 'active' }, source_ids: ['other', 'default'], min_trust: 'agent_written' }, opts);
+    expect(p1.isError).toBeUndefined();
+    const next = visibleNextFromMcp(p1)!;
+    expect(next).toBeDefined();
+    expect(decodeRawCursor(String(next.cursor)).v).toBe(2);
+
+    // Semantically equivalent reorderings & duplicates match the canonical checksum.
+    const reordered = await mcpWith({
+      ...next,
+      types: ['meeting', 'note', 'note'],
+      where: { status: ['active', 'active'], cycle: [2024] },
+      source_ids: [' default ', 'other', 'default'],
+    }, opts);
+    expect(reordered.isError).toBeUndefined();
+
+    // Semantically distinct types in where (string '2024' vs number 2024; string 'true' vs boolean true) must mismatch.
+    const strCycle = await mcpWith({ ...next, where: { status: 'active', cycle: '2024' } }, opts);
+    expect(strCycle.isError).toBe(true);
+    expect(JSON.parse(strCycle.content[0]!.text).code).toBe('invalid_params');
+
+    const boolP1 = await mcpWith({ query: FILTER_TERM, match: 'keyword', limit: 1, where: { flag: true } }, opts);
+    const boolNext = visibleNextFromMcp(boolP1)!;
+    const strBool = await mcpWith({ ...boolNext, where: { flag: 'true' } }, opts);
+    expect(strBool.isError).toBe(true);
+    expect(JSON.parse(strBool.content[0]!.text).code).toBe('invalid_params');
+
+    // Dropping or mutating each bound filter rejects with invalid_params.
+    const { where: _w, ...dropWhere } = next;
+    const { source_ids: _s, ...dropSourceIds } = next;
+    const { min_trust: _t, ...dropMinTrust } = next;
+    for (const tampered of [
+      dropWhere,
+      dropSourceIds,
+      dropMinTrust,
+      { ...next, where: { status: 'retired', cycle: 2024 } },
+      { ...next, source_ids: ['other'] },
+      { ...next, min_trust: 'operator_curated' },
+      { ...next, types: ['note'] },
+    ]) {
+      const res = await mcpWith(tampered, opts);
+      expect(res.isError).toBe(true);
+      const body = JSON.parse(res.content[0]!.text) as { code: string; message: string; suggestion: string };
+      expect(body.code).toBe('invalid_params');
+      expect(body.message).toContain('different query or filter set');
+      expect(body.suggestion).not.toContain('the next object from the previous response');
+    }
+  });
+
+  test('zero-filter rolling compatibility: legacy v1 cursors keep working without extra filters, and new zero-filter cursors stay v1-compatible yet reject added filters', async () => {
+    const opts = federatedMcpOpts({ surface: 'full' });
+    const p1 = await mcpWith({ query: FILTER_TERM, match: 'keyword', limit: 1, types: ['note'], source_id: 'other' }, opts);
+    expect(p1.isError).toBeUndefined();
+    const next = visibleNextFromMcp(p1)!;
+    const decoded = decodeRawCursor(String(next.cursor));
+    // New zero-filter cursor keeps v=1 and the exact pre-fix 3-tuple fingerprint so pre-fix servers accept it.
+    expect(decoded.v).toBe(1);
+    expect(decoded.f).toBe(legacyFingerprint(FILTER_TERM, ['note'], 'other'));
+
+    // A hand-built pre-fix v1 cursor (without `b`) still works on zero-filter page 2.
+    const legacyCursor = encodeRawCursor({ v: 1, s: decoded.s, p: decoded.p, n: decoded.n, f: decoded.f });
+    const legacyOk = await mcpWith({ ...next, cursor: legacyCursor }, opts);
+    expect(legacyOk.isError).toBeUndefined();
+    expect(JSON.parse(legacyOk.content[0]!.text)).toHaveLength(1);
+
+    // Adding a filter to a new zero-filter cursor is a filter mismatch (not stale).
+    for (const added of [{ where: { status: 'active' } }, { source_ids: ['other'] }, { min_trust: 'operator_curated' }]) {
+      const res = await mcpWith({ ...next, ...added }, opts);
+      expect(res.isError).toBe(true);
+      const body = JSON.parse(res.content[0]!.text) as { code: string; message: string };
+      expect(body.code).toBe('invalid_params');
+      expect(body.message).toContain('different query or filter set');
+    }
+
+    // Empty no-op filter values stay v=1 zero-filter compatible and are omitted from next.
+    const emptyOps = await mcpWith({ query: FILTER_TERM, match: 'keyword', limit: 1, where: {}, source_ids: [], min_trust: '' }, opts);
+    expect(emptyOps.isError).toBeUndefined();
+    const emptyNext = visibleNextFromMcp(emptyOps)!;
+    expect(emptyNext.where).toBeUndefined();
+    expect(emptyNext.source_ids).toBeUndefined();
+    expect(emptyNext.min_trust).toBeUndefined();
+    expect(decodeRawCursor(String(emptyNext.cursor)).v).toBe(1);
+  });
+
+  test('distinguishes stale cursor format from filter mismatch and invalid cursor, with runnable restart advice and CLI exit 2', async () => {
+    const opts = federatedMcpOpts({ surface: 'full' });
+    const p1 = await mcpWith({ query: FILTER_TERM, match: 'keyword', limit: 1, where: { status: 'active' }, source_ids: ['other'], min_trust: 'operator_curated' }, opts);
+    const next = visibleNextFromMcp(p1)!;
+    const decoded = decodeRawCursor(String(next.cursor));
+
+    // 1. Pre-fix legacy v1 cursor (no `b`) sent with active extended filters -> stale format refusal.
+    const preFixLegacy = encodeRawCursor({ v: 1, s: decoded.s, p: decoded.p, n: decoded.n, f: legacyFingerprint(FILTER_TERM) });
+    // 2. Unsupported version cursor -> stale format refusal.
+    const futureVer = encodeRawCursor({ v: 99, s: decoded.s, p: decoded.p, n: decoded.n, f: decoded.f });
+    // 3. Missing checksum cursor -> stale format refusal.
+    const missingFp = encodeRawCursor({ v: 1, s: decoded.s, p: decoded.p, n: decoded.n });
+
+    for (const staleCursor of [preFixLegacy, futureVer, missingFp]) {
+      const res = await mcpWith({ ...next, cursor: staleCursor }, opts);
+      expect(res.isError).toBe(true);
+      const body = JSON.parse(res.content[0]!.text) as { code: string; message: string; suggestion: string; fix?: { mcp?: { tool: string; arguments: Record<string, unknown> } } };
+      expect(body.code).toBe('invalid_params');
+      expect(body.message).toContain('older or unsupported format');
+      expect(body.suggestion).toContain('page-1');
+      expect(body.suggestion).not.toContain('the next object from the previous response');
+      expect(body.fix?.mcp?.tool).toBe('search');
+      expect(body.fix?.mcp?.arguments).toEqual({
+        query: FILTER_TERM, match: 'keyword', limit: 1, where: { status: 'active' }, source_ids: ['other'], min_trust: 'operator_curated',
+      });
+      // Executing the suggested restart fix works and returns page 1.
+      const restarted = await mcpWith(body.fix!.mcp!.arguments, opts);
+      expect(restarted.isError).toBeUndefined();
+      expect(JSON.parse(restarted.content[0]!.text)).toHaveLength(1);
+    }
+
+    // 4. Filter mismatch refusal carries the same runnable restart fix and distinct message.
+    const mismatchRes = await mcpWith({ ...next, where: { status: 'retired' } }, opts);
+    expect(mismatchRes.isError).toBe(true);
+    const mismatchBody = JSON.parse(mismatchRes.content[0]!.text) as { code: string; message: string; suggestion: string; fix?: { mcp?: { tool: string; arguments: Record<string, unknown> } } };
+    expect(mismatchBody.code).toBe('invalid_params');
+    expect(mismatchBody.message).toContain('different query or filter set');
+    expect(mismatchBody.suggestion).not.toContain('the next object from the previous response');
+    expect(mismatchBody.fix?.mcp?.arguments).toEqual({
+      query: FILTER_TERM, match: 'keyword', limit: 1, where: { status: 'retired' }, source_ids: ['other'], min_trust: 'operator_curated',
+    });
+
+    // 5. Invalid/malformed cursor refusal also carries runnable restart advice and no literal placeholder.
+    const badRes = await mcpWith({ ...next, cursor: 'not-a-cursor' }, opts);
+    expect(badRes.isError).toBe(true);
+    const badBody = JSON.parse(badRes.content[0]!.text) as { code: string; message: string; suggestion: string; fix?: { mcp?: { tool: string; arguments: Record<string, unknown> } } };
+    expect(badBody.code).toBe('invalid_params');
+    expect(badBody.message).toBe('search: cursor is not one this tool returned.');
+    expect(badBody.suggestion).not.toContain('the next object from the previous response');
+    expect(badBody.fix?.mcp?.arguments?.cursor).toBeUndefined();
+    expect(badBody.fix?.mcp?.arguments?.match).toBe('keyword');
+
+    // 6. CLI rendering exits 2 with a real runnable argv that round-trips through parseOpArgs.
+    let caught: unknown;
+    try {
+      await callSearch(engine, { ...next, cursor: preFixLegacy }, false);
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeDefined();
+    const cliRendered = renderCliError(caught, { json: true, command: 'search', tty: false });
+    expect(cliRendered.exitCode).toBe(2);
+    const cliEnv = JSON.parse(cliRendered.stdout!) as { code: string; fix?: { argv?: string[]; command?: string } };
+    expect(cliEnv.code).toBe('invalid_params');
+    expect(cliEnv.fix?.argv?.slice(0, 2)).toEqual(['gbrain', 'search']);
+    const parsedRestart = parseOpArgs(searchOp as never, cliEnv.fix!.argv!.slice(2));
+    expect(parsedRestart).toMatchObject({
+      query: FILTER_TERM, match: 'keyword', limit: 1, where: { status: 'active' }, source_ids: ['other'], min_trust: 'operator_curated',
+    });
+    expect(parsedRestart.cursor).toBeUndefined();
+  });
+
+  test('normal grant re-evaluation mid-walk: narrowed source grant and raised token minTrust enforce immediately', async () => {
+    // 1. Source grant narrowed mid-walk with explicit source_ids -> page 2 refused permission_denied.
+    const narrowedExplicit = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => walkKeywordMcp(
+      engine,
+      { query: FILTER_TERM, source_ids: ['other', 'default'], limit: 1 },
+      page => federatedMcpOpts({ surface: 'starter', allowedSources: page === 0 ? ['default', 'other'] : ['default'] }),
+    ));
+    expect(narrowedExplicit.results[0]?.isError).toBeUndefined();
+    expect(narrowedExplicit.results[1]?.isError).toBe(true);
+    expect(JSON.parse(narrowedExplicit.results[1]!.content[0]!.text).code).toBe('permission_denied');
+
+    // 2. Source grant narrowed mid-walk on unscoped federated walk -> page 2+ returns only granted source.
+    const narrowedUnscoped = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => walkKeywordMcp(
+      engine,
+      { query: FILTER_TERM, limit: 1 },
+      page => federatedMcpOpts({ surface: 'starter', allowedSources: page === 0 ? ['default', 'other'] : ['default'] }),
+    ));
+    expect(narrowedUnscoped.results.every(r => !r.isError)).toBe(true);
+    expect(narrowedUnscoped.keys.slice(1).every(k => k.startsWith('default:'))).toBe(true);
+
+    // 3. Token minTrust floor raised mid-walk -> page 2+ enforces stricter floor even though next carries agent_written.
+    const raisedFloor = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => walkKeywordMcp(
+      engine,
+      { query: FILTER_TERM, min_trust: 'agent_written', limit: 1 },
+      page => federatedMcpOpts({ surface: 'full', allowedSources: ['default', 'other'], ...(page > 0 ? { minTrust: 'operator_curated' } : {}) }),
+    ));
+    expect(raisedFloor.results.every(r => !r.isError)).toBe(true);
+    const page2PlusRows = raisedFloor.results.slice(1).flatMap(r => JSON.parse(r.content[0]!.text) as Array<{ slug: string }>);
+    const allowedSlugs = new Set(FILTERED_SEEDS.filter(s => s.trustTier === 'user_confirmed' || s.trustTier === 'operator_curated').map(s => s.slug));
+    expect(page2PlusRows.length).toBeGreaterThan(0);
+    expect(page2PlusRows.every(r => allowedSlugs.has(r.slug))).toBe(true);
   });
 });
