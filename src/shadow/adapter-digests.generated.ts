@@ -67,7 +67,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/c1-privacy.ts", "5944082c1209b2a495a5e57f0894f1b16e2b3c83ac4bad6524f9f8e4e4b66480"],
 
-  ["store-members/calibration-profiles.ts", "27e08e0f5b8ca19449e6616281e9ec7289c1946948388a70b37e8362e7b5307f"],
+  ["store-members/calibration-profiles.ts", "33cfb218444cd94b2422154e22a4cd11156150be6fb47bcafbb39ae2796bbb02"],
 
   ["store-members/catalog-hold-triple.ts", "25a9e54300d1a155408b20e2247ec977f65caecc4875ce9bd8c6212642bf8fb8"],
 
