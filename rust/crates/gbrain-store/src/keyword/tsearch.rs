@@ -139,7 +139,7 @@ pub(crate) enum Weight {
     // diff-guard-ok: narrowed from the module-wide dead_code allow that already existed; it names the one unused item.
     #[allow(
         dead_code,
-        reason = "no lexeme is built at weight D yet; only tests name it"
+        reason = "make_tsvector writes weight D as zero bits and never names the variant; only tests name it"
     )]
     D = 0,
 }
@@ -229,7 +229,7 @@ impl TsVector {
 // diff-guard-ok: narrowed from the module-wide dead_code allow that already existed; it names the one unused item.
 #[allow(
     dead_code,
-    reason = "only TsVector::to_text calls it, and only tests call that"
+    reason = "only TsVector::to_text and, through infix, TsQuery::to_text call it; only tests call those"
 )]
 fn quote_lexeme(out: &mut String, lexeme: &str) {
     out.push('\'');

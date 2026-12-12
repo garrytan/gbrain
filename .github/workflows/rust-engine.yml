@@ -349,10 +349,11 @@ jobs:
         working-directory: rust
         run: cargo fmt --check
       # The workspace lints in rust/Cargo.toml apply here: an `#[allow]` without a reason and an `unsafe`
-      # block without a `// SAFETY:` comment fail with the other warnings.
+      # block without a `// SAFETY:` comment fail with the other warnings. `--all-features` also lints the
+      # optional `fjall` backend and the test probes, which the default build leaves out.
       - name: Clippy
         working-directory: rust
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
       - name: Test Rust evidence tooling
         run: bun test --timeout=60000 test/scripts/rust-ci-evidence.test.ts
       - name: Classify every Rust test source
