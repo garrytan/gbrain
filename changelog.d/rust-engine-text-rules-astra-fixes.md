@@ -1,0 +1,5 @@
+**A Rust brain now prints numbers in its messages the way JavaScript does and refuses a vector-search offset the way PGLite and Postgres do.**
+
+### Fixed
+- Print every number in a Rust brain's messages with one formatter that matches JavaScript, so a huge row number in a facts warning and a query value past float4 read the same as on PGLite and Postgres.
+- Refuse a vector-search offset the SQL statements cannot hold, with the same message, instead of returning an empty page. A source-scoped search with an offset of 42,949,672 or more is refused by name, because PGLite and Postgres answer it differently depending on the scope's share of the brain.
