@@ -425,5 +425,5 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/writer-release.ts", "c00e391d8e68fd59c4e2d7676e974eb7631b20f629190e3923dbfa41ae3f7f17"],
 
-  ["store.ts", "78aaef7e7c4e68e6085c1ccdde2b05ca764f2c99495cc9d0b271ac9858003e82"],
+  ["store.ts", "a366367067b7fa733bbdc84ba2756166e68679a2138f8f37f243ddf3943e6a27"],
 ];
