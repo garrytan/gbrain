@@ -18,7 +18,7 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
-  'accessTokenLive', 'aliasCanonicalRefs', 'applyManagedSyncRetireLimits', 'assertCycleLease', 'backfillSearchVectors',
+  'accessTokenLive', 'aliasCanonicalRefs', 'applyManagedSyncRetireLimits', 'assertCycleLease',
   'batchLoadEmotionalInputs', 'blankPurgeCoreEditNotices', 'clearPageChildOrphans', 'clearQueryCache',
   'closedLoopWithActiveFact', 'codeChunksExist', 'computeFactFingerprints', 'cosinesByChunkIds',
   'countAccessFolderDrift', 'countAccessReaderDrift', 'countActiveConversationFacts', 'countArchivedEmbeddingWork',
@@ -483,7 +483,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'appendFactForgetReason', 'appendOpCheckpointPaths', 'applyAccessRuleChanges', 'applyDecideReviewQueue',
   'applyDecideSweepDeferred', 'applyGazetteerEntryChanges', 'applyIdentityDecisions', 'applyLinkTemporalRows',
   'applyRetrievalRatings', 'applyTransactionSettings', 'approveAccessPolicyRevision', 'archiveSource',
-  'attachSourcePath', 'attachWantedMarkerJob', 'beginSnapshotRead', 'bindPageOrigin', 'bumpGenerationValve',
+  'attachSourcePath', 'attachWantedMarkerJob', 'backfillSearchVectors', 'beginSnapshotRead', 'bindPageOrigin', 'bumpGenerationValve',
   'bumpPageKnowledgeRevision', 'bumpPageRetrievals', 'bumpSourcePurgeEpoch', 'bumpWithdrawnPageRevisions',
   'cancelJobs', 'cancelWriteRow', 'capSessionStatePerClient', 'carryConceptIncomingLinks', 'chronicleStore',
   'claimCoalescedGitEffects', 'claimFilePage', 'claimGuestNotePublication', 'claimHousekeepingTurn', 'claimNextJob',
