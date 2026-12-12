@@ -21,6 +21,8 @@ function stubBrain(ids: number[], saved?: string) {
     setConfig: async (key: string, value: string) => { config.set(key, value); saves.push(value); },
     searchVectorBackfillBatch: async (target: string, cursor: number, end: number) => {
       batches.push({ target, cursor, end });
+      // A loop that never ends (a window that does not move the cursor) fails here instead of hanging the run.
+      if (batches.length > 1_000) throw new Error('the backfill loop did not end');
       const hi = ids.reduce((m, id) => Math.max(m, id), 0);
       const inside = ids.filter(id => id > cursor && id <= end).sort((a, b) => a - b).slice(0, CAP);
       return { hi, n: inside.length, last: inside.length ? inside[inside.length - 1]! : 0 };
@@ -84,6 +86,15 @@ describe('backfillSearchVectors on the Rust engine', () => {
     expect(r.rows).toBe(0);
     expect(r.ticks).toEqual([]);
     expect(r.saves).toEqual(['50000']);
+  });
+
+  test('a range that is not a positive whole number refuses invalid_argument before reading anything', async () => {
+    // Range 0 would never move the cursor, so the loop would never end; a fraction or a non-number would name no id window.
+    for (const range of [0, -1, -50_000, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
+      const s = stubBrain([1, 2, 3]);
+      const error = await backfillSearchVectors(s.brain, 'pages', { lang: 'english', checkpoint: 't', range }).then(() => null, (e: { code?: string }) => e);
+      expect({ range, code: error?.code, batches: s.batches.length, saves: s.saves.length }).toEqual({ range, code: 'invalid_argument', batches: 0, saves: 0 });
+    }
   });
 
   test('a language the store does not index refuses before reading anything', async () => {

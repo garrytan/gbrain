@@ -130,3 +130,20 @@ describe('a retry key that is not lowercase hex refuses at beginTransaction', ()
     }
   }, 60_000);
 });
+
+describe('a backfill window bound that is not a whole number reaches no id window', () => {
+  // The neighbour of the timeline page ids above: searchVectorBackfillBatch took napi i64, which cuts 0.5 to 0 and
+  // reads NaN as 0, so a direct addon call scanned a window its caller never named.
+  withAddon('searchVectorBackfillBatch refuses invalid_argument for a fraction, a non-number, a value past 2^53 or a negative bound', async () => {
+    const { native } = await open();
+    for (const bad of [0.5, 49_999.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, -1, -0.5]) {
+      for (const target of ['pages', 'chunks']) {
+        const cursor = await failure(() => native.searchVectorBackfillBatch!(target, bad, 50_000));
+        const end = await failure(() => native.searchVectorBackfillBatch!(target, 0, bad));
+        expect({ target, bad, cursor: cursor?.code, end: end?.code }).toEqual({ target, bad, cursor: 'invalid_argument', end: 'invalid_argument' });
+      }
+    }
+    // Whole bounds still work, as numbers.
+    for (const target of ['pages', 'chunks']) expect(await native.searchVectorBackfillBatch!(target, 0, 50_000)).toEqual({ hi: 0, n: 0, last: 0 });
+  }, 60_000);
+});
