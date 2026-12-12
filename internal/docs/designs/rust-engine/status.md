@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**1349 of 1601 members (84.3%)** run on the Rust engine: 220 lifecycle members the engine class handles itself and 1129 served by the store. 251 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**1354 of 1615 members (83.8%)** run on the Rust engine: 220 lifecycle members the engine class handles itself and 1134 served by the store. 260 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -26,7 +26,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | embeddings | 14 | 14 | yes |
 | entity_identities | 1 | 1 | yes |
 | eval_capture | 43 | 43 | yes |
-| facts | 160 | 163 | no |
+| facts | 162 | 165 | no |
 | files | 18 | 18 | yes |
 | graph | 7 | 7 | yes |
 | health | 17 | 18 | no |
@@ -34,11 +34,11 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | keyword_search | 12 | 12 | yes |
 | links | 34 | 38 | no |
 | managed_persistence | 33 | 35 | no |
-| minion_queue | 81 | 91 | no |
+| minion_queue | 84 | 94 | no |
 | ontology | 5 | 5 | yes |
 | page_body | 33 | 37 | no |
 | page_versions | 10 | 10 | yes |
-| pages | 144 | 240 | no |
+| pages | 144 | 249 | no |
 | persistence_journal | 159 | 223 | no |
 | raw_data | 2 | 2 | yes |
 | raw_sql | 1 | 49 | no |

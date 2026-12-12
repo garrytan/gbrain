@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1382/1599
+# covered: 1396/1613
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -113,6 +113,8 @@
 # wake_reads_direct: 2/2
 # wake_crons_direct: 6/6
 # edge_proposals_direct: 20/20
+# question_reads: 11/11
+# pinned_questions: 3/3
 # access_token_floor_job_read_direct: 3/3
 # oauth_refresh_direct: 2/2
 # oauth_authorization_direct: 1/1
@@ -504,7 +506,7 @@ upsertOpFileRow	raw_files_p8_83	yes	5	no	yes	yes	serves
 upsertRawFileRow	raw_files_p8_83	yes	4	no	yes	yes	serves
 upsertSyncFileRow	raw_files_p8_83	yes	4	no	yes	yes	serves
 listFileRowsForVerify	raw_files_p8_83	yes	3	no	yes	yes	serves
-readPageIdInSource	raw_files_p8_83	yes	14	no	yes	yes	serves
+readPageIdInSource	raw_files_p8_83	yes	16	no	yes	yes	serves
 listOwnedContentRows	repair_bookkeeping_p8_83	yes	2	no	yes	yes	serves
 listAliasTargets	repair_bookkeeping_p8_83	yes	1	no	yes	yes	serves
 readRetiredChunkVectors	segmented_body_p8_83	yes	1	no	yes	yes	serves
@@ -790,6 +792,20 @@ readLastContradictionsPromptVersion	edge_proposals_direct	yes	1	no	yes	yes	serve
 recordEdgeProposal	edge_proposals_direct	yes	6	no	yes	yes	serves
 rejectOpenEdgeProposal	edge_proposals_direct	yes	1	no	yes	yes	serves
 setEdgeProposalStatus	edge_proposals_direct	yes	2	no	yes	yes	serves
+listQuestionCandidatePages	question_reads	yes	1	no	yes	yes	refuses:pages
+listPublishedQuestionAnswers	question_reads	yes	1	no	yes	yes	refuses:pages
+listQuestionEvidenceFacts	question_reads	yes	2	no	yes	yes	serves
+listQuestionEvidenceTimeline	question_reads	yes	1	no	yes	yes	refuses:pages
+listQuestionEvidenceTakes	question_reads	yes	1	no	yes	yes	refuses:pages
+readQuestionEvidenceClock	question_reads	yes	1	no	yes	yes	refuses:pages
+readQuestionPageRow	question_reads	yes	1	no	yes	yes	refuses:pages
+listQuestionEvidenceJoin	question_reads	yes	1	no	yes	yes	refuses:pages
+hasNewQuestionPages	question_reads	yes	1	no	yes	yes	refuses:pages
+hasNewQuestionFacts	question_reads	yes	1	no	yes	yes	serves
+lockQuestionEvidenceRows	question_reads	yes	1	no	yes	yes	refuses:pages
+insertPinnedQuestion	pinned_questions	yes	4	no	yes	yes	serves
+readPinnedQuestion	pinned_questions	yes	1	no	yes	yes	serves
+listPinnedQuestions	pinned_questions	yes	2	no	yes	yes	serves
 findActiveAccessTokens	access_token_floor_job_read_direct	yes	2	no	yes	yes	serves
 getJob	access_token_floor_job_read_direct	yes	1	no	yes	yes	serves
 setAccessTokenMinTrust	access_token_floor_job_read_direct	yes	1	no	yes	yes	serves
@@ -1331,13 +1347,13 @@ getPage	pages	yes	108	yes	yes	yes	serves
 readPageSnapshot	pages	yes	41	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	2	no	yes	yes	serves
-putPage	pages	yes	437	yes	yes	yes	serves
+putPage	pages	yes	442	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	25	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	120	yes	yes	yes	serves
+softDeletePage	pages	yes	122	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	11	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
@@ -1490,7 +1506,7 @@ storedTimelineRowsByPageIds	timeline	yes	1	no	yes	yes	refuses:raw_sql
 countSegmentedTimelinePages	timeline	yes	1	no	yes	yes	refuses:raw_sql
 countTimelineCommentMarkupRows	timeline	yes	1	no	yes	yes	refuses:raw_sql
 listTimelineOrphanPages	timeline	yes	1	no	yes	yes	refuses:raw_sql
-addTimelineEntry	timeline	yes	18	yes	yes	yes	serves
+addTimelineEntry	timeline	yes	19	yes	yes	yes	serves
 addTimelineEntriesBatch	timeline	yes	1	no	yes	yes	serves
 getTimeline	timeline	yes	14	yes	yes	yes	serves
 getTimelineForDate	timeline	yes	2	no	yes	yes	serves
@@ -1510,7 +1526,7 @@ upsertFile	raw_files	yes	11	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	4	no	yes	yes	serves
 listFiles	raw_files	yes	8	no	yes	yes	refuses:raw_sql
-addTakesBatch	takes	yes	57	yes	yes	yes	serves
+addTakesBatch	takes	yes	58	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	8	no	yes	yes	serves
 listTakes	takes	yes	37	no	yes	yes	serves
 searchTakes	takes	yes	5	no	yes	yes	serves
@@ -1573,9 +1589,9 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	55	yes	yes	yes	serves
-insertFacts	facts	yes	74	no	yes	yes	serves
+insertFacts	facts	yes	77	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
-expireFact	facts	yes	18	no	yes	yes	serves
+expireFact	facts	yes	19	no	yes	yes	serves
 listFactsByEntity	facts	yes	36	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	2	no	yes	yes	serves
@@ -1657,7 +1673,7 @@ listCatalogRelations	catalog	yes	1	no	yes	yes	serves
 readCatalogSchemaVersion	catalog	yes	1	no	yes	yes	serves
 listCatalogForeignKeys	catalog	yes	2	no	yes	yes	refuses:raw_sql
 runMigration	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
-executeRaw	raw_sql	yes	10	yes	yes	yes	refuses:raw_sql
+executeRaw	raw_sql	yes	12	yes	yes	yes	refuses:raw_sql
 executeRawDirect	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 keywordBoundedRead	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 addCodeEdges	code_edges	yes	3	yes	yes	yes	serves

@@ -11,7 +11,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/content.ts", "c7126f91d0370cab8783ed6242dc598deb41910776d3dcb9e39e15cf80bd7f87"],
 
-  ["members/cycle.ts", "37c2703b5f203b3af7c3084b26d7b9464b2d493d5725ec4b4b425f3a5761f198"],
+  ["members/cycle.ts", "26948d5d8531733acaf538276766c55708b2d1c2e6bb531f0efc9d7fe92f2432"],
 
   ["members/doctor.ts", "9406d9416a8e1941842e3fd59eb1a9d9386aecb7f027ae9a738e705a139f5b5a"],
 
@@ -195,7 +195,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "eece86f6a955632980c2eb32f5ad074c2f2bb698101134ce9a320c80d4734c59"],
 
-  ["store-members/index.ts", "c475dc818fcbb8627260a81c105412ed4836f901bafdf8182c9379ea0e8ff6fe"],
+  ["store-members/index.ts", "ed690c4640247985496d03e39619033d886797c9a8f1b553a850e098336c2395"],
 
   ["store-members/jobs-access-tokens.ts", "9fd27a557e528ba0a49772e1707e1a26cc5b67d5a70c6369755e5077da0602e1"],
 
@@ -333,6 +333,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/persistence.ts", "e383a316de8e3464c5975c3f71eef13d8b982db52eae93a7f98c906bfef7b1b7"],
 
+  ["store-members/pinned-questions.ts", "b38c1edf8aa8bcb3a2c1632b2100dc246e4c1b75c89fac53f24d671fb69fa740"],
+
   ["store-members/pool-pairs.ts", "d268467581c5d604b57ca33dc91b7b981cc9f0b8aa6fe71c5004ef6ef156de3c"],
 
   ["store-members/private-provenance.ts", "bb0f90db42b130e353f6dfa5743a78e182721fa64438dc8f0742c21e8897d1bd"],
@@ -344,6 +346,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/purge-plan.ts", "e794fb35ebe15506f5d54f7b2b73e952c9ccc21e2cfdffcccb9c878f27231e64"],
 
   ["store-members/purge-receipt.ts", "d49531245bfe3f1a361be78d51affcb77cb430387e084244f339c71a8f7572fb"],
+
+  ["store-members/question-reads.ts", "a2192617b3f6555c35dfebae50f71f435a699a0bd65a3aa3a1a859b0d65e8950"],
 
   ["store-members/quoted-takes.ts", "05449ab5a09b28d367e3c0f725cd25ada75eb3897eebe6d74a303899f2c4e117"],
 

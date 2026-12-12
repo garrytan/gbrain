@@ -754,7 +754,7 @@ src/core/persistence/import-mutations.ts	execute_raw	3
 src/core/persistence/import-prepare.ts	execute_raw	1
 src/core/persistence/import-reads.ts	execute_raw	7
 src/core/persistence/intent-redaction.ts	execute_raw	10
-src/core/persistence/journal.ts	execute_raw	55	#10357: assertSkillBundleGitConsumers checks active owner-host persistence_consumers capabilities until persistence journal moves to typed engine members
+src/core/persistence/journal.ts	execute_raw	54	#10357: assertSkillBundleGitConsumers checks active owner-host persistence_consumers capabilities until persistence journal moves to typed engine members
 src/core/persistence/landing-gaps.ts	execute_raw	3
 src/core/persistence/large-page-guard.ts	execute_raw	1
 src/core/persistence/legacy-locks.ts	execute_raw	1
@@ -913,12 +913,11 @@ src/core/published-works/works-ops.ts	execute_raw	2	GST-5495: published-works co
 src/core/quarantine-override.ts	execute_raw	1
 src/core/questions/auto-think-migration.ts	execute_raw	1
 src/core/questions/contradictions.ts	execute_raw	3	GST-4444: pinned-answer contradiction reads (entity names, pages changed after the watermark, newer facts); pinned questions have no typed engine methods yet
-src/core/questions/freshness.ts	execute_raw	4	GST-4444: one read of the cited pages' bodies (paragraph citations and contradiction templates); pinned questions have no typed engine methods yet
-src/core/questions/pages.ts	execute_raw	1
+src/core/questions/freshness.ts	execute_raw	2	GST-4444: one read of the cited pages' bodies (paragraph citations and contradiction templates); pinned questions have no typed engine methods yet
 src/core/questions/receipt.ts	execute_raw	1
-src/core/questions/refresh.ts	execute_raw	14
+src/core/questions/refresh.ts	execute_raw	6
 src/core/questions/service.ts	execute_raw	1
-src/core/questions/store.ts	execute_raw	7
+src/core/questions/store.ts	execute_raw	6
 src/core/readiness.ts	execute_raw	2
 src/core/reason-trailers.ts	execute_raw	1
 src/core/remediation/context.ts	execute_raw	2
