@@ -61,6 +61,9 @@ import { applyProposalAction } from '../src/core/facts/proposal-supersede.ts';
 import { runFactsPipeline } from '../src/core/facts/backstop.ts';
 import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
 import { findDuplicateFacts } from '../src/core/repair/duplicate-facts.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { duplicateActiveFenceRows } from '../src/core/facts/extract-from-fence.ts';
+import { sourceWindowFor, sourceWindowKey } from '../src/core/page-body/derivations.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { installTripwire, type Tripwire } from './helpers/ai-tripwire.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -2163,7 +2166,7 @@ for (const kind of testBackends()) {
           corrected_fact: 'Acme Example MRR is 40k.',
           rule: 'Keep Acme Example monthly MRR reported in USD.',
           entity: ACME,
-        }) as R;
+        }, { probe: noTty }) as R;
         expect(corr.state).toBe('committed');
         expect(corr.effect.rule).toBe('active');
         expect(corr.effect.fact).toBe('unchanged');
@@ -2196,6 +2199,446 @@ for (const kind of testBackends()) {
           valid_from: '2026-01-15',
         });
         expect(err.message).toContain('replaces_duplicate');
+      });
+
+      test('C3 fence reconciliation, rebuild, and reopen: distinct periodic observations survive while genuine duplicates collapse and source/speaker boundaries hold', async () => {
+        const jan = await remember({
+          fact: 'Acme Example MRR is 40k.',
+          entity: ACME,
+          claim_metric: 'mrr',
+          claim_value: 40000,
+          claim_unit: 'USD',
+          claim_period: 'monthly',
+          valid_from: '2026-01-13',
+        });
+        const feb = await remember({
+          fact: 'Acme Example MRR is 40k.',
+          entity: ACME,
+          claim_metric: 'mrr',
+          claim_value: 40000,
+          claim_unit: 'USD',
+          claim_period: 'monthly',
+          valid_from: '2026-02-13',
+        });
+        expect(jan.status).toBe('inserted');
+        expect(feb.status).toBe('inserted');
+
+        // 1. Actual fence reconciliation on ACME must keep BOTH monthly observations active.
+        const recRun = await runExtractFacts(engine, { sourceId: src, slugs: [ACME], deferEmbedding: true });
+        expect(recRun.pagesFailed).toBe(0);
+        expect((await factRow(jan.id)).expired).toBe(false);
+        expect((await factRow(feb.id)).expired).toBe(false);
+
+        await withReopenedEngine(async reopened => {
+          const traj = await operationsByName.find_trajectory.handler(
+            makeCtx(reopened, src),
+            { entity_slug: ACME, metric: 'mrr', kind: 'metric' },
+          ) as R;
+          const dates = (traj.points as R[]).map(pt => pt.valid_from).sort();
+          expect(dates).toEqual(['2026-01-13', '2026-02-13']);
+        });
+
+        // 2. Full rebuild from the Markdown fence (wipe indexed rows, re-run extract_facts) must retain BOTH periods across reopen.
+        await engine.executeRaw('DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug = $2', [src, ACME]);
+        const rebuildRun = await runExtractFacts(engine, { sourceId: src, slugs: [ACME], deferEmbedding: true });
+        expect(rebuildRun.pagesFailed).toBe(0);
+
+        await withReopenedEngine(async reopened => {
+          const traj = await operationsByName.find_trajectory.handler(
+            makeCtx(reopened, src),
+            { entity_slug: ACME, metric: 'mrr', kind: 'metric' },
+          ) as R;
+          const dates = (traj.points as R[]).map(pt => pt.valid_from).sort();
+          expect(dates).toEqual(['2026-01-13', '2026-02-13']);
+        });
+
+        // 3. Page effective_date fallback, genuine same-period duplicate collapse, and source/speaker boundary preservation.
+        const datedSlug = 'notes/mrr-snapshot';
+        const fenceTable = [
+          '<!--- gbrain:facts:begin -->',
+          '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim_metric | claim_value | claim_unit | claim_period | attributed_to |',
+          '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|--------------|-------------|------------|--------------|---------------|',
+          '| 1 | Snapshot Example MRR is 40k. | fact | 1 | world | medium | 2026-01-15 | | ledger | | mrr | 40000 | USD | monthly | user |',
+          '| 2 | Snapshot Example MRR is 40k. | fact | 1 | world | medium | | | ledger | | mrr | 40000 | USD | monthly | user |',
+          '| 3 | Snapshot Example MRR is 40k. | fact | 1 | world | medium | 2026-03-20 | | ledger | | mrr | 40000 | USD | monthly | user |',
+          '| 4 | Snapshot Example MRR is 40k. | fact | 1 | world | medium | 2026-03-22 | | audit | | mrr | 40000 | USD | monthly | user |',
+          '| 5 | Snapshot Example MRR is 40k. | fact | 1 | world | medium | 2026-03-25 | | ledger | | mrr | 40000 | USD | monthly | assistant |',
+          '<!--- gbrain:facts:end -->',
+        ].join('\n');
+        await seedPage(datedSlug, 'note', 'MRR Snapshot', 'date: 2026-03-15\n', '## Facts\n\n' + fenceTable);
+        // Row 2 inherits page effective_date 2026-03-15 (monthly bucket 2026-03), distinct from Row 1 (2026-01).
+        // Row 3 (2026-03-20, same bucket 2026-03, same source/speaker) is a genuine duplicate and must collapse.
+        // Row 4 (different source 'audit') and Row 5 (different speaker 'assistant') must be kept.
+        await engine.executeRaw('DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug = $2', [src, datedSlug]);
+        const snapRun = await runExtractFacts(engine, { sourceId: src, slugs: [datedSlug], deferEmbedding: true });
+        expect(snapRun.pagesFailed).toBe(0);
+
+        await withReopenedEngine(async reopened => {
+          const rows = await reopened.executeRaw<{ row_num: number; source: string; attributed_to: string | null }>(
+            `SELECT row_num::int AS row_num, source, attributed_to FROM facts
+              WHERE source_id = $1 AND source_markdown_slug = $2 AND expired_at IS NULL
+              ORDER BY row_num ASC`,
+            [src, datedSlug],
+          );
+          expect(rows.map(r => r.row_num)).toEqual([1, 2, 4, 5]);
+        });
+        expect([...duplicateActiveFenceRows(parseFactsFence(fenceTable).facts, { pageEffectiveDate: new Date('2026-03-15T00:00:00Z') })]).toEqual([3]);
+        const undated = parseFactsFence(fenceTable).facts[1]!;
+        expect([...duplicateActiveFenceRows([
+          undated,
+          { ...undated, rowNum: 6, claimMetric: 'MRR' },
+          { ...undated, rowNum: 7, validFrom: '1970-01-01' },
+          { ...undated, rowNum: 8, claimValue: 41000 },
+          { ...undated, rowNum: 9, entity: BETA },
+          { ...undated, rowNum: 10, claimMetric: undefined },
+        ])]).toEqual([6]);
+      });
+
+      test('C2 same-batch full winner-page replacement suppresses superseded claim in both incoming orders and preserves real later correction', async () => {
+        for (const order of ['old-first', 'winner-first'] as const) {
+          const entity = order === 'old-first' ? ACME : BETA;
+          const convWinner = 'conversations/full-win-' + order;
+          await seedPage(convWinner, 'conversation', 'Full Win ' + order, '', 'Full winner replacement.');
+
+          const manualBlue = await remember({
+            fact: entity + ' uses blue seals.',
+            entity,
+            visibility: 'world',
+            valid_from: '2026-01-15T09:00:00Z',
+          });
+          const winId = await seedConvFact({
+            entity,
+            convSlug: convWinner,
+            fact: entity + ' uses red seals.',
+            vecCos: 0.99,
+            rowNum: 1,
+            visibility: 'world',
+            validFrom: '2026-02-10T09:00:00Z',
+          });
+          const pid = await insertProposal(engine, {
+            source_id: src,
+            sweep_id: 'gst6624-full-' + order,
+            pair_index: 0,
+            old_fact_id: Number(manualBlue.id),
+            new_fact_id: winId,
+            direction: 'new_supersedes_old',
+            p_supersede: 0.99,
+            threshold: 0.8,
+            proposal_floor: 0.5,
+            model_resolved: 'test:model',
+          });
+          const acc = await applyProposalAction(engine, pid!, 'accept', { engine: engine.kind } as never);
+          expect(acc.status).toBe('accepted');
+
+          const oldBlueRow = {
+            entity_slug: entity,
+            fact: entity + ' uses blue seals.',
+            kind: 'fact' as const,
+            visibility: 'world' as const,
+            confidence: 0.95,
+            notability: 'high' as const,
+            source: CONV_SRC,
+            valid_from: new Date('2026-01-15T09:00:00Z'),
+          };
+          const newRedRow = {
+            entity_slug: entity,
+            fact: entity + ' uses red seals.',
+            kind: 'fact' as const,
+            visibility: 'world' as const,
+            confidence: 0.95,
+            notability: 'high' as const,
+            source: CONV_SRC,
+            valid_from: new Date('2026-02-10T09:00:00Z'),
+          };
+          const laterBlueRow = {
+            ...oldBlueRow,
+            valid_from: new Date('2026-03-01T09:00:00Z'),
+          };
+          const batch = order === 'old-first'
+            ? [oldBlueRow, newRedRow, laterBlueRow]
+            : [newRedRow, oldBlueRow, laterBlueRow];
+
+          const pub = await publishConversationFacts(engine, src, convWinner, batch, { scope: 'full' });
+          expect(pub.facts_inserted).toBe(2);
+
+          await withReopenedEngine(async reopened => {
+            const active = await reopened.executeRaw<{ fact: string; valid_from: Date | string | null }>(
+              `SELECT fact, valid_from FROM facts
+                WHERE source_id = $1 AND entity_slug = $2 AND expired_at IS NULL AND superseded_by IS NULL
+                ORDER BY valid_from ASC`,
+              [src, entity],
+            );
+            expect(active.map(r => [r.fact, new Date(r.valid_from!).toISOString().slice(0, 10)])).toEqual([
+              [entity + ' uses red seals.', '2026-02-10'],
+              [entity + ' uses blue seals.', '2026-03-01'],
+            ]);
+          });
+        }
+      });
+
+      test('C2 same-batch windowed winner-page replacement suppresses superseded claim in both incoming orders and preserves real later correction', async () => {
+        for (const order of ['old-first', 'winner-first'] as const) {
+          const entity = order === 'old-first' ? ALICE : BOB;
+          const convWinner = 'conversations/win-seg-' + order;
+          await seedPage(convWinner, 'conversation', 'Windowed Win ' + order, '', 'Windowed winner replacement.');
+
+          const manualBlue = await remember({
+            fact: entity + ' uses blue badges.',
+            entity,
+            visibility: 'world',
+            valid_from: '2026-01-15T09:00:00Z',
+          });
+          const win1 = sourceWindowFor(1, 0, 'window-1-' + order);
+          const win1Key = sourceWindowKey(win1);
+          const initPub = await publishConversationFacts(engine, src, convWinner, [
+            {
+              entity_slug: entity,
+              fact: entity + ' uses red badges.',
+              kind: 'fact',
+              visibility: 'world',
+              confidence: 0.95,
+              notability: 'high',
+              source: CONV_SRC,
+              valid_from: new Date('2026-02-10T09:00:00Z'),
+            },
+          ], { scope: 'full', segments: { windows: [win1], moves: [], replace: [], live: [win1Key] } });
+          expect(initPub.facts_inserted).toBe(1);
+          const [winRow] = await engine.executeRaw<{ id: number }>(
+            `SELECT id::int AS id FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND expired_at IS NULL`,
+            [src, convWinner],
+          );
+          const pid = await insertProposal(engine, {
+            source_id: src,
+            sweep_id: 'gst6624-win-' + order,
+            pair_index: 0,
+            old_fact_id: Number(manualBlue.id),
+            new_fact_id: Number(winRow!.id),
+            direction: 'new_supersedes_old',
+            p_supersede: 0.99,
+            threshold: 0.8,
+            proposal_floor: 0.5,
+            model_resolved: 'test:model',
+          });
+          const acc = await applyProposalAction(engine, pid!, 'accept', { engine: engine.kind } as never);
+          expect(acc.status).toBe('accepted');
+
+          const oldBlueRow = {
+            entity_slug: entity,
+            fact: entity + ' uses blue badges.',
+            kind: 'fact' as const,
+            visibility: 'world' as const,
+            confidence: 0.95,
+            notability: 'high' as const,
+            source: CONV_SRC,
+            valid_from: new Date('2026-01-15T09:00:00Z'),
+          };
+          const newRedRow = {
+            entity_slug: entity,
+            fact: entity + ' uses red badges.',
+            kind: 'fact' as const,
+            visibility: 'world' as const,
+            confidence: 0.95,
+            notability: 'high' as const,
+            source: CONV_SRC,
+            valid_from: new Date('2026-02-10T09:00:00Z'),
+          };
+          const laterBlueRow = {
+            ...oldBlueRow,
+            valid_from: new Date('2026-03-01T09:00:00Z'),
+          };
+          const win2 = sourceWindowFor(1, 0, 'window-2-' + order);
+          const win2Key = sourceWindowKey(win2);
+          const batch = order === 'old-first'
+            ? [oldBlueRow, newRedRow, laterBlueRow]
+            : [newRedRow, oldBlueRow, laterBlueRow];
+
+          const pub = await publishConversationFacts(engine, src, convWinner, batch, {
+            scope: 'full',
+            segments: { windows: [win2, win2, win2], moves: [], replace: [win1Key], live: [win2Key] },
+          });
+          expect(pub.facts_inserted).toBe(2);
+
+          await withReopenedEngine(async reopened => {
+            const active = await reopened.executeRaw<{ fact: string; valid_from: Date | string | null }>(
+              `SELECT fact, valid_from FROM facts
+                WHERE source_id = $1 AND entity_slug = $2 AND expired_at IS NULL AND superseded_by IS NULL
+                ORDER BY valid_from ASC`,
+              [src, entity],
+            );
+            expect(active.map(r => [r.fact, new Date(r.valid_from!).toISOString().slice(0, 10)])).toEqual([
+              [entity + ' uses red badges.', '2026-02-10'],
+              [entity + ' uses blue badges.', '2026-03-01'],
+            ]);
+          });
+        }
+      });
+
+      test('C2 same-batch controls: absent, purged, or visibility-narrowed winner is NOT treated as republished', async () => {
+        // Control A: absent winner (batch omits red; old red is cleared, so old blue is NOT blocked by absent winner).
+        const convAbsent = 'conversations/absent-winner';
+        await seedPage(convAbsent, 'conversation', 'Absent Winner', '', 'Absent winner control.');
+        const blueA = await remember({
+          fact: 'Acme Example uses blue crates.',
+          entity: ACME,
+          visibility: 'world',
+          valid_from: '2026-01-15T09:00:00Z',
+        });
+        const winA = await seedConvFact({
+          entity: ACME,
+          convSlug: convAbsent,
+          fact: 'Acme Example uses red crates.',
+          vecCos: 0.99,
+          rowNum: 1,
+          visibility: 'world',
+          validFrom: '2026-02-10T09:00:00Z',
+        });
+        const pA = await insertProposal(engine, {
+          source_id: src, sweep_id: 'gst6624-absent', pair_index: 0,
+          old_fact_id: Number(blueA.id), new_fact_id: winA, direction: 'new_supersedes_old',
+          p_supersede: 0.99, threshold: 0.8, proposal_floor: 0.5, model_resolved: 'test:model',
+        });
+        expect((await applyProposalAction(engine, pA!, 'accept', { engine: engine.kind } as never)).status).toBe('accepted');
+        const pubAbsent = await publishConversationFacts(engine, src, convAbsent, [
+          {
+            entity_slug: ACME,
+            fact: 'Acme Example uses blue crates.',
+            kind: 'fact',
+            visibility: 'world',
+            confidence: 0.95,
+            notability: 'high',
+            source: CONV_SRC,
+            valid_from: new Date('2026-01-15T09:00:00Z'),
+          },
+        ], { scope: 'full' });
+        expect(pubAbsent.facts_inserted).toBe(1);
+
+        // Control B: purged winner (red is tombstoned in fact_purges, so purged red is rejected and must NOT suppress blue).
+        const convPurged = 'conversations/purged-winner';
+        await seedPage(convPurged, 'conversation', 'Purged Winner', '', 'Purged winner control.');
+        const blueB = await remember({
+          fact: 'Beta Example uses blue totes.',
+          entity: BETA,
+          visibility: 'world',
+          valid_from: '2026-01-15T09:00:00Z',
+        });
+        const winB = await seedConvFact({
+          entity: BETA,
+          convSlug: convPurged,
+          fact: 'Beta Example uses red totes.',
+          vecCos: 0.99,
+          rowNum: 1,
+          visibility: 'world',
+          validFrom: '2026-02-10T09:00:00Z',
+        });
+        const pB = await insertProposal(engine, {
+          source_id: src, sweep_id: 'gst6624-purged-win', pair_index: 0,
+          old_fact_id: Number(blueB.id), new_fact_id: winB, direction: 'new_supersedes_old',
+          p_supersede: 0.99, threshold: 0.8, proposal_floor: 0.5, model_resolved: 'test:model',
+        });
+        expect((await applyProposalAction(engine, pB!, 'accept', { engine: engine.kind } as never)).status).toBe('accepted');
+        await engine.executeRaw(
+          `INSERT INTO fact_purges (source_id, subject, visibility, fact_hash, reason)
+           VALUES ($1, $2, 'world', gbrain_fact_fingerprint($3), 'synthetic purge')`,
+          [src, BETA, 'Beta Example uses red totes.'],
+        );
+        const pubPurged = await publishConversationFacts(engine, src, convPurged, [
+          {
+            entity_slug: BETA,
+            fact: 'Beta Example uses blue totes.',
+            kind: 'fact',
+            visibility: 'world',
+            confidence: 0.95,
+            notability: 'high',
+            source: CONV_SRC,
+            valid_from: new Date('2026-01-15T09:00:00Z'),
+          },
+          {
+            entity_slug: BETA,
+            fact: 'Beta Example uses red totes.',
+            kind: 'fact',
+            visibility: 'world',
+            confidence: 0.95,
+            notability: 'high',
+            source: CONV_SRC,
+            valid_from: new Date('2026-02-10T09:00:00Z'),
+          },
+        ], { scope: 'full' });
+        expect(pubPurged.purged_skipped).toBe(1);
+        expect(pubPurged.facts_inserted).toBe(1);
+
+        // Control C: visibility-narrowed winner (world blue must NOT be suppressed by an incoming private red).
+        const convNarrow = 'conversations/narrow-winner';
+        await seedPage(convNarrow, 'conversation', 'Narrow Winner', '', 'Visibility narrowed winner control.');
+        const blueC = await remember({
+          fact: 'Alice Example uses blue mugs.',
+          entity: ALICE,
+          visibility: 'world',
+          valid_from: '2026-01-15T09:00:00Z',
+        });
+        const winC = await seedConvFact({
+          entity: ALICE,
+          convSlug: convNarrow,
+          fact: 'Alice Example uses red mugs.',
+          vecCos: 0.99,
+          rowNum: 1,
+          visibility: 'world',
+          validFrom: '2026-02-10T09:00:00Z',
+        });
+        const pC = await insertProposal(engine, {
+          source_id: src, sweep_id: 'gst6624-narrow-win', pair_index: 0,
+          old_fact_id: Number(blueC.id), new_fact_id: winC, direction: 'new_supersedes_old',
+          p_supersede: 0.99, threshold: 0.8, proposal_floor: 0.5, model_resolved: 'test:model',
+        });
+        expect((await applyProposalAction(engine, pC!, 'accept', { engine: engine.kind } as never)).status).toBe('accepted');
+        const pubNarrow = await publishConversationFacts(engine, src, convNarrow, [
+          {
+            entity_slug: ALICE,
+            fact: 'Alice Example uses blue mugs.',
+            kind: 'fact',
+            visibility: 'world',
+            confidence: 0.95,
+            notability: 'high',
+            source: CONV_SRC,
+            valid_from: new Date('2026-01-15T09:00:00Z'),
+          },
+          {
+            entity_slug: ALICE,
+            fact: 'Alice Example uses red mugs.',
+            kind: 'fact',
+            visibility: 'private',
+            confidence: 0.95,
+            notability: 'high',
+            source: CONV_SRC,
+            valid_from: new Date('2026-02-10T09:00:00Z'),
+          },
+        ], { scope: 'full' });
+        expect(pubNarrow.facts_inserted).toBe(2);
+
+        const convBlocked = 'conversations/blocked-winner-example';
+        await seedPage(convBlocked, 'conversation', 'Blocked Winner Example');
+        const blue = 'Bob Example uses blue trays.';
+        const red = 'Bob Example uses red trays.';
+        const green = 'Bob Example uses green trays.';
+        const jan = '2026-01-15T09:00:00Z';
+        const feb = '2026-02-10T09:00:00Z';
+        const world = { entity: BOB, visibility: 'world' } as const;
+        const manualBlue = await remember({ ...world, fact: blue, valid_from: jan });
+        const manualRed = await remember({ ...world, fact: red, valid_from: feb });
+        expect((await remember({ ...world, fact: green, valid_from: '2026-03-01', replaces: manualRed.id })).status).toBe('superseded');
+        const winD = await seedConvFact({ ...world, convSlug: convBlocked, fact: red, vecCos: 0.99, rowNum: 1, validFrom: feb });
+        const pD = await insertProposal(engine, {
+          source_id: src, sweep_id: 'gst6624-blocked-example', pair_index: 0,
+          old_fact_id: Number(manualBlue.id), new_fact_id: winD, direction: 'new_supersedes_old',
+          p_supersede: 0.99, threshold: 0.8, proposal_floor: 0.5, model_resolved: 'test:model',
+        });
+        expect((await applyProposalAction(engine, pD!, 'accept', { engine: engine.kind } as never)).status).toBe('accepted');
+        const row = { entity_slug: BOB, kind: 'fact', visibility: 'world', confidence: 0.95, notability: 'high', source: CONV_SRC } as const;
+        const pubBlocked = await publishConversationFacts(engine, src, convBlocked, [
+          { ...row, fact: blue, valid_from: new Date(jan) },
+          { ...row, fact: red, valid_from: new Date(feb) },
+        ], { scope: 'full' });
+        expect(pubBlocked).toMatchObject({ facts_inserted: 1, duplicates_skipped: 0, purged_skipped: 0 });
+        expect(((await recall({ entity: BOB })).facts as R[]).map(f => f.fact).sort()).toEqual([blue, green]);
       });
     });
   });

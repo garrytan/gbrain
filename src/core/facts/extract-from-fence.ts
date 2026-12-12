@@ -39,6 +39,7 @@
  */
 
 import { attributionCompatible } from './attribution.ts';
+import { typedClaimObservationKey } from './typed-claim.ts';
 import type { NewFact, FactKind, FactVisibility } from '../engine.ts';
 import type { ParsedFact } from '../facts-fence.ts';
 import { computeEffectiveDate } from '../effective-date.ts';
@@ -95,7 +96,7 @@ export type FenceExtractedFact = NewFact & {
 export const FENCE_SOURCE_DEFAULT = 'fence:reconcile';
 
 /**
- * #1781: duplicate ACTIVE fence rows (same claim and source) index once.
+ * #1781: duplicate ACTIVE fence rows (same claim, source and typed observation) index once.
  * Rows two different known speakers asserted are not duplicates (attribution.ts),
  * nor are memory/unattributed rows held for two different entities (GST-2492).
  * Returns the row numbers of the later copies, which extract_facts leaves
@@ -103,12 +104,21 @@ export const FENCE_SOURCE_DEFAULT = 'fence:reconcile';
  * that carries the same text, so a claim that reverts to an earlier value
  * stays active.
  */
-export function duplicateActiveFenceRows(facts: ParsedFact[]): Set<number> {
+export function duplicateActiveFenceRows(facts: ParsedFact[], opts?: { pageEffectiveDate?: Date | null }): Set<number> {
   const seen = new Map<string, Array<ParsedFact['attributedTo']>>();
   const duplicates = new Set<number>();
   for (const f of facts) {
     if (!f.active) continue;
-    const key = `${f.claim}\u0000${f.source ?? FENCE_SOURCE_DEFAULT}\u0000${f.entity ?? ''}`;
+    let key = `${f.claim}\u0000${f.source ?? FENCE_SOURCE_DEFAULT}\u0000${f.entity ?? ''}`;
+    const metric = normalizeMetricLabel(f.claimMetric) ?? null;
+    if (metric) {
+      const validFrom = parseValidDate(f.validFrom) ?? opts?.pageEffectiveDate ?? null;
+      const observation = typedClaimObservationKey({
+        claim_metric: metric, claim_value: f.claimValue ?? null, claim_unit: f.claimUnit ?? null,
+        claim_period: f.claimPeriod ?? null, valid_from: validFrom, created_at: '1970-01-01',
+      });
+      key += `\u0000${validFrom ? '' : 'undated'}${observation}`;
+    }
     const speakers = seen.get(key) ?? [];
     if (speakers.some(s => attributionCompatible(s, f.attributedTo))) duplicates.add(f.rowNum);
     else seen.set(key, [...speakers, f.attributedTo]);

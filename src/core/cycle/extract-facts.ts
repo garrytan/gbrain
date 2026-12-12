@@ -468,7 +468,7 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // page states; a creation or fallback date is when the page was made or imported.
   const pageEffectiveDate = page.effective_date && FACT_DATE_SOURCES.has(page.effective_date_source ?? '') ? new Date(page.effective_date) : null;
   // #1781: duplicate ACTIVE rows (same claim and source) index once.
-  const duplicates = duplicateActiveFenceRows(parsed.facts);
+  const duplicates = duplicateActiveFenceRows(parsed.facts, { pageEffectiveDate });
   const extracted = extractFactsFromFenceText(parsed.facts, slug, sourceId, { pageEffectiveDate })
     .filter(f => !duplicates.has(f.row_num));
   // Reconcile by row number, the fence's own unique identity. A DB row whose

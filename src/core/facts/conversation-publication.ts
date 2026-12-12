@@ -628,26 +628,32 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
   const rowAttributedTo = rows.map(row => row.attributed_to ?? null);
   // #7438 / #10895: in one pass, skip facts tombstoned by fact_purges or already superseded in DB on this page
   // (matching occurrence valid_from across world <-> private visibility replays; undo clears superseded_by).
-  const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_superseded: boolean }>(`SELECT n.ord,
-      EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
-        AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
-      EXISTS (SELECT 1 FROM facts f
-        WHERE f.source_id=$1 AND f.source_markdown_slug=$6
-          AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
-          AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
-          AND f.valid_from IS NOT DISTINCT FROM n.valid_from
-          AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact))
-      OR EXISTS (
+  const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_superseded: boolean }>(`
+    WITH incoming AS (
+      SELECT n.*, gbrain_fact_fingerprint(n.fact) AS fact_hash
+      FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $7::timestamptz[], $8::text[])
+        WITH ORDINALITY AS n(fact, visibility, entity_slug, source, valid_from, attributed_to, ord)
+      WHERE NOT ${outcomeMarkerSql('n')}
+    ), terminals AS (
+      SELECT n.ord, t.entity_slug, t.valid_from, t.attributed_to, gbrain_fact_fingerprint(t.fact) AS fact_hash,
+        (t.expired_at IS NOT NULL AND t.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND t.source_markdown_slug=$6) AS on_replaced_page,
+        ((t.expired_at IS NULL AND (t.valid_until IS NULL OR t.valid_until > now())
+            AND gbrain_fact_fingerprint(t.fact) <> n.fact_hash)
+          OR (t.expired_at IS NOT NULL AND EXISTS (
+            SELECT 1 FROM fact_withdrawals w WHERE w.source_id=t.source_id AND w.visibility=t.visibility
+              AND w.fact_hash IN (gbrain_fact_fingerprint(t.fact), gbrain_fact_fingerprint_v1(t.fact))
+              AND ${withdrawalCoversRowSql('w', 't')}))) AS blocks_replay
+      FROM incoming n CROSS JOIN LATERAL (
         WITH RECURSIVE chain AS (
-          SELECT f.id, f.superseded_by, f.valid_from AS root_valid_from, n.visibility AS req_vis, 0 AS depth, ARRAY[f.id] AS path
+          SELECT f.id, f.valid_from AS root_valid_from, 0 AS depth, ARRAY[f.id] AS path
           FROM facts f
           WHERE f.source_id=$1 AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
-            AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)
+            AND gbrain_fact_fingerprint(f.fact)=n.fact_hash
             AND f.superseded_by IS NOT NULL AND NOT ${onOwnedMemoryPageSql('f')}
             AND (n.visibility='private' OR f.visibility='world')
             AND (n.attributed_to IS NULL OR f.attributed_to IS NULL OR f.attributed_to=n.attributed_to)
           UNION ALL
-          SELECT nxt.id, nxt.superseded_by, chain.root_valid_from, chain.req_vis, chain.depth + 1, chain.path || nxt.id
+          SELECT nxt.id, chain.root_valid_from, chain.depth + 1, chain.path || nxt.id
           FROM chain JOIN facts cur ON cur.id=chain.id JOIN facts nxt ON (
             nxt.id=cur.superseded_by
             OR (cur.superseded_by IS NULL AND cur.expired_at IS NOT NULL
@@ -677,20 +683,36 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
             AND (n.visibility='private' OR nxt.visibility='world')
             AND chain.depth < 32 AND NOT (nxt.id = ANY(chain.path))
         )
-        SELECT 1 FROM chain JOIN facts t ON t.id=chain.id
-        WHERE t.superseded_by IS NULL
-          AND (n.valid_from IS NULL OR n.valid_from <= COALESCE(t.valid_from, t.created_at)
-            OR (chain.root_valid_from IS NOT NULL AND n.valid_from <= chain.root_valid_from))
-          AND ((t.expired_at IS NULL AND (t.valid_until IS NULL OR t.valid_until > now())
-              AND gbrain_fact_fingerprint(t.fact) <> gbrain_fact_fingerprint(n.fact))
-            OR (t.expired_at IS NOT NULL AND EXISTS (
-              SELECT 1 FROM fact_withdrawals w WHERE w.source_id=t.source_id AND w.visibility=t.visibility
-                AND w.fact_hash IN (gbrain_fact_fingerprint(t.fact), gbrain_fact_fingerprint_v1(t.fact))
-                AND ${withdrawalCoversRowSql('w', 't')})))
+        SELECT id, root_valid_from FROM chain
+      ) c JOIN facts t ON t.id=c.id
+      WHERE t.superseded_by IS NULL
+        AND (n.valid_from IS NULL OR n.valid_from <= COALESCE(t.valid_from, t.created_at)
+          OR (c.root_valid_from IS NOT NULL AND n.valid_from <= c.root_valid_from))
+    ), db_status AS (
+      SELECT n.*,
+        EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
+          AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=n.fact_hash) AS is_purged,
+        EXISTS (SELECT 1 FROM facts f
+          WHERE f.source_id=$1 AND f.source_markdown_slug=$6
+            AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
+            AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
+            AND f.valid_from IS NOT DISTINCT FROM n.valid_from
+            AND gbrain_fact_fingerprint(f.fact)=n.fact_hash)
+        OR EXISTS (SELECT 1 FROM terminals t WHERE t.ord=n.ord AND t.blocks_replay) AS is_superseded_db
+      FROM incoming n
+    ), republishable AS (
+      SELECT * FROM db_status WHERE NOT is_purged AND NOT is_superseded_db
+    )
+    SELECT n.ord, n.is_purged,
+      n.is_superseded_db OR EXISTS (
+        SELECT 1 FROM terminals t JOIN republishable inc
+          ON inc.entity_slug IS NOT DISTINCT FROM t.entity_slug AND inc.fact_hash=t.fact_hash
+          AND inc.valid_from IS NOT DISTINCT FROM t.valid_from
+          AND inc.attributed_to IS NOT DISTINCT FROM t.attributed_to
+        WHERE t.ord=n.ord AND t.on_replaced_page
+          AND (n.visibility='private' OR inc.visibility='world') AND inc.fact_hash <> n.fact_hash
       ) AS is_superseded
-    FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $7::timestamptz[], $8::text[])
-      WITH ORDINALITY AS n(fact, visibility, entity_slug, source, valid_from, attributed_to, ord)
-    WHERE NOT ${outcomeMarkerSql('n')}`,
+    FROM db_status n`,
   [sourceId, rowFacts, rowVis, rowEntities, rowSources, slug, rowValidFrom, rowAttributedTo]);
   const purged = new Set<number>();
   const superseded = new Set<number>();
