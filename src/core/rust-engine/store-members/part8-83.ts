@@ -287,7 +287,7 @@ export const listOwnedContentRows: StoreMember<[sourceIds: readonly string[] | n
     return refuseMember(member, 'exact recovery presence and a coherent source/receipt/owner/work snapshot are unsupported');
   };
 
-/** `default` when it exists, else the lowest source id in byte order, else null: the SQL engines' `ORDER BY (id = 'default') DESC, id COLLATE "C"`. */
+/** `default` when it exists, else the lowest source id in byte order, else null: the SQL engines' `ORDER BY (id = 'default') DESC, id` (byte order here; Postgres keeps its collation, RUST_ENGINE_INTERFACES.md "Text order"). */
 export const readFirstSourceId: StoreMember<[], string | null> = async (brain) => {
   const ids = ((await storeCall({ member: 'readFirstSourceId' }, () => brain.listSourceRecords())) as SourceRecordRow[]).map(row => row.id);
   if (ids.includes('default')) return 'default';

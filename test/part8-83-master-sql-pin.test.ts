@@ -35,15 +35,14 @@ test('listSourcePathPages retains its master statement and bind vector', async (
   expect(calls).toEqual([{ text: `SELECT slug, source_path FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`, params: ['src'] }]);
 });
 
-test('readFirstSourceId keeps its master statement, with the tie-break id taken in byte order', async () => {
+test('readFirstSourceId keeps its master statement and bind vector', async () => {
+  // Master's tie-break `id` stays in the database collation on Postgres; Rust takes byte order, and the
+  // engine-swap report names this list (RUST_ENGINE_INTERFACES.md "Text order").
   const master = `SELECT id FROM sources ORDER BY (id = 'default') DESC, id LIMIT 1`;
   const { exec, calls } = recorder([[{ id: 'default' }], []]);
   expect(await sources.readFirstSourceId(unscoped(exec))).toBe('default');
   expect(await sources.readFirstSourceId(unscoped(exec))).toBeNull();
-  // The one deliberate difference from master: `id` becomes `id COLLATE "C"`, so every engine picks the same source.
-  const expected = master.replace(', id LIMIT 1', `, id COLLATE "C" LIMIT 1`);
-  expect(expected).not.toBe(master);
-  expect(calls).toEqual([{ text: expected, params: [] }, { text: expected, params: [] }]);
+  expect(calls).toEqual([{ text: master, params: [] }, { text: master, params: [] }]);
 });
 
 test('writeSourceSyncHeartbeat retains its master statement and bind vector', async () => {

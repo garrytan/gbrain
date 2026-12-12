@@ -542,7 +542,7 @@ export async function writeSourceSyncHeartbeat(exec: SqlExecutor, sourceId: stri
 
 /** `default` when it exists, else the lowest id in byte order, else null (doctor origin_twins). Unscoped on master. */
 export async function readFirstSourceId(exec: LegacyUnscopedRead): Promise<string | null> {
-  const [row] = await exec.executeRaw<{ id: string }>(`SELECT id FROM sources ORDER BY (id = 'default') DESC, id COLLATE "C" LIMIT 1`);
+  const [row] = await exec.executeRaw<{ id: string }>(`SELECT id FROM sources ORDER BY (id = 'default') DESC, id LIMIT 1`);
   return row?.id ?? null;
 }
 

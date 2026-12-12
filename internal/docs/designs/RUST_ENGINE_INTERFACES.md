@@ -846,6 +846,7 @@ Postgres keeps its collation's order, PGLite keeps byte order):
 
 - `file_list` (`src/core/engine-sql/files.ts`, `ORDER BY filename, id` and `ORDER BY page_slug, filename, id`).
 - the projection window's slug order (`src/core/page-state/projection-window.ts`).
+- the first source a doctor origin-twin check picks when `default` is absent (`readFirstSourceId`, `src/core/engine-sql/sources.ts`, `ORDER BY (id = 'default') DESC, id`).
 
 ### Scores
 
