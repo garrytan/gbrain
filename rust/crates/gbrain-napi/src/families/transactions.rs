@@ -43,16 +43,24 @@ pub struct RetryPageKey {
     pub slug: String,
 }
 
-/// Lowercase hex to bytes; `invalid_argument` for anything else.
+/// Lowercase hex to bytes; `invalid_argument` for anything else (an empty key, an odd length, a
+/// character that is not `0-9a-f`, whatever its width: the bytes are read, never cut as text).
 fn hex_key(hex: &str) -> Result<Vec<u8>, StoreError> {
-    if !hex.len().is_multiple_of(2) || hex.is_empty() {
-        return Err(StoreError::invalid("a retry key is not hex"));
+    let bytes = hex.as_bytes();
+    let nibble = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let not_hex = || StoreError::invalid("a retry key is not hex");
+    if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
+        return Err(not_hex());
     }
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&hex[i..i + 2], 16)
-                .map_err(|_| StoreError::invalid("a retry key is not hex"))
+    bytes
+        .chunks_exact(2)
+        .map(|pair| match (nibble(pair[0]), nibble(pair[1])) {
+            (Some(high), Some(low)) => Ok(high << 4 | low),
+            _ => Err(not_hex()),
         })
         .collect()
 }
