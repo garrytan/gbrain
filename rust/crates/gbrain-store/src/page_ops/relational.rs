@@ -89,10 +89,18 @@ impl Store {
             live: true,
             ..scope.clone()
         };
-        let mut pages: Vec<PageRecord> = all_pages(&*read)?
-            .into_iter()
-            .filter(|p| p.deleted_at_us.is_none() && wanted.contains(p.slug.as_str()))
-            .collect();
+        // A keyed lookup of each listed slug under each unarchived source: the admission below needs an unarchived
+        // source, so no other page can be admitted, and no page outside the list is read.
+        let mut pages: Vec<PageRecord> = Vec::new();
+        for source in sources.values().filter(|s| !s.archived) {
+            for slug in &wanted {
+                if let Some(page) = read_page(&*read, &source.id, slug)?
+                    && page.deleted_at_us.is_none()
+                {
+                    pages.push(page);
+                }
+            }
+        }
         pages.sort_by(|a, b| (&a.source_id, &a.slug).cmp(&(&b.source_id, &b.slug)));
         let mut owner_only = OwnerOnlyCache::default();
         let mut out = Vec::new();

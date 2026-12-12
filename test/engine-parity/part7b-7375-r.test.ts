@@ -581,3 +581,36 @@ parityTest('listProvenAttributionBatch and fillProvenAttribution read an id boun
   expect(out).toEqual({ unfilled: 1, listed: ['facts/far'], below: [], filled: 1, after: 0 });
   return out;
 });
+
+parityTest('the restore coverage reads count a coverage event under any subject key, and pick the newest restored event of the source by id', {
+  methods: ['listRestoreCoverageEvents', 'hasCoverageBeliefEvent'],
+}, async (e, b) => {
+  await createSource(e, b, 'alt');
+  await createSource(e, b, 'mixed');
+  await createSource(e, b, 'plain');
+  const otherKey = '["coverage","other"]';
+  // `alt` holds coverage events only under a key other than the plain coverage key.
+  await seedBeliefEvent(e, b, 'alt', { eventType: 'coverage.partial', subjectKind: 'coverage', subjectKey: otherKey, cause: { restore: 'alt-partial' } });
+  await seedBeliefEvent(e, b, 'alt', { eventType: 'coverage.restored', subjectKind: 'coverage', subjectKey: otherKey, cause: { restore: 'alt-restored' } });
+  // `mixed` records its newest restored event under another key: the newest by id wins, whichever key it sits under.
+  await seedBeliefEvent(e, b, 'mixed', coverageRestored({ restore: 'mixed-older' }));
+  await seedBeliefEvent(e, b, 'mixed', { eventType: 'coverage.restored', subjectKind: 'coverage', subjectKey: otherKey, cause: { restore: 'mixed-newest' } });
+  await seedBeliefEvent(e, b, 'mixed', { eventType: 'coverage.partial', subjectKind: 'coverage', subjectKey: otherKey, cause: { restore: 'mixed-not-restored' } });
+  // `plain` holds a restored event under the plain key only, as before.
+  await seedBeliefEvent(e, b, 'plain', coverageRestored({ restore: 'plain-restored' }));
+  const incarnation = async (id: string) => (await e.readSourceMembership(id))!.incarnation;
+  const events = (await strict(b, 'listRestoreCoverageEvents', () => e.listRestoreCoverageEvents())).map(r => ({ source_id: r.source_id, cause: r.cause }));
+  const covered = {
+    alt: await strict(b, 'hasCoverageBeliefEvent', async () => e.hasCoverageBeliefEvent('alt', await incarnation('alt'))),
+    mixed: await strict(b, 'hasCoverageBeliefEvent', async () => e.hasCoverageBeliefEvent('mixed', await incarnation('mixed'))),
+    plain: await strict(b, 'hasCoverageBeliefEvent', async () => e.hasCoverageBeliefEvent('plain', await incarnation('plain'))),
+    default: await strict(b, 'hasCoverageBeliefEvent', async () => e.hasCoverageBeliefEvent('default', await incarnation('default'))),
+  };
+  expect(events).toEqual([
+    { source_id: 'alt', cause: { restore: 'alt-restored' } },
+    { source_id: 'mixed', cause: { restore: 'mixed-newest' } },
+    { source_id: 'plain', cause: { restore: 'plain-restored' } },
+  ]);
+  expect(covered).toEqual({ alt: true, mixed: true, plain: true, default: false });
+  return { events, covered };
+});
