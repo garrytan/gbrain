@@ -55,7 +55,7 @@ async function gatedNudgeOwner() {
   return { server, rows, open };
 }
 
-const ADVICE = 'run listTakeNudges for that source and the take or proposal the call named (look for that pattern and wave, fired at the firedAt the call named, or fired since the call began when it named none)';
+const ADVICE = 'run listTakeNudges for that source and the take or proposal the call named (look for that pattern and wave, fired at the firedAt the call passed, or, when it passed none, fired since the call began)';
 
 describe('a backdated nudge write whose reply was lost, then replayed by a caller that follows the advice', () => {
   for (const how of ['timeout', 'cancel'] as const) {
@@ -76,7 +76,7 @@ describe('a backdated nudge write whose reply was lost, then replayed by a calle
       expect(error).toMatchObject({ code: 'owner_unavailable', reason: 'outcome_unknown', retryable: false });
       // Follow the advice as written: when it names the call's firedAt, match that; otherwise match a row fired since the
       // call began. The gate opens 150 ms later, as the orphaned write finishes; the owner holds the read back until then.
-      const byFiredAt = error!.suggestion!.includes('fired at the firedAt the call named');
+      const byFiredAt = error!.suggestion!.includes('fired at the firedAt the call passed');
       setTimeout(owner.open, 150);
       const seen = await engine.listTakeNudges({ sourceId: nudge.sourceId, takeId: nudge.takeId });
       const found = seen.some(r => r.nudge_pattern === nudge.nudgePattern && r.wave_version === nudge.waveVersion
