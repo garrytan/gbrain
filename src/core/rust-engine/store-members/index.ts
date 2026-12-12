@@ -232,6 +232,8 @@ listCheckoutRoots: cut11,
 listGuestSourceRows: cut12,
 listPendingRoster: cut13,
 listCatalogForeignKeys: cut14,
+listCatalogRelations: catalogCut1,
+readCatalogSchemaVersion: catalogCut2,
 hasOAuthBoundSourceColumn: cut15,
 listDanglingOAuthClients: cut16,
 readSourceChunkerVersion: cut17,
@@ -285,7 +287,7 @@ import { listAdoptedSkillPackSourceIds as cut10 } from './doctor-sources.ts';
 import { listCheckoutRoots as cut11 } from './doctor-sources.ts';
 import { listGuestSourceRows as cut12 } from './doctor-sources.ts';
 import { listPendingRoster as cut13 } from './doctor-sources.ts';
-import { listCatalogForeignKeys as cut14 } from './graduation-catalog.ts';
+import { listCatalogForeignKeys as cut14, listCatalogRelations as catalogCut1, readCatalogSchemaVersion as catalogCut2 } from './graduation-catalog.ts';
 import { hasOAuthBoundSourceColumn as cut15 } from './graduation-drain.ts';
 import { listDanglingOAuthClients as cut16 } from './graduation-drain.ts';
 import { readSourceChunkerVersion as cut17 } from './part6a-import-members.ts';

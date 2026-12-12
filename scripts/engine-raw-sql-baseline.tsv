@@ -250,7 +250,7 @@ src/commands/sources-strategy.ts	execute_raw	3
 src/commands/sources-sync-enabled.ts	execute_raw	1
 src/commands/sources-trust.ts	execute_raw	2
 src/commands/sources-writers.ts	execute_raw	1
-src/commands/sources.ts	execute_raw	13
+src/commands/sources.ts	execute_raw	11
 src/commands/status.ts	execute_raw	7
 src/commands/storage.ts	execute_raw	1
 src/commands/sweep.ts	execute_raw	2
@@ -748,7 +748,6 @@ src/core/persistence/graduation-copy.ts	execute_raw	36
 src/core/persistence/graduation-custody.ts	execute_raw	1
 src/core/persistence/graduation-digest.ts	execute_raw	5	digestQuery: the shadow seed reads its catalog and gap counts in the digest snapshot through it
 src/core/persistence/graduation-drain.ts	execute_raw	11
-src/core/persistence/graduation-inventory.ts	execute_raw	2
 src/core/persistence/graduation-losses.ts	execute_raw	5
 src/core/persistence/graduation-schema.ts	execute_raw	10
 src/core/persistence/graduation-target.ts	driver_call	2
@@ -1080,7 +1079,6 @@ src/core/slug-spelling-key.ts	execute_raw	1	Reads the server encoding (SHOW serv
 src/core/source-default-search.ts	execute_raw	2
 src/core/source-delete.ts	execute_raw	2
 src/core/source-health.ts	execute_raw	6
-src/core/sources-load.ts	execute_raw	4
 src/core/sources-not-readable.ts	execute_raw	1
 src/core/sources-ops.ts	execute_raw	16	#9634, pre-ratchet: +1 is the INSERT that registers a database-only api source row (imessage); no typed engine method exists yet
 src/core/spend-log.ts	sql_template	2

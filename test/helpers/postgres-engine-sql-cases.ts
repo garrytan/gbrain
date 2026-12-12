@@ -998,6 +998,8 @@ export const DOMAIN_OF: Record<string, string> = {
   "listAdoptedSkillPackSourceIds": "out-of-scope:sources (member=listAdoptedSkillPackSourceIds; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:112)",
   "listAttendedOriginSlugs": "out-of-scope:links (member=listAttendedOriginSlugs; SQL=src/core/engine-sql/cli-reads-import.ts; parity=test/engine-parity/part6-links-proof.test.ts:89)",
   "listCatalogForeignKeys": "out-of-scope:raw_sql (member=listCatalogForeignKeys; SQL=src/core/engine-sql/graduation-catalog.ts; parity=test/engine-parity/part6-catalog-proof.test.ts:8; loss=engine_capability_missing/raw_sql; owner=part 6; due=2026-12-22T07:59:59Z)",
+  "listCatalogRelations": "out-of-scope:schema (member=listCatalogRelations; SQL=src/core/engine-sql/graduation-catalog.ts; parity=test/engine-parity/doctor-callers-typed.test.ts:268)",
+  "readCatalogSchemaVersion": "out-of-scope:schema (member=readCatalogSchemaVersion; SQL=src/core/engine-sql/graduation-catalog.ts; parity=test/engine-parity/doctor-callers-typed.test.ts:292)",
   "listCheckoutRoots": "out-of-scope:sources (member=listCheckoutRoots; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:176)",
   "listDanglingOAuthClients": "out-of-scope:access_control (member=listDanglingOAuthClients; SQL=src/core/engine-sql/graduation-drain.ts; parity=test/engine-parity/part6-access-control-proof.test.ts:75; inherited=master 1fe246f7e6 PGLite accepts/detects, Postgres rejects 23503, Rust matches PGLite)",
   "listGuestSourceRows": "out-of-scope:sources (member=listGuestSourceRows; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:66)",

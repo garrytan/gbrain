@@ -274,7 +274,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // cannot carry the diagnostic caller's authority or scope.
   'countAccessReaderDrift', 'countDefaultSourceFiles', 'countOffGridTakeWeights', 'countSharedSourcePaths', 'countZeroWeightWithTakes', 'edgeValidityCounts',
   'hasOAuthBoundSourceColumn', 'linkRelationshipKeysForPages', 'listAdoptedSkillPackSourceIds', 'listAttendedOriginSlugs',
-  'listCatalogForeignKeys', 'listCheckoutRoots', 'listDanglingOAuthClients', 'listGuestSourceRows', 'listHeldFenceTakeRows',
+  'listCatalogForeignKeys', 'listCatalogRelations', 'readCatalogSchemaVersion', 'listCheckoutRoots', 'listDanglingOAuthClients', 'listGuestSourceRows', 'listHeldFenceTakeRows',
   'listMalformedReaderPages', 'listPageAccessKeys', 'listPendingRoster', 'listRecentReaderNarrowings', 'listStaleSyncSourceIds',
   'listTakeRowsForPage', 'listTrustClaimTargets', 'listUnknownReaders', 'readDoctorSources', 'readSoleSourceId',
   'readSourceChunkerVersion', 'readTakeRowTrust', 'staleLinkRelationshipKeys',

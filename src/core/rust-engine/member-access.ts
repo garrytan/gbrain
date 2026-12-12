@@ -89,6 +89,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listAdoptedSkillPackSourceIds',
   'listAttendedOriginSlugs',
   'listCatalogForeignKeys',
+  'listCatalogRelations',
+  'readCatalogSchemaVersion',
   'listCheckoutRoots',
   'listDanglingOAuthClients',
   'listGuestSourceRows',

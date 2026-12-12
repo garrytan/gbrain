@@ -40,6 +40,12 @@ const PART8_87_ALLOWED = [
   'readOAuthClientMemberGrant',
   'readSharedSkillRevision',
 ];
+// Part 8 must-fix 7 carries the graduation catalog's relation read: the graduation inventory check reads the relation
+// set through listCatalogRelations on all three engines (a Rust store answers its keyspaces and the check refuses by
+// name), checked by test/engine-parity/doctor-callers-typed.test.ts.
+const PART8_MF7_CARRIED_ALLOWED = [
+  'listCatalogRelations',
+];
 // Part 7b carries four part-5 reads (forecast predictions, the prediction ledger events, the latest
 // take grades and the dream deferral receipt), each served on all three engines and checked by
 // test/engine-parity/part7b-76.test.ts.
@@ -116,5 +122,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART7B_CARRIED_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED])].sort());
 });

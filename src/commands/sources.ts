@@ -137,20 +137,12 @@ async function fetchSource(engine: BrainEngine, id: string): Promise<SourceRow |
   return { id: row.id, name, local_path, last_commit, last_sync_at, config, created_at };
 }
 
-async function countPages(engine: BrainEngine, sourceId: string): Promise<number> {
-  const rows = await engine.executeRaw<{ n: number }>(
-    `SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL`,
-    [sourceId],
-  );
-  return rows[0]?.n ?? 0;
-}
-
 // ── Subcommand: add ─────────────────────────────────────────
 
 /**
  * The active source that already syncs `account` for an overlapping slice of `services` (and `overlap`, the shared
  * services in order), or null. Two calendar sources pointing at DIFFERENT calendars never collide — one calendar per
- * source is how secondary calendars are ingested.
+ * source is how secondary calendars are ingested. Read through the typed listAllSources, which every engine serves.
  * @internal Exported for test/engine-parity/doctor-callers-typed.test.ts.
  */
 export async function findDuplicateGoogleSource(
@@ -159,12 +151,8 @@ export async function findDuplicateGoogleSource(
   services: readonly string[],
   calendarId: string,
 ): Promise<{ id: string; overlap: string } | null> {
-  const rows = await engine.executeRaw<{ id: string; config: unknown }>(
-    `SELECT id, config FROM sources WHERE archived IS NOT TRUE`,
-    [],
-  );
-  for (const row of rows) {
-    const c = typeof row.config === 'string' ? (JSON.parse(row.config) as Record<string, unknown>) : ((row.config ?? {}) as Record<string, unknown>);
+  for (const row of await engine.listAllSources()) {
+    const c = (row.config ?? {}) as Record<string, unknown>;
     if (c.kind !== 'google' || c.g_account !== account) continue;
     const existingServices =
       typeof c.g_services === 'string'
@@ -733,7 +721,7 @@ async function runList(engine: BrainEngine, args: string[]): Promise<void> {
 
   const entries: SourceListEntry[] = [];
   for (const r of rows) {
-    const pageCount = await countPages(engine, r.id);
+    const pageCount = await engine.countSourcePages(r.id);
     entries.push({
       id: r.id,
       name: r.name,

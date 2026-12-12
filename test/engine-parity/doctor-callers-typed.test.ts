@@ -29,7 +29,7 @@ import type { DoctorContext } from '../../src/commands/doctor/context.ts';
 import { edgeValidityStats } from '../../src/commands/doctor/checks/edge-validity.ts';
 import { defaultSourceLocalPathCheck } from '../../src/commands/doctor/checks/default-source-path.ts';
 import { memberAccessEntry } from '../../src/commands/doctor/checks/member-access.ts';
-import { assertRelationSet, expectedRelations, foreignKeys } from '../../src/core/persistence/graduation-inventory.ts';
+import { GRADUATION_INVENTORY, assertRelationSet, expectedRelations, foreignKeys } from '../../src/core/persistence/graduation-inventory.ts';
 import { LATEST_VERSION } from '../../src/core/migrate.ts';
 import { fetchSource as loadSource, loadAllSources } from '../../src/core/sources-load.ts';
 import { DEFAULT_LONG_PAGE_MIN_CHARS, selectLongPages, type EvidencePlan } from '../../src/core/search/evidence-delivery.ts';
@@ -222,7 +222,7 @@ describe('doctor and command callers read through typed members', () => {
   );
   parityTest(
     '`sources list` lists every source with its live page count, and the source lookup answers a known and a missing id',
-    { methods: [] },
+    { methods: ['listSourceRecords', 'countSourcePages'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'docs', { federated: true }, REPO);
       for (const name of ['one', 'two', 'gone']) await engine.putPage(`notes/${name}`, note(name), { sourceId: 'docs' });
@@ -242,7 +242,7 @@ describe('doctor and command callers read through typed members', () => {
 
   parityTest(
     '`sources add --kind google` finds the active source that already syncs the account for an overlapping slice, and no other',
-    { methods: [] },
+    { methods: ['listAllSources'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'mail', { kind: 'google', g_account: 'alice@example.com', g_services: 'gmail,calendar' });
       await createSource(engine, backend, 'team-cal', { kind: 'google', g_account: 'alice@example.com', g_services: 'calendar', g_calendar_id: 'team@example.com' });
@@ -265,11 +265,21 @@ describe('doctor and command callers read through typed members', () => {
 
   parityTest(
     'graduation checks the relation set against its inventory on a SQL brain; a store of keyspaces refuses the check by name',
-    { methods: [], requires: 'raw_sql' },
+    { methods: ['listCatalogRelations'], requires: 'raw_sql' },
     async (engine, backend) => {
-      const kind = backend as 'pglite' | 'postgres';
-      await assertRelationSet(engine, kind);
-      const short = { entries: [] };
+      const kind = backend === 'postgres' ? 'postgres' : 'pglite';
+      const checked = await assertRelationSet(engine, kind).then(() => null, (e: unknown) => e);
+      if (checked !== null) {
+        // A store of keyspaces answers its keyspace list, and the check refuses instead of comparing an empty set.
+        const catalog = await engine.listCatalogRelations();
+        expect(catalog.store).toBe('keyspaces');
+        if (catalog.store === 'keyspaces') expect(catalog.keyspaces.length).toBeGreaterThan(40);
+        throw checked;
+      }
+      const catalog = await engine.listCatalogRelations();
+      if (catalog.store !== 'sql') throw new Error(`expected SQL relations, got ${catalog.store}`);
+      expect(catalog.relations.map(r => r.relation)).toContain('pages');
+      const short = { version: GRADUATION_INVENTORY.version, entries: [] };
       const mismatch = await assertRelationSet(engine, kind, short).then(() => null, (e: unknown) => e as { code?: string; message?: string });
       expect(mismatch?.code).toBe('graduation_unclassified_table');
       expect(expectedRelations(kind)).toContain('pages');
@@ -280,7 +290,9 @@ describe('doctor and command callers read through typed members', () => {
   parityTest(
     'graduation reads the schema version the brain records: the latest migration',
     { methods: ['readCatalogSchemaVersion'] },
-    async (engine) => {
+    async (engine, backend) => {
+      // The arm reset clears the SQL arms' config rows; record the version initSchema writes, as a migrated brain holds it.
+      if (backend !== 'rust') await engine.setConfig('version', String(LATEST_VERSION));
       const version = await engine.readCatalogSchemaVersion();
       expect(version).toBe(LATEST_VERSION);
       return version;
@@ -350,7 +362,7 @@ test('the Rust arm compares every caller case and refuses only the foreign-key m
   expect(JSON.stringify(refusal)).toContain('member=listCatalogForeignKeys');
   expect(JSON.stringify(refusal)).not.toContain('member=executeRaw');
   // The relation-set check refuses after the store answered its keyspace list, naming the step, not a raw-SQL stop.
-  const relations = await assertRelationSet(rust.engine, 'rust').then(() => null, (e: unknown) => e as { code?: string; detail?: string });
+  const relations = await assertRelationSet(rust.engine, 'pglite').then(() => null, (e: unknown) => e as { code?: string; detail?: string });
   expect(relations).toMatchObject({ code: 'engine_capability_missing' });
   expect(JSON.stringify(relations)).toContain('member=listRelations');
   expect(JSON.stringify(relations)).not.toContain('member=executeRaw');

@@ -511,7 +511,6 @@ src/commands/sources-lifecycle.ts#addOutcome	capability_refusal_swallowed	1
 src/commands/sources-lifecycle.ts#addOutcome	promise_catch_empty	1
 src/commands/sources-retry-held.ts#gitFollowUpSync	promise_catch_empty	1
 src/commands/sources.ts#maybeAnnounceBrainPack	catch_empty	3
-src/commands/sources.ts#runAdd	capability_refusal_swallowed	1
 src/commands/sources.ts#runAdd	catch_empty	1
 src/commands/sources.ts#runAudit>walk	catch_empty	1
 src/commands/sources.ts#runStatus	promise_catch_empty	3
@@ -1369,7 +1368,6 @@ src/core/persistence/git-door.ts#sweepIndexCopies	catch_empty	1
 src/core/persistence/graduation-copy.ts#detectTriggerBypass	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/graduation-custody.ts#graduationHandOffRequested	catch_empty	1
 src/core/persistence/graduation-custody.ts#readTombstone	catch_empty	1
-src/core/persistence/graduation-inventory.ts#schemaVersion	capability_refusal_swallowed	1
 src/core/persistence/graduation-inventory.ts#schemaVersion	catch_empty	1
 src/core/persistence/graduation-schema.ts#readGraduationConnectRow	capability_refusal_swallowed	1
 src/core/persistence/graduation-serve-guard.ts#readGraduationManifestSummary	catch_empty	1
@@ -1844,8 +1842,6 @@ src/core/source-resolver.ts#requestSourceRows<anon@1>	promise_catch_empty	1
 src/core/source-resolver.ts#resolveSourceIdChain	promise_catch_empty	1
 src/core/source-resolver.ts#resolveSourceWithTierChain	promise_catch_empty	1
 src/core/source-resolver.ts#refusedSourceTarget	promise_catch_empty	1	fail-closed, not an empty answer: a failed listAllSources returns null, which refusedSourceTarget turns into true (refuse the command), so a read failure never falls back to the cross-source view (Rust engine CLI connect, #9946)
-src/core/sources-load.ts#fetchSource	capability_refusal_swallowed	1
-src/core/sources-load.ts#loadAllSources	capability_refusal_swallowed	1
 src/core/sources-not-readable.ts#assertUnscopedReadReachesPages	capability_refusal_swallowed	1
 src/core/sources-not-readable.ts#assertUnscopedReadReachesPages	catch_empty	1
 src/core/sources-ops.ts#addSource	capability_refusal_swallowed	1
