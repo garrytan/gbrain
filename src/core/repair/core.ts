@@ -289,8 +289,7 @@ const SAMPLE = 10;
 /** Default: every active source. `--source` narrows to one active source. */
 export async function resolveRepairScope(engine: BrainEngine, source?: string): Promise<RepairScope> {
   const brainId = await engine.readPersistenceBrainId().catch(() => null);
-  const rows = await engine.executeRaw<{ id: string }>(
-    `SELECT id FROM sources WHERE archived IS NOT TRUE ${source ? 'AND id=$1' : ''} ORDER BY id`, source ? [source] : []);
+  const rows = (await engine.listActiveSourceConfigs()).filter(row => !source || row.id === source);
   if (source && !rows.length) throw new OperationError('invalid_params', `Source '${source}' does not exist or is archived.`, 'Run `gbrain sources list` and pass an active source id.');
   return { brain_id: brainId ?? 'host', source_ids: rows.map(row => row.id) };
 }
