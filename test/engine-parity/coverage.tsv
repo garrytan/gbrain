@@ -1810,7 +1810,7 @@ countLeasePressure	jobs_queue	yes	1	no	yes	yes	serves
 countRecentCompletedJobs	jobs_queue	yes	1	no	yes	yes	serves
 listRecentFailedJobErrors	jobs_queue	yes	1	no	yes	yes	serves
 getJob	jobs_queue	yes	13	no	yes	yes	serves
-claimNextJob	jobs_queue	yes	22	no	yes	yes	serves
+claimNextJob	jobs_queue	yes	23	no	yes	yes	serves
 renewJobLease	jobs_queue	yes	1	no	yes	yes	serves
 completeJob	jobs_queue	yes	14	no	yes	yes	serves
 failJob	jobs_queue	yes	8	no	yes	yes	serves
@@ -1913,7 +1913,7 @@ listMentionSourceIds	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 readPageStampTimes	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 pruneSatisfiedWantedMarkers	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 recordNotifierSyncerHost	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
-admitJob	sync_routing_job_admission_direct	yes	33	no	yes	yes	serves
+admitJob	sync_routing_job_admission_direct	yes	34	no	yes	yes	serves
 setTakeSupersededBy	part7_facts_exact21	yes	2	no	yes	yes	serves
 lockSourceShared	part7_facts_exact21	yes	2	no	yes	yes	serves
 clearConversationPageFacts	part7_facts_exact21	yes	1	no	yes	yes	serves

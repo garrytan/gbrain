@@ -13,7 +13,7 @@ import type { BrainEngine } from '../engine.ts';
 import { QueueQuotaExceededError } from '../minions/admission.ts';
 import { rowToMinionJob } from '../minions/types.ts';
 import { WATCHDOG_SUSPECT_MARK } from '../minions/watchdog-attribution.ts';
-import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { numberedParams, renderFragment, renderNumbered, sqlFragment, trustedSql, type NumberedParam } from './fragment.ts';
 
 export type JobRow = Record<string, unknown>;
 type Raw = Pick<BrainEngine, 'executeRaw'>;
@@ -320,8 +320,8 @@ export function legacyDefaultClaimSetSql(groupParam: string, capParam: string): 
  */
 export const LEGACY_SPEND_PREDICATE_SQL = "(name = 'subagent' AND (idempotency_key LIKE 'book-mirror:%')) OR (name = 'enrich' AND (idempotency_key LIKE 'enrich:%' OR idempotency_key LIKE 'cli:enrich:%'))";
 
-/** `legacyDefaultClaimSetSql` as a fragment: the claim's fence-token and `legacy_default` SET items, values bound. */
-function legacyDefaultClaimSetFragment(groupId: string, capUsd: number) {
+/** `legacyDefaultClaimSetSql` as a fragment: the claim's fence-token and `legacy_default` SET items over the bound group id and cap. */
+function legacyDefaultClaimSetFragment(groupId: NumberedParam, capUsd: NumberedParam) {
   return sqlFragment`spend_claim_token = claim_generation + 1,
         spend_authorization = CASE WHEN spend_authorization IS NULL AND (${trustedSql(LEGACY_SPEND_PREDICATE_SQL)}) THEN jsonb_build_object(
           'version', 1, 'kind', 'legacy_default', 'group_id', ${groupId}::text,
@@ -332,14 +332,14 @@ function legacyDefaultClaimSetFragment(groupId: string, capUsd: number) {
           'authorized_at', to_jsonb(to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) ELSE spend_authorization END`;
 }
 
-/** SQL true for a job with the watchdog mark (`markedJobSql`, minions/watchdog-attribution.ts, as a fragment). */
-function markedJobFragment() {
-  return sqlFragment`(COALESCE(stacktrace, '[]'::jsonb) @> jsonb_build_array(${WATCHDOG_SUSPECT_MARK}::text))`;
+/** SQL true for a job with the watchdog mark (`markedJobSql`, minions/watchdog-attribution.ts, as a fragment); `mark` binds the mark text. */
+function markedJobFragment(mark: string | NumberedParam = WATCHDOG_SUSPECT_MARK) {
+  return sqlFragment`(COALESCE(stacktrace, '[]'::jsonb) @> jsonb_build_array(${mark}::text))`;
 }
 
 /** SQL true for a job with the watchdog mark whose last requeue is at least `waitMs` milliseconds old (GST-2529). */
-export function overdueSuspectFragment(waitMs: number) {
-  return sqlFragment`(${markedJobFragment()} AND updated_at <= now() - (${waitMs}::double precision * interval '1 millisecond'))`;
+export function overdueSuspectFragment(waitMs: number | NumberedParam, mark: string | NumberedParam = WATCHDOG_SUSPECT_MARK) {
+  return sqlFragment`(${markedJobFragment(mark)} AND updated_at <= now() - (${waitMs}::double precision * interval '1 millisecond'))`;
 }
 
 /** What `claimNextJob` claims, and the defaults it stamps. */
@@ -370,22 +370,33 @@ export interface ClaimJobSpec {
  */
 export async function claimNextJob(direct: Direct, spec: ClaimJobSpec): Promise<JobRow | null> {
   if (spec.names.length === 0) return null;
-  const lease = sqlFragment`COALESCE(lock_duration_ms, (${spec.handlerLockDurations}::jsonb ->> name)::int)`;
-  const clamped = sqlFragment`LEAST(GREATEST(${lease}, 5000), 3600000)`;
-  const timeout = sqlFragment`COALESCE(timeout_ms, (${spec.handlerTimeouts}::jsonb ->> name)::int)`;
-  const overdue = spec.suspectWaitMs === undefined ? null : overdueSuspectFragment(spec.suspectWaitMs);
-  const suspects = !spec.excludeWatchdogSuspects ? sqlFragment``
-    : overdue ? sqlFragment` AND NOT ${markedJobFragment()} AND NOT EXISTS (SELECT 1 FROM minion_jobs s WHERE s.queue = ${spec.queue}
-           AND s.status = 'waiting' AND s.submission_authority IS NOT NULL AND s.name = ANY(${spec.names}) AND ${overdue})`
-      : sqlFragment` AND NOT ${markedJobFragment()}`;
-  const names = spec.excludeNames?.length ? sqlFragment` AND NOT (name = ANY(${spec.excludeNames}))` : sqlFragment``;
+  // The main branch's numbering (MinionQueue.claim): $1..$8 fixed, then the mark, the suspect wait and the skipped
+  // names in that order, each bound once and named again by the same placeholder.
+  const p = numberedParams();
+  const lockToken = p.bind(spec.lockToken);
+  const lockDurationMs = p.bind(spec.lockDurationMs);
+  const queue = p.bind(spec.queue);
+  const names = p.bind(spec.names);
+  const timeouts = p.bind(spec.handlerTimeouts);
+  const leases = p.bind(spec.handlerLockDurations);
+  const legacy = legacyDefaultClaimSetFragment(p.bind(spec.legacySpend.groupId), p.bind(spec.legacySpend.capUsd));
+  const mark = spec.excludeWatchdogSuspects || spec.suspectWaitMs !== undefined ? p.bind(WATCHDOG_SUSPECT_MARK) : null;
+  const overdue = spec.suspectWaitMs === undefined || !mark ? null : overdueSuspectFragment(p.bind(spec.suspectWaitMs), mark);
+  const suspects = !spec.excludeWatchdogSuspects || !mark ? sqlFragment``
+    : overdue ? sqlFragment` AND NOT ${markedJobFragment(mark)} AND NOT EXISTS (SELECT 1 FROM minion_jobs s WHERE s.queue = ${queue}
+           AND s.status = 'waiting' AND s.submission_authority IS NOT NULL AND s.name = ANY(${names}) AND ${overdue})`
+      : sqlFragment` AND NOT ${markedJobFragment(mark)}`;
+  const skipped = spec.excludeNames?.length ? sqlFragment` AND NOT (name = ANY(${p.bind(spec.excludeNames)}))` : sqlFragment``;
   const order = overdue && !spec.excludeWatchdogSuspects ? sqlFragment`${overdue} DESC, ` : sqlFragment``;
-  const { text, params } = renderFragment(sqlFragment`UPDATE minion_jobs SET
+  const lease = sqlFragment`COALESCE(lock_duration_ms, (${leases}::jsonb ->> name)::int)`;
+  const clamped = sqlFragment`LEAST(GREATEST(${lease}, 5000), 3600000)`;
+  const timeout = sqlFragment`COALESCE(timeout_ms, (${timeouts}::jsonb ->> name)::int)`;
+  const { text, params } = renderNumbered(sqlFragment`UPDATE minion_jobs SET
         status = 'active',
         claim_generation = claim_generation + 1,
-        ${legacyDefaultClaimSetFragment(spec.legacySpend.groupId, spec.legacySpend.capUsd)},
-        lock_token = ${spec.lockToken},
-        lock_until = now() + ((CASE WHEN ${lease} IS NULL THEN ${spec.lockDurationMs}
+        ${legacy},
+        lock_token = ${lockToken},
+        lock_until = now() + ((CASE WHEN ${lease} IS NULL THEN ${lockDurationMs}
                                     ELSE ${clamped} END)::double precision * interval '1 millisecond'),
         lock_duration_ms = CASE WHEN ${lease} IS NULL THEN NULL
                                 ELSE ${clamped} END,
@@ -398,12 +409,12 @@ export async function claimNextJob(direct: Direct, spec: ClaimJobSpec): Promise<
         updated_at = now()
        WHERE id = (
          SELECT id FROM minion_jobs
-         WHERE queue = ${spec.queue} AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY(${spec.names})${suspects}${names}
+         WHERE queue = ${queue} AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY(${names})${suspects}${skipped}
          ORDER BY ${order}priority ASC, created_at ASC
          FOR UPDATE SKIP LOCKED
          LIMIT 1
        )
-       RETURNING *`);
+       RETURNING *`, p);
   const rows = await direct.executeRawDirect<JobRow>(text, params);
   return rows[0] ?? null;
 }

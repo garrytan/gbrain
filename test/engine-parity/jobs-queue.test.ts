@@ -6,15 +6,19 @@
  *  - Contract: each member returns the same observable rows on every engine arm (PGLite always; Postgres with
  *    DATABASE_URL; the Rust arm through test/engine-parity/harness.ts): which live jobs the claim gate reviews, which
  *    delayed jobs come due, which job a worker claims and what the claim stamps, that a stale token changes nothing,
- *    and that two workers claiming at once never get the same job.
+ *    and that two workers claiming at once never get the same job. On the SQL arms the claim statement's text and
+ *    parameter list equal the main branch's exactly, for every option combination.
  *  - Regression: an engine that lets an unreviewed authority past the claim gate, promotes a job early, claims out of
- *    priority or age order, or hands one job to two workers would run work it must not run, or run it twice.
+ *    priority or age order, or hands one job to two workers would run work it must not run, or run it twice. A claim
+ *    that numbers its parameters in another order than the main branch (each use bound again) breaks callers that
+ *    read the statement's parameters by position (test/wave6-worker-claim-readback.test.ts).
  *  - Why existing coverage misses it: test/minions*.test.ts drive `MinionQueue` on PGLite only and reach these
  *    statements through raw SQL; nothing compares the engines on one scenario, and a Rust engine has no raw SQL.
  *  - Seam: none. Real engines, typed methods only (no executeRaw), with one exception: lease-pressure bounces have no
  *    typed writer, so the countLeasePressure case seeds them with an INSERT on the SQL arms and the store's own
  *    insertLeasePressure on the Rust arm (harness-only); likewise a malformed progress value (UPDATE / updateJobProgress)
- *    and the parent's child_done messages (readChildCompletions) in the decode-refusal cases. Jobs are seeded with `admitJob`. Ids are compared
+ *    and the parent's child_done messages (readChildCompletions) in the decode-refusal cases. The claim-statement case
+ *    spies on executeRawDirect on the SQL arms (the statement still runs) to compare its text and parameters. Jobs are seeded with `admitJob`. Ids are compared
  *    relative to the case's first job (sequences keep counting across resets on Postgres), and clock readings only as
  *    present or absent. Submissions are 2 ms apart, so the created_at order the claim uses never ties.
  *
@@ -23,13 +27,14 @@
  */
 import { afterAll, describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { AdmitJobPolicy, AdmitJobSpec, ClaimJobSpec, JobInsertValues, JobRow } from '../../src/core/engine-sql/jobs.ts';
+import { legacyDefaultClaimSetSql, type AdmitJobPolicy, type AdmitJobSpec, type ClaimJobSpec, type JobInsertValues, type JobRow } from '../../src/core/engine-sql/jobs.ts';
 import type { JobInsightSpec } from '../../src/core/engine-sql/jobs-queue.ts';
 import { NO_JOB_ACTOR } from '../../src/core/minions/types.ts';
 import { APPLICATION_AUTHORITY, coalesceDecision, parseSubmissionAuthority, type SubmissionAuthority } from '../../src/core/minions/submission-authority.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { TTL_REASON_PREFIX } from '../../src/core/minions/admission.ts';
 import { MinionQueue } from '../../src/core/minions/queue.ts';
+import { markedJobSql, unmarkedJobSql, WATCHDOG_SUSPECT_MARK } from '../../src/core/minions/watchdog-attribution.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -126,6 +131,49 @@ function claimSpec(token: string, extra: Partial<ClaimJobSpec> = {}): ClaimJobSp
     lockToken: token, lockDurationMs: 30_000, queue: 'default', names: ['work'], handlerTimeouts: {},
     handlerLockDurations: {}, legacySpend: { groupId: '00000000-0000-4000-8000-000000000001', capUsd: 5 }, ...extra,
   };
+}
+
+/**
+ * The claim statement the main branch sends for `spec` (MinionQueue.claim, src/core/minions/queue.ts at 618c4a5766,
+ * copied verbatim): the fixed $1..$8 first, then the watchdog mark, the suspect wait and the skipped names, each
+ * numbered once in the order it is added and reused wherever the statement names it again.
+ */
+function mainBranchClaimStatement(spec: ClaimJobSpec): { text: string; params: unknown[] } {
+  const opts = spec;
+  const excludeNames = opts.excludeNames?.length ? opts.excludeNames : null;
+  const params: unknown[] = [spec.lockToken, spec.lockDurationMs, spec.queue, spec.names, spec.handlerTimeouts, spec.handlerLockDurations, spec.legacySpend.groupId, spec.legacySpend.capUsd];
+  const param = (value: unknown) => `$${params.push(value)}`;
+  const overdueSuspectSql = (mark: string, waitMs: string) => `(${markedJobSql(mark)} AND updated_at <= now() - (${waitMs}::double precision * interval '1 millisecond'))`;
+  const mark = opts.excludeWatchdogSuspects || opts.suspectWaitMs !== undefined ? param(WATCHDOG_SUSPECT_MARK) : '';
+  const overdue = opts.suspectWaitMs === undefined ? null : overdueSuspectSql(mark, param(opts.suspectWaitMs));
+  const suspects = !opts.excludeWatchdogSuspects ? '' : ` AND ${unmarkedJobSql(mark)}${overdue ? ` AND NOT EXISTS (SELECT 1 FROM minion_jobs s WHERE s.queue = $3
+           AND s.status = 'waiting' AND s.submission_authority IS NOT NULL AND s.name = ANY($4) AND ${overdue})` : ''}`;
+  const names = excludeNames ? ` AND NOT (name = ANY(${param(excludeNames)}))` : '';
+  const text = `UPDATE minion_jobs SET
+        status = 'active',
+        claim_generation = claim_generation + 1,
+        ${legacyDefaultClaimSetSql('$7', '$8')},
+        lock_token = $1,
+        lock_until = now() + ((CASE WHEN COALESCE(lock_duration_ms, ($6::jsonb ->> name)::int) IS NULL THEN $2
+                                    ELSE LEAST(GREATEST(COALESCE(lock_duration_ms, ($6::jsonb ->> name)::int), 5000), 3600000) END)::double precision * interval '1 millisecond'),
+        lock_duration_ms = CASE WHEN COALESCE(lock_duration_ms, ($6::jsonb ->> name)::int) IS NULL THEN NULL
+                                ELSE LEAST(GREATEST(COALESCE(lock_duration_ms, ($6::jsonb ->> name)::int), 5000), 3600000) END,
+        timeout_ms = COALESCE(timeout_ms, ($5::jsonb ->> name)::int),
+        timeout_at = CASE WHEN COALESCE(timeout_ms, ($5::jsonb ->> name)::int) IS NOT NULL
+                          THEN now() + (COALESCE(timeout_ms, ($5::jsonb ->> name)::int)::double precision * interval '1 millisecond')
+                          ELSE NULL END,
+        attempts_started = attempts_started + 1,
+        started_at = COALESCE(started_at, now()),
+        updated_at = now()
+       WHERE id = (
+         SELECT id FROM minion_jobs
+         WHERE queue = $3 AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY($4)${suspects}${names}
+         ORDER BY ${overdue && !opts.excludeWatchdogSuspects ? `${overdue} DESC, ` : ''}priority ASC, created_at ASC
+         FOR UPDATE SKIP LOCKED
+         LIMIT 1
+       )
+       RETURNING *`;
+  return { text, params };
 }
 
 /** The legacy spend record a claim stamps, minus its clock reading. */
@@ -255,6 +303,45 @@ describe('engine parity: minion queue members', () => {
         return { row: view(row), spend: spendView(row?.spend_authorization) };
       };
       return { row: await take('work'), mapped: await take('mapped'), short: await take('short'), plain: await take('plain'), enrich: await take('enrich'), mirror: await take('subagent'), unrelated: await take('subagent') };
+    });
+
+  parityTest('claimNextJob sends the main branch statement text and parameters, numbered as the main branch numbers them',
+    { methods: ['admitJob', 'claimNextJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const base = await add(engine, 'work');
+      for (let i = 0; i < 7; i++) await add(engine, 'work');
+      const maps = { handlerTimeouts: { work: 7_000 }, handlerLockDurations: { work: 8_000 } };
+      const combos: Record<string, Partial<ClaimJobSpec>> = {
+        plain: {}, suspects: { excludeWatchdogSuspects: true }, suspectsWaiting: { excludeWatchdogSuspects: true, suspectWaitMs: 60_000 },
+        waiting: { suspectWaitMs: 60_000 }, excludeNames: { excludeNames: ['skip'] }, emptyExcludeNames: { excludeNames: [] },
+        nullExcludeNames: { excludeNames: null },
+        everything: { excludeWatchdogSuspects: true, suspectWaitMs: 60_000, excludeNames: ['skip', 'other'] },
+      };
+      const view = rowView(base);
+      const sent: Array<{ text: string; params: unknown[] }> = [];
+      // The SQL arms record the claim statement on the direct pool; the Rust arm has no SQL text and compares the rows.
+      const hadOwn = Object.prototype.hasOwnProperty.call(raw, 'executeRawDirect');
+      const original = raw.executeRawDirect;
+      if (backend !== 'rust') {
+        raw.executeRawDirect = (async (sql: string, params?: unknown[], ...rest: unknown[]) => {
+          if (sql.includes('claim_generation = claim_generation + 1')) sent.push({ text: sql, params: [...(params ?? [])] });
+          return (original as (...a: unknown[]) => Promise<unknown>).call(raw, sql, params, ...rest);
+        }) as BrainEngine['executeRawDirect'];
+      }
+      const claimed: Record<string, unknown> = {};
+      try {
+        for (const [label, extra] of Object.entries(combos)) claimed[label] = view(await engine.claimNextJob(claimSpec(`w:${label}`, { ...maps, ...extra })));
+      } finally {
+        if (backend !== 'rust') {
+          if (hadOwn) raw.executeRawDirect = original;
+          else delete (raw as { executeRawDirect?: unknown }).executeRawDirect;
+        }
+      }
+      if (backend !== 'rust') {
+        const expected = Object.entries(combos).map(([label, extra]) => mainBranchClaimStatement(claimSpec(`w:${label}`, { ...maps, ...extra })));
+        expect(sent).toEqual(expected);
+      }
+      return claimed;
     });
 
   parityTest('renewJobLease renews only an active job its token holds',
