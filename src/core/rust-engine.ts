@@ -34,6 +34,7 @@ import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
 import { electOwner, type OwnerRole } from './rust-engine/owner-ipc/election.ts';
 import { callEndCheck, installOwnerClient, untilCallEnds } from './rust-engine/owner-ipc/client.ts';
+import { withManagedPersistencePaused as withManagedPersistencePausedOver, type ManagedPauseOutcome } from './engine-sql/eval-harness-reads.ts';
 import { snapshotArrayArgs } from './rust-engine/call-snapshot.ts';
 import { ownerWholeOperations } from './rust-engine/owner-ipc/owner-ops.ts';
 import type { OwnerServerStats } from './rust-engine/owner-ipc/server.ts';
@@ -848,6 +849,11 @@ export class RustEngine implements BrainEngine {
     const config = this._savedConfig;
     await this.disconnect();
     await this.connect(config);
+  }
+
+  /** The evals' harness pause around fn, over the two typed store members (engine-sql/eval-harness-reads.ts). */
+  withManagedPersistencePaused<T>(fn: () => Promise<T>): Promise<ManagedPauseOutcome<T>> {
+    return withManagedPersistencePausedOver(this, fn);
   }
 
   registerBeforeDisconnect(stop: () => Promise<void>): () => void {

@@ -228,8 +228,12 @@ test/engine-parity/dream-cycle-reads.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
 test/engine-parity/effect-settle-direct.test.ts
+test/engine-parity/embedding-catalog.test.ts
+test/engine-parity/embedding-install.test.ts
 test/engine-parity/embedding-noop-settle.test.ts
 test/engine-parity/entity-reads.test.ts
+test/engine-parity/eval-candidate-queries.test.ts
+test/engine-parity/eval-harness-reads.test.ts
 test/engine-parity/exact-scan-direct.test.ts
 test/engine-parity/extract-bookkeeping.test.ts
 test/engine-parity/extract-relationship-sweep.test.ts
@@ -283,6 +287,7 @@ test/engine-parity/issue-tokens-direct.test.ts
 test/engine-parity/jobs-health.test.ts
 test/engine-parity/journal-group-direct.test.ts
 test/engine-parity/journal-receipt-reads-direct.test.ts
+test/engine-parity/keyword-visibility.test.ts
 test/engine-parity/known-names.test.ts
 test/engine-parity/lane-claim-direct.test.ts
 test/engine-parity/large-page.test.ts
@@ -299,6 +304,7 @@ test/engine-parity/mcp-lifetime-direct.test.ts
 test/engine-parity/mcp-log-direct.test.ts
 test/engine-parity/meeting-pages.test.ts
 test/engine-parity/member-token-direct.test.ts
+test/engine-parity/memory-mutation-reads.test.ts
 test/engine-parity/mention-reads.test.ts
 test/engine-parity/nearest-fact-rows-direct.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
@@ -378,10 +384,12 @@ test/engine-parity/put-source-fork.test.ts
 test/engine-parity/quoted-takes-direct.test.ts
 test/engine-parity/raw-sql.test.ts
 test/engine-parity/reads-privacy.test.ts
+test/engine-parity/recall-members.test.ts
 test/engine-parity/receipt-client-direct.test.ts
 test/engine-parity/receipt-diagnostics-direct.test.ts
 test/engine-parity/rekey-losers-direct.test.ts
 test/engine-parity/relation-probe-direct.test.ts
+test/engine-parity/relational-reads.test.ts
 test/engine-parity/remember-fence-numbers.test.ts
 test/engine-parity/remirror-effects-direct.test.ts
 test/engine-parity/rename-alias-direct.test.ts
@@ -393,17 +401,21 @@ test/engine-parity/retention-purge-direct.test.ts
 test/engine-parity/retirement-hop.test.ts
 test/engine-parity/retrieval-coverage.test.ts
 test/engine-parity/retrieval-feedback-direct.test.ts
+test/engine-parity/retrieval-reflex.test.ts
 test/engine-parity/revival-guards-direct.test.ts
 test/engine-parity/saved-match-direct.test.ts
 test/engine-parity/scope-page-withdrawal-embedding-direct.test.ts
+test/engine-parity/search-cjk.test.ts
 test/engine-parity/search-deep-query.test.ts
 test/engine-parity/search-delivery-direct.test.ts
 test/engine-parity/search-privacy-retention.test.ts
 test/engine-parity/search-privacy.test.ts
 test/engine-parity/search-private-fence.test.ts
 test/engine-parity/search-reads.test.ts
+test/engine-parity/search-space-separators.test.ts
 test/engine-parity/search-telemetry-direct.test.ts
 test/engine-parity/search.test.ts
+test/engine-parity/segment-regions.test.ts
 test/engine-parity/segmented-body.test.ts
 test/engine-parity/segmented-page-mutations-direct.test.ts
 test/engine-parity/segmented-page-reads-direct.test.ts
@@ -413,6 +425,7 @@ test/engine-parity/shared-skill-member-grants-direct.test.ts
 test/engine-parity/shared-skill-members.test.ts
 test/engine-parity/shared-sources-direct.test.ts
 test/engine-parity/sibling-reads-direct.test.ts
+test/engine-parity/slot-ends-refusal.test.ts
 test/engine-parity/slot-ends.test.ts
 test/engine-parity/slot-windows.test.ts
 test/engine-parity/slug-normalize.test.ts
@@ -477,6 +490,9 @@ test/engine-parity/unbound-tokens-direct.test.ts
 test/engine-parity/uncomparable-facts-direct.test.ts
 test/engine-parity/untiled-scan-direct.test.ts
 test/engine-parity/uuid-text-errors-direct.test.ts
+test/engine-parity/vector-candidate-window.test.ts
+test/engine-parity/vector-options.test.ts
+test/engine-parity/vector-score-order.test.ts
 test/engine-parity/vectorless-chunks-direct.test.ts
 test/engine-parity/version-purge-reads-direct.test.ts
 test/engine-parity/versions-prune-policy.test.ts
@@ -503,6 +519,7 @@ test/entity-company-auto-link.test.ts
 test/entity-dedupe-decisions.test.ts
 test/entity-dedupe-person-confirm.test.ts
 test/entity-duplicates-finder.test.ts
+test/eval-harness-scan-sql.test.ts
 test/eval-log-tables-parity.test.ts
 test/extract-all-stamp-intersection.serial.test.ts
 test/extract-atoms-concurrent-run-7923.test.ts
@@ -1119,6 +1136,7 @@ test/restated-private-cross-entity-2891.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/run-child-engine-scope.test.ts
+test/rust-init-embedding-width.serial.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts

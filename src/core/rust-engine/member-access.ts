@@ -67,6 +67,14 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPageTypePairs', 'listQualifiedSymbolNames', 'listSupportedChunkIds', 'listSymbolLanguages',
   'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage', 'readPageIdInSource',
   'readRetiredChunkVectors', 'readTextMentionPages',
+  // part8-82
+  'readRemoteForgetTier', 'readForgetTarget', 'isFactEntityUnbacked', 'readLinkedFactCopies', 'hasHiddenFactCopy', 'ownerReachesFact',
+  'listEvalCandidateQueries',
+  'readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'countUnembeddedLiveFacts', 'countSynopsisTierPages', 'countEmbedSkipNullChunks', 'readFalseStampedChunkCounts', 'hasChunkImageVectors',
+  'filterPageIdsByFrontmatter', 'hasEmbeddingSignatureDrift', 'listUnembeddedChunkIndexes', 'sumEmbedBackfillChars', 'readPageProvenanceComplete',
+  'listBudgetLimitedRows', 'readBudgetHoldAge', 'readAdmittedPageRefs', 'readPageSynopses', 'readSeedTitleSlugs',
+  'getFactsByIds', 'findLiveFactsByText', 'listPageIdSlugs', 'hasTable', 'hasColumn', 'listTextBearingColumns', 'scanTextColumns',
+  'readEmbeddingCompletion', 'lockEffectClaimRow', 'lockEmbeddingSwitch',
   // part8-87
   'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillFollowSources',
   'lockSharedSkillBrainId', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readSharedSkillDeliveryBatch',
@@ -416,6 +424,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // part8-82: the embedding install batch and the evals' managed-persistence pause and restore.
+  'installChunkEmbeddings', 'pauseManagedPersistence', 'restoreManagedPersistence',
   // Cut 8.1 extraction writes: the watermark commit, the receipt delete and upsert, the rollup day upsert.
   'commitPageExtraction', 'clearPageExtractionState', 'writePageExtractionReceipt', 'upsertExtractRollupDay',
   // part7b-71a

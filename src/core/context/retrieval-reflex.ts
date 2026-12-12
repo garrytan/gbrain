@@ -40,18 +40,14 @@ import { slugify } from '../entities/resolve.ts';
 import { stripTakesFence } from '../takes-fence.ts';
 import { stripFactsFence } from '../facts-fence.ts';
 import { redactFindings } from '../secret-scan.ts';
-import { privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
+import type { ReflexPageRow, ReflexScope } from '../engine-sql/reflex-reads.ts';
+import { nullUnlessCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { EntityCandidate } from './entity-salience.ts';
 import { reflexPointerRationale } from './reflex-rationale.ts';
 import { preferEntityTitleMatches } from './title-matches.ts';
 import { logVolunteerEventsFireAndForget, volunteerEventRowsFrom } from './volunteer-events.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
-import { boundedBodyPrefixSql, boundedRawPrefix, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
-import type { ReflexPageRow, ReflexScope } from '../engine-sql/reflex-reads.ts';
-import { nullUnlessCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-
-/** Large pages: candidate rows carry a bounded body prefix (the synopsis reads only its first sentence). */
-const PREFIX_SQL = boundedBodyPrefixSql('p');
+import { boundedRawPrefix, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 
 export { reflexPointerRationale } from './reflex-rationale.ts';
 
