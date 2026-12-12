@@ -18,6 +18,7 @@
  *  - Every odd character is built with String.fromCharCode so the source stays
  *    ASCII and no editor or tool can rewrite it.
  */
+import { createHash } from 'node:crypto';
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { Link, PageInput } from '../../src/core/types.ts';
@@ -451,16 +452,47 @@ describe('engine parity: edge inputs', () => {
     );
   }
 
-  // The 1 MiB inline body boundary, in bytes: a body of two-byte characters sits exactly at the limit, then one byte over.
-  for (const [label, tail] of [['at the limit', ''], ['one byte over', 'a']] as Array<[string, string]>) {
+  // The 1 MiB inline body boundary, in bytes. Each body is checked on what is stored, not on its length: the UTF-8 byte
+  // count, a SHA-256 of the text read back, whether it is the very text that was written, and the page's content hash.
+  const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+  const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
+  /** Text of exactly `bytes` UTF-8 bytes: numbered lines of mixed-width characters (so a same-length swap or a lost chunk shows), then ASCII filler, then a tail. */
+  const bodyOfBytes = (bytes: number): string => {
+    const tail = `~tail${ch(0xe9)}${ch(0x20ac)}${GRINNING_FACE}end`;
+    const lines: string[] = [];
+    let used = utf8Bytes(tail);
+    for (let i = 0; used < bytes - 64; i++) {
+      const line = `[${i}]${ch(0xe9)}${ch(0x20ac)}${GRINNING_FACE}\n`;
+      lines.push(line);
+      used += utf8Bytes(line);
+    }
+    return lines.join('') + 'x'.repeat(bytes - used) + tail;
+  };
+  const sizes: Array<[string, number, () => string]> = [
+    ['one byte below the limit', PAGE_INLINE_MAX_BYTES - 1, () => bodyOfBytes(PAGE_INLINE_MAX_BYTES - 1)],
+    ['exactly at the limit', PAGE_INLINE_MAX_BYTES, () => bodyOfBytes(PAGE_INLINE_MAX_BYTES)],
+    ['one byte over the limit', PAGE_INLINE_MAX_BYTES + 1, () => bodyOfBytes(PAGE_INLINE_MAX_BYTES + 1)],
+    ['two-byte characters at the limit', PAGE_INLINE_MAX_BYTES, () => ch(0xe9).repeat(PAGE_INLINE_MAX_BYTES / 2)],
+    ['two-byte characters and one ASCII byte over the limit', PAGE_INLINE_MAX_BYTES + 1, () => ch(0xe9).repeat(PAGE_INLINE_MAX_BYTES / 2) + 'a'],
+  ];
+  for (const [label, expectedBytes, makeBody] of sizes) {
     parityTest(
       `body ${label} of the 1 MiB inline limit`,
       { methods: ['putPage', 'getPage'] },
       async (engine) => {
-        const body = ch(0xe9).repeat(PAGE_INLINE_MAX_BYTES / 2) + tail;
+        const body = makeBody();
+        expect(utf8Bytes(body)).toBe(expectedBytes);
         const written = await settle(() => engine.putPage('notes/edge-big', page('Big', { compiled_truth: body })));
         const read = await engine.getPage('notes/edge-big');
-        return { written: typeof written === 'string' ? written : 'ok', storage: read?.body_storage ?? 'inline', chars: read && read.body_storage !== 'segmented' ? read.compiled_truth.length : null };
+        const stored = read && read.body_storage !== 'segmented' ? read.compiled_truth : null;
+        return {
+          written: typeof written === 'string' ? written : 'ok',
+          storage: read?.body_storage ?? 'inline',
+          bodyBytes: stored === null ? (read?.body_bytes ?? null) : utf8Bytes(stored),
+          bodyDigest: stored === null ? null : sha256(stored),
+          matchesInput: stored === body,
+          contentHash: read?.content_hash,
+        };
       },
     );
   }
