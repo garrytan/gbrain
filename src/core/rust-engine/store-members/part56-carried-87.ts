@@ -4,6 +4,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { normalizeOauthClientRow } from '../../engine-sql/oauth-clients.ts';
+import { uuidText } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { sharedSkillCall } from './shared-skill-call.ts';
 import { readLocalWriterRow } from './persistence.ts';
@@ -17,7 +18,8 @@ export const expireAllOauthCredentials: Member<'expireAllOauthCredentials'> = as
 
 /** The local writer's grant ceiling and revoked_at, revoked or not (the caller refuses a revoked writer). */
 export const readLocalWriterMemberGrant: Member<'readLocalWriterMemberGrant'> = async (brain, id) => {
-  const row = await readLocalWriterRow(brain, id);
+  // The SQL engines cast the id to uuid, so a malformed one fails with 22P02 there; uuidText fails the same way.
+  const row = await readLocalWriterRow(brain, uuidText(id));
   return row ? { grant_ceiling: row.grant_ceiling, revoked_at: row.revoked_at } : undefined;
 };
 
