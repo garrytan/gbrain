@@ -8,6 +8,7 @@ import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
+import { rejectionOf } from '../helpers/parity-rejections.ts';
 import { LEGACY_TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE, stampExtractorVersion } from '../../src/core/facts/audit-sources.ts';
 import { EPOCH_SEGMENT_MARKER, LABEL_LINE_SQL, classifyLabelFacts, countLabelFacts } from '../../src/core/repair/conversation-labels.ts';
 import { classifyRedactedFacts, restoreRedactedRows } from '../../src/core/repair/redacted-facts.ts';
@@ -333,4 +334,44 @@ parityTest('lockFactRows runs on the transaction engine, changes no row, and acc
     const retired = await e.transaction(async tx => { await tx.lockFactRows('default', [one!]); return tx.expireFactWithNote('default', one!, 'retired: lock'); });
     expect(retired).toBe(true);
     return { before, after };
+  }));
+
+/** A value, or the rejection as `{ code, message }`: the SQL arms bind `String(n)` and Postgres reads those digits with the column's own input function. */
+async function settled<T>(run: () => Promise<T>): Promise<{ value: T } | { code: string | null; message: string }> {
+  try { return { value: await run() }; }
+  catch (error) { return { ...rejectionOf(error), message: error instanceof Error ? error.message : String(error) }; }
+}
+
+const RANGE = (text: string, type: string) => ({ code: '22003', message: `value "${text}" is out of range for type ${type}` });
+const SYNTAX = (text: string, type: string) => ({ code: '22P02', message: `invalid input syntax for type ${type}: "${text}"` });
+
+parityTest('a fact id binds as bigint: 2**53 and 2**62 read as ids that match nothing, a fraction and a value past int8 fail as the SQL cast does',
+  { methods: ['listRedactedFactCandidates', 'listUnexpiredFactIds', 'lockFactRows', 'expireFactWithNote', 'restoreRedactedFactTexts', 'transaction'] },
+  async (e, b) => strict(b, ['listRedactedFactCandidates', 'listUnexpiredFactIds', 'lockFactRows', 'expireFactWithNote', 'restoreRedactedFactTexts'], async () => {
+    const restore = (id: number) => [{ id, from_text: REDACTED('x'), to_text: 'y', visibility: 'private', entity_slug: null, source_markdown_slug: null, row_num: null }];
+    const reads = (id: number): Record<string, () => Promise<unknown>> => ({
+      redacted: () => e.listRedactedFactCandidates(['default'], [id]),
+      unexpired: () => e.listUnexpiredFactIds([id]),
+      lock: () => e.transaction(tx => tx.lockFactRows('default', [id])),
+      expire: () => e.transaction(tx => tx.expireFactWithNote('default', id, 'retired: big')),
+      restore: () => e.transaction(tx => tx.restoreRedactedFactTexts('default', restore(id), 'restored: big')),
+    });
+    const names = Object.keys(reads(0));
+    const answers = async (id: number): Promise<Record<string, unknown>> => Object.fromEntries(await Promise.all(Object.entries(reads(id)).map(async ([name, run]) => [name, await settled(run)] as const)));
+    const out = { edge: await answers(2 ** 53), large: await answers(2 ** 62), fraction: await answers(1.5), past: await answers(2 ** 64) };
+    const all = (answer: unknown) => Object.fromEntries(names.map(name => [name, answer]));
+    expect(out.edge).toEqual({ redacted: { value: [] }, unexpired: { value: [] }, lock: { value: undefined }, expire: { value: false }, restore: { value: [] } });
+    expect(out.large).toEqual(out.edge);
+    expect(out.fraction).toEqual(all(SYNTAX('1.5', 'bigint')));
+    expect(out.past).toEqual(all(RANGE('18446744073709552000', 'bigint')));
+    return out;
+  }));
+
+parityTest('a fence row number binds as int: 2**53 and 2**31 are out of range, a fraction is not an integer, as the SQL cast says',
+  { methods: ['listProjectedFenceRows'] },
+  async (e, b) => strict(b, ['listProjectedFenceRows'], async () => {
+    const rows = (rowNum: number) => settled(() => e.listProjectedFenceRows('default', 'notes/fence-a', [rowNum], ['claim one']));
+    const out = { edge: await rows(2 ** 53), past: await rows(2 ** 31), top: await rows(2 ** 31 - 1), fraction: await rows(1.5) };
+    expect(out).toEqual({ edge: RANGE('9007199254740992', 'integer'), past: RANGE('2147483648', 'integer'), top: { value: [] }, fraction: SYNTAX('1.5', 'integer') });
+    return out;
   }));

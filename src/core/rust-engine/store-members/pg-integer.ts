@@ -39,3 +39,12 @@ export function checkPgLimit(value: number): void {
   checkPgInteger('int8', value);
   if (value < 0) throw Object.assign(new Error('LIMIT must not be negative'), { code: '2201W' });
 }
+
+/**
+ * A list bound as `bigint[]`, checked as above and sent to the store as `bigint`s of the digits the SQL arms bind (`String(n)`): the
+ * store reads a JavaScript number past 2^31 as a float and refuses it, and a `bigint` crosses as the integer it is.
+ */
+export function pgBigintList(values: readonly number[]): bigint[] {
+  checkPgIntegerList('int8', values);
+  return values.map(value => BigInt(String(value)));
+}

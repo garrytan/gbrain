@@ -7,6 +7,7 @@ import { afterAll, expect } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
+import { rejectionOf } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -229,4 +230,38 @@ parityTest('readRepairBrainId answers the brain id the preview hash binds, the s
     expect(id).not.toBe('');
     expect(await e.readRepairBrainId()).toBe(id);
     return { present: id !== null };
+  }));
+
+/** A value, or the rejection as `{ code, message }`: the SQL arms bind `String(n)` to a `bigint[]` and Postgres reads those digits. */
+async function settled<T>(run: () => Promise<T>): Promise<{ value: T } | { code: string | null; message: string }> {
+  try { return { value: await run() }; }
+  catch (error) { return { ...rejectionOf(error), message: error instanceof Error ? error.message : String(error) }; }
+}
+
+const BIGINT_RANGE = (text: string) => ({ code: '22003', message: `value "${text}" is out of range for type bigint` });
+const BIGINT_SYNTAX = (text: string) => ({ code: '22P02', message: `invalid input syntax for type bigint: "${text}"` });
+
+parityTest('a fact or take id list binds as bigint[]: 2**53 and 2**62 read as ids that match nothing, a fraction and a value past int8 fail as the SQL cast does',
+  { methods: ['listSessionFactsForClassification', 'listSessionFactTwins', 'listAgentSessionTakeCandidates', 'listSettledSessionFacts', 'listFenceRewriteRows', 'listOtherAttributedFactIds', 'listInactiveTakeIds', 'listExpiredFactIds', 'listCapturedFactsForClassification'] },
+  async (e, b) => strict(b, ['listSessionFactsForClassification', 'listSessionFactTwins', 'listAgentSessionTakeCandidates', 'listSettledSessionFacts', 'listFenceRewriteRows', 'listOtherAttributedFactIds', 'listInactiveTakeIds', 'listExpiredFactIds', 'listCapturedFactsForClassification'], async () => {
+    const reads = (ids: number[]) => ({
+      session: () => e.listSessionFactsForClassification([SRC], LANES, ids),
+      twins: () => e.listSessionFactTwins(ids, LANES),
+      takes: () => e.listAgentSessionTakeCandidates([SRC], ids, 'MARK'),
+      settled: () => e.listSettledSessionFacts(SRC, ids),
+      rewrite: () => e.listFenceRewriteRows(SRC, ids),
+      other: () => e.listOtherAttributedFactIds(SRC, ids),
+      inactive: () => e.listInactiveTakeIds(ids),
+      expired: () => e.listExpiredFactIds(SRC, ids),
+      captured: () => e.listCapturedFactsForClassification([SRC], LANES, ids),
+    });
+    const names = Object.keys(reads([]));
+    const answers = async (ids: number[]): Promise<Record<string, unknown>> => Object.fromEntries(await Promise.all(Object.entries(reads(ids)).map(async ([name, run]) => [name, await settled(run)] as const)));
+    const out = { edge: await answers([2 ** 53]), large: await answers([2 ** 62]), fraction: await answers([1.5]), past: await answers([2 ** 64]) };
+    const all = (answer: unknown) => Object.fromEntries(names.map(name => [name, answer]));
+    expect(out.edge).toEqual(all({ value: [] }));
+    expect(out.large).toEqual(all({ value: [] }));
+    expect(out.fraction).toEqual(all(BIGINT_SYNTAX('1.5')));
+    expect(out.past).toEqual(all(BIGINT_RANGE('18446744073709552000')));
+    return out;
   }));
