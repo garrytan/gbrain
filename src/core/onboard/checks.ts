@@ -401,6 +401,7 @@ export async function checkTimelineCoverage(
     // Only recommend meeting-derived timeline extraction if there are dated
     // meeting pages to extract FROM — otherwise the job creates 0 entries
     // (it skips meetings without effective_date) and the rec never clears.
+    // silent-read-ok: a failed dated-meeting count only withholds the optional extract-from-meetings step, as on master; a typed capability refusal is rethrown first
     const datableMeetings = await engine.countDatedMeetingPages().catch(error => {
       rethrowCapabilityRefusal(error);
       return 0;
@@ -439,6 +440,7 @@ export async function checkTakesCount(
   let takesCount = 0;
   try {
     takesCount = await engine.countTakes();
+  // silent-read-ok: a failed count reads as 0 takes, as on master; a typed capability refusal is rethrown first
   } catch (e) {
     rethrowCapabilityRefusal(e);
   }
