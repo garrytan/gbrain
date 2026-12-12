@@ -1965,6 +1965,36 @@ mod tests {
         );
     }
 
+    /// part9-424: `onlyIds` limits the purge to those pages under the same cutoff and holds, as
+    /// the SQL `pages.id = ANY($ids)` does: an empty list takes no page, and `excludeIds` still
+    /// wins. Ignoring the key would purge every expired tombstone.
+    #[test]
+    fn the_purge_with_only_ids_takes_only_those_pages() {
+        let store = store();
+        let mut ids = Vec::new();
+        for slug in ["notes/a", "notes/b", "notes/c"] {
+            ids.push(put_fm(&store, slug, "note", json!({})));
+            tombstone(&store, slug, 0);
+        }
+        let (b, c) = (ids[1], ids[2]);
+        assert_eq!(
+            purged(&store, json!({ "onlyIds": [] })),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            purged(&store, json!({ "dryRun": true, "onlyIds": [b] })),
+            ["notes/b"]
+        );
+        assert_eq!(
+            purged(&store, json!({ "onlyIds": [b, c], "excludeIds": [c] })),
+            ["notes/b"]
+        );
+        assert_eq!(
+            purged(&store, json!({ "dryRun": true })),
+            ["notes/a", "notes/c"]
+        );
+    }
+
     #[test]
     fn the_restore_window_reads_generations_restore_days_with_the_pglite_fallback() {
         for (value, held) in [

@@ -331,6 +331,36 @@ describe('engine parity: pages', () => {
   // last soft delete with the same instant as the next statement. Waiting a few milliseconds moves the clock past it.
   const tombstonesSettle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
+  // part9-424: `onlyIds` narrows the purge to those tombstones (a concept rebuild purges its one page, #9653), and an
+  // empty list matches no page, as the SQL `pages.id = ANY($ids)` does. The Rust store refused the option.
+  parityTest(
+    'purgeDeletedPages with onlyIds purges only those tombstones, and an empty list purges none',
+    { methods: ['purgeDeletedPages', 'softDeletePage'] },
+    async (engine) => {
+      await seed(engine, [['notes/a', NOTE], ['notes/b', NOTE], ['notes/c', NOTE]]);
+      for (const slug of ['notes/a', 'notes/b', 'notes/c']) await engine.softDeletePage(slug);
+      await tombstonesSettle();
+      const idOf = async (slug: string) => (await engine.getPage(slug, { includeDeleted: true }))!.id;
+      const b = await idOf('notes/b');
+      const c = await idOf('notes/c');
+      // Every engine serves onlyIds: a typed refusal is turned into a plain failure, so the Rust arm cannot pass by refusing.
+      const purge = (opts: { dryRun?: boolean; excludeIds?: number[]; onlyIds: number[] }) =>
+        engine.purgeDeletedPages(0, opts).catch((e: unknown) => { throw new Error(`purgeDeletedPages refused ${JSON.stringify(opts)}: ${(e as Error).message}`); });
+      const none = await purge({ onlyIds: [] });
+      const dry = await purge({ dryRun: true, onlyIds: [b] });
+      const real = await purge({ onlyIds: [b, c], excludeIds: [c] });
+      const left: string[] = [];
+      for (const slug of ['notes/a', 'notes/b', 'notes/c']) {
+        if (await engine.getPage(slug, { includeDeleted: true })) left.push(slug);
+      }
+      expect(none.count).toBe(0);
+      expect(dry.slugs).toEqual(['notes/b']);
+      expect(real.slugs).toEqual(['notes/b']);
+      expect(left).toEqual(['notes/a', 'notes/c']);
+      return { none: { slugs: none.slugs, count: none.count }, dry: { slugs: dry.slugs, count: dry.count }, real: { slugs: real.slugs, count: real.count }, left };
+    },
+  );
+
   // The retirement holds (src/core/persistence/{atom,derived}-retirement-hold.ts). Neither arm can stand a tombstone days
   // in the past here, so every stamped page is inside its window; the store unit tests in
   // rust/crates/gbrain-store/src/page_ops.rs cover the windows closing and the atom "still restorable" rules.

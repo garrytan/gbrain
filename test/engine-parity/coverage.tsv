@@ -1429,10 +1429,10 @@ findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	28	yes	yes	yes	serves
 deletePages	pages	yes	5	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	159	yes	yes	yes	serves
+softDeletePage	pages	yes	160	yes	yes	yes	serves
 softDeletePages	pages	yes	8	yes	yes	yes	serves
 restorePage	pages	yes	11	yes	yes	yes	serves
-purgeDeletedPages	pages	yes	8	no	yes	yes	serves
+purgeDeletedPages	pages	yes	9	no	yes	yes	serves
 listPages	pages	yes	18	yes	yes	yes	serves
 findPages	pages	yes	2	no	yes	yes	serves
 listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
