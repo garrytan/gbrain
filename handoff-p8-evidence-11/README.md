@@ -13,6 +13,7 @@ Head: vorflux/part8-stubfix2 829c63a036 (linear on 83b5cbb9da, 0 merges). This c
 | Earlier mutation proofs | logs/icr-mut.log, logs/iel-mut.log, logs/pjs-mut.log |
 | Finish line round 11 (box ledger, pt34, gates, census at 38d1a8da79) | logs/fin11.summary, logs/box11-*.log, logs/final11-*.log, logs/gates11/, logs/census11.log |
 | Census at final head 829c63a036 | logs/census12.log |
+| 32-file parity list at 829c63a036 (pt34 minus PCE and box ledger), fresh DB gbrain_test_p8_fin12, addon p8-d1b | logs/final12-pt32.log, logs/final12-pt32.perfile.txt |
 | Store boundary edges (base, head before the no_nul_pg fix) | logs/edges-base.tsv, logs/edges-head.tsv |
 
 All Postgres runs use pgvector/pgvector:pg16@sha256:484e8380 (glibc 2.36).
