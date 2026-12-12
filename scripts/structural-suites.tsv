@@ -452,7 +452,7 @@ test/search/graph-signals-wire-integration.test.ts	v0.40.4 — source-grep regre
 test/serve-behavior-notice-6543.test.ts	(file-level)	3	readFileSync
 test/serve-http-admin-route-guard.test.ts	(file-level)	6	readFileSync
 test/serve-http-github-webhook.test.ts	handler wiring (source pin)	1	source-surface-helper
-test/serve-http-mcp-transport-cleanup.test.ts	POST /mcp transport cleanup (#2844)	2	source-surface-helper
+test/serve-http-mcp-transport-cleanup.test.ts	POST /mcp transport cleanup (#2844 / GST-6450)	3	source-surface-helper
 test/serve-http-metrics.test.ts	serve-http.ts wiring (structural — the two defects of the original PR)	2	source-surface-helper
 test/serve-stdin-eof-drain.test.ts	serve-sync-runner stays off the boot path (#4409)	1	readFileSync
 test/session-start-budget-fitter.test.ts	import-allowlist & engine-free guard	1	readFileSync
