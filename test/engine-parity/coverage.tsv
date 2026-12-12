@@ -1583,7 +1583,7 @@ countTimelineCommentMarkupRows	timeline	yes	1	no	yes	yes	refuses:raw_sql
 listTimelineOrphanPages	timeline	yes	1	no	yes	yes	refuses:raw_sql
 addTimelineEntry	timeline	yes	24	yes	yes	yes	serves
 addTimelineEntriesBatch	timeline	yes	2	no	yes	yes	serves
-getTimeline	timeline	yes	16	yes	yes	yes	serves
+getTimeline	timeline	yes	17	yes	yes	yes	serves
 getTimelineForDate	timeline	yes	2	no	yes	yes	serves
 getSince	timeline	yes	1	no	yes	yes	serves
 getOnThisDay	timeline	yes	1	no	yes	yes	serves
