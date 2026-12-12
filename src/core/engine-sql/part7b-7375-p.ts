@@ -14,8 +14,8 @@ import type {
 const HEAD = contextHeadSql('f');
 const PURGED_SQL = `EXISTS (SELECT 1 FROM page_purges pp WHERE pp.source_id = f.source_id AND pp.slug = ${HEAD} AND pp.purged_at >= f.created_at)`;
 const WITHDRAWN_SUBJECT = "(w.subject = '*' OR w.subject = f.entity_slug)";
-const WITHDRAWN = isWithdrawnFactSql({ subjectSql: WITHDRAWN_SUBJECT, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' });
-const NOT_WITHDRAWN = notWithdrawnFactSql({ subjectSql: WITHDRAWN_SUBJECT, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' });
+const P7B_WITHDRAWN_SQL = isWithdrawnFactSql({ subjectSql: WITHDRAWN_SUBJECT, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' });
+const P7B_NOT_WITHDRAWN_SQL = notWithdrawnFactSql({ subjectSql: WITHDRAWN_SUBJECT, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' });
 const SUPERSEDED = 'f.superseded_by IS NOT NULL';
 const REFERENCED = 'EXISTS (SELECT 1 FROM facts g WHERE g.superseded_by = f.id)';
 const OPEN_LOOP = 'EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id = f.id)';
@@ -29,7 +29,7 @@ const noLivePage = sqlFragment`NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_
 export async function listPurgedPageFactCandidates(raw: EngineRawRead, sourceIds: string[], ids: number[] | null): Promise<PurgedCandidateRow[]> {
   const { text, params } = renderFragment(sqlFragment`
     SELECT f.id, f.source_id, ${head} AS slug, f.fact, f.context, f.entity_slug, f.visibility, f.source,
-           ${trustedSql(WITHDRAWN)} AS withdrawn, ${trustedSql(SUPERSEDED)} AS superseded, ${trustedSql(REFERENCED)} AS referenced,
+           ${trustedSql(P7B_WITHDRAWN_SQL)} AS withdrawn, ${trustedSql(SUPERSEDED)} AS superseded, ${trustedSql(REFERENCED)} AS referenced,
            ${trustedSql(OPEN_LOOP)} AS open_loop, ${purged} AS purged
       FROM facts f
       ${trustedSql(factFingerprintsLateralSql('f', 'fp'))}
@@ -42,7 +42,7 @@ export async function countPurgedPageFacts(raw: EngineRawRead, sourceIds: string
   const { text, params } = renderFragment(sqlFragment`WITH f AS MATERIALIZED (
     SELECT f.id, f.source_id, f.fact, f.context, f.entity_slug, f.visibility, f.superseded_by, f.created_at FROM facts f
      WHERE ${goneFactRows(sourceIds)} AND ${noLivePage})
-    SELECT ${purged} AS purged FROM f ${trustedSql(factFingerprintsLateralSql('f', 'fp'))} WHERE (strpos(${head}, '/') > 0 OR ${purged}) AND ${trustedSql(NOT_WITHDRAWN)} AND NOT (${trustedSql(SUPERSEDED)} OR ${trustedSql(REFERENCED)} OR ${trustedSql(OPEN_LOOP)}) LIMIT ${cap + 1}`);
+    SELECT ${purged} AS purged FROM f ${trustedSql(factFingerprintsLateralSql('f', 'fp'))} WHERE (strpos(${head}, '/') > 0 OR ${purged}) AND ${trustedSql(P7B_NOT_WITHDRAWN_SQL)} AND NOT (${trustedSql(SUPERSEDED)} OR ${trustedSql(REFERENCED)} OR ${trustedSql(OPEN_LOOP)}) LIMIT ${cap + 1}`);
   const rows = await raw<{ purged: boolean }>(text, params);
   const kept = rows.slice(0, cap);
   return { evidenced: kept.filter(r => r.purged).length, ambiguous: kept.filter(r => !r.purged).length, capped: rows.length > cap };

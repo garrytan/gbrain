@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
 import * as r from '../src/core/engine-sql/part7b-7375-r.ts';
+import { sameStatements } from './helpers/same-statements.ts';
+import { outcomeMarkerSql } from '../src/core/facts/audit-sources.ts';
 import { ATTRIBUTION_PHASES, attributionProvenSql } from '../src/core/engine-sql/part7b-7375-s.ts';
 
 /**
@@ -134,7 +136,7 @@ test('purge-mirror.ts replay reads and the write-source scope are master\'s text
   await r.readKnownFactBeliefKey(exec as never, 's', 'fp');
   await r.hasPurgeTombstoneForRequest(exec as never, 'q');
   await r.hasCoverageBeliefEvent(exec as never, 's', 'inc');
-  same(calls.map(c => ({ text: c.text, params: c.params as unknown[] })).filter((_, i) => i !== 3), [
+  sameStatements(calls as never, [
     { text: `SELECT p.id, p.slug, p.source_path FROM pages p WHERE p.source_id = $1 AND (p.content_hash = ANY($2::text[])
       OR p.id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($3::uuid[])))
     ORDER BY (p.slug = $4) DESC, p.id LIMIT 1`, params: ['s', ['h'], ['l'], 'a/b'] },
@@ -142,6 +144,8 @@ test('purge-mirror.ts replay reads and the write-source scope are master\'s text
       OR $3::uuid[] IS NULL)
     ORDER BY (p.slug = $4) DESC, p.id LIMIT 1`, params: ['s', [], [], 'a/b'] },
     { text: "SELECT set_config('gbrain.write_sources', $1, true)", params: [JSON.stringify(['s'])] },
+    { text: `SELECT id, fact, source_markdown_slug AS slug FROM facts WHERE source_id = $1
+      AND gbrain_fact_fingerprint(fact) = $2 AND visibility = $3 AND ($4 = '*' OR entity_slug = $4) AND NOT ${outcomeMarkerSql('facts')}`, params: ['s', 'fp', 'world', '*'] },
     { text: `SELECT k.id, k.claim, k.page_id FROM takes k JOIN pages p ON p.id = k.page_id
       WHERE p.source_id = $1 AND gbrain_fact_fingerprint(k.claim) = $2 AND ($3 = '*' OR p.slug = $3)`, params: ['s', 'fp', 'a/b'] },
     { text: `SELECT slug, id AS page_id, knowledge_revision::text AS revision FROM pages
@@ -153,8 +157,6 @@ test('purge-mirror.ts replay reads and the write-source scope are master\'s text
     { text: `SELECT id FROM belief_events WHERE source_id = $1 AND source_incarnation = $2::uuid AND subject_kind = 'coverage'
       LIMIT 1`, params: ['s', 'inc'] },
   ]);
-  expect(calls[3]!.text).toContain("gbrain_fact_fingerprint(fact) = $2 AND visibility = $3 AND ($4 = '*' OR entity_slug = $4) AND NOT ");
-  expect(calls[3]!.params).toEqual(['s', 'fp', 'world', '*']);
 });
 
 test('purge-mirror.ts restore-coverage and tombstone reads are master\'s text', async () => {

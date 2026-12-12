@@ -182,9 +182,14 @@ export async function fillProvenAttribution(exec: RawQuery, table: AttributionTa
 /** belief/purge-mirror.ts replayedPage: the restored page a page-scope purge intent names (a recorded content hash, or with a ledger a recorded lifetime), the named slug first. */
 export interface ReplayedPageRow { id: number; slug: string; source_path: string | null }
 export async function readReplayedPage(exec: RawQuery, intent: { source_id: string; content_hashes?: readonly string[]; lifetimes: readonly string[]; slug?: string }, ledger: boolean): Promise<ReplayedPageRow | null> {
-  const [page] = await exec.executeRaw<ReplayedPageRow>(`SELECT p.id, p.slug, p.source_path FROM pages p WHERE p.source_id = $1 AND (p.content_hash = ANY($2::text[])
-      ${ledger ? 'OR p.id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($3::uuid[]))' : 'OR $3::uuid[] IS NULL'})
-    ORDER BY (p.slug = $4) DESC, p.id LIMIT 1`, [intent.source_id, [...intent.content_hashes ?? []], [...intent.lifetimes], intent.slug]);
+  const src = intent.source_id, lifetimes = [...intent.lifetimes];
+  const byLifetime = ledger
+    ? sqlFragment`OR p.id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = ${src} AND l.page_lifetime = ANY(${lifetimes}::uuid[]))`
+    : sqlFragment`OR ${lifetimes}::uuid[] IS NULL`;
+  const { text, params } = renderFragment(sqlFragment`SELECT p.id, p.slug, p.source_path FROM pages p WHERE p.source_id = ${src} AND (p.content_hash = ANY(${[...intent.content_hashes ?? []]}::text[])
+      ${byLifetime})
+    ORDER BY (p.slug = ${intent.slug}) DESC, p.id LIMIT 1`);
+  const [page] = await exec.executeRaw<ReplayedPageRow>(text, params);
   return page ? { id: Number(page.id), slug: page.slug, source_path: page.source_path } : null;
 }
 
@@ -196,22 +201,25 @@ export async function setWriteSources(exec: RawQuery, sourceIds: readonly string
 export interface PurgeFactRow { id: number; fact: string; slug: string | null }
 /** belief/purge-mirror.ts replayOne, a fact-scope purge: the live facts of the source with this fingerprint and visibility, for one entity or all (`subject` '*'). */
 export async function listFactsByFingerprint(exec: RawQuery, sourceId: string, factHash: string, visibility: string, subject: string): Promise<PurgeFactRow[]> {
-  return exec.executeRaw<PurgeFactRow>(`SELECT id, fact, source_markdown_slug AS slug FROM facts WHERE source_id = $1
-      AND gbrain_fact_fingerprint(fact) = $2 AND visibility = $3 AND ($4 = '*' OR entity_slug = $4) AND NOT ${outcomeMarkerSql('facts')}`, [sourceId, factHash, visibility, subject]);
+  const { text, params } = renderFragment(sqlFragment`SELECT id, fact, source_markdown_slug AS slug FROM facts WHERE source_id = ${sourceId}
+      AND gbrain_fact_fingerprint(fact) = ${factHash} AND visibility = ${visibility} AND (${subject} = '*' OR entity_slug = ${subject}) AND NOT ${trustedSql(outcomeMarkerSql('facts'))}`);
+  return exec.executeRaw<PurgeFactRow>(text, params);
 }
 
 export interface PurgeTakeRow { id: number; claim: string; page_id: number }
 /** belief/purge-mirror.ts replayOne, a fact-scope purge: the takes of the source's pages with this claim fingerprint, for one page or all (`subject` '*'). */
 export async function listTakesByFingerprint(exec: RawQuery, sourceId: string, claimHash: string, subject: string): Promise<PurgeTakeRow[]> {
-  return exec.executeRaw<PurgeTakeRow>(`SELECT k.id, k.claim, k.page_id FROM takes k JOIN pages p ON p.id = k.page_id
-      WHERE p.source_id = $1 AND gbrain_fact_fingerprint(k.claim) = $2 AND ($3 = '*' OR p.slug = $3)`, [sourceId, claimHash, subject]);
+  const { text, params } = renderFragment(sqlFragment`SELECT k.id, k.claim, k.page_id FROM takes k JOIN pages p ON p.id = k.page_id
+      WHERE p.source_id = ${sourceId} AND gbrain_fact_fingerprint(k.claim) = ${claimHash} AND (${subject} = '*' OR p.slug = ${subject})`);
+  return exec.executeRaw<PurgeTakeRow>(text, params);
 }
 
 export interface PurgePageRevisionRow { slug: string; page_id: number; revision: string }
 /** belief/purge-mirror.ts replayOne, a fact-scope purge: the pages of the source named by slug or by id, with their revisions. */
 export async function listPagesBySlugsOrIds(exec: RawQuery, sourceId: string, slugs: readonly string[], pageIds: readonly number[]): Promise<PurgePageRevisionRow[]> {
-  return exec.executeRaw<PurgePageRevisionRow>(`SELECT slug, id AS page_id, knowledge_revision::text AS revision FROM pages
-        WHERE source_id = $1 AND (slug = ANY($2::text[]) OR id = ANY($3::int[]))`, [sourceId, [...slugs], [...pageIds]]);
+  const { text, params } = renderFragment(sqlFragment`SELECT slug, id AS page_id, knowledge_revision::text AS revision FROM pages
+        WHERE source_id = ${sourceId} AND (slug = ANY(${[...slugs]}::text[]) OR id = ANY(${[...pageIds]}::int[]))`);
+  return exec.executeRaw<PurgePageRevisionRow>(text, params);
 }
 
 /** belief/purge-mirror.ts replayOne, a fact-scope purge: the newest belief event recorded for the fact fingerprint, for its subject key, slug and page lifetime. */

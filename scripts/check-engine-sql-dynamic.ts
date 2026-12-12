@@ -44,6 +44,8 @@ const EXEMPT_FILES: Record<string, string> = {
 };
 
 const CONSTANT_ALLOWLIST: Record<string, string> = {
+  P7B_WITHDRAWN_SQL: 'src/core/engine-sql/part7b-7375-p.ts: a module constant built once from isWithdrawnFactSql over the module-constant subject SQL and literal fingerprint aliases; no values',
+  P7B_NOT_WITHDRAWN_SQL: 'src/core/engine-sql/part7b-7375-p.ts: a module constant built once from notWithdrawnFactSql over the module-constant subject SQL and literal fingerprint aliases; no values',
   SPELLING_KEY_SQL: 'src/core/slug-spelling-key.ts: fixed normalization expression built only from ASCII alphabet constants; no request values',
   SCAN_KEY_SQL: 'src/core/slug-spelling-key.ts: fixed regexp_replace of SPELLING_KEY_SQL; no request values',
   ENRICH_ORDER_SQL: 'src/core/types.ts: ORDER BY text keyed by the EnrichCandidatesOpts order union (whitelisted enum)',
@@ -160,8 +162,6 @@ const VETTED_BUILDERS: Record<string, string> = {
   withdrawalCoversFactSql: 'src/core/access/member-facts.ts: constant withdrawal-covers-fact predicate over caller withdrawal and fact aliases; no values',
   contextHeadSql: 'src/core/facts/gone-page-facts.ts: constant head-of-context expression over a caller facts alias; no values',
   factFingerprintsLateralSql: 'src/core/facts/withdrawal-join-sql.ts: constant LATERAL fingerprint join over caller fact and fingerprint aliases; no values',
-  notWithdrawnFactSql: 'src/core/facts/withdrawal-join-sql.ts: constant NOT EXISTS withdrawal predicates over code-provided aliases and expressions; no values',
-  isWithdrawnFactSql: 'src/core/facts/withdrawal-join-sql.ts: constant EXISTS withdrawal predicates over code-provided aliases and expressions; no values',
   syncDeleteOrigin: 'src/core/persistence/sync-delete-tombstones.ts: constant managed-sync-tombstone predicate over a caller page alias; no values',
   GUARD_REFUSAL_SQL: 'src/core/persistence/terminal-classify.ts: constant writer-guard refusal predicate over a caller request alias; no values',
   DRIFT_REFUSAL_SQL: 'src/core/persistence/terminal-classify.ts: constant source_changed refusal predicate over a caller request alias; no values',

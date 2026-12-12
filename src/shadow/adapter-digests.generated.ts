@@ -25,7 +25,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/pages.ts", "98b81a68e60c0f51db02336b357af2052646297edea667e112dff8c639864072"],
 
-  ["members/part7b.ts", "23f61bf06497df8c48d06277c3768b59ee62e727e1b337f98578946de73156ee"],
+  ["members/part7b.ts", "2da5eb1ca2afc350f8bdd2478fa1e2c71a334717c98d7ec3d1462fc9a677612e"],
 
   ["members/persistence.ts", "47dbaace36144e9b39dc0e712d261573ba035531df209781b169bab0268d8d07"],
 
