@@ -158,9 +158,10 @@ since the previous night that the gate sampled out. The planner starts with
 slow runners within the 65-minute job timeout. If 10 iterations do not fit,
 the planner rotates spare capacity above the 3-iteration floor by day.
 
-If the floor needs more than 12 shards, the planner queues up to 55 shards
-in at most 5 waves (`max-parallel: 12`). This preserves 1,980 shard-minutes
-for the floor without increasing concurrency. Listed files take that floor
+If the floor needs more than 12 shards, the planner queues up to 56 shards
+in at most 5 waves (`max-parallel: 12`). This preserves the 1,980 shard-minute
+floor plus one isolated addon shard (2,016 shard-minutes) without increasing
+concurrency. Listed files take that floor
 before helper importers, so a widely imported helper never pushes a listed
 arm out. If any files do not fit, the job fails with "race hunt over budget"
 and lists the unrun files. A red

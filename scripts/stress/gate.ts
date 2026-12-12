@@ -43,8 +43,8 @@ export const RACE_SHARD_BUDGET_MS = 36 * 60_000;
 export const RACE_BASE_SHARDS = 6;
 export const RACE_MAX_SHARDS = 12;
 export const RACE_MIN_ITERATIONS = 3;
-/** Only the 3-iteration floor may exceed RACE_MAX_SHARDS: 55 × 36 minutes preserves 1,980 shard-minutes. */
-export const RACE_FLOOR_MAX_SHARDS = 55;
+/** Only the 3-iteration floor may exceed RACE_MAX_SHARDS: 56 × 36 minutes preserves the 1,980 shard-minute floor plus one isolated addon shard. */
+export const RACE_FLOOR_MAX_SHARDS = 56;
 export const EXEMPTION_LABELS = ['master-red', 'flake', 'nightly-red'];
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const BOT = 'github-actions[bot]';
@@ -164,7 +164,7 @@ export function raceHuntHelperImporters(root: string, since = '26 hours ago'): {
  * with 6 shards and grows to 12, budgeting 36 minutes per 65-minute job.
  * If 10 iterations do not fit, spare capacity above the 3-iteration floor
  * rotates by day. When even the floor does not fit 12 shards, the planner
- * queues up to 55 shards in at most 5 waves (stress.yml max-parallel: 12).
+ * queues up to 56 shards in at most 5 waves (stress.yml max-parallel: 12).
  * Listed files take the floor before helper importers, so a widely
  * imported helper can never push a listed arm out. Files are never dropped:
  * what does not fit is `unrun` and the job fails "race hunt over budget".
@@ -177,7 +177,6 @@ export function planRaceHunt(root: string, opts: { day: number; extra?: string[]
   const per = (f: { perIterationMs: number }) => f.perIterationMs + 3000;
   const onePass = stress.reduce((s, f) => s + per(f), 0);
   let depth = new Map(stress.map(f => [f.file, DEFAULT_ITERATIONS]));
-  let floorShards: Shard[] | undefined;
   const unrun: string[] = [];
   if (onePass * DEFAULT_ITERATIONS > capacity) {
     const floor = Math.floor(capacity / Math.max(1, onePass));
@@ -192,42 +191,20 @@ export function planRaceHunt(root: string, opts: { day: number; extra?: string[]
         if (add > 0) { depth.set(f.file, depth.get(f.file)! + add); spare -= add * per(f); }
       }
     } else {
+      depth = new Map();
+      const floor: typeof stress = [];
       const listed = new Set(list.files);
-      const ordered = [...stress].sort((a, b) => Number(!listed.has(a.file)) - Number(!listed.has(b.file)));
-      const pack = (items: typeof stress) => planShards(items, RACE_MIN_ITERATIONS, RACE_SHARD_BUDGET_MS);
-      let candidates = ordered;
-      floorShards = pack(ordered);
-      if (floorShards.length > RACE_FLOOR_MAX_SHARDS) {
-        const split = ordered.map(f => (f.setupMs ? f : { ...f, maxIterations: 1 }));
-        const splitShards = pack(split);
-        if (splitShards.length < floorShards.length) {
-          candidates = split;
-          floorShards = splitShards;
-        }
+      for (const f of [...stress].sort((a, b) => Number(!listed.has(a.file)) - Number(!listed.has(b.file)))) {
+        if (planShards([...floor, f], RACE_MIN_ITERATIONS, RACE_SHARD_BUDGET_MS).length <= RACE_FLOOR_MAX_SHARDS) { floor.push(f); depth.set(f.file, RACE_MIN_ITERATIONS); } else unrun.push(f.file);
       }
-      if (floorShards.length > RACE_FLOOR_MAX_SHARDS) {
-        let fit = 0, overflow = candidates.length;
-        while (fit + 1 < overflow) {
-          const mid = Math.floor((fit + overflow) / 2);
-          if (pack(candidates.slice(0, mid)).length <= RACE_FLOOR_MAX_SHARDS) fit = mid;
-          else overflow = mid;
-        }
-        const admitted = candidates.slice(0, fit);
-        for (const f of candidates.slice(fit)) {
-          if (pack([...admitted, f]).length <= RACE_FLOOR_MAX_SHARDS) admitted.push(f);
-          else unrun.push(f.file);
-        }
-        candidates = admitted;
-        floorShards = pack(admitted);
-      }
-      depth = new Map(candidates.map(f => [f.file, RACE_MIN_ITERATIONS]));
     }
   }
   const scheduled = stress.filter(f => depth.has(f.file));
-  const shards = floorShards ?? [...new Set(depth.values())].flatMap(iterations => {
+  const shards: Shard[] = [];
+  for (const iterations of [...new Set(depth.values())]) {
     const group = scheduled.filter(f => depth.get(f.file) === iterations);
-    return planShards(group, iterations, RACE_SHARD_BUDGET_MS);
-  });
+    shards.push(...planShards(group, iterations, RACE_SHARD_BUDGET_MS));
+  }
   shards.forEach((s, i) => { s.index = i + 1; });
   return {
     ...emptyPlan('race-hunt', `${scheduled.length} Postgres-arm file(s), ${shards.length} shard(s)`),
