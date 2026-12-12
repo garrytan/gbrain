@@ -312,6 +312,7 @@ async function listCandidatePages(
   scope: ScopedReadOpts,
   limit: number,
   types: string[] | null = null,
+  offset: number = 0,
 ): Promise<ProposeTakesPageRow[]> {
   const where = [
     'deleted_at IS NULL',
@@ -338,12 +339,18 @@ async function listCandidatePages(
     where.push(`type = ANY($${params.length}::text[])`);
   }
   params.push(limit);
+  const limitParam = `$${params.length}`;
+  let offsetClause = '';
+  if (offset > 0) {
+    params.push(offset);
+    offsetClause = `\n      OFFSET $${params.length}`;
+  }
   return engine.executeRaw<ProposeTakesPageRow>(
     `SELECT slug, source_id, compiled_truth
        FROM pages
       WHERE ${where.join(' AND ')}
       ORDER BY updated_at DESC, id DESC
-      LIMIT $${params.length}`,
+      LIMIT ${limitParam}${offsetClause}`,
     params,
   );
 }
@@ -967,24 +974,31 @@ class ProposeTakesPhase extends BaseCyclePhase {
       };
     }
 
-    // Load pages eligible for proposal. Source-scoped per BaseCyclePhase; #5213 types narrow it.
-    // GBRA-130 A-25: a page that failed before at this content hash and prompt
-    // version is retried after the fresh pages, so failing pages at the head of
-    // the list cannot halt the run before the rest are tried.
-    const listed = await listCandidatePages(engine, scope, pageLimit, await proposeTakesTypes(engine));
-    const failures = await ProposeTakesFailures.load(engine, listed.map(page => page.source_id ?? scope.sourceId ?? 'default'), promptVersion);
-    const pages = failures.order(listed, page => [page.source_id ?? scope.sourceId ?? 'default', proposalKey(page.compiled_truth ?? '')]);
-
-    if (opts.reporter) {
-      opts.reporter.start('propose_takes.pages' as never, pages.length);
-    }
-
-    // #3044 — shared halt policy: auth/billing halt on the first hit, a
-    // rate_limit streak halts after RATE_LIMIT_HALT_STREAK consecutive
-    // failures. A successful call resets the streak.
+    // Load pages eligible for proposal in batches of pageLimit so cached pages
+    // at the head of the updated_at window do not starve older pages (#11192).
+    const types = await proposeTakesTypes(engine);
     const llmHalt = createGlobalLlmHaltTracker();
 
-    for (const page of pages) {
+    for (let offset = 0; ; ) {
+      const listed = await listCandidatePages(engine, scope, pageLimit, types, offset);
+      if (listed.length === 0) break;
+
+      const failures = await ProposeTakesFailures.load(
+        engine,
+        listed.map(page => page.source_id ?? scope.sourceId ?? 'default'),
+        promptVersion,
+      );
+      const pages = failures.order(listed, page => [
+        page.source_id ?? scope.sourceId ?? 'default',
+        proposalKey(page.compiled_truth ?? ''),
+      ]);
+
+      if (opts.reporter) {
+        opts.reporter.start('propose_takes.pages' as never, pages.length);
+      }
+
+      for (const page of pages) {
+        if (result.cache_misses >= pageLimit) break;
       // Phase deadline check. Break (not throw) so the phase returns a
       // partial result with deadline_hit:true; work already banked stays.
       const elapsedMs = nowMs() - phaseStartMs;
@@ -1181,19 +1195,31 @@ class ProposeTakesPhase extends BaseCyclePhase {
         );
         result.tombstones_written += 1;
       }
+      }
+
+      if (opts.reporter) opts.reporter.finish();
+
+      const settled = await failures.settle(engine, {
+        counted: result.aborted_global_error === undefined,
+        proposalRunId,
+        modelId,
+      });
+      result.failed_pages.push(...settled.failed);
+      result.failure_tombstones_written += settled.tombstones;
+      if (settled.systemic) result.systemic = settled.systemic;
+
+      if (
+        listed.length < pageLimit ||
+        result.cache_misses >= pageLimit ||
+        result.deadline_hit ||
+        result.budget_exhausted ||
+        result.aborted_global_error !== undefined ||
+        result.aborted_failure_streak === true
+      ) {
+        break;
+      }
+      offset += listed.length;
     }
-
-    if (opts.reporter) opts.reporter.finish();
-
-    // GBRA-130 A-25: fold this run into the failure ledgers. A page failing the
-    // same content-class way in PROPOSE_TAKES_HOLD_RUNS counted runs gets a
-    // failure tombstone (the idempotency check then skips it until its content
-    // or the prompt version changes); a systemic run or a whole-run LLM halt
-    // counts nothing.
-    const settled = await failures.settle(engine, { counted: result.aborted_global_error === undefined, proposalRunId, modelId });
-    result.failed_pages = settled.failed;
-    result.failure_tombstones_written = settled.tombstones;
-    if (settled.systemic) result.systemic = settled.systemic;
 
     const halted = await recordProposeTakesRun(engine, result, scope.sourceId ?? 'default', proposalRunId);
 
