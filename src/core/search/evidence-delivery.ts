@@ -1631,7 +1631,9 @@ export interface AssembleEvidenceInput {
   return_window?: number;
   budget_tokens?: number;
   detail?: 'low' | 'medium' | 'high';
-  caller?: { remote?: boolean; requireSafeChunks?: boolean; sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; minTrust?: import('../trust/tier.ts').TrustTier };
+  /** `remote`: the reader's trust class (quoting, trust stamps). `budgetRemote`: the transport's evidence budget clamp, which
+   * stays local for a local --as preview (a volume cap on rows already chosen, not visibility); defaults to `remote`. */
+  caller?: { remote?: boolean; budgetRemote?: boolean; requireSafeChunks?: boolean; sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; minTrust?: import('../trust/tier.ts').TrustTier };
   /**
    * Library only (trusted local, never an MCP param): the packing for this
    * call's explicit `auto` budget, winning over search.auto_packing, so an
@@ -1720,7 +1722,7 @@ export async function assembleEvidenceForHits(engine: BrainEngine, input: Assemb
     ...(input.detail ? { detail: input.detail } : {}),
   };
   const plan = await resolveEvidencePlan(engine, {
-    remote,
+    remote: input.caller?.budgetRemote ?? remote,
     returnUnit: input.return_unit ?? 'page',
     returnWindow: input.return_window,
     budget: input.budget_tokens,

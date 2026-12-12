@@ -418,7 +418,7 @@ async function buildRetrievalResponseMeta(
   const excludeSlugPrefixes = resolveHardExcludes();
   const declared = (opts.declarations ?? new DeclarationMemo()).scan(results as DeclarationRow[], queryText);
   // #8384: a remote reader gets no name a quoted row declares; other_names renders it outside that row's fence.
-  const aliases = ctx.remote === false ? declared
+  const aliases = !appliesHiddenCitationPolicy(ctx) ? declared // a --as preview is the member's reader
     : declared.filter(a => !(results as SearchResult[]).some(r => r.slug === a.slug && quoteLabel(r, true, opts.operatorMeetings) !== null));
   const relevance = coverageRelevance(results as SearchResult[], queryText, opts.types, FACT_MATCH_STOPWORDS, m?.image_arm === true);
   const readinessScope = { ...scope, excludePrivate, types: opts.types, excludeSlugPrefixes };
@@ -1335,9 +1335,9 @@ const assemble_evidence: Operation = {
       return_window: p.return_window as number | undefined,
       budget_tokens: p.token_budget as number | undefined,
       detail: p.detail as 'low' | 'medium' | 'high' | undefined,
-      caller: { remote: ctx.remote !== false, requireSafeChunks: appliesHiddenCitationPolicy(ctx), ...scope, excludePrivate },
+      caller: { remote: appliesHiddenCitationPolicy(ctx), budgetRemote: ctx.remote !== false, requireSafeChunks: appliesHiddenCitationPolicy(ctx), ...scope, excludePrivate },
     });
-    return { ...out, results: ctx.remote !== false ? await withoutHiddenCitationHits(ctx, p, out.results) : await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, out.results), scope.minTrust, undefined, worldOnlyFacts(ctx.remote)) };
+    return { ...out, results: appliesHiddenCitationPolicy(ctx) ? await withoutHiddenCitationHits(ctx, p, out.results) : await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, out.results), scope.minTrust, undefined, worldOnlyFacts(ctx.remote)) };
   },
 };
 

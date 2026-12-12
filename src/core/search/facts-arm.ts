@@ -445,9 +445,9 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     const fromQuoted = await factsFromQuotedPages(engine, [...shown, ...retracting].map(c => Number(c.id)));
     const asked = policy.dated ? questionDate(query) : null;
     const lookup: ContestedLookup = {};
-    const contested = policy.dated
+    const contested = policy.dated // the remote flag also covers a --as preview (hideHiddenCitations): no private counterpart named
       ? new Map((await withDecideContested<{ id: number; contested?: Contested }>(engine, shown.map(c => ({ id: Number(c.id) })),
-        { remote: opts.remote, excludePrivate: scope.excludePrivate, eligibility: { floor: opts.minTrust, suppressFlagged: opts.suppressFlagged } }, lookup))
+        { remote: opts.remote || opts.hideHiddenCitations === true, excludePrivate: scope.excludePrivate, eligibility: { floor: opts.minTrust, suppressFlagged: opts.suppressFlagged } }, lookup))
         .flatMap(r => (r.contested ? [[r.id, r.contested.fact_id] as const] : [])))
       : new Map<number, string>();
     let left = Math.floor(opts.budget * policy.share);
