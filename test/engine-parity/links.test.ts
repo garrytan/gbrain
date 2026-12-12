@@ -551,6 +551,39 @@ describe('engine parity: relational fan-out', () => {
       return { open, safe, safeHolders, ownerSafe, ownerHolders, fanOpen, fanSafe };
     },
   );
+
+  parityTest(
+    'listPageLinksForFailback returns every link row of one page, soft-deleted targets, origins and from page included',
+    { methods: ['listPageLinksForFailback', 'getLinks', 'addLink', 'softDeletePage', 'putPage'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'fb-alt');
+      await seedPages(engine, ['fb/hub', 'fb/kept', 'fb/gone', 'fb/origin', 'fb/fan', 'fb/removed']);
+      await seedPages(engine, ['fb/hub'], 'note', { sourceId: 'fb-alt' });
+      await engine.addLink('fb/hub', 'fb/kept', 'kept ctx', 'cites', 'manual');
+      await engine.addLink('fb/hub', 'fb/gone', 'gone ctx', 'cites', 'manual');
+      await engine.addLink('fb/hub', 'fb/kept', 'fm', 'key_people', 'frontmatter', 'fb/origin', 'key_people');
+      await engine.addLink('fb/fan', 'fb/hub', 'back ctx', 'cites', 'manual');
+      await engine.addLink('fb/removed', 'fb/kept', 'removed ctx', 'cites', 'manual');
+      await engine.addLink('fb/hub', 'fb/kept', 'other source', 'cites', 'manual', undefined, undefined, { fromSourceId: 'fb-alt', toSourceId: 'default' });
+      await engine.softDeletePage('fb/gone');
+      await engine.softDeletePage('fb/origin');
+      await engine.softDeletePage('fb/removed');
+      // The ordinary read hides the soft-deleted target and the link whose origin is soft-deleted.
+      const visible = sortedLinks(await engine.getLinks('fb/hub', { sourceId: 'default' })).map(linkKey);
+      expect(visible).toEqual(['fb/hub>fb/kept:cites:manual']);
+      const hub = sortedLinks(await engine.listPageLinksForFailback('fb/hub', 'default'));
+      expect(hub.map(linkKey)).toEqual(['fb/hub>fb/gone:cites:manual', 'fb/hub>fb/kept:cites:manual', 'fb/hub>fb/kept:key_people:frontmatter']);
+      expect(hub.find((l) => l.link_source === 'frontmatter')).toMatchObject({ origin_slug: 'fb/origin', origin_source_id: 'default', origin_field: 'key_people' });
+      expect(hub.every((l) => l.from_source_id === 'default' && l.to_source_id === 'default')).toBe(true);
+      const removed = sortedLinks(await engine.listPageLinksForFailback('fb/removed', 'default'));
+      expect(removed.map(linkKey)).toEqual(['fb/removed>fb/kept:cites:manual']);
+      const alt = sortedLinks(await engine.listPageLinksForFailback('fb/hub', 'fb-alt'));
+      expect(alt.map((l) => [l.from_source_id, l.to_source_id, l.context])).toEqual([['fb-alt', 'default', 'other source']]);
+      const none = await engine.listPageLinksForFailback('fb/missing', 'default');
+      expect(none).toEqual([]);
+      return { visible, hub, removed, alt, none };
+    },
+  );
 });
 
 describe('engine parity: backlink and page signal reads', () => {

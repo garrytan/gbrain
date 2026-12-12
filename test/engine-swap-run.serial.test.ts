@@ -582,6 +582,56 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     }
   }, 180_000);
 
+  const linkKeys = async (engine: BrainEngine, slug: string): Promise<string[]> =>
+    (await engine.getLinks(slug, { sourceId: 'default' })).map(l => `${l.to_slug}:${l.link_type}:${l.context}`).sort();
+
+  test('a link from a live page to a page soft-deleted on the Rust engine survives failback: restoring the target on the old primary brings the link back', async () => {
+    const w = await open({}, async primary => {
+      for (const slug of ['notes/hub-example', 'notes/hub-edited-example', 'notes/target-example', 'notes/other-example']) {
+        await primary.putPage(slug, { type: 'note', title: slug, compiled_truth: `${slug} body`, timeline: '' });
+      }
+      await primary.addLink('notes/hub-example', 'notes/target-example', 'hub to target', 'cites', 'manual');
+      await primary.addLink('notes/hub-edited-example', 'notes/target-example', 'edited hub to target', 'cites', 'manual');
+    });
+    const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
+    expect(done.state).toBe('succeeded');
+    const rust = w.rig.rust;
+    // On the Rust engine: one hub gains a link (its links are rewritten on the primary), then the target is soft-deleted.
+    await rust.addLink('notes/hub-edited-example', 'notes/other-example', 'edited hub to other', 'cites', 'manual');
+    await rust.softDeletePage('notes/target-example', { sourceId: 'default' });
+    const failback = failbackDepsOf(w);
+    const plan = await inHome(w, () => planFailback(failback));
+    const back = await inHome(w, () => runFailback(failback, plan.plan_hash));
+    expect(back.failback!.state).toBe('succeeded');
+    expect((await verifyFailback(rust, w.primary)).mismatches).toEqual([]);
+    expect(await w.primary.getPage('notes/target-example', { sourceId: 'default' })).toBeNull();
+    expect(await w.primary.restorePage('notes/target-example', { sourceId: 'default' })).toBe(true);
+    expect(await linkKeys(w.primary, 'notes/hub-example')).toEqual(['notes/target-example:cites:hub to target']);
+    expect(await linkKeys(w.primary, 'notes/hub-edited-example')).toEqual(['notes/other-example:cites:edited hub to other', 'notes/target-example:cites:edited hub to target']);
+  }, 180_000);
+
+  test('a page whose links changed on the Rust engine before it was soft-deleted there carries the Rust links to the old primary', async () => {
+    const w = await open({}, async primary => {
+      for (const slug of ['notes/source-example', 'notes/old-target-example', 'notes/new-target-example']) {
+        await primary.putPage(slug, { type: 'note', title: slug, compiled_truth: `${slug} body`, timeline: '' });
+      }
+      await primary.addLink('notes/source-example', 'notes/old-target-example', 'old link', 'cites', 'manual');
+    });
+    const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
+    expect(done.state).toBe('succeeded');
+    const rust = w.rig.rust;
+    await rust.removeLink('notes/source-example', 'notes/old-target-example');
+    await rust.addLink('notes/source-example', 'notes/new-target-example', 'new link', 'cites', 'manual');
+    await rust.softDeletePage('notes/source-example', { sourceId: 'default' });
+    const failback = failbackDepsOf(w);
+    const plan = await inHome(w, () => planFailback(failback));
+    const back = await inHome(w, () => runFailback(failback, plan.plan_hash));
+    expect(back.failback!.state).toBe('succeeded');
+    expect((await verifyFailback(rust, w.primary)).mismatches).toEqual([]);
+    expect(await w.primary.restorePage('notes/source-example', { sourceId: 'default' })).toBe(true);
+    expect(await linkKeys(w.primary, 'notes/source-example')).toEqual(['notes/new-target-example:cites:new link']);
+  }, 180_000);
+
   // Waiting on the Rust engine serving managed storage (master holds managed_persistence back, store-capabilities.ts): the donor's
   // managed-swap refusals (switch off, seed plan without the managed-mode tables, resume at fenced or verified, legacy fenced
   // records) only apply once it does. The plan's own managed refusal (`unserved`) stays covered by test/engine-swap-managed-storage.test.ts.
