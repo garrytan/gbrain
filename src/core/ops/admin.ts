@@ -23,6 +23,7 @@ import { readsFencesAsStored } from './reader-body.ts';
 import type { Operation, OperationContext } from './contract.ts';
 import { OperationError, opError } from './contract.ts';
 import { enforceClientSlugFence, readerSourceScope, sourceScopeOpts } from './context.ts';
+import { doctorSourceIds } from './doctor-scope.ts';
 import { VERSION } from '../../version.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
 import { memoizedHealth } from '../health-memo.ts';
@@ -216,8 +217,7 @@ const run_doctor: Operation = {
     // volunteer_channels, extract_atoms_backlog,
     // contextual_retrieval_coverage) filter on these ids;
     // unscoped ctx = brain-wide.
-    const scope = readerSourceScope(ctx);
-    const sourceIds = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : undefined);
+    const sourceIds = doctorSourceIds(ctx);
     const transport = ctx.remote === false ? 'cli' : ctx.transport ?? 'http';
     // A --as preview gets the remote report (no host paths or host config), as its member's key does.
     return doctorReportRemote(ctx.engine, { sourceIds, remote: appliesHiddenCitationPolicy(ctx) ? true : ctx.remote,
