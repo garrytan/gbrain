@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1448/1635
+# covered: 1452/1635
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -245,7 +245,7 @@
 # trust: 6/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 31/45
+# persistence_journal: 33/45
 # facts_recall: 2/2
 # facts_trust: 2/7
 # purge_plan: 0/3
@@ -279,7 +279,7 @@
 # config: 6/7
 # withdrawal_pages: 0/2
 # withdrawal_fence: 0/1
-# import_guards: 9/12
+# import_guards: 10/12
 # cycle_locks: 6/9
 # catalog: 3/3
 # raw_sql: 4/4
@@ -297,7 +297,7 @@
 # belief_reads: 0/1
 # search_vector: 0/1
 # open_loops: 5/7
-# write_misc: 14/42
+# write_misc: 15/42
 # doctor_search: 1/1
 # doctor_derived: 1/1
 # entity_reads: 3/3
@@ -1243,7 +1243,7 @@ readOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
 writeOpCheckpointRecords	persistence_journal	yes	5	no	yes	yes	serves
 readOpCheckpointRecord	persistence_journal	yes	10	no	yes	yes	serves
 readChronicleBackfillBatch	persistence_journal	yes	4	no	yes	yes	serves
-declarePersistence	persistence_journal	yes	1	no	yes	yes	refuses:transactions
+declarePersistence	persistence_journal	yes	1	no	yes	yes	serves
 requireSynchronousCommit	persistence_journal	yes	1	no	yes	yes	refuses:transactions
 claimHousekeepingTurn	persistence_journal	yes	2	no	yes	yes	serves
 completeHousekeepingTurn	persistence_journal	yes	2	no	yes	yes	serves
@@ -1251,32 +1251,32 @@ readJournalLimitRows	persistence_journal	yes	1	no	yes	yes	refuses:persistence_jo
 readSourcePurgeEpoch	persistence_journal	yes	4	no	yes	yes	refuses:pages
 readWriteRequest	persistence_journal	yes	3	no	yes	yes	serves
 readWriteRequestsByRequestIds	persistence_journal	no	0	no	-	-	-
-readWriteRequestById	persistence_journal	yes	6	no	yes	yes	refuses:persistence_journal
+readWriteRequestById	persistence_journal	yes	7	no	yes	yes	serves
 readOAuthClientWriteGrant	persistence_journal	no	0	no	-	-	-
 readAccessTokenWriteGrant	persistence_journal	no	0	no	-	-	-
 shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 readAdmissionRate	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
-lockPersistenceCounters	persistence_journal	yes	14	no	yes	yes	refuses:persistence_journal
-insertWriteRequest	persistence_journal	yes	15	no	yes	yes	serves
+lockPersistenceCounters	persistence_journal	yes	17	no	yes	yes	serves
+insertWriteRequest	persistence_journal	yes	18	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
-stampWriteClaim	persistence_journal	yes	13	no	yes	yes	refuses:persistence_journal
-lockWriteRequest	persistence_journal	yes	3	no	yes	yes	refuses:persistence_journal
-completeWriteRow	persistence_journal	yes	8	no	yes	yes	refuses:persistence_journal
+stampWriteClaim	persistence_journal	yes	14	no	yes	yes	serves
+lockWriteRequest	persistence_journal	yes	4	no	yes	yes	serves
+completeWriteRow	persistence_journal	yes	8	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	23	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	26	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	3	no	yes	yes	serves
-renewWriteClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
+renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
-readCapacityForecastInputs	persistence_journal	yes	2	no	yes	yes	refuses:persistence_journal
+readCapacityForecastInputs	persistence_journal	yes	2	no	yes	yes	serves
 deleteProjectionJob	persistence_journal	no	0	no	-	-	-
 readRequestEffects	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 renewEffectClaim	persistence_journal	no	0	no	-	-	-
-completeEffectRow	persistence_journal	no	0	no	-	-	-
+completeEffectRow	persistence_journal	yes	1	no	yes	yes	serves
 failEffectRow	persistence_journal	no	0	no	-	-	-
-lockEffectGuard	persistence_journal	no	0	no	-	-	-
+lockEffectGuard	persistence_journal	yes	1	no	yes	yes	serves
 readSegmentedGateEvidence	persistence_journal	yes	1	no	yes	yes	serves
 listSlotRows	facts_recall	yes	10	no	yes	yes	serves
 readUnslottedTransitionRows	facts_recall	yes	7	no	yes	yes	serves
@@ -1364,8 +1364,8 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	97	no	yes	yes	serves
-transactionDirect	lifecycle	yes	1	no	yes	yes	serves
+transaction	lifecycle	yes	99	no	yes	yes	serves
+transactionDirect	lifecycle	yes	3	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
 getPage	pages	yes	113	yes	yes	yes	serves
@@ -1665,7 +1665,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	13	no	yes	yes	serves
-setConfig	config	yes	35	no	yes	yes	serves
+setConfig	config	yes	36	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -1680,12 +1680,12 @@ getSourceStrictness	import_guards	yes	1	no	yes	yes	serves
 readPersistenceBrainId	import_guards	yes	4	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	3	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	4	no	yes	yes	serves
-readTransactionSettings	import_guards	yes	7	no	yes	yes	serves
+readTransactionSettings	import_guards	yes	8	no	yes	yes	serves
 applyTransactionSettings	import_guards	yes	30	no	yes	yes	serves
 readLedgerSource	import_guards	yes	15	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	serves
 beginSnapshotRead	import_guards	no	0	no	-	-	-
-setWriteContext	import_guards	no	0	no	-	-	-
+setWriteContext	import_guards	yes	1	no	yes	yes	serves
 acquireCycleLock	cycle_locks	yes	9	no	yes	yes	serves
 refreshCycleLock	cycle_locks	yes	1	no	yes	yes	serves
 releaseCycleLock	cycle_locks	yes	1	no	yes	yes	serves
@@ -1820,7 +1820,7 @@ readWriterAdminState	write_misc	no	0	no	-	-	-
 readWorktreeManifest	write_misc	no	0	no	-	-	-
 writerAdminStore	write_misc	no	0	no	-	-	-
 chronicleStore	write_misc	yes	1	no	yes	yes	serves
-publicationJournalStore	write_misc	no	0	no	-	-	-
+publicationJournalStore	write_misc	yes	1	no	yes	yes	serves
 hasExtractedEvents	write_misc	yes	1	no	yes	yes	serves
 upsertChronicleRow	write_misc	yes	1	no	yes	yes	serves
 readChronicleRow	write_misc	no	0	no	-	-	-
