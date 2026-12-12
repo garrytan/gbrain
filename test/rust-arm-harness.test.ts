@@ -131,6 +131,14 @@ describe('the Rust arm check', () => {
     }
   });
 
+  test('FALSE PASS 5b: a due that is shaped like an ISO date but is not a calendar day no longer excuses the stop', async () => {
+    // Date.parse rolls these over to a real day (2099-02-30 reads as 2099-03-02), so a parse alone accepts them.
+    for (const due of ['2099-02-30', '2099-04-31', '2098-02-29']) {
+      await expect(checkRustArm(rustCase({ opts: { methods: [SERVED] as never, rustPendingStop: { ...pendingPin, due } }, refusals: [preimage], run: pending }),
+        tally())).rejects.toThrow('not an ISO date');
+    }
+  });
+
   test('a pinned case that no longer stops fails and says to remove the pin', async () => {
     await expect(checkRustArm(rustCase({ opts: { methods: [SERVED] as never, rustPendingStop: pendingPin }, run: async () => 'ok',
       reference: { backend: 'pglite', value: 'ok' } }), tally())).rejects.toThrow('remove its rustPendingStop pin');
