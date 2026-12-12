@@ -38,6 +38,7 @@ const REVIEWED: Record<string, { count: number; why: string }> = {
   'src/core/transcripts/archive.ts': { count: 1, why: 'repo-less database mode only; a managed brain deletes stale day parts through the coordinator and a repo brain removes the files and syncs' },
   'src/core/persistence/purge-deleted.ts': { count: 1, why: 'unmanaged retention (expireRecordedTombstones); a managed brain purges through delete_page --purge' },
   'src/commands/migrate-engine.ts': { count: 1, why: 'engine migration copy, outside any source write' },
+  'src/core/engine-swap/failback-copy.ts': { count: 1, why: 'engine-swap failback copy, outside any source write: under the old primary\'s write fence it deletes a page that is absent on the Rust engine (purged there), as migrate-engine copies; the old primary\'s op_checkpoints stay as they were at the swap (failback carries only the tables FAILBACK_CARRIED names), so no origin marker is written here' },
   'src/core/github-source.ts': { count: 2, why: 'GitHub connector source, not a managed Git checkout' },
   'src/core/google/google-source.ts': { count: 1, why: 'Google connector source' },
   'src/core/google/sweep-shared.ts': { count: 1, why: 'Google connector sweep' },
