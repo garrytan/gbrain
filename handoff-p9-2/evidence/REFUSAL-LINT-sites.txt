@@ -1,0 +1,4 @@
+New capability_refusal_swallowed sites found by the lint after the fix (baselined, NEEDS-DECISION debt):
+src/commands/doctor/registry.ts#readEntryBudget
+src/commands/serve-http-metrics.ts#probeDeepHealth
+src/core/persistence/consumer.ts#PersistenceConsumer.probeQuery
