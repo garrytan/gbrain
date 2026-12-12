@@ -484,12 +484,12 @@ describe('source default & attach archive guard (K2)', () => {
 });
 
 describe('source default SAVEPOINT fallback on pre-v34 schema', () => {
-  let legacyEngine: import('../src/core/pglite-engine.ts').PGLiteEngine;
+  let legacyEngine: PGLiteEngine;
 
   beforeAll(async () => {
-    const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
+    const legacyDbPath = join(makeTempDir('gbrain-k2-legacy-savepoint-', true), 'brain.pglite');
     legacyEngine = new PGLiteEngine();
-    await legacyEngine.connect({ engine: 'pglite' });
+    await legacyEngine.connect({ engine: 'pglite', database_path: legacyDbPath });
     await legacyEngine.executeRaw('CREATE TABLE config (key text primary key, value text, updated_at timestamptz default now())');
     await legacyEngine.executeRaw('CREATE TABLE sources (id text primary key, name text, local_path text, last_commit text, last_sync_at timestamptz, config jsonb, created_at timestamptz)');
     await legacyEngine.executeRaw("INSERT INTO sources(id, name) VALUES ('legacy-src', 'Legacy')");
