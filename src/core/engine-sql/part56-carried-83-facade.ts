@@ -5,6 +5,7 @@
 import type { SqlExecutor } from './executor.ts';
 import { refuseAborted } from './abort-aware.ts';
 import { unscopedExecutor } from './brands.ts';
+import { readDeadline, readDeadlineSignal } from '../read-deadline.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type { TimedRawRead } from './entity-reads.ts';
 import * as aliasOrphans from './alias-orphans.ts';
@@ -29,6 +30,10 @@ export class Part56Carried83SqlMembers {
   /** Postgres only: engineSql whose statement a read-only session default refused (25006) runs once more in BEGIN READ WRITE, as executeRaw's did (#7183). */
   declare private readonly autocommitSql?: SqlExecutor;
   private get _part56c83Sql() { return refuseAborted(this.autocommitSql ?? this.engineSql); }
+  /** Postgres only (postgres-engine.ts): the deadline-bounded read; PGLite has none. */
+  declare private readonly preparationRead?: <U>(fn: (exec: SqlExecutor) => Promise<U>) => Promise<U>;
+  /** True on a page transaction's engine view (engine-key.ts), whose reads stay on the transaction. */
+  declare private readonly _pageTransaction?: unknown;
   /** The engine itself: its `executeRaw` carries the `timeoutMs` bound the doctor-deadline reads pass (the facade is installed on the engine's prototype). */
   private get _part56c83Timed(): TimedRawRead { return this as unknown as TimedRawRead; }
   private get _part56c83Raw(): EngineRawRead { const exec = this._part56c83Sql; return ((sql: string, params?: unknown[]) => exec.executeRaw(sql, params)) as EngineRawRead; }
@@ -49,7 +54,12 @@ export class Part56Carried83SqlMembers {
   readImageSealProbe(sourceId: string, slug: string) { return entityReads.readImageSealProbe(this._part56c83Timed, sourceId, slug); }
   readMeetingPage(sourceId: string, meetingId: string) { return meetingPages.readMeetingPage(this._part56c83Sql, sourceId, meetingId); }
   readPageIdInSource(slug: string, sourceId: string) { return filesOps.readPageIdInSource(this._part56c83Raw, slug, sourceId); }
-  readRetiredChunkVectors(pageId: number, occurrences: readonly number[], column: string) { return segmentedWrites.readRetiredChunkVectors(this._part56c83Sql, pageId, occurrences, column); }
+  /** A segmented import's preparation read: on Postgres, under the preparer's read deadline it ends there, as master's bounded executeRaw did. */
+  readRetiredChunkVectors(pageId: number, occurrences: readonly number[], column: string) {
+    const run = (exec: SqlExecutor) => segmentedWrites.readRetiredChunkVectors(exec, pageId, occurrences, column);
+    return this.preparationRead && !this._pageTransaction && (readDeadline() !== undefined || readDeadlineSignal())
+      ? this.preparationRead(exec => run(refuseAborted(exec))) : run(this._part56c83Sql);
+  }
   readTextMentionPages(sourceIds: readonly string[], slugs: readonly string[]) { return entityReads.readTextMentionPages(this._part56c83Timed, sourceIds, slugs); }
   writeOpCheckpointRecord(op: string, fingerprint: string, completedKeys: readonly unknown[] | null) { return opCheckpoint.writeOpCheckpointRecord(this._part56c83Sql, op, fingerprint, completedKeys); }
 }

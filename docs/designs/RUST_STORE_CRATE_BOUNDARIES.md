@@ -517,7 +517,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `cascade` | `volunteer_events` | 3 | `volunteer_events::VolunteerEventInput`, `volunteer_events::remove_source_rows` | facade (call moves up) |
 | `generations` | `cli_reads` | 26 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::pg_jsonb`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower`, +1 | facade (call moves up) |
 | `generations` | `telemetry` | 1 | `telemetry::pg_timestamptz_text` | facade (call moves up) |
-| `list_reads` | `cli_reads` | 16 | `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::pg_lower`, +1 | facade (call moves up) |
+| `list_reads` | `cli_reads` | 16 | `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::pg_lower` | facade (call moves up) |
 | `meeting_pages` | `cli_reads` | 13 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
 | `page_body` | `cli_reads` | 11 | `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
 | `page_body` | `persistence` | 1 (test) | `persistence::WriteRequestInsert` | facade tests |
@@ -665,7 +665,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `link_queries` | `generations` | 21 | `generations::atom_reads::held_atom_inputs`, `generations::needs_rederive::page_marked` | dep links → pages |
 | `link_queries` | `page_body` | 2 | `page_body::segmented_body_flags`, `page_body::truth_lead` | dep links → pages |
 | `link_queries` | `pages` | 134 |  | dep links → pages |
-| `link_queries` | `sources` | 19 | `sources::DEFAULT_SOURCE`, `sources::SourceRecord`, `sources::all_sources`, `sources::read_source` | dep links → pages |
+| `link_queries` | `sources` | 19 | `sources::DEFAULT_SOURCE`, `sources::SourceRecord` | dep links → pages |
 | `link_slug_reads` | `aliases` | 2 | `aliases::read_slug_alias` | dep links → pages |
 | `link_slug_reads` | `pages` | 5 | `pages::PageRecord`, `pages::read_page` | dep links → pages |
 | `links` | `generations` | 4 | `generations::needs_rederive::page_marked` | dep links → pages |
@@ -924,7 +924,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `facts` | `chunk_queries` | 5 | `chunk_queries::ChunkReadScope`, `chunk_queries::PageReadPolicy` | dep facts → search |
 | `facts` | `chunks` | 26 | `chunks::ChunkInput`, `chunks::ChunkRecord` | dep facts → search |
 | `facts` | `embeddings` | 4 | `embeddings::clear_signature`, `embeddings::signature_key` | dep facts → search |
-| `facts` | `keyword` | 50 | `keyword::FtsConfig`, `keyword::TsQuery`, `keyword::deep_spawns`, `keyword::or_of_lexemes`, +7 | dep facts → search |
+| `facts` | `keyword` | 50 | `keyword::FtsConfig`, `keyword::TsQuery`, `keyword::deep_spawns` | dep facts → search |
 | `tail_reads` | `chunk_queries` | 10 | `chunk_queries::ChunkReadScope`, `chunk_queries::PageReadPolicy`, `chunk_queries::safe_chunks`, `chunk_queries::served` | dep facts → search |
 | `tail_reads` | `chunks` | 4 | `chunks::read_chunks`, `chunks::read_segment_view` | dep facts → search |
 | `takes` | `embeddings` | 3 | `embeddings::remove_take_vector` | dep facts → search |
@@ -1067,7 +1067,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 |---|---|---:|---|---|
 | `chat_usage` | `pages` | 1 | `pages::next_id` | dep ops → pages |
 | `cli_reads` | `alias_fanout_reads` | 3 | `alias_fanout_reads::reject_nul` | dep ops → pages |
-| `cli_reads` | `aliases` | 18 | `aliases::alias_row_slugs`, `aliases::alias_row_targets`, `aliases::alias_rows`, `aliases::all_alias_rows`, +3 | dep ops → pages |
+| `cli_reads` | `aliases` | 18 | `aliases::alias_row_slugs`, `aliases::alias_row_targets` | dep ops → pages |
 | `cli_reads` | `extraction` | 8 | `extraction::guest_sources`, `extraction::links_extracted_at_us`, `extraction::owes_link_extraction`, `extraction::version_us` | dep ops → pages |
 | `cli_reads` | `generations` | 26 | `generations::fact_hidden_by_rederive`, `generations::page_marked`, `generations::timeline_hidden_by_rederive` | dep ops → pages |
 | `cli_reads` | `page_body` | 52 |  | dep ops → pages |
@@ -1181,7 +1181,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `cli_reads` | `facts` | 128 | `facts::OwnerOnlyCache`, `facts::OwnerOnlySources`, `facts::PrivacyPolicy`, `facts::hidden_by_deleted_page`, +16 | dep ops → facts |
+| `cli_reads` | `facts` | 128 |  | dep ops → facts |
 | `cli_reads` | `takes` | 4 | `takes::all_takes`, `takes::read_take` | dep ops → facts |
 | `cli_reads` | `timeline` | 17 | `timeline::TimelineRecord`, `timeline::eligible_page`, `timeline::event_visible` | dep ops → facts |
 | `eval_capture` | `facts` | 37 |  | dep ops → facts |

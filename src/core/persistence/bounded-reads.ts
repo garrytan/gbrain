@@ -119,7 +119,9 @@ export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource'
   // The named sync and import source-routing reads are preparation reads too: keep their Postgres statements under the claim deadline.
   'readSourceMaxPageId', 'listFileClaimCandidates', 'readPageDatabaseOnlyReason', 'readStoredPageHead', 'readSourceLocalPath', 'readPageFileOrigin',
   // The repair busy set a drift classification reads (persistence/repair-busy.ts): the rows and the sync manifest it names.
-  'readRepairBusyRows', 'readOpCheckpointRecord']);
+  'readRepairBusyRows', 'readOpCheckpointRecord',
+  // The link preparer's source read (sources-load.ts fetchSource) and a segmented import's retired chunk vectors (import-chunk-reuse.ts).
+  'listSourceRecords', 'readRetiredChunkVectors']);
 
 /** Test seam (test/e2e/typed-preparation-reads-guard-postgres.test.ts): told of every engine method a bounded view hands out. */
 type PreparationMemberObserver = (member: string, typed: boolean, engineReads: boolean) => void;
