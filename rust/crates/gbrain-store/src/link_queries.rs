@@ -632,13 +632,39 @@ fn row_identity(row: &LinkBatchInput) -> Identity {
     )
 }
 
+/// JavaScript `String.prototype.trim`: WhiteSpace plus LineTerminator. This keeps U+FEFF out of
+/// the result and leaves U+0085 in, which is the opposite of `str::trim`.
+fn js_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| {
+        matches!(
+            c,
+            '\u{0009}'..='\u{000D}'
+                | '\u{0020}'
+                | '\u{00A0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+        )
+    })
+}
+
+/// `value.trim().toLowerCase()` as JavaScript computes it.
+fn js_trim_lowercase(s: &str) -> String {
+    js_trim(s).to_lowercase()
+}
+
 /// Exact parity with `isAttendanceOriginPage` in `src/core/attendance-extraction.ts`.
 fn is_attendance_origin_page(
     page_type: &str,
     slug: &str,
     frontmatter: &serde_json::Map<String, Value>,
 ) -> bool {
-    let pt = page_type.trim().to_ascii_lowercase();
+    let pt = js_trim_lowercase(page_type);
     if matches!(
         pt.as_str(),
         "meeting" | "transcript" | "conversation" | "call"
@@ -647,7 +673,7 @@ fn is_attendance_origin_page(
     }
     let is_meeting_or_transcript = |s: &str| {
         matches!(
-            s.trim().to_ascii_lowercase().as_str(),
+            js_trim_lowercase(s).as_str(),
             "meeting" | "transcript" | "call"
         )
     };
@@ -1912,5 +1938,53 @@ mod tests {
             ..GraphScope::default()
         };
         assert!(ids.source_ok("b") && !ids.source_ok("a"));
+    }
+
+    fn origin(page_type: &str, subtype: &str) -> bool {
+        let mut frontmatter = serde_json::Map::new();
+        frontmatter.insert("subtype".into(), Value::String(subtype.into()));
+        is_attendance_origin_page(page_type, "sources/x", &frontmatter)
+    }
+
+    #[test]
+    fn js_trim_removes_exactly_the_javascript_whitespace_set() {
+        for c in [
+            '\u{0009}', '\u{000A}', '\u{000B}', '\u{000C}', '\u{000D}', '\u{0020}', '\u{00A0}',
+            '\u{1680}', '\u{2000}', '\u{200A}', '\u{2028}', '\u{2029}', '\u{202F}', '\u{205F}',
+            '\u{3000}', '\u{FEFF}',
+        ] {
+            assert_eq!(
+                js_trim(&format!("{c}x{c}")),
+                "x",
+                "U+{:04X} is trimmed",
+                c as u32
+            );
+        }
+        // U+0085 and U+180E are not JavaScript whitespace, U+200B is a zero-width space.
+        for c in ['\u{0085}', '\u{180E}', '\u{200B}'] {
+            let kept = format!("{c}x{c}");
+            assert_eq!(js_trim(&kept), kept, "U+{:04X} is kept", c as u32);
+        }
+    }
+
+    #[test]
+    fn attendance_origin_trims_and_lowercases_like_javascript() {
+        assert!(origin("source", "meeting"));
+        assert!(origin("source", " \u{FEFF}Meeting\u{FEFF} "));
+        assert!(origin("source", "\u{00A0}TRANSCRIPT\u{2028}"));
+        assert!(origin("\u{FEFF}Meeting", ""));
+        assert!(!origin("source", "\u{0085}meeting"));
+        assert!(!origin("source", "meeting\u{0085}"));
+        assert!(!origin("\u{0085}meeting", ""));
+        // U+0130 lowercases to "i" plus a combining dot, which is not an ASCII "i".
+        assert!(!origin("source", "transcr\u{0130}pt"));
+        // The slug check stays ASCII, as in TypeScript.
+        let none = serde_json::Map::new();
+        assert!(is_attendance_origin_page("source", "Meetings/x", &none));
+        assert!(!is_attendance_origin_page(
+            "source",
+            "meetings\u{0130}/x",
+            &none
+        ));
     }
 }
