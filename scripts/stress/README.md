@@ -153,15 +153,18 @@ shards.
 The scheduled Test run (and `gh workflow run test.yml -f race_hunt=true`, a
 diagnostic) runs every file in `test/postgres-unit-arms.txt` 10 times against
 Postgres, plus the Postgres-arm and E2E importers of helpers changed on master
-since the previous night that the gate sampled out. Budget: at most 55-minute
-shards, 6 by default, growing to 12; past that every file runs at least 3
-iterations nightly and the spare capacity rotates by day, so each file still
-reaches 10 iterations within the week. When 3 iterations of every file do not
-fit 12 shards, every file runs 3 in up to 36 shards; each further 12 queue
-behind the ones before (`max-parallel: 12`), so the night runs longer on the
-same number of concurrent runners. Listed files take that floor before helper importers, so a
-widely imported helper never pushes a listed arm out. Files are never dropped: what does not
-fit fails the job with "race hunt over budget" and the unrun files. A red
+since the previous night that the gate sampled out. The planner starts with
+6 shards and grows to 12. Planning 36-minute shards leaves room for setup and
+slow runners within the 65-minute job timeout. If 10 iterations do not fit,
+the planner rotates spare capacity above the 3-iteration floor by day.
+
+If the floor needs more than 12 shards, the planner queues up to 56 shards
+in at most 5 waves (`max-parallel: 12`). This preserves the 1,980 shard-minute
+floor plus one isolated addon shard (2,016 shard-minutes) without increasing
+concurrency. Listed files take that floor
+before helper importers, so a widely imported helper never pushes a listed
+arm out. If any files do not fit, the job fails with "race hunt over budget"
+and lists the unrun files. A red
 prints one `::error` line per failing file with its reproduce command, which
 the Test nightly-red issue carries; the response is a repair PR, never a
 known-red row.
