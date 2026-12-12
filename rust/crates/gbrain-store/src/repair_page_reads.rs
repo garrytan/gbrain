@@ -7,8 +7,7 @@
 //! the store does not hold costs one miss. Text holding a NUL byte is refused, as Postgres refuses it. They add no keys.
 
 use crate::Store;
-use crate::error::Result;
-use crate::links::no_nul;
+use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::pages::read_page;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -30,6 +29,19 @@ pub struct LiveSlugSourcesQuery {
     pub source_ids: Vec<String>,
 }
 
+/// Postgres refuses text that holds a NUL byte (`22021`).
+fn no_nul(op: &str, parts: &[(&str, &str)]) -> Result<()> {
+    for (name, text) in parts {
+        if text.contains('\0') {
+            return Err(StoreError::new(
+                INVALID_ARGUMENT,
+                format!("{op}: {name} must not contain a NUL byte"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     /// `listLivePageIdsBySlugs(q)`: `{ id, source_id, slug }` of each live page whose source is one of
     /// `sourceIds` and whose slug is one of `slugs`, in source then slug byte order.
@@ -47,7 +59,9 @@ impl Store {
                 if let Some(page) =
                     read_page(&*read, source, slug)?.filter(|p| p.deleted_at_us.is_none())
                 {
-                    rows.push(json!({ "id": page.id, "source_id": page.source_id, "slug": page.slug }));
+                    rows.push(
+                        json!({ "id": page.id, "source_id": page.source_id, "slug": page.slug }),
+                    );
                 }
             }
         }

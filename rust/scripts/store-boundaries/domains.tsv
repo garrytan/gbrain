@@ -54,6 +54,7 @@ page_withdrawals	pages
 pages	pages
 purge_version_bodies	pages
 raw_files	pages
+repair_page_reads	pages
 reason_tombstones	pages
 salience	pages
 schema_detect	pages

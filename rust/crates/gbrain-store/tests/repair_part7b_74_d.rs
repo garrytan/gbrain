@@ -180,11 +180,32 @@ fn the_restore_only_applies_while_the_fact_is_as_the_retirement_left_it() {
     let b = brain("p74d-restore-guards");
     let id = fact(&b, "Alice lives in Paris", 1);
     // Not retired yet: expired_at is null, so no instant matches.
-    assert!(!restore(&b, id, "Alice lives in Paris", Some(1), "2027-01-15T08:00:01.000000Z"));
+    assert!(!restore(
+        &b,
+        id,
+        "Alice lives in Paris",
+        Some(1),
+        "2027-01-15T08:00:01.000000Z"
+    ));
     let at = retire(&b, id);
-    assert!(!restore(&b, id, "Alice lives in Lyon", Some(1), &at), "text differs");
-    assert!(!restore(&b, id, "Alice lives in Paris", Some(1), "2027-01-15T08:00:09.000000Z"), "instant differs");
-    assert!(!restore(&b, 999, "Alice lives in Paris", Some(1), &at), "no such fact");
+    assert!(
+        !restore(&b, id, "Alice lives in Lyon", Some(1), &at),
+        "text differs"
+    );
+    assert!(
+        !restore(
+            &b,
+            id,
+            "Alice lives in Paris",
+            Some(1),
+            "2027-01-15T08:00:09.000000Z"
+        ),
+        "instant differs"
+    );
+    assert!(
+        !restore(&b, 999, "Alice lives in Paris", Some(1), &at),
+        "no such fact"
+    );
     let other: bool = b
         .restore_unwithdrawn_fact(&args::<UnwithdrawnRestoreArgs>(json!({
             "sourceId": "other", "slug": SLUG, "id": id as f64, "retiredAt": at,
@@ -195,7 +216,10 @@ fn the_restore_only_applies_while_the_fact_is_as_the_retirement_left_it() {
     assert!(!other, "another source's id");
     assert!(row(&b, id)["expired_at"].is_string(), "nothing changed");
     assert!(restore(&b, id, "Alice lives in Paris", Some(1), &at));
-    assert!(!restore(&b, id, "Alice lives in Paris", Some(1), &at), "a second restore has no retirement to undo");
+    assert!(
+        !restore(&b, id, "Alice lives in Paris", Some(1), &at),
+        "a second restore has no retirement to undo"
+    );
 }
 
 fn hold(b: &Brain, kind: &str, owner: &str, hold_id: &str) -> u64 {
@@ -253,14 +277,37 @@ fn an_orphaned_hold_is_deleted_only_when_every_part_of_its_key_matches() {
     let b = brain("p74d-hold-delete");
     let id = hold(&b, "fact_fence", "page:gone/a", "h-a");
     assert!(id > 0);
-    assert!(!b.delete_orphaned_fence_hold_row(&key(id, "take_fence", "page:gone/a", "h-a")).unwrap(), "kind differs");
-    assert!(!b.delete_orphaned_fence_hold_row(&key(id, "fact_fence", "page:gone/b", "h-a")).unwrap(), "owner differs");
-    assert!(!b.delete_orphaned_fence_hold_row(&key(id, "fact_fence", "page:gone/a", "h-z")).unwrap(), "hold id differs");
-    assert!(!b.delete_orphaned_fence_hold_row(&key(id + 50, "fact_fence", "page:gone/a", "h-a")).unwrap(), "no such row");
+    assert!(
+        !b.delete_orphaned_fence_hold_row(&key(id, "take_fence", "page:gone/a", "h-a"))
+            .unwrap(),
+        "kind differs"
+    );
+    assert!(
+        !b.delete_orphaned_fence_hold_row(&key(id, "fact_fence", "page:gone/b", "h-a"))
+            .unwrap(),
+        "owner differs"
+    );
+    assert!(
+        !b.delete_orphaned_fence_hold_row(&key(id, "fact_fence", "page:gone/a", "h-z"))
+            .unwrap(),
+        "hold id differs"
+    );
+    assert!(
+        !b.delete_orphaned_fence_hold_row(&key(id + 50, "fact_fence", "page:gone/a", "h-a"))
+            .unwrap(),
+        "no such row"
+    );
     assert_eq!(remaining(&b, "fact_fence"), 1);
-    assert!(b.delete_orphaned_fence_hold_row(&key(id, "fact_fence", "page:gone/a", "h-a")).unwrap());
+    assert!(
+        b.delete_orphaned_fence_hold_row(&key(id, "fact_fence", "page:gone/a", "h-a"))
+            .unwrap()
+    );
     assert_eq!(remaining(&b, "fact_fence"), 0);
-    assert!(!b.delete_orphaned_fence_hold_row(&key(id, "fact_fence", "page:gone/a", "h-a")).unwrap(), "already deleted");
+    assert!(
+        !b.delete_orphaned_fence_hold_row(&key(id, "fact_fence", "page:gone/a", "h-a"))
+            .unwrap(),
+        "already deleted"
+    );
 }
 
 #[test]
@@ -286,14 +333,25 @@ fn a_hold_that_is_no_longer_orphaned_is_kept() {
         (not_page, "fact_fence", "other:x", "h-x"),
     ] {
         assert!(
-            !b.delete_orphaned_fence_hold_row(&key(id, kind, owner, hold_id)).unwrap(),
+            !b.delete_orphaned_fence_hold_row(&key(id, kind, owner, hold_id))
+                .unwrap(),
             "{owner} is not an orphaned hold"
         );
     }
-    assert_eq!(remaining(&b, "fact_fence"), 0, "none of them is listed as an orphan");
+    assert_eq!(
+        remaining(&b, "fact_fence"),
+        0,
+        "none of them is listed as an orphan"
+    );
     // A take hold ignores facts, so it is deleted although the slug has a live fact.
-    assert!(b.delete_orphaned_fence_hold_row(&key(take, "take_fence", "page:live/f", "h-t")).unwrap());
+    assert!(
+        b.delete_orphaned_fence_hold_row(&key(take, "take_fence", "page:live/f", "h-t"))
+            .unwrap()
+    );
     // The fact's expiry makes the fact hold an orphan, and it is then deleted.
     b.expire_fact(&args(json!({ "id": 1 }))).unwrap();
-    assert!(b.delete_orphaned_fence_hold_row(&key(with_fact, "fact_fence", "page:live/f", "h-f")).unwrap());
+    assert!(
+        b.delete_orphaned_fence_hold_row(&key(with_fact, "fact_fence", "page:live/f", "h-f"))
+            .unwrap()
+    );
 }

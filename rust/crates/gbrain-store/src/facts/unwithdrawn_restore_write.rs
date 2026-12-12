@@ -59,12 +59,15 @@ impl Store {
             ],
         )?;
         let p = &a.preimage;
-        let id = u64::try_from(bigint(OP, "id", a.id)?).ok().filter(|id| *id >= 1);
+        let id = u64::try_from(bigint(OP, "id", a.id)?)
+            .ok()
+            .filter(|id| *id >= 1);
         let wanted_row = p
             .row_num
             .map(|n| {
-                i32::try_from(bigint(OP, "row_num", n)?)
-                    .map_err(|_| StoreError::invalid(format!("{OP}: row_num is out of the integer range")))
+                i32::try_from(bigint(OP, "row_num", n)?).map_err(|_| {
+                    StoreError::invalid(format!("{OP}: row_num is out of the integer range"))
+                })
             })
             .transpose()?;
         let expired_at = instant("expired_at", &p.expired_at)?;
@@ -73,8 +76,9 @@ impl Store {
         let superseded_by = p
             .superseded_by
             .map(|n| {
-                u64::try_from(bigint(OP, "superseded_by", n)?)
-                    .map_err(|_| StoreError::invalid(format!("{OP}: superseded_by is not a fact id")))
+                u64::try_from(bigint(OP, "superseded_by", n)?).map_err(|_| {
+                    StoreError::invalid(format!("{OP}: superseded_by is not a fact id"))
+                })
             })
             .transpose()?;
         let consolidated_into = p
@@ -100,7 +104,13 @@ impl Store {
             let others: Vec<FactRecord> = page_rows(&*tx, &a.source_id, &a.slug)?;
             let row_num = match wanted_row {
                 None => None,
-                Some(n) if !others.iter().any(|o| o.id != old.id && o.row_num == Some(n)) => Some(n),
+                Some(n)
+                    if !others
+                        .iter()
+                        .any(|o| o.id != old.id && o.row_num == Some(n)) =>
+                {
+                    Some(n)
+                }
                 Some(_) => Some(
                     others
                         .iter()
