@@ -540,7 +540,6 @@ export async function runConnectorSync(
      * listed history).
      */
     function recordFailure(stub: ConversationStub, code: string | null): number {
-      delete synced[stub.id];
       if (repair) {
         const counts = repair.failedInRepair ??= {};
         counts[stub.id] = (failed[stub.id]?.updatedAt === (stub.updatedAt ?? '') ? counts[stub.id] ?? 0 : 0) + 1;
