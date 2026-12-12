@@ -1,5 +1,4 @@
 import type { OperationMeta, ParamDef } from '../core/ops/contract.ts';
-import { renderToolDescription, type CallableToolPredicate } from '../core/operations-descriptions.ts';
 
 export interface McpToolDef {
   name: string;
@@ -127,19 +126,13 @@ export function toolAnnotations(op: OperationMeta): McpToolDef['annotations'] | 
  * the schema with `additionalProperties: false`, keeping client-side
  * validation aligned with the server's reject posture.
  */
-export function buildVisibleToolDefs(visible: OperationMeta[], listed: OperationMeta[], opts?: { strictParams?: boolean }): McpToolDef[] {
-  const callable = new Set(visible.map(o => o.name));
-  return buildToolDefs(listed, { ...opts, isCallable: n => callable.has(n) });
-}
-
-export function buildToolDefs(ops: OperationMeta[], opts?: { strictParams?: boolean; isCallable?: CallableToolPredicate }): McpToolDef[] {
+export function buildToolDefs(ops: OperationMeta[], opts?: { strictParams?: boolean }): McpToolDef[] {
   const strict = opts?.strictParams === true;
-  const isCallable = opts?.isCallable;
   return ops.map(op => {
     const annotations = toolAnnotations(op);
     return {
       name: op.name,
-      description: renderToolDescription(op.name, op.description, isCallable),
+      description: op.description,
       inputSchema: {
         type: 'object' as const,
         properties: {

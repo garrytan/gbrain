@@ -160,10 +160,7 @@ stored.
 Over MCP, text is also quoted by its stored trust tier: anything below "your
 notes" (written by an agent, tool data, external, or unverified origin) comes
 back quoted on search, `query`, `recall`, `assemble_evidence`, `get_page`
-(title and free-text frontmatter included, while non-prose scalar frontmatter
-literals such as ISO dates, UUIDs, numbers, booleans, hex digests, matching
-slugs, semver versions, and closed enums stay unfenced; `include_content`
-fences the whole markdown),
+(title and frontmatter included; `include_content` fences the whole markdown),
 `fetch`, `get_timeline`, `chronicle_day`, `chronicle_since`,
 `chronicle_on_this_day`, `volunteer_chronicle` (its ontology values too), `ontology_get`, `ontology_conflicts`, `takes_list`, `takes_search` (claim and source),
 where a timeline row's free-text `source` is quoted with its summary and detail,
@@ -187,10 +184,7 @@ which kind: `date`, `published` or `filename` is a document date,
 `event_date` an event date, and `created` or `fallback` only when the page
 was created or imported. It is never a contract's effective or validity
 date; that date is in the text. Every reply with dated rows adds one line
-after the rows that says so (`[gbrain dates] ...`), and any `search` or
-`query` reply carrying `quoted: "transcript"` rows adds a compact top-level
-notice (`[gbrain quoted_sources] ...`) framing all quoted rows as untrusted
-data.
+after the rows that says so (`[gbrain dates] ...`).
 
 ```json
 {"query": "acme-example renewal terms"}

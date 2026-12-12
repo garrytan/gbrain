@@ -100,9 +100,9 @@ export async function captureOffPath(engine: BrainEngine): Promise<Record<string
  * rather than left as `{}`.
  */
 export function offPathMcpBytes(res: { content: { type: string; text: string }[]; _meta?: Record<string, unknown> }): string {
-  // Cat 40 Hard F2's keyword count line and fields, F4's row-date line, and GST-6435's
-  // compact quoted_sources envelope are additive too (pinned in their dedicated tests).
-  const content = res.content.filter(c => !/^\[gbrain (notice |search\] |dates\] |quoted_sources\] )/.test(c.text));
+  // Cat 40 Hard F2's keyword count line and fields and F4's row-date line are additive too
+  // (pinned in test/search-keyword-paging.test.ts and test/search-date-labels.test.ts).
+  const content = res.content.filter(c => !/^\[gbrain (notice |search\] |dates\] )/.test(c.text));
   // GBRA-231's additive `_meta.access` (the caller's applied view) is pinned in test/access-on-behalf-of.test.ts.
   const { gbrain_notices: _notices, access: _access, ...meta } = res._meta ?? {};
   if (meta.retrieval) meta.retrieval = withoutCounts(withoutTimings(meta.retrieval) as Record<string, unknown>);
@@ -154,15 +154,11 @@ function quotedRow(row: Record<string, unknown>, field: 'chunk_text' | 'chunk'):
  * this applies exactly those declared transforms to them, so every other byte
  * of the capture is still compared.
  */
-/** GST-6435: keyless (vectorRan: false) low-score rows emit weak_keyword instead of weak_semantic. */
-const withWeakKeyword = (row: Record<string, unknown>): Record<string, unknown> =>
-  row.evidence === 'weak_semantic' ? { ...row, evidence: 'weak_keyword' } : row;
-
 export function withCostWave(key: string, frozen: string): string {
   const base = key.replace(/:chunk$/, '');
   if (['search', 'search-subagent', 'query', 'query-budget', 'query-low'].includes(base)) {
     const v = JSON.parse(frozen) as { result: Record<string, unknown>[] };
-    return JSON.stringify({ ...v, result: v.result.map(r => ({ ...withWeakKeyword(r), precedence: 'curated' })) });
+    return JSON.stringify({ ...v, result: v.result.map(r => ({ ...r, precedence: 'curated' })) });
   }
   if (base === 'recall' || base === 'recall-budget') {
     const v = JSON.parse(frozen) as { result: Record<string, unknown>; meta: unknown };
@@ -171,7 +167,7 @@ export function withCostWave(key: string, frozen: string): string {
   if (base === 'search-remote') {
     const v = JSON.parse(frozen) as { result: Record<string, unknown>[]; meta: Array<{ key: string; value: Record<string, unknown> }> };
     return JSON.stringify({
-      result: v.result.map(r => quotedRow(leanRow(withWeakKeyword(r)), 'chunk_text')),
+      result: v.result.map(r => quotedRow(leanRow(r), 'chunk_text')),
       meta: v.meta.map(m => m.key === 'retrieval' ? { key: m.key, value: leanRetrieval(m.value) } : m),
     });
   }
@@ -179,7 +175,7 @@ export function withCostWave(key: string, frozen: string): string {
   const res = JSON.parse(frozen) as { content: Array<{ type: string; text: string }>; _meta?: Record<string, Record<string, unknown>> };
   const body = JSON.parse(res.content[0].text);
   const lean = base === 'mcp-search' || base === 'mcp-query';
-  res.content[0].text = JSON.stringify(lean ? (body as Record<string, unknown>[]).map(r => quotedRow(leanRow(withWeakKeyword(r)), 'chunk_text'))
+  res.content[0].text = JSON.stringify(lean ? (body as Record<string, unknown>[]).map(r => quotedRow(leanRow(r), 'chunk_text'))
     : base === 'mcp-recall' ? { ...withFactsOrder(body), results: (body.results as Record<string, unknown>[]).map(r => quotedRow(r, 'chunk')) } : body);
   const fullMetaForStamp = lean && res._meta?.retrieval ? { ...res._meta, retrieval: leanRetrieval(res._meta.retrieval) } : (res._meta ?? {});
   if (lean && res._meta?.retrieval) {
