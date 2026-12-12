@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { primaryFenced } from '../src/core/engine-swap/fence.ts';
-import { readSwapRecord, writeSwapRecord } from '../src/commands/engine-swap-world/record.ts';
+import { readSwapRecord, REAL_FS, writeSwapRecord } from '../src/commands/engine-swap-world/record.ts';
 import { readGraduationRow, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import {
@@ -43,6 +43,20 @@ if (URL_) {
 
 const inHome = <T>(w: FailbackWorld, fn: () => Promise<T>): Promise<T> => withEnv({ GBRAIN_HOME: w.home }, fn);
 const configEngine = (w: FailbackWorld): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
+
+/** The Rust stand-in with a seam on its page-ref listing, the first read of every full comparison. */
+interface RefsHook { calls: number; onRefs: ((call: number) => Promise<void>) | null }
+function tapped(rust: BrainEngine, hook: RefsHook): BrainEngine {
+  return new Proxy(rust, { get(target, prop) {
+    if (prop === 'listAllPageRefs') {
+      return async (...args: unknown[]) => { hook.calls++; await hook.onRefs?.(hook.calls); return (target.listAllPageRefs as (...a: unknown[]) => unknown)(...args); };
+    }
+    const value = Reflect.get(target, prop, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+}
+const refsHook = (): RefsHook => ({ calls: 0, onRefs: null });
+const armed = (hook: RefsHook, onRefs: (call: number) => Promise<void>): void => { hook.calls = 0; hook.onRefs = onRefs; };
 
 async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
   const error = await p.then(() => null, (e: unknown) => e);
@@ -153,6 +167,91 @@ for (const arm of arms) {
       expect([alice.nested.constructor, alice.nested.toString]).toEqual(['c', 't']);
       expect(Object.hasOwn(byKey.get('companies/widget-co/sole-feed'), '__proto__')).toBe(true);
       expect((byKey.get('companies/widget-co/sole-feed') as Record<string, unknown>)['__proto__']).toBe('example');
+    }, 180_000);
+
+    // MIG-07: the copy writes the diff the plan approved; a write that lands on Rust after the approval never replays.
+    const windowFact = refsHook();
+    scenario('a fact added on Rust after the plan was approved is not replayed', ({ rust }) => ({ rust: tapped(rust, windowFact) }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      // The 2nd full comparison after approval is the one a reread-before-copy would copy from.
+      armed(windowFact, async call => {
+        if (call === 2) await w.rust.insertFact({ fact: 'Added in the window', entity_slug: 'companies/acme-example', source: 'test' }, { source_id: 'default' });
+      });
+      await expectRefused(inHome(w, () => runFailback(w.deps, plan.plan_hash)), 'failback_mismatch');
+      const facts = await w.primary.listFactsKeyset('default', null, { activeOnly: false });
+      expect(facts.map(f => f.fact)).not.toContain('Added in the window');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    }, 180_000);
+
+    const windowPage = refsHook();
+    scenario('a page changed on Rust after the plan was approved is not replayed', ({ rust }) => ({ rust: tapped(rust, windowPage) }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      armed(windowPage, async call => {
+        if (call === 2) await w.rust.putPage('companies/widget-co', { type: 'note', title: 'companies/widget-co', compiled_truth: 'Changed in the window.', timeline: '', frontmatter: { tags: [] } });
+      });
+      await expectRefused(inHome(w, () => runFailback(w.deps, plan.plan_hash)), 'failback_mismatch');
+      expect((await w.primary.getPage('companies/widget-co'))!.compiled_truth).toBe('A company.');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    }, 180_000);
+
+    // MIG-08: a stop after the route was restored leaves a state the run itself can resume.
+    const finalRead = refsHook();
+    scenario('a final comparison that throws after the route was restored resumes to succeeded', ({ rust }) => ({ rust: tapped(rust, finalRead) }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      armed(finalRead, async () => { if (configEngine(w) === arm.previous.engine) throw new Error('final read failed'); });
+      const stopped = await inHome(w, () => runFailback(w.deps, plan.plan_hash)).then(() => null, (e: unknown) => e);
+      expect((stopped as Error).message).toBe('final read failed');
+      // The old engine is configured and still fenced: the state the run must be able to resume from.
+      expect(configEngine(w)).toBe(arm.previous.engine);
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      expect(readSwapRecord(w.deps.recordPath)!.failback!.state).not.toBe('succeeded');
+      finalRead.onRefs = null;
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      expect(configEngine(w)).toBe(arm.previous.engine);
+      expect(await primaryFenced(w.primary, RUN)).toBe(false);
+      expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+    }, 180_000);
+
+    const journal = { failSwitched: false };
+    scenario('a journal write that fails after the route was restored resumes to succeeded', () => ({
+      fs: { ...REAL_FS, write: (fd: number, data: string | Uint8Array) => {
+        if (journal.failSwitched && String(data).includes('"state": "switched"')) throw new Error('disk full');
+        REAL_FS.write(fd, data);
+      } },
+    }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      journal.failSwitched = true;
+      const stopped = await inHome(w, () => runFailback(w.deps, plan.plan_hash)).then(() => null, (e: unknown) => e);
+      expect((stopped as Error).message).toBe('disk full');
+      expect(configEngine(w)).toBe(arm.previous.engine);
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      journal.failSwitched = false;
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      expect(await primaryFenced(w.primary, RUN)).toBe(false);
+      expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+    }, 180_000);
+
+    scenario('a run stopped before the route was restored resumes and reverifies before it releases the fence', ({ rust }) => ({ rust: tapped(rust, finalRead) }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      armed(finalRead, async () => { if (configEngine(w) === arm.previous.engine) throw new Error('final read failed'); });
+      await inHome(w, () => runFailback(w.deps, plan.plan_hash)).then(() => null, () => null);
+      // A write that reached Rust while the old route was configured: the resume must refuse it, not release the fence.
+      finalRead.onRefs = null;
+      await w.rust.setConfig('example.setting', 'written-after-restore');
+      await expectRefused(inHome(w, () => runFailback(w.deps, plan.plan_hash)), 'failback_mismatch');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      expect(configEngine(w)).toBe('rust');
     }, 180_000);
 
     scenario('verification fails when a changed page is not copied back, and authority stays on Rust', ({ rust }) => ({

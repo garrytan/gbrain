@@ -9,8 +9,11 @@
  *                          the swap run's graduation transaction (failback-copy.ts);
  *   copied   -> verified   the two engines are read again and must agree on every read call; the reverse fingerprint
  *                          probe must find no fact whose fingerprint differs on the primary;
- *   verified -> switched   no other writer, then the config names the old engine again (and its saved database_url);
- *                          a last read of both engines must still agree, or the config goes back to the Rust engine;
+ *   verified -> switching  no other writer; the intent to restore the old route is recorded before the config is touched;
+ *   switching -> switched  the config names the old engine again (and its saved database_url); a last read of both
+ *                          engines must still agree, or the config goes back to the Rust engine. A stop anywhere in
+ *                          `switching` resumes here: the route is restored again (idempotent) and both engines are
+ *                          reread before the fence is released;
  *   switched -> succeeded  the fence is dropped and the graduation row closed in one transaction, and a fresh process
  *                          resolves the route to the old engine.
  *
@@ -107,8 +110,10 @@ async function checkedRecord(deps: FailbackDeps): Promise<SwapRecord> {
     throw unavailable(record ? `the swap run ${record.run_id} is at ${record.state}, not succeeded.` : 'no swap run of this brain is recorded.');
   }
   const switched = record.failback?.state === 'switched';
+  // `switching` is a stop around the route restore: the config names either engine, and the fence is still held.
+  const routing = switched || record.failback?.state === 'switching';
   const engine = String(loadConfigFileOnly()?.engine ?? '');
-  if (!switched && engine !== 'rust') throw unavailable(`the config names the ${engine || 'unknown'} engine, not rust.`);
+  if (!routing && engine !== 'rust') throw unavailable(`the config names the ${engine || 'unknown'} engine, not rust.`);
   const row = await readGraduationRow(deps.primary);
   // After the switch a stop can land after the fence was dropped: the row then already records rolled_back.
   if (!row || row.role !== 'source' || row.run_id !== record.run_id || !(row.state === 'cutover' || (switched && row.state === 'rolled_back'))) {
@@ -215,56 +220,78 @@ function probeOk(p: RouteProbe, previous: { engine: string; database_path: strin
   return !previous.database_path || (p.database_path !== null && resolve(p.database_path) === resolve(previous.database_path));
 }
 
-/** Runs failback for the plan whose hash is `expect`; returns the record at `succeeded`. Resumes a run stopped after the switch. */
+/**
+ * planned -> copied -> verified: the plan check, the copy of the approved diff and its verification. The diff is read
+ * once, validated by `planOf` and hashed; that same image is what is copied, so a write that reaches either engine after
+ * the approval is never replayed unvalidated. The verification read after the copy then shows it as a mismatch.
+ */
+async function copyAndVerify(deps: FailbackDeps, record: SwapRecord, expect: string, previous: { engine: string }): Promise<void> {
+  const writer = await writerRefusal(deps);
+  if (writer) throw writer;
+  const route = deps.routeCheck?.();
+  if (route) throw route;
+  const diff = await readDiff(deps);
+  const plan = planOf(record, diff, await failbackLosses(deps.primary));
+  if (plan.plan_hash !== expect) {
+    throw opError('preview_changed', `The failback plan changed: its hash is ${plan.plan_hash}, not ${expect}. Nothing was written.`,
+      'Read the failback plan again and confirm the new hash.', { docs: 'docs/guides/engine-swap.md#failback',
+        fix: { argv: ['gbrain', 'engine', 'swap', '--to', previous.engine, '--plan', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the current failback plan and its hash.' } });
+  }
+  const at = (deps.now?.() ?? new Date()).toISOString();
+  record.failback = { state: 'planned', plan_hash: plan.plan_hash, target: previous.engine, started_at: at, updated_at: at, error: null };
+  save(record, deps, 'planned');
+  const copy = await copyBack(deps.primary, record.run_id, diff, deps.progress);
+  record.failback.copy = { ...copy, at: (deps.now?.() ?? new Date()).toISOString() };
+  save(record, deps, 'copied');
+  await deps.beforeVerify?.();
+  const left = mismatchesOf(await readDiff(deps));
+  record.failback.verify = { ok: left.length === 0, mismatches: left.length, fingerprint: 'not_run', at: (deps.now?.() ?? new Date()).toISOString() };
+  if (left.length) {
+    fail(record, deps, 'failback_mismatch', 'failback_mismatch');
+    throw swapRefusal('failback_mismatch', `${describe(left)} after the copy.`,
+      'The Rust engine keeps authority and the old primary stays fenced. A write on Rust during the copy is the usual cause: stop it and run failback again.');
+  }
+  try {
+    record.failback.verify.fingerprint = await reverseFingerprints(deps.primary);
+  } catch (error) {
+    fail(record, deps, (error as OperationError).reason ?? 'fingerprint_failed', ((error as OperationError).reason ?? 'verification_incomplete') as SwapRefusalReason);
+    throw error;
+  }
+  save(record, deps, 'verified');
+}
+
+/**
+ * verified -> switching -> switched. The intent is journaled before the config changes, so a stop after the route was
+ * restored (a kill, a failed final read, a failed journal write) leaves `switching`, which a rerun resumes: it restores
+ * the route again (idempotent) and rereads both engines before the fence is released, undoing the switch on a mismatch.
+ */
+async function switchRoute(deps: FailbackDeps, record: SwapRecord, resuming: boolean, saved: { runDir: string; runId: string }): Promise<void> {
+  const previous = record.switch!.previous;
+  const late = await writerRefusal(deps);
+  if (late) { fail(record, deps, 'brain_in_use', 'brain_in_use'); throw late; }
+  if (!resuming) save(record, deps, 'switching');
+  restoreAuthority(previous, saved);
+  // Nothing new routes to the Rust engine now; a write that reached it in between shows here, and the switch is undone.
+  const last = mismatchesOf(await readDiff(deps));
+  if (last.length) {
+    switchAuthority(record.rust_store, saved);
+    record.failback!.state = 'copied';
+    fail(record, deps, 'failback_mismatch', 'failback_mismatch');
+    throw swapRefusal('failback_mismatch', `${describe(last)} after the switch; the switch was undone.`,
+      'A writer reached the Rust engine during failback. The Rust engine keeps authority; stop that writer and run failback again.');
+  }
+  save(record, deps, 'switched');
+}
+
+/** Runs failback for the plan whose hash is `expect`; returns the record at `succeeded`. Resumes a run stopped at or after the route restore. */
 export async function runFailback(deps: FailbackDeps, expect: string): Promise<SwapRecord> {
   const record = await checkedRecord(deps);
   const previous = record.switch!.previous;
   const saved = { runDir: deps.runDir, runId: record.run_id };
-  if (record.failback?.state !== 'switched') {
-    const writer = await writerRefusal(deps);
-    if (writer) throw writer;
-    const route = deps.routeCheck?.();
-    if (route) throw route;
-    const plan = planOf(record, await readDiff(deps), await failbackLosses(deps.primary));
-    if (plan.plan_hash !== expect) {
-      throw opError('preview_changed', `The failback plan changed: its hash is ${plan.plan_hash}, not ${expect}. Nothing was written.`,
-        'Read the failback plan again and confirm the new hash.', { docs: 'docs/guides/engine-swap.md#failback',
-          fix: { argv: ['gbrain', 'engine', 'swap', '--to', previous.engine, '--plan', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the current failback plan and its hash.' } });
-    }
-    const at = (deps.now?.() ?? new Date()).toISOString();
-    record.failback = { state: 'planned', plan_hash: plan.plan_hash, target: previous.engine, started_at: at, updated_at: at, error: null };
-    save(record, deps, 'planned');
-    const copy = await copyBack(deps.primary, record.run_id, await readDiff(deps), deps.progress);
-    record.failback.copy = { ...copy, at: (deps.now?.() ?? new Date()).toISOString() };
-    save(record, deps, 'copied');
-    await deps.beforeVerify?.();
-    const left = mismatchesOf(await readDiff(deps));
-    record.failback.verify = { ok: left.length === 0, mismatches: left.length, fingerprint: 'not_run', at: (deps.now?.() ?? new Date()).toISOString() };
-    if (left.length) {
-      fail(record, deps, 'failback_mismatch', 'failback_mismatch');
-      throw swapRefusal('failback_mismatch', `${describe(left)} after the copy.`,
-        'The Rust engine keeps authority and the old primary stays fenced. A write on Rust during the copy is the usual cause: stop it and run failback again.');
-    }
-    try {
-      record.failback.verify.fingerprint = await reverseFingerprints(deps.primary);
-    } catch (error) {
-      fail(record, deps, (error as OperationError).reason ?? 'fingerprint_failed', ((error as OperationError).reason ?? 'verification_incomplete') as SwapRefusalReason);
-      throw error;
-    }
-    save(record, deps, 'verified');
-    const late = await writerRefusal(deps);
-    if (late) { fail(record, deps, 'brain_in_use', 'brain_in_use'); throw late; }
-    restoreAuthority(previous, saved);
-    // Nothing new routes to the Rust engine now; a write that reached it in between shows here, and the switch is undone.
-    const last = mismatchesOf(await readDiff(deps));
-    if (last.length) {
-      switchAuthority(record.rust_store, saved);
-      record.failback.state = 'copied';
-      fail(record, deps, 'failback_mismatch', 'failback_mismatch');
-      throw swapRefusal('failback_mismatch', `${describe(last)} after the switch; the switch was undone.`,
-        'A writer reached the Rust engine during failback. The Rust engine keeps authority; stop that writer and run failback again.');
-    }
-    save(record, deps, 'switched');
+  const resumeState = record.failback?.state;
+  if (resumeState !== 'switched') {
+    if (resumeState !== 'switching') await copyAndVerify(deps, record, expect, previous);
+    await switchRoute(deps, record, resumeState === 'switching', saved);
   }
   await withGraduationRun(deps.primary, record.run_id, async tx => {
     await dropGraduationFence(tx);
