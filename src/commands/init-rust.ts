@@ -8,12 +8,12 @@ import { resolveSchemaEmbeddingDim } from '../core/embedding-dim-check.ts';
 import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { recordInitEmbedding } from './init-embedding-plane.ts';
 import { initJsonError, setInitJsonResult } from './init-json.ts';
-import { firstRunBundle, firstRunJson } from './init-first-run.ts';
+import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
 import { runModePicker, type SearchModeChoice } from './init-mode-picker.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import type { SearchMode } from '../core/search/mode.ts';
 import type { McpSurface } from '../mcp/surface.ts';
-import { convertedLocalConfig } from './init-existing-engine.ts';
+import { convertedLocalConfig, refuseExistingRustStore, refuseRustEmbeddingUpgrade } from './init-existing-engine.ts';
 import { INIT_EMBEDDING_HINT, type ResolvedAIOptions } from './init.ts';
 
 /** Explicit opt-in creates a local store only: managed content requires its own Rust capability. */
@@ -22,11 +22,16 @@ export async function initRust(opts: {
   apiKey: string | null; schemaPack: string; skipEmbedCheck: boolean;
   /** `--search-mode` / `--surface`, parsed by init.ts: persisted and reported exactly as the PGLite path does. */
   searchMode?: SearchModeChoice; surface?: McpSurface;
+  /** The command line named an embedding model or width (an in-place upgrade of an existing store is refused). */
+  embeddingRequested?: boolean;
   /** Test seam: the engine constructor (default createEngine). */
   engineFactory?: typeof createEngine;
 }) {
   const database_path = resolve(opts.customPath ?? gbrainPath('brain.rust'));
-  if (existsSync(database_path)) throw new Error('Rust init requires a new store directory; existing stores stay unchanged.');
+  if (existsSync(database_path)) {
+    if (opts.embeddingRequested) refuseRustEmbeddingUpgrade(database_path, opts.jsonOutput);
+    refuseExistingRustStore(database_path, opts.jsonOutput);
+  }
   const ai = opts.aiOpts;
   const pre = !ai.noEmbedding && ai.embedding_model
     ? resolveSchemaEmbeddingDim({ embedding_model: ai.embedding_model, embedding_dimensions: ai.embedding_dimensions }) : null;
@@ -35,6 +40,7 @@ export async function initRust(opts: {
     if (opts.jsonOutput) process.exit(initJsonError({ status: 'error', reason: 'preflight_failed', error: pre.error }, 'config_error', pre.error, INIT_EMBEDDING_HINT));
     process.exit(1);
   }
+  if (ai.noEmbedding) console.log(deferredEmbeddingHint({ engine: 'rust', database_path, embedding_disabled: true }));
   const identity = pre?.ok ? { embedding_model: pre.model, embedding_dimensions: pre.dim } : {};
   configureGateway({ ...identity, expansion_model: ai.expansion_model, chat_model: ai.chat_model, env: { ...process.env } });
   const embedding_check = await runInitEmbedCheck({ resolvedModel: identity.embedding_model, resolvedDim: identity.embedding_dimensions,
