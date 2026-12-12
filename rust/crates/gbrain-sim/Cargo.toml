@@ -8,3 +8,6 @@ rust-version.workspace = true
 description = "Deterministic simulation harness for the gbrain Rust engine: seeded scheduler, fake clock, fault-injecting disk, history checkers. No dependencies."
 
 [dependencies]
+
+[lints]
+workspace = true
