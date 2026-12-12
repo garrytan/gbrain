@@ -2615,6 +2615,13 @@ mod tests {
         let a: Vec<f32> = (0..19).map(|i| i as f32 * 0.5).collect();
         let naive: f64 = a.iter().map(|x| f64::from(*x) * f64::from(*x)).sum();
         assert!((dot(&a, &a) - naive).abs() < 1e-9);
+        // Sums in float32 in index order, as PGLite's pgvector does: 1 + 2^-24 + 2^-24 is 1 in
+        // float32 when added left to right, and 1 + 2^-23 in float64 or in any other order.
+        let tiny = 2f32.powi(-12);
+        let (x, y) = ([1f32, tiny, tiny], [1f32, tiny, tiny]);
+        assert_eq!(dot(&x, &y), 1.0);
+        let (x, y) = ([tiny, tiny, 1f32], [tiny, tiny, 1f32]);
+        assert_eq!(dot(&x, &y), 1.0 + f64::from(2f32.powi(-23)));
         assert_eq!(js_number(101.5), "101.5");
         assert_eq!(js_number(1e-7), "1e-7");
         assert_eq!(js_number(1.5e21), "1.5e+21");
