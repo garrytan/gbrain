@@ -353,9 +353,10 @@ in code and in comments, has a row in `scripts/remote-flag-reads-baseline.tsv`
 `{ ['remote']: r }` key and an assignment target `({ remote } = ctx)`),
 `ctx['remote']`, `.remote` on a parameter or variable typed as an operation
 context (OperationContext, ForwardedOperationContext, an alias or extension of
-one) or on an op `handler`'s first parameter, or `isRemoteCaller(` and
+one, including `interface P extends OperationContext`) or on an op `handler`'s first parameter, or `isRemoteCaller(` and
 `isRemoteCaller` under another name (an import or export alias, a destructured
-or assigned alias, every call of it, and a bare reference such as a callback
+or assigned alias, also one exported as `export const f = isRemoteCaller` or
+`export { f }`, every call of it, and a bare reference such as a callback
 argument), counted per (file, enclosing function or op name). The scan is
 syntactic, with no type checker: `const c = ctx; c.remote`, a callback typed
 only by context (other than `handler`), a non-literal computed key and a
@@ -411,10 +412,12 @@ empty, `TODO` or `GUESS` note, fails. The list only shrinks:
 
 `--prune` only shrinks: it lowers counts and drops rows, and refuses (file
 untouched) when the tree has a read the file does not allow, when the kept rows
-sum above a ceiling, or when the result would still fail. `--write` only
-creates the file where none exists, with every row `OPEN`/`TODO`, which fails
-until each row is classed; on an existing file it refuses and leaves the file
-untouched. There is no flag that raises a ceiling (`--raise-ceiling` is gone);
+sum above a ceiling, when a unit reads the flag in code more often than its row
+allows (count minus comments: a shrink never raises the code allowance), or when
+the result would still fail. `--write` only creates the file where none exists
+(an exclusive create), with every row `OPEN`/`TODO`, which fails until each row
+is classed; on an existing file, or one another process created meanwhile, it
+refuses and leaves the file untouched. There is no flag that raises a ceiling (`--raise-ceiling` is gone);
 any other flag fails. Rules and unit naming: the script's header.
 
 ### Engine-sql dynamic SQL

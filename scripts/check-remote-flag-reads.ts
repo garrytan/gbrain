@@ -26,7 +26,9 @@
  *   - a `remote` compared from the other side (`false === c.remote`, `true !== remote`;
  *     regex `[!=]==\s*(?:[\w$]+\??\.)*remote\b`, not followed by `.`, `(` or `[`, so
  *     `s !== remote.sha` on a git remote object is not a read);
- *   - `isRemoteCaller(` (its calls and its definition);
+ *   - `isRemoteCaller(` (its calls and its definition), and a call spelled with
+ *     whitespace, a comment or an optional call before the paren
+ *     (`isRemoteCaller (ctx)`, `isRemoteCaller?.(ctx)`), found with the compiler API;
  *   - a destructured `remote` binding in code (`const { remote } = ctx`,
  *     `({ remote }: OperationContext) =>`, `{ remote: r }`), found with the
  *     TypeScript compiler API.
@@ -37,13 +39,15 @@
  *   - `.remote`, `?.remote` and `['remote']` on a parameter or annotated
  *     variable whose type names an operation context (OperationContext,
  *     ForwardedOperationContext, any `...OpCtx`, an import alias of one, a local
- *     `type`/`interface` built on one, through Readonly/Partial/unions), and on
+ *     `type`/`interface` built on one, including `interface P extends OperationContext`,
+ *     through Readonly/Partial/unions), and on
  *     the first parameter of an operation object's `handler`;
  *   - `isRemoteCaller` under another name: `import { isRemoteCaller as x }`,
  *     `export { isRemoteCaller as y }` (and a re-export of y elsewhere),
  *     `const { isRemoteCaller: q } = ...`, `const f = isRemoteCaller`: the
  *     aliasing site counts one, and so does every call of the alias in that or
- *     an importing file; a bare reference (`guard(member, fn, isRemoteCaller)`)
+ *     an importing file (an alias exported as `export const f = isRemoteCaller` or
+ *     `const f = isRemoteCaller; export { f }` is followed into its importers); a bare reference (`guard(member, fn, isRemoteCaller)`)
  *     counts one too, and so does `isRemoteCaller.call(...)`, `.apply(...)` and
  *     `.bind(...)` (bare or through an alias).
  *   - a context-typed parameter is in scope in the whole function, so a later
@@ -171,13 +175,17 @@
  *                      drop rows with no reads; the ceilings become the new
  *                      sums. It REFUSES (exit 1, file untouched) when the tree
  *                      has a read the file does not allow, when the kept rows
- *                      sum above either ceiling, or when the shrunk file would
- *                      still fail the check.
+ *                      sum above either ceiling, when a unit reads the flag in
+ *                      code more often than its row allows (count minus
+ *                      comments: a shrink never raises the code allowance),
+ *                      or when the shrunk file would still fail the check.
  *   --write            the create path, only where no file exists: every unit
  *                      becomes a row classed OPEN with note TODO, which rule 9
  *                      fails until a person classes each row; rule 8 fails the created file where
  *                      its ceilings or rows rise over the last committed ones.
- *                      Where the file exists it refuses to overwrite it.
+ *                      Where the file exists it refuses to overwrite it, and the
+ *                      write itself is exclusive (a file another process created
+ *                      since the check is refused, never truncated).
  *
  * Seam: GBRAIN_GUARD_ROOT (fixture tree root; baseline read from
  * <root>/scripts/remote-flag-reads-baseline.tsv).
@@ -330,6 +338,9 @@ function contextTypes(sf: ts.SourceFile): Set<string> {
       if (ts.isTypeReferenceNode(n)) {
         const id = ts.isQualifiedName(n.typeName) ? n.typeName.right : n.typeName;
         if (CONTEXT_TYPE.test(id.text) || names.has(id.text)) hit = true;
+      } else if (ts.isExpressionWithTypeArguments(n)) { // an interface's `extends` and a class's `implements`
+        const id = ts.isPropertyAccessExpression(n.expression) ? n.expression.name : n.expression;
+        if (ts.isIdentifier(id) && (CONTEXT_TYPE.test(id.text) || names.has(id.text))) hit = true;
       }
       ts.forEachChild(n, walk);
     };
@@ -382,11 +393,14 @@ function astReads(sf: ts.SourceFile, aliasExports: ReadonlySet<string>): { posit
     } else if (ts.isExportSpecifier(n)) {
       const from = (n.propertyName ?? n.name).text;
       if (from === RC && n.name.text !== RC) { exported.add(n.name.text); out.push((n.propertyName ?? n.name).getStart(sf)); }
-      else if (n.name.text !== from && (aliases.has(from) || aliasExports.has(from))) exported.add(n.name.text);
+      else if (from !== RC && (aliases.has(from) || aliasExports.has(from))) exported.add(n.name.text); // `export { a as b }` and the same-name `export { a }`
     } else if (ts.isBindingElement(n) && n.propertyName && literalKey(n.propertyName) === RC && ts.isIdentifier(n.name) && n.name.text !== RC) {
       aliases.add(n.name.text); out.push(n.propertyName.getStart(sf));
     } else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && ts.isIdentifier(n.initializer) && (n.initializer.text === RC || aliases.has(n.initializer.text))) {
       aliases.add(n.name.text);
+      // `export const f = isRemoteCaller` (also `export let f = ..., g = 1`): importers see it under its own name
+      const list = n.parent;
+      if (ts.isVariableDeclarationList(list) && ts.isVariableStatement(list.parent) && list.parent.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) exported.add(n.name.text);
     }
     if (ts.isParameter(n) && ts.isIdentifier(n.name) && (n.parent as ts.FunctionLikeDeclaration).body && mentions(n.type)) typed.push({ name: n.name.text, scope: n.parent }); // the whole function: a later parameter's default value reads it too
     else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && mentions(n.type)) {
@@ -422,8 +436,7 @@ function astReads(sf: ts.SourceFile, aliasExports: ReadonlySet<string>): { posit
       const id = n.expression;
       if (ts.isIdentifier(id) && (id.text === 'ctx' || id.text === 'opts' || typed.some((t) => t.name === id.text && t.scope.pos <= n.pos && n.end <= t.scope.end))) out.push(n.argumentExpression.getStart(sf) + 1);
     } else if (ts.isIdentifier(n) && (aliases.has(n.text) || n.text === RC) && isValueUse(n)) {
-      const call = (ts.isCallExpression(n.parent) && n.parent.expression === n) || (ts.isPropertyAccessExpression(n.parent) && n.parent.name === n && ts.isCallExpression(n.parent.parent) && n.parent.parent.expression === n.parent);
-      if (!(call && n.text === RC)) out.push(n.getStart(sf)); // the textual scan already counts `isRemoteCaller(`
+      out.push(n.getStart(sf)); // a direct call is counted by the textual scan too, at the same position (positions are a set), so `isRemoteCaller (ctx)` and `isRemoteCaller?.(ctx)` count once
     }
     ts.forEachChild(n, visit);
   };
@@ -932,6 +945,11 @@ export function shrunkBaseline(root: string, existing: string): string {
     const count = Math.min(row.count, hit?.count ?? 0);
     // A live row's comments column is the exact count of its reads that sit in comments (count minus the code reads), so a slot that went from code to a comment cannot go back to code; a COMMENT row keeps its column.
     const comments = row.cls === 'COMMENT' || !hit ? Math.min(row.comments, hit ? hit.lines.length - hit.codeLines.length : 0) : count - Math.min(count, hit.codeLines.length);
+    // A shrink never raises the executable-read allowance (count minus comments): a unit that reads the flag in code more often than its row allows is a violation to fix, not one to re-count into a smaller comment column.
+    const allowance = row.count - row.comments;
+    if (hit && count - comments > allowance) {
+      throw new Error(`refusing to write: ${row.path} ${row.unit} reads ctx.remote in code ${hit.codeLines.length} time(s), the row allows ${allowance} (count ${row.count}, ${row.comments} of them in comments). --prune never raises the code allowance; restore the comment or convert the new code read to appliesHiddenCitationPolicy(ctx) instead.`);
+    }
     if (count > 0) kept.push({ path: row.path, unit: row.unit, count, cls: row.cls, note: row.note, comments });
   }
   const total = kept.reduce((s, r) => s + r.count, 0);
@@ -976,7 +994,13 @@ if (import.meta.main) {
       }
       const written = text === null ? createdBaseline(ROOT) : shrunkBaseline(ROOT, text);
       mkdirSync(dirname(baselinePath), { recursive: true });
-      writeFileSync(baselinePath, written);
+      // The create path is exclusive ('wx'): a baseline another process created since the existence check above (and may already have classed) is refused, never truncated.
+      try {
+        writeFileSync(baselinePath, written, text === null ? { flag: 'wx' } : undefined);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`refusing to overwrite ${BASELINE_REL}: it was created while this ran; --write only creates the allowlist where none exists. Shrink an existing one with --prune.`);
+        throw e;
+      }
     } catch (e) {
       console.error(`check-remote-flag-reads: ${(e as Error).message}`);
       process.exit(1);
