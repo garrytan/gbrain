@@ -25,10 +25,12 @@ import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { runImport } from '../../src/commands/import.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { TIMELINE_COLUMN_ORDER } from '../../src/core/timeline-columns.ts';
 
 const { parityTest } = parityArms(testBackends());
 const SLUG = 'companies/acme-example';
 const roots: string[] = [];
+const COLUMNS_SQL = `SELECT column_name FROM information_schema.columns WHERE table_name = 'timeline_entries' ORDER BY ordinal_position`;
 afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
 
 const PAGE = '---\ntype: company\ntitle: Acme Example\n---\n\nAcme makes widgets.\n\n<!-- timeline -->\n\n## Timeline\n\n'
@@ -55,7 +57,11 @@ async function timelineBytes(engine: BrainEngine) {
 
 parityTest('timeline rows stringify to the same bytes: key order and stamp spelling', {
   methods: ['getTimeline'],
-}, async (engine) => timelineBytes(engine));
+}, async (engine) => {
+  // The shared key order is a fresh brain's table layout, column for column (a new column must be placed in it).
+  if (engine.kind !== 'rust') expect((await engine.executeRaw<{ column_name: string }>(COLUMNS_SQL)).map(c => c.column_name)).toEqual([...TIMELINE_COLUMN_ORDER]);
+  return timelineBytes(engine);
+});
 
 parityTest('timeline rows stringify to the same bytes on a brain whose table got event_page_id by an upgrade', {
   methods: ['getTimeline'],
@@ -70,8 +76,7 @@ parityTest('timeline rows stringify to the same bytes on a brain whose table got
       'CREATE INDEX idx_timeline_event_page ON timeline_entries(event_page_id) WHERE event_page_id IS NOT NULL',
       'CREATE UNIQUE INDEX idx_timeline_event_dedup ON timeline_entries(event_page_id, date) WHERE event_page_id IS NOT NULL',
     ]) await engine.executeRaw(sql);
-    const cols = await engine.executeRaw<{ column_name: string }>(
-      `SELECT column_name FROM information_schema.columns WHERE table_name = 'timeline_entries' ORDER BY ordinal_position`);
+    const cols = await engine.executeRaw<{ column_name: string }>(COLUMNS_SQL);
     expect(cols.at(-1)?.column_name).toBe('event_page_id');
   }
   return timelineBytes(engine);
