@@ -18,7 +18,7 @@ export class Part887SqlMembers {
   leaveSharedSkillMember(installationId: string) { return sharedSkillMembers.leaveSharedSkillMember(this._part887Sql, installationId); }
   listSharedMemberMigrationRows(sourceId: string) { return sharedSkillMembers.listSharedMemberMigrationRows(this._part887Sql, sourceId); }
   listSharedSkillCatalogHeads(query: sharedSkillMembers.SharedSkillHeadQuery) { return sharedSkillMembers.listSharedSkillCatalogHeads(this._part887Sql, query); }
-  listSharedSkillFollowSources(allowed: string[] | null, sourceIds: string[] | null) { return sharedSkillMembers.listSharedSkillFollowSources(this._part887Sql, allowed, sourceIds); }
+  listSharedSkillEnrollableSources(allowed: string[] | null, sourceIds: string[] | null) { return sharedSkillMembers.listSharedSkillEnrollableSources(this._part887Sql, allowed, sourceIds); }
   lockSharedSkillBrainId() { return sharedSkillMembers.lockSharedSkillBrainId(this._part887Sql); }
   readSharedSkillDeliveryBatch(token: string, installationId: string, epoch: number) { return sharedSkillMembers.readSharedSkillDeliveryBatch(this._part887Sql, token, installationId, epoch); }
   readSharedSkillMember(by: sharedSkillMembers.SharedSkillMemberLookup) { return sharedSkillMembers.readSharedSkillMember(this._part887Sql, by); }

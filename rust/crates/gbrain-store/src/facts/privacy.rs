@@ -615,7 +615,10 @@ fn member_access_allows_by(
 }
 
 /// [`member_access_allows_by`] with the satisfied folder rules named by the caller.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters mirror the TypeScript function or SQL statement this ports"
+)]
 fn member_access_allows_satisfying(
     read: &dyn KvRead,
     page: &PageRecord,

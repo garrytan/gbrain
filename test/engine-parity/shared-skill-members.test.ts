@@ -178,12 +178,12 @@ describe('engine parity: shared-skill membership', () => {
   });
 
   parityTest('the follow sources are the live sources in both lists, by id; an archived source never binds', {
-    methods: ['listSharedSkillFollowSources', 'readSourceMembership'],
+    methods: ['listSharedSkillEnrollableSources', 'readSourceMembership'],
   }, async (engine, backend) => {
     for (const id of ['gamma', 'alpha', 'beta']) await createSource(engine, backend, id);
     await archiveSource(engine, backend, 'beta');
-    const ids = async (allowed: string[] | null, sourceIds: string[] | null) => (await engine.listSharedSkillFollowSources(allowed, sourceIds)).map(r => r.id);
-    const rows = await engine.listSharedSkillFollowSources(null, null);
+    const ids = async (allowed: string[] | null, sourceIds: string[] | null) => (await engine.listSharedSkillEnrollableSources(allowed, sourceIds)).map(r => r.id);
+    const rows = await engine.listSharedSkillEnrollableSources(null, null);
     const result = {
       all: rows.map(r => r.id),
       incarnations: rows.every(r => UUID.test(r.incarnation)) && rows[0]!.incarnation === (await engine.readSourceMembership('alpha'))!.incarnation,

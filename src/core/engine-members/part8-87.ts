@@ -5,7 +5,7 @@ export interface Part887Members {
   /** The live shared-skill heads of live sources that match the query, in key order, at most `limit` rows. */
   listSharedSkillCatalogHeads(query: SharedSkillMembersSql.SharedSkillHeadQuery): Promise<SharedSkillMembersSql.SharedSkillHeadRow[]>;
   /** The live sources in both id lists (null matches all), by id, at most 65 rows. */
-  listSharedSkillFollowSources(allowed: string[] | null, sourceIds: string[] | null): Promise<Array<{ id: string; incarnation: string }>>;
+  listSharedSkillEnrollableSources(allowed: string[] | null, sourceIds: string[] | null): Promise<Array<{ id: string; incarnation: string }>>;
   /** The persistent brain id locked `FOR UPDATE`, or undefined without the row. */
   lockSharedSkillBrainId(): Promise<string | undefined>;
   /** One shared-skill member locked `FOR UPDATE`, or undefined; by installation id it matches only under its own principal. */

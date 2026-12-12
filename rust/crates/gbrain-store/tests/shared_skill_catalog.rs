@@ -16,7 +16,7 @@ const REVISION: &str = "33333333-3333-4333-8333-333333333333";
 const EPOCH: &str = "44444444-4444-4444-8444-444444444444";
 
 fn incarnation(b: &Brain) -> String {
-    b.list_shared_skill_follow_sources(None, None).unwrap()[0]["incarnation"]
+    b.list_shared_skill_enrollable_sources(None, None).unwrap()[0]["incarnation"]
         .as_str()
         .unwrap()
         .to_string()

@@ -90,7 +90,7 @@ export async function readSharedSkillRevision(exec: SqlExecutor, k: SharedSkillR
 }
 
 /** The sources a member may follow: not archived, in both lists (a null list matches all), by id, at most 65 rows. */
-export async function listSharedSkillFollowSources(exec: SqlExecutor, allowed: string[] | null, sourceIds: string[] | null): Promise<Array<{ id: string; incarnation: string }>> {
+export async function listSharedSkillEnrollableSources(exec: SqlExecutor, allowed: string[] | null, sourceIds: string[] | null): Promise<Array<{ id: string; incarnation: string }>> {
   return exec.executeRaw<{ id: string; incarnation: string }>(`SELECT id,incarnation FROM sources
     WHERE NOT archived AND ($1::text[] IS NULL OR id=ANY($1::text[])) AND ($2::text[] IS NULL OR id=ANY($2::text[])) ORDER BY id LIMIT 65`, [allowed, sourceIds]);
 }

@@ -22,6 +22,7 @@ occ_kv	core
 page_columns	core
 page_index	core
 page_projection	core
+pg_input	core
 redb_kv	core
 relations	core
 snapshot	core

@@ -24,6 +24,7 @@ import { ontologyFactsRepair } from '../src/core/repair/ontology-facts.ts';
 import { timelineCommentsRepair } from '../src/core/repair/timeline-comments.ts';
 import { factsRehomeRepair } from '../src/core/repair/facts-rehome.ts';
 import { replayPurges } from '../src/core/belief/purge-mirror.ts';
+import { PURGE_SWEEP_STORES } from '../src/core/persistence/page-purge.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
 // test-reads-source-ok[structural]: the repair-33 master callers' argument vectors are pinned as source text; the pin fails if a caller stops reaching its typed member with the exact vector.
@@ -256,6 +257,7 @@ test('timeline repair apply locks its scoped page then rewrites the exact typed 
 
 test('facts-rehome repair rechecks the candidate then invokes its typed move', async () => {
   const calls: unknown[] = [];
+  const reads: unknown[] = [];
   const engine = {
     executeRaw: async (sql: string) => {
       if (sql.includes('persistence_brain')) return [{ enabled: false }];
@@ -266,6 +268,8 @@ test('facts-rehome repair rechecks the candidate then invokes its typed move', a
     applyTransactionSettings: async () => {},
     transaction: async (fn: (tx: BrainEngine) => Promise<unknown>) => fn(engine as unknown as BrainEngine),
     readEntityRehomeState: async () => ({ from_live: false, to_live: true, ids: [4, 9] }),
+    // The duplicate drop's loser read, now its typed member; no loser means none of the three rekey writes runs.
+    listRekeyLosers: async (sourceId: string, move: unknown) => { reads.push({ listRekeyLosers: [sourceId, move] }); return []; },
     rehomeEntityFacts: async (row: unknown) => { calls.push(row); return 2; },
   } as unknown as BrainEngine;
   const result = await factsRehomeRepair.apply({ engine } as never, {
@@ -273,22 +277,24 @@ test('facts-rehome repair rechecks the candidate then invokes its typed move', a
   } as never);
   expectOutputBytes(result, '{"applied":true,"outcome":"rehomed","detail":{"from":"old/entity","to":"new/entity","facts":2}}', '7e1483e746562398711d300c657bf9e2776766b8c9ea072d63f052dd5fbb004d');
   expect(calls).toEqual([{ sourceId: 'default', from: 'old/entity', to: 'new/entity' }]);
+  expect(reads).toEqual([{ listRekeyLosers: ['default', { where: 'f.entity_slug = $2 AND f.row_num IS NULL', entity: '$3::text', sms: 'f.source_markdown_slug', params: ['old/entity', 'new/entity'] }] }]);
 });
 
 test('purge replay caller preserves the recorded request and hash in its typed replay write', async () => {
   const calls: unknown[] = [];
+  const reads: unknown[] = [];
+  const read = <T>(name: string, value: T) => async (...args: unknown[]) => { reads.push({ [name]: args }); return value; };
+  // Each answer the master statements gave, now from its typed member: an archive with none of the sweep stores, no
+  // change-reason column and no persistence, derivation or belief-ledger table; one source; no tombstone; no restored page.
   const engine = {
     transaction: async (fn: (tx: BrainEngine) => Promise<unknown>) => fn(engine as unknown as BrainEngine),
-    executeRaw: async (sql: string) => {
-      if (sql.includes("to_regclass('belief_events')")) return [{ present: false }];
-      if (sql.startsWith('SELECT id, incarnation')) return [{ id: 'default', incarnation: '00000000-0000-4000-8000-000000000001' }];
-      if (sql.includes('FROM fact_purges')) return [{ present: false }];
-      if (sql.includes('FROM unnest')) return [];
-      if (sql.includes('information_schema.columns')) return [{ present: false }];
-      if (sql.includes('FROM pages p')) return [];
-      if (sql.includes("to_regclass('derivation_inputs')")) return [{ present: false }];
-      return [];
-    },
+    executeRaw: async () => [],
+    readPurgeReplaySchema: read('readPurgeReplaySchema', { stores: [], changeReason: false, persistenceBrain: false, derivationInputs: false, beliefEvents: false }),
+    listAllSources: read('listAllSources', [{ id: 'default' }]),
+    readSourceIncarnation: read('readSourceIncarnation', { config: {}, incarnation: '00000000-0000-4000-8000-000000000001' }),
+    hasPurgeTombstoneForRequest: read('hasPurgeTombstoneForRequest', false),
+    setWriteSources: read('setWriteSources', undefined),
+    readReplayedPage: read('readReplayedPage', null),
     replayPagePurges: async (row: unknown) => { calls.push(row); },
   } as unknown as BrainEngine;
   const request = '00000000-0000-4000-8000-000000000009';
@@ -300,4 +306,11 @@ test('purge replay caller preserves the recorded request and hash in its typed r
   expect(calls).toEqual([{ source_id: 'default', content_hashes: ['hash-a'], slug: 'notes/replayed', request }]);
   expect(JSON.stringify(calls)).toBe(FIXTURE_REPLAY_PAYLOAD_JSON);
   expect(jsonSha256(calls)).toBe('9d6dfaf93a51337a113befccb05299f61b2c51fe4583dfe661184bb1e4b39c8d');
+  expect(reads.map(r => Object.keys(r as object)[0])).toEqual(['readPurgeReplaySchema', 'listAllSources', 'readSourceIncarnation',
+    'hasPurgeTombstoneForRequest', 'setWriteSources', 'readReplayedPage']);
+  expect(reads[0]).toEqual({ readPurgeReplaySchema: [PURGE_SWEEP_STORES] });
+  expect(reads[2]).toEqual({ readSourceIncarnation: ['default'] });
+  expect(reads[3]).toEqual({ hasPurgeTombstoneForRequest: [request] });
+  expect(reads[4]).toEqual({ setWriteSources: [['default']] });
+  expect((reads[5] as { readReplayedPage: unknown[] }).readReplayedPage[1]).toBe(false);
 });

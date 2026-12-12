@@ -48,6 +48,7 @@ mod page_index;
 mod page_projection;
 mod page_withdrawals;
 pub mod pages;
+pub(crate) mod pg_input;
 pub mod read_shared;
 pub mod redb_kv;
 pub mod retire_hold;
@@ -274,7 +275,6 @@ pub struct Store {
     pub(crate) env: Arc<dyn Env>,
     /// Decoded vectors, kept across reads (`vectors.rs`). It is fed from committed snapshots
     /// only.
-    #[allow(dead_code)] // the vector search family reads it
     pub(crate) vectors: vectors::VectorCache,
     /// The write trust context: the transaction-local trust settings (`write_trust.rs`).
     pub(crate) write_context: write_trust::WriteContextSlot,

@@ -25,6 +25,16 @@ impl Brain {
         })
     }
 
+    /// `readContentReceiptBinding(sourceId)`: the content receipt's joined row, or null.
+    #[napi]
+    pub fn read_content_receipt_binding<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_content_receipt_binding(&source_id))
+    }
+
     /// `isSourceClaimed(sourceId)`.
     #[napi]
     pub fn is_source_claimed<'env>(

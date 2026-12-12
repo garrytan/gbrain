@@ -7,14 +7,15 @@
 //! The ids and the row number arrive as the text the SQL engines bind (the adapter sends a number as JavaScript's
 //! `String(n)`, as postgres.js does), and are read here as the `::bigint` / `::integer` casts read them, in bind order.
 
+use super::remember_reads::require_fact;
 use super::{FactRecord, page_rows, read_fact, write_fact};
 use crate::Store;
 use crate::env::iso;
 use crate::error::{
     INVALID_TEXT_REPRESENTATION, NUMERIC_VALUE_OUT_OF_RANGE, Result, StoreError, VALUE_OUT_OF_RANGE,
 };
-use crate::links::no_nul;
 use crate::persistence::projection_queue::parse_timestamptz;
+use crate::pg_input::no_nul_pg;
 use serde::Deserialize;
 
 /// The fact as the ledger recorded it before the retirement: the columns the restore sets back.
@@ -52,7 +53,7 @@ fn instant(what: &str, text: &Option<String>) -> Result<Option<i64>> {
 /// C-locale white space around an optional sign and a decimal, `0x`, `0o` or `0b` number whose digits single
 /// underscores may separate (not before the first decimal digit, never last). A value past the type's range is out of
 /// range as soon as the digits read so far pass it, before any trailing text is looked at.
-fn pg_int(text: &str, bits: u32, type_name: &str) -> Result<i64> {
+pub(crate) fn pg_int(text: &str, bits: u32, type_name: &str) -> Result<i64> {
     let invalid = || {
         StoreError::new(
             INVALID_TEXT_REPRESENTATION,
@@ -155,14 +156,12 @@ impl Store {
     /// the page, expired rows counted. True when it changed the row.
     pub fn restore_unwithdrawn_fact(&self, a: &UnwithdrawnRestoreArgs) -> Result<bool> {
         const OP: &str = "restoreUnwithdrawnFact";
-        no_nul(
-            OP,
-            &[
-                ("sourceId", a.source_id.as_str()),
-                ("slug", a.slug.as_str()),
-                ("fact", a.preimage.fact.as_str()),
-            ],
-        )?;
+        no_nul_pg(&[
+            a.source_id.as_str(),
+            a.slug.as_str(),
+            a.retired_at.as_str(),
+            a.preimage.fact.as_str(),
+        ])?;
         let p = &a.preimage;
         // Bind order of the SQL statement: expired_at, valid_until, superseded_by, consolidated_at, consolidated_into,
         // slug, row_num (twice), slug, sourceId, id. The first value a cast refuses is the error.
@@ -176,15 +175,6 @@ impl Store {
         let id = int8(&a.id)?
             .and_then(|id| u64::try_from(id).ok())
             .filter(|id| *id >= 1);
-        // The store keeps a superseding id unsigned; a negative one, which no fact can have, is refused by name once
-        // every cast has read its text.
-        let superseded_by = superseded_by
-            .map(|n| {
-                u64::try_from(n).map_err(|_| {
-                    StoreError::invalid(format!("{OP}: superseded_by is not a fact id"))
-                })
-            })
-            .transpose()?;
         let Some(id) = id else {
             return Ok(false);
         };
@@ -229,6 +219,10 @@ impl Store {
                         })?,
                 ),
             };
+            // The foreign key is checked on the row the statement updates, after the row number is worked out: an id
+            // that names no fact (a negative one too) is refused as `facts_superseded_by_fkey` refuses it, and only
+            // for a row that matched. `consolidated_into` has no foreign key, so it takes any id.
+            let superseded_by = superseded_by.map(|by| require_fact(&*tx, by)).transpose()?;
             let mut new = old.clone();
             new.expired_at_us = expired_at;
             new.valid_until_us = valid_until;

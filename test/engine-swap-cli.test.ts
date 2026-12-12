@@ -23,6 +23,7 @@ import { WRITE_BOOKKEEPING_TABLES, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_LOSS, WR
 import { PILOT_WRITES, writeFamily } from '../src/shadow/write-compare.ts';
 import { sampledStatements } from '../src/shadow/write-capture.ts';
 import { WRITE_MAP } from '../src/shadow/write-map.ts';
+import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { tallyOn } from './helpers/shadow-write-compare-scenarios.ts';
 
 let engine: PGLiteEngine;
@@ -222,7 +223,7 @@ describe('engine_swap_refused recovery table', () => {
 });
 
 describe('the swap report names each write type criterion 5 does not compare', () => {
-  const NAMED_LOSS = 'Named loss: only putPage, deletePage, addLink, addLinksBatch, removeLink, refreshPageBody, setEmotionalWeightBatch, removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked and setPageEmbeddingSignature are compared, so these other page and link writes are counted capability_missing and are not compared: pages:deletePages, pages:softDeletePage, pages:softDeletePages, pages:restorePage, pages:purgeDeletedPages, pages:updateSlug, pages:refreshPageOrigin, pages:updatePageContextualRetrievalState, pages:stripStaleFrontmatterKeys, pages:setChunkerVersion, pages:writeTextProjectionSeal, pages:sealImportedPage, pages:revertToVersion, pages:invalidateWithdrawnPages, pages:createSegmentedPageShell, pages:sealSegmentedPage, pages:flipBodyGeneration, links:replaceDerivedLinks, links:replaceDerivedLinksBatch. A write that touches several tables is counted under its first table only, so the side effects of deletePages, purgeDeletedPages and updateSlug (aliases, open loops, owner-only marks, fact withdrawals) land under pages:* keys, and a type\'s line above reads only the writes whose first table it is.';
+  const NAMED_LOSS = 'Named loss: only putPage, deletePage, addLink, addLinksBatch, removeLink, refreshPageBody, setEmotionalWeightBatch, removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked and setPageEmbeddingSignature are compared, so these other page and link writes are counted capability_missing and are not compared: pages:deletePages, pages:softDeletePage, pages:softDeletePages, pages:restorePage, pages:purgeDeletedPages, pages:updateSlug, pages:refreshPageOrigin, pages:updatePageContextualRetrievalState, pages:stripStaleFrontmatterKeys, pages:setChunkerVersion, pages:writeTextProjectionSeal, pages:sealImportedPage, pages:revertToVersion, pages:invalidateWithdrawnPages, pages:createSegmentedPageShell, pages:sealSegmentedPage, pages:flipBodyGeneration, pages:fillProvenAttribution, links:replaceDerivedLinks, links:replaceDerivedLinksBatch. A write that touches several tables is counted under its first table only, so the side effects of deletePages, purgeDeletedPages and updateSlug (aliases, open loops, owner-only marks, fact withdrawals) land under pages:* keys, and a type\'s line above reads only the writes whose first table it is. fillProvenAttribution writes one table per call and is counted under that table, so its page_versions and facts writes land under those keys, as the raw statements it replaced did.';
   const NOT_VERIFIED = 'named, not verified: each count on these lines is a sampled write that was not compared; none counts toward the comparable count or the write bar';
   const TABLE_LOSS = 'Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes, fact_withdrawals and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a typed member that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence); a raw statement that writes no row is not sampled. A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.';
   const sampled = (byFamily: Record<string, unknown>) => ({
@@ -337,7 +338,7 @@ describe('the swap report names each write type criterion 5 does not compare', (
     const fromCode = Object.keys(WRITE_MAP).filter(op => !PILOT_WRITES.has(op)).map(op => writeFamily(op)).filter(f => /^(pages|links):/.test(f));
     // A typed member outside the map whose statements write pages is named the same way (sealImportedPage).
     fromCode.push(writeFamily('sealImportedPage', sampledStatements('sealImportedPage', [])));
-    expect(fromCode.length).toBe(19); // the 25 non-pilot members on master, less the six now compared
+    expect(fromCode.length).toBe(20); // the 25 non-pilot members on master, less the six now compared, plus fillProvenAttribution (the attribution fill, now a typed member)
     const guide = readFileSync(join(import.meta.dir, '..', 'docs', 'guides', 'engine-swap.md'), 'utf8');
     // WRITE_COVERAGE_LOSS is the evaluated string, so the guide holds the same text with no source escape.
     // The guide mentions pages:updateSlug elsewhere (the fact withdrawals key), so read only its named-loss paragraph.
@@ -370,7 +371,8 @@ describe('the swap report names each write type criterion 5 does not compare', (
     // The other line carries these, so the lines name them as sampled and no count is dropped.
     // The side tables and bookkeeping lines carry these.
     const grouped = new Set([...WRITE_SIDE_TABLES, ...WRITE_BOOKKEEPING_TABLES]);
-    const other = new Set(['raw_sql', 'unmapped', 'other', 'config', 'entity_identities', 'raw_data', 'files', 'page_versions', 'synthesis_evidence', 'code_edges_chunk']);
+    // take_horizons: upsertTakeHorizon and deleteTakeHorizon, which replaced the raw horizon writes that master counted under the same key on this line.
+    const other = new Set(['raw_sql', 'unmapped', 'other', 'config', 'entity_identities', 'raw_data', 'files', 'page_versions', 'synthesis_evidence', 'code_edges_chunk', 'take_horizons']);
     const stray = Object.keys(WRITE_MAP).filter(op => !PILOT_WRITES.has(op)).map(op => writeFamily(op))
       .filter(f => !named.has(f) && !grouped.has(f) && !other.has(f) && !/^(pages|links):[A-Za-z]+$/.test(f));
     expect(stray).toEqual([]);
@@ -378,6 +380,38 @@ describe('the swap report names each write type criterion 5 does not compare', (
     expect([...other].filter(f => named.has(f) || grouped.has(f))).toEqual([]);
     expect([...grouped].filter(f => named.has(f))).toEqual([]);
     expect(Object.keys(WRITE_MAP).map(op => writeFamily(op))).not.toContain('fact_withdrawals');
+  });
+
+  // Master's attribution backfill wrote each phase with one raw UPDATE (src/core/repair/attribution-backfill.ts fillBatch at 1cbb948a85;
+  // the proof subquery is shortened here, the sampler reads only the first table a statement writes). Each phase was counted
+  // under its own table. The typed member that replaced it takes the table as its first argument and must count the same way.
+  test('the attribution fill counts each phase on the line the raw backfill counted it on', async () => {
+    const proven = 'SELECT target_id, (array_agg(request_id))[1] AS request_id FROM (SELECT t.id AS target_id FROM x t) proof GROUP BY target_id HAVING count(*) = 1';
+    const masterUpdate = (table: string, cols: [string, string, string]) =>
+      `UPDATE ${table} t SET ${cols[0]} = c.request_id::uuid, ${cols[1]} = c.principal_kind, ${cols[2]} = c.principal_id FROM (${proven}) c WHERE t.id = c.target_id AND t.${cols[0]} IS NULL AND t.${cols[1]} IS NULL RETURNING t.id`;
+    const phases = [
+      ['pages', ['revision_write_request_id', 'revision_principal_kind', 'revision_principal_id'], 2],
+      ['page_versions', ['write_request_id', 'write_principal_kind', 'write_principal_id'], 3],
+      ['facts', ['write_request_id', 'write_principal_kind', 'write_principal_id'], 4],
+    ] as const;
+    const familiesOf = async (calls: Array<[string, unknown[]]>) => {
+      const byFamily: Record<string, number> = {};
+      const sampler = createWriteSampler({ rate: 1, active: () => true, send: (line: string) => { const f = (JSON.parse(line) as { family: string }).family; byFamily[f] = (byFamily[f] ?? 0) + 1; return true; } });
+      for (const [name, args] of calls) await (sampler.wrap(name, async () => [], { engine: {} as never, inTransaction: false, mayWrite: () => true }) as (...a: unknown[]) => Promise<unknown>)(...args);
+      return byFamily;
+    };
+    const master = await familiesOf(phases.flatMap(([table, cols, n]) => Array.from({ length: n }, (): [string, unknown[]] => ['executeRaw', [masterUpdate(table, [...cols]), [['default'], 1, 10]]])));
+    const typed = await familiesOf(phases.flatMap(([table, , n]) => Array.from({ length: n }, (): [string, unknown[]] => ['fillProvenAttribution', [table, ['default'], 1, 10]])));
+    expect(master).toEqual({ 'pages:executeRaw': 2, page_versions: 3, facts: 4 });
+    expect(typed).toEqual({ 'pages:fillProvenAttribution': 2, page_versions: 3, facts: 4 });
+    const lines = async (byFamily: Record<string, number>) => ((await plan(sampled(byFamily), true)) as { criteria: Array<Record<string, unknown>> }).criteria.find(c => c.n === 5)!.lines as string[];
+    const [was, now] = [await lines(master), await lines(typed)];
+    expect(was).toContain('facts: sampled 4 (facts 4)');
+    expect(now).toContain('facts: sampled 4 (facts 4)');
+    expect(was).toContain('other write families sampled: pages:executeRaw 2, page_versions 3');
+    expect(now).toContain('other write families sampled: pages:fillProvenAttribution 2, page_versions 3');
+    // Every line counts the same as master's; only the page phase's key names the member instead of executeRaw.
+    expect(now).toEqual(was.map(l => l.replace('pages:executeRaw', 'pages:fillProvenAttribution')));
   });
 
   // Every sampled write outside the pilot can name its own family (each table it writes, no_row:, unmapped:, pages: and links: per

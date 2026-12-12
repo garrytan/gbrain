@@ -522,12 +522,23 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   const refusing = reached.filter((m) => rustRefusal(m) !== null);
   // A refusal is expected from a member Rust does not serve, or from a served member declining one option or input it
   // does not store (its capability is still the member's own); `requires` adds the capability a case needs.
-  const capabilities = new Set(reached.map((m) => rustMemberCapability(m)).filter((x): x is string => x !== null));
-  if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) capabilities.add(c.opts.requires);
+  const capabilitiesOf = (members: readonly string[]) => {
+    const set = new Set(members.map((m) => rustMemberCapability(m)).filter((x): x is string => x !== null));
+    if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) set.add(c.opts.requires);
+    return set;
+  };
+  const capabilities = capabilitiesOf(reached);
   const refusedBy = (e: unknown) => [...capabilities].some((capability) => isCapabilityRefusal(e, capability as EngineCapability));
   const caught = c.refusals.filter(refusedBy).length;
+  // Only a member the case called can have raised its terminal refusal: a declared member it never reached excuses nothing.
+  const calledCapabilities = capabilitiesOf([...c.calls]);
+  const refusedByCalled = (e: unknown) => [...calledCapabilities].some((capability) => isCapabilityRefusal(e, capability as EngineCapability));
 
   if ('error' in outcome) {
+    if (refusedBy(outcome.error) && !refusedByCalled(outcome.error)) {
+      const uncalled = c.opts.methods.filter((m) => !c.calls.has(m));
+      throw new Error(`[rust] "${c.name}" ends on a typed refusal that names only the capability of declared members it never called (${uncalled.join(', ')})`);
+    }
     // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
     if (!refusedBy(outcome.error)) {
       if (outcome.error instanceof Error) {

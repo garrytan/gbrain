@@ -25,8 +25,8 @@ export const listSharedSkillCatalogHeads: Member<'listSharedSkillCatalogHeads'> 
   return rows.map(row => withDates(row, HEAD_DATES)) as Awaited<ReturnType<BrainEngine['listSharedSkillCatalogHeads']>>;
 };
 
-export const listSharedSkillFollowSources: Member<'listSharedSkillFollowSources'> = async (brain, allowed, sourceIds) =>
-  await call('listSharedSkillFollowSources', () => brain.listSharedSkillFollowSources(allowed, sourceIds)) as Array<{ id: string; incarnation: string }>;
+export const listSharedSkillEnrollableSources: Member<'listSharedSkillEnrollableSources'> = async (brain, allowed, sourceIds) =>
+  await call('listSharedSkillEnrollableSources', () => brain.listSharedSkillEnrollableSources(allowed, sourceIds)) as Array<{ id: string; incarnation: string }>;
 
 /** The brain id; the store runs one write at a time, so there is no row lock to take. */
 export const lockSharedSkillBrainId: Member<'lockSharedSkillBrainId'> = async (brain) => (await readPersistenceBrainId(brain)) ?? undefined;

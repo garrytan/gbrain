@@ -264,7 +264,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'leaveSharedSkillMember': OOS.part8_87,
   'listSharedMemberMigrationRows': OOS.part8_87,
   'listSharedSkillCatalogHeads': OOS.part8_87,
-  'listSharedSkillFollowSources': OOS.part8_87,
+  'listSharedSkillEnrollableSources': OOS.part8_87,
   'lockSharedSkillBrainId': OOS.part8_87,
   'readLocalWriterMemberGrant': OOS.part8_87,
   'readOAuthClientMemberGrant': OOS.part8_87,
