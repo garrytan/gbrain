@@ -39,6 +39,26 @@ export function assertSavepointNotFailed(scope: RustTransactionScope, depth: num
   if (scope.failure && scope.failure.depth >= depth) throw abortedError(scope);
 }
 
+/**
+ * A store a member returned on a transaction (served/store-returning.ts STORE_RETURNING_MEMBERS) sends each method call as
+ * a statement on that transaction, so once the transaction is failed every method call refuses too, the store obtained
+ * before the failure included, as the SQL engines' executors do on the aborted connection (and as the served client's
+ * calls do: each one fetches the store again through the member).
+ */
+export function refusedOnceFailed<T>(scope: RustTransactionScope, store: T): T {
+  if (store === null || typeof store !== 'object') return store;
+  return new Proxy(store as object, {
+    get(target, key, receiver) {
+      const value: unknown = Reflect.get(target, key, receiver);
+      if (typeof value !== 'function') return value;
+      return function (this: unknown, ...args: unknown[]): unknown {
+        if (scope.failure) return Promise.reject(abortedError(scope));
+        return Reflect.apply(value, this === receiver ? target : this, args);
+      };
+    },
+  }) as T;
+}
+
 /** A transaction that ends failed does not commit: the first failed statement's own error ends it, as Postgres reports it. */
 export function throwIfFailedAtEnd(scope: RustTransactionScope): void {
   if (scope.failure) throw scope.failure.error;

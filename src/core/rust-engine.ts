@@ -30,7 +30,7 @@ import { withManagedPersistencePaused as withManagedPersistencePausedOver, type 
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
 import { isAbortedTransaction, mapStoreError, storeErrorCode } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
-import { throwIfFailedAtEnd } from './rust-engine/failed-statement.ts';
+import { refusedOnceFailed, throwIfFailedAtEnd } from './rust-engine/failed-statement.ts';
 import { rollbackFailure } from './rust-engine/rollback-failure.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { withSeededStore } from './rust-engine/seeded-store.ts';
@@ -55,6 +55,7 @@ import { provenUnderMultiuser } from './rust-engine/lock-skip-guarantees.ts';
 import { servedServerOptionsFor } from './rust-engine/served/serve-listen.ts';
 import type { ServedServerOptions } from './rust-engine/served/session.ts';
 import { connectServedEngine, type ServedTarget } from './rust-engine/served/engine.ts';
+import { STORE_RETURNING_MEMBERS } from './rust-engine/served/store-returning.ts';
 import type { CommitLogPage, CommitPosition, EntityFactCommitPosition } from './engine-members/commit-log.ts';
 import * as commitLog from './rust-engine/store-members/commit-log.ts';
 
@@ -1199,6 +1200,9 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
           return this.seeded ? withSeededStore(call) : call();
         });
       });
+      // A store returned on a transaction refuses its method calls once the transaction is failed (failed-statement.ts).
+      const scope = this._txScope;
+      if (scope && STORE_RETURNING_MEMBERS.has(member)) return run().then((store) => refusedOnceFailed(scope, store));
       // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.
       return !this._txScope && (member === 'transaction' || member === 'transactionDirect')
         ? transactionCallNumber.run(++this._transactionsCalled, run) : run();
