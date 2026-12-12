@@ -1125,7 +1125,7 @@ fn the_window_refuses_a_cursor_that_is_not_a_uuid_or_time() {
             .select_projection_window_jobs(&cursor, true)
             .unwrap_err()
             .code,
-        INVALID_ARGUMENT
+        UNMODELED_INPUT
     );
 }
 
@@ -1148,7 +1148,7 @@ fn no_inline_page_is_a_pending_segmented_projection() {
             .list_pending_segmented_projections(&filter)
             .unwrap_err()
             .code,
-        INVALID_ARGUMENT
+        "invalid_datetime_format"
     );
 }
 

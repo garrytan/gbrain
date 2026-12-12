@@ -41,7 +41,6 @@ src/commands/doctor/checks/access-pages-read-by-nobody.ts	execute_raw	5	GBRA-582
 src/commands/doctor/checks/access-reach.ts	execute_raw	6	reads sources, access_member_sources, pages, access_members, access_tokens and oauth_clients for the read-only doctor reach checks (access_shared_source_unread, access_disabled_member_credentials; GST-2994, #9586, open before this ratchet landed); no typed engine method exists yet
 src/commands/doctor/checks/agent-session-facts.ts	execute_raw	1
 src/commands/doctor/checks/atom-body-recheck.ts	execute_raw	4	#10886: counts managed atoms whose source page has a current reused managed-atoms completion (atomsContentHash) before the bounded page_versions re-check
-src/commands/doctor/checks/atom-fence-rows.ts	execute_raw	1
 src/commands/doctor/checks/atom-retirements.ts	execute_raw	2
 src/commands/doctor/checks/attest-read-access.ts	execute_raw	1
 src/commands/doctor/checks/calibration.ts	execute_raw	10
@@ -123,7 +122,6 @@ src/commands/doctor/checks/privacy-label-ignored.ts	execute_raw	2	+1 GST-4709: s
 src/commands/doctor/checks/projection-readiness.ts	execute_raw	1
 src/commands/doctor/checks/provenance-stamp-drift.ts	execute_raw	1
 src/commands/doctor/checks/purge-mirror.ts	execute_raw	1
-src/commands/doctor/checks/purged-page-facts.ts	execute_raw	1
 src/commands/doctor/checks/queue-assets.ts	execute_raw	4	+1 #9966: index_audit moved from the module connection sql template (that row removed) to engine.executeRaw, so it runs on the engine doctor was given
 src/commands/doctor/checks/queue-jobs.ts	execute_raw	2
 src/commands/doctor/checks/routing-federation.ts	execute_raw	7
@@ -149,7 +147,6 @@ src/commands/doctor/checks/transcript-secrets.ts	execute_raw	1
 src/commands/doctor/checks/trust-release-unpreviewed.ts	execute_raw	1
 src/commands/doctor/checks/trust-sources-unclaimed.ts	execute_raw	1
 src/commands/doctor/checks/unbound-source.ts	execute_raw	1
-src/commands/doctor/checks/uncommitted-sync-deletions.ts	execute_raw	1
 src/commands/doctor/checks/unindexed-files.ts	execute_raw	1
 src/commands/doctor/checks/unlinked-facts.ts	execute_raw	6
 src/commands/doctor/checks/unscoped-multi-user-token.ts	execute_raw	2
@@ -175,7 +172,6 @@ src/commands/enrich.ts	execute_raw	2	GST-3815: the reader-scope check on backlin
 src/commands/eval-suspected-contradictions.ts	execute_raw	1
 src/commands/eval-whoknows.ts	execute_raw	1
 src/commands/export.ts	execute_raw	2
-src/commands/extract-conversation-facts.ts	execute_raw	2
 src/commands/extract-explain.ts	execute_raw	1
 src/commands/extract-mentions-explain.ts	execute_raw	6
 src/commands/extract-stale-options.ts	execute_raw	1
@@ -213,7 +209,7 @@ src/commands/migrations/v0_18_0.ts	execute_raw	4
 src/commands/migrations/v0_28_0.ts	execute_raw	1
 src/commands/migrations/v0_29_1.ts	execute_raw	1
 src/commands/migrations/v0_31_0.ts	execute_raw	1
-src/commands/migrations/v0_32_2.ts	execute_raw	3
+src/commands/migrations/v0_32_2.ts	execute_raw	1
 src/commands/onboard.ts	execute_raw	1
 src/commands/orphans.ts	execute_raw	2
 src/commands/pages-status.ts	execute_raw	2
@@ -335,7 +331,6 @@ src/core/belief/ledger.ts	execute_raw	1
 src/core/belief/lifetimes.ts	execute_raw	6
 src/core/belief/page-at-time.ts	execute_raw	8
 src/core/belief/preimages.ts	execute_raw	2
-src/core/belief/purge-mirror.ts	execute_raw	23
 src/core/belief/purge.ts	execute_raw	19
 src/core/belief/retier.ts	execute_raw	3
 src/core/belief/state.ts	execute_raw	4
@@ -389,7 +384,6 @@ src/core/context/volunteer.ts	execute_raw	1
 src/core/contextual-retrieval-service.ts	execute_raw	3
 src/core/conversation-parser/llm-base.ts	execute_raw	2
 src/core/core-memory.ts	execute_raw	2
-src/core/cycle.ts	execute_raw	2
 src/core/cycle/calibration-profile.ts	execute_raw	4	GST-4658: cold-start diagnostics over takes/take_horizons distinguishing unresolved/undated bets from unmapped holder; converts with calibration-profile.ts
 src/core/cycle/chronicle.ts	execute_raw	4
 src/core/cycle/concept-publication.ts	execute_raw	3
@@ -397,7 +391,7 @@ src/core/cycle/concept-redirects.ts	execute_raw	2
 src/core/cycle/derived-write-through.ts	execute_raw	5
 src/core/cycle/dream-breaker.ts	execute_raw	5
 src/core/cycle/dream-provenance.ts	execute_raw	3
-src/core/cycle/dream-write-deferral.ts	execute_raw	4
+src/core/cycle/dream-write-deferral.ts	execute_raw	3
 src/core/cycle/drift.ts	execute_raw	2
 src/core/cycle/edge-contradictions.ts	execute_raw	13
 src/core/cycle/edge-contradictions.ts	sql_template	1
@@ -406,7 +400,6 @@ src/core/cycle/extract-atoms-input.ts	execute_raw	6
 src/core/cycle/extract-atoms-page-state.ts	execute_raw	15	GST-4020: latest-scan read, atom inventory, reused-atom hash move, the locked origin re-read, the discovery read clock and renamed-origin read sit with the module's scan-state SQL until extract_atoms state moves behind engine methods; GST-4061 adds the withdrawn-quote atom read and the withdrawal-since-read check; #10922 adds withdrawn/purged fallback reads against fact_withdrawals/fact_purges, facts and prior page_versions when a withdrawn row was removed before empty rescan
 src/core/cycle/extract-atoms-stamp.ts	execute_raw	1
 src/core/cycle/extract-atoms.ts	execute_raw	6
-src/core/cycle/extract-facts.ts	execute_raw	8
 src/core/cycle/extract-takes.ts	execute_raw	10
 src/core/cycle/grade-takes.ts	execute_raw	4
 src/core/cycle/inline-drain.ts	execute_raw	3
@@ -422,7 +415,7 @@ src/core/cycle/source-window.ts	execute_raw	4
 src/core/cycle/synthesize-completion.ts	execute_raw	5	+1 #11044: managed re-attach batched exact-key lookup moved here from synthesize.ts (synthesize.ts lowered by one)
 src/core/cycle/synthesize-concepts.ts	execute_raw	1
 src/core/cycle/synthesize-generations.ts	execute_raw	1
-src/core/cycle/synthesize-postprocess.ts	execute_raw	3
+src/core/cycle/synthesize-postprocess.ts	execute_raw	1
 src/core/cycle/synthesize-source-routing.ts	execute_raw	1	+1 #8669: the global synthesize rotation lists live sources with a checkout (until sources get a typed engine member)
 src/core/cycle/synthesize-verify-epochs.ts	execute_raw	3
 src/core/cycle/synthesize.ts	execute_raw	5
@@ -432,21 +425,17 @@ src/core/db-lock.ts	execute_raw	2
 src/core/db.ts	driver_call	2
 src/core/db.ts	sql_template	4
 src/core/derived-links.ts	execute_raw	10
-src/core/destructive-guard.ts	execute_raw	16
 src/core/eligibility/activation.ts	execute_raw	1
 src/core/eligibility/explain.ts	execute_raw	3
-src/core/eligibility/generation.ts	execute_raw	1
 src/core/eligibility/scan.ts	execute_raw	7
 src/core/eligibility/stamp.ts	execute_raw	1	came from master #9574 (held private restatements), which landed before this ratchet
 src/core/embed-backfill-stall.ts	execute_raw	1
 src/core/embed-backfill-submit.ts	execute_raw	2
 src/core/embed-consent.ts	execute_raw	2
-src/core/embed-facts.ts	execute_raw	5
 src/core/embed-stale-images.ts	execute_raw	2
 src/core/embed-stale.ts	execute_raw	3
 src/core/embed-takes.ts	execute_raw	1
 src/core/embedding-ann-build.ts	execute_raw	8
-src/core/embedding-dim-check.ts	execute_raw	2
 src/core/embedding-invalidation.ts	execute_raw	8
 src/core/embedding-migration-budget.ts	execute_raw	2
 src/core/embedding-migration-retention.ts	execute_raw	6
@@ -473,60 +462,36 @@ src/core/extract/rollup-writer.ts	execute_raw	3
 src/core/extraction-lag.ts	execute_raw	2
 src/core/extraction-watermark.ts	execute_raw	5
 src/core/facts/absorb-log.ts	execute_raw	1
-src/core/facts/bulk-days.ts	execute_raw	1
-src/core/facts/capture-dedup.ts	execute_raw	4
-src/core/facts/claim-conflicts.ts	execute_raw	3
-src/core/facts/contested-claims.ts	execute_raw	1
-src/core/facts/conversation-entity-hints.ts	execute_raw	1
-src/core/facts/conversation-memo.ts	execute_raw	4
-src/core/facts/conversation-publication.ts	execute_raw	15	#10443: publication narrows the expired copies of a claim it narrows to private, so kept history never shows the claim wider than its replacement (one UPDATE, the conversation facts area converts as a whole)
-src/core/facts/conversation-relink-carry.ts	execute_raw	1
-src/core/facts/conversation-relink.ts	execute_raw	6	GBRA-574 F #9674 (opened before this ratchet): +1 the relink --unbacked read of name-tag rows
+src/core/facts/conversation-publication.ts	execute_raw	1	#10443: publication narrows the expired copies of a claim it narrows to private, so kept history never shows the claim wider than its replacement (one UPDATE, the conversation facts area converts as a whole)
 src/core/facts/cross-entity-duplicate.ts	execute_raw	3	GST-6237 (#11411): non-blocking cross-entity duplicate lookup for remember (exact fingerprint, stored embedding read, cosine candidates); converts behind typed facts engine methods with single-prepare.ts
 src/core/facts/dead-absorb-retry.ts	execute_raw	2
 src/core/facts/derivation-inputs.ts	execute_raw	7	#9653: releaseHiddenMoment, a delete of an already-hidden page ends the automatic purge hold
 src/core/facts/drain.ts	execute_raw	2
-src/core/facts/embedding-identity.ts	execute_raw	2
+src/core/facts/embedding-identity.ts	execute_raw	1
 src/core/facts/embedding-stale-members.ts	execute_raw	3	master's embed --stale --facts statements (PR #11356, commit 17838ef5cb) moved from src/core/embed-facts.ts behind the typed readStaleFactEmbeddingCensus/listStaleFactEmbeddingBatch/installFactEmbeddings members; the Track 2 conversion of the remaining two embed-facts executeRaw sites is 7b's, and the three moved statements keep master's composed positional text verbatim (pinned by test/part7-facts-master-sql-pin.test.ts)
-src/core/facts/facts-home.ts	execute_raw	2
-src/core/facts/fence-fact-append.ts	execute_raw	2
-src/core/facts/fence-write.ts	execute_raw	1
-src/core/facts/file-body-guard.ts	execute_raw	1
 src/core/facts/forget.ts	execute_raw	3
 src/core/facts/fts-index.ts	execute_raw	3
-src/core/facts/held-fact-move.ts	execute_raw	9
-src/core/facts/meta-hook.ts	execute_raw	1
-src/core/facts/ontology-rekey.ts	execute_raw	4
+src/core/facts/held-fact-move.ts	execute_raw	1
 src/core/facts/owner-relink.ts	execute_raw	9	GST-3216 PR 2b: owner fact relink and approved owner-entity moves read/lock/update derived conversation fact rows and supersession graphs across facts/sources; converts behind typed facts engine methods with conversation-relink.ts
-src/core/facts/proposal-review.ts	execute_raw	3
 src/core/facts/proposal-supersede.ts	execute_raw	4
 src/core/facts/purge-overlay.ts	execute_raw	1
 src/core/facts/purge-reasons.ts	execute_raw	5
 src/core/facts/purge-verify.ts	execute_raw	2
 src/core/facts/purge.ts	execute_raw	40	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag
-src/core/facts/reconcile-watermark.ts	execute_raw	2
-src/core/facts/relink-publish.ts	execute_raw	5
-src/core/facts/relink.ts	execute_raw	5
 src/core/facts/retire.ts	execute_raw	1
 src/core/facts/similar-active.ts	execute_raw	2
 src/core/facts/single-prepare.ts	execute_raw	2
-src/core/facts/slot-tagging.ts	execute_raw	1	GBRA-574 #9668: the live person-page read that picks slot-tagging candidates, written before this ratchet landed; moves behind a typed facts engine method with its area
-src/core/facts/subject-infer.ts	execute_raw	1
-src/core/facts/unfenced-facts.ts	execute_raw	7	GST-3490 #10005: the sweep's unfenced read counts unfenceable rows on the server before reading only fenceable ones; moves behind a typed facts engine method with its area
 src/core/facts/withdrawal-discovery.ts	execute_raw	4
-src/core/facts/withdrawal.ts	execute_raw	15
-src/core/facts/write-single.ts	execute_raw	2
+src/core/facts/withdrawal.ts	execute_raw	14
 src/core/facts/writeback-audience.ts	execute_raw	2	reads access_tokens/oauth_clients for audience heuristic (GST-3180) and conditional INSERT ON CONFLICT DO NOTHING for brain.audience auto-stamp (#11372); no typed setConfigIfUnset engine method exists yet
 src/core/facts/writeback-settings.ts	execute_raw	1
 src/core/feedback/store.ts	execute_raw	19
 src/core/fence-repair/attempts.ts	execute_raw	2
 src/core/fence-repair/census-store.ts	execute_raw	9
 src/core/fence-repair/census.ts	execute_raw	6
-src/core/fence-repair/hold-fix.ts	execute_raw	2
 src/core/fence-repair/import-step.ts	execute_raw	2
 src/core/fence-repair/repair-io.ts	execute_raw	1
 src/core/fence-repair/uncommitted.ts	execute_raw	3
-src/core/forecast-journal.ts	execute_raw	3
 src/core/function-search-path.ts	execute_raw	3
 src/core/generations/adapters/atoms.ts	execute_raw	3
 src/core/generations/adapters/chronicle-events.ts	execute_raw	13
@@ -536,13 +501,10 @@ src/core/generations/adapters/page.ts	execute_raw	2
 src/core/generations/adapters/single-page.ts	execute_raw	1
 src/core/generations/adapters/synthesis.ts	execute_raw	1
 src/core/generations/adapters/take-rows.ts	execute_raw	2
-src/core/generations/fence-evidence.ts	execute_raw	3
 src/core/generations/fence-restore.ts	execute_raw	3
-src/core/generations/fence.ts	execute_raw	4
 src/core/generations/ledger-scrub.ts	execute_raw	7
 src/core/generations/managed.ts	execute_raw	7
 src/core/generations/publish.ts	execute_raw	20	+1 #10270: currentHoldIds reads held atom rows so the extract-atoms backlog skips items the phase already holds (matches heldForInput; until generations get a typed engine member)
-src/core/generations/repair.ts	execute_raw	6
 src/core/ghost-pages.ts	execute_raw	4
 src/core/git/redact-finish.ts	execute_raw	8	GST-2988 PR 2 publish redaction finish: reads sources.local_path and persistence_host_bindings to find the checkout that owns a pushed root, reads and compare-and-sets sources.last_commit to the rebuilt sha, and lists persistence_effects worktree ids to remap parked effects; branched before the #9641 ratchet; no typed engine method for these source and effect reads exists yet
 src/core/git/untrack-admission.ts	execute_raw	3	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
@@ -696,7 +658,6 @@ src/core/ops/page-upload.ts	execute_raw	3
 src/core/ops/pages.ts	execute_raw	1
 src/core/ops/persistence.ts	execute_raw	4
 src/core/ops/put-page-revision-source.ts	execute_raw	1
-src/core/ops/qm-memory.ts	execute_raw	2
 src/core/ops/request-tools.ts	execute_raw	2
 src/core/ops/scoped-raw-read.ts	execute_raw	3	GST-4938: RLS-scoped read-only raw query helper (current_setting + set_config app.scopes when GBRAIN_RLS_SCOPE_BINDING is on, plus the query) shared by ops-layer privacy/soft-delete filters in admin.ts, chronicle.ts, and links.ts without altering BrainEngine or Rust store parity
 src/core/ops/search-type-filter.ts	execute_raw	1
@@ -909,7 +870,6 @@ src/core/persistence/recovery-resolve.ts	execute_raw	10
 src/core/persistence/refresh-barrier.ts	execute_raw	9
 src/core/persistence/refresh-retry-hint.ts	execute_raw	1
 src/core/persistence/refusal-breaker.ts	execute_raw	2
-src/core/persistence/repair-busy.ts	execute_raw	4
 src/core/persistence/resolve-paths.ts	execute_raw	5
 src/core/persistence/rows-behind.ts	execute_raw	4
 src/core/persistence/schema-admission.ts	execute_raw	3
@@ -1011,75 +971,45 @@ src/core/questions/service.ts	execute_raw	1
 src/core/questions/store.ts	execute_raw	7
 src/core/readiness.ts	execute_raw	2
 src/core/reason-trailers.ts	execute_raw	1
-src/core/reindex-consent.ts	execute_raw	1
 src/core/remediation/context.ts	execute_raw	2
 src/core/remediation/run.ts	execute_raw	1
-src/core/repair/accepted-takes.ts	execute_raw	4
-src/core/repair/access.ts	execute_raw	1
-src/core/repair/agent-session-facts.ts	execute_raw	9
 src/core/repair/aliases.ts	execute_raw	3
-src/core/repair/atom-fence-rows.ts	execute_raw	3
 src/core/repair/atoms-restore.ts	execute_raw	5
-src/core/repair/attribution-backfill.ts	execute_raw	7
-src/core/repair/captured-facts.ts	execute_raw	6
-src/core/repair/connector-fences.ts	execute_raw	2
 src/core/repair/consolidate-ties.ts	execute_raw	3
-src/core/repair/contact-rows.ts	execute_raw	4
-src/core/repair/content-receipt-root.ts	execute_raw	4
 src/core/repair/contextual-mode.ts	execute_raw	1
-src/core/repair/conversation-labels.ts	execute_raw	14
-src/core/repair/core.ts	execute_raw	7	+1 #11105: repairRequestId probes (request_id, state) in lightweight batches without loading full TOASTed intent payloads; no state-only typed engine method exists yet
-src/core/repair/duplicate-facts.ts	execute_raw	4
-src/core/repair/extractor-facts.ts	execute_raw	8
-src/core/repair/fact-claim-dates.ts	execute_raw	2
-src/core/repair/facts-rehome.ts	execute_raw	3
-src/core/repair/failed-writes.ts	execute_raw	19
-src/core/repair/fences.ts	execute_raw	4
+src/core/repair/duplicate-facts.ts	execute_raw	1
+src/core/repair/failed-writes.ts	execute_raw	1
 src/core/repair/file-drift-class.ts	execute_raw	12	came from #9614 and #9615 (whole-class held file-drift preview and apply), opened before this ratchet: the preview reads the held file_drift checkpoints and the source incarnation, and the apply adds its lease, progress and manifest reads and writes; these move behind typed engine methods with the next change in the repair area
 src/core/repair/file-drift.ts	execute_raw	7	+1 #9711: slugFileDriftHold reads one file_drift hold by slug for a --slug selection on a mirror
-src/core/repair/frontmatter.ts	execute_raw	7
 src/core/repair/ghost-pages.ts	execute_raw	1
 src/core/repair/label-write.ts	execute_raw	1
-src/core/repair/legacy-twins.ts	execute_raw	9
+src/core/repair/legacy-twins.ts	execute_raw	7
 src/core/repair/loop-facts.ts	execute_raw	2
-src/core/repair/lost-fence-rows.ts	execute_raw	10
 src/core/repair/missing-tables.ts	execute_raw	2
 src/core/repair/moved-pages.ts	execute_raw	4
-src/core/repair/ontology-facts.ts	execute_raw	3
 src/core/repair/open-facts.ts	execute_raw	11
 src/core/repair/origin-carry.ts	execute_raw	4
 src/core/repair/origin-twins-heal.ts	execute_raw	4
-src/core/repair/origin-twins.ts	execute_raw	11
+src/core/repair/origin-twins.ts	execute_raw	5
 src/core/repair/orphan-children.ts	execute_raw	6
-src/core/repair/overwritten-edits.ts	execute_raw	3
 src/core/repair/private-labels.ts	execute_raw	5
 src/core/repair/provenance.ts	execute_raw	3
 src/core/repair/prune-noisy-mentions.ts	execute_raw	11	GST-5451 batched prune of derived plain-text auto-mention links via idx_links_to, REPEATABLE READ snapshot planning, in-tx lockPageKeys/FOR SHARE TOCTOU and source locks, and active-source-fenced single-token mention_gazetteer_entries cleanup; follows sibling repairs in src/core/repair/ until typed repair store methods land with the Rust store
-src/core/repair/purged-change-reasons.ts	execute_raw	5
-src/core/repair/purged-page-facts.ts	execute_raw	4
 src/core/repair/readers.ts	execute_raw	3
 src/core/repair/receipt-compaction.ts	execute_raw	3
-src/core/repair/redacted-facts.ts	execute_raw	6
 src/core/repair/rename-identity.ts	execute_raw	6
 src/core/repair/rotation.ts	execute_raw	3
 src/core/repair/rows-behind.ts	execute_raw	1
 src/core/repair/safe-chunks.ts	execute_raw	1
 src/core/repair/secret-spans.ts	execute_raw	26	secret-spans --apply also redacts retained page_versions (selects and updates compiled_truth/frontmatter per version); no typed engine method for version redaction exists yet
-src/core/repair/segmented-mirror.ts	execute_raw	5
 src/core/repair/segmented-tiling.ts	execute_raw	7
 src/core/repair/settle.ts	execute_raw	1
 src/core/repair/slug-autoheal.ts	execute_raw	1
-src/core/repair/slug-conflicts.ts	execute_raw	5
 src/core/repair/slug-spelling-guards.ts	execute_raw	4	Carrying purge tombstones to the moved page's normal name in the page's own transaction, the row-security lookup over every brain table that refuses the repair for a role row security applies to, and the pages lookup the doctor check runs (raised from 3: the check covers every table the move re-keys, not a fixed list); like the sibling repairs, a typed method comes with the Rust store serving these members.
 src/core/repair/slug-spelling.ts	execute_raw	9	The preview scan and the per-page re-check read pages, sources and files with SQL like the sibling repairs (legacy-twins, rename-identity), and the collision check looks up every stored spelling of a name through the spelling index (raised from 9: the move counts the attachments updateSlug carries, for its report); a typed method comes with the Rust store serving these members.
-src/core/repair/split-facts.ts	execute_raw	3
 src/core/repair/stale-atoms.ts	execute_raw	3
-src/core/repair/take-supersession.ts	execute_raw	3
-src/core/repair/timeline-comments.ts	execute_raw	4
-src/core/repair/timeline-order.ts	execute_raw	4
 src/core/repair/timeline.ts	execute_raw	2
-src/core/repair/unwithdrawn-facts.ts	execute_raw	6
-src/core/repair/url-clone-fences.ts	execute_raw	4
+src/core/repair/url-clone-fences.ts	execute_raw	2
 src/core/repair/visibility.ts	execute_raw	11
 src/core/restore-target.ts	execute_raw	4
 src/core/review-lists.ts	execute_raw	1
@@ -1121,11 +1051,9 @@ src/core/search-vector-backfill.ts	execute_raw	3
 src/core/search/embedding-column.ts	execute_raw	1
 src/core/search/entity-anchor.ts	execute_raw	5
 src/core/search/entity-facts.ts	execute_raw	1
-src/core/search/evidence-date.ts	execute_raw	3
 src/core/search/evidence-delivery.ts	execute_raw	1
 src/core/search/exact-scan.ts	execute_raw	2
 src/core/search/fact-relevance.ts	execute_raw	18	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut; GBRA-574 F #9674 (opened before this ratchet): +1 poolUnbackedKeys, the name-tag lookup for the slot-history arm; GST-4039: +1 readPooledFacts, ranked recall's second read moved here from question-recall.ts (which drops to 0) so it reuses the pool's read-policy predicate; GST-4534: +1 readEntityDatedFacts, general temporal-history arm read reusing poolPredicate/ENDED_FACT_SQL until fact-relevance.ts converts as one unit; GST-5166: +1 readUnslottedTransitionRows and +1 readMentionedEntityDatedFacts, slot-transition and cross-entity mention reads reusing poolPredicate/ENDED_FACT_SQL until fact-relevance.ts converts as one unit
-src/core/search/facts-arm.ts	execute_raw	3
 src/core/search/feedback-boost.ts	execute_raw	1
 src/core/search/frontmatter-where.ts	execute_raw	1
 src/core/search/image-vector-presence.ts	execute_raw	1
@@ -1137,7 +1065,6 @@ src/core/search/relational-chain.ts	execute_raw	1
 src/core/search/relational-recall.ts	execute_raw	3
 src/core/search/safe-chunks.ts	execute_raw	2
 src/core/search/saved-facts-match.ts	execute_raw	2
-src/core/search/slot-history.ts	execute_raw	1	GBRA-574 F #9674 (opened before this ratchet): the readable-page lookup that maps a bare name tag to the page later written at <dir>/<tag>
 src/core/search/telemetry.ts	execute_raw	2
 src/core/search/transcript-quote.ts	execute_raw	1
 src/core/search/two-pass.ts	execute_raw	5
@@ -1198,7 +1125,6 @@ src/core/sync-upstream.ts	execute_raw	2
 src/core/sync.ts	execute_raw	1
 src/core/synopsis-sweep.ts	execute_raw	4
 src/core/take-proposals.ts	execute_raw	9	#11181 (GST-6286): supersedeStalePendingProposals marks older-body pending proposals superseded on re-extract
-src/core/takes-horizon.ts	execute_raw	5
 src/core/takes-quality-eval/receipt-write.ts	execute_raw	1
 src/core/takes-quality-eval/replay.ts	execute_raw	1
 src/core/takes-quality-eval/runner.ts	execute_raw	1
@@ -1232,7 +1158,6 @@ src/core/trust/label-lowerings.ts	execute_raw	1
 src/core/trust/marker-repair.ts	execute_raw	4
 src/core/trust/min-trust.ts	execute_raw	3
 src/core/trust/owner-actions.ts	execute_raw	7
-src/core/trust/page-handlers.ts	execute_raw	6
 src/core/trust/page-write.ts	execute_raw	7
 src/core/trust/privacy-hold-reply.ts	execute_raw	1	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
 src/core/trust/propagation.ts	execute_raw	4
@@ -1244,8 +1169,6 @@ src/core/trust/review.ts	execute_raw	18
 src/core/trust/supersede-handlers.ts	execute_raw	12	GST-2897 B (#9670, opened before this ratchet): the held-share accept reads the fact's visibility and widens it; no typed engine method exists yet
 src/core/trust/taint.ts	execute_raw	5
 src/core/trust/timeline-projection.ts	execute_raw	2
-src/core/uncommitted-deletions.ts	execute_raw	1
-src/core/url-clone.ts	execute_raw	2
 src/core/url-source-origin.ts	execute_raw	4
 src/core/value/card.ts	execute_raw	6	value card (roadmap PR 3): read-only whole-brain counts for the trusted local CLI (pages by kind, links, facts by state, search_telemetry, context_volunteer_events with page_retrievals); converts with the stats domain
 src/core/vector-index.ts	execute_raw	11	dropAndRebuild sends its index swap (DROP INDEX, ALTER INDEX RENAME) through the transaction engine executeRaw instead of the driver handle (its two driver_call sites removed), so a shadowed transaction sees it

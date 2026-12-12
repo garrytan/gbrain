@@ -41,7 +41,6 @@ const HOLD = 'memory/unattributed';
 const ENTITY = 'people/bob-example';
 const PAGED = 'people/carol-example';
 const EMAIL = 'emails/invoice-thread';
-const ACCESS_READ = 'gbrain_access_state_unreadable() AS unreadable';
 const usage = { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 };
 let chatReply = '{"commitments":[],"decisions_pending":[]}';
 const gitRepo = ({ root }: { root: string }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); };
@@ -68,11 +67,11 @@ function failAccessReadAtAdmission(engine: BrainEngine, error: () => Error, time
     if (point === 'consumer:preparing') preparing = true;
     if (point === 'consumer:prepared') preparing = false;
   });
-  const original = engine.executeRaw as (this: BrainEngine, ...args: unknown[]) => Promise<unknown>;
-  const spy = spyOn(engine, 'executeRaw').mockImplementation((async function (this: BrainEngine, sql: string, params?: unknown[], opts?: unknown) {
-    if (preparing === inPreparation && thrown < times && sql.includes(ACCESS_READ)) { thrown++; throw error(); }
-    return original.call(this, sql, params, opts);
-  }) as typeof engine.executeRaw);
+  const original = engine.readHeldAccessState as (this: BrainEngine, ...args: unknown[]) => Promise<unknown>;
+  const spy = spyOn(engine, 'readHeldAccessState').mockImplementation((async function (this: BrainEngine, sourceId: string, entity: string) {
+    if (preparing === inPreparation && thrown < times) { thrown++; throw error(); }
+    return original.call(this, sourceId, entity);
+  }) as typeof engine.readHeldAccessState);
   return { thrown: () => thrown, restore() { spy.mockRestore(); installFaultHook(undefined); } };
 }
 

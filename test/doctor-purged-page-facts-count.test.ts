@@ -15,6 +15,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { classifyPurgedPageFacts, countPurgedPageFacts } from '../src/core/repair/purged-page-facts.ts';
+import { countPurgedPageFacts as countPurgedPageFactsSql } from '../src/core/engine-sql/part7b-7375-p.ts';
+import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
@@ -119,17 +121,14 @@ for (const kind of testBackends()) {
       await engine.executeRaw('ANALYZE facts');
       await engine.executeRaw('ANALYZE pages');
       const loops: number[] = [];
-      const measured = new Proxy(engine, { get(target, key) {
-        if (key === 'executeRaw') return async (sql: string, params?: unknown[], opts?: unknown) => {
-          const [plan] = await target.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params, opts as never);
-          const parsed = (typeof plan!['QUERY PLAN'] === 'string' ? JSON.parse(plan!['QUERY PLAN'] as string) : plan!['QUERY PLAN']) as Array<{ Plan: PlanNode }>;
-          loops.push(loopsOn(parsed[0]!.Plan, 'fact_withdrawals'));
-          return target.executeRaw(sql, params, opts as never);
-        };
-        const value = Reflect.get(target, key, target);
-        return typeof value === 'function' ? value.bind(target) : value;
-      } });
-      expect(await countPurgedPageFacts(measured, [S], 10_000)).toEqual({ evidenced: 0, ambiguous: 0, capped: false });
+      // The count's SQL is the engine member's own helper; run it over a reader that EXPLAINs each statement first.
+      const measured = async (sql: string, params?: unknown[]) => {
+        const [plan] = await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
+        const parsed = (typeof plan!['QUERY PLAN'] === 'string' ? JSON.parse(plan!['QUERY PLAN'] as string) : plan!['QUERY PLAN']) as Array<{ Plan: PlanNode }>;
+        loops.push(loopsOn(parsed[0]!.Plan, 'fact_withdrawals'));
+        return engine.executeRaw(sql, params);
+      };
+      expect(await countPurgedPageFactsSql(measured as EngineRawRead, [S], 10_000)).toEqual({ evidenced: 0, ambiguous: 0, capped: false });
       expect(loops).toEqual([0]);
     }, 240_000);
   });

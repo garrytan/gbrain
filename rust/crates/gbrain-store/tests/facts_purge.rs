@@ -9,6 +9,7 @@ use gbrain_store::facts::purge::{
     SourceArgs, UnfencedQuery, WithdrawalExpiry,
 };
 use gbrain_store::facts::{ExpireFactArgs, InsertFactArgs, InsertFactsArgs};
+use gbrain_store::trust::write_gate::ReceiptInput;
 use memory_env::{Brain, T0, brain};
 use serde_json::{Value, json};
 
@@ -410,6 +411,38 @@ fn find_active_single_fact_matches_the_speaker_slot_and_page() {
         id_of(&find(Some("people/a"), Some("assistant"), None)),
         Some(on_page)
     );
+}
+
+/// The unfenced listing carries each row's stored `trust_tier` and whether an activation flag receipt
+/// suppresses it (`activationSuppressedSql`), as master's SELECT does.
+#[test]
+fn unfenced_rows_carry_the_trust_tier_and_the_activation_flag() {
+    let b = brain("purge-unfenced-trust");
+    page(&b, "people/alice");
+    let plain = insert(&b, fact(Some("people/alice"), "plain", "private"));
+    let flagged = insert(&b, fact(Some("people/alice"), "flagged", "private"));
+    b.upsert_write_gate_receipt(ReceiptInput {
+        target_table: "facts".into(),
+        target_id: flagged.to_string(),
+        source_id: Some("default".into()),
+        content_hash: "h1".into(),
+        tier: "agent_written".into(),
+        detector_version: 1,
+        verdict: "flag".into(),
+        reason_families: vec!["override".into()],
+        reasons: vec!["override found".into()],
+        detector_error: false,
+        request_id: None,
+    })
+    .unwrap();
+    let rows = b
+        .list_unfenced_fact_rows(&args::<UnfencedQuery>(json!({})))
+        .unwrap();
+    let of = |id: u64| rows.iter().find(|r| r["id"].as_u64() == Some(id)).unwrap();
+    assert_eq!(of(plain)["trust_tier"], "unknown");
+    assert_eq!(of(plain)["flagged"], false);
+    assert_eq!(of(flagged)["trust_tier"], "unknown");
+    assert_eq!(of(flagged)["flagged"], true);
 }
 
 #[test]

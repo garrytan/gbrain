@@ -393,7 +393,7 @@ async function applyBatch(db: BrainEngine, batch: Batch): Promise<number> {
   const moving = pending.map(r => Number(r.id));
   if (moving.length) {
     await withTrustKeep(db, ['facts'], async () => {
-      await dropRekeyDuplicates(db, sourceId, { where: 'f.id=ANY($2::bigint[])', entity: '$3::text', sms: 'f.source_markdown_slug', params: [moving, batch.to_entity] });
+      await dropRekeyDuplicates(db, sourceId, { where: 'f.id = ANY($2::bigint[])', entity: '$3::text', sms: 'f.source_markdown_slug', params: [moving, batch.to_entity] });
       const contexts = pending.map(r => batch.approval ? movedContext(r.context) :
         appendContextNote(r.context?.split(CONTEXT_NOTE_SEPARATOR).filter(note => note !== SPEAKER_UNKNOWN_NOTE).join(CONTEXT_NOTE_SEPARATOR), OWNER_RELINK_NOTE));
       const done = await db.executeRaw<{ id: number }>(`UPDATE facts f SET entity_slug=$2, context=x.ctx FROM unnest($3::bigint[],$4::text[]) AS x(id,ctx)

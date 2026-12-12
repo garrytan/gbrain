@@ -61,6 +61,7 @@ const SCOPE_SETTINGS: ReadonlySet<string> = new Set([
  */
 const PLANNER_SETTINGS: ReadonlyMap<string, { unset: string; values: ReadonlySet<string> }> = new Map([
   ['plan_cache_mode', { unset: 'auto', values: new Set(['auto', 'force_generic_plan', 'force_custom_plan']) }],
+  ['enable_nestloop', { unset: 'on', values: new Set(['on', 'off']) }],
 ]);
 /** engine-sql/transaction-settings.ts `SETTING_NAME`: the same check and the same error, before any work. */
 const SETTING_NAME = /^[a-z_][a-z0-9_.]*$/;

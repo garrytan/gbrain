@@ -94,8 +94,7 @@ export function proveFenceRowsOnly(head: string | null, work: string | null): Pr
 }
 
 async function pageOf(engine: BrainEngine, sourceId: string, path: string): Promise<{ slug: string; page_id: number | null }> {
-  const [row] = await engine.executeRaw<{ id: number; slug: string }>(
-    'SELECT id, slug FROM pages WHERE source_id = $1 AND source_path = $2 AND deleted_at IS NULL ORDER BY id LIMIT 1', [sourceId, path]);
+  const row = await engine.readLivePageByPath(sourceId, path);
   return row ? { slug: row.slug, page_id: Number(row.id) } : { slug: resolveSlugForPath(path), page_id: null };
 }
 
@@ -169,9 +168,7 @@ async function keepRowsDatabaseOnly(engine: BrainEngine, file: ClonedFile, added
       const updated = await tx.detachFenceRowFacts(file.source_id, file.slug, row.rowNum);
       moved += updated.length;
       if (updated.length) continue;
-      const kept = await tx.executeRaw<{ id: number }>(
-        'SELECT id FROM facts WHERE source_id = $1 AND entity_slug = $2 AND row_num IS NULL AND fact = $3 LIMIT 1', [file.source_id, file.slug, row.claim]);
-      if (kept.length) continue;
+      if (await tx.hasDatabaseOnlyClaim(file.source_id, file.slug, row.claim)) continue;
       const { row_num: _row, source_markdown_slug: _slug, superseded_by_row: _superseded, ...fact } = extractFactsFromFenceText([row], file.slug, file.source_id)[0]!;
       await tx.insertFact(fact, { source_id: file.source_id }); // gbrain-allow-direct-insert: url-clone-fences keeps a fence row the database lost as a database-only row before its file is restored
       inserted++;

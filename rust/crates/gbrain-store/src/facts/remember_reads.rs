@@ -303,7 +303,7 @@ impl Store {
             .collect())
     }
 
-    /// `listFactRowsByIds`: the whole rows of these ids within these sources, in id order.
+    /// `listFactRowsByIds`: the whole `SELECT *` rows of these ids within these sources, in id order.
     pub fn list_fact_rows_by_ids(&self, args: &RowsByIdsArgs) -> Result<Vec<Value>> {
         const OP: &str = "listFactRowsByIds";
         let ids = id_set(OP, &args.ids)?;
@@ -313,17 +313,8 @@ impl Store {
             if let Some(f) =
                 read_fact(&*read, id)?.filter(|f| args.source_ids.contains(&f.source_id))
             {
-                let mut row = f.to_json(None, false);
-                if let Value::Object(map) = &mut row {
-                    // This member reads SELECT *, not the public rowToFact projection.
-                    map.insert("row_num".into(), json!(f.row_num));
-                    map.insert("source_markdown_slug".into(), json!(f.source_markdown_slug));
-                    map.insert("event_type".into(), json!(f.event_type));
-                    map.insert("dimension".into(), json!(f.dimension));
-                    map.insert("value".into(), json!(f.value));
-                    map.insert("value_hash".into(), json!(f.value_hash));
-                    map.insert("dim_status".into(), json!(f.dim_status));
-                }
+                // This member reads SELECT *, not the public rowToFact projection.
+                let row = super::purge::select_star(&f);
                 out.push(row);
             }
         }

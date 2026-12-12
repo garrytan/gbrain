@@ -86,4 +86,42 @@ describe.skipIf(!hasDatabase())('typed preparation reads keep the preparation de
       }
     }, 30_000);
   }
+
+  // Part 7b group c2: the repair busy rows (persistence/repair-busy.ts) keep master's bound through the same view.
+  for (const [name, opts] of views) {
+    test(`${name}: an expired budget refuses the busy-rows read before it is sent`, async () => {
+      const reads = boundedReads(engine!, startClaimPhase(Date.now() - 2_000, undefined, 1_000), opts);
+      const error = await reads.readRepairBusyRows('default', 'inc', { ignoreNonSyncQueued: true }).then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(PreparationDeadlineError);
+      expect((error as PreparationDeadlineError).sqlstate).toBeNull();
+    });
+
+    test(`${name}: a lock-blocked busy-rows read ends at the budget and leaves nothing on the server`, async () => {
+      const holder = postgres(databaseUrl, { max: 2, prepare: false, onnotice: () => {} });
+      const dropped = Promise.withResolvers<void>();
+      const acquired = Promise.withResolvers<void>();
+      const tx = holder.begin(async sql => { await sql.unsafe('LOCK TABLE persistence_requests IN ACCESS EXCLUSIVE MODE'); acquired.resolve(); await dropped.promise; })
+        .catch(error => { acquired.reject(error); });
+      try {
+        await acquired.promise;
+        const budgetMs = 500;
+        const started = Date.now();
+        const reads = boundedReads(engine!, startClaimPhase(started, undefined, budgetMs), opts);
+        const release = setTimeout(() => dropped.resolve(), 6_000);
+        const error = await reads.readRepairBusyRows('default', 'inc').then(() => null, (e: unknown) => e);
+        clearTimeout(release);
+        expect(error).toBeInstanceOf(PreparationDeadlineError);
+        expect((error as PreparationDeadlineError).code).toBe('preparation_deadline');
+        expect(Date.now() - started).toBeLessThan(budgetMs + 3_000);
+        const active = await holder.unsafe(
+          `SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND state='active' AND query LIKE $1`,
+          ['SELECT slug, intent->>%']);
+        expect(Array.from(active)).toEqual([]);
+      } finally {
+        dropped.resolve();
+        await tx;
+        await holder.end();
+      }
+    }, 30_000);
+  }
 });

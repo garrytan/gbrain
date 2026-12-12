@@ -419,11 +419,7 @@ fn slug_holds_go_up_to_the_purge_time_with_their_receipts_and_dedupe_keys() {
     // A time that is not ISO is refused before anything is written.
     let bad = pages(json!([{ "slug": SLUG, "deletedAt": "yesterday" }]));
     let err = store.delete_purged_slug_holds("default", &bad).unwrap_err();
-    assert_eq!(err.code, INVALID_ARGUMENT);
-    assert!(
-        err.message
-            .contains("invalid input syntax for type timestamp with time zone")
-    );
+    assert_eq!(err.code, UNMODELED_INPUT);
     let nul = pages(json!([{ "slug": "notes/\u{0}a" }]));
     assert_eq!(
         store

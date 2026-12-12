@@ -21,6 +21,17 @@ const PART7A_CHRONICLE_ALLOWED = [
   'readPageTruthLead',
   'reserveChronicleJudgeSlot',
 ];
+// Part 7b carries four part-5 reads (forecast predictions, the prediction ledger events, the latest
+// take grades and the dream deferral receipt), each served on all three engines and checked by
+// test/engine-parity/part7b-76.test.ts, and the source incarnations read, checked by
+// test/engine-parity/part7b-7375-s.test.ts.
+const PART7B_CARRIED_ALLOWED = [
+  'listSourceIncarnations',
+  'readDreamDeferralReceipt',
+  'readForecastPredictions',
+  'readLatestTakeGrades',
+  'readPredictionLedgerEvents',
+];
 const C1A_ALLOWED = [
   'admitJob',
   'advanceEffectRow',
@@ -73,5 +84,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART7B_CARRIED_ALLOWED])].sort());
 });

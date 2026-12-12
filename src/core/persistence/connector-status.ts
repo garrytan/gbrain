@@ -181,7 +181,7 @@ export interface GitHoldStatus {
 export const CONVERSION_STATUS_LIMIT = 5;
 
 /** Held files and recent conversions of each listed source that has any (sources with neither are absent). */
-export async function readGitHoldStatuses(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>, sourceIds: string[]): Promise<Map<string, GitHoldStatus>> {
+export async function readGitHoldStatuses(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'readLastFinishedJobAt'>, sourceIds: string[]): Promise<Map<string, GitHoldStatus>> {
   const out = new Map<string, GitHoldStatus>();
   if (!sourceIds.length) return out;
   const { cap } = await readSyncHoldPolicy(engine);

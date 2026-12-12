@@ -77,6 +77,22 @@ impl Brain {
         })
     }
 
+    /// `listOrphanedFenceHoldRows(sourceIds, kinds, filter)`: resolves the held fence rows whose
+    /// page is gone, oldest first.
+    #[napi]
+    pub fn list_orphaned_fence_hold_rows<'env>(
+        &self,
+        env: &'env Env,
+        source_ids: Vec<String>,
+        kinds: Vec<String>,
+        filter: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let filter: RepairFilter = required(filter, "listOrphanedFenceHoldRows filter")?;
+            s.list_orphaned_fence_hold_rows(&source_ids, &kinds, &filter)
+        })
+    }
+
     /// `clearFenceHoldRows(key)`: resolves null.
     #[napi]
     pub fn clear_fence_hold_rows<'env>(
@@ -435,6 +451,29 @@ impl Brain {
         slug: String,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| s.has_bodyless_page_version(&source_id, &slug))
+    }
+
+    /// `readFenceOriginGone(sourceId, slug)`: resolves whether the exact page is deleted or missing.
+    #[napi]
+    pub fn read_fence_origin_gone<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        slug: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_fence_origin_gone(&source_id, &slug))
+    }
+
+    /// `readFenceHoldFiles(sourceIds, slugs)`: resolves the live pages among the sources and slugs
+    /// with whether each is database-only, from one snapshot.
+    #[napi]
+    pub fn read_fence_hold_files<'env>(
+        &self,
+        env: &'env Env,
+        source_ids: Vec<String>,
+        slugs: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_fence_hold_files(&source_ids, &slugs))
     }
 
     /// `listFenceVersionBodies(sourceId, slug, before, limit)`: resolves one batch of the

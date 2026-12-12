@@ -118,11 +118,12 @@ for (const backend of testBackends()) {
       const scope = await resolveRepairScope(engine, 'source-a');
       const preview = await (await repairRunner(engine, { apply: false, logger })).run('timeline-order', scope, { explicit: true, sourceFlag: 'source-a' });
       expect(preview.affected).toBe(1);
-      let fail = true;
+      let reads = 0;
       const flaky = new Proxy(engine, { get(target, key) {
-        if (key === 'executeRaw') return (sql: string, params?: unknown[], o?: unknown) => {
-          if (fail && sql.startsWith('SELECT state FROM persistence_requests WHERE request_id=$1::uuid')) { fail = false; throw new Error('synthetic connection reset'); }
-          return target.executeRaw(sql, params, o as never);
+        // The plan's published-set read is the first status read; the last item's own status read is the second.
+        if (key === 'listWriteRequestsByRequestIds') return (requestIds: string[]) => {
+          if (++reads === 2) throw new Error('synthetic connection reset');
+          return target.listWriteRequestsByRequestIds(requestIds);
         };
         const value = Reflect.get(target, key, target);
         return typeof value === 'function' ? value.bind(target) : value;

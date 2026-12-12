@@ -110,14 +110,9 @@ export const OVERSIZED_FACT_FIX = 'A skipped fact stays stale, with its text unc
  * byte), so only facts longer than `maxTokens` bytes are read and measured,
  * at most OVERSIZED_SCAN_CAP of them.
  */
-export async function readOversizedStaleFacts(engine: Pick<BrainEngine, 'executeRaw'>,
+export async function readOversizedStaleFacts(engine: Pick<BrainEngine, 'listOversizedStaleFacts'>,
   opts: { sourceId?: string; model: string; dims: number; maxTokens: number }): Promise<OversizedFact[]> {
-  const rows = await engine.executeRaw<{ id: string; source_id: string; slug: string | null; fact: string }>(
-    `SELECT f.id::text, f.source_id, f.source_markdown_slug AS slug, f.fact FROM facts f
-      ${factFingerprintsLateralSql('f', 'fp')}
-      WHERE ($1::text IS NULL OR f.source_id = $1) AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
-        AND octet_length(f.fact) > $5::int AND ${notWithdrawnEmbeddingFactSql('fp', { sourceParam: '$1' })} ORDER BY f.id LIMIT ${OVERSIZED_SCAN_CAP}`,
-    [opts.sourceId ?? null, [...AUDIT_ROW_SOURCES], opts.model, opts.dims, opts.maxTokens]);
+  const rows = await engine.listOversizedStaleFacts(opts);
   return rows.map(row => ({ id: row.id, source_id: row.source_id, slug: row.slug, tokens: estimateTokens(row.fact) }))
     .filter(row => row.tokens > opts.maxTokens);
 }

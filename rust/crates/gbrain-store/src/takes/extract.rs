@@ -73,9 +73,23 @@ fn preimage(take: &TakeRecord) -> Value {
 impl Store {
     /// `readLivePageIdBySlug(slug, sourceId)`: the id of the live page, or `None`.
     pub fn read_live_page_id_by_slug(&self, slug: &str, source_id: &str) -> Result<Option<u64>> {
+        crate::pg_input::no_nul_pg(&[slug, source_id])?;
         Ok(read_page(&*self.read()?, source_id, slug)?
             .filter(|p| p.deleted_at_us.is_none())
             .map(|p| p.id))
+    }
+
+    /// `readLivePageRevisionText(sourceId, slug)`: the knowledge revision of the live page, or `None`,
+    /// from the one snapshot that finds the page.
+    pub fn read_live_page_revision_text(
+        &self,
+        slug: &str,
+        source_id: &str,
+    ) -> Result<Option<String>> {
+        crate::pg_input::no_nul_pg(&[slug, source_id])?;
+        Ok(read_page(&*self.read()?, source_id, slug)?
+            .filter(|p| p.deleted_at_us.is_none())
+            .map(|p| p.knowledge_revision))
     }
 
     /// `readPageTierRef(pageId)`: `{ source_id, slug, trust_tier }` of the page, deleted or not.

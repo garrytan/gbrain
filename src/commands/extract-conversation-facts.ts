@@ -790,25 +790,11 @@ export async function findFreshExtractionOutcomes(
       : regularPageVersionToken(current);
     expected.set(current.slug, token);
   }
-  const rows = await engine.executeRaw<{
-    slug: string;
-    source: string;
-    source_session: string | null;
-    context: string | null;
-  }>(
-    `SELECT source_markdown_slug AS slug, source, source_session, context
-       FROM facts
-      WHERE source_id = $1
-        AND source_markdown_slug = ANY($2::text[])
-        AND source = ANY($3::text[]) AND expired_at IS NULL
-      ORDER BY source_markdown_slug,
-        CASE WHEN source = $4 THEN 0 ELSE 1 END`,
-    [
-      sourceId,
-      pages.map((page) => page.slug),
-      [TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE],
-      TERMINAL_AUDIT_SOURCE,
-    ],
+  const rows = await engine.listFreshExtractionOutcomes(
+    sourceId,
+    pages.map((page) => page.slug),
+    [TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE],
+    TERMINAL_AUDIT_SOURCE,
   );
   const outcomes = new Map<string, DurableExtractionOutcome>();
   for (const row of rows) {
@@ -1701,8 +1687,7 @@ conversation_facts_backlog check counts pages without this row.
  */
 async function resolveGrammarSource(engine: BrainEngine, explicit: string | undefined, slug: string): Promise<string> {
   if (await managedPersistenceEnabled(engine)) throw usageError('--grammar applies to an unmanaged brain: a managed brain extracts a conversation page whole', ECF_HELP_HINT);
-  const holders = explicit ? [explicit] : (await engine.executeRaw<{ source_id: string }>(
-    'SELECT source_id FROM pages WHERE slug = $1 AND deleted_at IS NULL ORDER BY source_id', [slug])).map(r => r.source_id);
+  const holders = explicit ? [explicit] : await engine.listSlugHolderSourceIds(slug);
   if (holders.length !== 1) {
     const commands = holders.map(s => `gbrain extract-conversation-facts --source-id ${s} --slug ${slug} --grammar <format|none> --dry-run`);
     throw usageError(holders.length ? `--grammar chooses the format of one page, and ${slug} is in ${holders.length} sources (${holders.join(', ')}): pass --source-id`

@@ -789,7 +789,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         let sampled = false;
         try { sampled = o.active() && random() < rate && ctx.mayWrite(name, args); } catch { /* not sampled */ }
         if (!sampled) return run();
-        if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name, sampledStatements(name, args)) }); return run(); }
+        if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name, sampledStatements(name, args), args) }); return run(); }
         // Postgres: the write runs when it is called, as with sampling off; nothing is held, deferred or read before it. The write capture compares it after its commit.
         if (onPostgres(ctx.scope ? (ctx.scope as Scope).root : ctx.engine)) {
           const sc = ctx.scope as CaptureScope | undefined;

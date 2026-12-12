@@ -28,6 +28,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { canonicalChangeReason } from '../persistence/change-reason.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { gitTopLevel, pathForms, readReasonTrailers, trailerTexts, type TrailerCommit } from '../reason-trailers.ts';
+import { sourceIncarnations } from '../source-incarnations.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan } from './core.ts';
 
 const COMMAND = 'purged-change-reasons' as const;
@@ -49,7 +50,7 @@ interface Details { brain_total: number; by_source: Record<string, number>; samp
 
 /** The source's checkout, found the way the purge's trailer scan finds it; null for a repo-less source. */
 async function checkoutRoot(engine: BrainEngine, sourceId: string): Promise<string | null> {
-  const [source] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id = $1', [sourceId]);
+  const source = await engine.getSource(sourceId);
   const root = source?.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null);
   return root && isAbsolute(root) ? root : null;
 }
@@ -84,28 +85,23 @@ export async function findLeakedChangeReasons(engine: BrainEngine, sourceId: str
     pathsByText.set(text, paths);
   }
   if (!pathsByText.size) return { rows: [], unreadable_commit: unreadable, without_checkout: false };
-  const rows = await engine.executeRaw<{ id: number | string; slug: string; source_path: string | null; reason: string }>(
-    `SELECT v.id, p.slug, v.source_path, v.change_reason AS reason FROM page_versions v JOIN pages p ON p.id = v.page_id
-      WHERE p.source_id = $1 AND v.change_reason = ANY($2::text[]) ORDER BY v.id`, [sourceId, [...pathsByText.keys()]]);
+  const rows = await engine.listVersionsByChangeReason(sourceId, [...pathsByText.keys()]);
   return {
-    rows: rows.map(row => ({ id: Number(row.id), source_id: sourceId, slug: row.slug, text: row.reason,
+    rows: rows.map(row => ({ id: row.id, source_id: sourceId, slug: row.slug, text: row.reason,
       class: row.source_path !== null && !sharedTexts.has(row.reason) && pathsByText.get(row.reason)!.has(row.source_path) ? 'evidenced' : 'path_mismatch' })),
     unreadable_commit: unreadable, without_checkout: false,
   };
 }
 
 async function previewCommand(engine: BrainEngine, sourceIds: string[], includeAmbiguous: boolean): Promise<string> {
-  const [{ n }] = await engine.executeRaw<{ n: number | string }>('SELECT count(*)::int AS n FROM sources WHERE archived IS NOT TRUE');
-  return `gbrain repair ${COMMAND}${sourceIds.length === 1 && Number(n) > 1 ? ` --source ${sourceIds[0]}` : ''}${includeAmbiguous ? ' --include-ambiguous' : ''}`;
+  const n = (await engine.listAllSources()).length;
+  return `gbrain repair ${COMMAND}${sourceIds.length === 1 && n > 1 ? ` --source ${sourceIds[0]}` : ''}${includeAmbiguous ? ' --include-ambiguous' : ''}`;
 }
 
 function batchItems(batches: Approved[], hash: string): BatchItem[] {
   return batches.map((batch, index) => ({ cursor: { phase: 0, id: index + 1 }, source_id: batch.source_id, slug: batch.rows[0]!.slug, chars: 0,
     action: `set ${batch.rows.length} leaked change reason(s) to '${PURGED_REASON}'`, batch, hash, last: index === batches.length - 1 }));
 }
-
-const sourcesOf = (engine: BrainEngine, ids: string[]) => engine.executeRaw<{ id: string; incarnation: string }>(
-  'SELECT id, incarnation::text AS incarnation FROM sources WHERE id = ANY($1::text[]) ORDER BY id', [ids]);
 
 const itemName = (row: LeakedReason) => `${row.source_id}:${row.slug}@v${row.id}`;
 
@@ -115,7 +111,7 @@ export const purgedChangeReasonsRepair: RepairHandler = {
   async plan(engine, scope, after, opts): Promise<RepairPlan> {
     const includeAmbiguous = opts?.includeAmbiguous === true;
     const command = await previewCommand(engine, scope.source_ids, includeAmbiguous);
-    const hashOf = async (rows: LeakedReason[]) => previewHash({ kind: 'purged-change-reasons-v1', brain_id: scope.brain_id, sources: await sourcesOf(engine, scope.source_ids),
+    const hashOf = async (rows: LeakedReason[]) => previewHash({ kind: 'purged-change-reasons-v1', brain_id: scope.brain_id, sources: await sourceIncarnations(engine, scope.source_ids),
       selection: { source_ids: scope.source_ids, include_ambiguous: includeAmbiguous }, rows });
     if (opts?.apply) {
       if (!opts.expect) {
@@ -187,7 +183,7 @@ export const purgedChangeReasonsRepair: RepairHandler = {
  */
 /** The batch apply (exported for the Exact-21 caller capture test). */
 export async function clearBatch(tx: BrainEngine, batch: Approved, still: Array<{ id: number; text: string }>): Promise<{ cleared: number[]; changed: number[] }> {
-  await tx.executeRaw('SELECT id FROM sources WHERE id = $1 FOR UPDATE', [batch.source_id]);
+  await tx.lockSourceRow(batch.source_id);
   const ids = batch.rows.map(row => row.id);
   const cleared = await tx.replaceVersionChangeReasons(batch.source_id, still.map(({ id, text }) => ({ id, reason: text })), PURGED_REASON);
   const done = new Set(cleared);

@@ -266,13 +266,13 @@ const SYNC_PAGE_CONTENT_WRITES: [&str; 5] = [
 ];
 
 /// The requests by `(source, slug)` and by `(principal, request id)`, for the supersession reads.
-struct Journal<'a> {
+pub(crate) struct Journal<'a> {
     by_page: HashMap<(&'a str, &'a str), Vec<&'a Request>>,
     by_request: HashMap<(&'a str, &'a str, String), &'a Request>,
 }
 
 impl<'a> Journal<'a> {
-    fn new(requests: &'a [Request]) -> Self {
+    pub(crate) fn new(requests: &'a [Request]) -> Self {
         let mut by_page: HashMap<(&str, &str), Vec<&Request>> = HashMap::new();
         let mut by_request = HashMap::new();
         for r in requests {
@@ -296,7 +296,7 @@ impl<'a> Journal<'a> {
     }
 
     /// The later requests of the page `r` wrote, `supersessionSql(r, c)` first and `r_kind` as the SQL passes it.
-    fn superseding(&self, r: &Request, rules: &TerminalRules) -> Vec<&'a Request> {
+    pub(crate) fn superseding(&self, r: &Request, rules: &TerminalRules) -> Vec<&'a Request> {
         let r_kind = intent_kind(r);
         self.by_page
             .get(&(r.source_id.as_str(), r.slug.as_str()))

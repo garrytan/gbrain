@@ -412,6 +412,39 @@ pub(crate) fn source_purges(read: &dyn KvRead, source_id: &str) -> Result<Vec<So
     }
 }
 
+/// Every fact tombstone that names a request, over all sources, in key order: `{ request, source_id, visibility,
+/// subject, fact_hash, at }` with `at` as `purged_at::text` (`purgeLinesFromDatabase`).
+pub(crate) fn named_tombstones(read: &dyn KvRead) -> Result<Vec<serde_json::Value>> {
+    let mut rows = Vec::new();
+    let mut failure = None;
+    let prefix = [keys::FACT, PURGE];
+    scan_prefix(read, &prefix, false, &mut |k, v| {
+        let parts: Vec<&[u8]> = k[prefix.len()..].split(|b| *b == 0).collect();
+        let [source_id, visibility, subject, fact_hash, ..] = parts.as_slice() else {
+            return true;
+        };
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        match serde_json::from_slice::<PurgeRecord>(v) {
+            Ok(PurgeRecord {
+                request_id: Some(request),
+                purged_at_us,
+                ..
+            }) => rows.push(serde_json::json!({
+                "request": request,
+                "source_id": text(source_id),
+                "visibility": text(visibility),
+                "subject": text(subject),
+                "fact_hash": text(fact_hash),
+                "at": crate::cli_reads::pg_text::timestamptz_text(purged_at_us),
+            })),
+            Ok(_) => {}
+            Err(e) => failure = Some(StoreError::from(e)),
+        }
+        failure.is_none()
+    })?;
+    failure.map_or(Ok(rows), Err)
+}
+
 /// Adds to `out` the request id of every tombstone purged after `since_us`, the `fact_purges` arm of
 /// `listRecentPurgeRequests` (`request_id IS NOT NULL AND purged_at > now() - make_interval(...)`).
 pub(crate) fn recent_request_ids(

@@ -10,8 +10,7 @@ import { outcomeMarkerSql } from './audit-sources.ts';
 import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '../belief/ledger.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { validateSlug } from '../utils.ts';
-import { factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
-import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
+import { factWithdrawalSubjectSql } from '../access/member-facts.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 
@@ -89,9 +88,7 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   [sourceId, visibility, fact_hash, subject, fact])).length > 0;
   const affected = existing ? [] : await discoverWithdrawalTargets(engine, sourceId, [{ visibility, fact_hash, subject, claim: fact }]).catch(withdrawalDiscoveryFailure);
   // The belief ledger's streams of the facts this withdrawal expires (fence pages and database-only subjects), locked with the pages.
-  const streams = (await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts
-    WHERE source_id=$1 AND visibility=$2 AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4 OR (${unbackedEntitySql('facts')} AND NOT ${ownedMemorySubjectSql('$4::text')}) OR (${onOwnedMemoryPageSql('facts')} AND source_markdown_slug=$4)) AND expired_at IS NULL
-      AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL`, [sourceId, visibility, fact_hash, subject]))
+  const streams = (await engine.listWithdrawalSlugs(sourceId, visibility, fact_hash, subject))
     .map(r => r.slug).filter(slug => { try { validateSlug(slug); return true; } catch { return false; } });
   const slugs = [...new Set([...affected.map(page => page.slug), ...streams])].sort();
   return { visibility, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };

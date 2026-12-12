@@ -90,12 +90,7 @@ fn check_key(op: &str, source_id: &str, client_id: &str, session_id: &str) -> Re
 
 /// `<text>::timestamptz` for the forms the callers pass (`Date#toISOString`, microsecond ISO).
 fn timestamp(op: &str, text: &str) -> Result<i64> {
-    parse_timestamptz(text, op).map_err(|_| {
-        StoreError::new(
-            INVALID_ARGUMENT,
-            format!("{op}: invalid input syntax for type timestamp with time zone: \"{text}\""),
-        )
-    })
+    parse_timestamptz(text, op)
 }
 
 /// A JavaScript number bound to a `bigint`: an integer in range, or refused.
@@ -375,6 +370,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::env::Env;
+    use crate::error::UNMODELED_INPUT;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -447,7 +443,8 @@ mod tests {
         let err = s
             .upsert_session_state("default", "c", "s", &bad)
             .unwrap_err();
-        assert_eq!(err.code, INVALID_ARGUMENT);
+        // A keyword spelling of a time is one Postgres reads against the clock; the store names it and does not guess.
+        assert_eq!(err.code, UNMODELED_INPUT);
     }
 
     #[test]

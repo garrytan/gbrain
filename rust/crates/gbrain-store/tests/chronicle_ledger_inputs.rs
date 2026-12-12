@@ -59,7 +59,7 @@ fn a_decision_with_a_retry_time_that_is_no_timestamp_is_refused_and_keeps_the_ro
     let err = b
         .upsert_chronicle_row(&row(1, Some("not a time")))
         .unwrap_err();
-    assert_eq!(err.code, "invalid_argument", "{err}");
+    assert_eq!(err.code, "invalid_datetime_format", "{err}");
     assert_eq!(read(&b, 1).next_attempt_at, None);
     let candidates: ChronicleCandidates = de(
         json!({ "sourceId": "default", "extractorVersion": 2, "enabled": true,

@@ -69,7 +69,7 @@ export interface CloneSourceRow { local_path: string | null; config: unknown }
 
 /** An unmanaged brain's owned clone: gbrain writes nothing into its checkout. */
 export async function urlCloneReadOnly(engine: SqlEngine, sourceId: string, row?: CloneSourceRow): Promise<boolean> {
-  const source = row ?? (await engine.executeRaw<CloneSourceRow>('SELECT local_path, config FROM sources WHERE id = $1', [sourceId]))[0];
+  const source = row ?? await engine.readSourceCloneRow(sourceId);
   if (!source || !isOwnedClone({ id: sourceId, ...source })) return false;
   return !await managedPersistenceEnabled(engine);
 }
@@ -100,7 +100,7 @@ export function trackedChanges(root: string): string[] {
  * unmanaged brain's owned clone, or a checkout git cannot read.
  */
 export async function urlClonePullBlock(engine: SqlEngine, sourceId: string): Promise<UrlClonePullBlock | null> {
-  const [row] = await engine.executeRaw<CloneSourceRow>('SELECT local_path, config FROM sources WHERE id = $1', [sourceId]);
+  const row = await engine.readSourceCloneRow(sourceId);
   if (!row?.local_path || !await urlCloneReadOnly(engine, sourceId, row)) return null;
   let paths: string[];
   try { paths = trackedChanges(row.local_path); } catch { return null; }

@@ -88,7 +88,7 @@ describe('#8586 skip harness session-start pull block in first user turn', () =>
         'Sounds good.',
       ].join('\n'));
       const stubDb = {
-        executeRaw: async () => [{
+        listCapturedFactsForClassification: async () => [{
           id: 1,
           source_id: 'default',
           source: 'sweep:corpus',

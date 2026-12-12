@@ -54,10 +54,11 @@ describe('header grammar and dates', () => {
 describe('deliverEvidence with the header on', () => {
   const body = Array.from({ length: 30 }, (_, i) => `**${i % 2 ? 'assistant' : 'user'}:** turn ${i} about the renewal and the roadmap.`).join('\n\n');
   const chunks = [body.slice(0, body.length / 2).trim(), body.slice(body.length / 2).trim()];
-  function stub(frontmatter: Record<string, unknown>) {
+  function stub(frontmatter: Record<string, unknown>, dateReads: unknown[][] = []) {
     return {
       async getConfig(key: string) { return key === 'brain.timezone' ? 'UTC' : null; },
-      async executeRaw() { return [{ id: 1, slug: 'chat/s', frontmatter, import_filename: null }]; },
+      // The page date read is the typed member listPageDateFields now (master ran it as a raw statement on executeRaw).
+      async listPageDateFields(...args: unknown[]) { dateReads.push(args); return [{ id: 1, slug: 'chat/s', frontmatter, import_filename: null }]; },
       async getChunkWindows() {
         return [{ page_id: 1, slug: 'chat/s', source_id: 'default', type: 'note', revision: 'r1', sealed: true, max_chunk_index: 1, row_limited: false,
           compiled_truth: body, timeline: '', chunks: chunks.map((t, i) => ({ id: 1000 + i, chunk_index: i, chunk_text: t, chunk_source: 'compiled_truth' })) }];
@@ -70,7 +71,9 @@ describe('deliverEvidence with the header on', () => {
 
   test('every block starts with its header; tokens and spans account for it', async () => {
     const off = await deliverEvidence(stub({ date: '2026-03-05' }), [hit], plan(32000, false), {});
-    const on = await deliverEvidence(stub({ date: '2026-03-05' }), [hit], plan(32000, true), {});
+    const dateReads: unknown[][] = [];
+    const on = await deliverEvidence(stub({ date: '2026-03-05' }, dateReads), [hit], plan(32000, true), {});
+    expect(dateReads).toEqual([[[1]]]); // one read of the date fields, for the one page id
     const header = '[observed 2026-03-05]\n';
     expect(on.results[0].chunk_text).toBe(header + off.results[0].chunk_text);
     expect(on.results[0].delivered.tokens).toBe(off.results[0].delivered.tokens + countEvidenceTokens(header));
@@ -107,7 +110,7 @@ describe('deliverEvidence with the header on', () => {
   });
 
   test('a failed date read renders unknown and says so', async () => {
-    const engine = Object.assign(stub({}) as object, { async executeRaw() { throw new Error('boom'); } }) as never;
+    const engine = Object.assign(stub({}) as object, { async listPageDateFields() { throw new Error('boom'); } }) as never;
     const on = await deliverEvidence(engine, [hit], plan(32000, true), {});
     expect(on.results[0].chunk_text.startsWith('[observed unknown]\n')).toBe(true);
     expect(on.delivery.fallbacks).toContain('date_header_unavailable');

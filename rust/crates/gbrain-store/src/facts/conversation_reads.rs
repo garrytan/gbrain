@@ -16,9 +16,11 @@
 //!   the key has no counter row.
 //!
 //! Pages and aliases.
-//! - `countConversationPagesToExtract(sourceId, pageTypes, force)`: the live pages of the source
-//!   whose type is in `pageTypes` that have, unless `force`, no unexpired terminal or
-//!   non-extractable (v2) outcome row.
+//! - `countConversationPagesToExtract(sourceId, pageTypes, force, excludeCron, allowJobs)`: the
+//!   live pages of the source whose type is in `pageTypes` that have, unless `force`, no unexpired
+//!   terminal or non-extractable (v2) outcome row. With `excludeCron` (GST-5464) an OpenClaw cron
+//!   page (`cron_page_excluded`, the SQL of `cronExcludedPageSql`) is not counted unless its job is
+//!   in `allowJobs`.
 //! - `listMergedEntityAliases(sourceId, slugs)`: for each distinct slug that is an alias with no
 //!   live page of its own and a live canonical page, `{ alias_slug, canonical_slug }`.
 //! - `listActiveDerivedOwnerEntities(sourceId, slugs)`: the distinct slugs among `slugs` that are the
@@ -31,7 +33,8 @@
 //! - `readRelinkSource(sourceId)`: `{ incarnation, archived, local_path, kind }` (`config->>'kind'`),
 //!   null for an unknown source.
 //! - `readReextractOutcomeRow(sourceId, slug)`: on a live page, its newest unexpired terminal (v2)
-//!   outcome row, `{ id, hash }` with the page's content hash (empty when it has none).
+//!   outcome row, `{ id, source_session, hash, effective_date }` with the page's content hash (empty
+//!   when it has none) and its effective date (an ISO instant, null when it has none).
 //!
 //! Fact rows.
 //! - `readConversationSlotValueHash(sourceId, entitySlug, dimension, validFrom)`: the value hash of
@@ -50,27 +53,37 @@
 //! - `listUnbackedConversationRows` / `listUnlinkedConversationRows(sourceId, slugs)`: the live
 //!   derived conversation rows of the pages on an unbacked name key / with no entity, by page then
 //!   id.
-//! - `listClearedRelinkedFacts(sourceId, slug)`: the page's expired conversation rows, newest
-//!   first, `{ fact, entity_slug, context, carried }` (#10443); `carried` is true for a relinked
-//!   row whose entity page is live.
+//! - `listClearedRelinkedFacts(sourceId, slug, candidates?, activeScope?)`: the page's expired
+//!   conversation rows, newest first, `{ fact, entity_slug, context, carried }` (#10443); `carried`
+//!   is true for a relinked row whose entity page is live. `candidates` keeps only those claims.
+//!   With `activeScope` (GST-5200) active rows are read too: an active row the publication retires
+//!   (`none`: no row; `all`: every active row; `windows`: an anchored row whose window key is in
+//!   `replace`, or with `live` set an unanchored row or one whose key is not in `live`) sorts
+//!   first and may be carried, an expired row may be carried, and a kept active row is listed but
+//!   never carried.
 //! - `countEmbeddedFactsAmong(sourceId, ids)`: how many of the distinct `ids` are rows of the
 //!   source with an embedding.
+//! - `readFactContext(sourceId, id)`: `{ context }` of the source's fact `id`, null for none.
 
-use super::conversation::{ConversationPageArgs, derived_row, relinked, speaker_unknown};
+use super::conversation::{
+    ConversationPageArgs, anchored, derived_row, key_in, relinked, speaker_unknown, window_key,
+};
 use super::purge::unbacked;
 use super::purge_ledger::purge_hash_under;
+use super::unwithdrawn_restore_write::pg_int;
 use super::{AUDIT_ROW_SOURCES, FactRecord, entity_rows, fact_by_number, page_rows, read_fact};
 use crate::Store;
 use crate::aliases::read_slug_alias;
+use crate::cli_reads::pg_text::{btrim, pg_lower};
 use crate::cli_reads::reads::retired;
-use crate::env::{is_uuid, parse_iso};
+use crate::env::{is_uuid, iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::journal::RequestRecord;
 use crate::jsonb::order as jsonb_order;
 use crate::kv::{KvRead, scan_prefix};
-use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::persistence::read_counter;
+use crate::pg_input::no_nul_pg;
 use crate::sources::read_source;
 use crate::timeline_queries::jsonb_field_text;
 use crate::trust::fingerprint::WithdrawalMatcher;
@@ -123,6 +136,64 @@ pub struct PagesToExtractArgs {
     pub source_id: String,
     pub page_types: Vec<String>,
     pub force: bool,
+    /// GST-5464: leave out an OpenClaw cron page (`cron_page_excluded`) unless its job is in `allow_jobs`.
+    pub exclude_cron: bool,
+    pub allow_jobs: Vec<String>,
+}
+
+/// `listClearedRelinkedFacts`: the page, the claims to read (all when absent) and the active
+/// rows the enclosing publication retires (expired rows only when absent).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClearedRelinkedArgs {
+    pub source_id: String,
+    pub slug: String,
+    pub candidates: Option<Vec<String>>,
+    pub active_scope: Option<RelinkCarryActiveScope>,
+}
+
+/// `RelinkCarryActiveScope`: which active rows of the page the publication retires.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum RelinkCarryActiveScope {
+    None,
+    All,
+    Windows {
+        replace: Vec<String>,
+        live: Option<Vec<String>>,
+    },
+}
+
+impl RelinkCarryActiveScope {
+    /// Whether the publication retires the row (an active row only).
+    fn retiring(&self, f: &FactRecord) -> bool {
+        if f.expired_at_us.is_some() {
+            return false;
+        }
+        match self {
+            Self::None => false,
+            Self::All => true,
+            Self::Windows { replace, live } => {
+                let key = window_key(f);
+                let replaced = !replace.is_empty()
+                    && anchored(f)
+                    && key_in(key.as_deref(), replace) == Some(true);
+                let outside_live = live.as_ref().is_some_and(|live| {
+                    !anchored(f) || key_in(key.as_deref(), live) == Some(false)
+                });
+                replaced || outside_live
+            }
+        }
+    }
+
+    /// Whether the row may hand its relink to a replacement row.
+    fn eligible(&self, f: &FactRecord) -> bool {
+        match self {
+            Self::None => f.expired_at_us.is_some(),
+            Self::All => true,
+            Self::Windows { .. } => f.expired_at_us.is_some() || self.retiring(f),
+        }
+    }
 }
 
 /// A source and a list of slugs.
@@ -181,6 +252,14 @@ pub struct SourceArgs {
     pub source_id: String,
 }
 
+/// `readFactContext`: one fact of a source by id.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct FactContextArgs {
+    pub source_id: String,
+    pub id: f64,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct EmbeddedAmongArgs {
@@ -196,6 +275,90 @@ struct PageHead {
     page_type: String,
     #[serde(default)]
     deleted_at_us: Option<i64>,
+    #[serde(default)]
+    frontmatter: Map<String, Value>,
+}
+
+/// The slug label of an OpenClaw cron day page: the `([^/]+?)` of
+/// `^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$` (the last hash and the
+/// optional `-p<digits>` part sit at the end, so one split is possible), `None` when the slug is not such a page.
+fn cron_slug_label(slug: &str) -> Option<&str> {
+    let rest = slug.strip_prefix("conversations/openclaw/")?;
+    let date = rest.as_bytes().get(..10)?;
+    let digits = |s: &[u8]| s.iter().all(u8::is_ascii_digit);
+    if !(digits(&date[..4])
+        && date[4] == b'-'
+        && digits(&date[5..7])
+        && date[7] == b'-'
+        && digits(&date[8..10]))
+    {
+        return None;
+    }
+    let after = rest.get(10..)?.strip_prefix("/cron-")?;
+    if after.contains('/') {
+        return None;
+    }
+    let hashed = |text: &'_ str| -> Option<usize> {
+        let b = text.as_bytes();
+        let at = b.len().checked_sub(9)?;
+        let hex = b[at + 1..]
+            .iter()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+        (at >= 1 && b[at] == b'-' && hex).then_some(at)
+    };
+    let without_part = after.rfind("-p").filter(|&p| {
+        let tail = &after.as_bytes()[p + 2..];
+        !tail.is_empty() && tail.iter().all(u8::is_ascii_digit)
+    });
+    let body = without_part.map_or(after, |p| &after[..p]);
+    hashed(body)
+        .map(|at| &body[..at])
+        .or_else(|| hashed(after).map(|at| &after[..at]))
+}
+
+/// `lower(trim(text))` with each run of characters outside `[a-z0-9._-]` made one `-`, `-` runs collapsed and the ends
+/// trimmed of `-` (the `normCronJob` of `cronExcludedPageSql`, src/core/facts/noise-scrubber-config.ts).
+fn norm_cron_job(text: &str) -> String {
+    let lowered = pg_lower(btrim(text));
+    let mut out = String::with_capacity(lowered.len());
+    for c in lowered.chars() {
+        let kept = matches!(c, 'a'..='z' | '0'..='9' | '.' | '_');
+        if kept {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Whether `cronExcludedPageSql('p', excludeCron, allowJobs)` drops the page: an OpenClaw transcript archive page that is
+/// a cron page (a `cron_job` in its archive, else a cron slug) and whose job is not one of `allow_jobs` (the normalized
+/// `cron_job`, else, with no `cron_job`, the 1-22 character slug label). A missing or JSON-null harness makes the SQL's
+/// `harness = 'openclaw'` unknown, not false: `NOT (unknown AND rest)` drops the page when the rest is true and keeps it
+/// when the rest is false, so only a present harness other than `openclaw` keeps a cron page outright.
+fn cron_page_excluded(page: &PageHead, allow_jobs: &[String]) -> bool {
+    let archive = page
+        .frontmatter
+        .get("transcript_archive")
+        .and_then(Value::as_object);
+    let field = |name: &str| archive.and_then(|a| a.get(name)).and_then(jsonb_field_text);
+    if field("harness").is_some_and(|harness| harness != "openclaw") {
+        return false;
+    }
+    let cron_job = field("cron_job");
+    let label = cron_slug_label(&page.slug);
+    if cron_job.is_none() && label.is_none() {
+        return false;
+    }
+    let listed = |name: &str| allow_jobs.iter().any(|j| j == name);
+    let by_job = cron_job
+        .as_deref()
+        .map(norm_cron_job)
+        .is_some_and(|n| !n.is_empty() && listed(&n));
+    let by_slug = cron_job.is_none()
+        && label.is_some_and(|l| (1..=22).contains(&l.chars().count()) && listed(&pg_lower(l)));
+    !(by_job || by_slug)
 }
 
 /// The pages of a source, decoded as [`PageHead`].
@@ -281,14 +444,10 @@ fn entry_text(entry: &Value, name: &str) -> Option<String> {
         .and_then(jsonb_field_text)
 }
 
-/// `(text)::int`: Postgres's `int4` input (blanks around an optional sign and digits).
-fn int4_text(op: &str, text: &str) -> Result<i64> {
-    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
-    trimmed.parse::<i32>().map(i64::from).map_err(|_| {
-        StoreError::invalid(format!(
-            "{op}: invalid input syntax for type integer: \"{text}\""
-        ))
-    })
+/// `(text)::int`: Postgres's `int4in` (`pg_int`: blanks, sign, decimal, `0x`/`0o`/`0b` and `_` spellings, and the
+/// 22003 range refusal), with the message Postgres gives.
+fn int4_text(text: &str) -> Result<i64> {
+    pg_int(text, 32, "integer")
 }
 
 impl Store {
@@ -328,7 +487,7 @@ impl Store {
             let mut members = Vec::new();
             for p in intent_pages(OP, &r)? {
                 let attempt = match entry_text(p, "attempt") {
-                    Some(t) => json!(int4_text(OP, &t)?),
+                    Some(t) => json!(int4_text(&t)?),
                     None => Value::Null,
                 };
                 members
@@ -374,7 +533,7 @@ impl Store {
         }))
     }
 
-    /// `countConversationPagesToExtract(sourceId, pageTypes, force)`.
+    /// `countConversationPagesToExtract(sourceId, pageTypes, force, excludeCron, allowJobs)`.
     pub fn count_conversation_pages_to_extract(&self, a: &PagesToExtractArgs) -> Result<i64> {
         if a.source_id.contains('\0') {
             return Ok(0);
@@ -383,6 +542,9 @@ impl Store {
         let mut n = 0;
         for page in source_pages(&*read, &a.source_id)? {
             if page.deleted_at_us.is_some() || !a.page_types.contains(&page.page_type) {
+                continue;
+            }
+            if a.exclude_cron && cron_page_excluded(&page, &a.allow_jobs) {
                 continue;
             }
             let done = !a.force
@@ -506,23 +668,23 @@ impl Store {
             .into_iter()
             .filter(|f| f.source == TERMINAL_SOURCE && f.expired_at_us.is_none())
             .max_by_key(|f| f.id);
-        Ok(newest.map_or(
-            Value::Null,
-            |f| json!({ "id": f.id, "hash": page.content_hash.unwrap_or_default() }),
-        ))
+        Ok(newest.map_or(Value::Null, |f| {
+            json!({
+                "id": f.id, "source_session": f.source_session,
+                "hash": page.content_hash.unwrap_or_default(),
+                "effective_date": page.effective_date_us.map(iso),
+            })
+        }))
     }
 
     /// `readConversationSlotValueHash(sourceId, entitySlug, dimension, validFrom)`.
     pub fn read_conversation_slot_value_hash(&self, a: &SlotValueArgs) -> Result<Value> {
         const OP: &str = "readConversationSlotValueHash";
-        no_nul(
-            OP,
-            &[
-                ("sourceId", &a.source_id),
-                ("entitySlug", &a.entity_slug),
-                ("dimension", &a.dimension),
-            ],
-        )?;
+        no_nul_pg(&[
+            a.source_id.as_str(),
+            a.entity_slug.as_str(),
+            a.dimension.as_str(),
+        ])?;
         let at = parse_iso(&a.valid_from).ok_or_else(|| {
             StoreError::invalid(format!(
                 "{OP}: invalid input syntax for type timestamp with time zone: \"{}\"",
@@ -592,10 +754,12 @@ impl Store {
 
     /// `findSameClaimFenceRow(sourceId, slug, fact, source)`.
     pub fn find_same_claim_fence_row(&self, a: &SameClaimArgs) -> Result<Value> {
-        no_nul(
-            "findSameClaimFenceRow",
-            &[("sourceId", &a.source_id), ("slug", &a.slug)],
-        )?;
+        no_nul_pg(&[
+            a.source_id.as_str(),
+            a.slug.as_str(),
+            a.fact.as_str(),
+            a.source.as_deref().unwrap_or(""),
+        ])?;
         let Some(source) = a.source.as_deref() else {
             return Ok(Value::Null);
         };
@@ -617,7 +781,7 @@ impl Store {
     /// `findOntologyTwin(sourceId, slug, factId)`.
     pub fn find_ontology_twin(&self, a: &OntologyTwinArgs) -> Result<Value> {
         const OP: &str = "findOntologyTwin";
-        no_nul(OP, &[("sourceId", &a.source_id), ("slug", &a.slug)])?;
+        no_nul_pg(&[a.source_id.as_str(), a.slug.as_str()])?;
         let read = self.read()?;
         let Some(m) = fact_by_number(&*read, OP, "factId", a.fact_id)? else {
             return Ok(Value::Null);
@@ -669,24 +833,61 @@ impl Store {
             .collect())
     }
 
-    /// `listClearedRelinkedFacts(sourceId, slug)`.
-    pub fn list_cleared_relinked_facts(&self, a: &ConversationPageArgs) -> Result<Vec<Value>> {
-        a.check("listClearedRelinkedFacts")?;
+    /// `listClearedRelinkedFacts(sourceId, slug, { candidates, activeScope })`.
+    pub fn list_cleared_relinked_facts(&self, a: &ClearedRelinkedArgs) -> Result<Vec<Value>> {
+        ConversationPageArgs {
+            source_id: a.source_id.clone(),
+            slug: a.slug.clone(),
+        }
+        .check("listClearedRelinkedFacts")?;
+        let claims: Option<BTreeSet<&str>> = a
+            .candidates
+            .as_ref()
+            .map(|c| c.iter().map(String::as_str).collect());
         let read = self.read()?;
-        let mut out = Vec::new();
+        let mut retiring = Vec::new();
+        let mut rest = Vec::new();
         for f in page_rows(&*read, &a.source_id, &a.slug)?.into_iter().rev() {
-            if !(f.conversation_slot() && f.expired_at_us.is_some()) {
+            if !f.conversation_slot()
+                || claims
+                    .as_ref()
+                    .is_some_and(|c| !c.contains(f.fact.as_str()))
+            {
                 continue;
             }
+            let (eligible, first) = match &a.active_scope {
+                None if f.expired_at_us.is_none() => continue,
+                None => (true, false),
+                Some(scope) => (scope.eligible(&f), scope.retiring(&f)),
+            };
             // `carried`: a relink had linked the row to an entity page that is still live.
             let entity = f.entity_slug.as_deref().unwrap_or_default();
-            let carried = relinked(&f) && live_page(&*read, &a.source_id, entity)?;
-            out.push(json!({
+            let carried = eligible && relinked(&f) && live_page(&*read, &a.source_id, entity)?;
+            let row = json!({
                 "fact": f.fact, "entity_slug": f.entity_slug, "context": f.context,
                 "carried": carried,
-            }));
+            });
+            if first {
+                retiring.push(row)
+            } else {
+                rest.push(row)
+            }
         }
-        Ok(out)
+        retiring.extend(rest);
+        Ok(retiring)
+    }
+
+    /// `readFactContext(sourceId, id)`: `{ context }` of the fact `id` of the source, null for none.
+    pub fn read_fact_context(&self, a: &FactContextArgs) -> Result<Value> {
+        no_nul_pg(&[a.source_id.as_str()])?;
+        let id = super::bigint("readFactContext", "id", a.id)?;
+        let read = self.read()?;
+        let Ok(id) = u64::try_from(id) else {
+            return Ok(Value::Null);
+        };
+        Ok(read_fact(&*read, id)?
+            .filter(|f| f.source_id == a.source_id)
+            .map_or(Value::Null, |f| json!({ "context": f.context })))
     }
 
     /// `countEmbeddedFactsAmong(sourceId, ids)`.
@@ -748,6 +949,21 @@ fn relink_row(row: &FactRecord) -> Map<String, Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_attempt_reads_as_int4in_reads_it() {
+        for (text, want) in [("\u{b}5", 5), ("1_000", 1000), ("0x10", 16), (" -3 ", -3)] {
+            assert_eq!(super::int4_text(text).unwrap(), want, "{text:?}");
+        }
+        assert_eq!(
+            super::int4_text("2147483648").unwrap_err().message,
+            "value \"2147483648\" is out of range for type integer"
+        );
+        assert_eq!(
+            super::int4_text("0b").unwrap_err().message,
+            "invalid input syntax for type integer: \"0b\""
+        );
+    }
+
     use super::super::{InsertFactsArgs, NewFactInput};
     use super::*;
     use crate::sources::SourceInput;
@@ -888,5 +1104,215 @@ mod tests {
         assert!(active(&store, "default", &[]).is_empty());
         assert!(active(&store, "default", &["people/a\0"]).is_empty());
         assert!(active(&store, "de\0fault", &["people/a"]).is_empty());
+    }
+
+    fn fact(expired: bool, window: Option<Value>) -> FactRecord {
+        FactRecord {
+            expired_at_us: expired.then_some(1),
+            source_window: window,
+            ..FactRecord::default()
+        }
+    }
+
+    fn win(n: i64) -> Value {
+        json!({ "occurrence_id": 1, "window_ordinal": n, "window_text_sha": format!("sha{n}") })
+    }
+
+    #[test]
+    fn an_active_scope_retires_and_hands_over_only_the_rows_it_names() {
+        let (active, expired, w1, w2) = (
+            fact(false, None),
+            fact(true, None),
+            fact(false, Some(win(1))),
+            fact(false, Some(win(2))),
+        );
+        let none = RelinkCarryActiveScope::None;
+        assert!(!none.retiring(&active) && !none.eligible(&active));
+        assert!(!none.retiring(&expired) && none.eligible(&expired));
+        let all = RelinkCarryActiveScope::All;
+        assert!(all.retiring(&active) && all.eligible(&active));
+        assert!(!all.retiring(&expired) && all.eligible(&expired));
+        let replace = RelinkCarryActiveScope::Windows {
+            replace: vec!["1:1:sha1".into()],
+            live: None,
+        };
+        assert!(replace.retiring(&w1) && replace.eligible(&w1));
+        assert!(!replace.retiring(&w2) && !replace.eligible(&w2));
+        assert!(
+            !replace.retiring(&active),
+            "an unanchored row is not replaced"
+        );
+        let live = RelinkCarryActiveScope::Windows {
+            replace: vec![],
+            live: Some(vec!["1:2:sha2".into()]),
+        };
+        assert!(
+            live.retiring(&w1) && !live.retiring(&w2),
+            "a row outside the live windows retires"
+        );
+        assert!(
+            live.retiring(&active),
+            "an unanchored row is outside every live window"
+        );
+        assert!(live.eligible(&expired) && !live.eligible(&w2));
+    }
+
+    fn head(slug: &str, frontmatter: Value) -> PageHead {
+        PageHead {
+            slug: slug.into(),
+            page_type: "note".into(),
+            deleted_at_us: None,
+            frontmatter: frontmatter.as_object().cloned().unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn cron_slug_labels_split_the_hash_and_the_part_off_the_end() {
+        let day = "conversations/openclaw/2026-05-01/cron-";
+        let label = |tail: &str| cron_slug_label(&format!("{day}{tail}")).map(str::to_string);
+        assert_eq!(label("nightly-sync-0123abcd"), Some("nightly-sync".into()));
+        assert_eq!(
+            label("nightly-sync-0123abcd-p12"),
+            Some("nightly-sync".into())
+        );
+        assert_eq!(label("a-b-0123abcd-0123abcd"), Some("a-b-0123abcd".into()));
+        assert_eq!(label("0123abcd"), None);
+        assert_eq!(label("x-0123ABCD"), None);
+        assert_eq!(label("x-0123abcd-p"), None);
+        assert_eq!(label("x-0123abcd/y"), None);
+        assert_eq!(label("x-0123abcde"), None);
+        assert_eq!(
+            cron_slug_label("conversations/openclaw/2026-5-01/cron-x-0123abcd"),
+            None
+        );
+        assert_eq!(
+            cron_slug_label("conversations/claude/2026-05-01/cron-x-0123abcd"),
+            None
+        );
+    }
+
+    #[test]
+    fn cron_job_names_normalize_like_the_sql() {
+        assert_eq!(norm_cron_job("  Nightly  Sync!! "), "nightly-sync");
+        assert_eq!(norm_cron_job("--A__b.c--"), "a__b.c");
+        assert_eq!(norm_cron_job("???"), "");
+    }
+
+    #[test]
+    fn cron_pages_are_excluded_unless_their_job_is_allowed() {
+        let archive = |extra: Value| {
+            let mut a = json!({ "harness": "openclaw" });
+            a.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            json!({ "transcript_archive": a })
+        };
+        let allow = vec!["nightly-sync".to_string()];
+        let slug = "conversations/openclaw/2026-05-01/cron-nightly-sync-0123abcd";
+        // A cron_job names the job; an allowed one stays, another goes.
+        assert!(!cron_page_excluded(
+            &head(
+                "conversations/x",
+                archive(json!({ "cron_job": "Nightly Sync" }))
+            ),
+            &allow
+        ));
+        assert!(cron_page_excluded(
+            &head("conversations/x", archive(json!({ "cron_job": "other" }))),
+            &allow
+        ));
+        // No cron_job: the slug label decides.
+        assert!(!cron_page_excluded(&head(slug, archive(json!({}))), &allow));
+        assert!(cron_page_excluded(&head(slug, archive(json!({}))), &[]));
+        // A cron page with no archive harness (none at all, an archive without one, or a null one) is judged like an
+        // openclaw one: the SQL's unknown comparison drops it unless its job is allowed.
+        assert!(cron_page_excluded(&head(slug, json!({})), &[]));
+        assert!(cron_page_excluded(
+            &head(slug, json!({ "transcript_archive": {} })),
+            &[]
+        ));
+        assert!(cron_page_excluded(
+            &head(slug, json!({ "transcript_archive": { "harness": null } })),
+            &[]
+        ));
+        assert!(!cron_page_excluded(&head(slug, json!({})), &allow));
+        assert!(cron_page_excluded(
+            &head(
+                "conversations/x",
+                json!({ "transcript_archive": { "cron_job": "other" } })
+            ),
+            &allow
+        ));
+        assert!(!cron_page_excluded(
+            &head(
+                "conversations/x",
+                json!({ "transcript_archive": { "cron_job": "Nightly Sync" } })
+            ),
+            &allow
+        ));
+        // A page that is no cron page stays whatever its harness.
+        assert!(!cron_page_excluded(
+            &head("conversations/openclaw/2026-05-01/chat", json!({})),
+            &[]
+        ));
+        // A cron_job whose name normalizes to nothing is not allowed by the slug label.
+        assert!(cron_page_excluded(
+            &head(slug, archive(json!({ "cron_job": "???" }))),
+            &allow
+        ));
+        // Another harness, or a page that is no cron page, stays.
+        assert!(!cron_page_excluded(
+            &head(
+                slug,
+                json!({ "transcript_archive": { "harness": "claude" } })
+            ),
+            &[]
+        ));
+        assert!(!cron_page_excluded(
+            &head("conversations/openclaw/2026-05-01/chat", archive(json!({}))),
+            &[]
+        ));
+        // A label over 22 characters is never allowed by slug.
+        let long = "conversations/openclaw/2026-05-01/cron-abcdefghijklmnopqrstuvw-0123abcd";
+        assert!(cron_page_excluded(
+            &head(long, archive(json!({}))),
+            &["abcdefghijklmnopqrstuvw".to_string()]
+        ));
+    }
+
+    #[test]
+    fn a_fact_context_reads_by_source_and_id() {
+        let store = store();
+        store
+            .upsert_source(&SourceInput {
+                id: "default".into(),
+                ..SourceInput::default()
+            })
+            .unwrap();
+        let inserted = store
+            .insert_facts(&InsertFactsArgs {
+                rows: vec![NewFactInput {
+                    fact: Some("a claim".into()),
+                    source: Some(EXTRACTOR.into()),
+                    context: Some("a context".into()),
+                    source_markdown_slug: Some("meetings/one".into()),
+                    ..NewFactInput::default()
+                }],
+                source_id: "default".into(),
+                delete_for_page_first: None,
+            })
+            .unwrap();
+        let id = inserted["ids"][0].as_f64().unwrap();
+        let read = |source_id: &str, id: f64| {
+            store
+                .read_fact_context(&FactContextArgs {
+                    source_id: source_id.into(),
+                    id,
+                })
+                .unwrap()
+        };
+        assert_eq!(read("default", id), json!({ "context": "a context" }));
+        assert_eq!(read("other", id), Value::Null);
+        assert_eq!(read("default", id + 1000.0), Value::Null);
     }
 }

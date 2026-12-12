@@ -15,16 +15,21 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { loadRepairBusySet, repairBusy, repairBusyError, repairBusyMessage } from '../src/core/persistence/repair-busy.ts';
 
 type Rows = Record<string, unknown>[];
-/** An engine whose executeRaw answers by the table the SQL names; `fail` throws for SQL containing it. */
-function stub(answers: { pending?: Rows; cursors?: Rows; holds?: Rows; manifests?: Record<string, unknown> }, fail?: string): BrainEngine {
-  return { async executeRaw(sql: string, params: unknown[] = []) {
-    if (fail && sql.includes(fail)) throw new Error(`boom: ${fail}`);
-    if (sql.includes('FROM persistence_requests')) return answers.pending ?? [];
-    if (sql.includes("op='managed-sync' ")) return params[1] === INC ? answers.cursors ?? [] : [];
-    if (sql.includes("op='managed-sync-manifest'")) { const entries = answers.manifests?.[String(params[0])]; return entries === undefined ? [] : [{ entries }]; }
-    if (sql.includes('FROM op_checkpoints') && params[0] === 'sync-hold') return answers.holds ?? [];
-    throw new Error(`unexpected SQL: ${sql}`);
-  } } as unknown as BrainEngine;
+/** An engine whose typed members answer from `answers`; `fail` makes the named member throw. The index and held paths read as the SQL members return them. */
+function stub(answers: { pending?: Rows; cursors?: Rows; holds?: Rows; manifests?: Record<string, unknown> }, fail?: 'readRepairBusyRows' | 'readOpCheckpointRecord'): BrainEngine {
+  return {
+    async readRepairBusyRows(_sourceId: string, incarnation: string) {
+      if (fail === 'readRepairBusyRows') throw new Error('boom: readRepairBusyRows');
+      const cursors = incarnation === INC ? answers.cursors ?? [] : [];
+      return { pending: answers.pending ?? [], cursors, held: cursors.length ? (answers.holds ?? []).map(row => row.path) : [] };
+    },
+    async readOpCheckpointRecord(op: string, fingerprint: string) {
+      if (fail === 'readOpCheckpointRecord') throw new Error('boom: readOpCheckpointRecord');
+      if (op !== 'managed-sync-manifest') throw new Error(`unexpected checkpoint op: ${op}`);
+      const entries = answers.manifests?.[fingerprint];
+      return entries === undefined ? null : { completed_keys: entries, updated_at: '', fresh: null };
+    },
+  } as unknown as BrainEngine;
 }
 const INC = 'inc-1';
 
@@ -62,8 +67,8 @@ describe('loadRepairBusySet', () => {
   });
 
   test('fails closed: a thrown query or an unfinished cursor without a readable manifest makes every candidate busy', async () => {
-    for (const fail of ['FROM persistence_requests', "op='managed-sync' ", 'sync-hold']) {
-      const engine = stub({ cursors: [{ run_id: 'run-1', index: 0 }], manifests: { 'run-1': [] } }, fail === 'sync-hold' ? 'FROM op_checkpoints\n      WHERE op=$1' : fail);
+    for (const fail of ['readRepairBusyRows', 'readOpCheckpointRecord'] as const) {
+      const engine = stub({ cursors: [{ run_id: 'run-1', index: 0 }], manifests: { 'run-1': [] } }, fail);
       const busy = await loadRepairBusySet(engine, 'src', INC);
       expect(busy.unknown).toContain('could not be read');
       expect(repairBusy(busy, { path: 'anything.md' })).toBe(true);

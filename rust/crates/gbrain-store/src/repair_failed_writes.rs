@@ -20,13 +20,13 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 /// `value->>key` of a jsonb object column; null for a missing key or a non-object value.
-fn text_of(value: Option<&Value>, key: &str) -> Option<String> {
+pub(crate) fn text_of(value: Option<&Value>, key: &str) -> Option<String> {
     value
         .and_then(Value::as_object)
         .and_then(|o| fm_text(o, key))
 }
 
-fn guard_refusal(r: &RequestRecord) -> bool {
+pub(crate) fn guard_refusal(r: &RequestRecord) -> bool {
     r.state == "failed"
         && match r.error_code.as_deref() {
             Some("writer_coordinator_required") => true,
@@ -38,7 +38,7 @@ fn guard_refusal(r: &RequestRecord) -> bool {
         }
 }
 
-fn drift_refusal(r: &RequestRecord) -> bool {
+pub(crate) fn drift_refusal(r: &RequestRecord) -> bool {
     r.state == "conflict" && r.error_code.as_deref() == Some("source_changed")
 }
 

@@ -139,6 +139,44 @@ fn ping_store_answers_on_an_empty_and_a_written_store() {
 }
 
 #[test]
+fn ping_store_with_refuses_nul_bytes_a_closed_transaction_and_a_read_only_lock() {
+    let dir = TempDir::new("stats-ping-with");
+    let store = open(&dir);
+    let named = vec!["default".to_string()];
+    store.ping_store_with(&named, false).unwrap();
+    store.ping_store_with(&named, true).unwrap();
+    for for_update in [false, true] {
+        let nul = store
+            .ping_store_with(&["de\0fault".to_string()], for_update)
+            .unwrap_err();
+        assert_eq!(nul.code, INVALID_BYTE_SEQUENCE);
+        assert_eq!(
+            nul.message,
+            "invalid byte sequence for encoding \"UTF8\": 0x00"
+        );
+    }
+    let read_only = store.begin_transaction(true).unwrap();
+    read_only.ping_store_with(&named, false).unwrap();
+    assert_eq!(
+        read_only.ping_store_with(&named, true).unwrap_err().code,
+        READ_ONLY_TRANSACTION
+    );
+    read_only.commit_transaction().unwrap();
+    for for_update in [false, true] {
+        assert_eq!(
+            read_only
+                .ping_store_with(&named, for_update)
+                .unwrap_err()
+                .code,
+            STORE_CLOSED
+        );
+    }
+    let writing = store.begin_transaction(false).unwrap();
+    writing.ping_store_with(&named, true).unwrap();
+    writing.commit_transaction().unwrap();
+}
+
+#[test]
 fn get_stats_counts_scope_and_empty_scope() {
     let dir = TempDir::new("stats-get");
     let store = open(&dir);

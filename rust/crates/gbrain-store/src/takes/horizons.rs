@@ -25,6 +25,7 @@ const BASES: [&str; 3] = ["stated", "stated_relative", "owner"];
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TakeHorizonInput {
+    #[serde(deserialize_with = "crate::pg_input::de_bigint")]
     pub take_id: i64,
     pub claim_sha256: String,
     pub horizon_date: String,

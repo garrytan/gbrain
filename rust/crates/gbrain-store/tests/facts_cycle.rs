@@ -121,6 +121,27 @@ fn fresh_extraction_outcomes_list_the_preferred_source_first_per_slug() {
 }
 
 #[test]
+fn fresh_extraction_outcomes_carry_each_rows_context() {
+    let b = brain("cycle-outcome-context");
+    page(&b, "chat/a", "default", json!({}));
+    insert(
+        &b,
+        "default",
+        json!([
+            { "fact": "x", "source": "audit:terminal", "source_session": "s1", "source_markdown_slug": "chat/a", "context": "agent_noise_only:nsv=1" },
+            { "fact": "x", "source": "audit:other", "source_session": "s2", "source_markdown_slug": "chat/a" },
+        ]),
+    );
+    let q: ExtractionOutcomeQuery = args(json!({
+        "sourceId": "default", "slugs": ["chat/a"],
+        "sources": ["audit:terminal", "audit:other"], "preferredSource": "audit:terminal",
+    }));
+    let rows = b.list_fresh_extraction_outcomes(&q).unwrap();
+    let got: Vec<&Value> = rows.iter().map(|r| &r["context"]).collect();
+    assert_eq!(got, [&json!("agent_noise_only:nsv=1"), &Value::Null]);
+}
+
+#[test]
 fn fence_row_groups_collect_numbers_and_expiry_and_skip_conversation_rows() {
     let b = brain("cycle-groups");
     insert(
@@ -456,6 +477,55 @@ fn bulk_days_apply_the_thresholds_top_sources_and_dated_claims() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn a_bulk_day_share_threshold_is_ordered_as_a_postgres_float8() {
+    let b = brain("cycle-bulk-share");
+    let mut rows = Vec::new();
+    for (i, day) in [
+        "2026-03-10",
+        "2026-03-10",
+        "2026-03-10",
+        "2026-03-10",
+        "2026-03-11",
+    ]
+    .iter()
+    .enumerate()
+    {
+        rows.push(json!({ "fact": format!("row {i}"), "entity_slug": format!("e/{i}"), "source": "s1", "valid_from": format!("{day}T09:00:00.000Z") }));
+    }
+    insert(&b, "default", Value::Array(rows));
+    let days = |share: Value| {
+        b.find_bulk_fact_days(&args(
+            json!({ "sourceIds": null, "rule": { "minFacts": 1.0, "minShare": share, "minEntities": 1.0 } }),
+        ))
+        .map(|days| days.iter().map(|d| d["day"].as_str().unwrap().to_string()).collect::<Vec<_>>())
+    };
+    let both = ["2026-03-10", "2026-03-11"];
+    // No day holds at least NaN or Infinity of a source's rows; every day holds at least -Infinity of them.
+    assert!(days(json!("NaN")).unwrap().is_empty());
+    assert!(days(json!("Infinity")).unwrap().is_empty());
+    assert_eq!(days(json!("-Infinity")).unwrap(), both);
+    // The controls: a share the larger day meets exactly, one past it, zero, and a negative one.
+    assert_eq!(days(json!(0.8)).unwrap(), ["2026-03-10"]);
+    assert!(days(json!(0.81)).unwrap().is_empty());
+    assert_eq!(days(json!(0)).unwrap(), both);
+    assert_eq!(days(json!(-3)).unwrap(), both);
+    // Five rows times the largest double leaves the range of a double, which Postgres refuses.
+    let err = days(json!(f64::MAX)).unwrap_err();
+    assert_eq!(err.message, "value out of range: overflow");
+    assert_eq!(days(json!(5e-324)).unwrap(), both);
+    // The overflow is raised only for a day that clears the count and entity thresholds.
+    let with = |facts: f64, share: f64, entities: f64| {
+        b.find_bulk_fact_days(&args(
+            json!({ "sourceIds": null, "rule": { "minFacts": facts, "minShare": share, "minEntities": entities } }),
+        ))
+    };
+    assert!(with(100.0, f64::MAX, 1.0).unwrap().is_empty());
+    assert!(with(1.0, f64::MAX, 100.0).unwrap().is_empty());
+    assert!(with(100.0, f64::MAX, 100.0).unwrap().is_empty());
+    assert!(with(2.0, f64::MAX, 1.0).is_err());
 }
 
 #[test]

@@ -15,7 +15,7 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { clientRequestUuid } from '../src/core/persistence/preconditions.ts';
-import { COMMITTED_OUTPUT_REQUESTS_SQL, journaledPageSlug } from '../src/core/cycle/synthesize-postprocess.ts';
+import { journaledPageSlug } from '../src/core/cycle/synthesize-postprocess.ts';
 import { POSTPROCESS_PENDING_KEY } from '../src/core/cycle/synthesize-postprocess-deferral.ts';
 import { requestIndexesCheck } from '../src/commands/doctor/checks/persistence-requests.ts';
 import { PERSISTENCE_REQUEST_ID_INDEX } from '../src/core/persistence/schema.ts';
@@ -695,10 +695,8 @@ const STATEMENT_TIMEOUT = () => Object.assign(new Error('canceling statement due
 function failCommittedOutputsRead(engine: BrainEngine, error: () => Error = STATEMENT_TIMEOUT) {
   let hits = 0;
   // Unbound: a transaction view inherits the method and must keep running on its own connection.
-  const executeRaw = engine.executeRaw as (this: unknown, ...args: unknown[]) => unknown;
-  const spy = spyOn(engine, 'executeRaw').mockImplementation((async function (this: unknown, sql: string, ...rest: unknown[]) {
-    if (sql === COMMITTED_OUTPUT_REQUESTS_SQL) { hits++; throw error(); }
-    return executeRaw.call(this, sql, ...rest);
+  const spy = spyOn(engine, 'listCommittedOutputRequests').mockImplementation((async function () {
+    hits++; throw error();
   }) as never);
   return { hits: () => hits, restore: () => spy.mockRestore() };
 }

@@ -87,7 +87,6 @@ import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.t
 import { factsFenceView } from '../facts-fence.ts';
 import { clearFenceHold, fenceOwnerKey, fenceReadOf, listFenceHolds, publishFenceGeneration, readFenceBlocks, FACT_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
 import { factsFenceHeld, moveKeptRows } from '../generations/fence-evidence.ts';
-import type { BodyStorage } from '../page-body/types.ts';
 import { factFenceItems, factPreimages, factRetireItem } from '../generations/adapters/fact-rows.ts';
 import { incrementalFactsFence, segmentedBodyMatchesFile } from '../page-body/segment-facts.ts';
 import {
@@ -216,11 +215,7 @@ async function syncSupersession(
   chain: SupersessionChain,
   inserted: ReadonlySet<number>,
 ): Promise<{ warnings: string[]; changed: number[] }> {
-  const current = await tx.executeRaw<{ id: number | string; row_num: number | string; expired_at: Date | string | null; superseded_by: number | string | null }>(
-    `SELECT id, row_num, expired_at, superseded_by FROM facts
-      WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL`,
-    [sourceId, slug],
-  );
+  const current = await tx.listFenceRowSupersession(sourceId, slug);
   const rows = new Map(current.map(r => [Number(r.row_num), r]));
   const byRow = new Map([...rows].map(([row, r]) => [row, { id: Number(r.id), struck: r.expired_at != null }]));
   const warnings: string[] = [];
@@ -377,18 +372,7 @@ async function listExistingFactsForPage(
   slug: string,
   sourceId: string,
 ): Promise<ExistingPageFact[]> {
-  return engine.executeRaw<ExistingPageFact>(
-    `SELECT id, fact, source, row_num, superseded_by, expired_at, kind, visibility, notability, context,
-            valid_from, valid_until, confidence, claim_metric, claim_value, claim_unit, claim_period,
-            embedding IS NOT NULL AS has_embedding
-       FROM facts
-      WHERE source_id = $1
-        AND source_markdown_slug = $2
-        AND COALESCE(source, '') NOT LIKE 'cli:%'
-        AND NOT (row_num IS NULL AND expired_at IS NOT NULL)
-      ORDER BY row_num ASC, id ASC`,
-    [sourceId, slug],
-  );
+  return engine.listExistingPageFacts(sourceId, slug);
 }
 
 /** The page a reconcile plans from: its body as strings, or a segmented page whose fences are read from its segments. */
@@ -490,10 +474,7 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     const fact = matched.get(f.row_num);
     return fact && fact.visibility !== 'world' && (f.visibility ?? 'private') === 'world' ? [Number(fact.id)] : [];
   });
-  const heldWidening = new Set(widening.length ? (await db.executeRaw<{ id: number }>(
-    `SELECT related_id AS id FROM trust_proposals WHERE source_id = $1 AND action IN ('supersede_fact', 'confirm') AND related_table = 'facts'
-      AND related_id = ANY($2::bigint[]) AND status IN ('pending', 'rejected', 'undone') AND before_state->'visibility' IS NOT NULL`,
-    [sourceId, widening])).map(r => Number(r.id)) : []);
+  const heldWidening = new Set(widening.length ? (await db.listHeldWideningFactIds(sourceId, widening)).map(r => Number(r.id)) : []);
   const updates = extracted.map((f): FenceExtractedFact => {
     const fact = matched.get(f.row_num);
     return fact && heldWidening.has(Number(fact.id)) ? { ...f, visibility: fact.visibility as FenceExtractedFact['visibility'] } : f;
@@ -705,13 +686,9 @@ export async function prepareDeletedPageFactsExpiry(engine: BrainEngine, row: Wr
  * nothing. Each expired row's before-state is recorded on the ledger. Returns the expired ids.
  */
 async function expireDeletedPageFacts(tx: BrainEngine, sourceId: string, slug: string, pageId: number | null): Promise<number[]> {
-  const ids = (await tx.executeRaw<{ id: number }>(
-    `SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
-        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ($3::integer IS NULL OR p.id = $3::integer) AND p.deleted_at IS NOT NULL)`,
-    [sourceId, slug, pageId])).map(r => Number(r.id));
+  const ids = (await tx.listExpirableFactIdsOfDeletedPage(sourceId, slug, pageId)).map(r => Number(r.id));
   if (!ids.length) return [];
-  const [stored] = await tx.executeRaw<{ compiled_truth: string | null; timeline: string | null; body_storage: BodyStorage | null }>(
-    'SELECT compiled_truth, timeline, body_storage FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NOT NULL ORDER BY id DESC LIMIT 1', [sourceId, slug]);
+  const stored = await tx.readDeletedPageBody(sourceId, slug);
   const generation = await publishFenceGeneration(tx, { kind: FACT_FENCE_KIND, sourceId, slug, read: stored ? readFenceBlocks(stored, 'facts') : { state: 'absent' }, items: [], originGone: true,
     retire: (await factPreimages(tx, sourceId, ids)).map(factRetireItem), writer: 'deleted_page' });
   if (generation.state !== 'published') return [];
@@ -801,29 +778,8 @@ export interface ExtractFactsResult {
  * never gate.
  */
 async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise<Map<string, number>> {
-  const legacy = await engine.executeRaw<{ entity_slug: string; n: string }>(
-    `SELECT f.entity_slug, COUNT(*) AS n
-       FROM facts f
-      WHERE f.source_id = $1
-        AND f.row_num IS NULL
-        AND f.dimension IS NULL
-        AND f.entity_slug IS NOT NULL
-        AND f.expired_at IS NULL
-        AND EXISTS (
-          SELECT 1 FROM pages p
-           WHERE p.source_id = f.source_id
-             AND p.slug = f.entity_slug
-             AND p.deleted_at IS NULL
-        )
-        AND EXISTS (
-          SELECT 1 FROM sources s
-           WHERE s.id = f.source_id
-             AND s.local_path IS NOT NULL
-        )
-      GROUP BY f.entity_slug`,
-    [sourceId],
-  );
-  return new Map(legacy.map(row => [row.entity_slug, parseInt(row.n ?? '0', 10)]));
+  const legacy = await engine.countLegacyFactsPending(sourceId);
+  return new Map(legacy.map(row => [row.entity_slug, parseInt(String(row.n ?? '0'), 10)]));
 }
 
 /** Pages between macrotask yields in the reconcile walk (about 10 ms of work on PGLite). */
@@ -952,10 +908,7 @@ export async function runExtractFacts(
   // observation's subject and expire it.
   let phantomResult: PhantomPassResult = emptyPhantomPassResult();
   if (opts.brainDir) {
-    const holdSlugs = new Set([...legacySlugs, ...(await engine.executeRaw<{ slug: string }>(
-      `SELECT DISTINCT source_markdown_slug AS slug FROM facts
-        WHERE source_id = $1 AND dimension IS NOT NULL AND expired_at IS NULL AND source_markdown_slug NOT LIKE '%/%'`,
-      [sourceId])).map(row => row.slug)]);
+    const holdSlugs = new Set([...legacySlugs, ...(await engine.listOntologyObservationSlugs(sourceId)).map(row => row.slug)]);
     try {
       phantomResult = await runPhantomRedirectPass(
         engine,
@@ -1242,13 +1195,7 @@ export async function runExtractFacts(
  */
 /** The soft-deleted pages of `sourceId` that still have active fence rows. */
 async function deletedPagesWithActiveFacts(engine: BrainEngine, sourceId: string): Promise<string[]> {
-  return (await engine.executeRaw<{ slug: string }>(
-    `SELECT DISTINCT f.source_markdown_slug AS slug FROM facts f
-      WHERE f.source_id = $1 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
-        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NOT NULL)
-      ORDER BY 1`,
-    [sourceId],
-  )).map(row => row.slug);
+  return (await engine.listDeletedPageSlugsWithActiveFacts(sourceId)).map(row => row.slug);
 }
 
 async function expireDeletedPagesManaged(engine: BrainEngine, sourceId: string,

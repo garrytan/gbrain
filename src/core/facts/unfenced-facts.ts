@@ -96,10 +96,8 @@ import { isOwnedClone } from '../url-clone.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { isRuleSlug } from '../rules/record.ts';
-import { activationSuppressedSql } from '../eligibility/sql.ts';
 import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
 import { isTrustTier, minTrust, type TrustTier } from '../trust/tier.ts';
-import type { SegmentedPageMeta } from '../page-body/types.ts';
 
 export interface UnfencedFactRow {
   id: string;
@@ -312,9 +310,7 @@ export function unboundRefusedSentence(pages: UnfencedFactsOutcome['unbound_refu
 /** Read the unfenced active rows of one source (or every source) and group the fenceable ones per page. */
 export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: string } = {}): Promise<UnfencedFactsPlan> {
   const managed = await managedPersistenceEnabled(engine);
-  const sources = await engine.executeRaw<{ id: string; local_path: string | null; archived?: boolean; config: unknown }>(
-    'SELECT id, local_path, archived, config FROM sources',
-  );
+  const sources = await engine.listSourceRoutingRows();
   const urlClones = new Set(managed ? [] : sources.filter(isOwnedClone).map(s => s.id));
   const mirrors = new Set(managed ? [] : sources.filter(s => parseSourceConfig(s.config).mirror_read_only === true).map(s => s.id));
   const localPathById = new Map(sources.map(s => [s.id, s.local_path] as const));
@@ -325,14 +321,7 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
   };
   // #10005: every serve's maintenance sweep runs this, so the rows that can never be fenced here (no entity, no live
   // page, a skipped source) are counted on the server and only the fenceable ones are transferred.
-  const unfenced = `row_num IS NULL AND expired_at IS NULL AND dimension IS NULL${opts.sourceId !== undefined ? ' AND source_id = $1' : ''}`;
-  const pageLive = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)';
-  const counts = await engine.executeRaw<{ source_id: string; has_entity: boolean; page_exists: boolean; n: number | string }>(
-    `SELECT source_id, has_entity, page_exists, COUNT(*) AS n
-       FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, ${pageLive} AS page_exists FROM facts f WHERE ${unfenced}) c
-      GROUP BY source_id, has_entity, page_exists`,
-    opts.sourceId !== undefined ? [opts.sourceId] : [],
-  );
+  const counts = await engine.countUnfencedFactGroups({ sourceId: opts.sourceId });
   const fenceableSources = new Set<string>();
   for (const count of counts) {
     const n = Number(count.n);
@@ -347,17 +336,7 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
     if (!count.page_exists) { outcome.skipped_no_page += n; continue; }
     fenceableSources.add(count.source_id);
   }
-  const rows = fenceableSources.size === 0 ? [] : await engine.executeRaw<UnfencedFactRow>(
-    `SELECT id, source_id, entity_slug, fact, kind, visibility, notability,
-            context, valid_from, valid_until, source, confidence,
-            claim_metric, claim_value, claim_unit, claim_period, attributed_to,
-            trust_tier, ${activationSuppressedSql('facts', 'f')} AS flagged, TRUE AS page_exists
-       FROM facts f
-      WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
-        AND source_id = ANY($1::text[]) AND entity_slug IS NOT NULL AND ${pageLive}
-      ORDER BY source_id, entity_slug, id`,
-    [[...fenceableSources]],
-  );
+  const rows = fenceableSources.size === 0 ? [] : await engine.listUnfencedFactRows({ fenceableSourceIds: [...fenceableSources] });
   const groups = new Map<string, UnfencedFactRow[]>();
   for (const row of rows) {
     if (isRuleSlug(row.entity_slug)) { outcome.skipped_rule_page += 1; continue; }
@@ -395,10 +374,7 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
  * among them, nor is a row no fence ever held or a conversation-extractor row (its replay owns it).
  */
 export async function heldFenceFactRows(engine: BrainEngine, sourceId: string, slug: string): Promise<ParsedFact[]> {
-  const rows = await engine.executeRaw<FenceRowInput & { id: number; row_num: number; fact: string; entity_slug: string | null }>(`SELECT id, row_num, fact, kind, visibility, notability, context,
-      valid_from, valid_until, source, confidence, claim_metric, claim_value, claim_unit, claim_period, attributed_to, entity_slug FROM facts
-     WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL
-       AND COALESCE(source,'') NOT LIKE 'cli:extract-conversation-facts%' ORDER BY row_num, id`, [sourceId, slug]);
+  const rows = await engine.listHeldFenceFactRows(sourceId, slug);
   if (!rows.length) return [];
   const { held } = await factsFenceHeld(engine, { sourceId, slug, rows });
   const seen = new Set<number>();
@@ -445,11 +421,7 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
   const existingFence = parseFactsFenceFor(body, { slug: entitySlug });
   const allFences = parseAllFactsFencesFor(body, { slug: entitySlug });
   if (allFences.warnings.length > 0) return { warnings: allFences.warnings };
-  const occupiedRows = await engine.executeRaw<{ row_num: number; fact: string; source: string | null }>(
-    `SELECT row_num, fact, source FROM facts
-      WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL`,
-    [sourceId, entitySlug],
-  );
+  const occupiedRows = await engine.listFenceRowClaims(sourceId, entitySlug);
   const occupied = new Map(occupiedRows.map(row => [Number(row.row_num), row]));
   let nextRowNum = Math.max(0, ...occupied.keys(), ...allFences.facts.map(f => f.rowNum)) + 1;
   const claimed = new Set<number>();
@@ -667,7 +639,7 @@ async function fenceDatabaseOnlyPage(engine: BrainEngine, sourceId: string, enti
     if (fence.assignments.length === 0) return;
     assertPersistenceAccepting(engine);
     if (!currentVerifiedLocalWriter()) await registerLocalWriter(engine, 'cli');
-    const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', [sourceId]);
+    const source = await engine.readSourceIncarnation(sourceId);
     const writer = await submissionAuthority({ engine, remote: false, sourceId } as OperationContext, 'submit_job', sourceId, source!.incarnation, 'maintenance');
     if (reason) writer.databaseOnlyReason = reason;
     await submitFactFenceAdoption(engine, { writer, binding: null }, entitySlug, { content: fence.body, expectedRevision: snapshot.revision,
@@ -820,11 +792,10 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
         if (!cur || cur.revision !== segSnapshot.revision || cur.bodyGeneration !== segSnapshot.bodyGeneration) return false;
         await createPageVersion(tx, entitySlug, sourceId, cur);
         const sp = cur.page;
-        const [pageMeta] = await tx.executeRaw<{ page_kind: SegmentedPageMeta['page_kind'] | null }>(
-          'SELECT page_kind FROM pages WHERE id = $1', [sp.id]);
+        const pageKind = await tx.readPageKind(sp.id);
         const applied = await staged.apply(tx, {
           type: sp.type, title: sp.title, frontmatter: (sp.frontmatter ?? {}) as Record<string, unknown>,
-          page_kind: pageMeta?.page_kind ?? 'markdown', content_author: null,
+          page_kind: pageKind ?? 'markdown', content_author: null,
           effective_date: sp.effective_date ?? null, effective_date_source: sp.effective_date_source ?? null,
           import_filename: sp.import_filename ?? null, source_path: sp.source_path ?? null,
           source_kind: null, source_uri: null, ingested_via: null,

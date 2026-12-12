@@ -48,14 +48,14 @@ module needs a row there; the check fails until it has one.
 
 | Domain | Owns | Modules |
 |---|---|---|
-| core | The storage substrate: the `Kv` trait and its redb, fjall and OCC backends, key layout and keyspace catalog, errors, time and ids (`Env`), store format, jsonb helpers, transactions, the write journal, config, snapshots, verify, and the three page hooks. After the split it also holds `StoreCore` (below). | `(root)`, `commit_profile`, `config`, `env`, `error`, `fingerprint_fixture`, `fjall_kv`, `format`, `journal`, `jsonb_exact`, `jsonb`, `keyed_index`, `keys`, `keyspaces`, `kv`, `occ_kv`, `page_columns`, `page_index`, `page_projection`, `redb_kv`, `relations`, `snapshot`, `swap_fence`, `test_support`, `transactions`, `verify`, `write_watch` |
-| pages | Pages and the sources they live in: page records, segmented bodies, aliases and renames, versions and withdrawals, raw files, derived generations, extraction state, salience, the page write guards, list reads, and the delete cascade lists. | `alias_fanout_reads`, `aliases`, `cascade`, `cycle_window`, `derivation_walks`, `extract_bookkeeping`, `extraction`, `field_usage`, `generations`, `label_door`, `large_page`, `list_reads`, `meeting_pages`, `moved_page_reads`, `page_body`, `page_extraction_state`, `page_mutation_reads`, `page_ops`, `page_withdrawals`, `pages`, `purge_version_bodies`, `raw_files`, `reason_tombstones`, `salience`, `schema_detect`, `slug_spelling_repair`, `slug_spellings`, `source_cr_mode`, `sources`, `version_prune`, `write_guards`, `write_misc` |
-| access | Who may read and write: trust tiers and write provenance, the write gate, access rules, policies and members, owner-only sources and marks, guest data, the secret store, shared skills, and write receipts and attribution. | `access_flag`, `access_key_split`, `access_member_links`, `access_members`, `access_migrations`, `access_policy`, `access_read_log`, `access_rules`, `federation_exposure`, `guest_marks`, `guest_promotions`, `guest_sources`, `owner_only_marks`, `owner_only`, `page_visibility`, `read_shared`, `secret_store`, `shared_skill_catalog`, `shared_skill_members`, `shared_skill_publication`, `trust`, `write_attribution`, `write_receipt`, `write_scope`, `write_trust` |
+| core | The storage substrate: the `Kv` trait and its redb, fjall and OCC backends, key layout and keyspace catalog, errors, time and ids (`Env`), store format, jsonb helpers, transactions, the write journal, config, snapshots, verify, and the three page hooks. After the split it also holds `StoreCore` (below). | `(root)`, `commit_profile`, `config`, `env`, `error`, `fingerprint_fixture`, `fjall_kv`, `format`, `journal`, `jsonb`, `jsonb_exact`, `keyed_index`, `keys`, `keyspaces`, `kv`, `occ_kv`, `page_columns`, `page_index`, `page_projection`, `pg_input`, `redb_kv`, `relations`, `snapshot`, `swap_fence`, `test_support`, `transactions`, `verify`, `withdrawal_context`, `write_watch` |
+| pages | Pages and the sources they live in: page records, segmented bodies, aliases and renames, versions and withdrawals, raw files, derived generations, extraction state, salience, the page write guards, list reads, and the delete cascade lists. | `alias_fanout_reads`, `aliases`, `cascade`, `cycle_window`, `derivation_walks`, `extract_bookkeeping`, `extraction`, `field_usage`, `generations`, `label_door`, `large_page`, `list_reads`, `meeting_pages`, `moved_page_reads`, `page_body`, `page_extraction_state`, `page_mutation_reads`, `page_ops`, `page_withdrawals`, `pages`, `purge_version_bodies`, `raw_files`, `reason_tombstones`, `repair_page_reads`, `salience`, `schema_detect`, `slug_spelling_repair`, `slug_spellings`, `source_cr_mode`, `sources`, `version_prune`, `write_guards`, `write_misc` |
+| access | Who may read and write: trust tiers and write provenance, the write gate, access rules, policies and members, owner-only sources and marks, guest data, the secret store, shared skills, and write receipts and attribution. | `access_flag`, `access_key_split`, `access_member_links`, `access_members`, `access_migrations`, `access_policy`, `access_read_log`, `access_rules`, `federation_exposure`, `guest_marks`, `guest_promotions`, `guest_sources`, `owner_only`, `owner_only_marks`, `page_visibility`, `read_shared`, `secret_store`, `shared_skill_catalog`, `shared_skill_members`, `shared_skill_publication`, `trust`, `write_attribution`, `write_receipt`, `write_scope`, `write_trust` |
 | links | The graph: links and graph reads, derived links, edge proposals, code edges, mentions, entity identities and identity reviews, wanted links. | `code_edges`, `edge_proposals`, `entity_identities`, `file_claims`, `identity_auto`, `identity_reviews`, `link_queries`, `link_slug_reads`, `links`, `mention_state`, `remote_links`, `wanted_links` |
 | search | Retrieval: chunks, the keyword index and postings, embeddings and the embedding ledger, vector search, retrieval feedback. | `chunk_queries`, `chunks`, `embedding_catalog`, `embedding_install`, `embeddings`, `keyword`, `legacy_postings`, `page_embedding_budget`, `retrieval_feedback`, `search`, `vectors` |
-| facts | Memory over time: facts and their supersession chains, takes, timeline and the Life Chronicle reads, the chronicle ledger, dream state, contradictions, ontology, sessions, and the remember and forget reads. | `chronicle_ledger`, `chronicle_reads`, `chronicle_state`, `concept_rebuild`, `contradictions`, `dream_config`, `dream_reads`, `dream`, `drift_conflicts`, `facts`, `handover_reads`, `memory_mutation_reads`, `ontology`, `question_reads`, `session_state`, `tail_reads`, `takes`, `timeline_queries`, `timeline` |
-| sync | Bringing data in: the shadow seed from another engine, page import, restore safety, engine migration, the Git-gap census, content setup. | `content_setup`, `engine_migration`, `git_gap_census`, `import_members`, `restore`, `seed`, `synopsis_tier` |
-| ops | Running the brain: the persistence coordinator tables, the job queue, the repair scans, telemetry, chat usage and budgets, stats, eval capture and harness reads, and the typed CLI reads. | `budget_ledger`, `chat_usage`, `cli_reads`, `eval_capture`, `eval_harness_catalog`, `eval_harness_reads`, `jobs`, `persistence`, `repair_attribution`, `repair_failed_writes`, `repair_fence_scans`, `repair_plan_scans`, `repair_scans`, `repair_secret_spans`, `repair_twin_merge`, `repair_versions`, `stats`, `telemetry`, `volunteer_events` |
+| facts | Memory over time: facts and their supersession chains, takes, timeline and the Life Chronicle reads, the chronicle ledger, dream state, contradictions, ontology, sessions, and the remember and forget reads. | `chronicle_ledger`, `chronicle_reads`, `chronicle_state`, `concept_rebuild`, `contradictions`, `dream`, `dream_config`, `dream_reads`, `drift_conflicts`, `facts`, `handover_reads`, `memory_mutation_reads`, `ontology`, `question_reads`, `session_state`, `tail_reads`, `takes`, `timeline`, `timeline_queries` |
+| sync | Bringing data in: the shadow seed from another engine, page import, restore safety, engine migration, the Git-gap census, content setup. | `content_setup`, `engine_migration`, `git_gap_census`, `import_members`, `restore`, `retire_hold`, `seed`, `synopsis_tier` |
+| ops | Running the brain: the persistence coordinator tables, the job queue, the repair scans, telemetry, chat usage and budgets, stats, eval capture and harness reads, and the typed CLI reads. | `budget_ledger`, `chat_usage`, `cli_reads`, `eval_capture`, `eval_harness_catalog`, `eval_harness_reads`, `jobs`, `people_promotions`, `persistence`, `repair_attribution`, `repair_failed_writes`, `repair_fence_scans`, `repair_plan_scans`, `repair_scans`, `repair_secret_spans`, `repair_twin_merge`, `repair_versions`, `stats`, `telemetry`, `volunteer_events` |
 
 Three modules are larger than some domains and split by submodule during their domain's
 step: `cli_reads` (typed CLI reads, 13,000 lines; each read moves to the domain it reads),
@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**8,776 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,866 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,11 +104,11 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,352 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,408 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 105 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 189 | 1,827 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, other functions imported | 189 | 1,861 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
@@ -296,27 +296,27 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `(root)` | `page_body` | 2 | `page_body::purge_record::backfill_source_index` | facade (wiring) |
+| `(root)` | `page_body` | 2 | `page_body::purge_record::backfill_source_index`, `page_body::purge_record::judge_at_open` | facade (wiring) |
 | `(root)` | `sources` | 1 | `sources::seed_default_source` | facade (wiring) |
-| `journal` | `pages` | 15 | `pages::PageInput`, `pages::PutPageOptions`, `pages::put_page_counting`, `pages::read_page`, +2 | facade (wiring) |
-| `journal` | `sources` | 5 | `sources::DEFAULT_SOURCE`, `sources::require_source` | facade (wiring) |
-| `jsonb` | `pages` | 6 (test) | `pages::PageInput`, `pages::PutPageOptions`, `pages::ReadScope` | facade tests |
-| `keyed_index` | `alias_fanout_reads` | 3 (test) | `alias_fanout_reads::TitleQuery` | facade tests |
+| `journal` | `pages` | 15 | `PageInput`, `PutPageOptions`, `PutPageOptions::default`, `pages::PageInput`, +9 | facade (wiring) |
+| `journal` | `sources` | 5 | `DEFAULT_SOURCE`, `require_source`, `sources::DEFAULT_SOURCE`, `sources::require_source` | facade (wiring) |
+| `jsonb` | `pages` | 6 (test) | `PageInput`, `PutPageOptions::default`, `ReadScope::default`, `pages::PageInput`, +2 | facade tests |
+| `keyed_index` | `alias_fanout_reads` | 3 (test) | `TitleQuery`, `alias_fanout_reads::TitleQuery` | facade tests |
 | `keyed_index` | `page_body` | 10 | `page_body::MANIFEST`, `page_body::STAGING_TEXT`, `page_body::from_hex` | facade (wiring) |
-| `keyed_index` | `page_ops` | 3 (test) | `page_ops::DuplicateQuery` | facade tests |
-| `keyed_index` | `pages` | 31 | `pages::PageFilters`, `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, +3 | facade (wiring) |
-| `keyed_index` | `sources` | 2 (test) | `sources::SourceInput` | facade tests |
+| `keyed_index` | `page_ops` | 3 (test) | `DuplicateQuery`, `page_ops::DuplicateQuery` | facade tests |
+| `keyed_index` | `pages` | 31 | `*`, `PageInput`, `PageRecord`, `PutPageOptions`, +8 | facade (wiring) |
+| `keyed_index` | `sources` | 2 (test) | `SourceInput`, `sources::SourceInput` | facade tests |
 | `page_columns` | `aliases` | 1 | `aliases::page_columns` | facade (wiring) |
 | `page_columns` | `extraction` | 1 | `extraction::page_columns` | facade (wiring) |
 | `page_columns` | `page_body` | 1 | `page_body::page_columns` | facade (wiring) |
-| `page_columns` | `pages` | 12 | `pages::PageFilters`, `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, +1 | facade (wiring) |
+| `page_columns` | `pages` | 12 | `*`, `PageFilters::default`, `PageInput`, `PageInput::default`, +8 | facade (wiring) |
 | `page_columns` | `salience` | 1 | `salience::page_columns` | facade (wiring) |
 | `page_index` | `page_ops` | 1 | `page_ops::reindex_page` | facade (wiring) |
-| `page_index` | `pages` | 13 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::read_page`, +1 | facade (wiring) |
-| `page_projection` | `pages` | 9 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions` | facade (wiring) |
-| `swap_fence` | `pages` | 4 (test) | `pages::PageInput`, `pages::PutPageOptions` | facade tests |
+| `page_index` | `pages` | 13 | `PageInput`, `PageInput::default`, `PageRecord`, `PutPageOptions::default`, +7 | facade (wiring) |
+| `page_projection` | `pages` | 9 | `PageInput`, `PageInput::default`, `PageRecord`, `PutPageOptions::default`, +3 | facade (wiring) |
+| `swap_fence` | `pages` | 4 (test) | `PageInput`, `PutPageOptions`, `pages::PageInput`, `pages::PutPageOptions` | facade tests |
 | `transactions` | `pages` | 21 (test) | `pages::PageInput`, `pages::next_id` | facade tests |
-| `transactions` | `sources` | 3 | `sources` | facade (wiring) |
+| `transactions` | `sources` | 3 | `*`, `sources`, `sources::read_source` | facade (wiring) |
 
 ### core → access (9 module pairs, against the target order)
 
@@ -324,7 +324,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 |---|---|---:|---|---|
 | `(root)` | `access_flag` | 4 | `access_flag::AssumedFlagRead::wrap`, `access_flag::FlaggingWriter`, `access_flag::record_scan_done`, `access_flag::scan_at_open` | facade (wiring) |
 | `(root)` | `access_key_split` | 1 | `access_key_split::split_token_secret_from_member_links` | facade (wiring) |
-| `(root)` | `owner_only_marks` | 7 | `owner_only_marks::AssumedHeldRead::wrap`, `owner_only_marks::DroppedMirrorRead::wrap`, `owner_only_marks::NATIVE_VERSION`, `owner_only_marks::check_mirror_at_open`, +2 | facade (wiring) |
+| `(root)` | `owner_only_marks` | 7 | `owner_only_marks::AssumedHeldRead::wrap`, `owner_only_marks::DroppedMirrorRead::wrap`, `owner_only_marks::NATIVE_VERSION`, `owner_only_marks::check_mirror_at_open`, +3 | facade (wiring) |
 | `(root)` | `shared_skill_members` | 1 | `shared_skill_members::seed_state` | facade (wiring) |
 | `(root)` | `trust` | 3 | `trust::WriteTrust` | facade (wiring) |
 | `(root)` | `write_scope` | 2 | `write_scope::ScopeGuardWriter::new`, `write_scope::WriteScope` | facade (wiring) |
@@ -336,23 +336,23 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `keyed_index` | `link_queries` | 16 | `link_queries::ApplyTemporalInput`, `link_queries::CoverageScope`, `link_queries::GraphScope`, `link_queries::KeysForOriginInput`, +3 | facade (wiring) |
-| `keyed_index` | `links` | 5 (test) | `links::AddLinkOptions`, `links::RemoveLinkOptions` | facade tests |
+| `keyed_index` | `link_queries` | 16 | `ApplyTemporalInput`, `CoverageScope`, `GraphScope::default`, `KeysForOriginInput`, +8 | facade (wiring) |
+| `keyed_index` | `links` | 5 (test) | `AddLinkOptions`, `AddLinkOptions::default`, `RemoveLinkOptions::default`, `links::AddLinkOptions`, +1 | facade tests |
 
 ### core → search (10 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `(root)` | `chunks` | 1 | `chunks::fold_format_1_stats` | facade (wiring) |
-| `(root)` | `keyword` | 22 | `keyword::Builder`, `keyword::Builder::start`, `keyword::IndexingWriter::new`, `keyword::KeywordIndexReport`, +12 | facade (wiring) |
+| `(root)` | `keyword` | 22 | `keyword::Builder`, `keyword::Builder::start`, `keyword::IndexingWriter::new`, `keyword::KeywordIndexReport`, +13 | facade (wiring) |
 | `(root)` | `legacy_postings` | 2 | `legacy_postings::DROPPED_AT_FORMAT`, `legacy_postings::delete_all` | facade (wiring) |
 | `(root)` | `vectors` | 4 | `vectors::VectorCache`, `vectors::VectorCache::default` | facade (wiring) |
 | `journal` | `chunks` | 1 | `chunks::read_chunks` | facade (wiring) |
-| `keyed_index` | `chunks` | 4 (test) | `chunks::ChunkInput`, `chunks::UpsertChunksOptions` | facade tests |
+| `keyed_index` | `chunks` | 4 (test) | `ChunkInput`, `UpsertChunksOptions`, `chunks::ChunkInput`, `chunks::UpsertChunksOptions` | facade tests |
 | `keyed_index` | `embeddings` | 4 | `embeddings::bump_generation`, `embeddings::has_chunk_vector`, `embeddings::is_generation_key` | facade (wiring) |
 | `keyed_index` | `keyword` | 2 | `keyword::pg_lower` | facade (wiring) |
 | `page_index` | `keyword` | 1 | `keyword::reindex_page` | facade (wiring) |
-| `verify` | `keyword` | 4 | `keyword` | facade (wiring) |
+| `verify` | `keyword` | 4 | `keyword`, `keyword::read_index_state`, `keyword::verify_index` | facade (wiring) |
 
 ### core → facts (1 module pairs, against the target order)
 
@@ -364,52 +364,52 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `(root)` | `seed` | 7 | `seed::RESEED_STEPS`, `seed::carry_over_format_5`, `seed::mark_seeded_at_open`, `seed::set_seeded_format_if_seeded` | facade (wiring) |
-| `snapshot` | `seed` | 9 | `seed::DigestInput`, `seed::MANIFEST`, `seed::SeedManifest`, `seed::SeedRow`, +1 | facade (wiring) |
+| `(root)` | `seed` | 7 | `seed::MANIFEST`, `seed::RESEED_STEPS`, `seed::carry_over_format_5`, `seed::mark_seeded_at_open`, +1 | facade (wiring) |
+| `snapshot` | `seed` | 9 | `*`, `MANIFEST`, `SeedManifest`, `relation_digest_stream_until`, +5 | facade (wiring) |
 
 ### core → ops (5 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `(root)` | `persistence` | 1 | `persistence::projection_queue::compact_format_2_jobs` | facade (wiring) |
-| `fingerprint_fixture` | `cli_reads` | 4 (test) | `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::lower_char` | facade tests |
+| `fingerprint_fixture` | `cli_reads` | 4 (test) | `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::lower_char`, `is_pg_space`, `lower_char` | facade tests |
 | `journal` | `persistence` | 2 | `persistence::fill_request_columns`, `persistence::guard_deferred_transition` | facade (wiring) |
-| `jsonb_exact` | `cli_reads` | 61 | `cli_reads::pg_jsonb::Jsonb`, `cli_reads::pg_jsonb::self`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_map_text`, +2 | facade (wiring) |
+| `jsonb_exact` | `cli_reads` | 61 | `*`, `Jsonb`, `Jsonb::Array`, `Jsonb::Bool`, +13 | facade (wiring) |
 | `page_projection` | `persistence` | 1 | `persistence::queue_page_projection` | facade (wiring) |
 
 ### pages → access (33 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `aliases` | `trust` | 10 | `trust::TrustPolicy`, `trust::TrustTable`, `trust::TrustTier` | core (type moves down) |
+| `aliases` | `trust` | 10 | `*`, `TrustPolicy::parse`, `TrustTable::Facts`, `TrustTable::Pages`, +4 | core (type moves down) |
 | `aliases` | `write_trust` | 1 | `write_trust::stamp_context::open` | facade (call moves up) |
 | `cascade` | `guest_marks` | 1 | `guest_marks::remove_page_rows` | facade (call moves up) |
 | `cascade` | `guest_promotions` | 1 | `guest_promotions::remove_page_rows` | facade (call moves up) |
 | `cascade` | `guest_sources` | 3 | `guest_sources::read_guest_row`, `guest_sources::remove_source_rows`, `guest_sources::source_is_guest` | facade (call moves up) |
-| `cascade` | `secret_store` | 7 | `secret_store::SecretEntryInsert`, `secret_store::SecretOccurrenceInsert`, `secret_store::remove_page_rows`, `secret_store::remove_source_rows`, +1 | facade (call moves up) |
-| `cascade` | `trust` | 5 | `trust::WriteTrust`, `trust::WriteTrust::default`, `trust::label_guards::remove_page_rows`, `trust::remove_source_rows` | facade (call moves up) |
+| `cascade` | `secret_store` | 7 | `SecretEntryInsert`, `SecretOccurrenceInsert`, `secret_store::SecretEntryInsert`, `secret_store::SecretOccurrenceInsert`, +3 | facade (call moves up) |
+| `cascade` | `trust` | 5 | `WriteTrust`, `trust::WriteTrust`, `trust::WriteTrust::default`, `trust::label_guards::remove_page_rows`, +1 | facade (call moves up) |
 | `extraction` | `guest_sources` | 1 | `guest_sources::source_is_guest` | facade (call moves up) |
-| `generations` | `access_flag` | 7 (test) | `access_flag::RESTRICTIONS_PRESENT_KEY` | facade tests |
-| `label_door` | `trust` | 9 | `trust::TrustTier::parse`, `trust::label_guards::LabelGuardRecord`, `trust::label_guards::self`, `trust::proposals::lower_page_prior_tiers` | facade (call moves up) |
-| `list_reads` | `owner_only` | 5 | `owner_only::OwnerOnlyForm`, `owner_only::OwnerOnlySources` | core (type moves down) |
-| `list_reads` | `trust` | 17 | `trust::belief_events::EVENT`, `trust::belief_events::EVENTS`, `trust::belief_events::EventRecord`, `trust::belief_events::part_key`, +3 | facade (call moves up) |
-| `page_body` | `trust` | 8 | `trust::tier_reads::all_versions` | facade (call moves up) |
-| `page_mutation_reads` | `access_rules` | 3 | `access_rules::AccessRuleRecord`, `access_rules::folder_rules` | facade (call moves up) |
-| `page_mutation_reads` | `owner_only` | 2 | `owner_only::OwnerOnlySources` | core (type moves down) |
+| `generations` | `access_flag` | 7 (test) | `FLAG`, `access_flag::RESTRICTIONS_PRESENT_KEY` | facade tests |
+| `label_door` | `trust` | 9 | `LabelGuardRecord`, `label_guards::put`, `label_guards::read`, `label_guards::remove`, +4 | facade (call moves up) |
+| `list_reads` | `owner_only` | 5 | `*`, `OwnerOnlyForm`, `OwnerOnlySources::read`, `owner_only::OwnerOnlyForm`, +1 | core (type moves down) |
+| `list_reads` | `trust` | 17 | `*`, `EVENT`, `EVENTS`, `EventRecord`, +11 | facade (call moves up) |
+| `page_body` | `trust` | 8 | `*`, `WithdrawalMatcher`, `WithdrawalMatcher::load`, `trust::fingerprint::WithdrawalMatcher`, +2 | facade (call moves up) |
+| `page_mutation_reads` | `access_rules` | 3 | `access_rules::AccessRuleRecord`, `access_rules::folder_rules`, `folder_rules` | facade (call moves up) |
+| `page_mutation_reads` | `owner_only` | 2 | `OwnerOnlySources::read`, `owner_only::OwnerOnlySources` | core (type moves down) |
 | `page_ops` | `secret_store` | 3 | `secret_store::page_occurrence_ids`, `secret_store::purge_for_deleted_pages` | facade (call moves up) |
-| `page_ops` | `trust` | 15 | `trust::TrustPolicy`, `trust::TrustTier`, `trust::write_gate::delete_slug_holds` | facade (call moves up) |
-| `page_withdrawals` | `trust` | 3 | `trust::withdrawals::under_subject` | facade (call moves up) |
+| `page_ops` | `trust` | 17 | `*`, `TrustPolicy`, `TrustPolicy::parse`, `TrustTier::stored`, +3 | facade (call moves up) |
+| `page_withdrawals` | `trust` | 3 | `*`, `trust::withdrawals::under_subject`, `under_subject` | facade (call moves up) |
 | `pages` | `access_flag` | 1 | `access_flag::mark_restricted` | facade (call moves up) |
-| `pages` | `guest_sources` | 7 | `guest_sources::GuardOp`, `guest_sources::cap_at`, `guest_sources::guard_page` | facade (call moves up) |
+| `pages` | `guest_sources` | 7 | `GuardOp::Insert`, `GuardOp::Update`, `guard_page`, `guest_sources::GuardOp`, +2 | facade (call moves up) |
 | `pages` | `owner_only_marks` | 1 | `owner_only_marks::mark_before_delete` | facade (call moves up) |
-| `pages` | `trust` | 45 | `trust::OriginStamp`, `trust::StampRow`, `trust::TrustTable`, `trust::TrustTier`, +6 | facade (call moves up) |
-| `pages` | `write_receipt` | 12 | `write_receipt::ActorColumns`, `write_receipt::RevisionReceipt`, `write_receipt::VersionReceipt`, `write_receipt::stamp_revision` | facade (call moves up) |
+| `pages` | `trust` | 45 | `OriginStamp::Keep`, `OriginStamp::Set`, `StampRow::Insert`, `StampRow::Update`, +15 | facade (call moves up) |
+| `pages` | `write_receipt` | 14 | `*`, `ActorColumns::is_empty`, `RevisionReceipt`, `RevisionReceipt::default`, +7 | facade (call moves up) |
 | `pages` | `write_scope` | 1 | `write_scope::grant::page_upsert` | facade (call moves up) |
 | `pages` | `write_trust` | 4 | `write_trust::stamp_context::current` | facade (call moves up) |
-| `salience` | `trust` | 6 | `trust::TrustPolicy`, `trust::TrustTier` | core (type moves down) |
+| `salience` | `trust` | 6 | `*`, `TrustPolicy::parse`, `TrustTier::stored`, `trust::TrustPolicy`, +1 | core (type moves down) |
 | `sources` | `guest_sources` | 1 | `guest_sources::refuse_local_path_on_guest` | facade (call moves up) |
-| `sources` | `owner_only` | 8 | `owner_only::owner_only_config` | facade (call moves up) |
-| `sources` | `owner_only_marks` | 9 | `owner_only_marks::held`, `owner_only_marks::hold` | facade (call moves up) |
+| `sources` | `owner_only` | 8 | `owner_only::owner_only_config`, `owner_only_config` | facade (call moves up) |
+| `sources` | `owner_only_marks` | 9 | `held`, `owner_only_marks::held`, `owner_only_marks::hold` | facade (call moves up) |
 | `sources` | `trust` | 2 | `trust::write_gate::remove_source_holds` | facade (call moves up) |
 | `write_misc` | `guest_sources` | 1 | `guest_sources::refuse_local_path_on_guest` | facade (call moves up) |
 | `write_misc` | `owner_only` | 1 | `owner_only::owner_only_config` | facade (call moves up) |
@@ -425,88 +425,88 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `cascade` | `link_queries` | 2 | `link_queries::link_temporal::remove_page_rows`, `link_queries::remove_source_rows` | facade (call moves up) |
 | `cascade` | `mention_state` | 2 | `mention_state::remove_page_rows`, `mention_state::remove_source_rows` | facade (call moves up) |
 | `cascade` | `wanted_links` | 1 | `wanted_links::remove_page_rows` | facade (call moves up) |
-| `extract_bookkeeping` | `links` | 4 | `links::no_nul` | facade (call moves up) |
-| `generations` | `links` | 71 | `links::no_nul` | facade (call moves up) |
-| `label_door` | `links` | 6 | `links::in_links`, `links::no_nul` | facade (call moves up) |
-| `list_reads` | `link_queries` | 4 | `link_queries::all_links` | facade (call moves up) |
-| `meeting_pages` | `links` | 4 | `links::no_nul` | facade (call moves up) |
-| `moved_page_reads` | `links` | 6 | `links::no_nul` | facade (call moves up) |
-| `page_body` | `links` | 18 | `links::no_nul` | facade (call moves up) |
-| `page_ops` | `links` | 7 | `links::in_links`, `links::no_nul` | facade (call moves up) |
+| `extract_bookkeeping` | `links` | 4 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
+| `generations` | `links` | 67 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
+| `label_door` | `links` | 6 | `in_links`, `links::in_links`, `links::no_nul`, `no_nul` | facade (call moves up) |
+| `list_reads` | `link_queries` | 4 | `*`, `all_links`, `link_queries::all_links` | facade (call moves up) |
+| `meeting_pages` | `links` | 4 | `links::no_nul`, `no_nul` | facade (call moves up) |
+| `moved_page_reads` | `links` | 6 | `links::no_nul`, `no_nul` | facade (call moves up) |
+| `page_body` | `links` | 18 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
+| `page_ops` | `links` | 10 | `*`, `links::in_links`, `links::no_nul`, `no_nul` | facade (call moves up) |
 | `page_ops` | `mention_state` | 1 | `mention_state::scrub_purged_entries` | facade (call moves up) |
 | `pages` | `links` | 5 | `links::no_nul`, `links::remove_page_links` | facade (call moves up) |
-| `raw_files` | `links` | 21 | `links::no_nul` | facade (call moves up) |
-| `salience` | `links` | 4 | `links::no_nul` | facade (call moves up) |
-| `slug_spelling_repair` | `link_slug_reads` | 3 | `link_slug_reads::source_pages` | facade (call moves up) |
-| `slug_spellings` | `link_slug_reads` | 3 | `link_slug_reads::source_pages` | facade (call moves up) |
-| `sources` | `link_slug_reads` | 4 | `link_slug_reads::source_pages` | facade (call moves up) |
+| `raw_files` | `links` | 21 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
+| `salience` | `links` | 4 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
+| `slug_spelling_repair` | `link_slug_reads` | 3 | `link_slug_reads::source_pages`, `source_pages` | facade (call moves up) |
+| `slug_spellings` | `link_slug_reads` | 3 | `link_slug_reads::source_pages`, `source_pages` | facade (call moves up) |
+| `sources` | `link_slug_reads` | 4 | `link_slug_reads::source_pages`, `source_pages` | facade (call moves up) |
 
 ### pages → search (20 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `aliases` | `embeddings` | 1 | `embeddings::reset_page_vectors` | facade (call moves up) |
-| `cascade` | `chunks` | 6 (test) | `chunks::ChunkInput`, `chunks::UpsertChunksOptions`, `chunks::read_chunks` | facade tests |
+| `cascade` | `chunks` | 6 (test) | `ChunkInput`, `UpsertChunksOptions::default`, `chunks::ChunkInput`, `chunks::UpsertChunksOptions`, +1 | facade tests |
 | `cascade` | `embeddings` | 2 | `embeddings::remove_chunk_rows`, `embeddings::remove_page_rows` | facade (call moves up) |
-| `cascade` | `retrieval_feedback` | 9 | `retrieval_feedback::EventPageInput`, `retrieval_feedback::RatingBatchInput`, `retrieval_feedback::RatingTargetInput`, `retrieval_feedback::RetrievalEventInput`, +1 | facade (call moves up) |
+| `cascade` | `retrieval_feedback` | 9 | `EventPageInput`, `RatingBatchInput`, `RatingTargetInput`, `RetrievalEventInput`, +5 | facade (call moves up) |
 | `cascade` | `vectors` | 2 | `vectors::remove_chunk_rows`, `vectors::remove_page_rows` | facade (call moves up) |
 | `extraction` | `embeddings` | 1 | `embeddings::signature_key` | facade (call moves up) |
-| `list_reads` | `chunks` | 7 | `chunks::keyed_chunks`, `chunks::segmented` | facade (call moves up) |
-| `list_reads` | `keyword` | 13 | `keyword::plainto_tsquery_simple`, `keyword::sql_like`, `keyword::to_tsvector_simple`, `keyword::trgm_word_similarity`, +1 | facade (call moves up) |
-| `page_body` | `chunk_queries` | 6 (test) | `chunk_queries::ChunkReadScope`, `chunk_queries::FrozenHit`, `chunk_queries::FrozenHitsInput` | facade tests |
-| `page_body` | `chunks` | 49 | `chunks::ChunkRecord`, `chunks::EmbedState`, `chunks::SegmentChunkInput`, `chunks::SegmentPlace`, +12 | facade (call moves up) |
+| `list_reads` | `chunks` | 7 | `*`, `chunks::keyed_chunks`, `chunks::segmented`, `keyed_chunks`, +1 | facade (call moves up) |
+| `list_reads` | `keyword` | 13 | `*`, `keyword::plainto_tsquery_simple`, `keyword::sql_like`, `keyword::to_tsvector_simple`, +7 | facade (call moves up) |
+| `page_body` | `chunk_queries` | 6 (test) | `ChunkReadScope::default`, `FrozenHit`, `FrozenHitsInput`, `chunk_queries::ChunkReadScope`, +2 | facade tests |
+| `page_body` | `chunks` | 49 | `*`, `ChunkRecord`, `EmbedState`, `SegmentChunkInput`, +20 | facade (call moves up) |
 | `page_body` | `embeddings` | 3 | `embeddings::put_chunk_vector`, `embeddings::read_chunk_vector`, `embeddings::text_hash` | facade (call moves up) |
 | `page_ops` | `chunks` | 6 | `chunks::ChunkInput`, `chunks::ChunkInput::default`, `chunks::UpsertChunksOptions::default`, `chunks::read_chunks` | facade (call moves up) |
 | `page_ops` | `retrieval_feedback` | 1 | `retrieval_feedback::scrub_purged_slugs` | facade (call moves up) |
 | `page_ops` | `search` | 1 | `search::slug_matches_hard_exclude` | facade (call moves up) |
-| `pages` | `chunks` | 20 | `chunks::ChunkInput`, `chunks::SAFE_FENCE_CHUNKER_VERSION`, `chunks::UpsertChunksOptions`, `chunks::UpsertChunksOptions::default`, +3 | facade (call moves up) |
+| `pages` | `chunks` | 20 | `*`, `ChunkInput`, `SAFE_FENCE_CHUNKER_VERSION`, `auto_chunks`, +9 | facade (call moves up) |
 | `pages` | `embeddings` | 1 | `embeddings::clear_page_signature` | facade (call moves up) |
-| `pages` | `keyword` | 9 | `keyword::TRGM_SIMILARITY_THRESHOLD`, `keyword::check_page_vector`, `keyword::check_sealed_page_vector`, `keyword::sql_ilike`, +1 | facade (call moves up) |
+| `pages` | `keyword` | 9 | `*`, `TRGM_SIMILARITY_THRESHOLD`, `keyword::TRGM_SIMILARITY_THRESHOLD`, `keyword::check_page_vector`, +5 | facade (call moves up) |
 | `pages` | `search` | 1 | `search::slug_matches_hard_exclude` | facade (call moves up) |
-| `sources` | `chunks` | 2 | `chunks::read_chunks` | facade (call moves up) |
+| `sources` | `chunks` | 2 | `chunks::read_chunks`, `read_chunks` | facade (call moves up) |
 | `sources` | `retrieval_feedback` | 2 | `retrieval_feedback::remove_source_rows` | facade (call moves up) |
 
 ### pages → facts (30 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `alias_fanout_reads` | `facts` | 5 | `facts::PrivacyPolicy`, `facts::page_hidden` | facade (call moves up) |
-| `aliases` | `facts` | 19 | `facts::OwnerOnlyCache`, `facts::PrivacyPolicy`, `facts::purge_probe::EachRow`, `facts::purge_probe::ProbeCell`, +1 | core (type moves down) |
+| `alias_fanout_reads` | `facts` | 5 | `*`, `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::page_hidden`, +1 | facade (call moves up) |
+| `aliases` | `facts` | 19 | `*`, `EachRow`, `OwnerOnlyCache::default`, `PrivacyPolicy`, +8 | core (type moves down) |
 | `cascade` | `chronicle_state` | 2 | `chronicle_state::remove_page_rows`, `chronicle_state::remove_source_rows` | facade (call moves up) |
 | `cascade` | `facts` | 4 | `facts::loops::remove_source_rows`, `facts::reconcile::remove_page_rows`, `facts::remove_source_rows`, `facts::rename_slug_rows` | facade (call moves up) |
-| `cascade` | `takes` | 7 | `takes::nudges::TakeNudgeFilter`, `takes::nudges::TakeNudgeInput`, `takes::nudges::remove_source_rows`, `takes::proposals::remove_source_rows`, +2 | facade (call moves up) |
-| `generations` | `dream` | 12 | `dream::int4`, `dream::jsonb_check` | core (helper moves down) |
-| `generations` | `facts` | 42 | `facts::FactRecord`, `facts::purge::DerivationRef`, `facts::purge_plan::PurgeProbeArgs`, `facts::purge_probe::EachRow`, +4 | facade (call moves up) |
+| `cascade` | `takes` | 7 | `TakeNudgeFilter`, `takes::nudges::TakeNudgeFilter`, `takes::nudges::TakeNudgeInput`, `takes::nudges::remove_source_rows`, +3 | facade (call moves up) |
+| `generations` | `dream` | 12 | `*`, `dream::int4`, `dream::jsonb_check`, `int4`, +1 | core (helper moves down) |
+| `generations` | `facts` | 46 | `*`, `DerivationRef`, `EachRow`, `FactRecord`, +17 | facade (call moves up) |
 | `generations` | `takes` | 4 | `takes::fk_failed`, `takes::read_take` | facade (call moves up) |
 | `generations` | `timeline` | 1 | `timeline::TimelineRecord` | core (type moves down) |
-| `label_door` | `facts` | 8 | `facts::chronicle_depth`, `facts::declared_slugs`, `facts::privacy_allows` | facade (call moves up) |
-| `label_door` | `timeline_queries` | 2 | `timeline_queries::jsonb_field_text` | core (helper moves down) |
-| `list_reads` | `facts` | 14 | `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::privacy::page_access_allowed`, `facts::privacy::page_folder_rules_allowed`, +1 | facade (call moves up) |
-| `list_reads` | `takes` | 5 | `takes::all_takes`, `takes::real_out` | facade (call moves up) |
-| `page_body` | `facts` | 71 | `facts::fact_normalize`, `facts::purge_plan::derivation_fold`, `facts::purge_probe::EachRow`, `facts::purge_probe::ProbeCell`, +2 | facade (call moves up) |
-| `page_mutation_reads` | `facts` | 11 | `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::page_hidden_with` | facade (call moves up) |
-| `page_ops` | `facts` | 16 | `facts::OwnerOnlyCache`, `facts::PrivacyPolicy`, `facts::expire_gone_page_facts`, `facts::loops::remove_for_slugs` | facade (call moves up) |
+| `label_door` | `facts` | 8 | `chronicle_depth`, `declared_slugs`, `facts::chronicle_depth`, `facts::declared_slugs`, +2 | facade (call moves up) |
+| `label_door` | `timeline_queries` | 2 | `jsonb_field_text`, `timeline_queries::jsonb_field_text` | core (helper moves down) |
+| `list_reads` | `facts` | 14 | `*`, `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::page_hidden`, +6 | facade (call moves up) |
+| `list_reads` | `takes` | 5 | `*`, `all_takes`, `real_out`, `takes::all_takes`, +1 | facade (call moves up) |
+| `page_body` | `facts` | 71 | `*`, `EachRow`, `ProbeCell`, `ProbeCell::Bytes`, +15 | facade (call moves up) |
+| `page_mutation_reads` | `facts` | 11 | `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::page_hidden_with`, +2 | facade (call moves up) |
+| `page_ops` | `facts` | 18 | `*`, `OwnerOnlyCache`, `OwnerOnlyCache::default`, `PrivacyPolicy`, +4 | facade (call moves up) |
 | `page_ops` | `takes` | 1 | `takes::proposals::remove_for_slugs` | facade (call moves up) |
-| `page_withdrawals` | `facts` | 7 | `facts::purge_ledger::FactPurgeInsert`, `facts::purge_ledger::purges_under_subject` | facade (call moves up) |
+| `page_withdrawals` | `facts` | 7 | `*`, `FactPurgeInsert`, `facts::purge_ledger::FactPurgeInsert`, `facts::purge_ledger::purges_under_subject`, +1 | facade (call moves up) |
 | `page_withdrawals` | `timeline_queries` | 1 | `timeline_queries::timestamptz_text` | core (helper moves down) |
-| `pages` | `facts` | 23 | `facts::PrivacyPolicy`, `facts::PrivacyPolicy::default`, `facts::caller_version_hidden`, `facts::live_labelled`, +3 | facade (call moves up) |
+| `pages` | `facts` | 23 | `*`, `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::PrivacyPolicy::default`, +6 | facade (call moves up) |
 | `pages` | `timeline` | 1 | `timeline::remove_page_timeline` | facade (call moves up) |
 | `pages` | `timeline_queries` | 1 | `timeline_queries::remove_event_projections` | facade (call moves up) |
-| `raw_files` | `facts` | 29 | `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::purge_plan::PurgeProbeArgs`, `facts::purge_probe::EachRow`, +3 | facade (call moves up) |
-| `salience` | `facts` | 10 | `facts::OwnerOnlyCache`, `facts::PrivacyPolicy` | core (type moves down) |
-| `salience` | `takes` | 17 | `takes::TakeRecord`, `takes::all_takes`, `takes::page_takes`, `takes::real`, +1 | facade (call moves up) |
+| `raw_files` | `facts` | 29 | `*`, `EachRow`, `PrivacyPolicy`, `ProbeCell::exact`, +12 | facade (call moves up) |
+| `salience` | `facts` | 10 | `*`, `OwnerOnlyCache`, `OwnerOnlyCache::default`, `PrivacyPolicy`, +2 | core (type moves down) |
+| `salience` | `takes` | 17 | `*`, `TakeRecord`, `all_takes`, `page_takes`, +7 | facade (call moves up) |
 | `schema_detect` | `facts` | 1 | `facts::like` | core (helper moves down) |
 | `sources` | `facts` | 1 | `facts::source_rows` | facade (call moves up) |
-| `sources` | `timeline_queries` | 2 | `timeline_queries::jsonb_field_text` | core (helper moves down) |
+| `sources` | `timeline_queries` | 2 | `jsonb_field_text`, `timeline_queries::jsonb_field_text` | core (helper moves down) |
 | `write_guards` | `facts` | 1 | `facts::privacy::EDGE_SPACE` | core (type moves down) |
-| `write_misc` | `facts` | 2 | `facts::privacy::access_readers` | facade (call moves up) |
+| `write_misc` | `facts` | 2 | `access_readers`, `facts::privacy::access_readers` | facade (call moves up) |
 
 ### pages → sync (2 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `generations` | `seed` | 1 | `seed::raise_counter` | facade (call moves up) |
-| `list_reads` | `import_members` | 2 (test) | `import_members::PageOriginRefresh` | facade tests |
+| `list_reads` | `import_members` | 2 (test) | `PageOriginRefresh`, `import_members::PageOriginRefresh` | facade tests |
 
 ### pages → ops (20 module pairs, against the target order)
 
@@ -514,22 +514,22 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 |---|---|---:|---|---|
 | `cascade` | `eval_capture` | 1 | `eval_capture::calibration_profiles::remove_source_rows` | facade (call moves up) |
 | `cascade` | `persistence` | 1 | `persistence::remove_notifier_source_rows` | facade (call moves up) |
-| `cascade` | `volunteer_events` | 3 | `volunteer_events::VolunteerEventInput`, `volunteer_events::remove_source_rows` | facade (call moves up) |
-| `generations` | `cli_reads` | 25 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::pg_jsonb`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower`, +1 | facade (call moves up) |
+| `cascade` | `volunteer_events` | 3 | `VolunteerEventInput`, `volunteer_events::VolunteerEventInput`, `volunteer_events::remove_source_rows` | facade (call moves up) |
+| `generations` | `cli_reads` | 26 | `*`, `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::pg_jsonb`, `cli_reads::pg_text::jsonb_text`, +9 | facade (call moves up) |
 | `generations` | `telemetry` | 1 | `telemetry::pg_timestamptz_text` | facade (call moves up) |
-| `list_reads` | `cli_reads` | 16 | `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::pg_lower`, +1 | facade (call moves up) |
-| `meeting_pages` | `cli_reads` | 7 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
-| `page_body` | `cli_reads` | 11 | `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
+| `list_reads` | `cli_reads` | 16 | `*`, `btrim`, `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, +7 | facade (call moves up) |
+| `meeting_pages` | `cli_reads` | 7 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower`, `fm_text`, +1 | core (helper moves down) |
+| `page_body` | `cli_reads` | 11 | `*`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower`, `jsonb_text`, +1 | core (helper moves down) |
 | `page_body` | `persistence` | 1 (test) | `persistence::WriteRequestInsert` | facade tests |
-| `page_ops` | `cli_reads` | 5 | `cli_reads::pg_text::pg_lower`, `cli_reads::reads::retired` | facade (call moves up) |
+| `page_ops` | `cli_reads` | 6 | `*`, `cli_reads::pg_text::pg_lower`, `cli_reads::reads::retired`, `pg_lower`, +1 | facade (call moves up) |
 | `page_ops` | `eval_capture` | 1 | `eval_capture::remove_retrieved_slugs` | facade (call moves up) |
-| `page_ops` | `persistence` | 4 | `persistence::identity_downgrade_open`, `persistence::list_op_checkpoint_records_in`, `persistence::origin_parked` | facade (call moves up) |
+| `page_ops` | `persistence` | 4 | `list_op_checkpoint_records_in`, `persistence::identity_downgrade_open`, `persistence::list_op_checkpoint_records_in`, `persistence::origin_parked` | facade (call moves up) |
 | `page_ops` | `volunteer_events` | 1 | `volunteer_events::scrub_purged_slugs` | facade (call moves up) |
-| `purge_version_bodies` | `cli_reads` | 2 | `cli_reads::pg_text::pg_lower` | core (helper moves down) |
+| `purge_version_bodies` | `cli_reads` | 2 | `cli_reads::pg_text::pg_lower`, `pg_lower` | core (helper moves down) |
 | `sources` | `cli_reads` | 1 | `cli_reads::pg_text::jsonb_text` | core (helper moves down) |
 | `sources` | `eval_capture` | 2 | `eval_capture::remove_source_retrieved_slugs` | facade (call moves up) |
 | `sources` | `jobs` | 1 | `jobs::remove_oauth_source_rows` | facade (call moves up) |
-| `sources` | `persistence` | 6 | `persistence::TopologyWrite`, `persistence::delete_op_checkpoint_in`, `persistence::list_op_checkpoint_records_in`, `persistence::parse_timestamptz`, +1 | facade (call moves up) |
+| `sources` | `persistence` | 6 | `TopologyWrite`, `persistence::TopologyWrite`, `persistence::delete_op_checkpoint_in`, `persistence::list_op_checkpoint_records_in`, +2 | facade (call moves up) |
 | `sources` | `volunteer_events` | 2 | `volunteer_events::remove_source_rows` | facade (call moves up) |
 | `write_guards` | `persistence` | 1 | `persistence::is_source_claimed` | facade (call moves up) |
 
@@ -537,88 +537,88 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `access_flag` | `pages` | 7 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::read_page` | dep access → pages |
-| `access_policy` | `pages` | 11 | `pages::PageInput`, `pages::PutPageOptions`, `pages::all_pages` | dep access → pages |
-| `access_policy` | `sources` | 4 | `sources::read_source` | dep access → pages |
-| `access_read_log` | `pages` | 6 | `pages::all_pages`, `pages::next_id`, `pages::read_page_by_id` | dep access → pages |
-| `federation_exposure` | `pages` | 5 | `pages::PageRecord`, `pages::versions_of` | dep access → pages |
-| `guest_marks` | `pages` | 4 | `pages::PageRecord`, `pages::read_page` | dep access → pages |
-| `guest_promotions` | `pages` | 17 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::next_id`, +2 | dep access → pages |
-| `guest_promotions` | `sources` | 2 (test) | `sources::SourceInput` | dev-dep access → pages |
-| `guest_sources` | `pages` | 4 | `pages::read_page`, `pages::read_page_by_id` | dep access → pages |
-| `guest_sources` | `sources` | 5 | `sources::SourceInput`, `sources::read_source` | dep access → pages |
-| `owner_only_marks` | `generations` | 6 | `generations::DerivationInputsArgs`, `generations::derived_closure` | dep access → pages |
-| `owner_only_marks` | `pages` | 17 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::read_page`, +1 | dep access → pages |
-| `owner_only_marks` | `sources` | 15 (test) | `sources::DEFAULT_SOURCE`, `sources::SourceInput`, `sources::read_source`, `sources::source_key` | dev-dep access → pages |
-| `owner_only` | `generations` | 7 | `generations::DerivationInputsArgs`, `generations::has_inputs`, `generations::lineage_reaches` | dep access → pages |
-| `owner_only` | `pages` | 8 | `pages::PageInput`, `pages::PageRecord`, `pages::read_page_by_id` | dep access → pages |
-| `owner_only` | `sources` | 5 | `sources::all_sources`, `sources::read_source` | dep access → pages |
-| `page_visibility` | `pages` | 8 | `pages::read_page`, `pages::scope_sources` | dep access → pages |
-| `read_shared` | `sources` | 2 | `sources::all_sources` | dep access → pages |
+| `access_flag` | `pages` | 7 | `PageInput`, `PageRecord`, `PutPageOptions`, `pages::PageInput`, +3 | dep access → pages |
+| `access_policy` | `pages` | 11 | `*`, `PageInput`, `PageInput::default`, `PutPageOptions::default`, +4 | dep access → pages |
+| `access_policy` | `sources` | 4 | `*`, `read_source`, `sources::read_source` | dep access → pages |
+| `access_read_log` | `pages` | 6 | `*`, `all_pages`, `pages::all_pages`, `pages::next_id`, +2 | dep access → pages |
+| `federation_exposure` | `pages` | 5 | `PageRecord`, `pages::PageRecord`, `pages::versions_of`, `versions_of` | dep access → pages |
+| `guest_marks` | `pages` | 4 | `PageRecord`, `pages::PageRecord`, `pages::read_page`, `read_page` | dep access → pages |
+| `guest_promotions` | `pages` | 17 | `*`, `PageInput`, `PageRecord`, `PutPageOptions`, +8 | dep access → pages |
+| `guest_promotions` | `sources` | 2 (test) | `SourceInput`, `sources::SourceInput` | dev-dep access → pages |
+| `guest_sources` | `pages` | 4 | `*`, `pages::read_page`, `pages::read_page_by_id`, `read_page` | dep access → pages |
+| `guest_sources` | `sources` | 5 | `*`, `read_source`, `sources::SourceInput`, `sources::read_source` | dep access → pages |
+| `owner_only_marks` | `generations` | 6 | `*`, `derived_closure`, `generations::DerivationInputsArgs`, `generations::derived_closure` | dep access → pages |
+| `owner_only_marks` | `pages` | 17 | `*`, `PageInput`, `PageRecord`, `PutPageOptions`, +7 | dep access → pages |
+| `owner_only_marks` | `sources` | 15 (test) | `SourceInput`, `sources::DEFAULT_SOURCE`, `sources::SourceInput`, `sources::read_source`, +1 | dev-dep access → pages |
+| `owner_only` | `generations` | 7 | `generations::DerivationInputsArgs`, `generations::has_inputs`, `generations::lineage_reaches`, `has_inputs`, +1 | dep access → pages |
+| `owner_only` | `pages` | 8 | `PageRecord`, `pages::PageInput`, `pages::PageRecord`, `pages::read_page_by_id`, +1 | dep access → pages |
+| `owner_only` | `sources` | 5 | `all_sources`, `read_source`, `sources::all_sources`, `sources::read_source` | dep access → pages |
+| `page_visibility` | `pages` | 8 | `pages::read_page`, `pages::scope_sources`, `read_page`, `scope_sources` | dep access → pages |
+| `read_shared` | `sources` | 2 | `all_sources`, `sources::all_sources` | dep access → pages |
 | `secret_store` | `page_body` | 2 | `page_body::read_body_state` | dep access → pages |
-| `secret_store` | `pages` | 17 | `pages::PageRecord`, `pages::read_page`, `pages::read_page_by_id` | dep access → pages |
-| `secret_store` | `sources` | 4 | `sources::read_source` | dep access → pages |
+| `secret_store` | `pages` | 17 | `*`, `PageRecord`, `pages::PageRecord`, `pages::read_page`, +3 | dep access → pages |
+| `secret_store` | `sources` | 4 | `*`, `read_source`, `sources::read_source` | dep access → pages |
 | `shared_skill_catalog` | `sources` | 1 | `sources::all_sources` | dep access → pages |
 | `shared_skill_members` | `sources` | 1 | `sources::all_sources` | dep access → pages |
 | `shared_skill_publication` | `sources` | 2 | `sources::all_sources` | dep access → pages |
 | `trust` | `cascade` | 2 (test) | `cascade::remove_source_rows` | dev-dep access → pages |
 | `trust` | `generations` | 1 | `generations::page_marked` | dep access → pages |
-| `trust` | `page_body` | 7 | `page_body::purge_scan::page_is_segmented`, `page_body::segmented_reference` | dep access → pages |
-| `trust` | `pages` | 132 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::PutPageOptions::default`, +9 | dep access → pages |
-| `trust` | `sources` | 44 | `sources::SourceInput`, `sources::all_sources`, `sources::read_source`, `sources::require_source`, +1 | dep access → pages |
-| `trust` | `version_prune` | 3 | `version_prune::PAGE_INLINE_MAX_BYTES` | dep access → pages |
-| `write_attribution` | `pages` | 13 | `pages::PageInput`, `pages::PutPageOptions`, `pages::VersionRecord`, `pages::read_page`, +1 | dep access → pages |
-| `write_attribution` | `sources` | 3 (test) | `sources::SourceInput` | dev-dep access → pages |
+| `trust` | `page_body` | 7 | `*`, `page_body::purge_scan::page_is_segmented`, `page_body::segmented_reference`, `page_is_segmented`, +1 | dep access → pages |
+| `trust` | `pages` | 141 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +23 | dep access → pages |
+| `trust` | `sources` | 47 | `*`, `SourceInput`, `SourceInput::default`, `all_sources`, +8 | dep access → pages |
+| `trust` | `version_prune` | 3 | `*`, `PAGE_INLINE_MAX_BYTES`, `version_prune::PAGE_INLINE_MAX_BYTES` | dep access → pages |
+| `write_attribution` | `pages` | 13 | `*`, `PageInput`, `PutPageOptions::default`, `VersionRecord`, +6 | dep access → pages |
+| `write_attribution` | `sources` | 3 (test) | `SourceInput`, `SourceInput::default`, `sources::SourceInput` | dev-dep access → pages |
 | `write_scope` | `page_body` | 2 | `page_body::BODY` | dep access → pages |
-| `write_scope` | `pages` | 15 | `pages`, `pages::PageInput`, `pages::PutPageOptions`, `pages::put_page_in` | dep access → pages |
-| `write_scope` | `sources` | 12 | `sources::SourceInput`, `sources::read_source` | dep access → pages |
+| `write_scope` | `pages` | 15 | `*`, `PageInput`, `PageInput::default`, `PutPageOptions`, +6 | dep access → pages |
+| `write_scope` | `sources` | 12 | `SourceInput`, `SourceInput::default`, `sources::SourceInput`, `sources::read_source` | dep access → pages |
 
 ### access → links (7 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `access_read_log` | `links` | 3 | `links::no_nul` | facade (call moves up) |
-| `guest_marks` | `links` | 2 | `links::no_nul` | facade (call moves up) |
-| `guest_promotions` | `links` | 3 | `links::no_nul` | facade (call moves up) |
-| `guest_sources` | `links` | 4 | `links::no_nul` | facade (call moves up) |
-| `owner_only_marks` | `links` | 5 | `links::AddLinkOptions`, `links::in_links` | facade (call moves up) |
-| `trust` | `link_queries` | 8 | `link_queries::all_links`, `link_queries::link_temporal::transitions_owned_by`, `link_queries::origin_links` | facade (call moves up) |
-| `trust` | `links` | 90 | `links::LinkRecord`, `links::no_nul`, `links::out_links` | facade (call moves up) |
+| `access_read_log` | `links` | 3 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
+| `guest_marks` | `links` | 2 | `links::no_nul`, `no_nul` | facade (call moves up) |
+| `guest_promotions` | `links` | 3 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
+| `guest_sources` | `links` | 4 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
+| `owner_only_marks` | `links` | 5 | `*`, `AddLinkOptions`, `in_links`, `links::AddLinkOptions`, +1 | facade (call moves up) |
+| `trust` | `link_queries` | 8 | `*`, `all_links`, `link_queries::all_links`, `link_queries::link_temporal::transitions_owned_by`, +3 | facade (call moves up) |
+| `trust` | `links` | 90 | `*`, `LinkRecord`, `links::LinkRecord`, `links::no_nul`, +3 | facade (call moves up) |
 
 ### access → search (3 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `owner_only_marks` | `keyword` | 1 (test) | `keyword::KeywordOptions` | facade tests |
-| `owner_only` | `keyword` | 2 (test) | `keyword::KeywordOptions` | facade tests |
-| `trust` | `embeddings` | 2 | `embeddings::signature_key` | facade (call moves up) |
+| `owner_only` | `keyword` | 2 (test) | `KeywordOptions`, `keyword::KeywordOptions` | facade tests |
+| `trust` | `embeddings` | 2 | `embeddings::signature_key`, `signature_key` | facade (call moves up) |
 
 ### access → facts (22 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `federation_exposure` | `facts` | 4 | `facts::names_no_readers_or_rules`, `facts::privacy_allows` | facade (call moves up) |
-| `guest_promotions` | `concept_rebuild` | 2 (test) | `concept_rebuild::StatedKindLists` | facade tests |
-| `guest_promotions` | `facts` | 5 | `facts::OwnerOnlyCache`, `facts::PrivacyPolicy` | core (type moves down) |
+| `federation_exposure` | `facts` | 4 | `facts::names_no_readers_or_rules`, `facts::privacy_allows`, `names_no_readers_or_rules`, `privacy_allows` | facade (call moves up) |
+| `guest_promotions` | `concept_rebuild` | 2 (test) | `StatedKindLists::default`, `concept_rebuild::StatedKindLists` | facade tests |
+| `guest_promotions` | `facts` | 5 | `*`, `OwnerOnlyCache::default`, `PrivacyPolicy`, `facts::OwnerOnlyCache`, +1 | core (type moves down) |
 | `owner_only_marks` | `facts` | 3 | `facts::InsertFactArgs`, `facts::InsertFactsArgs`, `facts::ROW` | core (type moves down) |
 | `owner_only_marks` | `takes` | 3 | `takes::TakeInput`, `takes::page_takes` | facade (call moves up) |
 | `owner_only_marks` | `timeline` | 4 | `timeline::AddTimelineOptions`, `timeline::TimelineInput`, `timeline::TimelineRecord`, `timeline::remove_entry` | facade (call moves up) |
-| `owner_only` | `facts` | 7 | `facts::FactQuery`, `facts::InsertFactsArgs`, `facts::concept_inputs`, `facts::read_fact` | facade (call moves up) |
-| `owner_only` | `takes` | 2 | `takes::read_take` | facade (call moves up) |
-| `owner_only` | `timeline_queries` | 2 | `timeline_queries::jsonb_field_text` | core (helper moves down) |
-| `page_visibility` | `facts` | 14 | `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::privacy_allows`, `facts::stamped_rules` | facade (call moves up) |
-| `trust` | `facts` | 205 | `facts::FactRecord`, `facts::FenceContext`, `facts::InsertFactArgs`, `facts::InsertFactsArgs`, +35 | facade (call moves up) |
-| `trust` | `memory_mutation_reads` | 11 | `memory_mutation_reads::RemoteFloor`, `memory_mutation_reads::WithdrawalClaimQuery`, `memory_mutation_reads::floor_hides`, `memory_mutation_reads::source_fact` | facade (call moves up) |
-| `trust` | `takes` | 33 | `takes::TakeRecord`, `takes::all_takes`, `takes::not_null`, `takes::page_takes`, +3 | facade (call moves up) |
-| `trust` | `timeline` | 5 | `timeline::TimelineRecord` | core (type moves down) |
-| `trust` | `timeline_queries` | 4 | `timeline_queries::jsonb_field_text` | core (helper moves down) |
-| `write_attribution` | `facts` | 11 | `facts::InsertFactArgs`, `facts::OwnerOnlyCache`, `facts::PrivacyPolicy`, `facts::hidden_by_policy`, +1 | facade (call moves up) |
-| `write_attribution` | `takes` | 7 | `takes::TakeInput`, `takes::take_at` | facade (call moves up) |
-| `write_attribution` | `timeline` | 10 | `timeline::AddTimelineOptions`, `timeline::TimelineInput`, `timeline::TimelineOptions`, `timeline::TimelineRecord` | core (type moves down) |
+| `owner_only` | `facts` | 7 | `concept_inputs`, `facts::FactQuery`, `facts::InsertFactsArgs`, `facts::concept_inputs`, +2 | facade (call moves up) |
+| `owner_only` | `takes` | 2 | `read_take`, `takes::read_take` | facade (call moves up) |
+| `owner_only` | `timeline_queries` | 2 | `jsonb_field_text`, `timeline_queries::jsonb_field_text` | core (helper moves down) |
+| `page_visibility` | `facts` | 14 | `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::privacy_allows`, +4 | facade (call moves up) |
+| `trust` | `facts` | 215 | `*`, `EachRow`, `FactPurgeInsert`, `FactRecord`, +80 | facade (call moves up) |
+| `trust` | `memory_mutation_reads` | 11 | `RemoteFloor`, `WithdrawalClaimQuery`, `floor_hides`, `memory_mutation_reads::RemoteFloor`, +4 | facade (call moves up) |
+| `trust` | `takes` | 35 | `*`, `TakeRecord`, `all_takes`, `page_takes`, +10 | facade (call moves up) |
+| `trust` | `timeline` | 5 | `TimelineRecord`, `timeline::TimelineRecord` | core (type moves down) |
+| `trust` | `timeline_queries` | 4 | `*`, `jsonb_field_text`, `timeline_queries::jsonb_field_text` | core (helper moves down) |
+| `write_attribution` | `facts` | 11 | `*`, `InsertFactArgs`, `OwnerOnlyCache::default`, `PrivacyPolicy`, +7 | facade (call moves up) |
+| `write_attribution` | `takes` | 7 | `*`, `TakeInput`, `take_at`, `takes::TakeInput`, +1 | facade (call moves up) |
+| `write_attribution` | `timeline` | 10 | `*`, `AddTimelineOptions::default`, `TimelineInput`, `TimelineOptions::default`, +5 | core (type moves down) |
 | `write_scope` | `facts` | 4 | `facts::FactRecord`, `facts::fact_key` | facade (call moves up) |
 | `write_scope` | `takes` | 3 | `takes::TakeRecord`, `takes::read_take`, `takes::take_at` | facade (call moves up) |
-| `write_scope` | `timeline` | 8 (test) | `timeline::AddTimelineOptions`, `timeline::TimelineInput` | facade tests |
-| `write_trust` | `facts` | 4 | `facts::FenceContext` | core (type moves down) |
+| `write_scope` | `timeline` | 8 (test) | `AddTimelineOptions::default`, `TimelineInput`, `TimelineInput::default`, `timeline::AddTimelineOptions`, +1 | facade tests |
+| `write_trust` | `facts` | 4 | `*`, `FenceContext`, `facts::FenceContext` | core (type moves down) |
 
 ### access → sync (2 module pairs, against the target order)
 
@@ -632,86 +632,86 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `access_members` | `jobs` | 1 | `jobs::bind_token_member` | facade (call moves up) |
-| `access_read_log` | `telemetry` | 7 | `telemetry::int4_param`, `telemetry::parse_timestamp` | facade (call moves up) |
+| `access_read_log` | `telemetry` | 7 | `*`, `int4_param`, `parse_timestamp`, `telemetry::int4_param`, +1 | facade (call moves up) |
 | `guest_sources` | `cli_reads` | 1 | `cli_reads::import::config_says_guest` | facade (call moves up) |
-| `read_shared` | `cli_reads` | 2 | `cli_reads::pg_text::btrim` | core (helper moves down) |
-| `secret_store` | `cli_reads` | 4 | `cli_reads::pg_text::timestamptz_text` | core (helper moves down) |
+| `read_shared` | `cli_reads` | 2 | `btrim`, `cli_reads::pg_text::btrim` | core (helper moves down) |
+| `secret_store` | `cli_reads` | 4 | `*`, `cli_reads::pg_text::timestamptz_text`, `timestamptz_text` | core (helper moves down) |
 | `secret_store` | `repair_secret_spans` | 1 | `repair_secret_spans::page_stores` | facade (call moves up) |
-| `shared_skill_publication` | `cli_reads` | 3 | `cli_reads::pg_text::jsonb_text` | core (helper moves down) |
+| `shared_skill_publication` | `cli_reads` | 3 | `cli_reads::pg_text::jsonb_text`, `jsonb_text` | core (helper moves down) |
 | `shared_skill_publication` | `jobs` | 1 | `jobs::cycle_lock_ids` | facade (call moves up) |
 | `shared_skill_publication` | `persistence` | 2 | `persistence::activation_blocker`, `persistence::pending_skill_revisions` | facade (call moves up) |
-| `trust` | `cli_reads` | 9 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::pg_lower` | facade (call moves up) |
-| `trust` | `eval_capture` | 2 | `eval_capture::decide_proposals::ReviewQueueOp` | core (type moves down) |
-| `trust` | `persistence` | 3 | `persistence::all_requests`, `persistence::parse_timestamptz` | facade (call moves up) |
-| `write_attribution` | `persistence` | 3 | `persistence::uuid_param` | facade (call moves up) |
-| `write_scope` | `cli_reads` | 3 | `cli_reads::pg_text::jsonb_text` | core (helper moves down) |
-| `write_scope` | `jobs` | 7 | `jobs::LockAcquire`, `jobs::LockHolder`, `jobs::live_lock_token`, `jobs::lock_key` | facade (call moves up) |
+| `trust` | `cli_reads` | 9 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::pg_lower`, +3 | facade (call moves up) |
+| `trust` | `eval_capture` | 2 | `ReviewQueueOp::Enqueue`, `eval_capture::decide_proposals::ReviewQueueOp` | core (type moves down) |
+| `trust` | `persistence` | 3 | `parse_timestamptz`, `persistence::all_requests`, `persistence::parse_timestamptz` | facade (call moves up) |
+| `write_attribution` | `persistence` | 3 | `*`, `persistence::uuid_param`, `uuid_param` | facade (call moves up) |
+| `write_scope` | `cli_reads` | 3 | `*`, `cli_reads::pg_text::jsonb_text`, `jsonb_text` | core (helper moves down) |
+| `write_scope` | `jobs` | 7 | `LockAcquire`, `LockHolder`, `jobs::LockAcquire`, `jobs::LockHolder`, +2 | facade (call moves up) |
 | `write_scope` | `persistence` | 3 | `persistence::brain_managed_in`, `persistence::is_brain_mode_key` | facade (call moves up) |
 
 ### links → pages (27 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `code_edges` | `pages` | 18 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::ReadScope`, +3 | dep links → pages |
-| `code_edges` | `sources` | 5 | `sources::SourceInput`, `sources::read_source` | dep links → pages |
+| `code_edges` | `pages` | 18 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +11 | dep links → pages |
+| `code_edges` | `sources` | 5 | `*`, `read_source`, `sources::SourceInput`, `sources::read_source` | dep links → pages |
 | `edge_proposals` | `extraction` | 1 | `extraction::links_extracted_at_us` | dep links → pages |
-| `edge_proposals` | `pages` | 16 | `pages::PageRecord`, `pages::next_id`, `pages::read_page_by_id` | dep links → pages |
-| `entity_identities` | `alias_fanout_reads` | 7 | `alias_fanout_reads::reject_nul` | dep links → pages |
-| `entity_identities` | `pages` | 10 | `pages::PageRecord`, `pages::read_page`, `pages::read_page_by_id` | dep links → pages |
-| `identity_auto` | `pages` | 10 | `pages::PageRecord`, `pages::read_page_by_id` | dep links → pages |
-| `identity_reviews` | `alias_fanout_reads` | 9 | `alias_fanout_reads::reject_nul` | dep links → pages |
-| `identity_reviews` | `pages` | 16 | `pages::PageRecord`, `pages::all_pages`, `pages::is_retired`, `pages::read_page` | dep links → pages |
-| `identity_reviews` | `sources` | 3 | `sources::read_source` | dep links → pages |
-| `link_queries` | `generations` | 21 | `generations::atom_reads::held_atom_inputs`, `generations::needs_rederive::page_marked` | dep links → pages |
+| `edge_proposals` | `pages` | 16 | `PageRecord`, `next_id`, `pages::PageRecord`, `pages::next_id`, +2 | dep links → pages |
+| `entity_identities` | `alias_fanout_reads` | 7 | `alias_fanout_reads::reject_nul`, `reject_nul` | dep links → pages |
+| `entity_identities` | `pages` | 10 | `PageRecord`, `pages::PageRecord`, `pages::read_page`, `pages::read_page_by_id`, +2 | dep links → pages |
+| `identity_auto` | `pages` | 10 | `*`, `PageRecord`, `pages::PageRecord`, `pages::read_page_by_id`, +1 | dep links → pages |
+| `identity_reviews` | `alias_fanout_reads` | 9 | `*`, `alias_fanout_reads::reject_nul`, `reject_nul` | dep links → pages |
+| `identity_reviews` | `pages` | 16 | `*`, `PageRecord`, `all_pages`, `is_retired`, +5 | dep links → pages |
+| `identity_reviews` | `sources` | 3 | `*`, `read_source`, `sources::read_source` | dep links → pages |
+| `link_queries` | `generations` | 21 | `*`, `generations::atom_reads::held_atom_inputs`, `generations::needs_rederive::page_marked`, `held_atom_inputs`, +1 | dep links → pages |
 | `link_queries` | `page_body` | 2 | `page_body::segmented_body_flags`, `page_body::truth_lead` | dep links → pages |
-| `link_queries` | `pages` | 132 | `pages::PageRecord`, `pages::all_pages`, `pages::clean`, `pages::find_in_scope`, +4 | dep links → pages |
-| `link_queries` | `sources` | 18 | `sources::DEFAULT_SOURCE`, `sources::SourceRecord`, `sources::all_sources`, `sources::read_source` | dep links → pages |
-| `link_slug_reads` | `aliases` | 2 | `aliases::read_slug_alias` | dep links → pages |
-| `link_slug_reads` | `pages` | 5 | `pages::PageRecord`, `pages::read_page` | dep links → pages |
-| `links` | `generations` | 4 | `generations::needs_rederive::page_marked` | dep links → pages |
-| `links` | `pages` | 26 | `*`, `PageRecord`, `clean`, `double_option`, `next_id`, `pages::PageRecord`, `+7 more` | dep links → pages |
-| `links` | `sources` | 9 | `sources::DEFAULT_SOURCE`, `sources::all_sources` | dep links → pages |
+| `link_queries` | `pages` | 133 | `*`, `PageRecord`, `all_pages`, `clean`, +12 | dep links → pages |
+| `link_queries` | `sources` | 18 | `*`, `SourceRecord`, `all_sources`, `read_source`, +4 | dep links → pages |
+| `link_slug_reads` | `aliases` | 2 | `aliases::read_slug_alias`, `read_slug_alias` | dep links → pages |
+| `link_slug_reads` | `pages` | 5 | `PageRecord`, `pages::PageRecord`, `pages::read_page`, `read_page` | dep links → pages |
+| `links` | `generations` | 4 | `generations::needs_rederive::page_marked`, `page_marked` | dep links → pages |
+| `links` | `pages` | 26 | `*`, `PageRecord`, `clean`, `double_option`, +9 | dep links → pages |
+| `links` | `sources` | 9 | `DEFAULT_SOURCE`, `all_sources`, `sources::DEFAULT_SOURCE`, `sources::all_sources` | dep links → pages |
 | `mention_state` | `aliases` | 5 | `aliases::delete_page_derived_aliases`, `aliases::delete_source_derived_aliases`, `aliases::insert_derived_alias_row`, `aliases::source_derived_alias_rows` | dep links → pages |
 | `mention_state` | `page_body` | 1 | `page_body::purge_scan::page_is_segmented` | dep links → pages |
-| `mention_state` | `pages` | 27 | `pages::PageRecord`, `pages::all_pages`, `pages::read_page`, `pages::read_page_by_id` | dep links → pages |
-| `mention_state` | `sources` | 6 | `sources::all_sources`, `sources::read_source` | dep links → pages |
-| `remote_links` | `pages` | 7 | `pages::PageRecord`, `pages::read_page`, `pages::read_page_by_id` | dep links → pages |
+| `mention_state` | `pages` | 27 | `*`, `PageRecord`, `all_pages`, `pages::PageRecord`, +5 | dep links → pages |
+| `mention_state` | `sources` | 6 | `*`, `all_sources`, `read_source`, `sources::SourceInput`, +2 | dep links → pages |
+| `remote_links` | `pages` | 7 | `PageRecord`, `pages::PageRecord`, `pages::read_page`, `pages::read_page_by_id`, +2 | dep links → pages |
 | `wanted_links` | `cascade` | 1 (test) | `cascade::remove_source_rows` | dev-dep links → pages |
-| `wanted_links` | `pages` | 24 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::all_pages`, +3 | dep links → pages |
-| `wanted_links` | `sources` | 6 | `sources::SourceInput`, `sources::read_source` | dep links → pages |
+| `wanted_links` | `pages` | 24 | `*`, `PageInput`, `PageRecord`, `PutPageOptions`, +11 | dep links → pages |
+| `wanted_links` | `sources` | 6 | `*`, `SourceInput`, `read_source`, `sources::SourceInput`, +1 | dep links → pages |
 
 ### links → access (1 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `link_queries` | `trust` | 24 | `trust::TrustPolicy`, `trust::TrustTier`, `trust::activation_suppressed`, `trust::valid_time::AmendmentsQuery` | dep links → access |
+| `link_queries` | `trust` | 24 | `*`, `AmendmentsQuery`, `TrustPolicy`, `TrustPolicy::parse`, +5 | dep links → access |
 
 ### links → search (5 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `code_edges` | `chunks` | 7 (test) | `chunks::ChunkInput`, `chunks::UpsertChunksOptions` | facade tests |
-| `link_queries` | `chunk_queries` | 2 | `chunk_queries::safe_chunks` | facade (call moves up) |
-| `link_queries` | `chunks` | 18 | `chunks::SAFE_FENCE_CHUNKER_VERSION`, `chunks::in_live_body`, `chunks::read_chunks`, `chunks::read_segment_view`, +2 | facade (call moves up) |
-| `link_queries` | `keyword` | 7 | `keyword::FtsConfig::parse`, `keyword::parser::is_alnum_char`, `keyword::pg_lower`, `keyword::to_tsvector_in` | facade (call moves up) |
+| `code_edges` | `chunks` | 7 (test) | `ChunkInput`, `ChunkInput::default`, `UpsertChunksOptions`, `UpsertChunksOptions::default`, +2 | facade tests |
+| `link_queries` | `chunk_queries` | 2 | `chunk_queries::safe_chunks`, `safe_chunks` | facade (call moves up) |
+| `link_queries` | `chunks` | 18 | `*`, `SAFE_FENCE_CHUNKER_VERSION`, `chunks::SAFE_FENCE_CHUNKER_VERSION`, `chunks::in_live_body`, +8 | facade (call moves up) |
+| `link_queries` | `keyword` | 7 | `*`, `is_alnum_char`, `keyword::FtsConfig::parse`, `keyword::parser::is_alnum_char`, +2 | facade (call moves up) |
 | `link_queries` | `search` | 1 | `search::slug_matches_hard_exclude` | facade (call moves up) |
 
 ### links → facts (13 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `code_edges` | `dream` | 5 | `dream::jsonb_check` | core (helper moves down) |
-| `code_edges` | `takes` | 11 | `takes::fk_failed`, `takes::int4`, `takes::not_null` | facade (call moves up) |
-| `code_edges` | `timeline_queries` | 3 | `timeline_queries::jsonb_field_text` | core (helper moves down) |
-| `edge_proposals` | `dream` | 2 | `dream::int4` | core (helper moves down) |
-| `entity_identities` | `facts` | 5 | `facts::PrivacyPolicy`, `facts::page_hidden` | facade (call moves up) |
-| `identity_reviews` | `facts` | 5 | `facts::PrivacyPolicy`, `facts::page_hidden` | facade (call moves up) |
-| `link_queries` | `facts` | 53 | `facts::OwnerOnlyCache`, `facts::PrivacyPolicy`, `facts::page_hidden` | facade (call moves up) |
+| `code_edges` | `dream` | 5 | `*`, `dream::jsonb_check`, `jsonb_check` | core (helper moves down) |
+| `code_edges` | `takes` | 11 | `*`, `fk_failed`, `int4`, `not_null`, +3 | facade (call moves up) |
+| `code_edges` | `timeline_queries` | 3 | `*`, `jsonb_field_text`, `timeline_queries::jsonb_field_text` | core (helper moves down) |
+| `edge_proposals` | `dream` | 2 | `dream::int4`, `int4` | core (helper moves down) |
+| `entity_identities` | `facts` | 5 | `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::page_hidden`, `page_hidden` | facade (call moves up) |
+| `identity_reviews` | `facts` | 5 | `*`, `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::page_hidden`, +1 | facade (call moves up) |
+| `link_queries` | `facts` | 53 | `*`, `OwnerOnlyCache`, `OwnerOnlyCache::default`, `PrivacyPolicy`, +4 | facade (call moves up) |
 | `link_queries` | `takes` | 4 | `takes::fk_failed` | facade (call moves up) |
-| `link_queries` | `timeline_queries` | 2 | `timeline_queries::jsonb_field_text` | core (helper moves down) |
-| `links` | `facts` | 10 | `facts::PrivacyPolicy`, `facts::page_hidden` | facade (call moves up) |
-| `mention_state` | `facts` | 8 | `facts::like`, `facts::purge_probe::ProbeCell`, `facts::purge_probe::ProbeRow` | core (helper moves down) |
-| `remote_links` | `facts` | 8 | `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::privacy_allows` | facade (call moves up) |
+| `link_queries` | `timeline_queries` | 2 | `jsonb_field_text`, `timeline_queries::jsonb_field_text` | core (helper moves down) |
+| `links` | `facts` | 10 | `*`, `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::page_hidden`, +1 | facade (call moves up) |
+| `mention_state` | `facts` | 8 | `ProbeCell::text`, `ProbeRow`, `facts::like`, `facts::purge_probe::ProbeCell`, +1 | core (helper moves down) |
+| `remote_links` | `facts` | 8 | `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::privacy_allows`, +2 | facade (call moves up) |
 | `wanted_links` | `facts` | 2 | `facts::PrivacyPolicy`, `facts::page_hidden` | facade (call moves up) |
 
 ### links → sync (1 module pairs, against the target order)
@@ -724,11 +724,11 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `identity_reviews` | `cli_reads` | 5 | `cli_reads::entities::is_collapsed`, `cli_reads::pg_text::timestamptz_text` | facade (call moves up) |
+| `identity_reviews` | `cli_reads` | 5 | `*`, `cli_reads::entities::is_collapsed`, `cli_reads::pg_text::timestamptz_text`, `is_collapsed`, +1 | facade (call moves up) |
 | `identity_reviews` | `persistence` | 1 | `persistence::projection_queue::parse_timestamptz` | facade (call moves up) |
-| `link_queries` | `cli_reads` | 10 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::pg_lower`, `cli_reads::pg_text::timestamptz_text` | core (helper moves down) |
-| `link_queries` | `persistence` | 5 | `persistence::activation_started_us`, `persistence::queued_jobs` | facade (call moves up) |
-| `link_queries` | `stats` | 4 | `stats::EntityTypeFilter` | core (type moves down) |
+| `link_queries` | `cli_reads` | 10 | `*`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::pg_lower`, +5 | core (helper moves down) |
+| `link_queries` | `persistence` | 5 | `*`, `activation_started_us`, `persistence::activation_started_us`, `persistence::queued_jobs`, +1 | facade (call moves up) |
+| `link_queries` | `stats` | 4 | `EntityTypeFilter`, `stats::EntityTypeFilter` | core (type moves down) |
 | `mention_state` | `cli_reads` | 2 | `cli_reads::pg_text::fm_value`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
 
 ### search → pages (29 module pairs, allowed direction)
@@ -736,66 +736,66 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `chunk_queries` | `aliases` | 1 | `aliases::contextual_retrieval_mode` | dep search → pages |
-| `chunk_queries` | `generations` | 7 | `generations::needs_rederive::page_marked` | dep search → pages |
-| `chunk_queries` | `page_body` | 5 | `page_body::segmented_body_bytes` | dep search → pages |
-| `chunk_queries` | `pages` | 98 | `pages::PageInput`, `pages::PageRecord`, `pages::PageText`, `pages::PutPageOptions`, +6 | dep search → pages |
-| `chunk_queries` | `sources` | 13 | `sources::DEFAULT_SOURCE`, `sources::read_source` | dep search → pages |
+| `chunk_queries` | `generations` | 7 | `*`, `generations::needs_rederive::page_marked`, `page_marked` | dep search → pages |
+| `chunk_queries` | `page_body` | 5 | `SegmentedPageMeta`, `ShellOptions`, `page_body::SegmentedPageMeta`, `page_body::ShellOptions`, +1 | dep search → pages |
+| `chunk_queries` | `pages` | 98 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +19 | dep search → pages |
+| `chunk_queries` | `sources` | 13 | `*`, `DEFAULT_SOURCE`, `read_source`, `sources::DEFAULT_SOURCE`, +1 | dep search → pages |
 | `chunks` | `cascade` | 5 | `cascade::remove_chunk_rows`, `cascade::tests::FIRED` | dep search → pages |
-| `chunks` | `pages` | 61 | `pages::PageInput`, `pages::PageRecord`, `pages::PageText`, `pages::PutPageOptions`, +5 | dep search → pages |
-| `chunks` | `sources` | 12 | `sources::DEFAULT_SOURCE`, `sources::read_source` | dep search → pages |
+| `chunks` | `pages` | 61 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +15 | dep search → pages |
+| `chunks` | `sources` | 12 | `*`, `DEFAULT_SOURCE`, `sources::DEFAULT_SOURCE`, `sources::read_source` | dep search → pages |
 | `embedding_catalog` | `aliases` | 1 | `aliases::contextual_retrieval_mode` | dep search → pages |
 | `embedding_catalog` | `pages` | 4 | `pages::all_pages` | dep search → pages |
-| `embedding_catalog` | `sources` | 3 | `sources::all_sources` | dep search → pages |
-| `embedding_install` | `pages` | 2 | `pages::read_page_by_id` | dep search → pages |
+| `embedding_catalog` | `sources` | 3 | `all_sources`, `sources::all_sources` | dep search → pages |
+| `embedding_install` | `pages` | 2 | `pages::read_page_by_id`, `read_page_by_id` | dep search → pages |
 | `embeddings` | `aliases` | 2 | `aliases::contextual_retrieval_mode`, `aliases::seed_cr_state` | dep search → pages |
-| `embeddings` | `generations` | 5 | `generations::needs_rederive::page_marked` | dep search → pages |
+| `embeddings` | `generations` | 5 | `*`, `generations::needs_rederive::page_marked`, `page_marked` | dep search → pages |
 | `embeddings` | `page_body` | 3 | `page_body::segmented_body_bytes`, `page_body::segmented_reference` | dep search → pages |
-| `embeddings` | `pages` | 24 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::all_pages`, +2 | dep search → pages |
-| `embeddings` | `sources` | 9 | `sources::DEFAULT_SOURCE`, `sources::all_sources`, `sources::read_source` | dep search → pages |
-| `embeddings` | `version_prune` | 2 | `version_prune::PAGE_INLINE_MAX_BYTES` | dep search → pages |
-| `keyword` | `generations` | 8 | `generations::needs_rederive::page_marked` | dep search → pages |
+| `embeddings` | `pages` | 24 | `*`, `PageInput`, `PageRecord`, `PutPageOptions`, +8 | dep search → pages |
+| `embeddings` | `sources` | 9 | `*`, `DEFAULT_SOURCE`, `read_source`, `sources::DEFAULT_SOURCE`, +2 | dep search → pages |
+| `embeddings` | `version_prune` | 2 | `PAGE_INLINE_MAX_BYTES`, `version_prune::PAGE_INLINE_MAX_BYTES` | dep search → pages |
+| `keyword` | `generations` | 8 | `*`, `generations::needs_rederive::page_marked`, `page_marked` | dep search → pages |
 | `keyword` | `page_body` | 8 | `page_body::BODY`, `page_body::BodyFlipInput`, `page_body::ManifestRow`, `page_body::SegmentTextInput`, +3 | dep search → pages |
-| `keyword` | `page_ops` | 2 (test) | `page_ops::PurgeOptions` | dev-dep search → pages |
-| `keyword` | `pages` | 150 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::PutPageOptions::default`, +9 | dep search → pages |
-| `keyword` | `sources` | 10 | `sources::DEFAULT_SOURCE`, `sources::SourceInput`, `sources::read_source` | dep search → pages |
-| `legacy_postings` | `pages` | 6 (test) | `pages::PageInput`, `pages::PutPageOptions` | dev-dep search → pages |
-| `page_embedding_budget` | `pages` | 12 | `pages::PageInput`, `pages::PutPageOptions`, `pages::read_page`, `pages::read_page_by_id` | dep search → pages |
-| `retrieval_feedback` | `pages` | 8 | `pages`, `pages::PageInput`, `pages::PutPageOptions` | dep search → pages |
-| `vectors` | `generations` | 7 | `generations::needs_rederive::MarkRederiveArgs`, `generations::needs_rederive::page_marked`, `generations::take_hidden_by_rederive` | dep search → pages |
-| `vectors` | `pages` | 28 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::read_page`, +2 | dep search → pages |
-| `vectors` | `sources` | 11 | `sources::SourceInput`, `sources::read_source` | dep search → pages |
+| `keyword` | `page_ops` | 2 (test) | `PurgeOptions::default`, `page_ops::PurgeOptions` | dev-dep search → pages |
+| `keyword` | `pages` | 150 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +22 | dep search → pages |
+| `keyword` | `sources` | 10 | `*`, `read_source`, `sources::DEFAULT_SOURCE`, `sources::SourceInput`, +1 | dep search → pages |
+| `legacy_postings` | `pages` | 6 (test) | `PageInput`, `PutPageOptions`, `pages::PageInput`, `pages::PutPageOptions` | dev-dep search → pages |
+| `page_embedding_budget` | `pages` | 12 | `*`, `PageInput`, `PageInput::default`, `PutPageOptions::default`, +6 | dep search → pages |
+| `retrieval_feedback` | `pages` | 8 | `*`, `PageInput`, `PutPageOptions::default`, `pages`, +4 | dep search → pages |
+| `vectors` | `generations` | 7 | `*`, `generations::needs_rederive::MarkRederiveArgs`, `generations::needs_rederive::page_marked`, `generations::take_hidden_by_rederive`, +1 | dep search → pages |
+| `vectors` | `pages` | 28 | `*`, `PageInput`, `PageRecord`, `PutPageOptions`, +7 | dep search → pages |
+| `vectors` | `sources` | 11 | `*`, `SourceInput`, `SourceInput::default`, `read_source`, +2 | dep search → pages |
 
 ### search → access (6 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `chunk_queries` | `trust` | 6 | `trust::TrustPolicy`, `trust::TrustTier` | dep search → access |
-| `keyword` | `owner_only` | 5 | `owner_only::OwnerOnlyForm::Closed` | dev-dep search → access |
-| `keyword` | `trust` | 8 | `trust::TrustTier`, `trust::activation_suppressed` | dep search → access |
+| `chunk_queries` | `trust` | 6 | `*`, `TrustPolicy::parse`, `TrustTier::stored`, `trust::TrustPolicy`, +2 | dep search → access |
+| `keyword` | `owner_only` | 5 | `*`, `OwnerOnlySources`, `OwnerOnlySources::read`, `facts::OwnerOnlySources`, +1 | dev-dep search → access |
+| `keyword` | `trust` | 8 | `*`, `TrustTier`, `TrustTier::parse`, `TrustTier::stored`, +3 | dep search → access |
 | `keyword` | `write_scope` | 2 (test) | `write_scope::WriteScope::default` | dev-dep search → access |
-| `vectors` | `trust` | 9 | `trust::TrustPolicy::parse`, `trust::TrustTier`, `trust::activation_suppressed`, `trust::write_gate::ReceiptFields` | dep search → access |
+| `vectors` | `trust` | 9 | `*`, `TrustTier`, `TrustTier::stored`, `activation_suppressed`, +4 | dep search → access |
 
 ### search → links (3 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `keyword` | `links` | 1 (test) | `links::AddLinkOptions` | facade tests |
-| `retrieval_feedback` | `links` | 7 | `links::no_nul` | facade (call moves up) |
+| `retrieval_feedback` | `links` | 7 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
 | `vectors` | `links` | 2 | `links::AddLinkOptions`, `links::no_nul` | facade (call moves up) |
 
 ### search → facts (10 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `chunk_queries` | `facts` | 17 | `facts::OwnerOnlySources`, `facts::PrivacyPolicy`, `facts::like`, `facts::page_hidden`, +2 | facade (call moves up) |
-| `chunk_queries` | `timeline_queries` | 8 | `timeline_queries::jsonb_field_text` | core (helper moves down) |
+| `chunk_queries` | `facts` | 17 | `*`, `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::like`, +5 | facade (call moves up) |
+| `chunk_queries` | `timeline_queries` | 8 | `*`, `jsonb_field_text`, `timeline_queries::jsonb_field_text` | core (helper moves down) |
 | `chunks` | `facts` | 2 | `facts::OwnerOnlyCache::default`, `facts::PrivacyPolicy` | core (type moves down) |
-| `embedding_catalog` | `facts` | 3 | `facts::source_rows` | facade (call moves up) |
-| `embeddings` | `takes` | 12 | `takes::TakeRecord`, `takes::all_takes`, `takes::read_take`, `takes::write_take` | facade (call moves up) |
-| `keyword` | `facts` | 5 | `facts::OwnerOnlySources`, `facts::PrivacyPolicy`, `facts::page_hidden_with` | facade (call moves up) |
-| `keyword` | `timeline` | 32 | `timeline::AddTimelineOptions`, `timeline::AddTimelineOptions::default`, `timeline::TimelineInput`, `timeline::TimelineInput::default`, +2 | facade (call moves up) |
-| `vectors` | `facts` | 10 | `facts::OwnerOnlyCache`, `facts::PrivacyPolicy` | core (type moves down) |
-| `vectors` | `takes` | 16 | `takes::TakeInput`, `takes::TakeRecord`, `takes::all_takes`, `takes::private_take`, +1 | facade (call moves up) |
+| `embedding_catalog` | `facts` | 3 | `facts::source_rows`, `source_rows` | facade (call moves up) |
+| `embeddings` | `takes` | 12 | `*`, `TakeRecord`, `all_takes`, `read_take`, +5 | facade (call moves up) |
+| `keyword` | `facts` | 5 | `*`, `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::page_hidden_with`, +1 | facade (call moves up) |
+| `keyword` | `timeline` | 32 | `*`, `AddTimelineOptions::default`, `TimelineInput`, `TimelineRecord`, +7 | facade (call moves up) |
+| `vectors` | `facts` | 10 | `*`, `OwnerOnlyCache`, `OwnerOnlyCache::default`, `PrivacyPolicy`, +2 | core (type moves down) |
+| `vectors` | `takes` | 16 | `*`, `TakeInput`, `TakeRecord`, `all_takes`, +6 | facade (call moves up) |
 | `vectors` | `timeline` | 1 | `timeline::latest_entry_micros` | facade (call moves up) |
 
 ### search → sync (1 module pairs, against the target order)
@@ -808,56 +808,56 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `keyword` | `cli_reads` | 14 | `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::pg_lower` | facade (call moves up) |
+| `keyword` | `cli_reads` | 14 | `*`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::pg_lower`, `pg_lower` | facade (call moves up) |
 
 ### facts → pages (46 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `chronicle_ledger` | `page_body` | 2 | `page_body::segmented_body_bytes`, `page_body::truth_lead` | dep facts → pages |
-| `chronicle_ledger` | `pages` | 19 | `pages::PageRecord`, `pages::all_pages`, `pages::is_retired`, `pages::read_page`, +1 | dep facts → pages |
-| `chronicle_ledger` | `sources` | 2 | `sources::read_source` | dep facts → pages |
+| `chronicle_ledger` | `pages` | 19 | `PageRecord`, `all_pages`, `is_retired`, `pages::PageRecord`, +6 | dep facts → pages |
+| `chronicle_ledger` | `sources` | 2 | `read_source`, `sources::read_source` | dep facts → pages |
 | `chronicle_reads` | `page_body` | 1 | `page_body::truth_lead` | dep facts → pages |
-| `chronicle_reads` | `pages` | 14 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::backfill_eligible`, +2 | dep facts → pages |
+| `chronicle_reads` | `pages` | 14 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +9 | dep facts → pages |
 | `chronicle_state` | `page_body` | 1 | `page_body::truth_lead` | dep facts → pages |
-| `chronicle_state` | `pages` | 12 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::read_page`, +1 | dep facts → pages |
-| `chronicle_state` | `sources` | 3 | `sources::read_source` | dep facts → pages |
+| `chronicle_state` | `pages` | 12 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +8 | dep facts → pages |
+| `chronicle_state` | `sources` | 3 | `*`, `read_source`, `sources::read_source` | dep facts → pages |
 | `concept_rebuild` | `aliases` | 4 | `aliases::count_alias_rows`, `aliases::read_slug_alias`, `aliases::renamed_to` | dep facts → pages |
 | `concept_rebuild` | `generations` | 2 | `generations::derivation_inputs::inputs_of`, `generations::needs_rederive::marked_at` | dep facts → pages |
-| `concept_rebuild` | `pages` | 22 | `pages::PageRecord`, `pages::all_pages`, `pages::next_id`, `pages::read_page`, +1 | dep facts → pages |
+| `concept_rebuild` | `pages` | 22 | `PageRecord`, `all_pages`, `next_id`, `pages::PageRecord`, +6 | dep facts → pages |
 | `concept_rebuild` | `raw_files` | 2 | `raw_files::all_file_records`, `raw_files::raw_rows_of` | dep facts → pages |
-| `dream_reads` | `pages` | 20 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::all_pages`, +3 | dep facts → pages |
-| `drift_conflicts` | `pages` | 3 | `pages::read_page` | dep facts → pages |
-| `drift_conflicts` | `sources` | 2 | `sources::read_source` | dep facts → pages |
-| `facts` | `alias_fanout_reads` | 2 | `alias_fanout_reads::alias_row_exists` | dep facts → pages |
-| `facts` | `aliases` | 21 | `aliases::contextual_retrieval_mode`, `aliases::count_alias_rows`, `aliases::page_alias_rows`, `aliases::probe_page_aliases`, +3 | dep facts → pages |
+| `dream_reads` | `pages` | 20 | `PageInput`, `PageRecord`, `PutPageOptions`, `all_pages`, +10 | dep facts → pages |
+| `drift_conflicts` | `pages` | 3 | `pages::read_page`, `read_page` | dep facts → pages |
+| `drift_conflicts` | `sources` | 2 | `read_source`, `sources::read_source` | dep facts → pages |
+| `facts` | `alias_fanout_reads` | 2 | `alias_fanout_reads::alias_row_exists`, `alias_row_exists` | dep facts → pages |
+| `facts` | `aliases` | 21 | `*`, `aliases::contextual_retrieval_mode`, `aliases::count_alias_rows`, `aliases::page_alias_rows`, +7 | dep facts → pages |
 | `facts` | `cascade` | 5 (test) | `cascade::remove_source_rows`, `cascade::rename_slug_rows` | dev-dep facts → pages |
-| `facts` | `generations` | 38 | `generations::ActivationInput`, `generations::DerivationInputsArgs`, `generations::GenerationKey`, `generations::GenerationView`, +11 | dep facts → pages |
-| `facts` | `page_body` | 32 | `page_body::body_storage_columns`, `page_body::derivation_sweep::note_scope_entry`, `page_body::live_facts_slot_rows`, `page_body::purge_probe::count_page_texts`, +13 | dep facts → pages |
+| `facts` | `generations` | 39 | `*`, `ActivationInput`, `GenerationKey`, `GenerationView`, +20 | dep facts → pages |
+| `facts` | `page_body` | 32 | `body_storage_columns`, `generation_carries`, `live_facts_slot_rows`, `page_body::body_storage_columns`, +21 | dep facts → pages |
 | `facts` | `page_ops` | 2 | `page_ops::PurgeOptions::default`, `page_ops::write_changed` | dep facts → pages |
-| `facts` | `pages` | 441 | `pages::PageInput`, `pages::PageInput::default`, `pages::PageRecord`, `pages::PageText::null`, +9 | dep facts → pages |
-| `facts` | `raw_files` | 5 | `raw_files::FileRecord`, `raw_files::probe_files`, `raw_files::purge::count_detached_named`, `raw_files::raw_records_of` | dep facts → pages |
-| `facts` | `sources` | 104 | `sources::SourceInput`, `sources::SourceRecord`, `sources::all_sources`, `sources::read_source`, +2 | dep facts → pages |
-| `handover_reads` | `pages` | 10 | `pages::PageRecord`, `pages::all_pages` | dep facts → pages |
-| `memory_mutation_reads` | `pages` | 6 | `pages::PageInput`, `pages::read_page` | dep facts → pages |
-| `memory_mutation_reads` | `sources` | 4 | `sources::read_source` | dep facts → pages |
-| `ontology` | `generations` | 4 | `generations::fact_hidden_by_rederive` | dep facts → pages |
-| `ontology` | `pages` | 6 | `pages::next_id`, `pages::read_page_by_id` | dep facts → pages |
-| `ontology` | `sources` | 3 | `sources::all_sources` | dep facts → pages |
-| `question_reads` | `pages` | 4 | `pages::PageRecord`, `pages::read_page` | dep facts → pages |
+| `facts` | `pages` | 442 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +21 | dep facts → pages |
+| `facts` | `raw_files` | 5 | `raw_files::FileRecord`, `raw_files::probe_files`, `raw_files::purge::count_detached_named`, `raw_files::raw_records_of`, +1 | dep facts → pages |
+| `facts` | `sources` | 106 | `*`, `SourceInput`, `SourceInput::default`, `SourceRecord`, +9 | dep facts → pages |
+| `handover_reads` | `pages` | 10 | `PageRecord`, `all_pages`, `pages::PageRecord`, `pages::all_pages` | dep facts → pages |
+| `memory_mutation_reads` | `pages` | 6 | `*`, `pages::PageInput`, `pages::read_page`, `read_page` | dep facts → pages |
+| `memory_mutation_reads` | `sources` | 4 | `*`, `read_source`, `sources::read_source` | dep facts → pages |
+| `ontology` | `generations` | 4 | `*`, `fact_hidden_by_rederive`, `generations::fact_hidden_by_rederive` | dep facts → pages |
+| `ontology` | `pages` | 6 | `*`, `next_id`, `pages::next_id`, `pages::read_page_by_id` | dep facts → pages |
+| `ontology` | `sources` | 3 | `*`, `all_sources`, `sources::all_sources` | dep facts → pages |
+| `question_reads` | `pages` | 4 | `PageRecord`, `pages::PageRecord`, `pages::read_page`, `read_page` | dep facts → pages |
 | `tail_reads` | `generations` | 2 | `generations::needs_rederive::is_marked` | dep facts → pages |
-| `tail_reads` | `pages` | 8 | `pages::PageRecord`, `pages::all_pages`, `pages::read_page`, `pages::read_page_by_id`, +1 | dep facts → pages |
+| `tail_reads` | `pages` | 8 | `PageRecord`, `all_pages`, `pages::PageRecord`, `pages::all_pages`, +2 | dep facts → pages |
 | `takes` | `cascade` | 2 (test) | `cascade::remove_source_rows` | dev-dep facts → pages |
-| `takes` | `extraction` | 3 | `extraction::guest_sources` | dep facts → pages |
+| `takes` | `extraction` | 3 | `*`, `extraction::guest_sources`, `guest_sources` | dep facts → pages |
 | `takes` | `generations` | 6 | `generations::GenerationKey`, `generations::held_for`, `generations::take_hidden_by_rederive` | dep facts → pages |
-| `takes` | `pages` | 61 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::all_pages`, +3 | dep facts → pages |
-| `takes` | `sources` | 8 | `sources::SourceInput`, `sources::read_source` | dep facts → pages |
+| `takes` | `pages` | 62 | `*`, `PageInput`, `PageRecord`, `PutPageOptions`, +11 | dep facts → pages |
+| `takes` | `sources` | 8 | `*`, `SourceInput`, `read_source`, `sources::SourceInput`, +1 | dep facts → pages |
 | `timeline_queries` | `generations` | 1 | `generations::timeline_hidden_by_rederive` | dep facts → pages |
-| `timeline_queries` | `pages` | 49 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::all_pages`, +3 | dep facts → pages |
-| `timeline_queries` | `sources` | 6 | `sources::DEFAULT_SOURCE`, `sources::all_sources` | dep facts → pages |
+| `timeline_queries` | `pages` | 49 | `*`, `PageInput`, `PageRecord`, `PutPageOptions::default`, +11 | dep facts → pages |
+| `timeline_queries` | `sources` | 6 | `*`, `DEFAULT_SOURCE`, `all_sources`, `sources::DEFAULT_SOURCE`, +1 | dep facts → pages |
 | `timeline` | `generations` | 1 | `generations::timeline_hidden_by_rederive` | dep facts → pages |
-| `timeline` | `pages` | 36 | `pages::PageInput`, `pages::PageInput::default`, `pages::PageRecord`, `pages::PutPageOptions`, +6 | dep facts → pages |
-| `timeline` | `sources` | 6 | `sources::DEFAULT_SOURCE`, `sources::SourceInput` | dep facts → pages |
+| `timeline` | `pages` | 36 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +17 | dep facts → pages |
+| `timeline` | `sources` | 6 | `*`, `DEFAULT_SOURCE`, `sources::DEFAULT_SOURCE`, `sources::SourceInput` | dep facts → pages |
 
 ### facts → access (33 module pairs, allowed direction)
 
@@ -868,32 +868,32 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `concept_rebuild` | `guest_promotions` | 1 | `guest_promotions::page_promoted` | dep facts → access |
 | `concept_rebuild` | `secret_store` | 1 | `secret_store::page_holds_last_original` | dep facts → access |
 | `concept_rebuild` | `trust` | 2 | `trust::label_guards::read`, `trust::write_gate::source_hold_slugs` | dep facts → access |
-| `dream_reads` | `access_rules` | 4 (test) | `access_rules::AccessRuleRecord`, `access_rules::PendingCoverageRecord` | dev-dep facts → access |
-| `facts` | `access_flag` | 3 | `access_flag::RESTRICTIONS_PRESENT_KEY` | dep facts → access |
-| `facts` | `access_policy` | 13 | `access_policy::AccessRuleChanges`, `access_policy::AccessRuleInsert`, `access_policy::kept_rule_ids`, `access_policy::kept_rules`, +1 | dep facts → access |
-| `facts` | `access_rules` | 46 | `access_rules::AccessRuleRecord`, `access_rules::PendingCoverageRecord`, `access_rules::folder_rules`, `access_rules::has_exact_prefix`, +4 | dep facts → access |
+| `dream_reads` | `access_rules` | 4 (test) | `AccessRuleRecord`, `PendingCoverageRecord`, `access_rules::AccessRuleRecord`, `access_rules::PendingCoverageRecord` | dev-dep facts → access |
+| `facts` | `access_flag` | 3 | `*`, `RESTRICTIONS_PRESENT_KEY`, `access_flag::RESTRICTIONS_PRESENT_KEY` | dep facts → access |
+| `facts` | `access_policy` | 13 | `*`, `AccessRuleChanges`, `AccessRuleInsert`, `access_policy::AccessRuleChanges`, +6 | dep facts → access |
+| `facts` | `access_rules` | 46 | `*`, `AccessRuleRecord`, `PendingCoverageRecord`, `access_rules::AccessRuleRecord`, +13 | dep facts → access |
 | `facts` | `guest_sources` | 4 | `guest_sources::GuardOp::Insert`, `guest_sources::GuardOp::Update`, `guest_sources::GuardTable::Facts`, `guest_sources::guard_row` | dep facts → access |
-| `facts` | `owner_only` | 64 | `owner_only::OwnerOnlyForm`, `owner_only::OwnerOnlySources` | dep facts → access |
+| `facts` | `owner_only` | 64 | `*`, `OwnerOnlyForm`, `OwnerOnlyForm::Closed`, `OwnerOnlyForm::Fn`, +5 | dep facts → access |
 | `facts` | `owner_only_marks` | 1 | `owner_only_marks::mark_row_before_delete` | dep facts → access |
 | `facts` | `secret_store` | 2 | `secret_store::page_occurrence_ids`, `secret_store::purge` | dep facts → access |
-| `facts` | `trust` | 246 | `trust::OriginStamp`, `trust::StampRow`, `trust::TrustPolicy`, `trust::TrustTable`, +34 | dep facts → access |
-| `facts` | `write_receipt` | 12 | `write_receipt::WriteReceipt`, `write_receipt::float_distinct` | dep facts → access |
-| `memory_mutation_reads` | `owner_only` | 5 | `owner_only::OwnerOnlyForm`, `owner_only::fact_owner_only` | dep facts → access |
-| `memory_mutation_reads` | `trust` | 6 | `trust::TrustPolicy` | dep facts → access |
-| `ontology` | `trust` | 7 | `trust::TrustTier`, `trust::WriteTrust` | dep facts → access |
-| `tail_reads` | `trust` | 4 | `trust::TrustPolicy` | dep facts → access |
+| `facts` | `trust` | 249 | `*`, `HoldInput`, `LedgerCache`, `LedgerCache::default`, +75 | dep facts → access |
+| `facts` | `write_receipt` | 12 | `*`, `WriteReceipt`, `WriteReceipt::is_empty`, `WriteReceipt::stamp_as`, +3 | dep facts → access |
+| `memory_mutation_reads` | `owner_only` | 5 | `*`, `OwnerOnlyForm`, `fact_owner_only`, `owner_only::OwnerOnlyForm`, +1 | dep facts → access |
+| `memory_mutation_reads` | `trust` | 6 | `*`, `TrustPolicy::parse`, `WithdrawalMatcher::load`, `trust::TrustPolicy`, +1 | dep facts → access |
+| `ontology` | `trust` | 7 | `*`, `TrustTier::Unknown`, `WriteTrust`, `WriteTrust::default`, +2 | dep facts → access |
+| `tail_reads` | `trust` | 4 | `TrustPolicy::parse`, `trust::TrustPolicy` | dep facts → access |
 | `takes` | `guest_sources` | 5 | `guest_sources::GuardOp::Insert`, `guest_sources::GuardOp::Update`, `guest_sources::GuardTable::Takes`, `guest_sources::guard_row`, +1 | dep facts → access |
-| `takes` | `owner_only` | 14 | `owner_only::OwnerOnlyForm`, `owner_only::row_owner_only` | dep facts → access |
+| `takes` | `owner_only` | 14 | `*`, `OwnerOnlyForm::Fn`, `owner_only::OwnerOnlyForm`, `owner_only::row_owner_only` | dep facts → access |
 | `takes` | `owner_only_marks` | 1 | `owner_only_marks::mark_row_before_delete` | dep facts → access |
-| `takes` | `trust` | 38 | `trust::RowTrust`, `trust::TrustPolicy`, `trust::TrustTable`, `trust::TrustTier`, +3 | dep facts → access |
-| `takes` | `write_receipt` | 22 | `write_receipt::WriteReceipt`, `write_receipt::float_distinct` | dep facts → access |
+| `takes` | `trust` | 38 | `*`, `RowTrust`, `RowTrust::default`, `RowTrust::is_empty`, +17 | dep facts → access |
+| `takes` | `write_receipt` | 22 | `*`, `WriteReceipt`, `WriteReceipt::default`, `WriteReceipt::is_empty`, +4 | dep facts → access |
 | `timeline_queries` | `owner_only` | 1 | `owner_only::row_owner_only` | dep facts → access |
 | `timeline` | `guest_sources` | 9 | `guest_sources::GuardOp::Insert`, `guest_sources::GuardOp::Update`, `guest_sources::GuardTable::TimelineEntries`, `guest_sources::guard_row`, +1 | dep facts → access |
-| `timeline` | `owner_only` | 4 | `owner_only::OwnerOnlyForm`, `owner_only::row_owner_only` | dep facts → access |
+| `timeline` | `owner_only` | 4 | `*`, `OwnerOnlyForm::Fn`, `owner_only::OwnerOnlyForm`, `owner_only::row_owner_only` | dep facts → access |
 | `timeline` | `owner_only_marks` | 2 | `owner_only_marks::mark_row_before_delete`, `owner_only_marks::timeline_rows` | dep facts → access |
-| `timeline` | `trust` | 40 | `trust::RowTrust`, `trust::TrustPolicy`, `trust::TrustTable`, `trust::TrustTier`, +3 | dep facts → access |
-| `timeline` | `write_receipt` | 16 | `write_receipt::WriteReceipt` | dep facts → access |
-| `timeline` | `write_trust` | 20 (test) | `write_trust::WRITE_PRINCIPAL_ID`, `write_trust::WRITE_PRINCIPAL_KIND`, `write_trust::WRITE_REQUEST`, `write_trust::WriteAttribution`, +1 | dev-dep facts → access |
+| `timeline` | `trust` | 40 | `*`, `TimelineTrust`, `TimelineTrust::default`, `TimelineTrust::is_empty`, +19 | dep facts → access |
+| `timeline` | `write_receipt` | 16 | `*`, `TimelineReceipt`, `TimelineReceipt::default`, `TimelineReceipt::is_empty`, +3 | dep facts → access |
+| `timeline` | `write_trust` | 20 (test) | `WRITE_PRINCIPAL_ID`, `WRITE_PRINCIPAL_KIND`, `WRITE_REQUEST`, `WriteAttribution`, +7 | dev-dep facts → access |
 
 ### facts → links (16 module pairs, allowed direction)
 
@@ -902,33 +902,33 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `concept_rebuild` | `edge_proposals` | 1 | `edge_proposals::person_decided_proposal_names` | dep facts → links |
 | `concept_rebuild` | `entity_identities` | 1 | `entity_identities::record` | dep facts → links |
 | `concept_rebuild` | `link_queries` | 1 | `link_queries::link_temporal::all_transitions` | dep facts → links |
-| `concept_rebuild` | `links` | 17 | `links::LinkRecord`, `links::NEXT_LINK_ID`, `links::check_link`, `links::in_links`, +3 | dep facts → links |
-| `contradictions` | `links` | 4 | `links::no_nul`, `links::out_links` | dep facts → links |
-| `dream_config` | `links` | 4 | `links::no_nul` | dep facts → links |
-| `dream` | `links` | 4 | `links::no_nul` | dep facts → links |
-| `facts` | `links` | 412 | `links::LinkRecord`, `links::in_links`, `links::no_nul`, `links::origin_page_links`, +1 | dep facts → links |
-| `facts` | `mention_state` | 4 | `mention_state::body_storage`, `mention_state::count_for_target`, `mention_state::purge_probe_rows` | dep facts → links |
-| `facts` | `wanted_links` | 2 | `wanted_links` | dep facts → links |
-| `memory_mutation_reads` | `links` | 17 | `links::no_nul` | dep facts → links |
-| `ontology` | `links` | 8 | `links::no_nul` | dep facts → links |
-| `session_state` | `links` | 3 | `links::no_nul` | dep facts → links |
-| `takes` | `links` | 43 | `links::no_nul` | dep facts → links |
-| `timeline_queries` | `links` | 14 | `links::no_nul` | dep facts → links |
-| `timeline` | `links` | 8 | `links::missing`, `links::no_nul` | dep facts → links |
+| `concept_rebuild` | `links` | 17 | `LinkRecord`, `check_link`, `in_links`, `link_at`, +9 | dep facts → links |
+| `contradictions` | `links` | 4 | `links::no_nul`, `links::out_links`, `no_nul` | dep facts → links |
+| `dream_config` | `links` | 4 | `links::no_nul`, `no_nul` | dep facts → links |
+| `dream` | `links` | 4 | `links::no_nul`, `no_nul` | dep facts → links |
+| `facts` | `links` | 390 | `*`, `LinkRecord`, `in_links`, `links::LinkRecord`, +7 | dep facts → links |
+| `facts` | `mention_state` | 4 | `body_storage`, `mention_state::body_storage`, `mention_state::count_for_target`, `mention_state::purge_probe_rows` | dep facts → links |
+| `facts` | `wanted_links` | 2 | `wanted_links`, `wanted_links::all_records` | dep facts → links |
+| `memory_mutation_reads` | `links` | 17 | `*`, `links::no_nul`, `no_nul` | dep facts → links |
+| `ontology` | `links` | 8 | `*`, `links::no_nul`, `no_nul` | dep facts → links |
+| `session_state` | `links` | 3 | `*`, `links::no_nul`, `no_nul` | dep facts → links |
+| `takes` | `links` | 43 | `*`, `links::no_nul`, `no_nul` | dep facts → links |
+| `timeline_queries` | `links` | 14 | `*`, `links::no_nul`, `no_nul` | dep facts → links |
+| `timeline` | `links` | 8 | `*`, `links::missing`, `links::no_nul`, `missing`, +1 | dep facts → links |
 
 ### facts → search (9 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `concept_rebuild` | `chunks` | 2 | `chunks::segmented` | dep facts → search |
-| `facts` | `chunk_queries` | 5 | `chunk_queries::ChunkReadScope`, `chunk_queries::PageReadPolicy` | dep facts → search |
-| `facts` | `chunks` | 26 | `chunks::ChunkInput`, `chunks::ChunkRecord`, `chunks::UpsertChunksOptions`, `chunks::clear_chunks`, +4 | dep facts → search |
-| `facts` | `embeddings` | 4 | `embeddings::clear_signature`, `embeddings::signature_key` | dep facts → search |
-| `facts` | `keyword` | 48 | `keyword::FtsConfig`, `keyword::TsQuery`, `keyword::deep_spawns`, `keyword::or_of_lexemes`, +7 | dep facts → search |
-| `tail_reads` | `chunk_queries` | 10 | `chunk_queries::ChunkReadScope`, `chunk_queries::PageReadPolicy`, `chunk_queries::safe_chunks`, `chunk_queries::served` | dep facts → search |
-| `tail_reads` | `chunks` | 4 | `chunks::read_chunks`, `chunks::read_segment_view` | dep facts → search |
+| `facts` | `chunk_queries` | 5 | `ChunkReadScope`, `PageReadPolicy::new`, `chunk_queries::ChunkReadScope`, `chunk_queries::PageReadPolicy` | dep facts → search |
+| `facts` | `chunks` | 26 | `*`, `ChunkInput`, `UpsertChunksOptions`, `UpsertChunksOptions::default`, +12 | dep facts → search |
+| `facts` | `embeddings` | 4 | `*`, `embeddings::clear_signature`, `embeddings::signature_key`, `signature_key` | dep facts → search |
+| `facts` | `keyword` | 48 | `*`, `FtsConfig::parse`, `TsQuery`, `keyword::FtsConfig`, +17 | dep facts → search |
+| `tail_reads` | `chunk_queries` | 10 | `ChunkReadScope`, `PageReadPolicy::new`, `chunk_queries::ChunkReadScope`, `chunk_queries::PageReadPolicy`, +4 | dep facts → search |
+| `tail_reads` | `chunks` | 4 | `chunks::read_chunks`, `chunks::read_segment_view`, `read_chunks`, `read_segment_view` | dep facts → search |
 | `takes` | `embeddings` | 3 | `embeddings::remove_take_vector` | dep facts → search |
-| `takes` | `keyword` | 15 | `keyword::TRGM_WORD_SIMILARITY_THRESHOLD`, `keyword::trgm_word_similarity` | dep facts → search |
+| `takes` | `keyword` | 15 | `*`, `TRGM_WORD_SIMILARITY_THRESHOLD`, `keyword::TRGM_WORD_SIMILARITY_THRESHOLD`, `keyword::trgm_word_similarity`, +1 | dep facts → search |
 
 ### facts → sync (1 module pairs, against the target order)
 
@@ -940,95 +940,95 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `chronicle_ledger` | `persistence` | 6 | `persistence::projection_queue::parse_timestamptz` | facade (call moves up) |
+| `chronicle_ledger` | `persistence` | 6 | `parse_timestamptz`, `persistence::projection_queue::parse_timestamptz` | facade (call moves up) |
 | `concept_rebuild` | `cli_reads` | 1 | `cli_reads::entities::bounded_body_prefix` | facade (call moves up) |
 | `concept_rebuild` | `persistence` | 1 | `persistence::op_checkpoint_exists` | facade (call moves up) |
-| `concept_rebuild` | `telemetry` | 4 | `telemetry::TIMESTAMP_END_US`, `telemetry::TIMESTAMP_MIN_US` | core (type moves down) |
-| `dream_config` | `cli_reads` | 2 | `cli_reads::pg_text::jsonb_text` | core (helper moves down) |
-| `dream_reads` | `persistence` | 3 | `persistence::parse_timestamptz` | facade (call moves up) |
-| `drift_conflicts` | `cli_reads` | 2 | `cli_reads::pg_text::fm_text` | core (helper moves down) |
-| `drift_conflicts` | `persistence` | 6 | `persistence::all_requests`, `persistence::extra_bool` | facade (call moves up) |
-| `facts` | `cli_reads` | 40 | `cli_reads::export::jsonb_timestamptz`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower`, `cli_reads::pg_text::timestamptz_text`, +1 | facade (call moves up) |
-| `facts` | `eval_capture` | 17 | `eval_capture::calibration_profiles::purge_probe_rows`, `eval_capture::count_retrieved_slug`, `eval_capture::decide_proposals::all_proposals`, `eval_capture::decide_proposals::purge_decide_proposals`, +5 | facade (call moves up) |
-| `facts` | `jobs` | 13 | `jobs::AdmitSpec`, `jobs::CancelOpts`, `jobs::purge_probe_attachment_rows`, `jobs::purge_probe_inbox_rows`, +4 | facade (call moves up) |
-| `facts` | `persistence` | 43 | `persistence::all_effects`, `persistence::all_requests`, `persistence::effects::EffectRecord`, `persistence::effects::effect_entries_for_test`, +7 | facade (call moves up) |
+| `concept_rebuild` | `telemetry` | 4 | `TIMESTAMP_END_US`, `TIMESTAMP_MIN_US`, `telemetry::TIMESTAMP_END_US`, `telemetry::TIMESTAMP_MIN_US` | core (type moves down) |
+| `dream_config` | `cli_reads` | 2 | `cli_reads::pg_text::jsonb_text`, `jsonb_text` | core (helper moves down) |
+| `dream_reads` | `persistence` | 3 | `parse_timestamptz`, `persistence::parse_timestamptz` | facade (call moves up) |
+| `drift_conflicts` | `cli_reads` | 2 | `cli_reads::pg_text::fm_text`, `fm_text` | core (helper moves down) |
+| `drift_conflicts` | `persistence` | 6 | `all_requests`, `extra_bool`, `persistence::all_requests`, `persistence::extra_bool` | facade (call moves up) |
+| `facts` | `cli_reads` | 49 | `*`, `btrim`, `cli_reads::export::jsonb_timestamptz`, `cli_reads::pg_text::btrim`, +8 | facade (call moves up) |
+| `facts` | `eval_capture` | 17 | `*`, `all_proposals`, `count_retrieved_slug`, `eval_capture::calibration_profiles::purge_probe_rows`, +9 | facade (call moves up) |
+| `facts` | `jobs` | 13 | `AdmitSpec`, `CancelOpts::default`, `jobs::AdmitSpec`, `jobs::CancelOpts`, +6 | facade (call moves up) |
+| `facts` | `persistence` | 45 | `*`, `EffectRecord`, `all_effects`, `all_requests`, +16 | facade (call moves up) |
 | `facts` | `stats` | 1 | `stats::purge_probe_rows` | facade (call moves up) |
-| `facts` | `telemetry` | 4 | `telemetry::parse_timestamp`, `telemetry::purge_probe_rows` | facade (call moves up) |
+| `facts` | `telemetry` | 4 | `*`, `parse_timestamp`, `telemetry::parse_timestamp`, `telemetry::purge_probe_rows` | facade (call moves up) |
 | `facts` | `volunteer_events` | 2 | `volunteer_events::count_for_slug`, `volunteer_events::purge_probe_rows` | facade (call moves up) |
-| `memory_mutation_reads` | `cli_reads` | 4 | `cli_reads::pg_text::fm_text` | core (helper moves down) |
-| `session_state` | `persistence` | 3 | `persistence::parse_timestamptz` | facade (call moves up) |
-| `takes` | `cli_reads` | 6 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value` | facade (call moves up) |
-| `takes` | `persistence` | 5 | `persistence::all_requests`, `persistence::projection_queue::parse_timestamptz`, `persistence::uuid_param` | facade (call moves up) |
-| `takes` | `telemetry` | 11 | `telemetry::parse_timestamp`, `telemetry::pg_timestamptz_text` | facade (call moves up) |
+| `memory_mutation_reads` | `cli_reads` | 4 | `*`, `cli_reads::pg_text::fm_text`, `fm_text` | core (helper moves down) |
+| `session_state` | `persistence` | 3 | `*`, `parse_timestamptz`, `persistence::parse_timestamptz` | facade (call moves up) |
+| `takes` | `cli_reads` | 6 | `*`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `fm_text`, +1 | facade (call moves up) |
+| `takes` | `persistence` | 5 | `*`, `persistence::all_requests`, `persistence::projection_queue::parse_timestamptz`, `persistence::uuid_param`, +1 | facade (call moves up) |
+| `takes` | `telemetry` | 11 | `*`, `parse_timestamp`, `pg_timestamptz_text`, `telemetry::parse_timestamp`, +1 | facade (call moves up) |
 
 ### sync → pages (23 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `content_setup` | `sources` | 2 | `sources::read_source` | dep sync → pages |
+| `content_setup` | `sources` | 2 | `read_source`, `sources::read_source` | dep sync → pages |
 | `engine_migration` | `generations` | 1 | `generations::needs_rederive::migration_marks` | dep sync → pages |
-| `engine_migration` | `pages` | 7 | `pages::all_pages`, `pages::read_page_by_id` | dep sync → pages |
-| `git_gap_census` | `pages` | 5 | `pages::PageRecord`, `pages::all_pages` | dep sync → pages |
+| `engine_migration` | `pages` | 7 | `all_pages`, `pages::all_pages`, `pages::read_page_by_id`, `read_page_by_id` | dep sync → pages |
+| `git_gap_census` | `pages` | 5 | `PageRecord`, `all_pages`, `pages::PageRecord`, `pages::all_pages` | dep sync → pages |
 | `git_gap_census` | `sources` | 2 | `sources::read_source` | dep sync → pages |
 | `import_members` | `aliases` | 1 | `aliases::contextual_retrieval_mode` | dep sync → pages |
-| `import_members` | `pages` | 22 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::assert_origin_unclaimed`, +5 | dep sync → pages |
-| `import_members` | `sources` | 6 | `sources::read_source`, `sources::source_key` | dep sync → pages |
-| `restore` | `pages` | 16 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::claimed_origin`, +1 | dep sync → pages |
-| `restore` | `sources` | 12 | `sources::SourceInput`, `sources::SourceRecord`, `sources::all_sources`, `sources::source_key` | dep sync → pages |
+| `import_members` | `pages` | 22 | `*`, `PageInput`, `assert_origin_unclaimed`, `pages::PageInput`, +12 | dep sync → pages |
+| `import_members` | `sources` | 6 | `*`, `read_source`, `source_key`, `sources::read_source`, +1 | dep sync → pages |
+| `restore` | `pages` | 16 | `*`, `PageInput`, `PageRecord`, `PutPageOptions`, +6 | dep sync → pages |
+| `restore` | `sources` | 12 | `*`, `SourceInput`, `SourceRecord`, `all_sources`, +5 | dep sync → pages |
 | `seed` | `aliases` | 12 | `aliases::DerivedAliasValue`, `aliases::SlugAliasRecord`, `aliases::read_slug_alias`, `aliases::remove_page_alias`, +7 | dep sync → pages |
-| `seed` | `extraction` | 3 | `extraction::ExtractionRecord`, `extraction::seed_record` | dep sync → pages |
-| `seed` | `generations` | 17 | `generations::ID_COUNTER`, `generations::SeedGeneration`, `generations::remove_generation`, `generations::remove_item`, +3 | dep sync → pages |
+| `seed` | `extraction` | 3 | `ExtractionRecord`, `extraction::ExtractionRecord`, `extraction::seed_record` | dep sync → pages |
+| `seed` | `generations` | 17 | `SeedGeneration`, `generations::ID_COUNTER`, `generations::SeedGeneration`, `generations::remove_generation`, +6 | dep sync → pages |
 | `seed` | `page_body` | 2 | `page_body::purge_record::repair_done_key`, `page_body::seed_body_state` | dep sync → pages |
-| `seed` | `page_ops` | 6 (test) | `page_ops::DuplicateQuery`, `page_ops::SourceOption` | dev-dep sync → pages |
-| `seed` | `pages` | 109 | `pages::NEXT_PAGE_ID`, `pages::NEXT_VERSION_ID`, `pages::PageInput`, `pages::PageRecord`, +12 | dep sync → pages |
-| `seed` | `purge_version_bodies` | 5 (test) | `purge_version_bodies::PurgeVersionBodyQuery` | dev-dep sync → pages |
-| `seed` | `raw_files` | 14 | `raw_files::FileRecord`, `raw_files::FileSpec`, `raw_files::NEXT_FILE_ID`, `raw_files::RawRecord`, +4 | dep sync → pages |
+| `seed` | `page_ops` | 6 (test) | `SourceOption::default`, `page_ops::DuplicateQuery`, `page_ops::SourceOption` | dev-dep sync → pages |
+| `seed` | `pages` | 109 | `*`, `NEXT_VERSION_ID`, `PageInput`, `PageInput::default`, +27 | dep sync → pages |
+| `seed` | `purge_version_bodies` | 5 (test) | `PurgeVersionBodyQuery`, `purge_version_bodies::PurgeVersionBodyQuery` | dev-dep sync → pages |
+| `seed` | `raw_files` | 14 | `FileRecord`, `NEXT_FILE_ID`, `RawRecord`, `raw_files::FileRecord`, +9 | dep sync → pages |
 | `seed` | `salience` | 1 | `salience::seed_record` | dep sync → pages |
-| `seed` | `sources` | 21 | `sources::DEFAULT_SOURCE`, `sources::SourceInput`, `sources::SourceRecord`, `sources::SyncCheckpointAdvance`, +2 | dep sync → pages |
-| `synopsis_tier` | `pages` | 2 | `pages::all_pages` | dep sync → pages |
-| `synopsis_tier` | `source_cr_mode` | 2 | `source_cr_mode::source_modes` | dep sync → pages |
-| `synopsis_tier` | `sources` | 2 | `sources::all_sources` | dep sync → pages |
+| `seed` | `sources` | 21 | `*`, `SourceRecord`, `read_source`, `source_key`, +6 | dep sync → pages |
+| `synopsis_tier` | `pages` | 2 | `all_pages`, `pages::all_pages` | dep sync → pages |
+| `synopsis_tier` | `source_cr_mode` | 2 | `source_cr_mode::source_modes`, `source_modes` | dep sync → pages |
+| `synopsis_tier` | `sources` | 2 | `all_sources`, `sources::all_sources` | dep sync → pages |
 
 ### sync → access (14 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `engine_migration` | `trust` | 2 | `trust::withdrawals::WITHDRAWAL` | dep sync → access |
+| `engine_migration` | `trust` | 2 | `WITHDRAWAL`, `trust::withdrawals::WITHDRAWAL` | dep sync → access |
 | `restore` | `guest_marks` | 1 (test) | `guest_marks::GuestMarkInsert` | dev-dep sync → access |
 | `restore` | `shared_skill_publication` | 1 | `shared_skill_publication::publication_activated` | dep sync → access |
 | `restore` | `write_scope` | 1 | `write_scope::grant::topology_change` | dep sync → access |
 | `seed` | `access_flag` | 1 | `access_flag::SCAN_DONE` | dep sync → access |
 | `seed` | `guest_marks` | 3 | `guest_marks::MarkRecord`, `guest_marks::remove_mark`, `guest_marks::seed_mark` | dep sync → access |
-| `seed` | `guest_promotions` | 46 | `guest_promotions::Holder`, `guest_promotions::NEXT_GUEST_PROMOTION_ID`, `guest_promotions::PromotionRecord`, `guest_promotions::page_promoted`, +5 | dep sync → access |
+| `seed` | `guest_promotions` | 46 | `Holder`, `Holder::None`, `Holder::Row`, `Holder::Unproven`, +13 | dep sync → access |
 | `seed` | `guest_sources` | 2 | `guest_sources::remove_row`, `guest_sources::seed_row` | dep sync → access |
 | `seed` | `owner_only` | 8 (test) | `owner_only::OwnerOnlyForm::Closed`, `owner_only::OwnerOnlyForm::Fn`, `owner_only::OwnerOnlySources::read`, `owner_only::row_owner_only` | dev-dep sync → access |
 | `seed` | `owner_only_marks` | 34 | `owner_only_marks::MIRROR_MARKER`, `owner_only_marks::MIRROR_VERSION`, `owner_only_marks::any_marked`, `owner_only_marks::drop_seed_row_hold`, +12 | dep sync → access |
 | `seed` | `shared_skill_members` | 2 | `shared_skill_members::STATE`, `shared_skill_members::state_key` | dep sync → access |
-| `seed` | `trust` | 42 | `trust::RowTrust`, `trust::TrustTier`, `trust::WriteTrust`, `trust::allow_rules::AllowRuleRecord`, +11 | dep sync → access |
-| `seed` | `write_receipt` | 8 | `write_receipt::ActorColumns`, `write_receipt::VersionReceipt`, `write_receipt::WriteReceipt` | dep sync → access |
-| `seed` | `write_trust` | 2 (test) | `write_trust::WRITE_TRUST_TIER` | dev-dep sync → access |
+| `seed` | `trust` | 42 | `*`, `AllowRuleRecord`, `NEXT_ALLOW_RULE_ID`, `ProposalRecord`, +26 | dep sync → access |
+| `seed` | `write_receipt` | 8 | `ActorColumns`, `VersionReceipt`, `WriteReceipt`, `write_receipt::ActorColumns`, +2 | dep sync → access |
+| `seed` | `write_trust` | 2 (test) | `WRITE_TRUST_TIER`, `write_trust::WRITE_TRUST_TIER` | dev-dep sync → access |
 
 ### sync → links (6 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `git_gap_census` | `links` | 1 | `links::out_links` | dep sync → links |
-| `seed` | `code_edges` | 17 | `code_edges::EdgeLookup`, `code_edges::EdgeRecord`, `code_edges::Table`, `code_edges::Table::Chunk`, +3 | dep sync → links |
-| `seed` | `entity_identities` | 13 | `entity_identities::IdentityFilter`, `entity_identities::IdentityRecord`, `entity_identities::SeedIdentity`, `entity_identities::remove_identity`, +1 | dep sync → links |
-| `seed` | `link_queries` | 25 | `link_queries::link_temporal::EvidenceInput`, `link_queries::link_temporal::ManualRelationship`, `link_queries::link_temporal::ManualRow`, `link_queries::link_temporal::ManualWriteInput`, +9 | dep sync → links |
-| `seed` | `links` | 15 | `links::LinkRecord`, `links::LinkScope`, `links::NEXT_LINK_ID`, `links::check_link`, +2 | dep sync → links |
-| `seed` | `wanted_links` | 8 | `wanted_links::ID_COUNTER`, `wanted_links::WantedRecord`, `wanted_links::remove_wanted`, `wanted_links::seed_wanted` | dep sync → links |
+| `seed` | `code_edges` | 17 | `EdgeRecord`, `Table`, `Table::Chunk`, `Table::Symbol`, +8 | dep sync → links |
+| `seed` | `entity_identities` | 13 | `IdentityFilter::default`, `IdentityRecord`, `SeedIdentity::Held`, `SeedIdentity::OtherSource`, +7 | dep sync → links |
+| `seed` | `link_queries` | 25 | `EvidenceInput`, `ManualRelationship`, `ManualRow`, `ManualWriteInput`, +18 | dep sync → links |
+| `seed` | `links` | 15 | `LinkRecord`, `LinkScope::default`, `check_link`, `links::LinkRecord`, +5 | dep sync → links |
+| `seed` | `wanted_links` | 8 | `NEXT_WANTED_LINK_ID`, `WantedRecord`, `seed_wanted`, `wanted_links::ID_COUNTER`, +3 | dep sync → links |
 
 ### sync → search (8 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `git_gap_census` | `chunks` | 1 | `chunks::segmented` | dep sync → search |
-| `import_members` | `chunks` | 17 | `chunks::ChunkInput`, `chunks::ChunkRecord`, `chunks::UpsertChunksOptions`, `chunks::embedding_dimensions`, +1 | dep sync → search |
-| `import_members` | `embeddings` | 10 | `embeddings::put_chunk_vector`, `embeddings::read_chunk_vector`, `embeddings::remove_chunk_vector`, `embeddings::text_hash` | dep sync → search |
+| `import_members` | `chunks` | 17 | `*`, `ChunkInput`, `ChunkRecord`, `UpsertChunksOptions`, +6 | dep sync → search |
+| `import_members` | `embeddings` | 10 | `*`, `embeddings::put_chunk_vector`, `embeddings::read_chunk_vector`, `embeddings::remove_chunk_vector`, +5 | dep sync → search |
 | `import_members` | `search` | 1 (test) | `search::SearchOptions::default` | dev-dep sync → search |
-| `seed` | `chunks` | 16 | `chunks::ChunkRecord`, `chunks::EmbedState`, `chunks::GetChunksOptions`, `chunks::NEXT_CHUNK_ID`, +2 | dep sync → search |
-| `seed` | `embeddings` | 10 | `embeddings::InvalidateOptions`, `embeddings::StaleChunkOptions`, `embeddings::TakeEmbeddingInput`, `embeddings::put_take_vector`, +2 | dep sync → search |
+| `seed` | `chunks` | 16 | `ChunkRecord`, `EmbedState`, `chunks::ChunkRecord`, `chunks::EmbedState`, +4 | dep sync → search |
+| `seed` | `embeddings` | 10 | `InvalidateOptions::default`, `StaleChunkOptions`, `embeddings::InvalidateOptions`, `embeddings::StaleChunkOptions`, +4 | dep sync → search |
 | `seed` | `keyword` | 2 (test) | `keyword::fold_pending` | dev-dep sync → search |
 | `seed` | `search` | 1 (test) | `search::SearchOptions::default` | dev-dep sync → search |
 
@@ -1036,14 +1036,14 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `engine_migration` | `facts` | 15 | `facts::FactRecord`, `facts::doctor::every_fact`, `facts::loops::all_rows`, `facts::loops::mutes::SUPPRESSION_COLUMNS`, +3 | dep sync → facts |
-| `git_gap_census` | `facts` | 5 | `facts::privacy_allows`, `facts::source_rows` | dep sync → facts |
-| `seed` | `chronicle_ledger` | 6 | `chronicle_ledger::ChronicleRowInput`, `chronicle_ledger::SeededLedgerRow`, `chronicle_ledger::remove_ledger_row`, `chronicle_ledger::seed_ledger_row` | dep sync → facts |
-| `seed` | `chronicle_state` | 6 (test) | `chronicle_state::ChronicleLedgerRow`, `chronicle_state::ChronicleRowKey` | dev-dep sync → facts |
-| `seed` | `facts` | 78 | `facts::COUNTER`, `facts::FactQuery`, `facts::FactRecord`, `facts::InsertFactsArgs`, +26 | dep sync → facts |
-| `seed` | `takes` | 24 | `takes::EvidenceInput`, `takes::NEXT_TAKE_ID`, `takes::ResolveTakeInput`, `takes::TakeInput`, +7 | dep sync → facts |
-| `seed` | `timeline` | 16 | `timeline::NEXT_TIMELINE_ID`, `timeline::TimelineInput`, `timeline::TimelineOptions`, `timeline::TimelineRecord`, +3 | dep sync → facts |
-| `seed` | `timeline_queries` | 2 (test) | `timeline_queries::timestamptz_text` | dev-dep sync → facts |
+| `engine_migration` | `facts` | 15 | `FactRecord::default`, `SUPPRESSION_COLUMNS`, `all_rows`, `every_fact`, +10 | dep sync → facts |
+| `git_gap_census` | `facts` | 5 | `facts::privacy_allows`, `facts::source_rows`, `privacy_allows` | dep sync → facts |
+| `seed` | `chronicle_ledger` | 6 | `SeededLedgerRow`, `chronicle_ledger::ChronicleRowInput`, `chronicle_ledger::SeededLedgerRow`, `chronicle_ledger::remove_ledger_row`, +2 | dep sync → facts |
+| `seed` | `chronicle_state` | 6 (test) | `ChronicleLedgerRow`, `ChronicleRowKey`, `chronicle_state::ChronicleLedgerRow`, `chronicle_state::ChronicleRowKey` | dev-dep sync → facts |
+| `seed` | `facts` | 78 | `AttemptRecord`, `FactRecord`, `InsertFactsArgs`, `LoopRecord`, +41 | dep sync → facts |
+| `seed` | `takes` | 24 | `TakeRecord`, `fk_failed`, `seed_evidence`, `takes::EvidenceInput`, +10 | dep sync → facts |
+| `seed` | `timeline` | 16 | `TimelineOptions::default`, `TimelineRecord`, `timeline::NEXT_TIMELINE_ID`, `timeline::TimelineInput`, +5 | dep sync → facts |
+| `seed` | `timeline_queries` | 2 (test) | `timeline_queries::timestamptz_text`, `timestamptz_text` | dev-dep sync → facts |
 
 ### sync → ops (11 module pairs, against the target order)
 
@@ -1053,161 +1053,161 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `git_gap_census` | `cli_reads` | 1 | `cli_reads::pg_text::jsonb_value` | facade (call moves up) |
 | `git_gap_census` | `persistence` | 2 | `persistence::all_effects`, `persistence::list_op_checkpoint_records_in` | facade (call moves up) |
 | `restore` | `jobs` | 3 | `jobs::live_client_ids`, `jobs::live_job_count`, `jobs::quarantine_jobs` | facade (call moves up) |
-| `restore` | `persistence` | 8 (test) | `persistence::ClaimStamp`, `persistence::PublicationEffectsSpec`, `persistence::TopologyChangeInsert`, `persistence::WriteRequestInsert` | facade tests |
-| `seed` | `cli_reads` | 9 (test) | `cli_reads::export::ExportPageKeyQuery`, `cli_reads::pg_jsonb` | facade tests |
-| `seed` | `eval_capture` | 71 | `eval_capture::calibration_profiles::LatestProfileSpec`, `eval_capture::calibration_profiles::NEXT_ID`, `eval_capture::calibration_profiles::ProfileRecord`, `eval_capture::calibration_profiles::remove_profile`, +30 | facade (call moves up) |
+| `restore` | `persistence` | 8 (test) | `PublicationEffectsSpec`, `TopologyChangeInsert`, `WriteRequestInsert`, `persistence::ClaimStamp`, +3 | facade tests |
+| `seed` | `cli_reads` | 9 (test) | `ExportPageKeyQuery`, `cli_reads::export::ExportPageKeyQuery`, `cli_reads::pg_jsonb`, `pg_jsonb::Jsonb`, +1 | facade tests |
+| `seed` | `eval_capture` | 71 | `CALIBRATION_ID`, `CalibrationRecord`, `DecideCalibrationInput`, `DecideProposalInput`, +65 | facade (call moves up) |
 | `seed` | `eval_harness_catalog` | 3 (test) | `eval_harness_catalog::TextScanQuery` | facade tests |
-| `seed` | `jobs` | 46 | `jobs::ExpireScope`, `jobs::LogInsert`, `jobs::SeedLog`, `jobs::SeedReservation`, +23 | facade (call moves up) |
+| `seed` | `jobs` | 46 | `ExpireScope::default`, `ForgetRecord`, `LogInsert`, `SeedLog`, +41 | facade (call moves up) |
 | `seed` | `persistence` | 4 | `persistence::JobRecord`, `persistence::SeedJob`, `persistence::read_page_job`, `persistence::seed_job` | facade (call moves up) |
-| `seed` | `telemetry` | 5 | `telemetry::RollupRecord`, `telemetry::remove_rollup`, `telemetry::self` | facade (call moves up) |
+| `seed` | `telemetry` | 5 | `RollupRecord`, `telemetry::RollupRecord`, `telemetry::remove_rollup`, `telemetry::seed_rollup`, +1 | facade (call moves up) |
 
 ### ops → pages (50 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `chat_usage` | `pages` | 1 | `pages::next_id` | dep ops → pages |
-| `cli_reads` | `alias_fanout_reads` | 3 | `alias_fanout_reads::reject_nul` | dep ops → pages |
-| `cli_reads` | `aliases` | 17 | `aliases::alias_row_slugs`, `aliases::alias_row_targets`, `aliases::alias_rows`, `aliases::all_alias_rows`, +3 | dep ops → pages |
-| `cli_reads` | `extraction` | 8 | `extraction::guest_sources`, `extraction::links_extracted_at_us`, `extraction::owes_link_extraction`, `extraction::version_us` | dep ops → pages |
-| `cli_reads` | `generations` | 26 | `generations::fact_hidden_by_rederive`, `generations::page_marked`, `generations::timeline_hidden_by_rederive` | dep ops → pages |
-| `cli_reads` | `page_body` | 52 | `page_body::ManifestRow`, `page_body::body_storage_columns`, `page_body::has_published_facts_slot`, `page_body::health::Derivation`, +10 | dep ops → pages |
-| `cli_reads` | `page_extraction_state` | 3 | `page_extraction_state::all_states` | dep ops → pages |
-| `cli_reads` | `page_ops` | 3 | `page_ops::restorable_atoms`, `page_ops::retrievals::last_retrieved_us` | dep ops → pages |
-| `cli_reads` | `pages` | 273 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::VersionRecord`, +6 | dep ops → pages |
-| `cli_reads` | `raw_files` | 8 | `raw_files::all_file_records`, `raw_files::page_raw_rows`, `raw_files::raw_rows_of` | dep ops → pages |
-| `cli_reads` | `sources` | 75 | `sources::DEFAULT_SOURCE`, `sources::SourceRecord`, `sources::SourceRow`, `sources::all_sources`, +2 | dep ops → pages |
+| `cli_reads` | `alias_fanout_reads` | 3 | `*`, `alias_fanout_reads::reject_nul`, `reject_nul` | dep ops → pages |
+| `cli_reads` | `aliases` | 17 | `*`, `alias_row_slugs`, `alias_row_targets`, `alias_rows`, +9 | dep ops → pages |
+| `cli_reads` | `extraction` | 8 | `extraction::guest_sources`, `extraction::links_extracted_at_us`, `extraction::owes_link_extraction`, `extraction::version_us`, +4 | dep ops → pages |
+| `cli_reads` | `generations` | 26 | `*`, `fact_hidden_by_rederive`, `generations::fact_hidden_by_rederive`, `generations::page_marked`, +3 | dep ops → pages |
+| `cli_reads` | `page_body` | 52 | `*`, `Derivation`, `ManifestRow`, `all_derivations`, +26 | dep ops → pages |
+| `cli_reads` | `page_extraction_state` | 3 | `all_states`, `page_extraction_state::all_states` | dep ops → pages |
+| `cli_reads` | `page_ops` | 3 | `page_ops::restorable_atoms`, `page_ops::retrievals::last_retrieved_us`, `restorable_atoms` | dep ops → pages |
+| `cli_reads` | `pages` | 273 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +17 | dep ops → pages |
+| `cli_reads` | `raw_files` | 8 | `*`, `all_file_records`, `page_raw_rows`, `raw_files::all_file_records`, +3 | dep ops → pages |
+| `cli_reads` | `sources` | 75 | `*`, `DEFAULT_SOURCE`, `SourceRecord`, `SourceRow`, +10 | dep ops → pages |
 | `eval_capture` | `cascade` | 1 (test) | `cascade::remove_source_rows` | dev-dep ops → pages |
-| `eval_capture` | `pages` | 31 | `pages::PageInput`, `pages::PutPageOptions`, `pages::next_id`, `pages::read_page`, +2 | dep ops → pages |
-| `eval_capture` | `sources` | 7 | `sources::SourceInput`, `sources::require_source` | dep ops → pages |
+| `eval_capture` | `pages` | 31 | `*`, `PageInput`, `PutPageOptions`, `next_id`, +8 | dep ops → pages |
+| `eval_capture` | `sources` | 7 | `*`, `SourceInput`, `require_source`, `sources::SourceInput`, +1 | dep ops → pages |
 | `eval_harness_catalog` | `aliases` | 2 | `aliases::DerivedAliasValue` | dep ops → pages |
 | `eval_harness_catalog` | `pages` | 5 | `pages::PageInput`, `pages::PutPageOptions`, `pages::SEARCH_TIMELINE` | dep ops → pages |
-| `jobs` | `pages` | 3 | `pages::read_page` | dep ops → pages |
-| `jobs` | `sources` | 13 | `sources::all_sources`, `sources::read_source`, `sources::source_key` | dep ops → pages |
-| `persistence` | `aliases` | 6 | `aliases::contextual_retrieval_mode`, `aliases::corpus_generation`, `aliases::page_alias_rows` | dep ops → pages |
+| `jobs` | `pages` | 3 | `*`, `pages::read_page`, `read_page` | dep ops → pages |
+| `jobs` | `sources` | 13 | `*`, `read_source`, `source_key`, `sources::all_sources`, +2 | dep ops → pages |
+| `persistence` | `aliases` | 6 | `aliases::contextual_retrieval_mode`, `aliases::corpus_generation`, `aliases::page_alias_rows`, `page_alias_rows` | dep ops → pages |
 | `persistence` | `cascade` | 2 (test) | `cascade::remove_source_rows` | dev-dep ops → pages |
-| `persistence` | `generations` | 1 | `generations::needs_rederive::marked_at` | dep ops → pages |
-| `persistence` | `label_door` | 5 | `label_door::is_origin` | dep ops → pages |
+| `persistence` | `generations` | 13 | `ActivationInput`, `GenerationKey`, `LedgerItemInput`, `RepairFilter::default`, +5 | dep ops → pages |
+| `persistence` | `label_door` | 5 | `*`, `is_origin`, `label_door::is_origin` | dep ops → pages |
 | `persistence` | `page_body` | 3 | `page_body::body_key`, `page_body::read_body_state`, `page_body::truth_lead` | dep ops → pages |
-| `persistence` | `page_ops` | 4 | `page_ops::PurgeHolds` | dep ops → pages |
-| `persistence` | `pages` | 201 | `pages::PageInput`, `pages::PageRecord`, `pages::PageText::null`, `pages::PutPageOptions`, +5 | dep ops → pages |
-| `persistence` | `raw_files` | 2 | `raw_files::jsonb_order` | dep ops → pages |
-| `persistence` | `sources` | 155 | `sources::SourceInput`, `sources::SourceInput::default`, `sources::SourceRecord`, `sources::all_source_pages`, +12 | dep ops → pages |
-| `repair_attribution` | `pages` | 2 | `pages::all_pages` | dep ops → pages |
-| `repair_fence_scans` | `page_body` | 2 | `page_body::manifest_rows` | dep ops → pages |
-| `repair_fence_scans` | `pages` | 15 | `pages::PageRecord`, `pages::all_pages` | dep ops → pages |
-| `repair_plan_scans` | `page_body` | 9 | `page_body::in_generation`, `page_body::manifest_rows`, `page_body::read_body_state`, `page_body::tiling` | dep ops → pages |
-| `repair_plan_scans` | `pages` | 8 | `pages::PageRecord`, `pages::all_pages` | dep ops → pages |
-| `repair_plan_scans` | `sources` | 4 | `sources::all_sources`, `sources::read_source` | dep ops → pages |
-| `repair_scans` | `pages` | 17 | `pages::PageRecord`, `pages::all_pages` | dep ops → pages |
-| `repair_scans` | `raw_files` | 3 | `raw_files::page_raw_rows` | dep ops → pages |
+| `persistence` | `page_ops` | 4 | `*`, `PurgeHolds`, `PurgeHolds::read`, `page_ops::PurgeHolds` | dep ops → pages |
+| `persistence` | `pages` | 208 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +15 | dep ops → pages |
+| `persistence` | `raw_files` | 2 | `jsonb_order`, `raw_files::jsonb_order` | dep ops → pages |
+| `persistence` | `sources` | 156 | `*`, `SourceInput`, `SourceInput::default`, `SourceRecord`, +19 | dep ops → pages |
+| `repair_attribution` | `pages` | 17 | `PageInput`, `PageRecord`, `PutPageOptions`, `ReadScope`, +12 | dep ops → pages |
+| `repair_fence_scans` | `page_body` | 2 | `manifest_rows`, `page_body::manifest_rows` | dep ops → pages |
+| `repair_fence_scans` | `pages` | 15 | `PageRecord`, `all_pages`, `pages::PageRecord`, `pages::all_pages` | dep ops → pages |
+| `repair_plan_scans` | `page_body` | 9 | `in_generation`, `manifest_rows`, `page_body::in_generation`, `page_body::manifest_rows`, +4 | dep ops → pages |
+| `repair_plan_scans` | `pages` | 9 | `PageRecord`, `all_pages`, `pages::PageRecord`, `pages::all_pages` | dep ops → pages |
+| `repair_plan_scans` | `sources` | 4 | `all_sources`, `read_source`, `sources::all_sources`, `sources::read_source` | dep ops → pages |
+| `repair_scans` | `pages` | 17 | `PageRecord`, `all_pages`, `pages::PageRecord`, `pages::all_pages` | dep ops → pages |
+| `repair_scans` | `raw_files` | 3 | `page_raw_rows`, `raw_files::page_raw_rows` | dep ops → pages |
 | `repair_secret_spans` | `aliases` | 2 | `aliases::contextual_retrieval_mode`, `aliases::corpus_generation` | dep ops → pages |
-| `repair_secret_spans` | `page_body` | 5 | `page_body::ShellOptions`, `page_body::read_body_state` | dep ops → pages |
-| `repair_secret_spans` | `pages` | 25 | `pages::BODY_STORAGE_CHECK`, `pages::PageInput`, `pages::PageText::null`, `pages::PutPageOptions`, +5 | dep ops → pages |
+| `repair_secret_spans` | `page_body` | 5 | `ShellOptions`, `page_body::ShellOptions`, `page_body::read_body_state` | dep ops → pages |
+| `repair_secret_spans` | `pages` | 25 | `*`, `PageInput`, `PutPageOptions::default`, `pages::BODY_STORAGE_CHECK`, +12 | dep ops → pages |
 | `repair_secret_spans` | `raw_files` | 3 | `raw_files::page_raw_rows`, `raw_files::raw_row_data`, `raw_files::set_raw_row_data` | dep ops → pages |
 | `repair_twin_merge` | `aliases` | 1 | `aliases::move_twin_page_aliases` | dep ops → pages |
-| `repair_twin_merge` | `pages` | 18 | `pages::TAG_ADDED`, `pages::TAG_FRONTMATTER`, `pages::read_page_by_id`, `pages::tag_change`, +1 | dep ops → pages |
-| `repair_twin_merge` | `raw_files` | 6 | `raw_files::first_page_child_table`, `raw_files::move_files`, `raw_files::move_raw_data` | dep ops → pages |
-| `repair_versions` | `pages` | 19 | `pages::PageRecord`, `pages::VersionRecord`, `pages::all_pages`, `pages::read_page_by_id`, +1 | dep ops → pages |
-| `stats` | `generations` | 4 | `generations::needs_rederive::page_marked` | dep ops → pages |
-| `stats` | `pages` | 42 | `pages::PageInput`, `pages::PageRecord`, `pages::PageText`, `pages::PutPageOptions`, +4 | dep ops → pages |
+| `repair_twin_merge` | `pages` | 18 | `TAG_ADDED`, `TAG_FRONTMATTER`, `pages::TAG_ADDED`, `pages::TAG_FRONTMATTER`, +6 | dep ops → pages |
+| `repair_twin_merge` | `raw_files` | 6 | `first_page_child_table`, `move_files`, `move_raw_data`, `raw_files::first_page_child_table`, +2 | dep ops → pages |
+| `repair_versions` | `pages` | 19 | `PageRecord`, `VersionRecord`, `all_pages`, `pages::PageRecord`, +6 | dep ops → pages |
+| `stats` | `generations` | 4 | `*`, `generations::needs_rederive::page_marked`, `page_marked` | dep ops → pages |
+| `stats` | `pages` | 42 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +14 | dep ops → pages |
 | `stats` | `salience` | 1 | `salience::emotional_weight` | dep ops → pages |
-| `stats` | `sources` | 5 | `sources::DEFAULT_SOURCE`, `sources::all_sources` | dep ops → pages |
+| `stats` | `sources` | 5 | `*`, `all_sources`, `sources::DEFAULT_SOURCE`, `sources::all_sources` | dep ops → pages |
 | `telemetry` | `pages` | 1 | `pages::next_id` | dep ops → pages |
-| `volunteer_events` | `page_ops` | 3 | `page_ops` | dep ops → pages |
-| `volunteer_events` | `pages` | 9 | `pages`, `pages::PageInput`, `pages::PutPageOptions` | dep ops → pages |
+| `volunteer_events` | `page_ops` | 3 | `*`, `page_ops`, `page_ops::retrievals::last_retrieved_us` | dep ops → pages |
+| `volunteer_events` | `pages` | 9 | `*`, `PageInput`, `PageInput::default`, `PutPageOptions::default`, +4 | dep ops → pages |
 
 ### ops → access (16 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `cli_reads` | `access_rules` | 5 | `access_rules::has_state`, `access_rules::pending_covers`, `access_rules::stamped` | dep ops → access |
+| `cli_reads` | `access_rules` | 5 | `access_rules::has_state`, `access_rules::pending_covers`, `access_rules::stamped`, `pending_covers`, +1 | dep ops → access |
 | `cli_reads` | `guest_sources` | 6 | `guest_sources::read_guest_row`, `guest_sources::source_is_guest` | dep ops → access |
-| `cli_reads` | `owner_only` | 3 | `owner_only::owner_only_config` | dep ops → access |
+| `cli_reads` | `owner_only` | 3 | `OwnerOnlySources::read`, `facts::OwnerOnlySources`, `owner_only::owner_only_config` | dep ops → access |
 | `cli_reads` | `owner_only_marks` | 1 | `owner_only_marks::hold` | dep ops → access |
-| `cli_reads` | `trust` | 29 | `trust::RowTrust`, `trust::TrustPolicy`, `trust::TrustTier`, `trust::activation_suppressed`, +2 | dep ops → access |
-| `cli_reads` | `write_receipt` | 2 | `write_receipt::ActorColumns` | dep ops → access |
-| `jobs` | `access_members` | 3 | `access_members::any_member`, `access_members::member_not_removed` | dep ops → access |
+| `cli_reads` | `trust` | 29 | `*`, `RowTrust`, `TrustPolicy`, `TrustPolicy::parse`, +10 | dep ops → access |
+| `cli_reads` | `write_receipt` | 2 | `ActorColumns`, `write_receipt::ActorColumns` | dep ops → access |
+| `jobs` | `access_members` | 7 | `access_members::all_group_members`, `access_members::any_member`, `access_members::member_not_removed`, `access_members::read_member`, +3 | dep ops → access |
 | `jobs` | `owner_only` | 1 | `owner_only::owner_only_config` | dep ops → access |
 | `jobs` | `owner_only_marks` | 1 | `owner_only_marks::hold` | dep ops → access |
 | `persistence` | `guest_sources` | 2 | `guest_sources::refuse_local_path_on_guest` | dep ops → access |
 | `persistence` | `owner_only` | 1 | `owner_only::owner_only_config` | dep ops → access |
 | `persistence` | `owner_only_marks` | 1 | `owner_only_marks::hold` | dep ops → access |
 | `persistence` | `shared_skill_publication` | 1 | `shared_skill_publication::publication_flag_in` | dep ops → access |
-| `repair_attribution` | `trust` | 2 | `trust::tier_reads::all_versions` | dep ops → access |
-| `repair_scans` | `owner_only` | 2 | `owner_only::OwnerOnlySources` | dep ops → access |
-| `repair_scans` | `trust` | 2 | `trust::withdrawals::has_subject_withdrawal` | dep ops → access |
+| `repair_attribution` | `trust` | 2 | `all_versions`, `trust::tier_reads::all_versions` | dep ops → access |
+| `repair_scans` | `owner_only` | 2 | `OwnerOnlySources::read`, `owner_only::OwnerOnlySources` | dep ops → access |
+| `repair_scans` | `trust` | 2 | `has_subject_withdrawal`, `trust::withdrawals::has_subject_withdrawal` | dep ops → access |
 
 ### ops → links (19 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `chat_usage` | `links` | 3 | `links::no_nul` | dep ops → links |
-| `cli_reads` | `link_queries` | 6 | `link_queries::ranks`, `link_queries::retrieval_coverage::served` | dep ops → links |
-| `cli_reads` | `links` | 30 | `links::LinkRecord`, `links::in_links`, `links::no_nul`, `links::out_links` | dep ops → links |
-| `cli_reads` | `mention_state` | 17 | `mention_state::MENTION_COUNT_MARGIN_US`, `mention_state::alias_due`, `mention_state::all_statuses`, `mention_state::mention_due`, +3 | dep ops → links |
-| `cli_reads` | `wanted_links` | 2 | `wanted_links::stale_origin_page_ids` | dep ops → links |
-| `eval_capture` | `links` | 42 | `links::no_nul` | dep ops → links |
-| `eval_harness_reads` | `links` | 2 | `links::no_nul` | dep ops → links |
-| `jobs` | `links` | 2 | `links::no_nul` | dep ops → links |
-| `persistence` | `link_queries` | 10 | `link_queries::CoverageScope`, `link_queries::CoverageScope::default`, `link_queries::retrieval_coverage::token_match` | dep ops → links |
-| `persistence` | `links` | 24 | `links::in_links`, `links::no_nul`, `links::out_links` | dep ops → links |
-| `repair_scans` | `link_queries` | 5 | `link_queries::link_temporal::TransitionRecord`, `link_queries::link_temporal::all_transitions` | dep ops → links |
-| `repair_scans` | `links` | 9 | `links::LinkRecord`, `links::in_links`, `links::origin_page_links`, `links::out_links` | dep ops → links |
-| `repair_secret_spans` | `links` | 8 | `links::LinkRecord`, `links::out_links`, `links::put_link` | dep ops → links |
-| `repair_twin_merge` | `link_queries` | 19 | `link_queries::link_temporal::RelationshipKey`, `link_queries::link_temporal::TransitionRecord`, `link_queries::link_temporal::all_transitions`, `link_queries::link_temporal::delete_transition`, +1 | dep ops → links |
-| `repair_twin_merge` | `links` | 21 | `links::LinkRecord`, `links::delete_link`, `links::in_links`, `links::no_nul`, +4 | dep ops → links |
-| `repair_versions` | `links` | 8 | `links::no_nul` | dep ops → links |
-| `stats` | `links` | 11 | `links::in_links`, `links::no_nul`, `links::out_links` | dep ops → links |
-| `telemetry` | `links` | 8 | `links::no_nul` | dep ops → links |
-| `volunteer_events` | `links` | 3 | `links::no_nul` | dep ops → links |
+| `chat_usage` | `links` | 3 | `*`, `links::no_nul`, `no_nul` | dep ops → links |
+| `cli_reads` | `link_queries` | 6 | `link_queries::ranks`, `link_queries::retrieval_coverage::served`, `ranks`, `served` | dep ops → links |
+| `cli_reads` | `links` | 30 | `*`, `in_links`, `links::LinkRecord`, `links::in_links`, +4 | dep ops → links |
+| `cli_reads` | `mention_state` | 17 | `mention_due`, `mention_state::MENTION_COUNT_MARGIN_US`, `mention_state::alias_due`, `mention_state::all_statuses`, +5 | dep ops → links |
+| `cli_reads` | `wanted_links` | 2 | `stale_origin_page_ids`, `wanted_links::stale_origin_page_ids` | dep ops → links |
+| `eval_capture` | `links` | 42 | `*`, `links::no_nul`, `no_nul` | dep ops → links |
+| `eval_harness_reads` | `links` | 2 | `links::no_nul`, `no_nul` | dep ops → links |
+| `jobs` | `links` | 2 | `links::no_nul`, `no_nul` | dep ops → links |
+| `persistence` | `link_queries` | 10 | `CoverageScope`, `CoverageScope::default`, `link_queries::CoverageScope`, `link_queries::CoverageScope::default`, +2 | dep ops → links |
+| `persistence` | `links` | 24 | `*`, `in_links`, `links::in_links`, `links::no_nul`, +3 | dep ops → links |
+| `repair_scans` | `link_queries` | 5 | `TransitionRecord`, `all_transitions`, `link_queries::link_temporal::TransitionRecord`, `link_queries::link_temporal::all_transitions` | dep ops → links |
+| `repair_scans` | `links` | 9 | `LinkRecord`, `in_links`, `links::LinkRecord`, `links::in_links`, +4 | dep ops → links |
+| `repair_secret_spans` | `links` | 8 | `*`, `LinkRecord`, `links::LinkRecord`, `links::out_links`, +3 | dep ops → links |
+| `repair_twin_merge` | `link_queries` | 19 | `RelationshipKey`, `RelationshipKey::new`, `RelationshipKey::of_link`, `TransitionRecord`, +8 | dep ops → links |
+| `repair_twin_merge` | `links` | 21 | `LinkRecord`, `delete_link`, `in_links`, `links::LinkRecord`, +12 | dep ops → links |
+| `repair_versions` | `links` | 8 | `links::no_nul`, `no_nul` | dep ops → links |
+| `stats` | `links` | 11 | `*`, `in_links`, `links::in_links`, `links::no_nul`, +3 | dep ops → links |
+| `telemetry` | `links` | 8 | `*`, `links::no_nul`, `no_nul` | dep ops → links |
+| `volunteer_events` | `links` | 3 | `*`, `links::no_nul`, `no_nul` | dep ops → links |
 
 ### ops → search (11 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `cli_reads` | `chunks` | 40 | `chunks::ChunkRecord`, `chunks::SAFE_FENCE_CHUNKER_VERSION`, `chunks::keyed_chunks`, `chunks::read_chunks`, +2 | dep ops → search |
-| `cli_reads` | `keyword` | 13 | `keyword::TRGM_SIMILARITY_THRESHOLD`, `keyword::real_to_js`, `keyword::sql_ilike`, `keyword::sql_like`, +1 | dep ops → search |
+| `cli_reads` | `chunks` | 40 | `*`, `ChunkRecord`, `SAFE_FENCE_CHUNKER_VERSION`, `chunks::ChunkRecord`, +9 | dep ops → search |
+| `cli_reads` | `keyword` | 13 | `TRGM_SIMILARITY_THRESHOLD`, `keyword::TRGM_SIMILARITY_THRESHOLD`, `keyword::real_to_js`, `keyword::sql_ilike`, +6 | dep ops → search |
 | `cli_reads` | `page_embedding_budget` | 1 | `page_embedding_budget::read_state_reason` | dep ops → search |
 | `cli_reads` | `search` | 1 | `search::slug_matches_hard_exclude` | dep ops → search |
-| `persistence` | `chunks` | 58 | `chunks::ChunkInput`, `chunks::ChunkInput::default`, `chunks::ChunkRecord`, `chunks::UpsertChunksOptions::default`, +6 | dep ops → search |
-| `persistence` | `embeddings` | 14 | `embeddings::read_signature`, `embeddings::remove_chunk_vector`, `embeddings::text_hash` | dep ops → search |
+| `persistence` | `chunks` | 58 | `*`, `ChunkRecord`, `chunks::ChunkInput`, `chunks::ChunkInput::default`, +14 | dep ops → search |
+| `persistence` | `embeddings` | 14 | `*`, `embeddings::read_signature`, `embeddings::remove_chunk_vector`, `embeddings::text_hash`, +3 | dep ops → search |
 | `persistence` | `keyword` | 1 | `keyword::sql_like` | dep ops → search |
-| `repair_fence_scans` | `chunks` | 3 | `chunks::segmented` | dep ops → search |
-| `repair_scans` | `chunks` | 4 | `chunks::SAFE_FENCE_CHUNKER_VERSION`, `chunks::segmented` | dep ops → search |
+| `repair_fence_scans` | `chunks` | 3 | `chunks::segmented`, `segmented` | dep ops → search |
+| `repair_scans` | `chunks` | 4 | `SAFE_FENCE_CHUNKER_VERSION`, `chunks::SAFE_FENCE_CHUNKER_VERSION`, `chunks::segmented`, `segmented` | dep ops → search |
 | `repair_secret_spans` | `chunks` | 2 | `chunks::delete_chunks_matching`, `chunks::read_chunks` | dep ops → search |
-| `stats` | `chunks` | 6 | `chunks::read_chunks` | dep ops → search |
+| `stats` | `chunks` | 6 | `*`, `chunks::read_chunks`, `read_chunks` | dep ops → search |
 
 ### ops → facts (27 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `cli_reads` | `facts` | 126 | `facts::OwnerOnlyCache`, `facts::OwnerOnlySources`, `facts::PrivacyPolicy`, `facts::hidden_by_deleted_page`, +16 | dep ops → facts |
-| `cli_reads` | `takes` | 4 | `takes::all_takes`, `takes::read_take` | dep ops → facts |
-| `cli_reads` | `timeline` | 17 | `timeline::TimelineRecord`, `timeline::eligible_page`, `timeline::event_visible` | dep ops → facts |
-| `eval_capture` | `facts` | 37 | `facts::FactRecord`, `facts::fact_exists`, `facts::fact_key`, `facts::like`, +4 | dep ops → facts |
-| `eval_capture` | `timeline_queries` | 3 | `timeline_queries::timestamptz_text` | dep ops → facts |
+| `cli_reads` | `facts` | 126 | `*`, `EDGE_SPACE`, `OwnerOnlyCache`, `OwnerOnlyCache::default`, +32 | dep ops → facts |
+| `cli_reads` | `takes` | 4 | `all_takes`, `read_take`, `takes::all_takes`, `takes::read_take` | dep ops → facts |
+| `cli_reads` | `timeline` | 17 | `TimelineRecord`, `eligible_page`, `event_visible`, `timeline::TimelineRecord`, +2 | dep ops → facts |
+| `eval_capture` | `facts` | 37 | `*`, `FactRecord`, `FactRecord::default`, `ProbeCell::opt_text`, +16 | dep ops → facts |
+| `eval_capture` | `timeline_queries` | 3 | `timeline_queries::timestamptz_text`, `timestamptz_text` | dep ops → facts |
 | `eval_harness_catalog` | `facts` | 1 (test) | `facts::FactRecord::default` | dev-dep ops → facts |
-| `eval_harness_reads` | `facts` | 4 | `facts::for_each_source_fact`, `facts::read_fact` | dep ops → facts |
-| `jobs` | `dream` | 10 | `dream::jsonb`, `dream::jsonb_check` | dep ops → facts |
-| `jobs` | `facts` | 64 | `facts::jsonb_time`, `facts::like`, `facts::part7_repair33::clear_impact_job_id_in`, `facts::purge_probe::ProbeCell`, +3 | dep ops → facts |
-| `jobs` | `timeline_queries` | 93 | `timeline_queries::jsonb_field_text`, `timeline_queries::jsonb_text`, `timeline_queries::timestamptz_text` | dep ops → facts |
-| `persistence` | `facts` | 29 | `facts::has_page_purges`, `facts::jsonb_time`, `facts::md5_hex`, `facts::purge_ledger::has_fact_purges`, +5 | dep ops → facts |
-| `persistence` | `timeline` | 3 | `timeline::TimelineRecord` | dep ops → facts |
-| `persistence` | `timeline_queries` | 4 | `timeline_queries::jsonb_field_text`, `timeline_queries::jsonb_text` | dep ops → facts |
-| `repair_attribution` | `facts` | 4 | `facts::read_fact`, `facts::source_rows` | dep ops → facts |
-| `repair_scans` | `facts` | 12 | `facts::PrivacyPolicy`, `facts::md5_hex`, `facts::privacy::page_guarded`, `facts::privacy::page_hidden_with`, +1 | dep ops → facts |
-| `repair_scans` | `timeline` | 3 | `timeline::TimelineRecord` | dep ops → facts |
-| `repair_secret_spans` | `facts` | 10 | `facts::FactRecord`, `facts::read_fact`, `facts::source_rows`, `facts::write_fact` | dep ops → facts |
-| `repair_secret_spans` | `takes` | 6 | `takes::TakeRecord`, `takes::page_takes`, `takes::rewrite_take_column` | dep ops → facts |
-| `repair_secret_spans` | `timeline` | 3 | `timeline::TimelineRecord` | dep ops → facts |
+| `eval_harness_reads` | `facts` | 4 | `facts::for_each_source_fact`, `facts::read_fact`, `for_each_source_fact`, `read_fact` | dep ops → facts |
+| `jobs` | `dream` | 10 | `*`, `dream::jsonb`, `dream::jsonb_check`, `jsonb`, +1 | dep ops → facts |
+| `jobs` | `facts` | 66 | `EDGE_SPACE`, `ProbeCell::Bytes`, `ProbeCell::Null`, `ProbeCell::jsonb`, +16 | dep ops → facts |
+| `jobs` | `timeline_queries` | 94 | `*`, `jsonb_field_text`, `jsonb_text`, `timeline_queries::jsonb_field_text`, +3 | dep ops → facts |
+| `persistence` | `facts` | 42 | `*`, `DuplicateRowsArgs`, `EachRow`, `ExpireFactArgs`, +27 | dep ops → facts |
+| `persistence` | `timeline` | 3 | `TimelineRecord`, `timeline::TimelineRecord` | dep ops → facts |
+| `persistence` | `timeline_queries` | 9 | `ConnectorFenceInput`, `TimelineHistoryInput`, `jsonb_text`, `timeline_queries::ConnectorFenceInput`, +3 | dep ops → facts |
+| `repair_attribution` | `facts` | 7 | `facts::read_fact`, `facts::source_rows`, `facts::store_fact_attribution`, `read_fact`, +2 | dep ops → facts |
+| `repair_scans` | `facts` | 12 | `PrivacyPolicy`, `facts::PrivacyPolicy`, `facts::md5_hex`, `facts::privacy::page_guarded`, +6 | dep ops → facts |
+| `repair_scans` | `timeline` | 3 | `TimelineRecord`, `timeline::TimelineRecord` | dep ops → facts |
+| `repair_secret_spans` | `facts` | 10 | `*`, `FactRecord`, `facts::FactRecord`, `facts::read_fact`, +5 | dep ops → facts |
+| `repair_secret_spans` | `takes` | 6 | `*`, `TakeRecord`, `page_takes`, `takes::TakeRecord`, +2 | dep ops → facts |
+| `repair_secret_spans` | `timeline` | 3 | `*`, `TimelineRecord`, `timeline::TimelineRecord` | dep ops → facts |
 | `repair_secret_spans` | `timeline_queries` | 3 | `timeline_queries::page_and_event_entries`, `timeline_queries::redaction_dedup_rows`, `timeline_queries::rewrite_timeline_column` | dep ops → facts |
-| `repair_twin_merge` | `facts` | 4 | `facts::entity_rows`, `facts::write_fact` | dep ops → facts |
-| `repair_twin_merge` | `timeline_queries` | 4 | `timeline_queries::move_twin_timeline`, `timeline_queries::twin_timeline_reference` | dep ops → facts |
-| `stats` | `facts` | 15 | `facts::OwnerOnlyCache`, `facts::PrivacyPolicy`, `facts::count_unexpired`, `facts::purge_probe::ProbeCell`, +2 | dep ops → facts |
+| `repair_twin_merge` | `facts` | 4 | `entity_rows`, `facts::entity_rows`, `facts::write_fact`, `write_fact` | dep ops → facts |
+| `repair_twin_merge` | `timeline_queries` | 4 | `move_twin_timeline`, `timeline_queries::move_twin_timeline`, `timeline_queries::twin_timeline_reference`, `twin_timeline_reference` | dep ops → facts |
+| `stats` | `facts` | 15 | `*`, `OwnerOnlyCache::default`, `PrivacyPolicy`, `ProbeCell::Null`, +10 | dep ops → facts |
 | `stats` | `takes` | 1 | `takes::all_takes` | dep ops → facts |
-| `stats` | `timeline` | 4 | `timeline::TimelineOptions` | dep ops → facts |
-| `telemetry` | `facts` | 6 | `facts::purge_probe::ProbeCell`, `facts::purge_probe::ProbeRow` | dep ops → facts |
-| `volunteer_events` | `facts` | 10 | `facts::purge_probe::ProbeCell`, `facts::purge_probe::ProbeRow` | dep ops → facts |
+| `stats` | `timeline` | 4 | `*`, `TimelineOptions`, `TimelineOptions::default`, `timeline::TimelineOptions` | dep ops → facts |
+| `telemetry` | `facts` | 6 | `ProbeCell::opt_jsonb`, `ProbeCell::opt_text`, `ProbeRow`, `facts::purge_probe::ProbeCell`, +1 | dep ops → facts |
+| `volunteer_events` | `facts` | 10 | `ProbeCell::opt_text`, `ProbeCell::text`, `ProbeRow`, `facts::purge_probe::ProbeCell`, +1 | dep ops → facts |
 
 ### ops → sync (1 module pairs, allowed direction)
 
@@ -1219,10 +1219,10 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items | Lands in |
 |---|---|---|---|---|
-| `chunk_queries` | `owner_only` | 3 | `facts::OwnerOnlySources` | dep search → access; hidden by the old resolver |
+| `chunk_queries` | `owner_only` | 3 | `*`, `OwnerOnlySources::read`, `facts::OwnerOnlySources` | dep search → access; hidden by the old resolver |
 | `memory_mutation_reads` | `generations` | 1 | `facts::hidden_by_rederive` | dep facts → pages; hidden by the old resolver |
 | `question_reads` | `generations` | 1 | `facts::hidden_by_rederive` | dep facts → pages; hidden by the old resolver |
-| `timeline_queries` | `trust` | 6 | `timeline::TimelineTrust` | dep facts → access; hidden by the old resolver |
-| `timeline_queries` | `write_receipt` | 6 | `timeline::TimelineReceipt` | dep facts → access; hidden by the old resolver |
+| `timeline_queries` | `trust` | 6 | `*`, `TimelineTrust::default`, `timeline::TimelineTrust` | dep facts → access; hidden by the old resolver |
+| `timeline_queries` | `write_receipt` | 6 | `*`, `TimelineReceipt::default`, `timeline::TimelineReceipt` | dep facts → access; hidden by the old resolver |
 
 The final policy correction compares macro-path domains, not module names. Generated-item import checks use target provenance, so unrelated macro names do not taint ordinary imports. Strict serde validation applies through nested cfg_attr wrappers. The new macro use/path-metavariable ban has zero real-tree occurrences (808 Rust files, four macros, five arms before the change).

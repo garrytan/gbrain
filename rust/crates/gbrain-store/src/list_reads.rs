@@ -407,7 +407,8 @@ pub struct WhoCanReadRow {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct PredictionQuery {
     pub source_ids: Option<Vec<String>>,
-    pub holder: Option<String>,
+    /// Any of these holders (`t.holder = ANY($2::text[])`): an empty list matches nothing, none is no filter.
+    pub holders: Option<Vec<String>>,
     pub about: Option<String>,
     pub since: Option<String>,
     pub until: Option<String>,
@@ -1191,9 +1192,22 @@ impl Store {
     }
 
     /// `readForecastPredictions(query)`: the active takes that are not facts, on live pages, in the
-    /// named sources (all when none), of the holder, whose page slug starts with `about`, and whose
+    /// named sources (all when none), of any listed holder, whose page slug starts with `about`, and whose
     /// `since_date` lies in [since, until] (text order), by (source, slug) in byte order then row.
     pub fn read_forecast_predictions(&self, q: &PredictionQuery) -> Result<Vec<PredictionRow>> {
+        let texts: Vec<&str> = [&q.source_ids, &q.holders]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(String::as_str)
+            .chain(
+                [&q.about, &q.since, &q.until]
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            )
+            .collect();
+        crate::pg_input::no_nul_pg(&texts)?;
         let read = self.read()?;
         let pages: HashMap<u64, PageRecord> = all_pages(&*read)?
             .into_iter()
@@ -1211,7 +1225,7 @@ impl Store {
             if q.source_ids
                 .as_ref()
                 .is_some_and(|ids| !ids.contains(&p.source_id))
-                || q.holder.as_ref().is_some_and(|h| *h != t.holder)
+                || q.holders.as_ref().is_some_and(|hs| !hs.contains(&t.holder))
                 || q.about
                     .as_ref()
                     .is_some_and(|a| !p.slug.starts_with(a.as_str()))

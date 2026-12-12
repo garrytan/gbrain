@@ -106,11 +106,7 @@ fn open_record(
     let Some(old_deleted_at) = field_text(&record, "old_deleted_at") else {
         return Ok(None);
     };
-    let at = parse_timestamptz(&old_deleted_at, "old_deleted_at").map_err(|_| {
-        StoreError::invalid(format!(
-            "invalid input syntax for type timestamp with time zone: \"{old_deleted_at}\""
-        ))
-    })?;
+    let at = parse_timestamptz(&old_deleted_at, "old_deleted_at")?;
     if at != deleted_at
         || field_text(&record, "source_id").as_deref() != Some(page.source_id.as_str())
         || wanted.is_some_and(|w| !w.contains(page.source_id.as_str()))

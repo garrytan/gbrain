@@ -24,6 +24,8 @@ export interface WriteSpec {
   tables: readonly string[];
   plan?: (args: any[], result?: any) => Target[] | null;
   late?: boolean;
+  /** The one table a call writes, for a member that takes its table as an argument; a call it does not name is counted under the first of `tables`. */
+  family?: (args: any[]) => string | undefined;
 }
 
 const DEFAULT_SOURCE = 'default';
@@ -65,6 +67,30 @@ const derivedLinks = (origin: { slug: string; sourceId: string }): Target[] => [
 ];
 
 export const WRITE_MAP: Record<string, WriteSpec> = {
+  // part7b-71a
+  // part7b-71b
+  // part7b-72
+  // part7b-7375
+  fillProvenAttribution: {
+    tables: ['pages', 'page_versions', 'facts'], late: true,
+    // One phase per call, counted under its own table as the raw UPDATE it replaced was.
+    family: (a) => (typeof a[0] === 'string' && ['pages', 'page_versions', 'facts'].includes(a[0]) ? a[0] : undefined),
+    plan: (a, r) => (Array.isArray(r) ? r.map((rowId: unknown): Target => ({ relation: a[0], sel: { id: id(rowId) } })) : null),
+  },
+  // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  expireFactWithNote: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[1]) } }] },
+  expirePageFactsBySource: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { source_id: a[0], source_markdown_slug: a[1] } }] },
+  restoreRedactedFactTexts: { tables: ['facts'], plan: (a) => a[1].map((r: { id: unknown }): Target => ({ relation: 'facts', sel: { id: id(r.id) } })) },
+  // part7b-74-c1
+  // part7b-74-c2
+  // part7b-74-d
+  restoreUnwithdrawnFact: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[0]?.id) } }] },
+  // part7b-76
+  upsertTakeHorizon: { tables: ['take_horizons'] },
+  deleteTakeHorizon: { tables: ['take_horizons'] },
   // Pages
   putPage: { tables: ['pages', 'config'], plan: (a) => [pages(a[0], a[2]?.sourceId), RESTRICTIONS_FLAG] },
   deletePage: { tables: ['pages', 'owner_only_marks'], plan: (a) => [pages(a[0], a[1]?.sourceId, true), ...OWNER_MARKS] },
@@ -201,6 +227,15 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // A tracked read's retrieval stamp: the raw statement it replaced (last-retrieved.ts BUMP_LAST_RETRIEVED_SQL) wrote only
   // page_retrievals, a table the follower does not copy, so a read never invalidates the follower's coverage.
   bumpPageRetrievals: { tables: ['page_retrievals'] },
+  // The writes the part-7b move took off raw statements. Master sent each through executeRaw, so the report counted it under the
+  // table it wrote (the raw write family) and the follower got that table's relation item; a mapped member is the same count.
+  // The repair cursor is a process bookkeeping row (op_checkpoints), the relink attempt memo a row of fact_relink_attempts, and
+  // the orphaned hold a row of derived_generations (src/core/engine-sql/fence-holds.ts, called through tx.executeRaw on master).
+  writeRepairCursor: { tables: ['op_checkpoints'] },
+  deleteRepairCursor: { tables: ['op_checkpoints'] },
+  upsertFactRelinkAttempt: { tables: ['fact_relink_attempts'] },
+  deleteFactRelinkMemos: { tables: ['fact_relink_attempts'] },
+  deleteOrphanedFenceHoldRow: { tables: ['derived_generations'] },
 };
 
 /** A schema change: the copied tables may no longer match what the follower expects. */
@@ -212,7 +247,7 @@ export const IGNORED_MEMBERS: ReadonlySet<string> = new Set([
   'connect', 'connectForRestore', 'connectWithHeldLock', 'disconnect', 'reconnect', 'initSchema', 'registerBeforeDisconnect',
   // Registers a pool checkout listener (PostgresEngine only; the persistence consumer's gauge): no statement at all.
   'onCheckout',
-  'closeRetainingLock', 'holdsDatastoreLock', 'batchRetry', 'applyTransactionSettings', 'applyForwardReferenceBootstrap',
+  'closeRetainingLock', 'holdsDatastoreLock', 'batchRetry', 'applyTransactionSettings', 'disablePlannerNestLoop', 'restorePlannerNestLoop', 'setWriteSources', 'factRelinkAttemptsTableExists', 'applyForwardReferenceBootstrap',
   'lockPageKeys', 'lockRegisteredSourceIds', 'keywordBoundedRead', 'rewriteLinks', 'matchTakeRows',
   // Locks.
   'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'deleteCycleLock', 'deleteCycleLockIfStale',
@@ -250,6 +285,23 @@ export const RAW_MEMBERS: ReadonlySet<string> = new Set(['executeRaw', 'executeR
 const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosines|traverse|relational|batchLoad|discover|load)/;
 /** Read-only members whose names do not start with a read prefix (search-read helpers). */
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
+  // part7b-71a
+  // part7b-71b
+  // part7b-72
+  // part7b-7375
+  // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  // Selects the named rows FOR UPDATE and never commits a write.
+  'lockFactRows',
+  // A share lock on the three embedding settings (master's raw `SELECT key FROM config ... FOR SHARE`, src/core/embed-facts.ts:193): it writes no row.
+  'lockFactEmbeddingConfig',
+  // part7b-74-c1
+  // part7b-74-c2
+  // part7b-74-d
+  'listSegmentedPageSlugs', 'listLivePageIdsBySlugs', 'listLiveSlugSources', 'listRetainedVersionBodies', 'readPageSourcePath', 'readPageInlineBody',
+  // part7b-76
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
   'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
   // The held-move planners' page and due reads: they select rows and never write.
@@ -302,6 +354,15 @@ export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema'
  * changed, as for any member outside the map. The set is exact (test/shadow-follow-producer.test.ts).
  */
 export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // part7b-71a, 71b, 72, 7375: none left (the writes they moved are mapped in WRITE_MAP above).
+  // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  // part7b-74-c1
+  // part7b-74-c2
+  // part7b-74-d: none left.
+  // part7b-76
   // Track 2 preserves fail-closed invalidation for converted caller writes and transaction guards.
   'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
   'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById',

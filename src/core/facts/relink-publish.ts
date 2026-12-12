@@ -137,10 +137,7 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
     }
     // The page projection indexes one active fence row per (claim, source), whatever
     // its visibility; a second one would be expired right after it was linked.
-    const [same] = await db.executeRaw<{ id: number | string; visibility: string }>(
-      `SELECT id, visibility FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL
-         AND expired_at IS NULL AND fact=$3 AND source IS NOT DISTINCT FROM $4 ORDER BY id LIMIT 1`,
-      [row.source_id, row.slug, String(v.fact), v.source ?? null]);
+    const same = await db.findSameClaimFenceRow(row.source_id, row.slug, String(v.fact), (v.source as string | null | undefined) ?? null);
     if (same) {
       out.push(same.visibility === visibility ? { id: f.id, action: 'retire', duplicateOf: Number(same.id) }
         : { id: f.id, action: 'skip', reason: 'visibility_conflict' });
@@ -149,11 +146,7 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
     // B-10: an ontology observation the page already holds at the same key would collide on
     // idx_facts_ontology_stint_dedup once linked; it retires as that row's duplicate instead.
     if (v.dimension != null) {
-      const [held] = await db.executeRaw<{ id: number | string }>(
-        `SELECT t.id FROM facts m JOIN facts t ON t.source_id = m.source_id AND t.dimension = m.dimension AND t.value_hash = m.value_hash
-             AND t.valid_from = m.valid_from AND t.id <> m.id
-           WHERE m.source_id=$1 AND m.id=$3 AND t.entity_slug=$2 AND t.source_markdown_slug=$2
-           ORDER BY (t.expired_at IS NULL) DESC, t.id LIMIT 1`, [row.source_id, row.slug, f.id]);
+      const held = await db.findOntologyTwin(row.source_id, row.slug, f.id);
       if (held) {
         out.push({ id: f.id, action: 'retire', duplicateOf: Number(held.id) });
         continue;
@@ -264,7 +257,7 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
         if (!moved) throw changed('A relinked fact was moved by another writer.');
         outcome.linked.push({ id: c.id, row_num: rowNum });
       } else if (c.action === 'retire') {
-        const [current] = await tx.executeRaw<{ context: string | null }>('SELECT context FROM facts WHERE source_id=$1 AND id=$2', [row.source_id, c.id]);
+        const current = await tx.readFactContext(row.source_id, c.id);
         const retired = await tx.placeRelinkedFact(row.source_id, { factId: c.id, action: 'retire', slug: row.slug,
           context: appendContextNote(current?.context ?? null, `${f.note} (duplicate of #${c.duplicateOf})`) });
         if (!retired) throw changed('A relinked fact was moved by another writer.');
@@ -277,11 +270,7 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
     for (const c of planned) {
       if (c.action === 'skip') continue;
       const f = byId.get(c.id)!;
-      await tx.executeRaw(`INSERT INTO fact_relink_attempts (source_id, fact_id, outcome, reason, tier, model, target_slug, run_id, attempted_at)
-        VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, now())
-        ON CONFLICT (source_id, fact_id) DO UPDATE SET outcome=EXCLUDED.outcome, reason=NULL, tier=EXCLUDED.tier, model=EXCLUDED.model,
-          target_slug=EXCLUDED.target_slug, run_id=EXCLUDED.run_id, attempted_at=EXCLUDED.attempted_at`,
-      [row.source_id, c.id, c.action === 'link' ? 'linked' : 'deduped', f.tier, f.model, row.slug, intent.run_id]);
+      await tx.upsertFactRelinkAttempt(row.source_id, { factId: c.id, outcome: c.action === 'link' ? 'linked' : 'deduped', reason: null, tier: f.tier, model: f.model, targetSlug: row.slug, runId: intent.run_id });
     }
     if (intent.queue_conflict && outcome.linked.length) {
       const { enqueueRelinked } = await import('../ai/decide/proposals-store.ts');
@@ -313,8 +302,7 @@ export async function submitRelinkGroup(engine: BrainEngine, config: GBrainConfi
   assertPersistenceAccepting(engine);
   await initializeLocalPersistence(ctx);
   const principal = await requestPrincipalForContext(ctx);
-  const [source] = await engine.executeRaw<{ incarnation: string; archived: boolean; local_path: string | null; kind: string | null }>(
-    "SELECT incarnation, archived, local_path, config->>'kind' AS kind FROM sources WHERE id = $1", [sourceId]);
+  const source = await engine.readRelinkSource(sourceId);
   if (!source || source.archived) {
     throw opError('source_changed', 'The relink source is not active.', `Source ${sourceId} is archived or not registered; run gbrain facts relink with --source set to an active source.`,
       { fix: { argv: ['gbrain', 'sources', 'list', '--json'], consent: [], actor: 'agent', why: 'Lists the registered sources and whether each is archived.', requires_exclusive: false } });

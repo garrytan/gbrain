@@ -11,11 +11,15 @@
 //! `g.owner_key = …`, `g.id = …`), and a row with a null `run_id` never matches a run. These are
 //! ledger reads, not page reads, so they take no page read policy. They add no keys.
 
-use super::{GenerationRecord, ItemRecord, RECORD, int8, item_prefix, read_record, source_records};
-use crate::env::parse_iso;
+use super::{
+    GenerationRecord, ItemRecord, RECORD, int8, item_prefix, read_record, remove_generation,
+    source_records,
+};
 use crate::error::{INVALID_ARGUMENT, Result, StoreError};
-use crate::kv::collect_prefix;
-use crate::links::no_nul;
+use crate::facts::page_rows;
+use crate::kv::{KvRead, collect_prefix};
+use crate::pages::read_page;
+use crate::pg_input::{no_nul_pg, parse_timestamptz};
 use crate::{Store, keys};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,6 +35,17 @@ pub struct RepairFilter {
     pub id: Option<f64>,
 }
 
+/// `deleteOrphanedFenceHoldRow({ id, sourceId, kind, ownerKey, holdId })`: the exact hold row to delete.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrphanedHoldKey {
+    pub id: f64,
+    pub source_id: String,
+    pub kind: String,
+    pub owner_key: String,
+    pub hold_id: String,
+}
+
 /// The filter checked once: the `since` instant in microseconds and the id as a `BIGINT`.
 struct Checked<'a> {
     run_id: Option<&'a str>,
@@ -41,23 +56,13 @@ struct Checked<'a> {
 
 impl RepairFilter {
     fn check(&self, op: &str) -> Result<Checked<'_>> {
-        for text in [&self.run_id, &self.since, &self.owner_key]
+        let texts: Vec<&str> = [&self.run_id, &self.since, &self.owner_key]
             .into_iter()
             .flatten()
-        {
-            no_nul(op, &[("filter", text.as_str())])?;
-        }
-        let since_us = match &self.since {
-            Some(text) => Some(parse_iso(text).ok_or_else(|| {
-                StoreError::new(
-                    INVALID_ARGUMENT,
-                    format!(
-                        "{op}: invalid input syntax for type timestamp with time zone: \"{text}\""
-                    ),
-                )
-            })?),
-            None => None,
-        };
+            .map(|text| text.as_str())
+            .collect();
+        no_nul_pg(&texts)?;
+        let since_us = self.since.as_deref().map(parse_timestamptz).transpose()?;
         let id = self.id.map(|id| int8(op, "id", id)).transpose()?;
         Ok(Checked {
             run_id: self.run_id.as_deref(),
@@ -82,6 +87,43 @@ impl Checked<'_> {
     }
 }
 
+/// What a list refuses before it reads: a NUL in a source id or a kind, then the filter.
+fn check_selection<'a>(
+    op: &str,
+    source_ids: &[String],
+    kinds: &[&str],
+    filter: &'a RepairFilter,
+) -> Result<Checked<'a>> {
+    for text in source_ids
+        .iter()
+        .map(String::as_str)
+        .chain(kinds.iter().copied())
+    {
+        no_nul_pg(&[text])?;
+    }
+    filter.check(op)
+}
+
+/// The rows of `kind` in `state` across `source_ids` that pass the checked filter, in id order,
+/// read from `read`.
+fn selected_in(
+    read: &dyn KvRead,
+    source_ids: &[String],
+    kind: &str,
+    state: &str,
+    checked: &Checked<'_>,
+) -> Result<Vec<GenerationRecord>> {
+    let sources: BTreeSet<&str> = source_ids.iter().map(String::as_str).collect();
+    let mut rows = Vec::new();
+    for source in sources {
+        rows.extend(source_records(read, source)?.into_iter().filter(|record| {
+            record.kind == kind && record.state == state && checked.matches(record)
+        }));
+    }
+    rows.sort_by_key(|record| record.id);
+    Ok(rows)
+}
+
 /// The rows of `kind` in `state` across `source_ids` that pass `filter`, in id order.
 fn selected(
     store: &Store,
@@ -91,24 +133,9 @@ fn selected(
     state: &str,
     filter: &RepairFilter,
 ) -> Result<Vec<GenerationRecord>> {
-    for text in source_ids.iter().map(String::as_str).chain([kind]) {
-        no_nul(op, &[("argument", text)])?;
-    }
-    let checked = filter.check(op)?;
+    let checked = check_selection(op, source_ids, &[kind], filter)?;
     let read = store.read()?;
-    let sources: BTreeSet<&str> = source_ids.iter().map(String::as_str).collect();
-    let mut rows = Vec::new();
-    for source in sources {
-        rows.extend(
-            source_records(&*read, source)?
-                .into_iter()
-                .filter(|record| {
-                    record.kind == kind && record.state == state && checked.matches(record)
-                }),
-        );
-    }
-    rows.sort_by_key(|record| record.id);
-    Ok(rows)
+    selected_in(&*read, source_ids, kind, state, &checked)
 }
 
 impl Store {
@@ -183,12 +210,13 @@ impl Store {
         filter: &RepairFilter,
     ) -> Result<Vec<Value>> {
         const OP: &str = "listRestorableGenerationRows";
-        let live = selected(self, OP, source_ids, kind, "live", filter)?;
+        let checked = check_selection(OP, source_ids, &[kind], filter)?;
+        // One snapshot for the live rows and the predecessors the join matches in any source or kind.
+        let read = self.read()?;
+        let live = selected_in(&*read, source_ids, kind, "live", &checked)?;
         if live.is_empty() {
             return Ok(Vec::new());
         }
-        // The join matches a predecessor in any source or kind, so every row is read once.
-        let read = self.read()?;
         let live_ids: BTreeSet<u64> = live.iter().map(|record| record.id).collect();
         let mut previous: Vec<GenerationRecord> = Vec::new();
         for (_, v) in collect_prefix(
@@ -270,6 +298,103 @@ impl Store {
             }));
         }
         Ok(out)
+    }
+
+    /// `listOrphanedFenceHoldRows(sourceIds, kinds, filter)`: the held rows of `kinds` whose owner is
+    /// `page:<slug>` for a slug with no page row (a soft-deleted page is a row) and, for a
+    /// `fact_fence` hold, no live fact on the slug (`expired_at` and `superseded_by` both null),
+    /// as `{ id, source_id, kind, owner_key, held_reason, hold_id, held_context, created_at }` in
+    /// `created_at, id` order (`created_at` is `timestamptz::text`).
+    pub fn list_orphaned_fence_hold_rows(
+        &self,
+        source_ids: &[String],
+        kinds: &[String],
+        filter: &RepairFilter,
+    ) -> Result<Vec<Value>> {
+        const OP: &str = "listOrphanedFenceHoldRows";
+        // Every argument is checked first, even with no kinds, and one snapshot serves the whole scan.
+        let kinds: BTreeSet<&str> = kinds.iter().map(String::as_str).collect();
+        let checked = check_selection(
+            OP,
+            source_ids,
+            &kinds.iter().copied().collect::<Vec<_>>(),
+            filter,
+        )?;
+        let read = self.read()?;
+        let mut held = Vec::new();
+        for kind in kinds {
+            held.extend(selected_in(&*read, source_ids, kind, "held", &checked)?);
+        }
+        let mut orphans = Vec::new();
+        for record in held {
+            let Some(slug) = record.owner_key.strip_prefix("page:") else {
+                continue;
+            };
+            if read_page(&*read, &record.source_id, slug)?.is_some() {
+                continue;
+            }
+            if record.kind == "fact_fence"
+                && page_rows(&*read, &record.source_id, slug)?
+                    .iter()
+                    .any(|fact| fact.expired_at_us.is_none() && fact.superseded_by.is_none())
+            {
+                continue;
+            }
+            orphans.push(record);
+        }
+        orphans.sort_by_key(|record| (record.created_at_us, record.id));
+        Ok(orphans
+            .into_iter()
+            .map(|record| {
+                json!({
+                    "id": record.id,
+                    "source_id": record.source_id,
+                    "kind": record.kind,
+                    "owner_key": record.owner_key,
+                    "held_reason": record.held_reason,
+                    "hold_id": record.hold_id,
+                    "held_context": record.held_context,
+                    "created_at": crate::cli_reads::pg_text::timestamptz_text(record.created_at_us),
+                })
+            })
+            .collect())
+    }
+
+    /// `deleteOrphanedFenceHoldRow(key)`: deletes the generation row `key.id` with its items and pointers when it is
+    /// still held with that source, kind, owner and hold id and is still an orphan (the predicate of
+    /// `listOrphanedFenceHoldRows`: `page:<slug>` owner, no page row, and for `fact_fence` no live fact on the slug).
+    /// True when it deleted the row. The write transaction holds the whole store, so it needs no key lock.
+    pub fn delete_orphaned_fence_hold_row(&self, key: &OrphanedHoldKey) -> Result<bool> {
+        const OP: &str = "deleteOrphanedFenceHoldRow";
+        for text in [&key.source_id, &key.kind, &key.owner_key, &key.hold_id] {
+            no_nul_pg(&[text])?;
+        }
+        let id = int8(OP, "id", key.id)?;
+        let Ok(id) = u64::try_from(id) else {
+            return Ok(false);
+        };
+        self.write(|tx| {
+            let Some(record) = read_record(&*tx, id)? else {
+                return Ok(false);
+            };
+            let Some(slug) = record.owner_key.strip_prefix("page:") else {
+                return Ok(false);
+            };
+            if record.state != "held"
+                || record.source_id != key.source_id
+                || record.kind != key.kind
+                || record.owner_key != key.owner_key
+                || record.hold_id.as_deref() != Some(key.hold_id.as_str())
+                || read_page(&*tx, &record.source_id, slug)?.is_some()
+                || (record.kind == "fact_fence"
+                    && page_rows(&*tx, &record.source_id, slug)?
+                        .iter()
+                        .any(|fact| fact.expired_at_us.is_none() && fact.superseded_by.is_none()))
+            {
+                return Ok(false);
+            }
+            remove_generation(tx, id)
+        })
     }
 
     /// `readHeldGenerationProposal(id)`: `{ proposal, hold_id }` of the row `id` while it is held,
@@ -425,17 +550,23 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let bad = RepairFilter {
-            since: Some("yesterday".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            store
-                .list_held_generation_rows(&sources, "repair_walk", &bad)
-                .unwrap_err()
-                .code,
-            INVALID_ARGUMENT
-        );
+        for (text, code) in [
+            ("not a time", "invalid_datetime_format"),
+            ("yesterday", "unmodeled_input"),
+        ] {
+            let bad = RepairFilter {
+                since: Some(text.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                store
+                    .list_held_generation_rows(&sources, "repair_walk", &bad)
+                    .unwrap_err()
+                    .code,
+                code,
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -497,5 +628,59 @@ mod tests {
                 ),
             }
         }
+    }
+
+    #[test]
+    fn a_since_filter_reads_the_timestamp_forms_postgres_reads_and_refuses_the_rest_by_its_own_error()
+     {
+        let since = |text: &str| RepairFilter {
+            since: Some(text.to_string()),
+            ..RepairFilter::default()
+        };
+        let at = |text: &str| since(text).check("op").map(|c| c.since_us);
+        let refused = |text: &str| since(text).check("op").err().unwrap();
+        let midnight = Some(Some(1_767_225_600_000_000));
+        for ok in [
+            "2026-01-01T00:00:00+00:00",
+            "2026-01-01 00:00:00Z",
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-01",
+        ] {
+            assert_eq!(at(ok).ok(), midnight, "{ok}");
+        }
+        for (bad, code, message) in [
+            (
+                "not a time",
+                "invalid_datetime_format",
+                "invalid input syntax for type timestamp with time zone: \"not a time\"",
+            ),
+            (
+                "2026-13-01",
+                "datetime_field_overflow",
+                "date/time field value out of range: \"2026-13-01\"",
+            ),
+            (
+                "2026-01-01 00:00:00+16:00",
+                "invalid_time_zone_displacement",
+                "time zone displacement out of range: \"2026-01-01 00:00:00+16:00\"",
+            ),
+        ] {
+            let error = refused(bad);
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (code, message),
+                "{bad}"
+            );
+        }
+        let nul = refused("2026-01-01\0");
+        assert_eq!(nul.code, "invalid_byte_sequence");
+        let nul_run = RepairFilter {
+            run_id: Some("a\0b".into()),
+            ..RepairFilter::default()
+        };
+        assert_eq!(
+            nul_run.check("op").err().unwrap().code,
+            "invalid_byte_sequence"
+        );
     }
 }

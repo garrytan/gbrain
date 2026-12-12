@@ -115,8 +115,7 @@ export async function reconcileDreamWriteDeferrals(engine: BrainEngine, phase: s
     const audit: HealAuditInput[] = [];
     for (const [key, entry] of Object.entries(map)) {
       if (entry.phase !== phase) continue;
-      const [receipt] = entry.receipt_id ? await tx.executeRaw<{ state: string; error_code: string | null; error_message: string | null }>(
-        'SELECT state, error_code, error_message FROM persistence_requests WHERE id=$1::uuid', [entry.receipt_id]) : [];
+      const receipt = entry.receipt_id ? await tx.readDreamDeferralReceipt(entry.receipt_id) : null;
       if (!receipt) {
         delete map[key];
         out.cleared.push(entry);

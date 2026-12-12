@@ -3903,8 +3903,8 @@ export interface PostgresEngine extends Pick<PostgresChatUsageFacadeMembers, key
 Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PostgresChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));
 
 import { Part7FactsSqlMembers } from './engine-sql/part7-facts-facade.ts';
-import type { Part7FactsMembers } from './engine-members/part7-facts.ts';
 import { Track2RepairSqlFacade } from './engine-sql/track2-repair-facade.ts';
-import type { RepairTrack2Members } from './engine-members/track2-repair.ts';
-export interface PostgresEngine extends Part7FactsMembers, RepairTrack2Members {}
-for (const facade of [Track2RepairSqlFacade, Part7FactsSqlMembers]) Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(facade.prototype)).filter(([name]) => name !== 'constructor')));
+import { PART7B_SQL_FACADES } from './engine-sql/part7b-facades.ts';
+import type { FactsRepairMembers } from './engine-members/facts-repair-composition.ts';
+export interface PostgresEngine extends FactsRepairMembers {}
+for (const facade of [Track2RepairSqlFacade, Part7FactsSqlMembers, ...PART7B_SQL_FACADES]) Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(facade.prototype)).filter(([name]) => name !== 'constructor')));

@@ -79,7 +79,14 @@ describe('facts write-path failures (B-21)', () => {
   });
 
   test('a failed DB row-number lookup is reported, not silent', async () => {
-    const broken = failing(/MAX\(row_num\)/, new Error('connection reset'));
+    // The hint read is the typed member readFenceRowNumHint now (master ran it as a raw MAX(row_num) statement): the fault is injected on it.
+    const broken = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'readFenceRowNumHint') return async () => { throw new Error('connection reset'); };
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as unknown as BrainEngine;
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const result = await writeFactsToFence(broken, { sourceId: 'default', localPath: brainDir, slug: 'people/alice-example', resolutionSource: 'exact_page' }, [input]);

@@ -219,8 +219,7 @@ export async function scanLegacyTwins(engine: BrainEngine, sourceId: string): Pr
     }
   }
   pairs.sort((a, b) => a.legacy.page_id - b.legacy.page_id);
-  const [counted] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND COALESCE(btrim(source_path), '')<>''`, [sourceId]);
-  return { owner: context.owner, root: context.root, pairs, decisions, file_backed: Number(counted?.n ?? 0), inspected, truncated };
+  return { owner: context.owner, root: context.root, pairs, decisions, file_backed: await engine.countLiveFileBackedPages(sourceId, { nonBlank: true }), inspected, truncated };
 }
 
 function hashParts(scope: RepairScope, owner: GhostOwner, pairs: LegacyTwinPair[], decisions: LegacyTwinDecision[]) {
@@ -331,7 +330,7 @@ export async function mergeLegacyTwin(ctx: OperationContext, pair: LegacyTwinPai
     await tx.lockPageKeys([{ sourceId: pair.source_id, slug: pair.legacy.slug }, { sourceId: pair.source_id, slug: pair.twin.slug }]);
     const reason = await pairLocked(tx, pair);
     if (reason) return reason;
-    const [source] = await tx.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [pair.source_id]);
+    const source = await tx.readSourceIncarnation(pair.source_id);
     await applyTwinMerge(tx, pair, source!.incarnation);
     return null;
   });

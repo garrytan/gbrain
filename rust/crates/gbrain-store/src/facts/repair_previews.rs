@@ -24,6 +24,7 @@ use crate::Store;
 use crate::cli_reads::pg_text::timestamptz_text;
 use crate::env::iso;
 use crate::error::Result;
+use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::trust::fingerprint::WithdrawalMatcher;
@@ -61,29 +62,42 @@ pub struct ValidDayArgs {
 /// One partition of the duplicate read: `(visibility, speaker, fingerprint)` and its rows with their `fenced` flag.
 type Partitions<'a> = BTreeMap<(String, String, String), Vec<(&'a FactRecord, bool)>>;
 
-/// The facts of each named source, sources in byte order and each source's rows in id order.
-fn by_source(
-    store: &Store,
-    op: &str,
-    source_ids: &[String],
-) -> Result<Vec<(String, Vec<FactRecord>)>> {
+/// Refuses a NUL in a source id before any read.
+fn check_sources(op: &str, source_ids: &[String]) -> Result<()> {
     let texts: Vec<(&str, &str)> = source_ids
         .iter()
         .map(|s| ("sourceIds", s.as_str()))
         .collect();
-    no_nul(op, &texts)?;
-    let read = store.read()?;
+    no_nul(op, &texts)
+}
+
+/// The facts of each named source in `read`, sources in byte order and each source's rows in id order.
+fn by_source_in(
+    read: &dyn KvRead,
+    source_ids: &[String],
+) -> Result<Vec<(String, Vec<FactRecord>)>> {
     let mut out = Vec::new();
     for source in source_ids
         .iter()
         .map(String::as_str)
         .collect::<BTreeSet<_>>()
     {
-        let mut rows = source_rows(&*read, source)?;
+        let mut rows = source_rows(read, source)?;
         rows.sort_by_key(|r| r.id);
         out.push((source.to_string(), rows));
     }
     Ok(out)
+}
+
+/// The facts of each named source, under one snapshot of its own.
+fn by_source(
+    store: &Store,
+    op: &str,
+    source_ids: &[String],
+) -> Result<Vec<(String, Vec<FactRecord>)>> {
+    check_sources(op, source_ids)?;
+    let read = store.read()?;
+    by_source_in(&*read, source_ids)
 }
 
 impl Store {
@@ -156,8 +170,9 @@ impl Store {
     /// `listPagelessEntityFacts`: by (source, entity slug).
     pub fn list_pageless_entity_facts(&self, a: &SourcesArgs) -> Result<Vec<Value>> {
         let mut out = Vec::new();
-        let sources = by_source(self, "listPagelessEntityFacts", &a.source_ids)?;
+        check_sources("listPagelessEntityFacts", &a.source_ids)?;
         let read = self.read()?;
+        let sources = by_source_in(&*read, &a.source_ids)?;
         for (source, rows) in sources {
             // (database-only ids, fenced count) per entity slug, in byte order of the slug.
             let mut groups: BTreeMap<&str, (Vec<u64>, u64)> = BTreeMap::new();
@@ -189,8 +204,9 @@ impl Store {
 
     /// `listOntologyFactCandidates`: by id across the sources (the SQL's `ORDER BY f.id`).
     pub fn list_ontology_fact_candidates(&self, a: &SourcesArgs) -> Result<Vec<Value>> {
-        let sources = by_source(self, "listOntologyFactCandidates", &a.source_ids)?;
+        check_sources("listOntologyFactCandidates", &a.source_ids)?;
         let read = self.read()?;
+        let sources = by_source_in(&*read, &a.source_ids)?;
         let matcher = WithdrawalMatcher::load(&*read)?;
         let mut out: Vec<(u64, Value)> = Vec::new();
         for (_, rows) in &sources {
@@ -235,9 +251,12 @@ impl Store {
     /// `created_at`, id).
     pub fn list_duplicate_fact_rows(&self, a: &DuplicateRowsArgs) -> Result<Vec<Value>> {
         let now = self.env.now_micros();
-        let matcher = WithdrawalMatcher::load(&*self.read()?)?;
+        check_sources("listDuplicateFactRows", &a.source_ids)?;
+        // The withdrawal matcher and the rows come from one snapshot.
+        let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let mut out = Vec::new();
-        for (_, rows) in by_source(self, "listDuplicateFactRows", &a.source_ids)? {
+        for (_, rows) in by_source_in(&*read, &a.source_ids)? {
             // The partition (visibility, speaker, fingerprint) of each candidate row.
             let mut groups: Partitions = BTreeMap::new();
             for f in &rows {

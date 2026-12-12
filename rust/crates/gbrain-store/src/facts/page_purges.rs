@@ -110,6 +110,38 @@ pub(crate) fn source_page_purges(
     failure.map_or(Ok(out), Err)
 }
 
+/// Every page tombstone that names a request, over all sources, in key order: `{ request, source_id, slug,
+/// content_hash, at }` with `at` as `purged_at::text` (`purgeLinesFromDatabase`).
+pub(crate) fn named_tombstones(read: &dyn KvRead) -> Result<Vec<serde_json::Value>> {
+    let mut rows = Vec::new();
+    let mut failure = None;
+    let prefix = [keys::FACT, ROW];
+    scan_prefix(read, &prefix, false, &mut |k, v| {
+        let parts: Vec<&[u8]> = k[prefix.len()..].split(|b| *b == 0).collect();
+        let [source_id, content_hash, ..] = parts.as_slice() else {
+            return true;
+        };
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        match serde_json::from_slice::<PagePurgeRecord>(v) {
+            Ok(PagePurgeRecord {
+                slug,
+                request_id: Some(request),
+                purged_at_us,
+            }) => rows.push(serde_json::json!({
+                "request": request,
+                "source_id": text(source_id),
+                "slug": slug,
+                "content_hash": text(content_hash),
+                "at": crate::cli_reads::pg_text::timestamptz_text(purged_at_us),
+            })),
+            Ok(_) => {}
+            Err(e) => failure = Some(StoreError::from(e)),
+        }
+        failure.is_none()
+    })?;
+    failure.map_or(Ok(rows), Err)
+}
+
 /// Deletes the rows of a source (`page_purges.source_id ... ON DELETE CASCADE`).
 pub(crate) fn remove_source_page_purges(
     tx: &mut dyn crate::kv::KvWrite,

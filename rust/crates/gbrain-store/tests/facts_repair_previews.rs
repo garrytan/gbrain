@@ -470,7 +470,7 @@ fn held_home_rows_are_the_named_rows_of_holding_pages() {
     );
     let rows = store
         .list_held_home_rows(&args::<HeldHomeArgs>(
-            json!({ "sourceId": "default", "days": 30 }),
+            json!({ "sourceId": "default", "days": "30" }),
         ))
         .unwrap();
     assert_eq!(rows.len(), 1);
@@ -480,6 +480,49 @@ fn held_home_rows_are_the_named_rows_of_holding_pages() {
     assert_eq!(rows[0]["held_since"].as_str().unwrap().len(), 20);
     // `created_at` is the store's clock, so a fresh row is not yet older than 30 days.
     assert_eq!(rows[0]["old"], false);
+}
+
+#[test]
+fn held_home_days_are_cast_as_the_sql_casts_them_once_a_row_is_produced() {
+    let dir = TempDir::new("facts-repair-home-held-days");
+    let store = open(&dir);
+    put(&store, "memory/unattributed");
+    put(&store, "people/alive");
+    let held = |source: &str, days: &str| {
+        store.list_held_home_rows(&args::<HeldHomeArgs>(
+            json!({ "sourceId": source, "days": days }),
+        ))
+    };
+    // No held row yet: the SQL never evaluates the per-row cast, so no text fails.
+    for days in ["NaN", "2147483648", "2147483647", "-2147483648"] {
+        assert_eq!(
+            held("default", days).unwrap(),
+            Vec::<serde_json::Value>::new(),
+            "{days}"
+        );
+    }
+    fact(
+        &store,
+        "held",
+        json!({ "entity_slug": "people/alive", "row_num": 1, "source_markdown_slug": "memory/unattributed" }),
+    );
+    let old = |days: &str| held("default", days).unwrap()[0]["old"].clone();
+    assert_eq!(old("0"), true); // created before the read
+    assert_eq!(old("0.5"), false); // not yet half a day old
+    assert_eq!(old("-0.5"), true); // the cutoff is half a day ahead
+    assert_eq!(old("2000000"), false);
+    let code = |days: &str| held("default", days).unwrap_err().code;
+    assert_eq!(code("NaN"), "invalid_datetime_format");
+    assert_eq!(code("1e+21"), "invalid_datetime_format");
+    assert_eq!(code("2147483648"), "interval_field_overflow");
+    assert_eq!(code("2147483647"), "timestamp_out_of_range");
+    assert_eq!(code("2500000"), "timestamp_out_of_range");
+    assert_eq!(code("-2147483648"), "interval_out_of_range");
+    // Another source still has no held row.
+    assert_eq!(
+        held("other", "NaN").unwrap(),
+        Vec::<serde_json::Value>::new()
+    );
 }
 
 #[test]
