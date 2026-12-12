@@ -65,11 +65,19 @@ const LONE_SURROGATES: Array<[string, string]> = [
 
 const EDGE_TEXTS: Array<[string, string]> = [...PAGE_TEXTS, ...LONE_SURROGATES];
 
+/** A database error's SQLSTATE: five characters of digits and capitals (`23514`), which only a SQL driver or the Rust store's SQL-shaped error carries. */
+const isSqlState = (code: unknown): code is string => typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code);
+
 /**
  * The value, or the refusal as one comparable record: the error's class name, its `code` (the typed contract code, when
  * it has one) and its message. An engine that refuses odd input must refuse it with the same class, code and message on
  * every arm. A thrown value that is not an Error, or a store failure reported as `internal_error`, is a defect and is
  * rethrown, so it cannot pass as an agreed refusal.
+ *
+ * One spelling is set aside: an error that carries a SQLSTATE comes from a SQL driver, and each driver names its own
+ * class (PGLite `C`, postgres.js `PostgresError`) and spells the constraint and table fields its own way (`constraint`
+ * and `table`, or `constraint_name` and `table_name`). Such an error is recorded as `SqlError` with its SQLSTATE, its
+ * constraint and its table, so the Rust store has to raise the same SQLSTATE, constraint and table, not a class name.
  */
 async function settle<T>(run: () => Promise<T>): Promise<T | string> {
   try {
@@ -78,6 +86,10 @@ async function settle<T>(run: () => Promise<T>): Promise<T | string> {
     if (!(e instanceof Error)) throw e;
     const code = (e as { code?: unknown }).code;
     if (code === 'internal_error') throw e;
+    if (isSqlState(code)) {
+      const err = e as { constraint?: string; constraint_name?: string; table?: string; table_name?: string };
+      return `refused: SqlError sqlstate=${code} constraint=${err.constraint ?? err.constraint_name} table=${err.table ?? err.table_name}: ${e.message}`;
+    }
     return `refused: ${e.constructor.name} code=${String(code)}: ${e.message}`;
   }
 }
@@ -384,6 +396,22 @@ describe('engine parity: edge inputs', () => {
       // In the order the engine lists them (newest first, then id): the contract is an order, so it is not sorted here.
       const rows = await engine.listFactsByEntity('default', 'people/edge-fact', { activeOnly: false });
       return { inserted, rows: rows.map((r) => ({ fact: units(r.fact), confidence: Object.is(r.confidence, -0) ? '-0' : String(r.confidence) })) };
+    },
+  );
+
+  // The NaN confidence of a fact is a CHECK violation on the SQL engines (confidence is a REAL between 0 and 1); the Rust
+  // engine must raise the same error: the SQLSTATE 23514, the constraint and table it names, and the very message.
+  parityTest(
+    'a fact with a NaN confidence is refused with the same database error on every arm',
+    { methods: ['putPage', 'insertFact', 'listFactsByEntity'] },
+    async (engine) => {
+      await engine.putPage('people/edge-nan', page('Nan Person', { type: 'person' }));
+      const refused = await settle(() => engine.insertFact({ fact: 'confidence NaN', source: 'parity', entity_slug: 'people/edge-nan', confidence: NaN }, { source_id: 'default' }));
+      const rows = await engine.listFactsByEntity('default', 'people/edge-nan', { activeOnly: false });
+      return {
+        refused,
+        stored: rows.length,
+      };
     },
   );
 
