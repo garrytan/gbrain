@@ -175,11 +175,11 @@ scanTextColumns	lifecycle	yes	18	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	435	yes	yes	yes	serves
+getPage	pages	yes	436	yes	yes	yes	serves
 readPageSnapshot	pages	yes	178	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	24	no	yes	yes	serves
-putPage	pages	yes	1941	yes	yes	yes	serves
+putPage	pages	yes	1942	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -2465,9 +2465,9 @@ forgetWakeMember	jobs_wake	yes	1	no	yes	yes	serves
 forgetWakeCredential	jobs_wake	yes	4	no	yes	yes	serves
 claimWakeForgets	jobs_wake	yes	6	no	yes	yes	serves
 settleWakeForget	jobs_wake	yes	2	no	yes	yes	serves
-getLatestCalibrationProfile	calibration_profiles	yes	3	no	yes	yes	serves
-isCalibrationProfileUnchanged	calibration_profiles	yes	1	no	yes	yes	serves
-insertCalibrationProfile	calibration_profiles	yes	7	no	yes	yes	serves
+getLatestCalibrationProfile	calibration_profiles	yes	4	no	yes	yes	serves
+isCalibrationProfileUnchanged	calibration_profiles	yes	2	no	yes	yes	serves
+insertCalibrationProfile	calibration_profiles	yes	8	no	yes	yes	serves
 readVoiceGateHealth	calibration_profiles	yes	1	no	yes	yes	serves
 purgeCalibrationProfilesByWave	calibration_profiles	yes	2	no	yes	yes	serves
 insertDecideProposal	decide_proposals	yes	18	no	yes	yes	serves

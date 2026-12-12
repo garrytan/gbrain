@@ -37,7 +37,7 @@ test/engine-parity/bench-save-repro.test.ts	3	0
 test/engine-parity/bound-write.test.ts	3	0
 test/engine-parity/brief-reads.test.ts	6	0
 test/engine-parity/budget-ledger-writes.test.ts	2	0
-test/engine-parity/calibration-profiles.test.ts	5	0
+test/engine-parity/calibration-profiles.test.ts	6	0
 test/engine-parity/caller-typed-reads.test.ts	8	0
 test/engine-parity/captured-record-fact-reads.test.ts	16	0
 test/engine-parity/checkpoint-validation.test.ts	5	0
@@ -396,7 +396,7 @@ test/engine-parity/page-visibility.test.ts	10	0
 test/engine-parity/page-window-chunk-reads.test.ts	2	0
 test/engine-parity/page-withdrawal-overlay.test.ts	6	0
 test/engine-parity/page-write-readers.test.ts	5	1
-test/engine-parity/pages.test.ts	48	0
+test/engine-parity/pages.test.ts	49	0
 test/engine-parity/persistence-binding-reads.test.ts	3	0
 test/engine-parity/persistence-declaration.test.ts	13	0
 test/engine-parity/persistence.test.ts	72	0
@@ -638,13 +638,13 @@ test/engine-parity/tie-purge-files-links-facts.test.ts	4	1
 test/engine-parity/timeline-add.test.ts	6	0
 test/engine-parity/timeline-held-rows.test.ts	2	0
 test/engine-parity/timeline-reads.test.ts	4	0
-test/engine-parity/timeline.test.ts	42	0
+test/engine-parity/timeline.test.ts	43	0
 test/engine-parity/title-fuzzy-like-bound.test.ts	1	0
 test/engine-parity/title-fuzzy-unicode.test.ts	1	0
 test/engine-parity/topology-named-stop.test.ts	2	0
-test/engine-parity/transaction-failed-setting.test.ts	3	0
+test/engine-parity/transaction-failed-setting.test.ts	4	0
 test/engine-parity/transaction-page-lock-scope.test.ts	3	0
-test/engine-parity/transaction-settings-order.test.ts	9	0
+test/engine-parity/transaction-settings-order.test.ts	11	0
 test/engine-parity/transaction-settings.test.ts	12	0
 test/engine-parity/transfer-git-durability.test.ts	4	0
 test/engine-parity/traversal-cache.test.ts	7	0
