@@ -35,6 +35,7 @@ import { countConversationPipelinePages, countLegacyUnknownBySource } from '../s
 import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
 import { readPurgeSourceLocalPath, listGitEffectsCarryingReason } from '../src/core/engine-sql/facts-purge.ts';
 import { chunk, installChunks } from './engine-parity/chunk-fixtures.ts';
+import { createSource } from './engine-parity/harness.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
 
 const productRequested = process.env.RUN_PART5_LEGACY_PRODUCT_TESTS === '1';
@@ -157,10 +158,11 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
     expect(await expandAnchors(rust.engine, [], { nearSymbol: 'example.symbol' })).toEqual(await expandAnchors(sql, [], { nearSymbol: 'example.symbol' }));
   });
 
-  test('open-twin scan names its Rust loss before its access reads', async () => {
+  test('open-twin scan retains SQL result and the Rust engine serves it the same, through the typed members only', async () => {
     expect(await openTwins(sql, [{ source_id: 'default', slug: 'missing' }], [], () => '')).toEqual({ count: 0, twins: [], commands: [] });
     expect(await openTwins(postgres, [{ source_id: 'default', slug: 'missing' }], [], () => '')).toEqual({ count: 0, twins: [], commands: [] });
-    expectRawSqlMember(await refusalOf(() => openTwins(rust.engine, [{ source_id: 'default', slug: 'missing' }], [], () => '')), 'listOpenTwinRows');
+    // Not a refusal of any kind: reading the members through executeRaw would refuse naming executeRaw, a raw stub leak.
+    expect(await openTwins(rust.engine, [{ source_id: 'default', slug: 'missing' }], [], () => '')).toEqual(await openTwins(sql, [{ source_id: 'default', slug: 'missing' }], [], () => ''));
   });
 
   test('moved-page fallback queries retain SQL values and name separate Rust losses', async () => {
@@ -362,5 +364,21 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
     expectRawSqlMember(await refusalOf(() => countLegacyUnknownBySource(rust.engine, null)), 'countLegacyUnknownBySource');
     expectRawSqlMember(await refusalOf(() => readPurgeSourceLocalPath(rust.engine, 'default')), 'readPurgeSourceLocalPath');
     expectRawSqlMember(await refusalOf(() => listGitEffectsCarryingReason(rust.engine, 'default', 'x', 'x', 'x')), 'listGitEffectsCarryingReason');
+  });
+
+  test('open-twin scan with an enabled member outside the change and a twin in another source gives the same answer on PGLite, Postgres and Rust', async () => {
+    const outcomes: Array<{ name: string; found: unknown }> = [];
+    for (const [name, engine] of [['pglite', sql], ['postgres', postgres], ['rust', rust.engine]] as const) {
+      await createSource(engine, name, 'part5-twin-src');
+      await engine.insertAccessMember({ id: 'part5-twin-reader', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+      const note = { type: 'note' as const, title: 'Twin', compiled_truth: 'twin body', timeline: '', frontmatter: {} };
+      await engine.putPage('part5/twin', note);
+      await engine.putPage('part5/twin', note, { sourceId: 'part5-twin-src' });
+      outcomes.push({ name, found: await openTwins(engine, [{ source_id: 'default', slug: 'part5/twin' }], [], (source, slugs) => `cover ${source} ${slugs.join(',')}`) });
+    }
+    expect(outcomes[0]!.found).toEqual({
+      count: 1, twins: [{ source_id: 'part5-twin-src', slug: 'part5/twin', twin_of: 'default:part5/twin' }], commands: ['cover part5-twin-src part5/twin'],
+    });
+    for (const outcome of outcomes.slice(1)) expect(outcome.found, outcome.name).toEqual(outcomes[0]!.found);
   });
 });
