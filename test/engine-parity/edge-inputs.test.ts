@@ -23,7 +23,8 @@ import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { Link, PageInput } from '../../src/core/types.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../../src/core/page-size-policy.ts';
-import { parityArms, pick, type ParityBackend } from './harness.ts';
+import { parityArms, pick, rustArmTally, type ParityBackend } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 
@@ -496,4 +497,14 @@ describe('engine parity: edge inputs', () => {
       },
     );
   }
+});
+
+// Every case above must be COMPARED on the Rust arm. A case that ends on a typed refusal, or on an expected divergence,
+// is not a comparison, so a refusal that replaced one (for example a member that started declining an input) would
+// otherwise leave the file green with fewer checks. The count is the number of cases in this file.
+test('the Rust arm compares every edge-input case, refusing and diverging on none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/edge-inputs.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
+    .toEqual({ compared: 82, refused: 0, diverged: 0 });
 });
