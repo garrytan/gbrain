@@ -5,7 +5,7 @@
  *
  * Dual-backend: runs on PGLite always, and Postgres when DATABASE_URL is set.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -24,7 +24,8 @@ import {
   parseContentWarning,
 } from '../src/core/persistence/content-warning.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
-import { requirePostgresTestDatabase, testBackends, type TestBackend } from './helpers/test-backends.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { emptyHome, withEnv } from './helpers/with-env.ts';
 
 function proseBytes(targetBytes: number, marker = 'alpha-marker'): string {
@@ -39,29 +40,6 @@ function markupHeavyBytes(targetBytes: number): string {
 
 function mdPage(title: string, body: string, type = 'note'): string {
   return `---\ntitle: ${title}\ntype: ${type}\n---\n\n# ${title}\n\n${body}`;
-}
-
-async function openBackend(backend: TestBackend): Promise<{ engine: BrainEngine; cleanup: () => Promise<void> }> {
-  if (backend === 'postgres') {
-    const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
-    return {
-      engine: pg.engine,
-      cleanup: async () => {
-        await disposePersistenceConsumer(pg.engine);
-        await pg.close();
-      },
-    };
-  }
-  const engine = new PGLiteEngine();
-  await engine.connect({});
-  await engine.initSchema();
-  return {
-    engine,
-    cleanup: async () => {
-      await disposePersistenceConsumer(engine);
-      await engine.disconnect();
-    },
-  };
 }
 
 function parseMcp(res: Awaited<ReturnType<typeof dispatchToolCall>>) {
@@ -158,16 +136,45 @@ describe('GST-6467 Part A: content-warning unit contract', () => {
 
 for (const backend of testBackends()) {
   describe(`[${backend}] GST-6467 Part A: MCP write-receipt content warnings`, () => {
+    let engine: BrainEngine;
+    let pglite: PGLiteEngine | null = null;
+    let close: () => Promise<void>;
+
+    beforeAll(async () => {
+      if (backend === 'postgres') {
+        const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
+        engine = pg.engine;
+        close = pg.close;
+      } else {
+        pglite = new PGLiteEngine();
+        await pglite.connect({});
+        await pglite.initSchema();
+        engine = pglite;
+        close = () => pglite!.disconnect();
+      }
+    }, 120_000);
+
+    afterAll(async () => {
+      await disposePersistenceConsumer(engine);
+      await close();
+    });
+
+    beforeEach(async () => {
+      await disposePersistenceConsumer(engine);
+      if (pglite) await resetPgliteState(pglite);
+      else {
+        await engine.setConfig('content_sanity.disabled', 'false');
+        await engine.executeRaw("DELETE FROM config WHERE key IN ('content_sanity.bytes_block', 'content_sanity.bytes_warn', 'pages.segmented_storage')");
+      }
+      __resetProcessNoticeLedgerForTests();
+    });
+
     test('put_page surfaces oversize_warn, markup_heavy, oversized, suppresses on clean/disabled/quarantined/noop, and persists across replay & get_write_request', async () => {
       const home = emptyHome();
       try {
-      await withEnv({ GBRAIN_HOME: home, GBRAIN_NO_SANITY: undefined }, async () => {
-        __resetProcessNoticeLedgerForTests();
-        const { engine, cleanup } = await openBackend(backend);
-        try {
+        await withEnv({ GBRAIN_HOME: home, GBRAIN_NO_SANITY: undefined }, async () => {
           const mcpOpts = { remote: true as const, sourceId: 'default', transport: 'stdio' as const };
 
-          // 1. Clean page: no content_warning, no page_content_warning notice.
           const clean = parseMcp(await dispatchToolCall(engine, 'put_page', {
             request_id: randomUUID(),
             slug: 'notes/clean-example',
@@ -177,7 +184,6 @@ for (const backend of testBackends()) {
           expect(clean.body.content_warning).toBeUndefined();
           expect(clean.notices.some(n => n.code === 'page_content_warning')).toBe(false);
 
-          // 2. oversize_warn (> 50 KB prose): structured warning + per-call info notice, text-free.
           const uniqueBodyMarker = 'UNIQUE_SENTINEL_DO_NOT_LEAK_9481';
           const warnReqId = randomUUID();
           const warnContent = mdPage('Oversize Warn Example', proseBytes(56_000, uniqueBodyMarker));
@@ -199,7 +205,6 @@ for (const backend of testBackends()) {
           expect(JSON.stringify(warnRes.body.content_warning)).not.toContain(uniqueBodyMarker);
           expect(warnRes.notices.map(n => n.why).join('\n')).not.toContain(uniqueBodyMarker);
 
-          // 2b. Idempotent replay & get_write_request keep persisted content_warning without stored prose.
           const replay = parseMcp(await dispatchToolCall(engine, 'put_page', {
             request_id: warnReqId,
             slug: 'notes/oversize-warn-example',
@@ -214,7 +219,6 @@ for (const backend of testBackends()) {
           expect(polled.isError).toBe(false);
           expect(polled.body.outcome?.content_warning ?? polled.body.content_warning).toEqual(warnRes.body.content_warning);
 
-          // 2c. Exact no-op rewrite of the oversize_warn page omits content_warning and notice.
           const noopRes = parseMcp(await dispatchToolCall(engine, 'put_page', {
             request_id: randomUUID(),
             slug: 'notes/oversize-warn-example',
@@ -226,7 +230,6 @@ for (const backend of testBackends()) {
           expect(noopRes.body.content_warning).toBeUndefined();
           expect(noopRes.notices.some(n => n.code === 'page_content_warning')).toBe(false);
 
-          // 3. markup_heavy (> 50 KB HTML boilerplate): markup_heavy warning + notice even when write gate also flags instruction_like.
           const markupRes = parseMcp(await dispatchToolCall(engine, 'put_page', {
             request_id: randomUUID(),
             slug: 'notes/markup-heavy-example',
@@ -242,7 +245,6 @@ for (const backend of testBackends()) {
           expect(markupRes.body.content_warning.markup_ratio).toBeGreaterThan(0.85);
           expect(markupRes.notices.some(n => n.code === 'page_content_warning')).toBe(true);
 
-          // 4. oversized (> configured content_sanity.bytes_block): embedding_skipped + notice (3rd write in session still emits notice!).
           await engine.setConfig('content_sanity.bytes_block', '60000');
           const overRes = parseMcp(await dispatchToolCall(engine, 'put_page', {
             request_id: randomUUID(),
@@ -259,7 +261,6 @@ for (const backend of testBackends()) {
           });
           expect(overRes.notices.some(n => n.code === 'page_content_warning')).toBe(true);
 
-          // 5. Quarantined junk page: page_quarantined fires, content_warning is suppressed.
           const junkRes = parseMcp(await dispatchToolCall(engine, 'put_page', {
             request_id: randomUUID(),
             slug: 'notes/quarantined-junk-example',
@@ -271,7 +272,6 @@ for (const backend of testBackends()) {
           expect(junkRes.notices.some(n => n.code === 'page_quarantined')).toBe(true);
           expect(junkRes.notices.some(n => n.code === 'page_content_warning')).toBe(false);
 
-          // 5b. Muting page_content_warning suppresses the notice while keeping structured content_warning in the receipt.
           const mutedRes = parseMcp(await dispatchToolCall(engine, 'mute_notice', { code: 'page_content_warning' }, mcpOpts));
           expect(mutedRes.isError).toBe(false);
           const afterMute = parseMcp(await dispatchToolCall(engine, 'put_page', {
@@ -283,7 +283,6 @@ for (const backend of testBackends()) {
           expect(afterMute.body.content_warning?.reason).toBe('oversize_warn');
           expect(afterMute.notices.some(n => n.code === 'page_content_warning')).toBe(false);
 
-          // 6. Sanity disabled: content_warning suppressed.
           await engine.setConfig('content_sanity.disabled', 'true');
           const disabledRes = parseMcp(await dispatchToolCall(engine, 'put_page', {
             request_id: randomUUID(),
@@ -293,10 +292,7 @@ for (const backend of testBackends()) {
           expect(disabledRes.isError).toBe(false);
           expect(disabledRes.body.content_warning).toBeUndefined();
           expect(disabledRes.notices.some(n => n.code === 'page_content_warning')).toBe(false);
-        } finally {
-          await cleanup();
-        }
-      });
+        });
       } finally {
         rmSync(home, { recursive: true, force: true });
       }
@@ -305,13 +301,9 @@ for (const backend of testBackends()) {
     test('append_page, edit_page, put_pages, and segmented append_page surface content_warning over MCP', async () => {
       const home = emptyHome();
       try {
-      await withEnv({ GBRAIN_HOME: home, GBRAIN_NO_SANITY: undefined }, async () => {
-        __resetProcessNoticeLedgerForTests();
-        const { engine, cleanup } = await openBackend(backend);
-        try {
+        await withEnv({ GBRAIN_HOME: home, GBRAIN_NO_SANITY: undefined }, async () => {
           const mcpOpts = { remote: true as const, sourceId: 'default', transport: 'stdio' as const };
 
-          // 1. Inline append_page crossing 50 KB warn threshold.
           const base = parseMcp(await dispatchToolCall(engine, 'put_page', {
             request_id: randomUUID(),
             slug: 'notes/append-bloat-example',
@@ -335,7 +327,6 @@ for (const backend of testBackends()) {
           });
           expect(appended.notices.some(n => n.code === 'page_content_warning')).toBe(true);
 
-          // 2. Inline edit_page crossing 50 KB warn threshold.
           const editBase = parseMcp(await dispatchToolCall(engine, 'put_page', {
             request_id: randomUUID(),
             slug: 'notes/edit-bloat-example',
@@ -359,7 +350,6 @@ for (const backend of testBackends()) {
           });
           expect(edited.notices.some(n => n.code === 'page_content_warning')).toBe(true);
 
-          // 3. put_pages batch surfaces per-page content_warning and ONE aggregated notice.
           const batch = parseMcp(await dispatchToolCall(engine, 'put_pages', {
             request_id: randomUUID(),
             pages: [
@@ -377,7 +367,6 @@ for (const backend of testBackends()) {
           expect(batchNotices).toHaveLength(1);
           expect(batchNotices[0]!.why).toContain('2 pages');
 
-          // 4. Segmented append_page (O(1) size warning on segmented body > 1 MiB inline ceiling).
           await engine.setConfig('pages.segmented_storage', 'on');
           const segInit = parseMcp(await dispatchToolCall(engine, 'put_page', {
             request_id: randomUUID(),
@@ -405,10 +394,7 @@ for (const backend of testBackends()) {
           });
           expect(segAppend.body.content_warning.bytes).toBeGreaterThan(1_048_576);
           expect(segAppend.notices.some(n => n.code === 'page_content_warning')).toBe(true);
-        } finally {
-          await cleanup();
-        }
-      });
+        });
       } finally {
         rmSync(home, { recursive: true, force: true });
       }
