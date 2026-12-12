@@ -21,7 +21,7 @@ import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-firs
 import { convertedLocalConfig, keptEngineConfig, reportKeptRustBrain, requestsEmbeddingUpgrade } from './init-existing-engine.ts';
 import { printKeylessContinueNotice, printNoEmbeddingProviderHint, type KeylessEngine } from './init-keyless-notice.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
-import { RUST_ENGINE_FLAG } from './init-engine-flag.ts';
+import { RUST_ENGINE_FLAG, refuseRustInitCombination } from './init-engine-flag.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import { promptLineStderr } from '../core/interaction.ts';
@@ -87,8 +87,7 @@ async function runInitBranches(args: string[]) {
   const schemaPack = schemaPackIdx !== -1 && args[schemaPackIdx + 1]
     ? args[schemaPackIdx + 1]
     : (fileState.kind === 'present' ? fileState.config.schema_pack : undefined) ?? 'gbrain-base-v2';
-  if (isRust && (isPGLite || isSupabase || isMcpOnly || isMigrateOnly || manualUrl || args.includes('--prefer-postgres'))) failInitFlag(`${RUST_ENGINE_FLAG} cannot be combined with another engine or init mode.`, jsonOutput);
-  if (isRust && (contentRootIndex !== -1 || args.includes('--git') || args.includes('--no-git'))) failInitFlag(`${RUST_ENGINE_FLAG} does not support managed content options.`, jsonOutput);
+  if (isRust) refuseRustInitCombination(message => failInitFlag(message, jsonOutput), { otherMode: isPGLite || isSupabase || isMcpOnly || isMigrateOnly || !!manualUrl || args.includes('--prefer-postgres'), contentRoot: contentRootIndex !== -1 || args.includes('--git') });
   if (isRust && fileState.kind === 'present' && !isForce) {
     if (fileState.config.engine === 'rust') return reportKeptRustBrain(fileState.config, jsonOutput, args);
     failInitFlag(`${RUST_ENGINE_FLAG} requires a fresh brain or --force.`, jsonOutput);
@@ -146,7 +145,7 @@ async function runInitBranches(args: string[]) {
     nonInteractive: isNonInteractive,
     ...(isRust ? { engine: 'rust' as const } : {}),
   });
-  if (isRust) return (await import('./init-rust.ts')).initRust({ jsonOutput, customPath, aiOpts, apiKey, schemaPack, skipEmbedCheck, searchMode: searchModeChoice, surface: registrationSurface, embeddingRequested: requestsEmbeddingUpgrade(args) });
+  if (isRust) return (await import('./init-rust.ts')).initRust({ jsonOutput, customPath, aiOpts, apiKey, schemaPack, skipEmbedCheck, searchMode: searchModeChoice, surface: registrationSurface, embeddingRequested: requestsEmbeddingUpgrade(args), content });
   // db-availability loop (5a): Postgres-first ladder for agent-harness
   // installs. Explicit opt-in flag — the zero-config `gbrain init` default
   // stays PGLite (owner decision; the preference lives in the plugin lane).
@@ -612,7 +611,7 @@ export async function findEnvKeyTypos(
   return out;
 }
 
-async function writeNewInstallRerankerDefault(
+export async function writeNewInstallRerankerDefault(
   engine: { getConfig(key: string): Promise<string | null>; setConfig(key: string, value: string): Promise<void> },
   resolvedModel: string | undefined,
 ): Promise<void> {

@@ -14,9 +14,15 @@ import { writeCliNotices } from '../core/interop-notices.ts';
 import type { SearchMode } from '../core/search/mode.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import { convertedLocalConfig, refuseExistingRustStore, refuseRustEmbeddingUpgrade } from './init-existing-engine.ts';
-import { INIT_EMBEDDING_HINT, type ResolvedAIOptions } from './init.ts';
+import { INIT_EMBEDDING_HINT, writeNewInstallRerankerDefault, type ResolvedAIOptions } from './init.ts';
+import { isNewContentDatabase, setupSharedBrainContent, type SharedContentOptions } from '../core/shared-skills/setup.ts';
+import { resolveSourceId } from '../core/source-resolver.ts';
 
-/** Explicit opt-in creates a local store only: managed content requires its own Rust capability. */
+/**
+ * Explicit opt-in: the database-only init on the Rust engine, set up as `gbrain init --pglite --db-only` sets up PGLite
+ * (config defaults, fresh-install stamps and a db_only content receipt). Managed content requires its own Rust capability.
+ * Carried from baac7e4c07 (removed by 36218a1bef) onto this module.
+ */
 export async function initRust(opts: {
   jsonOutput: boolean; customPath: string | null; aiOpts: ResolvedAIOptions;
   apiKey: string | null; schemaPack: string; skipEmbedCheck: boolean;
@@ -24,6 +30,8 @@ export async function initRust(opts: {
   searchMode?: SearchModeChoice; surface?: McpSurface;
   /** The command line named an embedding model or width (an in-place upgrade of an existing store is refused). */
   embeddingRequested?: boolean;
+  /** init's parsed content options; --rust always sets up a database-only brain. */
+  content?: SharedContentOptions;
   /** Test seam: the engine constructor (default createEngine). */
   engineFactory?: typeof createEngine;
 }) {
@@ -58,15 +66,26 @@ export async function initRust(opts: {
   const engine = await (opts.engineFactory ?? createEngine)(config);
   try {
     await engine.connect(config);
+    const freshContentDatabase = await isNewContentDatabase(engine);
     await engine.initSchema();
+    await writeNewInstallRerankerDefault(engine, identity.embedding_model);
     if (identity.embedding_model && identity.embedding_dimensions) await recordInitEmbedding(engine, identity.embedding_model, identity.embedding_dimensions);
+    // The new-install defaults the PGLite and Postgres paths write (existing config wins on re-init).
+    config.mcp = { ...(freshContentDatabase && !existingFile?.engine ? { publish_skills: true } : {}), ...(config.mcp ?? {}) };
+    config.self_upgrade = { mode: 'notify', mode_prompted: true, ...(freshContentDatabase && !existingFile?.engine ? { channel: 'stable' as const } : {}), ...(config.self_upgrade ?? {}) };
+    config.protocol_installed_at = config.protocol_installed_at ?? new Date().toISOString();
     preserveConversionConfig(false);
     saveConfig(config);
+    if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
+    if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
+    const content = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } },
+      { ...opts.content, root: undefined, git: 'none', dbOnly: true, fresh: freshContentDatabase });
+    if (!opts.jsonOutput) console.error(`[init] Content: ${content.root ?? content.repository_kind} (${content.repository_kind}; ${content.status}). ${content.pending_actions.join(' ')}`);
     // Same first-run tail as the PGLite path: the search-mode choice (persisted after the config exists), then one success stream.
     let searchMode: { mode: SearchMode; reason: string } | undefined;
     await runModePicker(engine, { jsonOutput: opts.jsonOutput, ...opts.searchMode, onDecision: d => { searchMode = d; } });
     const pages = (await engine.getStats()).page_count;
-    if (opts.jsonOutput) setInitJsonResult({ status: 'success', engine: 'rust', path: database_path, pages, embedding_check, ...firstRunJson(await firstRunBundle(engine, searchMode, opts.surface)) });
+    if (opts.jsonOutput) setInitJsonResult({ status: 'success', engine: 'rust', path: database_path, pages, embedding_check, content, ...firstRunJson(await firstRunBundle(engine, searchMode, opts.surface)) });
     else {
       console.log(`Rust brain ready at ${database_path}. Managed storage is not enabled.`);
       writeCliNotices(await firstRunBundle(engine, searchMode, opts.surface));
