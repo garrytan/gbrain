@@ -177,6 +177,7 @@ export function planRaceHunt(root: string, opts: { day: number; extra?: string[]
   const per = (f: { perIterationMs: number }) => f.perIterationMs + 3000;
   const onePass = stress.reduce((s, f) => s + per(f), 0);
   let depth = new Map(stress.map(f => [f.file, DEFAULT_ITERATIONS]));
+  let floorShards: Shard[] | undefined;
   const unrun: string[] = [];
   if (onePass * DEFAULT_ITERATIONS > capacity) {
     const floor = Math.floor(capacity / Math.max(1, onePass));
@@ -191,20 +192,42 @@ export function planRaceHunt(root: string, opts: { day: number; extra?: string[]
         if (add > 0) { depth.set(f.file, depth.get(f.file)! + add); spare -= add * per(f); }
       }
     } else {
-      depth = new Map();
-      const floor: typeof stress = [];
       const listed = new Set(list.files);
-      for (const f of [...stress].sort((a, b) => Number(!listed.has(a.file)) - Number(!listed.has(b.file)))) {
-        if (planShards([...floor, f], RACE_MIN_ITERATIONS, RACE_SHARD_BUDGET_MS).length <= RACE_FLOOR_MAX_SHARDS) { floor.push(f); depth.set(f.file, RACE_MIN_ITERATIONS); } else unrun.push(f.file);
+      const ordered = [...stress].sort((a, b) => Number(!listed.has(a.file)) - Number(!listed.has(b.file)));
+      const pack = (items: typeof stress) => planShards(items, RACE_MIN_ITERATIONS, RACE_SHARD_BUDGET_MS);
+      let candidates = ordered;
+      floorShards = pack(ordered);
+      if (floorShards.length > RACE_FLOOR_MAX_SHARDS) {
+        const split = ordered.map(f => (f.setupMs ? f : { ...f, maxIterations: 1 }));
+        const splitShards = pack(split);
+        if (splitShards.length < floorShards.length) {
+          candidates = split;
+          floorShards = splitShards;
+        }
       }
+      if (floorShards.length > RACE_FLOOR_MAX_SHARDS) {
+        let fit = 0, overflow = candidates.length;
+        while (fit + 1 < overflow) {
+          const mid = Math.floor((fit + overflow) / 2);
+          if (pack(candidates.slice(0, mid)).length <= RACE_FLOOR_MAX_SHARDS) fit = mid;
+          else overflow = mid;
+        }
+        const admitted = candidates.slice(0, fit);
+        for (const f of candidates.slice(fit)) {
+          if (pack([...admitted, f]).length <= RACE_FLOOR_MAX_SHARDS) admitted.push(f);
+          else unrun.push(f.file);
+        }
+        candidates = admitted;
+        floorShards = pack(admitted);
+      }
+      depth = new Map(candidates.map(f => [f.file, RACE_MIN_ITERATIONS]));
     }
   }
   const scheduled = stress.filter(f => depth.has(f.file));
-  const shards: Shard[] = [];
-  for (const iterations of [...new Set(depth.values())]) {
+  const shards = floorShards ?? [...new Set(depth.values())].flatMap(iterations => {
     const group = scheduled.filter(f => depth.get(f.file) === iterations);
-    shards.push(...planShards(group, iterations, RACE_SHARD_BUDGET_MS));
-  }
+    return planShards(group, iterations, RACE_SHARD_BUDGET_MS);
+  });
   shards.forEach((s, i) => { s.index = i + 1; });
   return {
     ...emptyPlan('race-hunt', `${scheduled.length} Postgres-arm file(s), ${shards.length} shard(s)`),

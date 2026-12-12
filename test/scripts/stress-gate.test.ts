@@ -222,11 +222,13 @@ describe('race hunt plan', () => {
     expect(plan.files.length).toBe(1250);
     expect(plan.files.every(f => f.iterations === RACE_MIN_ITERATIONS)).toBe(true);
     expect(plan.shards.length).toBeLessThanOrEqual(RACE_FLOOR_MAX_SHARDS);
-    const maxRawMs = Math.max(...plan.shards.map(s => s.items.reduce((a, it) => a + (it.estimateMs - it.count * 3_000), 0)));
-    // gstack-timing-ok: projected Dec 11 slow-DC (1.41x) and worst observed (1.90x) durations from planned weights, not elapsed time
-    expect(maxRawMs * 1.41 + 2 * 60_000).toBeLessThan(65 * 60_000);
-    // gstack-timing-ok: projected worst observed slow-DC (1.90x) duration from planned weights, not elapsed time
-    expect(maxRawMs * 1.9 + 2 * 60_000).toBeLessThan(65 * 60_000);
+    const shardOverhead = (s: Plan['shards'][number]) => s.items.reduce((a, it) => a + it.count, 0);
+    const maxAt141x = Math.max(...plan.shards.map(s => (s.estimateMs - shardOverhead(s) * 3_000) * 1.41 + shardOverhead(s) * 3_000 + 2 * 60_000));
+    const maxAt190x = Math.max(...plan.shards.map(s => (s.estimateMs - shardOverhead(s) * 3_000) * 1.9 + shardOverhead(s) * 250 + 2 * 60_000));
+    // gstack-timing-ok: projected Dec 11 slow-DC (1.41x) with full 3s/iter planner overhead + 2m setup from planned weights, not elapsed time
+    expect(maxAt141x).toBeLessThan(65 * 60_000);
+    // gstack-timing-ok: projected worst observed slow-DC (1.90x) with 250ms/iter runner overhead + 2m setup from planned weights, not elapsed time
+    expect(maxAt190x).toBeLessThan(65 * 60_000);
     // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
     expect(plan.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
     // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
@@ -243,6 +245,22 @@ describe('race hunt plan', () => {
     expect(plan.files.length).toBe(1250);
     expect(plan.files.every(f => f.iterations === RACE_MIN_ITERATIONS)).toBe(true);
     expect(plan.shards.length).toBeGreaterThan(48);
+    expect(plan.shards.length).toBeLessThanOrEqual(RACE_FLOOR_MAX_SHARDS);
+    // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
+    expect(plan.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
+  });
+
+  test('uniform partial pg-arms fallback near the 1,980 shard-minute floor splits iterations before rejecting files', () => {
+    const { root, names } = fastArmsDir(1250);
+    const addonFile = 'test/engine-parity/part7-seeded-embedding-withdrawal.test.ts';
+    mkdirSync(join(root, 'test/engine-parity'), { recursive: true });
+    writeFileSync(join(root, addonFile), "for (const b of testBackends()) describe(b, () => { test('x', () => {}); });\n");
+    const listed = [...names.slice(0, 1249), addonFile];
+    writeFileSync(join(root, 'test/postgres-unit-arms.txt'), `${listed.join('\n')}\n`);
+    const plan = planRaceHunt(root, { day: 0 }, { ...weights({ 'test/seed.test.ts': 27_500 }), stress: new Map() });
+    expect(plan.unrun).toEqual([]);
+    expect(plan.files.length).toBe(1250);
+    expect(plan.files.every(f => f.iterations === RACE_MIN_ITERATIONS)).toBe(true);
     expect(plan.shards.length).toBeLessThanOrEqual(RACE_FLOOR_MAX_SHARDS);
     // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
     expect(plan.shards.every(s => s.estimateMs <= RACE_SHARD_BUDGET_MS)).toBe(true);
