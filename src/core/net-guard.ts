@@ -216,7 +216,7 @@ export function parseStrictCidr(raw: string): ParsedCidr | null {
 
   const v4 = parseStrictIpv4ToUint32(addrPart);
   if (v4 !== null) {
-    if (prefixPart !== null && !/^(?:0|[1-9]\d?)$/.test(prefixPart)) return null;
+    if (prefixPart !== null && !/^\d{1,2}$/.test(prefixPart)) return null;
     const prefix = prefixPart === null ? 32 : Number(prefixPart);
     if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return null;
     const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
@@ -225,7 +225,7 @@ export function parseStrictCidr(raw: string): ParsedCidr | null {
 
   const v6 = parseStrictIpv6ToWords(addrPart);
   if (v6 !== null) {
-    if (prefixPart !== null && !/^(?:0|[1-9]\d{0,2})$/.test(prefixPart)) return null;
+    if (prefixPart !== null && !/^\d{1,3}$/.test(prefixPart)) return null;
     const prefix = prefixPart === null ? 128 : Number(prefixPart);
     if (!Number.isInteger(prefix) || prefix < 0 || prefix > 128) return null;
     const allOnes = (1n << 128n) - 1n;
@@ -1104,6 +1104,10 @@ async function sendSinglePinnedHttp11(
         if (isChunked) {
           bodyBuffer = chunkDecoder!.finish();
         } else {
+          if (expectedContentLength !== null && bodyWireBytes < expectedContentLength) {
+            finish(new NetGuardV2Error('truncated_response', 'Connection closed before declared Content-Length was received'));
+            return;
+          }
           const joined = Buffer.concat(bodyChunks, bodyWireBytes);
           bodyBuffer = expectedContentLength !== null ? joined.subarray(0, expectedContentLength) : joined;
         }
@@ -1188,6 +1192,10 @@ async function sendSinglePinnedHttp11(
         if (isChunked) chunkDecoder = new ChunkedFramingDecoder(opts.maxResponseBytes);
         if (statusCode >= 300 && statusCode < 400) {
           finish(null, { statusCode, headers: respHeaders, bodyBuffer: Buffer.alloc(0) });
+          return;
+        }
+        if (!isChunked && (expectedContentLength === 0 || statusCode === 204)) {
+          finalizeResponse();
           return;
         }
         const tail = Buffer.from(joined.subarray(sepIdx + 4));

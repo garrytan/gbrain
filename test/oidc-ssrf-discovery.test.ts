@@ -15,6 +15,7 @@ import {
   OIDC_MAX_RESPONSE_BYTES,
   classifyOutboundIp,
   oidcPinnedHttpsGet,
+  parseStrictCidr,
   pinnedOutboundRequest,
   resolveAndPinOutboundTarget,
   validateOutboundUrl,
@@ -533,6 +534,87 @@ describe('OIDC net-guard real TLS transport: proxy bypass, decompression caps, r
       expect(OidcConfigError.name).toBe('OidcConfigError');
     } finally {
       await new Promise<void>((resolve) => idpServer.close(() => resolve()));
+    }
+  });
+
+  test('completes Content-Length: 0 and 204 responses without waiting for socket close, rejects truncated Content-Length, and preserves relay CIDR back-compat', async () => {
+    // Relay CIDR back-compat: parseStrictCidr accepts leading-zero prefixes while OIDC config rejects them
+    expect(parseStrictCidr('10.0.0.0/08')).not.toBeNull();
+    expect(parseStrictCidr('fd00::/064')).not.toBeNull();
+    expect(() =>
+      parseOidcConfigJson(
+        JSON.stringify({
+          issuer: 'https://idp.acme-example.test',
+          allowed_private_cidrs: ['10.0.0.0/08'],
+          mappings: [{ group: 'readers', client: 'c1' }],
+        }),
+        { mcpResourceUrl: new URL('https://brain.acme-example.test/mcp') },
+      ),
+    ).toThrow(OidcConfigError);
+
+    // Delayed-close server: responds with Content-Length: 0 / 204 and holds socket open until teardown
+    const openSockets = new Set<import('node:net').Socket>();
+    const edgeServer = createHttpsServer({ key: serverKey, cert: caCert }, (req, res) => {
+      if (req.url === '/empty-200') {
+        res.socket?.write('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n');
+        return;
+      }
+      if (req.url === '/no-content-204') {
+        res.socket?.write('HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n');
+        return;
+      }
+      if (req.url === '/truncated') {
+        res.socket?.write('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"partial":true');
+        res.socket?.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    edgeServer.on('connection', (s) => {
+      openSockets.add(s);
+      s.once('close', () => openSockets.delete(s));
+    });
+    await new Promise<void>((resolve) => edgeServer.listen(0, '127.0.0.1', () => resolve()));
+    const edgePort = (edgeServer.address() as AddressInfo).port;
+    try {
+      const emptyRes = await pinnedOutboundRequest({
+        url: 'https://idp.acme-example.test:' + edgePort + '/empty-200',
+        method: 'POST',
+        body: '{}',
+        policy: testLoopbackPolicy,
+        lookupAll: async () => [{ address: '127.0.0.1', family: 4 }],
+        ca: caCert,
+        timeoutMs: 400,
+      });
+      expect(emptyRes.statusCode).toBe(200);
+      expect(emptyRes.body).toBe('');
+
+      const noContentRes = await pinnedOutboundRequest({
+        url: 'https://idp.acme-example.test:' + edgePort + '/no-content-204',
+        method: 'POST',
+        body: '{}',
+        policy: testLoopbackPolicy,
+        lookupAll: async () => [{ address: '127.0.0.1', family: 4 }],
+        ca: caCert,
+        timeoutMs: 400,
+      });
+      expect(noContentRes.statusCode).toBe(204);
+      expect(noContentRes.body).toBe('');
+
+      await expect(
+        pinnedOutboundRequest({
+          url: 'https://idp.acme-example.test:' + edgePort + '/truncated',
+          method: 'GET',
+          policy: testLoopbackPolicy,
+          lookupAll: async () => [{ address: '127.0.0.1', family: 4 }],
+          ca: caCert,
+          timeoutMs: 1_000,
+        }),
+      ).rejects.toMatchObject({ code: 'truncated_response' });
+    } finally {
+      for (const s of openSockets) s.destroy();
+      await new Promise<void>((resolve) => edgeServer.close(() => resolve()));
     }
   });
 });

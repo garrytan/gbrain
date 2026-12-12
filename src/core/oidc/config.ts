@@ -118,7 +118,8 @@ function parseMappings(value: unknown): OidcMapping[] {
 }
 
 function validCidr(value: string): boolean {
-  if (value !== value.trim() || !value.includes('/')) return false;
+  const parts = value.split('/');
+  if (value !== value.trim() || parts.length !== 2 || !/^(?:0|[1-9]\d{0,2})$/.test(parts[1])) return false;
   return parseStrictCidr(value) !== null;
 }
 

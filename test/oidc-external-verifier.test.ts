@@ -401,3 +401,59 @@ test('UserInfo caps concurrent distinct hashes at 64 while still joining existin
   await Promise.all(pending);
   expect(idp.requests(metadata.userinfo_endpoint)).toBe(64);
 });
+
+test('JWKS accepts RFC 7517 application/jwk-set+json and advertises it in Accept', async () => {
+  const { idp, discovery } = setup();
+  let jwksAccept = '';
+  const baseFetch = idp.fetchHttps;
+  const wrapped = new OidcDiscoveryCache({
+    config: validateOidcConfigObject(defaults, { mcpResourceUrl: resource }),
+    now: idp.now,
+    fetchHttps: async opts => {
+      if (opts.url === metadata.jwks_uri) {
+        jwksAccept = opts.headers?.Accept ?? '';
+        return json({ keys: idp.keys }, 200, 'application/jwk-set+json; charset=utf-8');
+      }
+      return baseFetch(opts);
+    },
+  });
+  expect(await wrapped.getSigningKeys()).toHaveLength(1);
+  expect(jwksAccept).toBe('application/jwk-set+json, application/json');
+  expect(discovery).toBeDefined();
+});
+
+test('cross-origin userinfo_endpoint is ignored in default groups_from=token mode and still pinned for groups_from=userinfo', async () => {
+  const { idp, discovery } = setup();
+  idp.discovery = () => json({ ...metadata, userinfo_endpoint: 'https://openidconnect.googleapis.com/v1/userinfo' });
+  const meta = await discovery.warmStartup();
+  expect(meta.userinfoEndpoint).toBeNull();
+
+  const { idp: idp2, discovery: discovery2 } = setup({ groups_from: 'userinfo' });
+  idp2.discovery = () => json({ ...metadata, userinfo_endpoint: 'https://openidconnect.googleapis.com/v1/userinfo' });
+  await expect(discovery2.warmStartup()).rejects.toBeInstanceOf(OidcConfigError);
+});
+
+test('forced unknown-kid refetch hitting 429, truncated_response, or WAF 403 never wipes cached signing keys', async () => {
+  const { idp, verifier } = setup();
+  const validToken = idp.token();
+  await verifier.verifyIdentity(validToken);
+
+  // HTTP 429 during forced unknown-kid refetch -> treated as transient, valid token keeps verifying
+  idp.time += 31_000;
+  idp.jwks = () => json({}, 429);
+  await invalid(verifier.verifyIdentity(idp.token({}, { kid: 'unknown-1' })));
+  expect((await verifier.verifyIdentity(validToken)).subject).toBe(subject);
+
+  // WAF 403 during forced unknown-kid refetch -> does not clear fresh snapshot; valid token keeps verifying
+  idp.time += 31_000;
+  idp.jwks = () => json({}, 403);
+  await expect(verifier.verifyIdentity(idp.token({}, { kid: 'unknown-2' }))).rejects.toBeInstanceOf(OidcConfigError);
+  expect((await verifier.verifyIdentity(validToken)).subject).toBe(subject);
+
+  // truncated_response on normal TTL refresh -> transient OidcProviderUnavailableError, serves stale keys
+  idp.time += 600_000;
+  idp.jwks = () => {
+    throw Object.assign(new Error('truncated'), { code: 'truncated_response' });
+  };
+  expect((await verifier.verifyIdentity(validToken)).subject).toBe(subject);
+});

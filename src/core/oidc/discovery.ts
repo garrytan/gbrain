@@ -33,13 +33,16 @@ export interface OidcDiscoveryOptions {
 }
 
 export function oidcJsonResponse(
-  response: OidcHttpsFetchResponse, onDiagnostic?: (msg: string) => void,
+  response: OidcHttpsFetchResponse, onDiagnostic?: (msg: string) => void, opts?: { allowJwkSet?: boolean },
 ): Record<string, unknown> | null {
   const types = Object.entries(response.headers).filter(([name]) => name.toLowerCase() === 'content-type');
   if (types.length !== 1 || response.body.length > OIDC_MAX_RESPONSE_BYTES) return null;
   const type = types[0][1].trim();
   if (/^application\/jwt(?:\s*;|$)/i.test(type)) onDiagnostic?.('Expected application/json; provider returned application/jwt');
-  if (!/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(type)) return null;
+  const pattern = opts?.allowJwkSet
+    ? /^application\/(?:json|jwk-set\+json)(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i
+    : /^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i;
+  if (!pattern.test(type)) return null;
   return decodeJsonObject(response.body);
 }
 
@@ -47,7 +50,9 @@ function failure(): OidcConfigError {
   return new OidcConfigError('oidc_invalid_provider', 'Invalid external identity provider response');
 }
 
-const transientCodes = new Set(['request_timeout', 'socket_error', 'connect_failed', 'dns_lookup_failed', 'dns_timeout', 'dns_no_records']);
+const transientCodes = new Set([
+  'request_timeout', 'socket_error', 'connect_failed', 'dns_lookup_failed', 'dns_timeout', 'dns_no_records', 'truncated_response',
+]);
 
 function transportError(error: unknown): OidcConfigError | OidcProviderUnavailableError {
   if (error instanceof OidcProviderUnavailableError) return error;
@@ -103,10 +108,10 @@ export class OidcDiscoveryCache {
     this.fetchHttps = opts.fetchHttps ?? oidcPinnedHttpsGet;
   }
 
-  private async fetch(url: string): Promise<OidcHttpsFetchResponse> {
+  private async fetch(url: string, accept = 'application/json'): Promise<OidcHttpsFetchResponse> {
     try {
       return await this.fetchHttps({
-        url, headers: { Accept: 'application/json' }, timeoutMs: 10_000,
+        url, headers: { Accept: accept }, timeoutMs: 10_000,
         maxResponseBytes: OIDC_MAX_RESPONSE_BYTES, allowedPrivateCidrs: this.opts.config.allowedPrivateCidrs,
       });
     } catch (error) {
@@ -114,10 +119,12 @@ export class OidcDiscoveryCache {
     }
   }
 
-  private document(response: OidcHttpsFetchResponse): Record<string, unknown> {
-    if (response.statusCode >= 500 && response.statusCode < 600) throw new OidcProviderUnavailableError();
+  private document(response: OidcHttpsFetchResponse, allowJwkSet = false): Record<string, unknown> {
+    if (response.statusCode === 429 || (response.statusCode >= 500 && response.statusCode < 600)) {
+      throw new OidcProviderUnavailableError();
+    }
     if (response.statusCode !== 200) throw failure();
-    const body = oidcJsonResponse(response, this.opts.onDiagnostic);
+    const body = oidcJsonResponse(response, this.opts.onDiagnostic, { allowJwkSet });
     if (!body) throw failure();
     return body;
   }
@@ -141,7 +148,7 @@ export class OidcDiscoveryCache {
     const body = this.document(response);
     if (body.issuer !== config.issuer) throw new OidcConfigError('oidc_issuer_mismatch', 'External issuer mismatch');
     const jwksUri = this.endpoint(body.jwks_uri, config.allowedPrivateCidrs.length > 0);
-    const userinfoEndpoint = body.userinfo_endpoint === undefined && config.groupsFrom !== 'userinfo'
+    const userinfoEndpoint = config.groupsFrom !== 'userinfo'
       ? null : this.endpoint(body.userinfo_endpoint, true);
     const value = Object.freeze({ issuer: config.issuer, jwksUri, userinfoEndpoint });
     if (this.keyState?.issuer !== value.issuer || this.keyState.jwksUri !== value.jwksUri) {
@@ -168,7 +175,7 @@ export class OidcDiscoveryCache {
   }
 
   private async loadKeys(state: KeyState): Promise<Keys> {
-    const body = this.document(await this.fetch(state.jwksUri));
+    const body = this.document(await this.fetch(state.jwksUri, 'application/jwk-set+json, application/json'), true);
     if (!Array.isArray(body.keys)) throw failure();
     const keys: CompiledSigningKey[] = [];
     for (const raw of body.keys.slice(0, MAX_RAW_JWKS_ENTRIES)) {
@@ -196,7 +203,7 @@ export class OidcDiscoveryCache {
       state.backoff.check(now);
       state.lastAttempt = now;
       state.keysInflight = this.loadKeys(state).catch(error => {
-        if (!(error instanceof OidcProviderUnavailableError)) state.snapshot = undefined;
+        if (!force && !(error instanceof OidcProviderUnavailableError)) state.snapshot = undefined;
         return state.backoff.record(this.now(), error);
       }).finally(() => { state.keysInflight = undefined; });
       return await state.keysInflight;
