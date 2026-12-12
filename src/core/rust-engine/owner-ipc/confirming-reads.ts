@@ -31,6 +31,17 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listUnfencedFactRows', 'readFactCacheWatermark', 'readFactEntitySlugById', 'readFactTrustTier', 'readPageKind', 'readPageVersion', 'readProposalTargetRevision', 'readFenceHoldFiles', 'readFenceOriginGone', 'readLiveFactRowTier',
   'readReviewAcceptedMark', 'readRowTrustTier', 'readSupersessionReplacement', 'readTakeRowTierByClaim', 'readTrustGeneration', 'readWithdrawalAnchor',
   // part7b-7375
+  'readPlannerNestLoop', 'listProvenAttributionBatch', 'listFactExtractionRequests', 'readFactsAbsorbRun', 'listLostCallerWrites', 'countCompactedCallerRefusals', 'listCommittedSlugSpans', 'listCommittedDigestSpans', 'listLaterRequestCounts', 'readPageUpdatedAfter', 'listSupersedingRequests',
+  'readLivePageIdText', 'listRequestStatesByIds', 'readLivePageRevisionText', 'readWriteRequestRowByRequestId', 'listAdmittedRequestIds',
+  'readRepairCursor', 'readJournalCounterTotals', 'listRequestStates',
+  'listWithdrawalSlugs', 'countPurgedPageFacts', 'listPurgedPageFactCandidates', 'listVersionsByChangeReason', 'readPurgeReplaySchema',
+  'listActivePositionedFactIds', 'listExpiredArchivedSources', 'listUnverifiedArchivedSourceIds', 'listSourceOAuthClients', 'readSourceDeleteImpact',
+  'listFileTombstones', 'countLiveFileBackedPages', 'listOriginTwinGroups', 'listSourceIncarnations', 'listLegacyOriginPairs', 'countSegmentedOriginPages',
+  'listSegmentedPageSlugs', 'countUnfilledAttribution', 'listProvenAttributionTargets', 'listFailedWriteRequests', 'listAccessReaderDrift',
+  'listContactRowPages', 'listSplitFactsPages', 'listAtomFenceCandidates', 'listPageTruths', 'listConnectorFencePages', 'listDateBulletPages',
+  'listMaterializedMarkerPages', 'listTimelineMarkupRows', 'listAcceptedTakeRemovals', 'listTakePointers', 'listTakeSupersedeReceipts',
+  'listTakeSupersessionCandidates', 'readTakeRowTier', 'readArchivedVersionBody', 'readVersionContent', 'listRetainedVersionBodies',
+  'readConfigForUpdate', 'readContentReceiptBinding',
   // part7b-74
   // part7b-74-a1
   'listAgentSessionTakeCandidates', 'listCapturedFactsForClassification', 'listExpiredFactIds', 'listFenceRewriteRows', 'listInactiveTakeIds', 'listOtherAttributedFactIds', 'listSessionFactTwins', 'listSessionFactsForClassification', 'listSettledSessionFacts', 'readEntityRehomeState', 'listPagelessEntityFacts', 'readRepairBrainId',
@@ -345,6 +356,12 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   lockFactEmbeddingConfig: 'nothing: the shared config row lock is released when the call ends, so running it again repeats no write',
   // part7b-72
   // part7b-7375
+  writeRepairCursor: 'readRepairCursor for the same fingerprint',
+  disablePlannerNestLoop: 'readPlannerNestLoop',
+  restorePlannerNestLoop: 'readPlannerNestLoop',
+  fillProvenAttribution: 'listProvenAttributionBatch for the same table and id range',
+  setWriteSources: 'readReplayedPage',
+  deleteRepairCursor: 'readRepairCursor for the same fingerprint',
   // part7b-74
   // part7b-74-a1
   // part7b-74-a2

@@ -129,6 +129,8 @@ const DOCTOR_BOUNDED_READS: ReadonlySet<string> = new Set([
   ...JOURNAL_TYPED_READS, 'getWorktreeBinding', 'pingStore', ...DOCTOR_READ_MEMBERS, ...DOCTOR_DERIVED_MEMBERS, ...DOCTOR_PERSISTENCE_MEMBERS, ...DOCTOR_PAGES_MEMBERS, ...DOCTOR_SEARCH_MEMBERS, ...DOCTOR_ACC_MEMBERS, ...DOCTOR_JOIN_MEMBERS,
   ...DOCTOR_CHECKPOINT_MEMBERS, ...DOCTOR_TERMINAL_MEMBERS, ...DOCTOR_BRAIN_MEMBERS, ...DOCTOR_SYNC_MEMBERS, ...DOCTOR_SRC_MEMBERS, ...DOCTOR_FACTS_TRUST_MEMBERS, ...FENCE_CENSUS_MEMBERS, ...PART7B_74_A2_DOCTOR_MEMBERS,
   ...DOCTOR_PATH_TYPED_READS,
+  // Part 7b 7.5 page scans: scanLegacyTwins' live-page count, which managed_sync_convergence reaches under the doctor's deadline.
+  'countLiveFileBackedPages',
 ]);
 /** Every typed read that replaced a bounded statement and runs under the doctor's read deadline: the journal and doctor reads, the decide reads and the writer-binding read. */
 const DEADLINE_BOUND_READS: ReadonlySet<string> = new Set([...DOCTOR_BOUNDED_READS, ...BOUNDED_TYPED_READS]);
