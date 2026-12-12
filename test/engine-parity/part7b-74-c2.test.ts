@@ -212,7 +212,9 @@ parityTest('the reindex consent text names the same pages, model, cost and cap o
     }
     expect((capped as { refused?: { code?: string } }).refused?.code).toBe('cost_cap_exceeded');
     expect(JSON.stringify(custom)).toContain('custom rate $0.50');
-    expect((approved as { granted: unknown }).granted).not.toBeNull();
+    // `--yes` is granted outright: a refusal would carry `refused`, not `granted`, and must not pass for approval.
+    expect(approved).toMatchObject({ granted: { via: 'yes', plan: { pages: 3 } } });
+    expect((approved as { refused?: unknown }).refused).toBeUndefined();
     return { ask, people, limited, capped, custom, approved };
   } finally {
     resetGateway();

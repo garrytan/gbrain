@@ -8,6 +8,7 @@
 import { afterAll, expect } from 'bun:test';
 import { parityArms, createSource, restrictFolder, sorted, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { seedProposalOnPage } from '../helpers/part7b-7375-seed.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { rejectionOf, settleRejection, settleRejectionExact } from '../helpers/parity-rejections.ts';
@@ -990,4 +991,16 @@ parityTest('readProposalTargetRevision reads the revision of the page a proposal
   };
   expect(out.refused).toEqual({ rejected: true, code: '22P02', message: `invalid input syntax for type bigint: "${first + 0.5}"` }); // trust_proposals.id is an int8 column
   return { ...out, refused: maskId(out.refused) };
+}));
+
+/** A proposal id past 2^53 is read by the digits JavaScript prints for it: the SQL engines bind `String(n)`, so `2**62` looks up `4611686018427388000`, not the exact double `4611686018427387904`. */
+parityTest('readProposalTargetRevision reads a proposal by the digits JavaScript prints for its id, past 2^53', { methods: ['readProposalTargetRevision'] }, tracked(async (e, b) => {
+  const printed = String(2 ** 62);
+  expect(printed).toBe('4611686018427388000');
+  const revision = await seedProposalOnPage(e, b, { sourceId: SRC, slug: 'p/high-id-target', title: 'High id target', id: printed });
+  const found = await e.readProposalTargetRevision(2 ** 62);
+  const neighbour = await e.readProposalTargetRevision(2 ** 62 - 1024);
+  expect(found).toBe(revision);
+  expect(neighbour).toBeNull();
+  return { found: found === revision, neighbour };
 }));

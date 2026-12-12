@@ -22,5 +22,5 @@ export class Part7b7375PurgeSqlMembers extends Part7b7375Base {
   listUnverifiedArchivedSourceIds() { return purge.listUnverifiedArchivedSourceIds(rawOf(this._part7bSql)); }
   listSourceOAuthClients(sourceId: string) { return purge.listSourceOAuthClients(rawOf(this._part7bSql), sourceId); }
   readSourceDeleteImpact(sourceId: string) { return purge.readSourceDeleteImpact(rawOf(this._part7bSql), sourceId); }
-  listFileTombstones(sourceId: string, q: FileTombstoneQuery) { return purge.listFileTombstones(rawOf(this._part7bSql), sourceId, q); }
+  listFileTombstones(sourceId: string, q: FileTombstoneQuery) { return deadlineRead(this, () => this._part7bSql, exec => purge.listFileTombstones(rawOf(exec), sourceId, q)); }
 }

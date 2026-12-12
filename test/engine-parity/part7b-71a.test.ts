@@ -12,6 +12,7 @@ import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { normalizeLoweredClaim } from '../../src/core/facts/withdrawal-schema.ts';
 import { createHash } from 'node:crypto';
 import { replaceConversationFacts } from '../../src/core/facts/conversation-publication.ts';
+import { seedFact } from '../helpers/part7b-7375-seed.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -453,6 +454,18 @@ parityTest('the relink bookkeeping members read the newest extractor row, the re
   expect(ctx).toEqual({ context: 'ctx first' }); expect(ctxNull).toEqual({ context: null }); expect(ctxMissing).toBeNull();
   expect(outcomes).toEqual(['a:ambiguous']); expect(outcomesNone).toEqual([]); expect([afterWrongDelete, afterDelete, keptModel]).toEqual([1, 0, 1]);
   return { newest: Number(newest) === outcome, newestNone, reextract: reextract && { source_session: reextract.source_session, hash: reextract.hash, effective_date: (reextract.effective_date as Date).toISOString(), id: Number(reextract.id) === outcome }, reextractNone, ctx, ctxNull, ctxMissing, outcomes, outcomesNone, afterWrongDelete, afterDelete, keptModel };
+}));
+
+/** A fact id past 2^53 is read by the digits JavaScript prints for it: the SQL engines bind `String(n)`, so `2**62` looks up `4611686018427388000`, not the exact double `4611686018427387904`. */
+parityTest('readFactContext reads a fact by the digits JavaScript prints for its id, past 2^53', { methods: ['readFactContext'] }, async (e, b) => strict(b, ['readFactContext'], async () => {
+  const printed = String(2 ** 62);
+  expect(printed).toBe('4611686018427388000');
+  await seedFact(e, b, { sourceId: 'default', text: 'p71a high id fact', id: printed, context: 'ctx high id' });
+  const found = await e.readFactContext('default', 2 ** 62);
+  const otherSource = await e.readFactContext('p71a-other-source', 2 ** 62);
+  const exactDouble = await e.readFactContext('default', 2 ** 62 - 1024);
+  expect(found).toEqual({ context: 'ctx high id' }); expect(otherSource).toBeNull(); expect(exactDouble).toBeNull();
+  return { found, otherSource, exactDouble };
 }));
 
 const fingerprint = (claim: string) => createHash('sha256').update(normalizeLoweredClaim(claim.trim().toLowerCase().replace(/\s+/g, ' '))).digest('hex');

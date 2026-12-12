@@ -85,7 +85,7 @@ use crate::jsonb::order as jsonb_order;
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::read_page;
 use crate::persistence::read_counter;
-use crate::pg_input::{no_nul_pg, parse_timestamptz};
+use crate::pg_input::{js_bigint, no_nul_pg, parse_timestamptz};
 use crate::sources::read_source;
 use crate::timeline_queries::jsonb_field_text;
 use crate::trust::fingerprint::WithdrawalMatcher;
@@ -924,7 +924,13 @@ impl Store {
     /// `readFactContext(sourceId, id)`: `{ context }` of the fact `id` of the source, null for none.
     pub fn read_fact_context(&self, a: &FactContextArgs) -> Result<Value> {
         no_nul_pg(&[a.source_id.as_str()])?;
-        let id = super::bigint("readFactContext", "id", a.id)?;
+        // The id binds as the digits JavaScript prints for it, so one past 2^53 is the bigint those digits spell.
+        let id = js_bigint(a.id).ok_or_else(|| {
+            StoreError::invalid(format!(
+                "readFactContext: invalid input syntax for type bigint: \"{}\" (id)",
+                a.id
+            ))
+        })?;
         let read = self.read()?;
         let Ok(id) = u64::try_from(id) else {
             return Ok(Value::Null);
@@ -1358,5 +1364,53 @@ mod tests {
         assert_eq!(read("default", id), json!({ "context": "a context" }));
         assert_eq!(read("other", id), Value::Null);
         assert_eq!(read("default", id + 1000.0), Value::Null);
+    }
+
+    #[test]
+    fn a_fact_context_reads_an_id_past_2_pow_53_by_its_printed_digits() {
+        let store = store();
+        store
+            .configure_seed_fingerprint_context("high-id", "en-us-v1")
+            .unwrap();
+        store
+            .import_relation("high-id", "sources", Vec::new())
+            .unwrap();
+        // 2**62 prints as 4611686018427388000, so that is the id a JavaScript caller means.
+        let row: crate::seed::SeedRow = [
+            ("id", "4611686018427388000"),
+            ("source_id", "default"),
+            ("fact", "a high claim"),
+            ("source", "fixture"),
+            ("visibility", "world"),
+            ("entity_slug", "people/x"),
+            ("context", "ctx high id"),
+            ("created_at", "2026-01-01 00:00:00+00"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), Some(v.to_string())))
+        .collect();
+        store
+            .import_relation("high-id", "facts", vec![row])
+            .unwrap();
+        let read = |source_id: &str, id: f64| {
+            store
+                .read_fact_context(&FactContextArgs {
+                    source_id: source_id.into(),
+                    id,
+                })
+                .unwrap()
+        };
+        let high = 4_611_686_018_427_387_904_f64;
+        assert_eq!(read("default", high), json!({ "context": "ctx high id" }));
+        assert_eq!(read("other", high), Value::Null);
+        assert_eq!(read("default", high - 1024.0), Value::Null);
+        assert!(
+            store
+                .read_fact_context(&FactContextArgs {
+                    source_id: "default".into(),
+                    id: 0.5,
+                })
+                .is_err()
+        );
     }
 }
