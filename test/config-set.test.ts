@@ -287,6 +287,8 @@ describe('#2753 — the doctor-proposed gateway-loop command is accepted by `con
         const id = String((params ?? [])[0] ?? '');
         return registered.includes(id) ? [{ id, name: id }] : [];
       },
+      // fetchSource reads every source through listSourceRecords now: the registered rows the id lookup above served.
+      listSourceRecords: async () => registered.map(id => ({ id, name: id })),
     } as unknown as BrainEngine;
     return { engine, setCalls };
   }
@@ -369,6 +371,7 @@ describe('#2753 — the doctor-proposed gateway-loop command is accepted by `con
       getConfig: async () => null,
       setConfig: async (k: string, v: string) => { setCalls.push([k, v]); },
       executeRaw: async () => { throw new Error('connection terminated unexpectedly'); },
+      listSourceRecords: async () => { throw new Error('connection terminated unexpectedly'); },
     } as unknown as BrainEngine;
     // The real error must escape rather than be reshaped into a validation
     // message, so this rejects instead of returning an exit code.
