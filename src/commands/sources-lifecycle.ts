@@ -3,6 +3,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { loadConfig } from '../core/config.ts';
+import { isLegacyRelativeDatabasePath } from '../core/database-path.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { loadMounts } from '../core/brain-registry.ts';
 import { writeStdoutFinal, setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -79,6 +80,9 @@ async function addOutcome(result: Record<string, unknown>, parsed?: ParsedSource
 
 async function render(result: Record<string, unknown>, parsed?: ParsedSourceLifecycle, engine?: BrainEngine): Promise<void> {
   result = await addOutcome(result, parsed, engine);
+  if (Array.isArray(result.notices)) {
+    for (const notice of result.notices) if (notice?.code === 'active_default_archived') console.error(`Warning: ${notice.message}`);
+  }
   await writeStdoutFinal(JSON.stringify(result, null, 2) + '\n');
   if (result.dry_run !== true) {
     try { assertTopologyCommitted(result); }
@@ -126,7 +130,7 @@ export async function runSourceLifecycleCli(args: string[], getEngine: () => Pro
     } else {
       // An invalid mutation must not attempt another datastore open while its owner is live.
       const { inspectLockHolder } = await import('../core/pglite-lock.ts');
-      if (config.engine === 'pglite' && config.database_path && inspectLockHolder(config.database_path).held) throw parseError;
+      if (config.engine === 'pglite' && config.database_path && !isLegacyRelativeDatabasePath(config.database_path) && inspectLockHolder(config.database_path).held) throw parseError;
     }
     const engine = await getEngine();
     if (await managedPersistenceEnabled(engine)) {

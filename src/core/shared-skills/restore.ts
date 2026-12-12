@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { probePgliteRestoreSchema, type PgliteRestoreSchema } from '../backup/pglite-restore-compat.ts';
 import { AgentInstallError } from '../agent-install/state.ts';
 import { completeWrite } from '../persistence/journal.ts';
 import type { WriteRequest } from '../persistence/model.ts';
@@ -35,11 +36,11 @@ export function validateSharedSkillRestoreMode(options: SharedSkillRestoreOption
   return mode;
 }
 
-export async function quarantineSharedSkillRestore(tx: BrainEngine, restoreId: string, options: SharedSkillRestoreOptions = {}): Promise<SharedSkillRestore | null> {
+export async function quarantineSharedSkillRestore(tx: BrainEngine, restoreId: string, options: SharedSkillRestoreOptions = {}, compat?: PgliteRestoreSchema): Promise<SharedSkillRestore | null> {
   const mode = validateSharedSkillRestoreMode(options);
   if (tx.kind !== 'pglite') throw new AgentInstallError('pglite_required', 'External PostgreSQL restores are not managed by local backup restore. Keep restored services offline, validate revocations with the owner, and reissue authority before serving.');
-  const [schema] = await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('shared_skill_state') IS NOT NULL AS present");
-  if (!schema?.present) {
+  const schema = compat ?? await probePgliteRestoreSchema(tx);
+  if (!schema.hasTable('shared_skill_state')) {
     if (mode === 'recovery') throw new AgentInstallError('restore_recovery_unsupported', 'Identity recovery requires a compatible operational backup with shared-skill authority metadata. Validate and migrate older backups offline before creating a current operational backup.');
     return null;
   }
@@ -65,7 +66,8 @@ export async function quarantineSharedSkillRestore(tx: BrainEngine, restoreId: s
   const pending = await tx.executeRaw<WriteRequest>("SELECT * FROM persistence_requests WHERE state IN ('queued','deferred','running') ORDER BY sequence FOR UPDATE");
   for (const request of pending) await completeWrite(tx, request, 'cancelled', {}, { code: mode === 'recovery' ? 'restore_recovery' : 'restore_new_brain', message: 'Restored with archived authority revoked; submit with new authority.' });
   await tx.executeRaw('UPDATE persistence_requests SET execution_token=NULL,claim_expires_at=NULL WHERE execution_token IS NOT NULL OR claim_expires_at IS NOT NULL');
-  await tx.executeRaw("UPDATE persistence_effects SET state='failed',execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,error_code=$1,updated_at=now() WHERE state IN ('queued','running')", [mode === 'recovery' ? 'restore_recovery' : 'restore_new_brain']);
+  const clearOwner = schema.hasCol('persistence_effects', 'claim_owner') ? 'claim_owner=NULL,' : '';
+  await tx.executeRaw(`UPDATE persistence_effects SET state='failed',execution_token=NULL,claim_expires_at=NULL,${clearOwner}error_code=$1,updated_at=now() WHERE state IN ('queued','running')`, [mode === 'recovery' ? 'restore_recovery' : 'restore_new_brain']);
   await tx.executeRaw('UPDATE persistence_brain SET brain_id=$1::uuid,skill_bundles_enabled=false WHERE singleton=1', [restored.brain_id]);
   const state = await tx.executeRaw('UPDATE shared_skill_state SET token_secret=$1,serving_epoch=$2::uuid WHERE singleton=1 RETURNING singleton', [randomBytes(32).toString('hex'), randomUUID()]);
   if (state.length !== 1) throw new AgentInstallError('invalid_backup', 'The archived shared brain has no serving identity.');

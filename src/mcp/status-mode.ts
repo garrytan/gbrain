@@ -16,6 +16,7 @@
  * Dependency-light on purpose: server.ts imports it on every boot.
  */
 import { existsSync } from 'node:fs';
+import { databasePathRelativeError, isLegacyRelativeDatabasePath } from '../core/database-path.ts';
 import { renderAction, toAgentError, toolErrorResult, type Action, type Decision, type RenderContext, type ToolResultShape } from '../core/agent-output.ts';
 import { isEngineDegraded } from '../core/degraded-marker.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -26,7 +27,7 @@ import { engineGraduatedFor, graduationStatusReason } from '../core/persistence/
 import { inspectGraduationPath } from '../core/persistence/graduation-custody.ts';
 
 export const STATUS_TOOL_NAME = 'gbrain_status';
-export type StatusReason = 'lock_held' | 'no_brain' | 'config_unreadable' | 'missing_brain' | 'brain_unopenable' | 'repair_failed' | 'engine_graduated';
+export type StatusReason = 'lock_held' | 'no_brain' | 'config_unreadable' | 'database_path_relative' | 'missing_brain' | 'brain_unopenable' | 'repair_failed' | 'engine_graduated';
 /** stdio: a harness-launched server re-probing inside tool calls. http: a `serve --http` daemon re-probing on a 5 s tick. */
 export type StatusTransport = 'stdio' | 'http';
 
@@ -71,6 +72,7 @@ export function probeStatus(): Omit<StatusModeState, 'recovered'> | null {
   const cfg = loadConfig();
   const now = Date.now();
   if (!cfg) return { reason: existsSync(cfgPath) ? 'config_unreadable' : 'no_brain', config_path: cfgPath, brain_path: gbrainPath('brain.pglite'), checked_at: now };
+  if (isLegacyRelativeDatabasePath(cfg.database_path)) return { reason: 'database_path_relative', config_path: cfgPath, brain_path: cfg.database_path, checked_at: now };
   const dataDir = brainPathFor(cfg);
   if (!dataDir) return null;
   // A configured brain that is not there (unmounted drive, moved folder) is never recreated empty here.
@@ -147,6 +149,7 @@ function ownerPhrase(state: StatusModeState): string {
 
 /** One sentence naming the cause plainly (lock owner, brain path, config path). */
 export function statusHeadline(state: StatusModeState): string {
+  if (state.reason === 'database_path_relative') return databasePathRelativeError({ brainId: 'host', storedPath: state.brain_path ?? '', configPath: state.config_path }).message;
   if (state.reason === 'lock_held') return `This brain (${state.brain_path ?? 'its data directory'}) is open in ${ownerPhrase(state)}, so this server cannot open it.${concurrentSession(state) ? ` ${CONCURRENT_OK}` : ''}`;
   if (state.reason === 'config_unreadable') return `The gbrain config at ${state.config_path} exists but cannot be read (invalid JSON or unreadable), so this server cannot open a brain.`;
   if (state.reason === 'brain_unopenable') return `The brain at ${state.brain_path ?? 'its configured path'} exists, but its writer lock file next to it cannot be opened (a read-only or unmounted drive, or permissions), so this server cannot open it.`;
@@ -172,6 +175,10 @@ const statusCall = (t: StatusTransport) => (t === 'stdio' ? { mcp: { tool: STATU
 
 /** The cause's fix, decisions and relay text; `transport` says how the blocked server re-checks. */
 export function statusFix(state: StatusModeState, t: StatusTransport = 'stdio'): { fix: Action; user_message: string; decisions?: Decision[]; plan?: Action } {
+  if (state.reason === 'database_path_relative') {
+    const error = databasePathRelativeError({ brainId: 'host', storedPath: state.brain_path ?? '', configPath: state.config_path, remote: t === 'http' });
+    return { fix: error.fix!, user_message: `${error.message} ${error.suggestion}` };
+  }
   if (state.reason === 'no_brain') {
     return {
       fix: {

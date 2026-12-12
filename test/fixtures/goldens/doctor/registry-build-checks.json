@@ -255,6 +255,10 @@
       },
       {
         "category": "ops",
+        "name": "database_path_relative"
+      },
+      {
+        "category": "ops",
         "name": "pglite_data_dir"
       },
       {

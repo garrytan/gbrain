@@ -16,6 +16,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { VERSION } from '../../version.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
 import { configDir, type GBrainConfig } from '../config.ts';
+import { assertHostDatabasePath } from '../database-path.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { AgentInstallError, checkedManagedPaths, checkedRoot, confinedPath, privateWrite, readFileConfigState, readInstallReceipt, syncDirectory, type AgentInstallReceipt } from '../agent-install/state.ts';
 import { openRustEngine, type RustEngine } from '../rust-engine.ts';
@@ -117,6 +118,7 @@ export async function createRustBackup(options: RustBackupOptions): Promise<Rust
     throw new AgentInstallError('rust_required', 'A Rust backup needs an existing file-configured Rust brain.');
   }
   const dbPath = state.config.database_path;
+  assertHostDatabasePath(dbPath, join(root, '.gbrain', 'config.json'));
   if (typeof dbPath !== 'string' || !existsSync(dbPath)) throw new AgentInstallError('unmanaged_database_path', 'This recovery format requires .gbrain/brain.rust within the selected root.');
   const managedFiles = (): string[] => checkedManagedPaths(root, readInstallReceipt(root, 'brain.rust')?.managed_paths ?? []).flatMap(path => walkFiles(root, path));
   const refusal = rustBackupPreflight(root, dbPath, () => managedFiles().reduce((sum, path) => sum + lstatSync(confinedPath(root, path)).size, 0));

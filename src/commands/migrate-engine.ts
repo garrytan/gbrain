@@ -9,6 +9,7 @@ import { assertLegacyEngineMigration, assertUnmanagedCanonicalWriter } from '../
  */
 
 import { opError } from '../core/ops/contract.ts';
+import { canonicalizeDatabasePath } from '../core/database-path.ts';
 import { sqlEngineKind } from '../core/sql-engine-kind.ts';
 import { ItemRun } from '../core/item-failure.ts';
 import { createEngine } from '../core/engine-factory.ts';
@@ -1051,7 +1052,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       return;
     }
   } else {
-    targetConfig.database_path = opts.targetPath || gbrainPath('brain.pglite');
+    targetConfig.database_path = canonicalizeDatabasePath(opts.targetPath ?? gbrainPath('brain.pglite'));
   }
   const targetId = migrationTargetId(targetConfig);
 

@@ -52,6 +52,7 @@ import { requireLegacyPart5Sql } from './legacy-part5-surface.ts';
 import { isEngineCapabilityRefusal } from './engine-capability-refusal.ts';
 import { liveStatusMarkers, type HttpStatusMarker } from './serve-http-status-marker.ts';
 import { initialStatusState, statusFix, statusHeadline, type StatusReason } from '../mcp/status-mode.ts';
+import { isLegacyRelativeDatabasePath } from './database-path.ts';
 
 export type ReadinessState = 'ok' | 'disabled_by_choice' | 'not_applicable' | 'missing' | 'degraded' | 'unknown';
 export type CapabilityId =
@@ -375,7 +376,7 @@ function isServeProcess(): boolean {
 }
 
 function lockOwnerFor(cfg: GBrainConfig): LockOwner | null {
-  if (cfg.engine !== 'pglite' || cfg.remote_mcp || cfg.database_url) return null;
+  if (cfg.engine !== 'pglite' || cfg.remote_mcp || cfg.database_url || isLegacyRelativeDatabasePath(cfg.database_path)) return null;
   const dataDir = cfg.database_path ?? gbrainPath('brain.pglite');
   const self = heldLockFor(dataDir);
   if (self) {
@@ -463,7 +464,7 @@ function sharedHttpWiring(selector: ReadinessHarness | 'all'): Action {
   };
 }
 
-const STATUS_REASONS: readonly string[] = ['lock_held', 'no_brain', 'config_unreadable', 'missing_brain', 'brain_unopenable', 'repair_failed', 'engine_graduated'];
+const STATUS_REASONS: readonly string[] = ['lock_held', 'no_brain', 'config_unreadable', 'database_path_relative', 'missing_brain', 'brain_unopenable', 'repair_failed', 'engine_graduated'];
 
 /**
  * A shared `gbrain serve --http` exists but answers in status-only mode: the

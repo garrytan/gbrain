@@ -490,6 +490,7 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'writer_version',
   'segmented_storage',
   'pgbouncer_prepare',
+  'database_path_relative',
   'pglite_data_dir',
   // #6573: a local IPC socket path over the platform's AF_UNIX budget (doctor/checks/local-ipc.ts).
   'ipc_socket_path',

@@ -31,6 +31,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { gbrainPath, loadConfig } from '../../../core/config.ts';
 import { peekLock } from '../../../core/pglite-lock.ts';
+import { isLegacyRelativeDatabasePath } from '../../../core/database-path.ts';
 import { harnessWiringEntry, httpStatusServerEntry, type ReadinessHarness } from '../../../core/readiness.ts';
 import { verifiedStatusMarkers } from '../../../core/serve-http-status-marker.ts';
 import { agentProcessMarker } from '../../../core/interaction.ts';
@@ -229,7 +230,7 @@ function brainLock(): BrainLockView {
     const cfg = loadConfig();
     if (!cfg) return { kind: 'none', remote: false };
     if (cfg.remote_mcp) return { kind: 'none', remote: true };
-    if (cfg.engine !== 'pglite' || cfg.database_url) return { kind: 'none', remote: false };
+    if (cfg.engine !== 'pglite' || cfg.database_url || isLegacyRelativeDatabasePath(cfg.database_path)) return { kind: 'none', remote: false };
     return { kind: 'pglite', lock: peekLock(cfg.database_path ?? gbrainPath('brain.pglite')) };
   } catch {
     return { kind: 'none', remote: false };

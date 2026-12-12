@@ -1,4 +1,4 @@
-import { isAbsolute } from 'node:path';
+import { isHostAbsolutePath } from './path-confine.ts';
 import type { BrainEngine } from './engine.ts';
 import type { EngineConfig } from './types.ts';
 
@@ -24,7 +24,7 @@ export async function constructEngine(config: EngineConfig): Promise<BrainEngine
       const { openRustEngine } = await import('./rust-engine.ts');
       const { opError } = await import('./ops/contract.ts');
       const databasePath = config.database_path;
-      if (!databasePath || !isAbsolute(databasePath)) {
+      if (!databasePath || !isHostAbsolutePath(databasePath)) {
         throw opError('config_error', 'A rust brain needs an absolute database_path in its config.', 'Set database_path in ~/.gbrain/config.json to the brain\'s store directory.');
       }
       const loaded = await loadRustEngineAddon();

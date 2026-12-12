@@ -23,6 +23,7 @@
  */
 
 import { configDir } from '../core/config.ts';
+import { canonicalizeDatabasePath } from '../core/database-path.ts';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, renameSync } from 'fs';
 import { join, resolve } from 'path';
 import {
@@ -117,7 +118,7 @@ function parseAddArgs(args: string[]): AddArgs {
       engine = v;
     }
     else if (a === '--db-url' || a === '--database-url') database_url = next(a);
-    else if (a === '--db-path' || a === '--database-path') database_path = next(a);
+    else if (a === '--db-path' || a === '--database-path') database_path = canonicalizeDatabasePath(next(a));
     else if (a === '--alias') alias = validateMountId(next('--alias'), '--alias value');
     else throw new GBrainError(`Unknown flag: ${a}`, '', 'See `gbrain mounts add --help`');
   }

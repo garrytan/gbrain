@@ -12,6 +12,8 @@
  */
 
 import { loadConfig, gbrainPath, configPath, getDbUrlSource, type DbUrlSource } from '../../../core/config.ts';
+import { isLegacyRelativeDatabasePath, remoteDatabasePathRelativeError } from '../../../core/database-path.ts';
+import type { OperationError } from '../../../core/ops/contract.ts';
 import type { Action } from '../../../core/agent-output.ts';
 import { agentFix, doctorVerify } from '../check-fix.ts';
 import { exclusiveFix, liveServeOwner } from '../../../core/exclusive-fix.ts';
@@ -48,16 +50,14 @@ async function runPgliteDataDir(ctx: DoctorContext): Promise<Check[]> {
     const probeRequested = args.includes('--probe-pglite');
     let cfgForProbe: ReturnType<typeof loadConfig> = null;
     try { cfgForProbe = loadConfig(); } catch { /* no config — nothing to diagnose */ }
+    if (isLegacyRelativeDatabasePath(cfgForProbe?.database_path) || (ctx.connectError as OperationError | undefined)?.code === 'database_path_relative') return checks;
     const pgliteInitFailed = !engine && !fastMode && cfgForProbe?.engine === 'pglite';
 
     let dirVerdict: import('../../../core/pglite-repair.ts').PgliteDirDiagnosis['verdict'] | undefined;
     if (pgliteInitFailed) {
       try {
         const { inspectPgliteDataDir } = await import('../../../core/pglite-repair.ts');
-        const { resolve } = await import('node:path');
-        // Absolutize: a RELATIVE database_path would make the sidecar/backup
-        // lookups resolve against doctor's cwd instead of the engine's.
-        const pgliteDataDir = resolve(cfgForProbe!.database_path || gbrainPath('brain.pglite'));
+        const pgliteDataDir = cfgForProbe!.database_path || gbrainPath('brain.pglite');
         const diagnosis = inspectPgliteDataDir(pgliteDataDir);
         dirVerdict = diagnosis.verdict;
         checks.push(computePgliteDataDirCheck(pgliteDataDir, diagnosis));
@@ -172,7 +172,12 @@ async function pgbouncerPrepareCheck(): Promise<Check | null> {
  * makeRemediationStep: that lane feeds `--remediate`, whose Minion jobs need
  * the very DB that's down (db-repair is the engine-free applier here).
  */
-function classifiedConnectionCheck(e: unknown, dbSource?: DbUrlSource): Check {
+function classifiedConnectionCheck(e: unknown, dbSource?: DbUrlSource, remote?: boolean): Check {
+  if ((e as OperationError | undefined)?.code === 'database_path_relative') {
+    const error = remote ? remoteDatabasePathRelativeError() : e as OperationError;
+    return { name: 'connection', status: 'fail', readiness_state: 'unknown', message: error.message,
+      details: { reason: error.code, side_effects: 'none' }, fix: error.fix };
+  }
   // A7: a live `gbrain serve` owns this PGLite brain (usually an agent session's stdio serve).
   // The brain is not broken; doctor needs it to itself: stop that serve, then re-run doctor.
   const owner = liveServeOwner(e);
@@ -233,10 +238,10 @@ async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
     if (connectError instanceof DoctorBudgetError) {
       // #6696 B1: the connect was still pending at the run's deadline: unknown, not an outage.
       checks.push(budgetUnknownCheck('connection', connectError.elapsedMs, ctx.deadline?.budgetMs ?? connectError.elapsedMs));
-    } else if (!fastMode && dbSource && connectError !== undefined) {
+    } else if (!fastMode && connectError !== undefined && (dbSource || (connectError as OperationError)?.code === 'database_path_relative')) {
       // 2c-bis: a REAL connect failure — synthesize the classified check so
       // `checks[name=="connection"]` exists in every failure shape.
-      checks.push(classifiedConnectionCheck(connectError, dbSource));
+      checks.push(classifiedConnectionCheck(connectError, dbSource, ctx.remote));
     } else {
       let msg: string;
       if (fastMode && dbSource) {

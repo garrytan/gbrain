@@ -8,6 +8,7 @@ import { resolveBrainId } from '../brain-resolver.ts';
 import { getCliOptions } from '../cli-options.ts';
 import { loadMounts, type MountEntry } from '../brain-registry.ts';
 import { inspectLockHolder, type LockHolderInfo } from '../pglite-lock.ts';
+import { isLegacyRelativeDatabasePath } from '../database-path.ts';
 import { resolveSourceIdEngineFree } from '../source-resolver.ts';
 import { opError, opOwnsSource, OperationError } from '../ops/contract.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
@@ -166,7 +167,7 @@ export function residentOwnerHolds(hostConfig: GBrainConfig | null, brain?: stri
 
 /** The selected brain's PGLite datastore, or null for any other engine or a URL-addressed database. */
 function pgliteDatabasePath(config: GBrainConfig | null): string | null {
-  return config?.engine === 'pglite' && config.database_path && !config.database_url ? config.database_path : null;
+  return config?.engine === 'pglite' && config.database_path && !config.database_url && !isLegacyRelativeDatabasePath(config.database_path) ? config.database_path : null;
 }
 
 export async function maybeDelegateLocalOperation(

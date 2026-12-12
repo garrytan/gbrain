@@ -1,4 +1,7 @@
 import type { GBrainConfig } from '../core/config.ts';
+import { canonicalizeDatabasePath, isLegacyRelativeDatabasePath } from '../core/database-path.ts';
+import { assertActiveSourceForSelection } from '../core/source-default-guard.ts';
+import { OperationError } from '../core/ops/contract.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig, loadConfigWithEngine } from '../core/config.ts';
 import { isLegacyModelKey, reportLegacyModelWrite, unsetModelFilePin } from './config/model-pin-shadow.ts';
@@ -357,6 +360,7 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
     cfg.engine = 'postgres';
     delete cfg.database_path;
   } else {
+    value = canonicalizeDatabasePath(value);
     cfg.database_path = value;
     cfg.engine = 'pglite';
     delete cfg.database_url;
@@ -365,7 +369,7 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
   console.log(`Set ${key} = ${redactConfigValue(key, value)} (file plane: ~/.gbrain/config.json; engine inferred: ${cfg.engine})`);
   const { gbrainPath } = await import('../core/config.ts');
   const { inspectGraduationPath } = await import('../core/persistence/graduation-custody.ts');
-  const graduated = priorEngine === 'pglite' && key === 'database_url' && inspectGraduationPath(priorPath ?? gbrainPath('brain.pglite')).state === 'graduated';
+  const graduated = priorEngine === 'pglite' && key === 'database_url' && !isLegacyRelativeDatabasePath(priorPath) && inspectGraduationPath(priorPath ?? gbrainPath('brain.pglite')).state === 'graduated';
   if (graduated) {
     console.error('[config] note: this brain was moved to Postgres by engine graduation; this config now points at it. Restart any MCP client that runs gbrain serve from this config.');
   } else if (priorEngine && priorEngine !== cfg.engine) {
@@ -1043,7 +1047,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     // sitting in the value slot can't slip through as literal config
     // content.
     const tail = args.slice(2);
-    const unknownFlags = tail.filter(a => a.startsWith('-') && !CONFIG_SET_KNOWN_FLAGS.includes(a) && !(a === '--json' && isLegacyModelKey(key)));
+    const unknownFlags = tail.filter(a => a.startsWith('-') && !CONFIG_SET_KNOWN_FLAGS.includes(a) && !(a === '--json' && (isLegacyModelKey(key) || key === 'sources.default')));
     if (unknownFlags.length > 0) {
       for (const flag of unknownFlags) {
         console.error(`[config] unknown flag: ${flag}`);
@@ -1366,22 +1370,12 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         );
         process.exit(1);
       }
-      // No .catch() here: a connection failure or SQL regression must NOT be
-      // reported as "source is not registered". fetchSource already absorbs
-      // the one expected legacy-column case; anything else is a real error and
-      // should surface as itself.
-      const { fetchSource } = await import('../core/sources-load.ts');
-      const src = await fetchSource(engine, value);
-      if (!src) {
-        // NOTE: keep flag literals out of this message. The generated flag
-        // registry (#2185) scans command sources for flag tokens, so naming a
-        // flag in prose would silently grant it to `gbrain config`.
-        console.error(
-          `[config] source "${value}" is not registered; refusing to set sources.default.\n` +
-          `[config]   gbrain sources list      # see registered sources\n` +
-          `[config]   gbrain sources add       # register one first`,
-        );
-        process.exit(1);
+      try { await assertActiveSourceForSelection(engine, value, { target: 'default' }); }
+      catch (error) {
+        if (!(error instanceof OperationError)) throw error;
+        const json = tail.includes('--json');
+        if (!json) console.error(`Error [${error.code}]: ${error.message}\nFix: ${error.suggestion}`);
+        (await import('../cli/cli-error.ts')).exitCliError(error, 'config', { json, stderr: json });
       }
     }
 
@@ -1513,6 +1507,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     await setConfigWithDecideHooks(engine, key, value, forceFlag);
     // #892: keep credentials out of confirmation output and scrollback. #6795: a model pin says whether it took effect.
     if (isLegacyModelKey(key)) await reportLegacyModelWrite(engine, key, value, tail.includes('--json'));
+    else if (key === 'sources.default' && tail.includes('--json')) console.log(JSON.stringify({ key, value }));
     else console.log(`Set ${key} = ${redactConfigValue(key, value)}`);
     if (key === 'facts.default_visibility') await restampVisibilityPosture(value);
 

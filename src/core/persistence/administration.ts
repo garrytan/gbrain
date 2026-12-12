@@ -7,6 +7,7 @@ import type { GBrainConfig } from '../config.ts';
 import { UNSUPPORTED_MANAGED_BULK_WRITERS } from './maintenance.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { isValidSourceId } from '../source-id.ts';
+import { activeDefaultArchivedWarning, readConfiguredDefaultSource } from '../source-default-guard.ts';
 import { assertValidSlugPrefixes } from '../grants/encoding.ts';
 import { isWriteRequestId } from './types.ts';
 import { writerDiagnostics } from './control.ts';
@@ -170,6 +171,19 @@ async function runReconciliationAdministration(engine: BrainEngine, operation: P
   return undefined;
 }
 
+async function sourceLifecycleOutcome(engine: BrainEngine, params: Record<string, unknown>, result: Record<string, unknown>) {
+  if (params.dry_run === true || result.noop === true || params.source_id === 'default') return result;
+  if (params.action === 'archive' && result.state === 'committed') {
+    const warning = activeDefaultArchivedWarning(source(params.source_id), await readConfiguredDefaultSource(engine));
+    return warning ? { ...result, notices: [...(Array.isArray(result.notices) ? result.notices : []), warning] } : result;
+  }
+  if (params.action !== 'restore') return result;
+  const [restored] = await engine.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id=$1', [source(params.source_id)]);
+  const exposed = await (await import('../access/federation-exposure.ts')).remotePagesFederationExposesOrWarn(engine, source(params.source_id),
+    (await import('../sources-load.ts')).isSourceFederated(restored?.config));
+  return exposed ? { ...result, pages_exposed: exposed } : result;
+}
+
 export async function runPersistenceAdministration(engine: BrainEngine, operation: PersistenceAdminOperation,
   params: Record<string, unknown>, config?: GBrainConfig, embeddingRetryPolicy: 'owner' | 'mounted_database' = 'owner'): Promise<Record<string, unknown>> {
   const reconciliation = await runReconciliationAdministration(engine, operation, params);
@@ -311,11 +325,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       refederate:params.refederate as boolean|undefined,confirmDestructive:params.confirm_destructive as boolean|undefined,dryRun:params.dry_run===true,
       remoteUrl:params.remote_url as string|undefined,createDirectory:params.create_directory as boolean|undefined,expiredOnly:params.expired_only as boolean|undefined});
     // #8982: a restore that re-federates names the remote-written pages without readers it makes no-grant readable.
-    if (params.action !== 'restore' || params.dry_run === true || result.noop === true || params.source_id === 'default') return result;
-    const [restored] = await engine.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id=$1', [source(params.source_id)]);
-    const exposed = await (await import('../access/federation-exposure.ts')).remotePagesFederationExposesOrWarn(engine, source(params.source_id),
-      (await import('../sources-load.ts')).isSourceFederated(restored?.config));
-    return exposed ? { ...result, pages_exposed: exposed } : result;
+    return sourceLifecycleOutcome(engine, params, result);
   }
   if (operation === 'writer_failures') {
     keys(params, ['source_id', 'state', 'group_by', 'since', 'limit', 'before', 'code', 'origin', 'category', 'operation']);

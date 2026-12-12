@@ -15,7 +15,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import type { BrainEngine } from './engine.ts';
-import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from './config.ts';
+import { configPath, isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from './config.ts';
+import { assertHostDatabasePath } from './database-path.ts';
 import { buildGatewayConfig } from './ai/build-gateway-config.ts';
 import { claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeConfigDir } from './bootstrap/host-specs.ts';
 import { opError } from './ops/contract.ts';
@@ -673,6 +674,7 @@ export function takeStartupConfigSnapshot(engine: BrainEngine): RequestConfigSna
 export async function connectEngineForServe(hooks: EngineConnectHooks, opts: EngineConnectOptions = {}): Promise<BrainEngine> {
   const config = loadConfig();
   if (!config) throw noBrainError();
+  assertHostDatabasePath(config.database_path, configPath());
   if (isThinClient(config) && !config.database_url) {
     throw opError('requires_local_engine', `This install is a thin client of ${config.remote_mcp!.mcp_url}; it has no local brain to open.`,
       'Run the server on the brain host, or connect this agent to the remote MCP URL.');

@@ -10,6 +10,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { getMountsPath, loadMounts } from '../../core/brain-registry.ts';
 import { configPath, gbrainPath, loadConfig } from '../../core/config.ts';
+import { isLegacyRelativeDatabasePath } from '../../core/database-path.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
 import { installPgliteCreateGuard } from '../../core/pglite-create-guard.ts';
 import { pgliteLockDirFor } from '../../core/pglite-lock.ts';
@@ -30,7 +31,7 @@ function connectWouldCreate(dir: string): boolean {
 
 /** The folder the connector opens for this engine config, or undefined when it opens no local folder (Postgres). A leftover `database_url` does not change that. */
 function localFolder(engine: string | undefined, databasePath: string | undefined, fallback?: string): string | undefined {
-  return engine === 'pglite' ? databasePath ?? fallback : undefined;
+  return engine === 'pglite' && !isLegacyRelativeDatabasePath(databasePath) ? databasePath ?? fallback : undefined;
 }
 
 interface MissingState extends Pick<StatusModeState, 'config_path' | 'brain_path'> { mount?: string }

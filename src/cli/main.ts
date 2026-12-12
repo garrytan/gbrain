@@ -23,7 +23,8 @@ import {
   justUpgradedPath,
 } from '../core/self-upgrade.ts';
 import { maybeEmitChannelNotice } from '../core/release-channel-notice.ts';
-import { loadConfig, loadConfigFileOnly, loadConfigWithEngine, isThinClient, getDbUrlSource, envShadowDetected, MERGED_CONFIG_BY_ENGINE } from '../core/config.ts';
+import { configPath, loadConfig, loadConfigFileOnly, loadConfigWithEngine, isThinClient, getDbUrlSource, envShadowDetected, MERGED_CONFIG_BY_ENGINE } from '../core/config.ts';
+import { assertHostDatabasePath, isLegacyRelativeDatabasePath } from '../core/database-path.ts';
 import {
   classifyPgAccessError as classifyDbAccessError,
   diagnoseDbConfig as diagnoseDbConfigForMarker,
@@ -1979,7 +1980,7 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
       const { THIN_CLIENT_REGISTER_MESSAGE } = await import('../commands/agent-register.ts');
       await (await import('../commands/thin-client-routing.ts')).refuseThinClientAgentRegister(THIN_CLIENT_REGISTER_MESSAGE, wantsJson);
     }
-    if (cfg && !cfg.database_url && cfg.database_path) {
+    if (cfg && !cfg.database_url && cfg.database_path && !isLegacyRelativeDatabasePath(cfg.database_path)) {
       const { probeLivePgliteHolder } = await import('../core/bootstrap/uninstall.ts');
       const holder = probeLivePgliteHolder(cfg.database_path);
       if (holder?.serve) {
@@ -2016,7 +2017,7 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
     if (isThinClient(cfg)) {
       await (await import('../commands/thin-client-routing.ts')).refuseThinClientMcp(thinRefusalSubcommand('mcp'), true);
     }
-    if (cfg?.database_path && !cfg.database_url) {
+    if (cfg?.database_path && !cfg.database_url && !isLegacyRelativeDatabasePath(cfg.database_path)) {
       const { probeLivePgliteHolder } = await import('../core/bootstrap/uninstall.ts');
       if (probeLivePgliteHolder(cfg.database_path)?.serve) {
         console.log(JSON.stringify({ status: 'error', reason: 'pglite_live_serve', message: 'Use --admin-token-file with this running server’s admin credential; the command will provision through its existing engine.' }));
@@ -2714,9 +2715,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   // Brain axis: resolve WHICH DATABASE this invocation targets before touching
   // the host engine. --brain (global flag) / GBRAIN_BRAIN_ID / .gbrain-mount /
   // mount-path-prefix resolve via the canonical 6-tier chain — the mirror of
-  // the source axis in makeContext. connectEngine is the single choke point
-  // every local CLI command routes through (shared ops, CLI-only commands,
-  // and the search-dashboard path), so routing lands here once.
+  // the source axis in makeContext.
   const { resolveBrainId } = await import('../core/brain-resolver.ts');
   const brainId = resolveBrainId(getCliOptions().brain);
   if (brainId !== 'host') { if (!opts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId, opts)); }
@@ -2744,6 +2743,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
     refuseThinClient(dispatchedCommand, config.remote_mcp!.mcp_url);
   }
   // The throw-only connect (src/core/engine-connect.ts) behind the CLI's exits.
+  assertHostDatabasePath(config.database_path, configPath());
   if (!opts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, opts));
 }
 
