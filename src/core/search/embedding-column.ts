@@ -675,6 +675,15 @@ export interface RawQueryEngine {
 }
 
 /**
+ * A handle that reads config only through `engine.executeRaw`, as master's resolver did. A Postgres write member resolves
+ * its column through it, so the read never enters the engine's bounded read route (getConfigValues): under a read deadline
+ * that route opens BEGIN READ ONLY and ends at the claim deadline.
+ */
+export function rawConfigReader(engine: RawQueryEngine): RawQueryEngine {
+  return { executeRaw: <T>(sql: string, params?: unknown[]) => engine.executeRaw<T>(sql, params) };
+}
+
+/**
  * Registry read/write unification (S2, follow-up to #1262). #1262 routed
  * upsertChunks' text-embedding WRITE through the DB-plane registry rows, but
  * every stale/invalidate/health selector still keyed on the literal
