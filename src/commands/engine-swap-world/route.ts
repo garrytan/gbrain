@@ -11,11 +11,12 @@
 import { spawnSync } from '../../core/spawn.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { loadConfigFileOnly, saveConfig, type GBrainConfig } from '../../core/config.ts';
+import { loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../../core/config.ts';
 import { resolveServeGbrainCommand } from '../../core/serve-service.ts';
 import type { ServiceDefinition } from '../../core/engine-swap/plan.ts';
-import { swapRefusal } from '../../core/engine-swap/refusals.ts';
+import { SWAP_RECOVERY, swapRefusal } from '../../core/engine-swap/refusals.ts';
 import { swapSourceKind, type SwapSourceKind } from '../../core/engine-swap/source.ts';
+import { brainIdentity } from '../../shadow/state.ts';
 import type { OperationError } from '../../core/ops/contract.ts';
 
 export interface RouteProbe { effective_engine: string | null; database_path: string | null; ok: boolean }
@@ -57,10 +58,41 @@ function savedRoutePath(r: SavedRoute): string {
   return join(r.runDir, `previous-route-${r.runId}.json`);
 }
 
-/** Switches the config file to the Rust store; returns the previous engine and path (never the database URL). */
-export function switchAuthority(store: string, saved?: SavedRoute, beforePublish?: (previous: PreviousAuthority) => void): PreviousAuthority {
+/** The brain a config names, as the run identifies it (src/shadow/state.ts brainIdentity; no credentials), or null. */
+function sourceIdentity(config: GBrainConfig): string | null {
+  const id = brainIdentity(toEngineConfig(config));
+  return id ? `${id.engine}:${id.identity}` : null;
+}
+
+/** Where the approved brain lives, for the refusal text and the keys to restore: never a user name or password. */
+function approvedBrainLabel(config: GBrainConfig): { where: string; keys: string } {
+  const id = brainIdentity(toEngineConfig(config));
+  if (id?.engine === 'postgres') return { where: `the Postgres database ${id.identity.replace(/^postgres:\/\/[^@/]*@/, '').replace(/^postgres:\/\//, '')}`, keys: 'database_url' };
+  return { where: id ? `the PGLite brain at ${id.identity.replace(/^pglite:/, '')}` : 'the approved brain', keys: 'engine and database_path' };
+}
+
+/** `brain_in_use` when the config file no longer names the brain the run verified (an operator repointed it mid-run). */
+export function configuredSourceRefusal(approved: GBrainConfig, file: GBrainConfig | null = loadConfigFileOnly()): OperationError | null {
+  const expected = sourceIdentity(approved);
+  if (file && expected !== null && sourceIdentity(file) === expected) return null;
+  const brain = approvedBrainLabel(approved);
+  const why = 'The switch would have published this run\'s Rust store over another brain\'s route, so nothing was switched and the config is as it was. The approved brain stays fenced: put its configuration back and run --resume, or leave it fenced and read gbrain engine swap --status.';
+  return swapRefusal('brain_in_use',
+    `the configured brain changed while this run verified the brain it approved (${brain.where}). Restore ${brain.keys} in the gbrain config to that brain, then run gbrain engine swap --to rust --resume.`, why,
+    { argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--resume'], consent: [], actor: 'user', requires_exclusive: false, docs: SWAP_RECOVERY.brain_in_use.anchor,
+      verify: { argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--status', '--json'] },
+      why: 'The configured brain is not the one this run approved and verified; the approved brain stays fenced until the config names it again.' });
+}
+
+/**
+ * Switches the config file to the Rust store; returns the previous engine and path (never the database URL). With
+ * `approved` (the config the run was approved for), a config file that no longer names that brain is refused before any write.
+ */
+export function switchAuthority(store: string, saved?: SavedRoute, beforePublish?: (previous: PreviousAuthority) => void, approved?: GBrainConfig): PreviousAuthority {
   const file = loadConfigFileOnly();
   if (!file) throw new Error('no config file to switch');
+  const moved = approved ? configuredSourceRefusal(approved, file) : null;
+  if (moved) throw moved;
   // A config with a database_url and no engine is a Postgres brain (swapSourceKind), so record it as one: a resume and
   // a restore reopen what the brain was, never an empty PGLite.
   const previous: PreviousAuthority = { engine: swapSourceKind(file), database_path: String(file.database_path ?? '') };

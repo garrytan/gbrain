@@ -34,7 +34,7 @@ import {
 import { swapRefusal, type SwapRefusalReason } from '../../core/engine-swap/refusals.ts';
 import { managedRunGate, rustCarriesManagedMode, type ManagedRunGate } from '../../core/engine-swap/plan.ts';
 import {
-  configNamesStore, probePassed, restoreAuthority, savedDatabaseUrl, switchAuthority, type PreviousAuthority, type RouteProber,
+  configNamesStore, configuredSourceRefusal, probePassed, restoreAuthority, savedDatabaseUrl, switchAuthority, type PreviousAuthority, type RouteProber,
 } from './route.ts';
 import type { SwapFenceMarker } from '../../core/rust-engine/store.ts';
 import { SwapVerifyError, recheckDestination, verifyEngines, type Rpc } from '../../core/engine-swap/verify.ts';
@@ -240,6 +240,9 @@ async function verifiedStep(record: SwapRecord, deps: SwapRunDeps, fs: SwapFs): 
   const override = deps.routeCheck();
   if (override) { fail(record, deps, state, 'route_override', 'route_override'); throw override; }
   const published = configNamesStore(deps.rustStore);
+  // The config can be repointed at another brain while this one verified: refuse before anything is fenced or published.
+  const moved = published ? null : configuredSourceRefusal(deps.config);
+  if (moved) { fail(record, deps, state, 'configured_source_changed', 'brain_in_use'); throw moved; }
   let ours = false;
   try {
     const marker = await storeFence(deps, 'read', record.run_id);
@@ -270,11 +273,17 @@ async function verifiedStep(record: SwapRecord, deps: SwapRunDeps, fs: SwapFs): 
     // A kill after the config was published and before `switched` was recorded: the switch already happened.
     record.switch = { previous: recordedPrevious(record, deps), at: record.switch?.at ?? at };
   } else {
-    switchAuthority(deps.rustStore, saved, (previous) => {
-      record.switch = { previous, at };
-      record.updated_at = at;
-      writeSwapRecord(deps.recordPath, record, fs);
-    });
+    // The same check runs again on the file this read publishes over, so a change after the check above is refused too.
+    try {
+      switchAuthority(deps.rustStore, saved, (previous) => {
+        record.switch = { previous, at };
+        record.updated_at = at;
+        writeSwapRecord(deps.recordPath, record, fs);
+      }, deps.config);
+    } catch (error) {
+      if (error instanceof OperationError && error.reason === 'brain_in_use') fail(record, deps, state, 'configured_source_changed', 'brain_in_use');
+      throw error;
+    }
     deps.onStep?.('config_published');
   }
   advance(record, deps, 'switched');
