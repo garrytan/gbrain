@@ -158,7 +158,7 @@ disconnect	lifecycle	yes	3	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	4	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	462	no	yes	yes	serves
+transaction	lifecycle	yes	464	no	yes	yes	serves
 transactionDirect	lifecycle	yes	30	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -175,11 +175,11 @@ scanTextColumns	lifecycle	yes	18	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	432	yes	yes	yes	serves
+getPage	pages	yes	434	yes	yes	yes	serves
 readPageSnapshot	pages	yes	178	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	24	no	yes	yes	serves
-putPage	pages	yes	1937	yes	yes	yes	serves
+putPage	pages	yes	1939	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -2156,10 +2156,10 @@ readWorktreeManifest	write_misc	yes	5	no	yes	yes	serves
 writerAdminStore	write_misc	yes	7	no	yes	yes	serves
 writerReleaseStore	write_misc	yes	30	no	yes	yes	serves
 publicationJournalStore	write_misc	yes	7	no	yes	yes	serves
-chronicleStore	write_misc	yes	2	no	yes	yes	serves
+chronicleStore	write_misc	yes	4	no	yes	yes	serves
 hasExtractedEvents	write_misc	yes	1	no	yes	yes	serves
-upsertChronicleRow	write_misc	yes	8	no	yes	yes	serves
-readChronicleRow	write_misc	yes	13	no	yes	yes	serves
+upsertChronicleRow	write_misc	yes	10	no	yes	yes	serves
+readChronicleRow	write_misc	yes	15	no	yes	yes	serves
 hasPendingAutoChronicleRow	write_misc	yes	1	no	yes	yes	serves
 countRecentChronicleReservations	write_misc	yes	6	no	yes	yes	serves
 reserveChronicleJudgeSlot	write_misc	yes	7	no	yes	yes	serves
