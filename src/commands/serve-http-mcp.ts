@@ -4,12 +4,13 @@
  * verifier, the per-request effective surface, tools/list and tools/call
  * through the shared dispatcher, request logging and the admin SSE feed.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { Express, NextFunction, Request, Response } from 'express';
 import { buildDefaultLimiters, type RateLimiter } from '../mcp/rate-limit.ts';
 import {
   Server, createMcpHandler, DEFAULT_MAX_REQUEST_BODY_SIZE, ProtocolError, ProtocolErrorCode,
-  type CallToolRequest, type CallToolResult, type ServerContext, type Tool,
+  type CallToolRequest, type CallToolResult, type ProtocolEra, type ServerContext, type ServerEvent, type ServerEventBus, type Tool,
 } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { requireBearerAuth } from '@modelcontextprotocol/server-legacy/auth';
@@ -98,6 +99,41 @@ interface McpRequestState {
   agentLabel: string | undefined;
 }
 
+const listenClientScope = new AsyncLocalStorage<string>();
+
+interface ClientScopedEventBus extends ServerEventBus {
+  publishForClient(clientId: string, event: ServerEvent): void;
+}
+
+function createClientScopedEventBus(onerror?: (error: Error) => void): ClientScopedEventBus {
+  const byClient = new Map<string, Set<(event: ServerEvent) => void>>();
+  const dispatch = (listeners: Iterable<(event: ServerEvent) => void>, event: ServerEvent) => {
+    for (const listener of [...listeners]) {
+      try { listener(event); } catch (error) { onerror?.(error instanceof Error ? error : new Error(String(error))); }
+    }
+  };
+  return {
+    publish(event) {
+      for (const listeners of byClient.values()) dispatch(listeners, event);
+    },
+    publishForClient(clientId, event) {
+      const listeners = byClient.get(clientId);
+      if (listeners) dispatch(listeners, event);
+    },
+    subscribe(listener) {
+      const clientId = listenClientScope.getStore();
+      if (!clientId) return () => {};
+      let set = byClient.get(clientId);
+      if (!set) { set = new Set(); byClient.set(clientId, set); }
+      set.add(listener);
+      return () => {
+        set?.delete(listener);
+        if (set?.size === 0) byClient.delete(clientId);
+      };
+    },
+  };
+}
+
 export function mountMcp(app: Express, ctx: ServeHttpContext) {
   const { engine, config, resourceVerifier, resourceMetadataUrl, mcpOperationsBase } = ctx;
   // ---------------------------------------------------------------------------
@@ -173,7 +209,8 @@ export function mountMcp(app: Express, ctx: ServeHttpContext) {
   // dispatch); dispatch reads live for a write op (config-snapshot.ts).
   const bodyCap = mcpBodyCap();
   const onerror = (error: Error) => console.error('MCP request handler error:', error.message);
-  const mcpHandler = createMcpHandler(async ({ authInfo: verified, requestInfo }) => {
+  const eventBus = createClientScopedEventBus(onerror);
+  const mcpHandler = createMcpHandler(async ({ era, authInfo: verified, requestInfo }) => {
     const startTime = Date.now();
     const authInfo = verified as AuthInfo;
     const header = (name: string) => requestInfo!.headers.get(name) ?? undefined;
@@ -222,8 +259,9 @@ export function mountMcp(app: Express, ctx: ServeHttpContext) {
     const state: McpRequestState = { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient, legacyBridgeCatalog,
       onBehalfOfHeader: header(ON_BEHALF_OF_HEADER), roomHeader: header(ROOM_HEADER), guestHeader: header(GUEST_HEADER), actorHeader: header(ACTOR_HEADER), audienceHeader: header(QM_AUDIENCE_HEADER),
       userAgent: header('user-agent'), agentLabel: parseAgentLabel(header(AGENT_LABEL_HEADER)) };
-    return createMcpRequestServer(ctx, state, writeback, writeback?.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null);
-  }, { maxRequestBodySize: bodyCap, onerror });
+    return createMcpRequestServer(ctx, state, writeback, writeback?.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null,
+      { era, notifyClientToolsChanged: () => eventBus.publishForClient(authInfo.clientId, { kind: 'tools_list_changed' }) });
+  }, { maxRequestBodySize: bodyCap, onerror, bus: eventBus });
   const nodeHandler = toNodeHandler(mcpHandler, { maxRequestBodySize: bodyCap, onerror });
   app.post('/mcp', ipLimit, withBearerScopeHint(
     requireBearerAuth({ verifier: resourceVerifier, resourceMetadataUrl }), ['read', 'write'],
@@ -253,8 +291,10 @@ async function serveMcpRequest(
       return;
     }
   }
+  const run = () => withEngineScope(engine, () => withRequestConfigSnapshot(engine, () => nodeHandler(req, res)));
+  const clientId = ((req as any).auth as AuthInfo | undefined)?.clientId;
   try {
-    await withEngineScope(engine, () => withRequestConfigSnapshot(engine, () => nodeHandler(req, res)));
+    await (clientId ? listenClientScope.run(clientId, run) : run());
   } catch (e) {
     onerror(e instanceof Error ? e : new Error(String(e)));
     if (!res.headersSent) res.status(500).json(toAgentError(e, { transport: 'http', render: dispatchRenderContext({ remote: true, transport: 'http' }) }));
@@ -266,6 +306,7 @@ function createMcpRequestServer(
   state: McpRequestState,
   writeback: WritebackConfig | null,
   ownerMember: string | null,
+  delivery: { era: ProtocolEra; notifyClientToolsChanged: () => void },
 ): Server {
   const { engine, config, mcpResourceUrl } = ctx;
   const { authInfo, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps } = state;
@@ -330,8 +371,10 @@ function createMcpRequestServer(
     return { ...state, clientName };
   };
   server.setRequestHandler('tools/list', async (_request, extra) => listMcpTools(ctx, attributed(extra)));
-  server.setRequestHandler('tools/call', async (request, extra) => callMcpTool(ctx, attributed(extra), request,
-    () => extra.mcpReq.notify({ method: 'notifications/tools/list_changed' })) as Promise<CallToolResult>);
+  server.setRequestHandler('tools/call', async (request, extra) => callMcpTool(ctx, attributed(extra), request, async () => {
+    delivery.notifyClientToolsChanged();
+    if (delivery.era === 'legacy') await extra.mcpReq.notify({ method: 'notifications/tools/list_changed' });
+  }) as Promise<CallToolResult>);
   return server;
 }
 

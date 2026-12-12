@@ -8,6 +8,8 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash, randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import type { Server } from 'node:http';
@@ -31,10 +33,13 @@ import {
   InMemoryTransport,
   PROTOCOL_VERSION_META_KEY,
   SERVER_INFO_META_KEY,
+  SUBSCRIPTION_ID_META_KEY,
   Server as McpServer,
 } from '@modelcontextprotocol/server';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { toRemoteMcpError } from '../src/core/mcp-client.ts';
+import { RemoteMcpError, toRemoteMcpError } from '../src/core/mcp-client.ts';
+import { mintClientCredentialsToken } from '../src/core/remote-mcp-probe.ts';
+import { startRemoteStdioBridge } from '../src/mcp/remote-bridge.ts';
 import {
   _resetForegroundActivityForTests,
   foregroundWindow,
@@ -316,7 +321,7 @@ describe('GST-6450 PR 1: dual-era HTTP, CORS, streaming 413, subscriptions/liste
     await engine.disconnect();
   }, 60_000);
 
-  async function startApp(opts: { enableDcr?: boolean; corsOrigin?: string; maxBodyBytes?: string } = {}) {
+  async function startApp(opts: { enableDcr?: boolean; enableDcrInsecure?: boolean; corsOrigin?: string; maxBodyBytes?: string } = {}) {
     const envPatch: Record<string, string | undefined> = {
       GBRAIN_HTTP_CORS_ORIGIN: opts.corsOrigin,
       GBRAIN_HTTP_MAX_BODY_BYTES: opts.maxBodyBytes,
@@ -334,6 +339,7 @@ describe('GST-6450 PR 1: dual-era HTTP, CORS, streaming 413, subscriptions/liste
         port,
         tokenTtl: 3600,
         enableDcr: opts.enableDcr ?? false,
+        enableDcrInsecure: opts.enableDcrInsecure ?? false,
         publicUrl: base,
       });
       const close = async () => {
@@ -554,6 +560,162 @@ describe('GST-6450 PR 1: dual-era HTTP, CORS, streaming 413, subscriptions/liste
     }
   }, 60_000);
 
+  test('modern HTTP subscriptions/listen delivers tools/list_changed only to the affected OAuth client and tears down cleanly', async () => {
+    const prevDefaultSurface = await engine.getConfig('mcp.default_surface_dcr');
+    await engine.setConfig('mcp.default_surface_dcr', 'starter');
+    const srv = await startApp({ enableDcr: true, enableDcrInsecure: true });
+    try {
+      const registerAndMint = async (name: string) => {
+        const reg = await fetch(`${srv.base}/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            client_name: name,
+            redirect_uris: ['http://127.0.0.1:49208/callback'],
+            grant_types: ['client_credentials'],
+            token_endpoint_auth_method: 'client_secret_post',
+            scope: 'read',
+          }),
+        });
+        expect(reg.status).toBe(201);
+        const client = await reg.json() as { client_id: string; client_secret: string };
+        const minted = await mintClientCredentialsToken(`${srv.base}/token`, client.client_id, client.client_secret, { scope: 'read' });
+        expect(minted.ok).toBe(true);
+        if (!minted.ok) throw new Error('mint failed');
+        return { clientId: client.client_id, token: minted.token.access_token };
+      };
+
+      const clientA = await registerAndMint('sub-client-a');
+      const clientB = await registerAndMint('sub-client-b');
+
+      const openSubscription = async (token: string, id: number, clientLabel: string) => {
+        const ac = new AbortController();
+        const res = await fetch(srv.mcpUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream, application/json',
+            'MCP-Protocol-Version': MODERN_VERSION,
+            'Mcp-Method': 'subscriptions/listen',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            method: 'subscriptions/listen',
+            params: { notifications: { toolsListChanged: true }, _meta: modernMeta(clientLabel) },
+          }),
+          signal: ac.signal,
+        });
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type') ?? '').toContain('text/event-stream');
+        const frames: any[] = [];
+        const waiters: Array<() => void> = [];
+        const notifyWaiters = () => { while (waiters.length) waiters.shift()!(); };
+        const waitFor = async (pred: (f: any) => boolean, label: string) => {
+          const deadline = Date.now() + 10_000;
+          while (!frames.some(pred)) {
+            const left = deadline - Date.now();
+            if (left <= 0) throw new Error(`Timed out waiting for ${label}; frames=${JSON.stringify(frames)}`);
+            await Promise.race([
+              new Promise<void>(r => waiters.push(r)),
+              new Promise<void>(r => setTimeout(r, Math.min(left, 250))),
+            ]);
+          }
+          return frames.find(pred)!;
+        };
+        const reader = res.body!.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        const done = (async () => {
+          try {
+            while (true) {
+              const { value, done: eof } = await reader.read();
+              if (eof) break;
+              buf += decoder.decode(value, { stream: true });
+              let sep: number;
+              while ((sep = buf.indexOf('\n\n')) >= 0) {
+                const block = buf.slice(0, sep);
+                buf = buf.slice(sep + 2);
+                for (const line of block.split('\n')) {
+                  if (!line.startsWith('data:')) continue;
+                  const payload = line.slice('data:'.length).trim();
+                  if (!payload) continue;
+                  frames.push(JSON.parse(payload));
+                  notifyWaiters();
+                }
+              }
+            }
+          } catch {
+            // Aborted by test
+          } finally {
+            notifyWaiters();
+          }
+        })();
+        await waitFor(f => f.method === 'notifications/subscriptions/acknowledged', `ack(${clientLabel})`);
+        return { id, frames, waitFor, abort: () => ac.abort(), done };
+      };
+
+      const subA1 = await openSubscription(clientA.token, 11, 'client-a-session-1');
+      const subA2 = await openSubscription(clientA.token, 12, 'client-a-session-2');
+      const subATemp = await openSubscription(clientA.token, 13, 'client-a-aborted');
+      const subB = await openSubscription(clientB.token, 21, 'client-b-session');
+
+      // Per-subscriber abort tears down cleanly without disrupting peer subscriptions
+      subATemp.abort();
+      await subATemp.done;
+
+      // Client A persists a surface widen on 2026-07-28 HTTP
+      const callRes = await fetch(srv.mcpUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${clientA.token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'MCP-Protocol-Version': MODERN_VERSION,
+          'Mcp-Method': 'tools/call',
+          'Mcp-Name': 'request_tools',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 99,
+          method: 'tools/call',
+          params: { name: 'request_tools', arguments: { surface: 'full' }, _meta: modernMeta('client-a-caller') },
+        }),
+      });
+      expect(callRes.status).toBe(200);
+      expect(callRes.headers.get('content-type') ?? '').toContain('application/json');
+      const callRaw = await callRes.text();
+      expect(callRaw).not.toContain('notifications/tools/list_changed');
+      const callRpc = parseJsonRpcResponse(callRaw);
+      const callBody = JSON.parse(callRpc.result.content[0].text) as { persisted: boolean; surface: string };
+      expect(callBody).toMatchObject({ persisted: true, surface: 'full' });
+
+      // Both live sessions of Client A receive subscription-stamped tools/list_changed
+      const noteA1 = await subA1.waitFor(f => f.method === 'notifications/tools/list_changed', 'subA1 tools/list_changed');
+      const noteA2 = await subA2.waitFor(f => f.method === 'notifications/tools/list_changed', 'subA2 tools/list_changed');
+      expect(noteA1.params?._meta?.[SUBSCRIPTION_ID_META_KEY]).toBe(11);
+      expect(noteA2.params?._meta?.[SUBSCRIPTION_ID_META_KEY]).toBe(12);
+
+      // Graceful teardown via closeMcp() completes all open streams with terminal result
+      await (srv.built as { closeMcp?: () => Promise<void> }).closeMcp?.();
+      await Promise.all([subA1.done, subA2.done, subB.done]);
+
+      for (const sub of [subA1, subA2, subB]) {
+        const complete = sub.frames.find(f => f.id === sub.id && f.result?.resultType === 'complete');
+        expect(complete).toBeDefined();
+        expect(complete.result._meta?.[SUBSCRIPTION_ID_META_KEY]).toBe(sub.id);
+      }
+
+      // Distinct caller isolation: Client B never received Client A's tools/list_changed
+      expect(subB.frames.filter(f => f.method === 'notifications/tools/list_changed')).toHaveLength(0);
+    } finally {
+      await srv.close();
+      if (prevDefaultSurface === null) await engine.executeRaw("DELETE FROM config WHERE key = 'mcp.default_surface_dcr'");
+      else await engine.setConfig('mcp.default_surface_dcr', prevDefaultSurface);
+    }
+  }, 60_000);
+
   test('OAuth RFC 9207 iss is advertised, emitted on approve & deny redirects, accepted by SDK v2 auth(), and rejected when tampered', async () => {
     const srv = await startApp({ enableDcr: true });
     try {
@@ -677,7 +839,7 @@ describe('GST-6450 PR 1: dual-era HTTP, CORS, streaming 413, subscriptions/liste
         engine,
         config: null,
         resourceVerifier: {
-          verifyAccessToken: async token => ({
+          verifyAccessToken: async (token: string) => ({
             token,
             clientId: 'verified-nameless-client',
             scopes: ['read'],
@@ -848,4 +1010,144 @@ describe('GST-6450 PR 1: SDK v2 Client errors & 2-arg callTool cancellation', ()
       await server.close().catch(() => {});
     }
   }, 15_000);
+
+  test('remote-bridge shared core discovery stays caller-independent when request 1 aborts while each waiter cancels its own wait and teardown aborts discovery', async () => {
+    const cfg = {
+      remote_mcp: { mcp_url: 'https://brain.example/mcp', oauth_client_id: 'bridge-test-client' },
+    } as any;
+
+    // 1) Request 1 cancels mid-flight; Request 2 still gets full core tools (recall + search) from the single shared discovery
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    let listCalls = 0;
+    let resolveBothListed!: () => void;
+    const bothListedP = new Promise<void>(r => { resolveBothListed = r; });
+    let discoveryCalls = 0;
+    let discoverySignal: AbortSignal | undefined;
+    let resolveEntered!: () => void;
+    const enteredP = new Promise<void>(r => { resolveEntered = r; });
+    let releaseDiscovery!: () => void;
+    const gateP = new Promise<void>(r => { releaseDiscovery = r; });
+    const bridgeStdin = new PassThrough();
+    const bridgeSignals = new EventEmitter();
+
+    await startRemoteStdioBridge(cfg, {
+      surface: 'core',
+      transport: () => serverTransport,
+      mcpStdio: false,
+      installFatalHandlers: false,
+      lifecycle: {
+        stdin: bridgeStdin,
+        signals: bridgeSignals as any,
+        exit: () => {},
+        log: () => {},
+        probeWatchdog: () => false,
+      },
+      list: async () => {
+        listCalls++;
+        if (listCalls >= 2) resolveBothListed();
+        return {
+          tools: [
+            { name: 'recall', inputSchema: { type: 'object' } },
+            { name: 'request_tools', inputSchema: { type: 'object' } },
+          ],
+        };
+      },
+      forward: async (_cfg, toolName, _args, options) => {
+        expect(toolName).toBe('request_tools');
+        discoveryCalls++;
+        discoverySignal = options?.signal;
+        resolveEntered();
+        await new Promise<void>((resolve, reject) => {
+          if (options?.signal?.aborted) { reject(new RemoteMcpError('network', 'aborted')); return; }
+          const onAbort = () => reject(new RemoteMcpError('network', 'aborted'));
+          options?.signal?.addEventListener('abort', onAbort, { once: true });
+          void gateP.then(() => {
+            options?.signal?.removeEventListener('abort', onAbort);
+            resolve();
+          });
+        });
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ tools: [{ name: 'search', inputSchema: { type: 'object' } }] }) }],
+        };
+      },
+    });
+
+    const client = new Client({ name: 'bridge-cancel-test', version: '1.0.0' }, { capabilities: {} });
+    await client.connect(clientTransport);
+    try {
+      const ac1 = new AbortController();
+      const ac2 = new AbortController();
+      const req1 = client.listTools(undefined, { signal: ac1.signal, timeout: 10_000 });
+      await enteredP;
+      const req2 = client.listTools(undefined, { signal: ac2.signal, timeout: 10_000 });
+      await bothListedP;
+      await Promise.resolve();
+
+      ac1.abort(new Error('caller-1 cancelled'));
+      await expect(req1).rejects.toThrow();
+      expect(discoverySignal?.aborted ?? false).toBe(false);
+
+      releaseDiscovery();
+      const res2 = await req2;
+      const names2 = res2.tools.map(t => t.name);
+      expect(names2).toContain('recall');
+      expect(names2).toContain('search');
+      expect(discoveryCalls).toBe(1);
+    } finally {
+      await client.close().catch(() => {});
+      bridgeStdin.end();
+    }
+
+    // 2) Bridge teardown aborts an in-flight shared discovery cleanly
+    const [clientTransport2, serverTransport2] = InMemoryTransport.createLinkedPair();
+    let resolveEntered2!: () => void;
+    const enteredP2 = new Promise<void>(r => { resolveEntered2 = r; });
+    let resolveDiscoveryAborted!: () => void;
+    const discoveryAbortedP = new Promise<void>(r => { resolveDiscoveryAborted = r; });
+    const bridgeStdin2 = new PassThrough();
+    const bridgeSignals2 = new EventEmitter();
+
+    await startRemoteStdioBridge(cfg, {
+      surface: 'core',
+      transport: () => serverTransport2,
+      mcpStdio: false,
+      installFatalHandlers: false,
+      eofDrainMs: 50,
+      lifecycle: {
+        stdin: bridgeStdin2,
+        signals: bridgeSignals2 as any,
+        exit: () => {},
+        log: () => {},
+        probeWatchdog: () => false,
+      },
+      list: async () => ({
+        tools: [
+          { name: 'recall', inputSchema: { type: 'object' } },
+          { name: 'request_tools', inputSchema: { type: 'object' } },
+        ],
+      }),
+      forward: async (_cfg, _toolName, _args, options) => {
+        resolveEntered2();
+        await new Promise<void>((_resolve, reject) => {
+          const onAbort = () => { resolveDiscoveryAborted(); reject(new RemoteMcpError('network', 'aborted')); };
+          if (options?.signal?.aborted) { onAbort(); return; }
+          options?.signal?.addEventListener('abort', onAbort, { once: true });
+        });
+        return { content: [] };
+      },
+    });
+
+    const client2 = new Client({ name: 'bridge-teardown-test', version: '1.0.0' }, { capabilities: {} });
+    await client2.connect(clientTransport2);
+    const pendingList = client2.listTools(undefined, { timeout: 10_000 }).catch(() => {});
+    await enteredP2;
+    bridgeSignals2.emit('SIGTERM');
+    await Promise.race([
+      discoveryAbortedP,
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error('bridge teardown did not abort shared discovery')), 5_000)),
+    ]);
+    await client2.close().catch(() => {});
+    await pendingList;
+    bridgeStdin2.end();
+  }, 20_000);
 });

@@ -74,6 +74,19 @@ export function hostAtLeast(server: { name?: string; version?: string } | undefi
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Aborted'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('Aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+
 /** Start the bridge on this process's stdio. Resolves once the transport is connected; the lifecycle exits the process. */
 export async function startRemoteStdioBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions = {}): Promise<void> {
   const deps: StdioLifecycleDeps = {
@@ -546,6 +559,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       .filter(t => byName.has(t.name) && (!session.allowedOps || session.allowedOps.has(t.name)))
       .map(t => narrowCoreToolSchema(t, byName.get(t.name), session.surface));
   };
+  const bridgeAbort = new AbortController();
   let coreDiscoveryDone = false;
   let coreDiscoveryInFlight: Promise<void> | null = null;
   const listedTools = async (defs: RemoteToolDefs, options: RemoteClientOptions): Promise<Tool[]> => {
@@ -554,10 +568,11 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       if (missing.length === 0) {
         coreDiscoveryDone = true;
       } else {
-        coreDiscoveryInFlight ??= discoverCoreTools(cfg, forward, missing, options, revealedDefs, log)
+        const { signal, ...sharedOptions } = options;
+        coreDiscoveryInFlight ??= discoverCoreTools(cfg, forward, missing, { ...sharedOptions, signal: bridgeAbort.signal }, revealedDefs, log)
           .then(ok => { if (ok) coreDiscoveryDone = true; })
           .finally(() => { coreDiscoveryInFlight = null; });
-        await coreDiscoveryInFlight;
+        await awaitWithSignal(coreDiscoveryInFlight, signal);
       }
     }
     const callable = callableTools(defs);
@@ -733,6 +748,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     beginShutdown: (reason) => {
       if (shuttingDown) return;
       shuttingDown = true;
+      bridgeAbort.abort();
       triggers.stopWatchdog();
       if (keepAlive) clearInterval(keepAlive);
       log(`${BRIDGE_LOG_PREFIX} exit (${reason})`);
