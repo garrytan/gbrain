@@ -21,9 +21,9 @@
 //! The head list orders by byte order of its key; Postgres orders text by the database collation,
 //! which agrees for the lowercase ids skill packs use.
 
-use crate::cli_reads::pg_text::jsonb_text;
 use crate::env::iso;
 use crate::error::{Result, StoreError};
+use crate::jsonb::pg_jsonb_text as jsonb_text;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::shared_skill_members::{now, refused, uuid};
 use crate::{Store, get_json, keys, put_json};

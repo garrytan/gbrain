@@ -66,69 +66,20 @@ pub(crate) fn like_contains(text: &str, needle: &str, case_sensitive: bool) -> b
     }
 }
 
-/// jsonb's text form: keys ordered by (length, bytes), `", "` and `": "` separators, numbers in
-/// plain decimal notation, strings escaped as JSON.
+/// jsonb's text form ([`crate::jsonb::pg_jsonb_text`]; core, so every domain prints jsonb the
+/// same way).
 pub(crate) fn jsonb_text(value: &Value) -> String {
-    let mut out = String::new();
-    write_jsonb(value, &mut out);
-    out
+    crate::jsonb::pg_jsonb_text(value)
 }
 
-fn write_jsonb(value: &Value, out: &mut String) {
-    match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&number_text(n)),
-        Value::String(s) => out.push_str(&Value::String(s.clone()).to_string()),
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                write_jsonb(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(map) => write_jsonb_map(map, out),
-    }
-}
-
-/// [`jsonb_text`] of an object column, without wrapping it in a `Value`.
+/// [`jsonb_text`] of an object column ([`crate::jsonb::jsonb_map_text`]).
 pub(crate) fn jsonb_map_text(map: &Map<String, Value>) -> String {
-    let mut out = String::new();
-    write_jsonb_map(map, &mut out);
-    out
+    crate::jsonb::jsonb_map_text(map)
 }
 
-fn write_jsonb_map(map: &Map<String, Value>, out: &mut String) {
-    out.push('{');
-    for (i, (key, item)) in crate::jsonb::sorted_entries(map).into_iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        out.push_str(&Value::String(key.clone()).to_string());
-        out.push_str(": ");
-        write_jsonb(item, out);
-    }
-    out.push('}');
-}
-
-/// jsonb's text of a number held as `f64` (or a whole number): what Postgres prints for the value.
+/// jsonb's text of a number ([`crate::jsonb::number_text`]).
 pub(crate) fn number_text(n: &serde_json::Number) -> String {
-    if let Some(i) = n.as_i64() {
-        return i.to_string();
-    }
-    if let Some(u) = n.as_u64() {
-        return u.to_string();
-    }
-    // Shortest round-trip digits in plain notation, as numeric prints the JSON number text.
-    let f = n.as_f64().unwrap_or(0.0);
-    if f == 0.0 {
-        "0".to_string()
-    } else {
-        format!("{f}")
-    }
+    crate::jsonb::number_text(n)
 }
 
 /// A JSON value as jsonb stores it: object keys in jsonb order, at every depth
