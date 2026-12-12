@@ -41,6 +41,10 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPageTypePairs', 'listQualifiedSymbolNames', 'listSupportedChunkIds', 'listSymbolLanguages',
   'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage', 'readPageIdInSource',
   'readRetiredChunkVectors', 'readTextMentionPages',
+  // part8-87
+  'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillFollowSources',
+  'lockSharedSkillBrainId', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readSharedSkillDeliveryBatch',
+  'readSharedSkillMember', 'readSharedSkillRevision',
   'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests',
   'readDoctorSources',
   'readChronicleBackfillBatch',
@@ -385,6 +389,9 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'advanceSourcePurgeEpoch', 'claimFilePage', 'insertReasonPurgeTombstones', 'markTransactionReadOnly',
   'registerFileRow', 'upsertCliFileRow', 'upsertOpFileRow', 'upsertRawFileRow', 'upsertSyncFileRow',
   'writeConnectorDbCursor', 'writeSourceSyncHeartbeat', 'writeOpCheckpointRecord',
+  // part8-87
+  'acknowledgeSharedSkillDeliveryBatch', 'enrollSharedSkillMember', 'expireAllOauthCredentials', 'issueSharedSkillDeliveryBatch',
+  'leaveSharedSkillMember', 'rebindSharedSkillMember',
   'pruneHoldingPageVersions', 'pruneInlineVersionsById', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'insertFactWithdrawal', 'insertWriteRequest',
   'upsertTakeHorizon', 'deleteTakeHorizon',
   'backfillSearchVectors',
