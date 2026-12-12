@@ -53,6 +53,8 @@ use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
+/// The widest `vector` column pgvector builds an HNSW index on (`hnswMaxDimsForType('vector')`).
+const HNSW_MAX_VECTOR_DIMS: usize = 2000;
 /// `limit` default of `searchVector` (`clampSearchLimit(opts.limit, 20, cap)`).
 const DEFAULT_VECTOR_LIMIT: u64 = 20;
 /// `limit` default of `searchTakesVector` (`clampSearchLimit(opts.limit, 30, 100)`).
@@ -117,6 +119,9 @@ pub struct VectorSearchOptions {
     /// `excludePrivate`: the page policy `buildVisibilityClause` adds (`privatePagesFilterForCaller('p')`), as
     /// `facts/privacy.rs` `page_hidden` reads it. `None` hides nothing.
     pub exclude_private: Option<PrivacyPolicy>,
+    /// `vectorLegacyGuard`: the caller asked for the joined statement, not the index walk. The exact scan answers the
+    /// same either way; it only decides which refusals an offset gets (`offset_form`).
+    pub vector_legacy_guard: bool,
 }
 
 /// `searchTakesVector(embedding, opts)`, resolved: `limit` is clamped by the TypeScript member.
@@ -456,11 +461,60 @@ fn dims_mismatch(query: usize, stored: usize) -> StoreError {
     StoreError::invalid(format!("different vector dimensions {query} and {stored}"))
 }
 
-/// The offset as a row count, after the checks PGLite's statement makes: its candidate limit
-/// (`offset + max(limit * 5, 100)`) must be a non-negative integer, then the offset must not be
-/// negative.
-fn resolve_offset(offset: &Option<Value>, limit: u64) -> Result<usize> {
-    let offset = match offset {
+/// The statement forms of `buildVectorSearchStatement` that differ in what they refuse.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OffsetForm {
+    /// The index walk, for a search with no type or date filter on an HNSW-indexed column (a scoped one included): it first sets
+    /// `hnsw.max_scan_tuples` to `max(2000, 2 * window)` as an int4, then binds the window as `::int` (and doubles it
+    /// in int4) and the offset as bigint.
+    Walk,
+    /// The joined statement (a type or date filter, the legacy guard, a column with no HNSW index): the
+    /// window and the offset both bind as bigint.
+    Joined,
+}
+
+/// The statement form this search takes. A source-scoped search is read as the walk: the SQL engines walk the index for
+/// it too (with a larger overfetch for a small scope), or run a plain pool statement when the scope's share of pages
+/// is large or tiny against a big table, a state this store does not weigh. The walk's refusal is the one every
+/// scope shares at the least overfetch; the TypeScript adapter refuses a scoped offset from 2^31 / 50 up, below
+/// which no scope's statement refuses (`SCOPED_OFFSET_LIMIT` in store-members/vectors.ts).
+fn offset_form(options: &VectorSearchOptions, query_len: usize) -> OffsetForm {
+    let narrowed = options.page_type.as_deref().is_some_and(|t| !t.is_empty())
+        || options.types.as_ref().is_some_and(|t| !t.is_empty())
+        || !options.where_fields.is_empty()
+        || options.after_date.is_some()
+        || options.before_date.is_some();
+    // pgvector builds an HNSW index on a `vector` column of at most 2000 dimensions.
+    if options.vector_legacy_guard || narrowed || query_len > HNSW_MAX_VECTOR_DIMS {
+        OffsetForm::Joined
+    } else {
+        OffsetForm::Walk
+    }
+}
+
+/// How Postgres reads the text JavaScript gives a number as the integer type `kind` (bounds `min..=max`): `Ok` for
+/// the value, else the refusal it raises (`invalid input syntax`, or `out of range` for a whole number past the type).
+fn integer_text(value: f64, kind: &str, min: i128, max: i128) -> Result<i128> {
+    let text = js_number(value);
+    let digits = text.strip_prefix('-').unwrap_or(&text);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(StoreError::invalid(format!(
+            "invalid input syntax for type {kind}: \"{text}\""
+        )));
+    }
+    match text.parse::<i128>() {
+        Ok(n) if (min..=max).contains(&n) => Ok(n),
+        _ => Err(StoreError::invalid(format!(
+            "value \"{text}\" is out of range for type {kind}"
+        ))),
+    }
+}
+
+/// The offset as a row count, after the checks the SQL statement makes, in the order it makes them. The statement is
+/// `LIMIT offset + max(limit * 5, 100) OFFSET offset`; both numbers are computed here as doubles, as JavaScript does,
+/// and refused with the text JavaScript prints for the value Postgres is sent.
+fn resolve_offset(options: &VectorSearchOptions, limit: u64, query_len: usize) -> Result<usize> {
+    let offset = match &options.offset {
         None | Some(Value::Null) => 0.0,
         Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
         Some(Value::String(s)) if s == "Infinity" => f64::INFINITY,
@@ -472,19 +526,34 @@ fn resolve_offset(offset: &Option<Value>, limit: u64) -> Result<usize> {
         }
     };
     let inner = offset + (limit as f64 * 5.0).max(100.0);
-    if inner.fract() != 0.0 || !inner.is_finite() {
-        return Err(StoreError::invalid(format!(
-            "invalid input syntax for type integer: \"{}\"",
-            js_number(inner)
-        )));
+    let walk = offset_form(options, query_len) == OffsetForm::Walk;
+    let (kind, min, max) = match walk {
+        true => {
+            // `SET hnsw.max_scan_tuples = max(2000, inner * 2)`: the GUC is an int4 and reads its text as a double.
+            let scan = (inner * 2.0).max(2000.0);
+            if !scan.is_finite() || scan.round_ties_even() > f64::from(i32::MAX) {
+                return Err(StoreError::invalid(format!(
+                    "invalid value for parameter \"hnsw.max_scan_tuples\": \"{}\"",
+                    js_number(scan)
+                )));
+            }
+            ("integer", i128::from(i32::MIN), i128::from(i32::MAX))
+        }
+        false => ("bigint", i128::from(i64::MIN), i128::from(i64::MAX)),
+    };
+    let window = integer_text(inner, kind, min, max)?;
+    if walk && window * 2 < min {
+        return Err(StoreError::invalid("integer out of range"));
     }
-    if inner < 0.0 {
+    if window < 0 {
         return Err(StoreError::invalid("LIMIT must not be negative"));
     }
+    // The offset binds as bigint in both forms; it differs from the window only when the fraction is lost in the sum.
+    integer_text(offset, "bigint", i128::from(i64::MIN), i128::from(i64::MAX))?;
     if offset < 0.0 {
         return Err(StoreError::invalid("OFFSET must not be negative"));
     }
-    // A float past usize::MAX saturates; it skips every row either way.
+    // A float past usize::MAX saturates; the statement has refused every offset it cannot hold by now.
     Ok(offset as usize)
 }
 
@@ -1371,7 +1440,7 @@ fn search_chunks_by(
 ) -> Result<Vec<Value>> {
     let query = check_query(query)?;
     let limit = options.limit.unwrap_or(DEFAULT_VECTOR_LIMIT);
-    let offset = resolve_offset(&options.offset, limit)?;
+    let offset = resolve_offset(options, limit, query.len())?;
     let limit = limit as usize;
     let query_norm_sq = dot(&query, &query);
     let mut scan = ChunkScan {
@@ -1806,10 +1875,22 @@ mod tests {
             .search_vector(&q(&axis(0, 4)), &opts(json!({"limit": 2, "offset": 2})))
             .unwrap();
         assert_eq!(names(&page2), ["b-tie1#0 0.0000", "c-tie2#0 0.0000"]);
+        // An offset past int4 is refused by the index-walk statement; the joined (legacy guard) statement holds it
+        // and skips every row.
         let past = s
-            .search_vector(&q(&axis(0, 4)), &opts(json!({"offset": 3e9})))
+            .search_vector(
+                &q(&axis(0, 4)),
+                &opts(json!({"offset": 3e9, "vector_legacy_guard": true})),
+            )
             .unwrap();
         assert!(past.is_empty());
+        let refused = s
+            .search_vector(&q(&axis(0, 4)), &opts(json!({"offset": 3e9})))
+            .unwrap_err();
+        assert_eq!(
+            refused.message,
+            "invalid value for parameter \"hnsw.max_scan_tuples\": \"6000000200\""
+        );
     }
 
     #[test]
@@ -1853,7 +1934,7 @@ mod tests {
         );
         assert_eq!(
             msg(err(&good, json!({"offset": "Infinity"}))),
-            invalid("invalid input syntax for type integer: \"Infinity\"")
+            invalid("invalid value for parameter \"hnsw.max_scan_tuples\": \"Infinity\"")
         );
         assert_eq!(
             msg(err(&good, json!({"offset": "-Infinity"}))),

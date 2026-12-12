@@ -142,13 +142,19 @@ fn a_query_value_past_float4_is_refused_with_the_text_javascript_prints() {
     let store = open(&dir);
     let message = |value: f64| {
         store
-            .search_vector(&[0.5, value], &de::<VectorSearchOptions>(json!({"limit": 5})))
+            .search_vector(
+                &[0.5, value],
+                &de::<VectorSearchOptions>(json!({"limit": 5})),
+            )
             .unwrap_err()
             .message
     };
     assert_eq!(message(1e39), "\"1e+39\" is out of range for type vector");
     assert_eq!(message(-1e39), "\"-1e+39\" is out of range for type vector");
-    assert_eq!(message(3.5e38), "\"3.5e+38\" is out of range for type vector");
+    assert_eq!(
+        message(3.5e38),
+        "\"3.5e+38\" is out of range for type vector"
+    );
     assert_eq!(
         message(3.4028236e38),
         "\"3.4028236e+38\" is out of range for type vector"
@@ -164,8 +170,14 @@ fn an_offset_the_index_walk_statement_cannot_hold_is_refused_not_saturated() {
     // Past it Postgres refuses the setting it would write, naming the text JavaScript prints for it.
     assert_eq!(walk(json!(1_073_741_724u64)), hnsw("2147483648"));
     assert_eq!(walk(json!(2_147_483_647u64)), hnsw("4294967494"));
-    assert_eq!(walk(json!(9_007_199_254_740_992u64)), hnsw("18014398509482184"));
-    assert_eq!(walk(json!(9_223_372_036_854_775_807u64)), hnsw("18446744073709552000"));
+    assert_eq!(
+        walk(json!(9_007_199_254_740_992u64)),
+        hnsw("18014398509482184")
+    );
+    assert_eq!(
+        walk(json!(9_223_372_036_854_775_807u64)),
+        hnsw("18446744073709552000")
+    );
     assert_eq!(walk(json!(1e19)), hnsw("20000000000000000000"));
     assert_eq!(walk(json!(1e21)), hnsw("2e+21"));
     assert_eq!(walk(json!(2813227656015.5312)), hnsw("5626455312231.0625"));
@@ -263,16 +275,26 @@ fn an_offset_the_bigint_statement_cannot_hold_is_refused_but_a_large_one_is_not(
 }
 
 #[test]
-fn the_legacy_guard_and_a_source_scope_take_the_bigint_statement() {
+fn the_legacy_guard_takes_the_bigint_statement_and_a_source_scope_the_index_walk() {
     let text = "invalid input syntax for type bigint: \"1e+21\"";
     assert_eq!(
         offset_refusal(json!({"limit": 20, "offset": 1e21, "vector_legacy_guard": true})),
         refused(text)
     );
-    // Whether a scoped search walks depends on the scope's share of pages, which the store does not weigh: it
-    // refuses only what the bigint statement refuses.
+    // A scoped search walks the index in the SQL engines too, or runs a plain pool statement when the scope's share of
+    // the pages is large or tiny against a big table. At 1e21 the walk refuses in every state the SQL engines were
+    // captured in, with a setting that is the offset times the scope's overfetch (2e+21 for all pages up to 5e+22 for a
+    // tiny scope). The store weighs no share, so it gives the least: it never answers an empty page there. The adapter
+    // refuses a scoped offset from 42,949,672 up before the store is asked (test/engine-parity/search.test.ts).
     assert_eq!(
         offset_refusal(json!({"limit": 20, "offset": 1e21, "source_ids": ["default"]})),
+        refused("invalid value for parameter \"hnsw.max_scan_tuples\": \"2e+21\"")
+    );
+    // A scope with a type filter takes the joined statement, as an unscoped one does.
+    assert_eq!(
+        offset_refusal(
+            json!({"limit": 20, "offset": 1e21, "source_ids": ["default"], "type": "note"})
+        ),
         refused(text)
     );
     // A query too wide for an HNSW index has no walk.
@@ -280,7 +302,10 @@ fn the_legacy_guard_and_a_source_scope_take_the_bigint_statement() {
     let dir = TempDir::new("vectors-offset-wide");
     let store = open(&dir);
     let err = store
-        .search_vector(&wide, &de::<VectorSearchOptions>(json!({"limit": 20, "offset": 1e21})))
+        .search_vector(
+            &wide,
+            &de::<VectorSearchOptions>(json!({"limit": 20, "offset": 1e21})),
+        )
         .unwrap_err();
     assert_eq!((err.code.to_string(), err.message), invalid(text));
 }
