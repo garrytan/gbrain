@@ -1,4 +1,7 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared by many test files; each uses only some of the helpers"
+)]
 //! Shared helpers for the integration tests.
 
 use gbrain_store::{OpenOptions, Store};
