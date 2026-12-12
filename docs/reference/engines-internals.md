@@ -1187,8 +1187,10 @@ What the Rust arm of the test suite requires. How to run it: `docs/TESTING.md`, 
   unsupported list, or whose command, member and option are listed in `test/rust-cli-parity-option-refusals.ts`. A
   refusal that names no member, or that is not allowed, fails, and so does an entry of
   `test/rust-cli-parity-option-refusals.ts` that no command raised any more (the unsupported list has no such check). A
-  `no-engine` answer after setup chose the Rust engine fails. `diverged` (a different exit code, stdout or stderr, or an
-  untyped error the reference does not give) fails. The same error on both brains compares `equal`.
+  `no-engine` answer after setup chose the Rust engine fails. A command whose answer is neither `equal`, a
+  typed refusal nor `no-engine` is `diverged` and fails: a different exit code or stdout, a different stderr when the
+  command failed, or an untyped error the reference does not give. A command that fails the same way on both brains
+  (same exit code, stdout and stderr) compares `equal`.
 
 ### What a Rust brain serves now
 
