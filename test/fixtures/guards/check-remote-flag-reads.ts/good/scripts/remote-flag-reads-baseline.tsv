@@ -1,0 +1,3 @@
+# fixture: one listed read
+# ceiling: 1
+src/core/ops/pages.ts	op:get_page	1	WRITE-TRUST	fixture
