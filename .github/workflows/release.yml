@@ -753,8 +753,22 @@ jobs:
       #   git push origin "+refs/tags/v<VERSION>^{commit}:refs/tags/latest-stable"
       - name: Advance latest-stable to this release commit
         env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
           RELEASE_SHA: ${{ needs.ci-gate.outputs.sha }}
-        run: git push origin "+${RELEASE_SHA}:refs/tags/latest-stable"
+        run: |
+          set -euo pipefail
+          guard_out="$(mktemp)"
+          trap 'rm -f "$guard_out"' EXIT
+          bun scripts/release-pointer-guard.ts \
+            --version "$RELEASE_VERSION" \
+            --sha "$RELEASE_SHA" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pointer "latest-stable" \
+            --output "$guard_out"
+          if grep -Fxq 'advance=true' "$guard_out"; then
+            git push origin "+${RELEASE_SHA}:refs/tags/latest-stable"
+          fi
 
   # After publication: the executable users download installs the published Rust engine addon the
   # way a user does (`gbrain engine install rust`: download, SHA-256 and attestation checks), then
@@ -950,17 +964,32 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
-      - if: steps.gate.outputs.publish == 'true'
+      - id: pointer-gate
+        if: steps.gate.outputs.publish == 'true'
+        name: Check monotonic release version before publishing template
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_SHA: ${{ needs.ci-gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          bun scripts/release-pointer-guard.ts \
+            --version "$RELEASE_VERSION" \
+            --sha "$RELEASE_SHA" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pointer "template-repo:main" \
+            --output "$GITHUB_OUTPUT"
+      - if: steps.gate.outputs.publish == 'true' && steps.pointer-gate.outputs.advance == 'true'
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: ~/.bun/install/cache
           key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-cache-${{ runner.os }}-
-      - if: steps.gate.outputs.publish == 'true'
+      - if: steps.gate.outputs.publish == 'true' && steps.pointer-gate.outputs.advance == 'true'
         name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
-      - if: steps.gate.outputs.publish == 'true'
+      - if: steps.gate.outputs.publish == 'true' && steps.pointer-gate.outputs.advance == 'true'
         name: Generate template tree and byte-diff against the vendored copy
         run: |
           bun run scripts/generate-template-repo.ts --out /tmp/template-tree
@@ -969,7 +998,7 @@ jobs:
           # regenerate + commit it (scripts/check-bootstrap-templates.sh runs
           # this same diff offline in `bun run verify`).
           diff -r /tmp/template-tree templates/bootstrap/template-repo
-      - if: steps.gate.outputs.publish == 'true'
+      - if: steps.gate.outputs.publish == 'true' && steps.pointer-gate.outputs.advance == 'true'
         name: Force-push the template repo
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
@@ -1033,16 +1062,34 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+      - id: pointer-gate
+        name: Check monotonic release version before publishing codex-plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_SHA: ${{ needs.ci-gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          bun scripts/release-pointer-guard.ts \
+            --version "$RELEASE_VERSION" \
+            --sha "$RELEASE_SHA" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pointer "codex-plugin" \
+            --output "$GITHUB_OUTPUT"
       - name: Install dependencies (bounded, retried once)
+        if: steps.pointer-gate.outputs.advance == 'true'
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
       - name: Drift gate — committed plugin tree matches the generator
+        if: steps.pointer-gate.outputs.advance == 'true'
         run: bash scripts/check-plugin-tree.sh
       # The same script stages the tree the claude plugin door test validates
       # and installs, so the published file list and the tested one cannot drift.
       - name: Assemble the plugin dist tree
+        if: steps.pointer-gate.outputs.advance == 'true'
         run: bash scripts/assemble-plugin-dist.sh . /tmp/plugin-dist
       - name: Force-push the codex-plugin branch
+        if: steps.pointer-gate.outputs.advance == 'true'
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
