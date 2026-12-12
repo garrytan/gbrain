@@ -126,7 +126,14 @@ for (const kind of testBackends()) {
       const append = async (who: string) => ({ slug: `notes/zqappend-${who}`, request_id: randomUUID(), text: '\nmore', expected_tail_sha256: sha('not the tail') });
       const seen = { remote: await remote('append_page', await append('remote')), as: await as('append_page', await append('as')), local: await local('append_page', await append('local')) };
       const digest = (t: string) => /current_tail_sha256\\?"?:\s*\\?"[0-9a-f]{64}/.test(t) || /now [0-9a-f]{64}/.test(t);
-      expect(seen.remote).toContain('tail_changed');
+      // Every caller is refused for the stale tail (an internal error or a digest-free success never reads as the refusal) and
+      // the page is left as it was: the appended text is not stored.
+      for (const who of ['remote', 'as', 'local'] as const) {
+        expect(seen[who]).toContain('tail_changed');
+        const body = (await engine.getPage(`notes/zqappend-${who}`))?.compiled_truth ?? '';
+        expect(body).toContain('zqshown was presented');
+        expect(body).not.toContain('more');
+      }
       expect({ remote: digest(seen.remote), as: digest(seen.as), local: digest(seen.local) }).toEqual({ remote: false, as: false, local: true });
     }, 120_000);
 
