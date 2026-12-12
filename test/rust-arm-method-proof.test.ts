@@ -11,7 +11,7 @@
  * 4. Seams: none. Fabricated case outcomes; no addon, no database.
  */
 import { describe, expect, test } from 'bun:test';
-import { checkRustArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
+import { checkRustArm, recordingEngine, type RustCase, type RustTally } from './engine-parity/harness.ts';
 import { methodsWithoutProof, skippedProofError, type CaseRecord } from './engine-parity/method-proof.ts';
 import { rustMemberCapability, rustRefusal } from './engine-parity/rust-arm.ts';
 
@@ -29,14 +29,22 @@ function refusal(capability: string, member?: string): Error {
 
 function freshTally(): RustTally { return { compared: 0, refused: 0, diverged: 0, cases: [] }; }
 
+/** A refusal as a recorded engine call raises it: the call records it and its origin, and is not added to the case's own `calls`. */
+function raising(member: string, error: Error): { refusals: unknown[]; run: () => Promise<never> } {
+  const refusals: unknown[] = [];
+  const engine = recordingEngine({ [member]: async () => { throw error; } } as never, new Set(), refusals) as unknown as Record<string, () => Promise<never>>;
+  return { refusals, run: () => engine[member]!() };
+}
+
 interface Fixture { name: string; methods: string[]; calls: string[]; requires?: 'raw_sql'; refuses?: boolean }
 
 /** One case of the Rust arm, run through the real `checkRustArm`. */
 async function runCase(f: Fixture, tally: RustTally): Promise<void> {
+  const raised = f.refuses ? raising(RAW, refusal(rustMemberCapability(RAW)!, RAW)) : null;
   const c: RustCase<string> = {
-    name: f.name, opts: { methods: f.methods as never, requires: f.requires }, calls: new Set(f.calls), refusals: [],
+    name: f.name, opts: { methods: f.methods as never, requires: f.requires }, calls: new Set(f.calls), refusals: raised?.refusals ?? [],
     reference: { backend: 'pglite', value: 'ok' }, divergence: undefined,
-    run: async () => { if (f.refuses) throw refusal(rustMemberCapability(RAW)!, RAW); return 'ok'; },
+    run: async () => (raised ? raised.run() : 'ok'),
   };
   await checkRustArm(c, tally);
 }

@@ -10,7 +10,7 @@
  * 4. Seams: none. Fabricated case outcomes run through the real `checkRustArm`; no addon, no database.
  */
 import { describe, expect, test } from 'bun:test';
-import { checkRustArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
+import { checkRustArm, recordingEngine, type RustCase, type RustTally } from './engine-parity/harness.ts';
 import { methodProof, type CaseRecord } from './engine-parity/method-proof.ts';
 import { rustMemberCapability, rustRefusal } from './engine-parity/rust-arm.ts';
 
@@ -26,11 +26,19 @@ const refusal = (capability: string, member?: string, what?: string): Error => O
 });
 const freshTally = (): RustTally => ({ compared: 0, refused: 0, diverged: 0, cases: [] });
 
+/** A refusal as a recorded engine call raises it: the call records it and its origin, and is not added to the case's own `calls`. */
+function raising(member: string, error: Error): { refusals: unknown[]; run: () => Promise<never> } {
+  const refusals: unknown[] = [];
+  const engine = recordingEngine({ [member]: async () => { throw error; } } as never, new Set(), refusals) as unknown as Record<string, () => Promise<never>>;
+  return { refusals, run: () => engine[member]!() };
+}
+
 async function runCase(name: string, methods: string[], calls: string[], refuses: boolean, tally: RustTally): Promise<void> {
+  const raised = refuses ? raising(RAW, refusal(rustMemberCapability(RAW)!, RAW)) : null;
   const c: RustCase<string> = {
-    name, opts: { methods: methods as never }, calls: new Set(calls), refusals: [],
+    name, opts: { methods: methods as never }, calls: new Set(calls), refusals: raised?.refusals ?? [],
     reference: { backend: 'pglite', value: 'ok' }, divergence: undefined,
-    run: async () => { if (refuses) throw refusal(rustMemberCapability(RAW)!, RAW); return 'ok'; },
+    run: async () => (raised ? raised.run() : 'ok'),
   };
   await checkRustArm(c, tally);
 }
@@ -74,11 +82,12 @@ describe('which served members the Rust arm credits', () => {
     expect(rustRefusal('releaseCycleLock')).toBeNull();
     expect(rustRefusal('readCycleLocks')).toBe('minion_queue');
     const tally = freshTally();
+    const raised = raising('readCycleLocks', refusal('minion_queue', 'readCycleLocks'));
     await checkRustArm({
       name: 'release', opts: { methods: ['acquireCycleLock', 'releaseCycleLock', 'readCycleLocks'] as never },
-      calls: new Set(['acquireCycleLock', 'releaseCycleLock', 'readCycleLocks']), refusals: [],
+      calls: new Set(['acquireCycleLock', 'releaseCycleLock', 'readCycleLocks']), refusals: raised.refusals,
       reference: { backend: 'pglite', value: 'ok' }, divergence: undefined,
-      run: async () => { throw refusal('minion_queue', 'readCycleLocks'); },
+      run: raised.run,
     } satisfies RustCase<string>, tally);
     const proof = methodProof(tally.cases!);
     expect(proof.credited).toEqual([]);
@@ -88,11 +97,12 @@ describe('which served members the Rust arm credits', () => {
 
   test('a served member that itself refused one listed option is refused, never credited', async () => {
     const tally = freshTally();
+    const raised = raising(A, refusal(rustMemberCapability(A)!, A, 'option filter'));
     await checkRustArm({
       name: 'declined option', opts: { methods: [A] as never, declines: [{ member: A, option: 'filter' }] } as never,
-      calls: new Set([A]), refusals: [refusal(rustMemberCapability(A)!, A, 'option filter')],
+      calls: new Set([A]), refusals: raised.refusals,
       reference: { backend: 'pglite', value: 'ok' }, divergence: undefined,
-      run: async () => { throw refusal(rustMemberCapability(A)!, A, 'option filter'); },
+      run: raised.run,
     } satisfies RustCase<string>, tally);
     expect(methodProof(tally.cases!)).toEqual({ credited: [], refused: [A], unproven: [] });
   });

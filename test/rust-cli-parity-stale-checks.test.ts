@@ -6,10 +6,10 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { staleListEntries } from './rust-cli-parity-compare.ts';
+import { staleListEntries, type OptionRefusal, type UnsupportedRefusal } from './rust-cli-parity-compare.ts';
 
-const optionRefusals = [{ command: 'list --json', member: 'listPages', option: 'filter', code: 'engine_capability_missing', reason: 'the store does not take it' }];
-const unsupportedRefusals = [{ command: 'extract --json', member: 'executeRaw', reason: 'raw SQL, which the store never serves' }];
+const optionRefusals: OptionRefusal[] = [{ command: 'list --json', member: 'listPages', option: 'filter', code: 'engine_capability_missing', reason: 'the store does not take it' }];
+const unsupportedRefusals: UnsupportedRefusal[] = [{ command: 'extract --json', member: 'executeRaw', reason: 'raw SQL, which the store never serves' }];
 const rows = [
   { command: 'list --json', state: 'refused', member: 'listPages', option: 'filter' },
   { command: 'extract --json', state: 'refused', member: 'executeRaw' },
