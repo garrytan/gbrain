@@ -1,0 +1,11 @@
+rows 9 total 8900
+(('generations', 'links'), '71', '72')
+(('meeting_pages', 'cli_reads'), '7', '13')
+(('link_queries', 'pages'), '133', '134')
+(('link_queries', 'sources'), '18', '19')
+(('takes', 'pages'), '62', '63')
+(('facts', 'links'), '413', '414')
+(('facts', 'keyword'), '48', '50')
+(('cli_reads', 'aliases'), '17', '18')
+(('cli_reads', 'facts'), '126', '128')
+{'Against the order, the importer is in `core`': (50, 325), 'Against the order, only types or constants imported': (18, 103), 'Against the order, other functions imported': (189, 1878), 'Against the order, tests only': (15, 64), 'Against the order, only pure Postgres-semantics helpers (and types) imported': (26, 111), 'Allowed direction': (385, 6419)}

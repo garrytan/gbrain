@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/scripts/rust-ci-evidence.test.ts:
+(pass) tree evidence retains executed Rust tests but never skipped-only Rust paths [22.28ms]
+(pass) coverage rejects missing and skipped execution rather than crediting inventory [0.19ms]
+(pass) Rust attributes ignore comments and strings and include namespaced test definitions [0.31ms]
+(pass) every new tests-path Rust source requires a definition or a reason [0.28ms]
+(pass) repository Rust source classifications have no gaps [1136.02ms]
+(pass) fixture exclusions require a fixture directory [0.26ms]
+(pass) a real Rust binary produces passing, failing and skipped receipts with debug source paths [142.58ms]
+(pass) conditional test attributes cannot escape coverage [0.13ms]
+(pass) conditional namespaced test arguments count in production sources [0.07ms]
+(pass) classified helpers cannot hide conditional namespaced test arguments [0.09ms]
+(pass) included fixture-directory tests cannot be classified away [0.05ms]
+(pass) the binary probe names unsupported platforms and missing Linux tools [0.11ms]
+
+ 12 pass
+ 0 fail
+ 32 expect() calls
+Ran 12 tests across 1 file. [1421.00ms]

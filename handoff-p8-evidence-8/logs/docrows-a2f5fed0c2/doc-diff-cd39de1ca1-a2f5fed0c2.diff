@@ -1,0 +1,80 @@
+diff --git a/docs/designs/RUST_STORE_CRATE_BOUNDARIES.md b/docs/designs/RUST_STORE_CRATE_BOUNDARIES.md
+index 49fe08ed34..42a38cf264 100644
+--- a/docs/designs/RUST_STORE_CRATE_BOUNDARIES.md
++++ b/docs/designs/RUST_STORE_CRATE_BOUNDARIES.md
+@@ -426,7 +426,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
+ | `cascade` | `mention_state` | 2 | `mention_state::remove_page_rows`, `mention_state::remove_source_rows` | facade (call moves up) |
+ | `cascade` | `wanted_links` | 1 | `wanted_links::remove_page_rows` | facade (call moves up) |
+ | `extract_bookkeeping` | `links` | 4 | `links::no_nul` | facade (call moves up) |
+-| `generations` | `links` | 72 | `*`, `links::no_nul`, `no_nul` | facade (call moves up) |
++| `generations` | `links` | 72 | `links::no_nul` | facade (call moves up) |
+ | `label_door` | `links` | 6 | `links::in_links`, `links::no_nul` | facade (call moves up) |
+ | `list_reads` | `link_queries` | 4 | `link_queries::all_links` | facade (call moves up) |
+ | `meeting_pages` | `links` | 4 | `links::no_nul` | facade (call moves up) |
+@@ -517,8 +517,8 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
+ | `cascade` | `volunteer_events` | 3 | `volunteer_events::VolunteerEventInput`, `volunteer_events::remove_source_rows` | facade (call moves up) |
+ | `generations` | `cli_reads` | 26 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::pg_jsonb`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower`, +1 | facade (call moves up) |
+ | `generations` | `telemetry` | 1 | `telemetry::pg_timestamptz_text` | facade (call moves up) |
+-| `list_reads` | `cli_reads` | 16 | `*`, `btrim`, `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, +3 | facade (call moves up) |
+-| `meeting_pages` | `cli_reads` | 13 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower`, +3 | core (helper moves down) |
++| `list_reads` | `cli_reads` | 16 | `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::pg_lower` | facade (call moves up) |
++| `meeting_pages` | `cli_reads` | 13 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
+ | `page_body` | `cli_reads` | 11 | `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
+ | `page_body` | `persistence` | 1 (test) | `persistence::WriteRequestInsert` | facade tests |
+ | `page_ops` | `cli_reads` | 6 | `cli_reads::pg_text::pg_lower`, `cli_reads::reads::retired` | facade (call moves up) |
+@@ -664,8 +664,8 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
+ | `identity_reviews` | `sources` | 3 | `sources::read_source` | dep links → pages |
+ | `link_queries` | `generations` | 21 | `generations::atom_reads::held_atom_inputs`, `generations::needs_rederive::page_marked` | dep links → pages |
+ | `link_queries` | `page_body` | 2 | `page_body::segmented_body_flags`, `page_body::truth_lead` | dep links → pages |
+-| `link_queries` | `pages` | 134 | `*`, `PageRecord`, `all_pages`, `clean`, +3 | dep links → pages |
+-| `link_queries` | `sources` | 19 | `*`, `SourceRecord`, `all_sources`, `read_source`, +3 | dep links → pages |
++| `link_queries` | `pages` | 134 |  | dep links → pages |
++| `link_queries` | `sources` | 19 | `sources::DEFAULT_SOURCE`, `sources::SourceRecord` | dep links → pages |
+ | `link_slug_reads` | `aliases` | 2 | `aliases::read_slug_alias` | dep links → pages |
+ | `link_slug_reads` | `pages` | 5 | `pages::PageRecord`, `pages::read_page` | dep links → pages |
+ | `links` | `generations` | 4 | `generations::needs_rederive::page_marked` | dep links → pages |
+@@ -850,7 +850,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
+ | `takes` | `cascade` | 2 (test) | `cascade::remove_source_rows` | dev-dep facts → pages |
+ | `takes` | `extraction` | 3 | `extraction::guest_sources` | dep facts → pages |
+ | `takes` | `generations` | 6 | `generations::GenerationKey`, `generations::held_for`, `generations::take_hidden_by_rederive` | dep facts → pages |
+-| `takes` | `pages` | 63 | `*`, `PageInput`, `PageRecord`, `PutPageOptions`, +3 | dep facts → pages |
++| `takes` | `pages` | 63 |  | dep facts → pages |
+ | `takes` | `sources` | 8 | `sources::SourceInput`, `sources::read_source` | dep facts → pages |
+ | `timeline_queries` | `generations` | 1 | `generations::timeline_hidden_by_rederive` | dep facts → pages |
+ | `timeline_queries` | `pages` | 49 | `pages::PageInput` | dep facts → pages |
+@@ -906,7 +906,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
+ | `contradictions` | `links` | 4 | `links::no_nul`, `links::out_links` | dep facts → links |
+ | `dream_config` | `links` | 4 | `links::no_nul` | dep facts → links |
+ | `dream` | `links` | 4 | `links::no_nul` | dep facts → links |
+-| `facts` | `links` | 414 | `*`, `LinkRecord`, `in_links`, `links::LinkRecord`, +3 | dep facts → links |
++| `facts` | `links` | 414 | `links::LinkRecord`, `links::in_links`, `links::no_nul` | dep facts → links |
+ | `facts` | `mention_state` | 4 | `mention_state::body_storage`, `mention_state::count_for_target`, `mention_state::purge_probe_rows` | dep facts → links |
+ | `facts` | `wanted_links` | 2 | `wanted_links::all_records` | dep facts → links |
+ | `memory_mutation_reads` | `links` | 17 | `links::no_nul` | dep facts → links |
+@@ -924,7 +924,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
+ | `facts` | `chunk_queries` | 5 | `chunk_queries::ChunkReadScope`, `chunk_queries::PageReadPolicy` | dep facts → search |
+ | `facts` | `chunks` | 26 | `chunks::ChunkInput`, `chunks::ChunkRecord` | dep facts → search |
+ | `facts` | `embeddings` | 4 | `embeddings::clear_signature`, `embeddings::signature_key` | dep facts → search |
+-| `facts` | `keyword` | 50 | `*`, `FtsConfig::parse`, `TsQuery`, `keyword::FtsConfig`, +3 | dep facts → search |
++| `facts` | `keyword` | 50 | `keyword::FtsConfig`, `keyword::TsQuery`, `keyword::deep_spawns` | dep facts → search |
+ | `tail_reads` | `chunk_queries` | 10 | `chunk_queries::ChunkReadScope`, `chunk_queries::PageReadPolicy`, `chunk_queries::safe_chunks`, `chunk_queries::served` | dep facts → search |
+ | `tail_reads` | `chunks` | 4 | `chunks::read_chunks`, `chunks::read_segment_view` | dep facts → search |
+ | `takes` | `embeddings` | 3 | `embeddings::remove_take_vector` | dep facts → search |
+@@ -1067,7 +1067,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
+ |---|---|---:|---|---|
+ | `chat_usage` | `pages` | 1 | `pages::next_id` | dep ops → pages |
+ | `cli_reads` | `alias_fanout_reads` | 3 | `alias_fanout_reads::reject_nul` | dep ops → pages |
+-| `cli_reads` | `aliases` | 18 | `*`, `alias_row_slugs`, `alias_row_targets`, `alias_rows`, +3 | dep ops → pages |
++| `cli_reads` | `aliases` | 18 | `aliases::alias_row_slugs`, `aliases::alias_row_targets` | dep ops → pages |
+ | `cli_reads` | `extraction` | 8 | `extraction::guest_sources`, `extraction::links_extracted_at_us`, `extraction::owes_link_extraction`, `extraction::version_us` | dep ops → pages |
+ | `cli_reads` | `generations` | 26 | `generations::fact_hidden_by_rederive`, `generations::page_marked`, `generations::timeline_hidden_by_rederive` | dep ops → pages |
+ | `cli_reads` | `page_body` | 52 |  | dep ops → pages |
+@@ -1181,7 +1181,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
+ 
+ | From module | To module | Sites | Imported items (first 4) | Lands in |
+ |---|---|---:|---|---|
+-| `cli_reads` | `facts` | 128 | `*`, `EDGE_SPACE`, `OwnerOnlyCache`, `OwnerOnlyCache::default`, +3 | dep ops → facts |
++| `cli_reads` | `facts` | 128 |  | dep ops → facts |
+ | `cli_reads` | `takes` | 4 | `takes::all_takes`, `takes::read_take` | dep ops → facts |
+ | `cli_reads` | `timeline` | 17 | `timeline::TimelineRecord`, `timeline::eligible_page`, `timeline::event_visible` | dep ops → facts |
+ | `eval_capture` | `facts` | 37 |  | dep ops → facts |

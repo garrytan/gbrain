@@ -197,3 +197,14 @@ Postgres arm on pg16@sha256:484e8380 (glibc 2.36); a glibc 2.41+ Postgres refuse
 - postgres-unit-arms.txt: the sorted union (scripts/postgres-unit-arms.ts accepts the order; check:postgres-lanes 0).
 - RUST_STORE_CRATE_BOUNDARIES.md: conflicted Appendix A rows take count and first-4 items from the merged `--edges` output; the kind rows take ours + theirs - base (9f7deeca95); the total is the merged `--edges` sum (8,900 over 683 pairs = 8,881 + 8,873 - 8,854). Every Appendix A count matches the merged edges (resolve-boundaries-doc.py, edges *.tsv). Checker: ok, 8900 imports; boundary test 281/0.
 - Targeted run, 83 files, 3 arms: 1604/0, including test/part7-repair33-caller-bytes.test.ts 13/0 (the 7b stub fix closes the named red) and test/engine-swap-cli.test.ts 48/0. All gates, verify and tsc 0. fmt 0, clippy 0.
+
+## Boundary-doc row fix (a2f5fed0c2) on top of checkpoint cd39de1ca1
+
+Postgres arm on pg16@sha256:484e8380 (glibc 2.36); a glibc 2.41+ Postgres refuses the shadow seed (fail-closed, master en-us-v1 table).
+
+- a2f5fed0c2 = one new commit on cd39de1ca1 (no amend, no force). It changes only the imported-items cells of ten Appendix A rows in docs/designs/RUST_STORE_CRATE_BOUNDARIES.md (+10/-10).
+- Procedure: prep.py puts the part 7b side of each of the ten conflicted rows back. Then docrows.py (part 7b's generator, copied from the part 9 handoff evidence) renders each row against the live `--edges` scan of the merged tree (edges-cd39.tsv). docrows.log lists the nine rows it re-rendered; list_reads -> cli_reads already matched.
+- All ten conflict rows now equal the docrows rendering. Empty items cells: 59, the same as part 7b (was 56 at cd39de1ca1). link_queries -> pages, takes -> pages and cli_reads -> facts stay blank, because docrows renders them blank.
+- Site counts, the 8,900 total and the kind table are unchanged. Everything above Appendix A is byte-identical to part 9 26fb4834a6 (before-appendix-vs-part9.diff is empty).
+- Appendix A vs part 9 26fb4834a6 (appendixA-vs-part9-26fb4834a6.diff): five rows differ (list_reads -> cli_reads, link_queries -> sources, facts -> keyword, cli_reads -> aliases, cli_reads -> facts). The imports of these five pairs are identical in both trees (edges-part9-26fb4834a6.tsv vs edges-cd39.tsv). Part 9 keeps the part 8 side cells for these rows; docrows does not re-render them there because their site counts match. The a2f5fed0c2 cells are the docrows rendering.
+- Boundary check: ok, 556 files, 8900 imports. Boundary tests 281/0. Postmerge, all gates, verify and tsc 0 (gates/SUMMARY).
