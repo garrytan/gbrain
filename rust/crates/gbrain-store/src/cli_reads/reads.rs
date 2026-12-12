@@ -760,7 +760,8 @@ impl Store {
                     .include_copy_meta
                     .then(|| fm_value(&page.frontmatter, key))
             };
-            let (canonical_page, redirect_to) = (copy_meta("canonical_page"), copy_meta("redirect_to"));
+            let (canonical_page, redirect_to) =
+                (copy_meta("canonical_page"), copy_meta("redirect_to"));
             found.insert(
                 key,
                 ExactIdentityRow {
