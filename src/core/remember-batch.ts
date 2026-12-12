@@ -26,6 +26,7 @@ import { clientRequestIdOf, parseWriteRequestId } from './persistence/preconditi
 import { CLAIM_PARAM_KEYS, claimColumns } from './facts/typed-claim.ts';
 import { withRefreshFenceBudget } from './persistence/admission-retry.ts';
 import { parseWireWriteWaitMs } from './persistence/write-wait.ts';
+import { stripUrlSecrets } from './url-redact.ts';
 
 export const REMEMBER_BATCH_MAX = 20;
 const CLAIM_KEYS: readonly string[] = CLAIM_PARAM_KEYS;
@@ -41,6 +42,29 @@ export function childRequestId(requestId: string, index: number): string {
 }
 
 type Handler = (ctx: OperationContext, p: Record<string, unknown>) => Promise<unknown>;
+
+/** Coherent next-step guidance for remember(items) batches across direct MCP and narrowed stdio bridges. */
+export function rememberBatchNext(opts: { failed: number; pending: number; canReadReceipt: boolean; rootId?: string }): string | undefined {
+  const { failed, pending, canReadReceipt, rootId } = opts;
+  const safeRoot = rootId !== undefined && stripUrlSecrets(rootId) === rootId ? rootId : undefined;
+  const rootRef = safeRoot ? `the same request_id ${safeRoot}` : 'your exact original unmodified request_id (never a redacted or new request_id)';
+  if (failed > 0 && pending > 0) {
+    if (canReadReceipt) {
+      return 'Reconcile pending items first by polling get_write_request with each pending item\'s request_id (do not replay the batch or resend saved/pending items). Only after checking each failed item\'s error, fix and send failed items in a new remember call with a new request_id.';
+    }
+    return `Reconcile this batch first before creating any new request_id: this surface has no receipt-status tool, so replay this exact remember call with identical items and ${rootRef} after retry_after_ms (committed children return their receipts without duplicating, and transient failures retry under their original child IDs). Do not send failed items under a new request_id until that replay confirms which items still fail with a non-retryable error.`;
+  }
+  if (pending > 0) {
+    if (canReadReceipt) {
+      return 'Pending items are accepted and still publishing: poll get_write_request with each pending item\'s request_id; do not send them again.';
+    }
+    return `Pending items are accepted and still publishing${safeRoot ? ` under request_id ${safeRoot}` : ''}: this surface has no receipt-status tool, so replay this exact remember call with identical items and ${rootRef} after retry_after_ms (never a new request_id), or ask the brain host to check each pending item's request_id via gbrain write-request.`;
+  }
+  if (failed > 0) {
+    return 'Fix each failed item as its error says, then send only the failed items in a new remember call with a new request_id; the saved items are already stored.';
+  }
+  return undefined;
+}
 
 export interface BatchItemResult {
   index: number;
@@ -141,11 +165,7 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
   const failed = results.filter(r => r.status === 'failed').length;
   const pending = results.filter(r => r.status === 'pending').length;
   const saved = results.length - failed - pending;
-  const pendingNext = pending > 0
-    ? (ctx.isCallable?.('get_write_request') === false
-      ? `Pending items are accepted and still publishing under request_id ${rootId}: this surface has no receipt-status tool, so replay this exact remember call with identical items and request_id ${rootId} after retry_after_ms (never a new request_id), or ask the brain host to check gbrain write-request.`
-      : 'Pending items are accepted and still publishing: poll get_write_request with each pending item\'s request_id; do not send them again.')
-    : undefined;
+  const nextHint = rememberBatchNext({ failed, pending, canReadReceipt: ctx.isCallable?.('get_write_request') !== false, rootId });
   // GST-1387: a batch that saved nothing is a refusal on every surface (CLI exit non-zero, MCP isError), never a success
   // envelope; its first item's error keeps that item's code and fix. An item with a receipt (accepted, or its outcome
   // unknown) keeps the per-item envelope so its child request_id is never lost.
@@ -177,10 +197,6 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
     ...(pending ? { pending } : {}),
     partial: failed > 0 && failed < results.length,
     ...(hints.size ? { hints: [...hints] } : {}),
-    ...(failed > 0 && pendingNext
-      ? { next: `Fix each failed item as its error says, then send only the failed items in a new remember call with a new request_id (do not resend saved or pending items). ${pendingNext}` }
-      : failed > 0
-        ? { next: 'Fix each failed item as its error says, then send only the failed items in a new remember call with a new request_id; the saved items are already stored.' }
-        : pendingNext ? { next: pendingNext } : {}),
+    ...(nextHint ? { next: nextHint } : {}),
   };
 }

@@ -45,8 +45,12 @@ import { mkdirSync } from 'node:fs';
 import { dispatchToolCall, deferredWriteResult, type ToolResult } from '../src/mcp/dispatch.ts';
 import { allowedOpNames, filterOpsForSurface, type McpSurface } from '../src/mcp/surface.ts';
 import { buildMcpInstructions } from '../src/mcp/instructions.ts';
+import { buildToolDefs } from '../src/mcp/tool-defs.ts';
 import { startRemoteStdioBridge } from '../src/mcp/remote-bridge.ts';
 import { bridgeCallFailure } from '../src/mcp/remote-bridge-errors.ts';
+import { parseWriteRequestId } from '../src/core/persistence/preconditions.ts';
+import { childRequestId, runRememberBatch } from '../src/core/remember-batch.ts';
+import { pageBatchChildRequestId } from '../src/core/persistence/page-batch-id.ts';
 import { RemoteMcpError, type RemoteToolDefs } from '../src/core/mcp-client.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -682,7 +686,7 @@ describe('remote bridge lost-response safety and surface truthfulness', () => {
     }
   });
 
-  test('bridge rewrites received pending results for bridge-minted IDs and narrowed surfaces, keeps printable IDs, and keeps dry_run lost responses retryable', async () => {
+  test('bridge rewrites received pending results for bridge-minted IDs and narrowed surfaces, keeps printable IDs, and keeps dry_run lost responses fail-closed', async () => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-wc-bridge-2-'));
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     const hostTools: RemoteToolDefs = {
@@ -732,12 +736,12 @@ describe('remote bridge lost-response safety and surface truthfulness', () => {
       expect(unkeyedCap.isError).toBe(true);
       expect(JSON.parse((unkeyedCap.content[0] as { text: string }).text).retryable).toBe(false);
 
-      // Dry-run lost response -> retryable: true, side_effects: none (NOT write_outcome_unknown!)
+      // Dry-run lost response without request_id stays fail-closed (no global dry_run shortcut!)
       const dryLost = await client.callTool({ name: 'remember', arguments: { fact: 'Dry lost', dry_run: true } }) as CallToolResult;
       const dryEnv = JSON.parse((dryLost.content[0] as { text: string }).text);
-      expect(dryEnv.retryable).toBe(true);
-      expect(dryEnv.side_effects).toBe('none');
-      expect(dryEnv.code).not.toBe('write_outcome_unknown');
+      expect(dryEnv.retryable).toBe(false);
+      expect(dryEnv.side_effects).not.toBe('none');
+      expect(dryEnv.code).toBe('write_outcome_unknown');
 
       // Printable non-UUID client request_id preserved on lost response
       const printLost = await client.callTool({ name: 'remember', arguments: { fact: 'Printable lost', request_id: 'wc-printable-1' } }) as CallToolResult;
@@ -803,3 +807,491 @@ describe('remote bridge lost-response safety and surface truthfulness', () => {
     }
   });
 });
+
+describe('Round-2 regressions (six verified defects + strict wait_ms verification)', () => {
+  const bridgeCfg = {
+    engine: 'postgres',
+    remote_mcp: { issuer_url: 'https://brain.example', mcp_url: 'https://brain.example/mcp', oauth_client_id: 'c1', oauth_client_secret: 's1' },
+  } as unknown as GBrainConfig;
+  const fullTools: RemoteToolDefs = {
+    server: { name: 'gbrain', version: '9.0.0.0' },
+    tools: ['get_page', 'put_page', 'put_pages', 'append_page', 'capture', 'remember', 'forget', 'recall', 'entity', 'synthesize', 'context_pack', 'delta', 'get_write_request', 'list_write_requests', 'run_onboard', 'household_add', 'put_skill', 'custom_unknown_mutation'].map(name => ({ name, inputSchema: { type: 'object' as const } })),
+  };
+  let r2Engine: PGLiteEngine;
+  let r2Provider: GBrainOAuthProvider;
+
+  beforeAll(async () => {
+    r2Engine = new PGLiteEngine();
+    await r2Engine.connect({ engine: 'pglite' } as never);
+    await r2Engine.initSchema();
+    await r2Engine.executeRaw("INSERT INTO sources (id, name) VALUES ('r2-src', 'r2-src'), ('r2-6-src', 'r2-6-src'), ('sp-src', 'sp-src') ON CONFLICT (id) DO NOTHING");
+    r2Provider = new GBrainOAuthProvider({
+      sql: sqlQueryForEngine(r2Engine),
+      transaction: fn => r2Engine.transaction(tx => fn(sqlQueryForEngine(tx))),
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    await disposePersistenceConsumer(r2Engine);
+    await r2Engine.disconnect();
+  });
+
+  async function makeR2Auth(label: string, sourceId: string): Promise<AuthInfo> {
+    const c = await r2Provider.registerClientManual(`r2-${label}-${randomUUID().slice(0, 8)}`, ['client_credentials'], 'read write', [], sourceId);
+    const tok = (await r2Provider.exchangeClientCredentials(c.clientId, c.clientSecret!)).access_token;
+    return await r2Provider.verifyAccessToken(tok) as unknown as AuthInfo;
+  }
+
+  test('R2-1: redaction-mutated request_id uses proven canonical UUID for single writes (one effective write), never redacted key or secret exposure, and never fabricates UUID for non-parseWriteRequestId ops', async () => {
+    // Real PGLite journal proof: commit append_page with URL-query request_id, simulate lost reply, follow recovery -> 1 append only
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-r2-1-'));
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    try {
+      const auth = await makeR2Auth('1', 'r2-src');
+      const dCfg = { engine: 'pglite', embedding: { provider: 'none' }, sources: { 'r2-src': { type: 'database' } }, persistence: { enabled: true } } as unknown as GBrainConfig;
+      const callReal = async (tool: string, args: Record<string, unknown>) => parseRes(await dispatchToolCall(r2Engine, tool, args, {
+        remote: true, transport: 'http', auth, sourceId: 'r2-src', config: dCfg, surface: 'full', allowedOps: allowedOpNames(operations, 'full'),
+      }));
+
+      // Seed page
+      const seed = await callReal('put_page', { slug: 'notes/r2-append', content: '---\ntitle: R2 Append\ntype: note\n---\n\nBase.\n', request_id: 'r2-seed-1', wait_ms: 15_000 });
+      expect(seed.isError).toBe(false);
+
+      const secretQueryId = 'https://example.test/event?seq=42';
+      const canonicalUuid = parseWriteRequestId(secretQueryId)!;
+      const redactedWrongId = 'https://example.test/event';
+
+      await withEnv({ GBRAIN_HOME: home, GBRAIN_SURFACE: undefined }, () => startRemoteStdioBridge(bridgeCfg, {
+        installFatalHandlers: false, mcpStdio: false, eofDrainMs: 0, surface: 'full',
+        transport: () => serverSide,
+        lifecycle: { stdin: Object.assign(new EventEmitter(), { isTTY: true }) as never, signals: new EventEmitter() as never, log: () => {}, exit: () => {}, getParentPid: () => 1, probeWatchdog: () => false },
+        list: (async () => fullTools) as never,
+        forward: (async (_c: unknown, name: string, args: Record<string, unknown>) => {
+          // Host actually committed the append_page before the TCP reply was lost!
+          const committed = await callReal(name, args);
+          expect(committed.isError).toBe(false);
+          throw new RemoteMcpError('network', 'socket reset after commit', {
+            mcp_url: 'https://brain.example/mcp', kind: 'unreachable', request_id: args.request_id as string, submission_status: 'unknown',
+          });
+        }) as never,
+      }));
+      const client = new Client({ name: 'r2-1-client', version: '1' }, { capabilities: {} });
+      await client.connect(clientSide);
+      await client.listTools();
+
+      const lost = await client.callTool({ name: 'append_page', arguments: { slug: 'notes/r2-append', text: 'Appended exactly once.', request_id: secretQueryId } }) as CallToolResult;
+      const rawText = (lost.content[0] as { text: string }).text;
+      const env = JSON.parse(rawText);
+
+      // Must NEVER expose ?seq=42 and MUST NEVER emit the redacted wrong key
+      expect(rawText).not.toContain('?seq=42');
+      expect(rawText).not.toContain(redactedWrongId);
+      expect(env.request_id).toBe(canonicalUuid);
+      expect(env.fix?.mcp).toEqual({ tool: 'get_write_request', arguments: { request_id: canonicalUuid } });
+
+      // Follow recovery on real host: receipt lookup finds committed row AND replay does NOT duplicate text!
+      const receipt = await callReal('get_write_request', env.fix.mcp.arguments);
+      expect(receipt.isError).toBe(false);
+      expect(receipt.body.state).toBe('committed');
+      const replay = await callReal('append_page', { slug: 'notes/r2-append', text: 'Appended exactly once.', request_id: env.request_id, wait_ms: 15_000 });
+      expect(replay.isError).toBe(false);
+      const page = await callReal('get_page', { slug: 'notes/r2-append', include_content: true });
+      const occurrences = (String(page.body.content).match(/Appended exactly once\./g) ?? []).length;
+      expect(occurrences).toBe(1);
+
+      // Non-parseWriteRequestId op (put_skill uses requireUuid) with secret-shaped non-UUID id: omit request_id, never expose secret, never emit redacted key, never fabricate canonical UUID
+      const skillErr = new RemoteMcpError('network', 'socket reset', {
+        mcp_url: 'https://brain.example/mcp', kind: 'unreachable', request_id: 'https://user:s3cret@example.test/skill?k=1', submission_status: 'unknown',
+      });
+      const skillRes = bridgeCallFailure(skillErr, 'put_skill', operationsByName['put_skill'], {
+        render: { transport: 'stdio', surface: 'full', isCallable: () => true, preapproved: () => false },
+        mcpUrl: 'https://brain.example/mcp', timeoutMs: 30_000,
+      }, { sentRequestId: 'https://user:s3cret@example.test/skill?k=1' });
+      const skillText = (skillRes.content[0] as { text: string }).text;
+      const skillEnv = JSON.parse(skillText);
+      expect(skillText).not.toContain('s3cret');
+      expect(skillText).not.toContain('?k=1');
+      expect(skillText).not.toContain('https://example.test/skill');
+      expect(skillEnv.request_id).toBeUndefined();
+      expect(skillEnv.retryable).toBe(false);
+      expect(skillEnv.code).toBe('write_outcome_unknown');
+      await client.close().catch(() => {});
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('R2-2: drops global dry_run shortcut — unknown tools and mutating ops ignoring dry_run never claim side_effects: none or retryable: true', () => {
+    const err = new RemoteMcpError('network', 'socket reset', { mcp_url: 'https://brain.example/mcp', kind: 'unreachable', submission_status: 'unknown' });
+    const ctx = {
+      render: { transport: 'stdio' as const, surface: 'full' as const, isCallable: () => true, preapproved: () => false },
+      mcpUrl: 'https://brain.example/mcp', timeoutMs: 30_000,
+    };
+    for (const [toolName, op] of [
+      ['run_onboard', operationsByName['run_onboard']],
+      ['household_add', operationsByName['household_add']],
+      ['custom_unknown_mutation', undefined],
+      ['append_page', operationsByName['append_page']],
+    ] as const) {
+      const res = bridgeCallFailure(err, toolName, op, ctx, { dryRun: true } as never);
+      const env = JSON.parse((res.content[0] as { text: string }).text);
+      expect(env.side_effects).not.toBe('none');
+      expect(env.retryable).toBe(false);
+      expect(env.code).toBe('write_outcome_unknown');
+    }
+  });
+
+  test('R2-3: mixed failed+pending remember batch on verbs gives ONE coherent reconcile-first path and proves one effective write after transient refusal', async () => {
+    const stored: Array<{ fact: string; id: string }> = [];
+    const journal = new Map<string, { state: 'committed' | 'queued'; fact: string; id: string }>();
+    let transientFailedOnce = false;
+    const single = async (ctx: any, item: Record<string, unknown>) => {
+      if (ctx.dryRun) return { dry_run: true };
+      const reqId = String(item.request_id);
+      const fact = String(item.fact);
+      const existing = journal.get(reqId);
+      if (existing) {
+        if (existing.state === 'queued') {
+          existing.state = 'committed';
+          stored.push({ fact: existing.fact, id: existing.id });
+        }
+        return { status: 'saved', id: existing.id, state: 'committed' };
+      }
+      if (fact === 'Item pending') {
+        journal.set(reqId, { state: 'queued', fact, id: 'f-pend' });
+        const err = new OperationError('write_pending', 'still publishing', 'wait');
+        err.writeError = 'write_pending';
+        err.writeRequest = { request_id: reqId, state: 'queued', retry_after_ms: 1000, created_at: new Date().toISOString(), updated_at: new Date().toISOString() } as any;
+        throw err;
+      }
+      if (fact === 'Item transient fence' && !transientFailedOnce) {
+        transientFailedOnce = true;
+        // Transient refusal leaves NO journal row (just like journal.ts:716 worktree_refreshing)
+        throw new OperationError('worktree_refreshing', 'refreshing', 'retry');
+      }
+      const id = 'f-' + stored.length;
+      journal.set(reqId, { state: 'committed', fact, id });
+      stored.push({ fact, id });
+      return { status: 'saved', id, state: 'committed' };
+    };
+
+    const items = [
+      { fact: 'Item saved', provenance: 't' },
+      { fact: 'Item pending', provenance: 't' },
+      { fact: 'Item transient fence', provenance: 't' },
+    ];
+    const rootId = 'MixedBatch-Case-99';
+    const first = await runRememberBatch(
+      { isCallable: () => false } as any,
+      { items, request_id: rootId },
+      single,
+      (code, msg, sug) => new OperationError(code, msg, sug),
+    );
+    expect(first.saved).toBe(1);
+    expect(first.pending).toBe(1);
+    expect(first.failed).toBe(1);
+    const nextStr = String(first.next ?? '');
+    expect(nextStr).not.toContain('get_write_request');
+    expect(nextStr).toContain(rootId);
+    // MUST NOT tell caller to BOTH send failed items in a new call with a new request_id AND replay original batch!
+    expect(nextStr).not.toContain('then send only the failed items in a new remember call with a new request_id');
+    expect(nextStr.toLowerCase()).toContain('reconcile');
+
+    // Follow the ONE coherent instruction (replay exact batch with exact rootId) -> every item lands EXACTLY ONCE!
+    const replay = await runRememberBatch(
+      { isCallable: () => false } as any,
+      { items, request_id: rootId },
+      single,
+      (code, msg, sug) => new OperationError(code, msg, sug),
+    );
+    expect(replay.saved).toBe(3);
+    expect(replay.failed).toBe(0);
+    expect(stored.filter(s => s.fact === 'Item saved').length).toBe(1);
+    expect(stored.filter(s => s.fact === 'Item pending').length).toBe(1);
+    expect(stored.filter(s => s.fact === 'Item transient fence').length).toBe(1);
+  });
+
+  test('R2-4: core bridge after tools/list never suggests applied: true (which the same bridge rejects as param_not_on_surface)', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-r2-4-'));
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    try {
+      const rid = randomUUID();
+      await withEnv({ GBRAIN_HOME: home, GBRAIN_SURFACE: undefined }, () => startRemoteStdioBridge(bridgeCfg, {
+        installFatalHandlers: false, mcpStdio: false, eofDrainMs: 0, surface: 'core',
+        transport: () => serverSide,
+        lifecycle: { stdin: Object.assign(new EventEmitter(), { isTTY: true }) as never, signals: new EventEmitter() as never, log: () => {}, exit: () => {}, getParentPid: () => 1, probeWatchdog: () => false },
+        list: (async () => fullTools) as never,
+        forward: (async (_c: unknown, name: string) => {
+          if (name === 'get_write_request') {
+            return { content: [{ type: 'text', text: JSON.stringify({ request_id: rid, state: 'committed' }) }] } as CallToolResult;
+          }
+          return {
+            isError: true,
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                error: 'write_pending', code: 'write_pending', retryable: true,
+                suggestion: 'Poll get_write_request with applied: true.',
+                fix: { mcp: { tool: 'get_write_request', arguments: { request_id: rid } }, next: 'run' },
+                write_request: { request_id: rid, state: 'queued', retry_after_ms: 1000, created_at: new Date().toISOString(), updated_at: new Date().toISOString() },
+              }),
+            }],
+          } as CallToolResult;
+        }) as never,
+      }));
+      const client = new Client({ name: 'r2-4-client', version: '1' }, { capabilities: {} });
+      await client.connect(clientSide);
+      // Populate hostNames first — the exact condition where the old isCallable ignored args!
+      await client.listTools();
+
+      const pend = await client.callTool({ name: 'put_page', arguments: { slug: 'notes/x', content: '# X', request_id: rid } }) as CallToolResult;
+      const pendEnv = JSON.parse((pend.content[0] as { text: string }).text);
+      expect(pendEnv.suggestion).toContain('get_write_request');
+      expect(pendEnv.suggestion).not.toContain('applied: true');
+
+      // Verify applied: true IS rejected by core bridge, while plain get_write_request succeeds!
+      const badApplied = await client.callTool({ name: 'get_write_request', arguments: { request_id: rid, applied: true } }) as CallToolResult;
+      expect(badApplied.isError).toBe(true);
+      expect(JSON.parse((badApplied.content[0] as { text: string }).text).code).toBe('param_not_on_surface');
+      const okReceipt = await client.callTool({ name: 'get_write_request', arguments: { request_id: rid } }) as CallToolResult;
+      expect(okReceipt.isError).not.toBe(true);
+      await client.close().catch(() => {});
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('R2-5: verbs bridge over full host rewrites remember-batch pending next retaining exact case-sensitive root ID and omitting redacted keys', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-r2-5-'));
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    try {
+      await withEnv({ GBRAIN_HOME: home, GBRAIN_SURFACE: undefined }, () => startRemoteStdioBridge(bridgeCfg, {
+        installFatalHandlers: false, mcpStdio: false, eofDrainMs: 0, surface: 'verbs',
+        transport: () => serverSide,
+        lifecycle: { stdin: Object.assign(new EventEmitter(), { isTTY: true }) as never, signals: new EventEmitter() as never, log: () => {}, exit: () => {}, getParentPid: () => 1, probeWatchdog: () => false },
+        list: (async () => fullTools) as never,
+        forward: (async (_c: unknown, _name: string, args: Record<string, unknown>) => {
+          const root = String(args.request_id);
+          const mixed = (args.items as Array<{ fact: string }>).length > 1;
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                protocol_version: 1,
+                request_id: parseWriteRequestId(root),
+                client_request_id: root,
+                items: [
+                  { index: 0, request_id: childRequestId(root, 0), status: 'pending', state: 'queued', retry_after_ms: 1000 },
+                  ...(mixed ? [{ index: 1, request_id: childRequestId(root, 1), status: 'failed', error: { code: 'worktree_refreshing', message: 'refreshing' } }] : []),
+                ],
+                saved: 0,
+                failed: mixed ? 1 : 0,
+                pending: 1,
+                partial: mixed,
+                next: mixed
+                  ? 'Fix each failed item as its error says, then send only the failed items in a new remember call with a new request_id (do not resend saved or pending items). Pending items are accepted and still publishing: poll get_write_request with each pending item\'s request_id; do not send them again.'
+                  : 'Pending items are accepted and still publishing: poll get_write_request with each pending item\'s request_id; do not send them again.',
+              }),
+            }],
+          } as CallToolResult;
+        }) as never,
+      }));
+      const client = new Client({ name: 'r2-5-client', version: '1' }, { capabilities: {} });
+      await client.connect(clientSide);
+      await client.listTools();
+
+      // Case-sensitive root ID preserved verbatim (child derivation is case-sensitive!)
+      expect(childRequestId('BatchCase-42', 0)).not.toBe(childRequestId('batchcase-42', 0));
+      const r1 = await client.callTool({ name: 'remember', arguments: { items: [{ fact: 'F1', provenance: 't' }], request_id: 'BatchCase-42' } }) as CallToolResult;
+      const b1 = JSON.parse((r1.content[0] as { text: string }).text);
+      expect(b1.next).not.toContain('get_write_request');
+      expect(b1.next).toContain('BatchCase-42');
+
+      // Mixed failed+pending on verbs bridge: coherent reconcile-first path, no get_write_request
+      const r2 = await client.callTool({ name: 'remember', arguments: { items: [{ fact: 'F1', provenance: 't' }, { fact: 'F2', provenance: 't' }], request_id: 'BatchMixed-7' } }) as CallToolResult;
+      const b2 = JSON.parse((r2.content[0] as { text: string }).text);
+      expect(b2.next).not.toContain('get_write_request');
+      expect(b2.next).not.toContain('then send only the failed items in a new remember call with a new request_id');
+      expect(b2.next).toContain('BatchMixed-7');
+
+      // Secret-bearing root ID on verbs bridge: never exposes secret or redacted wrong key in rewritten next
+      const r3 = await client.callTool({ name: 'remember', arguments: { items: [{ fact: 'F1', provenance: 't' }], request_id: 'https://user:s3cret@example.test/b?seq=5' } }) as CallToolResult;
+      const b3 = JSON.parse((r3.content[0] as { text: string }).text);
+      expect(b3.next).not.toContain('get_write_request');
+      expect(b3.next).not.toContain('s3cret');
+      expect(b3.next).not.toContain('?seq=5');
+      expect(b3.next).not.toContain('https://example.test/b');
+      await client.close().catch(() => {});
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('R2-6: lost reply to put_pages and remember(items) points at executable batch/child receipt lookups, never get_write_request on unjournaled batch root', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-r2-6-'));
+    try {
+      const auth = await makeR2Auth('6', 'r2-6-src');
+      const dCfg = { engine: 'pglite', embedding: { provider: 'none' }, sources: { 'r2-6-src': { type: 'database' } }, persistence: { enabled: true } } as unknown as GBrainConfig;
+      const callReal = async (tool: string, args: Record<string, unknown>) => parseRes(await dispatchToolCall(r2Engine, tool, args, {
+        remote: true, transport: 'http', auth, sourceId: 'r2-6-src', config: dCfg, surface: 'full', allowedOps: allowedOpNames(operations, 'full'),
+      }));
+
+      // Start full bridge that executes real write then throws lost-reply RemoteMcpError
+      const [fClientSide, fServerSide] = InMemoryTransport.createLinkedPair();
+      await withEnv({ GBRAIN_HOME: home, GBRAIN_SURFACE: undefined }, () => startRemoteStdioBridge(bridgeCfg, {
+        installFatalHandlers: false, mcpStdio: false, eofDrainMs: 0, surface: 'full',
+        transport: () => fServerSide,
+        lifecycle: { stdin: Object.assign(new EventEmitter(), { isTTY: true }) as never, signals: new EventEmitter() as never, log: () => {}, exit: () => {}, getParentPid: () => 1, probeWatchdog: () => false },
+        list: (async () => fullTools) as never,
+        forward: (async (_c: unknown, name: string, args: Record<string, unknown>) => {
+          const committed = await callReal(name, args);
+          expect(committed.isError).toBe(false);
+          throw new RemoteMcpError('network', 'socket reset after batch commit', {
+            mcp_url: 'https://brain.example/mcp', kind: 'unreachable', request_id: args.request_id as string, submission_status: 'unknown',
+          });
+        }) as never,
+      }));
+      const fClient = new Client({ name: 'r2-6-full', version: '1' }, { capabilities: {} });
+      await fClient.connect(fClientSide);
+      await fClient.listTools();
+
+      // 6a: put_pages lost reply -> fix.mcp is put_pages {request_id}, NOT get_write_request on batch root!
+      const pbId = 'PagesBatch-Case-1';
+      const pbLost = await fClient.callTool({
+        name: 'put_pages',
+        arguments: { request_id: pbId, pages: [{ slug: 'notes/r2-batch-a', content: '---\ntitle: A\ntype: note\n---\n\nBody A.\n' }] },
+      }) as CallToolResult;
+      const pbEnv = JSON.parse((pbLost.content[0] as { text: string }).text);
+      expect(pbEnv.code).toBe('write_outcome_unknown');
+      expect(pbEnv.fix?.mcp).toEqual({ tool: 'put_pages', arguments: { request_id: pbId } });
+      expect(pbEnv.child_request_ids).toEqual([pageBatchChildRequestId(parseWriteRequestId(pbId)!, 0)]);
+      // Prove batch root fails get_write_request while fix.mcp succeeds!
+      const rootMiss = await callReal('get_write_request', { request_id: pbId });
+      expect(rootMiss.isError).toBe(true);
+      expect(rootMiss.body.code).toBe('not_found');
+      const pbLookup = await callReal(pbEnv.fix.mcp.tool, pbEnv.fix.mcp.arguments);
+      expect(pbLookup.isError).toBe(false);
+      expect(pbLookup.body.state).toBe('committed');
+
+      // 6b: put_pages with URL-secret request_id -> zero secret exposure, canonical UUID in put_pages lookup succeeds!
+      const pbSecretId = 'https://user:s3cret@example.test/pb?seq=9';
+      const pbSecretCanon = parseWriteRequestId(pbSecretId)!;
+      const pbSecretLost = await fClient.callTool({
+        name: 'put_pages',
+        arguments: { request_id: pbSecretId, pages: [{ slug: 'notes/r2-batch-s', content: '---\ntitle: S\ntype: note\n---\n\nBody S.\n' }] },
+      }) as CallToolResult;
+      const pbSecretText = (pbSecretLost.content[0] as { text: string }).text;
+      const pbSecretEnv = JSON.parse(pbSecretText);
+      expect(pbSecretText).not.toContain('s3cret');
+      expect(pbSecretText).not.toContain('?seq=9');
+      expect(pbSecretText).not.toContain('https://example.test/pb');
+      expect(pbSecretEnv.fix?.mcp).toEqual({ tool: 'put_pages', arguments: { request_id: pbSecretCanon } });
+      const pbSecretLookup = await callReal(pbSecretEnv.fix.mcp.tool, pbSecretEnv.fix.mcp.arguments);
+      expect(pbSecretLookup.isError).toBe(false);
+      expect(pbSecretLookup.body.state).toBe('committed');
+
+      // 6c: remember(items) lost reply on full -> fix.mcp checks ACTUAL recorded child ID, NOT batch root!
+      const remBatchId = 'RememberBatch-Case-7';
+      const remChild0 = childRequestId(remBatchId, 0);
+      const remChild1 = childRequestId(remBatchId, 1);
+      const remLost = await fClient.callTool({
+        name: 'remember',
+        arguments: { request_id: remBatchId, provenance: 'r2-6', items: [{ fact: 'R2 batch fact alpha' }, { fact: 'R2 batch fact beta' }] },
+      }) as CallToolResult;
+      const remEnv = JSON.parse((remLost.content[0] as { text: string }).text);
+      expect(remEnv.code).toBe('write_outcome_unknown');
+      expect(remEnv.child_request_ids).toEqual([remChild0, remChild1]);
+      expect(remEnv.fix?.mcp).toEqual({ tool: 'get_write_request', arguments: { request_id: remChild0 } });
+      const remRootMiss = await callReal('get_write_request', { request_id: remBatchId });
+      expect(remRootMiss.isError).toBe(true);
+      const remChildHit = await callReal(remEnv.fix.mcp.tool, remEnv.fix.mcp.arguments);
+      expect(remChildHit.isError).toBe(false);
+      expect(remChildHit.body.state).toBe('committed');
+
+      // 6d: remember(items) with URL-secret request_id -> zero secrets, no redacted root, actual child UUIDs derived from exact original spelling!
+      const remSecretId = 'https://user:s3cret@example.test/rb?seq=11';
+      const remSecretChild0 = childRequestId(remSecretId, 0);
+      const remSecretLost = await fClient.callTool({
+        name: 'remember',
+        arguments: { request_id: remSecretId, provenance: 'r2-6-s', items: [{ fact: 'R2 secret batch fact' }] },
+      }) as CallToolResult;
+      const remSecretText = (remSecretLost.content[0] as { text: string }).text;
+      const remSecretEnv = JSON.parse(remSecretText);
+      expect(remSecretText).not.toContain('s3cret');
+      expect(remSecretText).not.toContain('?seq=11');
+      expect(remSecretText).not.toContain('https://example.test/rb');
+      expect(remSecretEnv.request_id).toBeUndefined();
+      expect(remSecretEnv.child_request_ids).toEqual([remSecretChild0]);
+      expect(remSecretEnv.fix?.mcp).toEqual({ tool: 'get_write_request', arguments: { request_id: remSecretChild0 } });
+      const remSecretHit = await callReal(remSecretEnv.fix.mcp.tool, remSecretEnv.fix.mcp.arguments);
+      expect(remSecretHit.isError).toBe(false);
+      expect(remSecretHit.body.state).toBe('committed');
+
+      // Private replay with original unmodified request_id commits zero duplicates!
+      const remReplay = await callReal('remember', { request_id: remSecretId, provenance: 'r2-6-s', items: [{ fact: 'R2 secret batch fact' }] });
+      expect(remReplay.isError).toBe(false);
+      const cnt = await r2Engine.executeRaw<{ n: string }>("SELECT COUNT(*)::text AS n FROM facts WHERE fact = 'R2 secret batch fact'");
+      expect(Number(cnt[0]?.n ?? 0)).toBe(1);
+
+      await fClient.close().catch(() => {});
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('R2-strict-wait_ms: verifies strict_params schema vs server dispatch on narrowed surfaces and keeps guidance aligned without expanding surfaces', async () => {
+    // Ground truth under strictParams: true (additionalProperties: false):
+    // - verbs does NOT run starterParams, so remember/forget DO list wait_ms in strict schema;
+    // - core/starter run starterParams, so put_page lists wait_ms while remember/forget/edit_page/capture/add_timeline_entry omit wait_ms from strict schema (client-side strict validators reject unlisted wait_ms there, while server-side dispatch accepts it via STARTER_CALLABLE_PARAMS);
+    // - full lists wait_ms on all 6 ops.
+    const strictBySurface = (surface: McpSurface) => new Map(
+      buildToolDefs(filterOpsForSurface(operations, surface), { strictParams: true }).map(d => [d.name, d]),
+    );
+    const verbsStrict = strictBySurface('verbs');
+    const coreStrict = strictBySurface('core');
+    const starterStrict = strictBySurface('starter');
+    const fullStrict = strictBySurface('full');
+
+    expect(verbsStrict.get('remember')!.inputSchema.additionalProperties).toBe(false);
+    expect('wait_ms' in verbsStrict.get('remember')!.inputSchema.properties).toBe(true);
+    expect('wait_ms' in verbsStrict.get('forget')!.inputSchema.properties).toBe(true);
+    expect('wait_ms' in coreStrict.get('put_page')!.inputSchema.properties).toBe(true);
+    expect('wait_ms' in coreStrict.get('remember')!.inputSchema.properties).toBe(false);
+    expect('wait_ms' in coreStrict.get('edit_page')!.inputSchema.properties).toBe(false);
+    expect('wait_ms' in starterStrict.get('put_page')!.inputSchema.properties).toBe(true);
+    expect('wait_ms' in starterStrict.get('remember')!.inputSchema.properties).toBe(false);
+    expect('wait_ms' in starterStrict.get('capture')!.inputSchema.properties).toBe(false);
+    for (const opName of ['put_page', 'edit_page', 'capture', 'add_timeline_entry', 'remember', 'forget'] as const) {
+      expect('wait_ms' in fullStrict.get(opName)!.inputSchema.properties).toBe(true);
+    }
+
+    // Server-side dispatch with mcp.strict_params='reject' accepts wait_ms on core remember (via STARTER_CALLABLE_PARAMS) while rejecting unknown params
+    const auth = await makeR2Auth('sp', 'sp-src');
+    const strictCfg = { engine: 'pglite', embedding: { provider: 'none' }, mcp: { strict_params: 'reject' }, sources: { 'sp-src': { type: 'database' } }, persistence: { enabled: true } } as unknown as GBrainConfig;
+    const okWait = parseRes(await dispatchToolCall(r2Engine, 'remember', { fact: 'Strict server wait ok', provenance: 'sp', request_id: 'sp-wait-1', wait_ms: 5_000 }, {
+      remote: true, transport: 'http', auth, sourceId: 'sp-src', config: strictCfg, surface: 'core', allowedOps: allowedOpNames(operations, 'core'),
+    }));
+    expect(okWait.isError).toBe(false);
+    const badUnknown = parseRes(await dispatchToolCall(r2Engine, 'remember', { fact: 'Strict bad', provenance: 'sp', bogus_param: 1 }, {
+      remote: true, transport: 'http', auth, sourceId: 'sp-src', config: strictCfg, surface: 'core', allowedOps: allowedOpNames(operations, 'core'),
+    }));
+    expect(badUnknown.isError).toBe(true);
+    expect(badUnknown.body.error).toBe('invalid_params');
+
+    // Guidance MUST qualify wait_ms as conditional ("where listed" / "if listed") on narrowed surfaces instead of expanding surfaces or bypassing strict_params
+    const verbsOps = new Set(filterOpsForSurface(operations, 'verbs').map(o => o.name));
+    const coreOps = new Set(filterOpsForSurface(operations, 'core').map(o => o.name));
+    const starterOps = new Set(filterOpsForSurface(operations, 'starter').map(o => o.name));
+    const remVerbsDesc = renderToolDescription('remember', operationsByName['remember']!.description, n => verbsOps.has(n));
+    const fgtVerbsDesc = renderToolDescription('forget', operationsByName['forget']!.description, n => verbsOps.has(n));
+    expect(remVerbsDesc).toContain('if listed');
+    expect(fgtVerbsDesc).toContain('if listed');
+
+    for (const opsSet of [coreOps, starterOps]) {
+      const instr = buildMcpInstructions({ tools: { callable: n => opsSet.has(n) } });
+      const writing = instr.split('\n').find(l => l.includes('Writing:')) ?? '';
+      expect(writing).toContain('where listed');
+    }
+  }, 60_000);
+});
+

@@ -518,7 +518,13 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   const warnedUnknown = new Set<string>();
   const render: RenderContext = {
     transport: 'stdio', surface: session.surface,
-    isCallable: (n) => hostNames.has(n) && (!session.allowedOps || session.allowedOps.has(n)),
+    isCallable: (n, args) => {
+      if (!hostNames.has(n) || (session.allowedOps && !session.allowedOps.has(n))) return false;
+      if (!args || session.surface === 'full') return true;
+      const op = byName.get(n);
+      if (!op) return true;
+      return !paramNotOnSurface(op as Operation, args, { transport: 'stdio', surface: session.surface, ceiling: 'full', canWiden: false, isCallable: () => false });
+    },
     preapproved: () => false,
   };
   const errCtx: BridgeErrorContext = { render, mcpUrl, clientId: remote?.oauth_client_id, timeoutMs };
@@ -636,7 +642,17 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     const { sent, localAreaFilter } = name === 'request_tools'
       ? prepareNarrowAreaRelay(baseArgs, bridgeCatalogBounds(session).allowedOps)
       : { sent: baseArgs, localAreaFilter: undefined };
-    const sentRequestId = typeof sent.request_id === 'string' && sent.request_id.trim() ? sent.request_id.trim() : undefined;
+    const sentRequestId = typeof sent.request_id === 'string' && sent.request_id.length > 0 ? sent.request_id : undefined;
+    const batchKind = name === 'put_pages'
+      ? 'put_pages' as const
+      : name === 'remember' && Array.isArray(sent.items) && sent.items.length > 0
+        ? 'remember_items' as const
+        : undefined;
+    const batchSize = batchKind === 'put_pages'
+      ? (Array.isArray(sent.pages) ? sent.pages.length : 0)
+      : batchKind === 'remember_items'
+        ? (sent.items as unknown[]).length
+        : undefined;
     const id = nextCall++;
     if (!op || op.mutating) writes.set(id, { tool: name, ...(sentRequestId ? { requestId: sentRequestId } : {}) });
     let result: CallToolResult;
@@ -647,7 +663,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       });
     } catch (e) {
       if (!(e instanceof RemoteMcpError)) throw e;
-      return bridgeCallFailure(e, name, op, errCtx, { dryRun: args.dry_run === true, sentRequestId }) as CallToolResult;
+      return bridgeCallFailure(e, name, op, errCtx, { sentRequestId, ...(batchKind ? { batchKind, batchSize } : {}) }) as CallToolResult;
     } finally {
       writes.delete(id);
     }
@@ -657,7 +673,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
         return audienceUnsupported(undefined);
       }
       if (name === 'request_tools' && !result.isError) return sessionRequestTools(result, localAreaFilter, args.dry_run === true);
-      return rewriteBridgePendingResult(result, name, { bridgeMintedId, narrowed: listingNarrowed(), render });
+      return rewriteBridgePendingResult(result, name, { bridgeMintedId, narrowed: listingNarrowed(), render, sentRequestId });
     } catch (error) {
       const trace = writeBridgeTrace(home, error, { stage: 'read_result', tool: name });
       log(`${BRIDGE_LOG_PREFIX} code=internal_error stage=read_result tool=${name} diagnostic=${trace.id}; relayed the host's answer unchanged`);

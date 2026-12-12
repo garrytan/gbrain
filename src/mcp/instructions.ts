@@ -117,7 +117,7 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
     if (batch) {
       out.push(`Writing: >3 pages use put_pages (one request_id/batch, ~5-8 large pages/call). Pass request_id and wait_ms (e.g. 25000) instead of polling; if still pending, ${receipt ? 'follow the reply\'s `next` (same ID),' : 'replay with the same request_id,'} no sooner than retry_after_ms.`);
     } else {
-      out.push(`Writing: Pass request_id and wait_ms (e.g. 25000); if pending, ${receipt ? 'follow the reply\'s `next` (same ID only),' : 'replay with the same request_id (same ID),'} no sooner than retry_after_ms.`);
+      out.push(`Writing: Pass request_id (wait_ms where listed, 25000); if pending, ${receipt ? 'follow the reply\'s `next` (same ID),' : 'replay with the same request_id,'} no sooner than retry_after_ms.`);
     }
   }
   // Entity recall: a brief starts from the single-name card's referrers, wherever `entity` is served; a `names` row

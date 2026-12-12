@@ -19,7 +19,10 @@ import { buildEnvelope, toolErrorResult, type Action, type RenderContext, type T
 import type { OperationMeta } from '../core/ops/contract.ts';
 import { isPersistenceIpcMutation } from '../core/persistence/ipc.ts';
 import { pendingWriteHint } from '../core/persistence/health.ts';
+import { pageBatchChildRequestIds } from '../core/persistence/page-batch-id.ts';
+import { parseWriteRequestId } from '../core/persistence/preconditions.ts';
 import { isTerminalWriteState, isWriteReceipt } from '../core/persistence/types.ts';
+import { childRequestId, rememberBatchNext } from '../core/remember-batch.ts';
 import type { RemoteMcpError } from '../core/remote-mcp-error.ts';
 import { stripUrlSecrets, stripUrlSecretsDeep } from '../core/url-redact.ts';
 import { VERSION } from '../version.ts';
@@ -114,32 +117,121 @@ function reasonFix(e: RemoteMcpError, opts: { clientId?: string; timeoutMs: numb
 }
 
 /** What a lost acknowledgment allows before any replay, by what the operation is. */
-export interface BridgeCallMeta { dryRun?: boolean; sentRequestId?: string }
+export interface BridgeCallMeta {
+  sentRequestId?: string;
+  batchKind?: 'remember_items' | 'put_pages';
+  batchSize?: number;
+}
+
+/** Single persistence mutations proven to normalize request_id via parseWriteRequestId() (excluding requireUuid-only skill ops and batch ops). */
+const CANONICAL_SINGLE_WRITE_ID_OPS = new Set([
+  'put_page', 'capture', 'delete_page', 'restore_page', 'revert_version', 'edit_page', 'append_page',
+  'remember', 'forget', 'extract_facts',
+  'add_tag', 'remove_tag', 'add_timeline_entry', 'add_link', 'remove_link',
+  'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve', 'takes_remove', 'takes_rebuild',
+]);
+
+function tryCanonicalWriteUuid(raw: string): string | undefined {
+  try { return parseWriteRequestId(raw); } catch { return undefined; }
+}
 
 function writeIdentity(e: RemoteMcpError, name: string, op: OperationMeta | undefined, render: RenderContext, call?: BridgeCallMeta): Partial<ReasonFix> & { extra: Record<string, unknown> } | null {
   const status = e.detail?.submission_status;
   const mutating = op ? op.mutating === true : true;
   if (!mutating || !status) return null;
-  const requestId = e.detail?.request_id ?? call?.sentRequestId;
-  const extra: Record<string, unknown> = { submission_status: status, ...(requestId ? { request_id: requestId } : {}) };
-  if (status === 'not_sent') return { extra: { ...extra, side_effects: 'none' }, retryable: true, recovery: 'Nothing reached the brain host, so resending the same call is safe.' };
-  if (call?.dryRun === true) return { extra: { ...extra, side_effects: 'none' }, retryable: true, recovery: `${name} ran with dry_run: true (no writes performed), so resending the same call is safe.` };
+  const rawRequestId = call?.sentRequestId ?? e.detail?.request_id;
+  const redacted = rawRequestId !== undefined && stripUrlSecrets(rawRequestId) !== rawRequestId;
+  const batchKind = call?.batchKind ?? (name === 'put_pages' ? 'put_pages' : undefined);
+  const baseExtra: Record<string, unknown> = { submission_status: status };
+  if (status === 'not_sent') {
+    const safeNotSentId = !redacted ? rawRequestId : (batchKind !== 'remember_items' && rawRequestId && (batchKind === 'put_pages' || CANONICAL_SINGLE_WRITE_ID_OPS.has(name)) ? tryCanonicalWriteUuid(rawRequestId) : undefined);
+    return { extra: { ...baseExtra, ...(safeNotSentId ? { request_id: safeNotSentId } : {}), side_effects: 'none' }, retryable: true, recovery: 'Nothing reached the brain host, so resending the same call is safe.' };
+  }
   if (isPersistenceIpcMutation(name)) {
     const surfaceAllowsReceipts = render.surface !== 'verbs';
     const hostListKnown = render.isCallable(name);
-    if (requestId) {
-      const canReadReceipt = surfaceAllowsReceipts && (render.isCallable('get_write_request') || !hostListKnown);
-      return { code: 'write_outcome_unknown', retryable: false, extra: { ...extra, detail: 'delivery_unknown' },
-        why: `${name} reached the brain host, but its answer was lost, so whether the write was accepted is unknown.`,
-        recovery: canReadReceipt
-          ? `Retry the same call with the same request_id (${requestId}), or check get_write_request first; do not generate a new ID.`
-          : `This tool surface has no receipt-status tool: replay the exact same call with identical arguments and request_id ${requestId} (never a new ID, never changed arguments), or ask the brain host to run gbrain write-request -- ${requestId}.`,
-        fix: action({ ...(canReadReceipt ? { mcp: { tool: 'get_write_request', arguments: { request_id: requestId } } } : {}), argv: ['gbrain', 'write-request', '--', requestId], actor: 'agent',
-          why: 'Read-only: the receipt says whether the write committed; a resend with the same request_id returns that receipt instead of writing twice.' }) };
-    }
-    // Persistence mutations without a request_id are NOT safe to blindly resend (can duplicate appends/captures/facts).
+    const canReadReceipt = surfaceAllowsReceipts && (render.isCallable('get_write_request') || !hostListKnown);
     const canList = surfaceAllowsReceipts && (render.isCallable('list_write_requests') || !hostListKnown);
-    return { code: 'write_outcome_unknown', retryable: false, extra: { ...extra, detail: 'delivery_unknown' },
+    const canBatchPages = render.isCallable('put_pages') || (render.surface === 'full' && !hostListKnown);
+
+    if (rawRequestId && batchKind === 'put_pages') {
+      const canonicalBatchId = tryCanonicalWriteUuid(rawRequestId);
+      const safeBatchId = !redacted ? rawRequestId : canonicalBatchId;
+      const childIds = canonicalBatchId && call?.batchSize ? pageBatchChildRequestIds(canonicalBatchId, Math.min(call.batchSize, 50)) : [];
+      if (safeBatchId) {
+        const batchExtra = { ...baseExtra, detail: 'delivery_unknown', request_id: safeBatchId, ...(childIds.length ? { child_request_ids: childIds } : {}) };
+        if (canBatchPages) {
+          return { code: 'write_outcome_unknown', retryable: false, extra: batchExtra,
+            why: 'put_pages reached the brain host, but its answer was lost, so whether the batch was accepted is unknown.',
+            recovery: `Batch root IDs are not stored as a single write receipt. Check batch status first with put_pages using only request_id ${safeBatchId} (no pages), or replay the exact same put_pages call with request_id ${safeBatchId}; do not generate a new ID.`,
+            fix: action({ mcp: { tool: 'put_pages', arguments: { request_id: safeBatchId } }, argv: childIds.length ? ['gbrain', 'write-request', '--', childIds[0]!] : ['gbrain', 'write-requests', '--json'], actor: 'agent',
+              why: 'Read-only: put_pages with only request_id checks the batch\'s actual recorded child receipts without writing anything.' }) };
+        }
+        if (canReadReceipt && childIds.length) {
+          return { code: 'write_outcome_unknown', retryable: false, extra: batchExtra,
+            why: 'put_pages reached the brain host, but its answer was lost, so whether the batch was accepted is unknown.',
+            recovery: `Batch root IDs are not stored as a single write receipt. Check the recorded child request_ids (${childIds.join(', ')}) with get_write_request first; do not generate a new ID.`,
+            fix: action({ mcp: { tool: 'get_write_request', arguments: { request_id: childIds[0]! } }, argv: ['gbrain', 'write-request', '--', childIds[0]!], actor: 'agent',
+              why: 'Read-only: checks an actual recorded child receipt for this batch before anything is resubmitted.' }) };
+        }
+      }
+      if (!safeBatchId) {
+        return { code: 'write_outcome_unknown', retryable: false, extra: { ...baseExtra, detail: 'delivery_unknown' },
+          why: 'put_pages reached the brain host, but its answer was lost and its original request_id could not be echoed safely without redaction changing it, so whether the batch committed is unknown.',
+          recovery: canList
+            ? 'Outcome is unknown and the original request_id was omitted so redaction cannot alter it. Do not blindly resend under a redacted or new ID: check list_write_requests or reconcile your original put_pages request_id privately first.'
+            : 'Outcome is unknown and the original request_id was omitted so redaction cannot alter it. Do not blindly resend under a redacted or new ID: reconcile your original put_pages request_id privately or ask the brain host owner to check gbrain write-requests first.',
+          fix: canList
+            ? action({ mcp: { tool: 'list_write_requests', arguments: {} }, argv: ['gbrain', 'write-requests', '--json'], actor: 'agent', why: 'Read-only: lists recent write receipts for this credential before anything is resubmitted.' })
+            : action({ argv: DOCTOR, actor: 'host_admin', why: 'The brain host can tell whether the batch took effect; this client cannot echo the original request_id without altering it.', user_message: 'A put_pages call to the gbrain brain host lost its answer, so it is unknown whether it took effect. Can you check on the brain host before it is sent again?' }) };
+      }
+    }
+
+    if (rawRequestId && batchKind === 'remember_items') {
+      const childIds = call?.batchSize ? Array.from({ length: Math.min(call.batchSize, 20) }, (_, i) => childRequestId(rawRequestId, i)) : [];
+      const batchExtra = { ...baseExtra, detail: 'delivery_unknown', ...(!redacted ? { request_id: rawRequestId } : {}), ...(childIds.length ? { child_request_ids: childIds } : {}) };
+      const argv = childIds.length ? ['gbrain', 'write-request', '--', childIds[0]!] : ['gbrain', 'write-requests', '--json'];
+      if (canReadReceipt && childIds.length) {
+        return { code: 'write_outcome_unknown', retryable: false, extra: batchExtra,
+          why: 'remember batch reached the brain host, but its answer was lost, so whether the items were accepted is unknown.',
+          recovery: !redacted
+            ? `Batch root IDs are not stored as a single receipt. Check the recorded child request_ids (${childIds.join(', ')}) with get_write_request first, or replay the exact same remember call with identical items and the exact original request_id (${rawRequestId}); do not generate a new ID.`
+            : `Batch outcome is unknown and the original request_id was omitted so redaction cannot alter it. Check the recorded child request_ids (${childIds.join(', ')}) with get_write_request first, or replay the exact same remember call privately with identical items and your exact original unmodified request_id; never use a redacted or new ID.`,
+          fix: action({ mcp: { tool: 'get_write_request', arguments: { request_id: childIds[0]! } }, argv, actor: 'agent',
+            why: 'Read-only: checks an actual recorded child receipt for this remember batch (batch roots are not journaled).' }) };
+      }
+      return { code: 'write_outcome_unknown', retryable: false, extra: batchExtra,
+        why: 'remember batch reached the brain host, but its answer was lost, so whether the items were accepted is unknown.',
+        recovery: !redacted
+          ? `This tool surface has no receipt-status tool: replay the exact same remember call with identical items and the exact original request_id ${rawRequestId} (never a new ID, never changed items), or ask the brain host to check the child request_ids${childIds.length ? ` (${childIds.join(', ')})` : ''} via gbrain write-request.`
+          : `Batch outcome is unknown and the original request_id was omitted so redaction cannot alter it. Do not blindly resend under a redacted or new ID: replay the exact same remember call privately with identical items and your exact original unmodified request_id, or ask the brain host to check the child request_ids${childIds.length ? ` (${childIds.join(', ')})` : ''} via gbrain write-request.`,
+        fix: action({ argv, actor: childIds.length ? 'agent' : 'host_admin',
+          why: 'Read-only: checks the actual recorded child receipt(s) on the brain host; batch roots are not journaled.' }) };
+    }
+
+    if (rawRequestId && !batchKind) {
+      const safeId = !redacted ? rawRequestId : (CANONICAL_SINGLE_WRITE_ID_OPS.has(name) ? tryCanonicalWriteUuid(rawRequestId) : undefined);
+      if (safeId) {
+        return { code: 'write_outcome_unknown', retryable: false, extra: { ...baseExtra, request_id: safeId, detail: 'delivery_unknown' },
+          why: `${name} reached the brain host, but its answer was lost, so whether the write was accepted is unknown.`,
+          recovery: canReadReceipt
+            ? `Retry the same call with the same request_id (${safeId}), or check get_write_request first; do not generate a new ID.`
+            : `This tool surface has no receipt-status tool: replay the exact same call with identical arguments and request_id ${safeId} (never a new ID, never changed arguments), or ask the brain host to run gbrain write-request -- ${safeId}.`,
+          fix: action({ ...(canReadReceipt ? { mcp: { tool: 'get_write_request', arguments: { request_id: safeId } } } : {}), argv: ['gbrain', 'write-request', '--', safeId], actor: 'agent',
+            why: 'Read-only: the receipt says whether the write committed; a resend with the same request_id returns that receipt instead of writing twice.' }) };
+      }
+      // Redaction would change rawRequestId and no proven canonical journal UUID exists for this operation: never emit the redacted key or advise a blind retry.
+      return { code: 'write_outcome_unknown', retryable: false, extra: { ...baseExtra, detail: 'delivery_unknown' },
+        why: `${name} reached the brain host, but its answer was lost and its original request_id could not be echoed safely without redaction changing it, so whether the write committed is unknown.`,
+        recovery: canList
+          ? 'Outcome is unknown and the original request_id was omitted so redaction cannot alter it. Do not blindly resend under a redacted or new ID: check list_write_requests or reconcile your original request privately first.'
+          : 'Outcome is unknown and the original request_id was omitted so redaction cannot alter it. Do not blindly resend under a redacted or new ID: reconcile your original request privately or ask the brain host owner to check gbrain write-requests first.',
+        fix: canList
+          ? action({ mcp: { tool: 'list_write_requests', arguments: {} }, argv: ['gbrain', 'write-requests', '--json'], actor: 'agent', why: 'Read-only: lists recent write receipts for this credential before anything is resubmitted.' })
+          : action({ argv: DOCTOR, actor: 'host_admin', why: 'The brain host can tell whether the call took effect; this client cannot echo the original request_id without altering it.', user_message: `A ${name} call to the gbrain brain host lost its answer, so it is unknown whether it took effect. Can you check on the brain host before it is sent again?` }) };
+    }
+    // Persistence mutations without a usable request_id are NOT safe to blindly resend (can duplicate appends/captures/facts).
+    return { code: 'write_outcome_unknown', retryable: false, extra: { ...baseExtra, detail: 'delivery_unknown' },
       why: `${name} reached the brain host without a client request_id and its answer was lost, so whether the write committed is unknown.`,
       recovery: canList
         ? 'Do not blindly resend without a request_id: call list_write_requests to check whether the write landed first.'
@@ -148,6 +240,7 @@ function writeIdentity(e: RemoteMcpError, name: string, op: OperationMeta | unde
         ? action({ mcp: { tool: 'list_write_requests', arguments: {} }, argv: ['gbrain', 'write-requests', '--json'], actor: 'agent', why: 'Read-only: lists recent write receipts for this credential before anything is resubmitted.' })
         : action({ argv: DOCTOR, actor: 'host_admin', why: 'The brain host can tell whether the call took effect; this client has no request_id or receipt list.', user_message: `A ${name} call to the gbrain brain host lost its answer without a request_id, so it is unknown whether it took effect. Can you check on the brain host before it is sent again?` }) };
   }
+  const extra: Record<string, unknown> = { ...baseExtra, ...(!redacted && rawRequestId ? { request_id: rawRequestId } : {}) };
   if (op && op.idempotent !== false) {
     return { extra, retryable: true, recovery: `${name} is idempotent, so resending the same call once gives one effect.` };
   }
@@ -190,7 +283,7 @@ export function bridgeCallFailure(e: RemoteMcpError, name: string, op: Operation
 export function rewriteBridgePendingResult<T extends { isError?: boolean; content: Array<{ type: string; text?: string; [k: string]: unknown }> }>(
   result: T,
   name: string,
-  opts: { bridgeMintedId: boolean; narrowed: boolean; render: RenderContext },
+  opts: { bridgeMintedId: boolean; narrowed: boolean; render: RenderContext; sentRequestId?: string },
 ): T {
   if (!isPersistenceIpcMutation(name) || (!opts.bridgeMintedId && !opts.narrowed)) return result;
   const first = result.content?.[0];
@@ -206,15 +299,22 @@ export function rewriteBridgePendingResult<T extends { isError?: boolean; conten
   if (result.isError && isWriteReceipt(body.write_request) && !isTerminalWriteState(body.write_request.state)) {
     if (opts.bridgeMintedId && body.retryable !== false) { body.retryable = false; changed = true; }
     if (opts.narrowed) {
-      const canReadApplied = canReadReceipt && (opts.render.surface === 'full' || (hostListKnown && opts.render.isCallable('get_write_request', { request_id: body.write_request.request_id, applied: true })));
+      const canReadApplied = canReadReceipt && opts.render.surface === 'full' && (opts.render.isCallable('get_write_request', { request_id: body.write_request.request_id, applied: true }) || !hostListKnown);
       const canBatchPages = opts.render.surface === 'full' && (opts.render.isCallable('put_pages') || !hostListKnown);
       const nextHint = pendingWriteHint(body.write_request, name, { transport: 'stdio', canReadReceipt, canReadApplied, canBatchPages });
       if (body.suggestion !== nextHint) { body.suggestion = nextHint; changed = true; }
       const fix = body.fix as Record<string, unknown> | undefined;
-      if (!canReadReceipt && fix && typeof fix === 'object' && (fix.mcp as { tool?: unknown } | undefined)?.tool === 'get_write_request') {
+      const fixMcp = fix && typeof fix === 'object' ? (fix.mcp as { tool?: unknown; arguments?: Record<string, unknown> } | undefined) : undefined;
+      if (fix && fixMcp?.tool === 'get_write_request' && (!canReadReceipt || (hostListKnown && !opts.render.isCallable('get_write_request', fixMcp.arguments)))) {
         const cleaned = { ...fix };
-        delete cleaned.mcp;
-        if (cleaned.argv) { cleaned.next = 'tell_user_to_run'; body.fix = cleaned; } else delete body.fix;
+        const plainArgs = { request_id: body.write_request.request_id };
+        if (canReadReceipt && (!hostListKnown || opts.render.isCallable('get_write_request', plainArgs))) {
+          cleaned.mcp = { tool: 'get_write_request', arguments: plainArgs };
+          body.fix = cleaned;
+        } else {
+          delete cleaned.mcp;
+          if (cleaned.argv) { cleaned.next = 'tell_user_to_run'; body.fix = cleaned; } else delete body.fix;
+        }
         changed = true;
       }
     }
@@ -229,6 +329,15 @@ export function rewriteBridgePendingResult<T extends { isError?: boolean; conten
       };
       changed = true;
     }
+  } else if (!result.isError && name === 'remember' && Array.isArray(body.items) && typeof body.pending === 'number' && body.pending > 0 && opts.narrowed && !canReadReceipt) {
+    const rawRoot = opts.sentRequestId ?? (typeof body.client_request_id === 'string' ? body.client_request_id : undefined) ?? (typeof body.request_id === 'string' ? body.request_id : undefined);
+    const rewritten = rememberBatchNext({
+      failed: typeof body.failed === 'number' ? body.failed : 0,
+      pending: body.pending,
+      canReadReceipt: false,
+      rootId: rawRoot,
+    });
+    if (rewritten && body.next !== rewritten) { body.next = rewritten; changed = true; }
   }
   if (!changed) return result;
   return { ...result, content: [{ ...first, text: JSON.stringify(body) }, ...result.content.slice(1)] };
