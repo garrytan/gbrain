@@ -20,7 +20,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine, TransactionOptions } from './engine.ts';
 import type { Capability, EngineCapabilities } from './engine-capabilities.ts';
 import type { EngineConfig } from './types.ts';
-import type { GBrainConfig } from './config.ts';
 import { capabilityMissing } from './rust-engine/errors.ts';
 import { requireUtcSession } from './rust-engine/session-zone.ts';
 import { opError } from './ops/contract.ts';
@@ -131,8 +130,6 @@ export interface RustTransactionScope {
   readonly settings: Map<string, string>;
   /** Settles once every settings call made on it so far has (store-members/transactions.ts), so they take effect in order. */
   settingsTail?: Promise<unknown>;
-  /** Successful statements the transaction has already run; `SET TRANSACTION` only admits its first statement. */
-  statements: number;
 }
 
 /** An open transaction as the writer gate holds it (RustEngine `_writer`). */

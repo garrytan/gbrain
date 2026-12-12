@@ -16,7 +16,7 @@ import type { EngineCapabilities } from '../engine-capabilities.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { isRustBrain } from '../shared-skills/rust-publication.ts';
 import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
-import { evaluateReadiness, type GapEvidence, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
+import { evaluateReadiness, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
 import { seedBlock, type GapEvidenceReader, type SwapSeedBlock } from './seed-gap-recheck.ts';
 import { servedCapabilities } from '../rust-engine/store-capabilities.ts';
 import type { SeedPlan } from '../rust-engine/store.ts';
@@ -304,9 +304,6 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
   await assertRefreshesSettled(engine);
   const status = await readSettledStatus(engine, deps);
   const seed = await seedBlock(engine, status?.seed, deps.readGapEvidence);
-  const evidence: GapEvidence = seed.gaps.source === 'fresh'
-    ? { source: 'fresh', total: seed.gaps.total ?? 0, summary: Object.entries(seed.gaps.by_gap).map(([g, n]) => `${g} ${n}`).join(', '), observed_at: seed.gaps.observed_at ?? '' }
-    : { source: 'unknown', error: seed.gaps.fresh_error ?? 'unknown' };
   const brainId = await engine.readPersistenceBrainId();
   const capability_report = capabilityReport(String(engine.kind));
   const write_pause = await estimateWritePause(engine);
@@ -322,7 +319,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
   const now = deps.now ?? new Date();
   // The minimum in force for this brain, from the managed mode just read: the override never applies to a managed brain.
   const inForce = policyInForce(deps.policy ?? READINESS_POLICY, brainId, now, { managed: managedNow !== null });
-  const readiness = evaluateReadiness(status, now, inForce, evidence);
+  const readiness = evaluateReadiness(status, now, inForce);
   const base: Omit<SwapPlan, 'plan_hash' | 'seed'> = {
     schema_version: 1,
     to: 'rust',

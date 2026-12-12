@@ -10,6 +10,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
+import { beginReadCommitted } from '../engine-sql/transaction-settings.ts';
 import {
   assertTransition, SOURCE_ROW_STATES, SOURCE_TRANSITIONS, TARGET_ROW_STATES, TARGET_TRANSITIONS,
   type ReplayProbeResult, type SourceRowState, type TableReceipt, type TargetRowState, type TriggerBypass,
@@ -147,9 +148,14 @@ export async function readGraduationConnectRow(engine: BrainEngine): Promise<Pic
   };
 }
 
-/** Run `fn` in one transaction that carries the run's identity, so the fence admits its writes. */
-export async function withGraduationRun<T>(engine: BrainEngine, runId: string, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+/**
+ * Run `fn` in one transaction that carries the run's identity, so the fence admits its writes. `readCommitted` starts the
+ * transaction `READ COMMITTED` whatever the database's default isolation, so each later statement reads what committed
+ * before it (the fence's checks after its table locks); it needs `engine` outside any transaction.
+ */
+export async function withGraduationRun<T>(engine: BrainEngine, runId: string, fn: (tx: BrainEngine) => Promise<T>, opts: { readCommitted?: boolean } = {}): Promise<T> {
   return engine.transaction(async tx => {
+    if (opts.readCommitted) await beginReadCommitted(tx);
     await tx.executeRaw(`SELECT set_config('${GRADUATION_RUN_SETTING}', $1, true)`, [runId]);
     return fn(tx);
   });

@@ -7,7 +7,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { isGraduationRunInProcess } from '../src/core/persistence/graduation-custody.ts';
 import { CODES } from '../src/core/error-registry.ts';
 import { SWAP_RECOVERY, SWAP_REFUSAL_REASONS } from '../src/core/engine-swap/refusals.ts';
-import { RUST_WRITE_LOSSES, WRITE_BOOKKEEPING_TABLES, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_LOSS, WRITE_COVERAGE_NAMED, WRITE_NOT_VERIFIED, WRITE_SIDE_TABLES, WRITE_TABLE_LOSS, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
+import { WRITE_BOOKKEEPING_TABLES, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_LOSS, WRITE_COVERAGE_NAMED, WRITE_NOT_VERIFIED, WRITE_SIDE_TABLES, WRITE_TABLE_LOSS, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { PILOT_WRITES, writeFamily } from '../src/shadow/write-compare.ts';
 import { sampledStatements } from '../src/shadow/write-capture.ts';
 import { WRITE_MAP } from '../src/shadow/write-map.ts';
@@ -348,13 +348,6 @@ describe('the swap report names each write type criterion 5 does not compare', (
   const NAMED_LOSS = 'Named loss: only putPage, deletePage, addLink, addLinksBatch, removeLink, refreshPageBody, setEmotionalWeightBatch, removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked and setPageEmbeddingSignature are compared, so these other page and link writes are counted capability_missing and are not compared: pages:deletePages, pages:softDeletePage, pages:softDeletePages, pages:restorePage, pages:purgeDeletedPages, pages:updateSlug, pages:refreshPageOrigin, pages:updatePageContextualRetrievalState, pages:stripStaleFrontmatterKeys, pages:setChunkerVersion, pages:writeTextProjectionSeal, pages:sealImportedPage, pages:revertToVersion, pages:invalidateWithdrawnPages, pages:createSegmentedPageShell, pages:sealSegmentedPage, pages:flipBodyGeneration, links:replaceDerivedLinks, links:replaceDerivedLinksBatch. A write that touches several tables is counted under its first table only, so the side effects of deletePages, purgeDeletedPages and updateSlug (aliases, open loops, owner-only marks, fact withdrawals) land under pages:* keys, and a type\'s line above reads only the writes whose first table it is.';
   const NOT_VERIFIED = 'named, not verified: each count on these lines is a sampled write that was not compared; none counts toward the comparable count or the write bar';
   const TABLE_LOSS = 'Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes, fact_withdrawals and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a typed member that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence); a raw statement that writes no row is not sampled. A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.';
-  const RUST_LOSSES = [
-    'Named loss: on a Rust brain that another process holds open (a running gbrain serve or any open engine), a gbrain put, add_tag, remove_tag or import from a second process runs in the process that holds the brain and answers as PGLite does, unless a setting that write reads (the schema pack of the target source, the content checks, the chunk or fence cap, the content classifier) differs between the two processes: then it refuses engine_capability_missing (reason owner_settings) and nothing is written; every other journaled save from a second process (remember, forget, timeline and take writes, delete, restore, append, edit, put_pages, capture, revert) refuses engine_capability_missing (reason transactions) at write admission, because a transaction does not cross the owner socket, and no page is written; add_link and remove_link refuse with reason owner_link_writes. Writes from the process that holds the brain are unaffected.',
-    'Named loss: on a Rust brain a write whose process died after it claimed the write and before it committed holds later writes to sources with no owner for its publication lease (365 s by default), because abandoned claims are released at once on PGLite only and dead owners are detected on Postgres only; meanwhile each put ends write_pending (exit 10), and the first write after the lease ends replays the dead write, then the queued ones. Nothing is lost.',
-    'Named loss: embedding vectors on a Rust brain install only into a plain float vector column; half-precision columns are refused (engine_capability_missing) instead of stored, so such a page stays unembedded. As on the other chunk writes, a batch with a vector of another width than the configured embedding_dimensions (1536 when unset), or with a value too large for a 32-bit float, is refused whole (invalid_argument) and nothing in it is stored.',
-    'Named loss: on a Rust brain, every page read (get_page) checks for sync holds by listing every source, reading the state of each one, one after another, and reading every sync-hold record in the brain before it keeps the ones for that page, so one read costs one store call for the source list, one per source, plus one scan of all hold records.',
-    'Named loss: on a Rust brain that holds a page stored under a slug with capitals, deleted or not (a seeded or migrated brain; gbrain put stores slugs in lowercase), a page read by that exact spelling refuses engine_capability_missing, even when a live page with the lowercase slug exists; read the page by its lowercase slug.',
-  ];
   const sampled = (byFamily: Record<string, unknown>) => ({
     write_comparisons: { state: 'measured', sample_rate: 1, comparable: 5, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: byFamily,
       // The write bar's call history (write-bar.ts); empty here, so the bar is its floor and 5 compared writes fail it.
@@ -385,7 +378,6 @@ describe('the swap report names each write type criterion 5 does not compare', (
     NOT_VERIFIED,
     NAMED_LOSS,
     TABLE_LOSS,
-    ...RUST_LOSSES,
   ];
 
   test('some families sampled and some not give exactly these lines, in the JSON row and in the text report', async () => {
@@ -411,7 +403,7 @@ describe('the swap report names each write type criterion 5 does not compare', (
       'fact withdrawals: not sampled',
       'open loops: not sampled', 'sources: not sampled', 'owner-only marks: not sampled', 'decide store: not sampled',
       'side tables: not sampled', 'process bookkeeping: not sampled', 'no row written: not sampled',
-      'other write families sampled: none', NOT_VERIFIED, NAMED_LOSS, TABLE_LOSS, ...RUST_LOSSES,
+      'other write families sampled: none', NOT_VERIFIED, NAMED_LOSS, TABLE_LOSS,
     ]);
   });
 
@@ -436,8 +428,6 @@ describe('the swap report names each write type criterion 5 does not compare', (
     expect(WRITE_TABLE_LOSS).toBe(TABLE_LOSS);
     expect(guide).toContain(TABLE_LOSS);
     expect(guide).toContain('The next line says `named, not verified`');
-    expect(RUST_WRITE_LOSSES).toEqual(RUST_LOSSES);
-    for (const loss of RUST_LOSSES) expect(guide).toContain(loss);
   });
 
   test('the table loss names exactly the tables the side and bookkeeping lines read, plus the named types raw writes reach', () => {

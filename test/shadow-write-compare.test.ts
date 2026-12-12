@@ -33,7 +33,6 @@ import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { sampleTransactionWritesForTests } from '../src/shadow/write-capture.ts';
 import { plainArgs } from '../src/shadow/statement-hold.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
-import { appendWriteUsage } from '../src/shadow/write-bar.ts';
 import { scratchRootDefault } from '../src/shadow/write-compare-child.ts';
 import { faultsPath, readFaults } from '../src/shadow/ledger.ts';
 import { sampleWeight } from '../src/shadow/supervisor.ts';
@@ -89,10 +88,6 @@ describe('the locked write tally', () => {
   /** A saved passing tally: 1,000 comparable writes, none unexplained. */
   const saved = (dir: string, epoch: string): void => writeFileSync(writeTallyPath(dir), JSON.stringify({ version: 1, epoch_id: epoch, updated_at: '', comparable: 1000, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: {}, uncomparable_by_reason: {}, in_flight: [] }));
   const status = (dir: string) => buildFollowStatus(dir, STATE, NOW).write_comparisons;
-  /** Makes the tally's qualifying compared writes legitimate write-bar history, rather than weakening the criterion-5 fixture. */
-  const qualifyingHistory = (dir: string, epoch: string, offered: number): void => appendWriteUsage(dir, {
-    ts: NOW.toISOString(), epoch_id: epoch, ops: { putPage: { offered, sampled_out: 0, shed: 0, skipped_in_transaction: 0, unmirrorable: 0 } },
-  });
 
   test('lost samples the serving process recorded are folded once into the owner child\'s epoch as uncomparable; until then status reads no evidence, and another epoch\'s lines never count', () => {
     const dir = tmp();
@@ -255,7 +250,7 @@ describe('the locked write tally', () => {
 
   test('a dead process\'s mark is recovered as unexplained_difference, which fails the epoch, and the mark of an earlier process with this pid is too', () => {
     const dir = tmp();
-    const { epoch } = tallyOn(dir); saved(dir, epoch); qualifyingHistory(dir, epoch, 1000);
+    const { epoch } = tallyOn(dir); saved(dir, epoch);
     const dead = Bun.spawnSync(['true']).pid; // exited and reaped: no such process
     expect(tallyOn(dir, dead).tally.begin()).toBe(true);
     expect(status(dir).state).toBe('capability_missing'); // until a child recovers it
@@ -641,7 +636,6 @@ describe('the data fence and the scratch location (lane owner ruling)', () => {
 
   test('a link another process adds between the same two pages, with another type or source, is not the write\'s own (a type or source it leaves out matches any)', () => {
     const typed = ['a/x', 'a/y', 'c', 'knows', 'markdown'];
-    // pregate-literal: SHADOW_ADAPTER_VERSION=13 the number 13 on the next line is test data (a count, size, index or date), not the adapter version
     const other = R({ id: '13', from_page_id: '1', to_page_id: '2', link_type: 'works_at', link_source: 'markdown' });
     const same = R({ id: '14', from_page_id: '1', to_page_id: '2', link_type: 'knows', link_source: 'markdown' });
     const fromElsewhere = R({ id: '15', from_page_id: '1', to_page_id: '2', link_type: 'knows', link_source: 'frontmatter' });

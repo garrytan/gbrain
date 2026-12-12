@@ -102,7 +102,7 @@ async function inspect(): Promise<void> {
   const store = join(shadowDir, 'store');
   if (existsSync(store)) {
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: addonPath } });
-    const direct = await openRustStore(addon, store, { createMissing: false });
+    const direct = await openRustStore(addon, store);
     marker = await direct.swapFence('read');
     await direct.close();
     const rust = openRustEngine({ addon, databasePath: store });

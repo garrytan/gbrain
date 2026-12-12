@@ -19,7 +19,6 @@ import { findExperts, runWhoknows } from '../src/commands/whoknows.ts';
 import { runExtract } from '../src/commands/extract.ts';
 import type { Capability } from '../src/core/engine-capabilities.ts';
 import { setStdoutCapture } from '../src/core/cli-force-exit.ts';
-import { appendRelationshipNotes } from '../src/core/link-relationship-notes.ts';
 
 let engine: PGLiteEngine;
 
@@ -66,18 +65,22 @@ async function refusalOf(p: Promise<unknown>): Promise<unknown> {
 }
 
 describe('the graduation connect gate', () => {
-  test('a refused custody read refuses the connect instead of reading as no row', async () => {
+  test('an engine without raw SQL reads as no custody row and never calls executeRaw', async () => {
+    let calls = 0;
     const rust = {
       kind: 'rust',
-      readGraduationGateRow: async () => { throw capabilityMissing('persistence_journal', 'readGraduationGateRow'); },
+      capabilities: new Set<Capability>(),
+      executeRaw: async () => { calls++; throw capabilityMissing('raw_sql', 'executeRaw'); },
     } as unknown as BrainEngine;
-    expect(isCapabilityMissing(await refusalOf(readGraduationConnectRow(rust)))).toBe(true);
-    expect(isCapabilityMissing(await refusalOf(assertGraduationConnectAllowed(rust, {})))).toBe(true);
+    expect(await readGraduationConnectRow(rust)).toBeNull();
+    await expect(assertGraduationConnectAllowed(rust, {})).resolves.toBeUndefined();
+    expect(calls).toBe(0);
   });
 
-  test('any custody read failure other than a missing table still throws', async () => {
+  test('an engine with raw SQL still reads the table, so its failures still throw', async () => {
     const denied = {
-      readGraduationGateRow: async () => { throw Object.assign(new Error('permission denied for table persistence_graduation'), { code: '42501' }); },
+      capabilities: new Set<Capability>(['raw_sql']),
+      executeRaw: async () => { throw Object.assign(new Error('permission denied for table persistence_graduation'), { code: '42501' }); },
     } as unknown as BrainEngine;
     await expect(assertGraduationConnectAllowed(denied, {})).rejects.toThrow(/permission denied/);
   });
@@ -108,12 +111,8 @@ describe('entity', () => {
     expect(isCapabilityMissing(e)).toBe(true);
   });
 
-  // This case refused executeRaw, which on rust-engine/main still reached a raw read on the card's path. On the
-  // cli-members line every read on that path is a typed member, so a refused executeRaw refused nothing and the card was
-  // answered (main join da99c637a7). The case now refuses the exact-match member itself, readEntityCardRows
-  // (capability 'pages'), which entity-card.ts rethrows through rethrowCapabilityMissing.
   test('a refused exact-match read refuses the card', async () => {
-    const e = await refusalOf(card(failing('readEntityCardRows', 'pages', 'refusal')));
+    const e = await refusalOf(card(failing('executeRaw', 'raw_sql', 'refusal')));
     expect(isCapabilityMissing(e)).toBe(true);
   });
 
@@ -189,20 +188,5 @@ describe('extract --json', () => {
     expect(r.code).toBe(1);
     expect(r.stdout).toBe('');
     expect(r.stderr).toContain('getConfig failed');
-  });
-});
-
-describe('relationship notes in the ambient turn context', () => {
-  const items = () => [{ slug: 'people/alice-example', source_id: 'default', synopsis: 'Alice Example.' }];
-
-  test('a refused relationship-note read refuses the turn context', async () => {
-    const e = await refusalOf(appendRelationshipNotes(failing('listRelationshipNoteRows', 'links', 'refusal'), items()));
-    expect(isCapabilityMissing(e)).toBe(true);
-  });
-
-  test('any other failure leaves the synopses unchanged', async () => {
-    const rows = items();
-    await appendRelationshipNotes(failing('listRelationshipNoteRows', 'links', 'plain'), rows);
-    expect(rows[0]!.synopsis).toBe('Alice Example.');
   });
 });

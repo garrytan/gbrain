@@ -41,7 +41,7 @@ describe('the opt-in short shadow: 2 days for every opt-in brain until the end o
   test('the shipped override is the B1 ruling: 2 days for every opt-in brain until the end of Dec 13 PST', () => {
     const o = READINESS_POLICY.overrides![0]!;
     expect(o.id).toBe('c1-dec1-swap');
-    expect(o.applies_to).toBe('every_opt_in_brain');
+    expect(o.brain_ref).toBeNull();
     expect(o.shadow_min).toEqual({ kind: 'days', days: 2 });
     expect(o.expires).toBe(END_OF_DEC_13_PST);
     expect(o.ruling).toEqual({ words: 'Do it', by: 'the maintainer', at: '2026-11-29 at 4:07 PM PST', place: 'maintainer ruling (2026-11-29, B1)' });

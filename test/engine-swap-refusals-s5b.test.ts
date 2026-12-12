@@ -198,7 +198,7 @@ describe('the readiness policy (criterion 1 minimum shadow duration)', () => {
 
   test('bound to this brain, the dated override sets the duration, and the plan hash changes', async () => {
     const shipped = READINESS_POLICY.overrides![0]!;
-    const bound: ReadinessPolicy = { ...READINESS_POLICY, overrides: [{ ...shipped, applies_to: 'brain', brain_ref: brainRefFor((await engine.readPersistenceBrainId())!), shadow_min: { kind: 'days', days: 0 } }] };
+    const bound: ReadinessPolicy = { ...READINESS_POLICY, overrides: [{ ...shipped, brain_ref: brainRefFor((await engine.readPersistenceBrainId())!), shadow_min: { kind: 'days', days: 0 } }] };
     const before = await plan(READINESS_POLICY);
     const after = await plan(bound);
     expect(after.policy.override).toMatchObject({ applies: true, why: null });
