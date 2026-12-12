@@ -22,7 +22,9 @@ const codeOf = (error: unknown): unknown => (error as { code?: unknown }).code;
 
 describe('the held harness pause lives on the engine', () => {
   test('a second copy of the module refuses a nested pause on the same engine', async () => {
-    const second = (await import('../src/core/engine-sql/eval-harness-reads.ts?copy=second')) as typeof first;
+    // A query string gives Bun a distinct module instance; tsc cannot resolve it, so the specifier is a value.
+    const secondCopy: string = '../src/core/engine-sql/eval-harness-reads.ts?copy=second';
+    const second = (await import(secondCopy)) as typeof first;
     expect(second.withManagedPersistencePaused).not.toBe(first.withManagedPersistencePaused);
     const engine = fakeEngine();
     const out = await first.withManagedPersistencePaused(engine, () =>
