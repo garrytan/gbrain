@@ -1,0 +1,111 @@
+/**
+ * A rollback the store cannot finish ends the transaction call with that failure, on both Rust transaction paths.
+ *
+ *  - Contract: when a transaction's callback fails (or its signal aborts) and the rollback that follows fails too (the
+ *    store could not write its ids forward), the call rejects with the store's mapped rollback failure
+ *    (`rust_store_unreadable`) and keeps the callback's own error as its `cause`. An abort stays an `AbortError` and
+ *    carries the rollback failure as its `cause`. The failure is never swallowed: a caller told only "the callback
+ *    failed" would read the store as rolled back. Neither path runs the callback again for it.
+ *  - Regression: the optimistic path (multi-user brains) and the single-writer path both dropped a failed rollback when the
+ *    callback had failed (`.catch(() => undefined)`), and the optimistic path dropped it on an abort too.
+ *  - Why existing coverage misses it: rust-rollback-only.test.ts and rust-session-last-check.test.ts never make a rollback fail.
+ *  - Seam: SQL arms cannot make a rollback fail, so this is Rust only. The optimistic path runs on stub store handles;
+ *    the single-writer path on the real addon with a `Brain` whose rollback runs and then fails.
+ *  - Arms: the single-writer cases need the Rust addon (GBRAIN_TEST_RUST_ENGINE_ADDON, or the built one).
+ */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { existsSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { openRustEngine, type RustEngine, type RustTransactionScope } from '../src/core/rust-engine.ts';
+import { runOptimisticTransaction } from '../src/core/rust-engine/optimistic-transaction.ts';
+import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { loadRustArmAddon, removeBrainDir, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+
+const HAVE_ADDON = detectAddonTarget() !== null && existsSync(rustArmAddonPath());
+const rollbackFailure = () => Object.assign(new Error('the ids could not be written forward'), { code: 'store_io' });
+
+async function failure(run: () => Promise<unknown>): Promise<{ error: unknown }> {
+  try { await run(); } catch (error) { return { error }; }
+  throw new Error('the call resolved');
+}
+
+describe('optimistic transactions: a failed rollback', () => {
+  function stubEngine(calls: string[]): RustEngine {
+    class Pool { async shutdown() { calls.push('shutdown'); } }
+    class Brain {
+      async clearWriteTrust() {}
+      async close() {}
+      async beginTransaction() { calls.push('begin'); }
+      async transactionAge() { return 1; }
+      async commitTransaction() { calls.push('commit'); }
+      async transactionConflicted() { return true; }
+      async rollbackTransaction() { calls.push('rollback'); throw rollbackFailure(); }
+    }
+    return { storeFor: async () => ({ brain: {} }), addon: { Pool, Brain } } as unknown as RustEngine;
+  }
+  const run = <T>(engine: RustEngine, opts: Parameters<typeof runOptimisticTransaction>[3], callback: () => Promise<T>) =>
+    runOptimisticTransaction(engine, { open: new Map() }, new AsyncLocalStorage<RustTransactionScope[]>(), opts, async () => callback());
+
+  test('a callback that failed ends the call with the rollback failure, once, with the callback error as cause', async () => {
+    const calls: string[] = [];
+    const boom = new Error('the callback failed');
+    const { error } = await failure(() => run(stubEngine(calls), undefined, async () => { throw boom; }));
+    expect(calls.filter((call) => call === 'begin')).toHaveLength(1);
+    expect(calls).not.toContain('commit');
+    expect((error as { code?: string }).code).toBe('rust_store_unreadable');
+    expect((error as Error).cause).toBe(boom);
+  });
+
+  test('a lost race whose rollback failed ends the call with the rollback failure, not a run again', async () => {
+    const calls: string[] = [];
+    const lost = Object.assign(new Error('write conflict'), { code: 'write_conflict' });
+    const { error } = await failure(() => run(stubEngine(calls), undefined, async () => { throw lost; }));
+    expect(calls.filter((call) => call === 'begin')).toHaveLength(1);
+    expect((error as { code?: string }).code).toBe('rust_store_unreadable');
+    expect((error as Error).cause).toBe(lost);
+  });
+
+  test('an abort during the callback stays an AbortError and carries the rollback failure', async () => {
+    const calls: string[] = [];
+    const controller = new AbortController();
+    const { error } = await failure(() => run(stubEngine(calls), { signal: controller.signal }, async () => { controller.abort(new Error('stop')); return 1; }));
+    expect(calls).not.toContain('commit');
+    expect((error as Error).name).toBe('AbortError');
+    expect(((error as Error).cause as { code?: string } | undefined)?.code).toBe('rust_store_unreadable');
+  });
+});
+
+describe('the single-writer transaction: a failed rollback', () => {
+  test.skipIf(!HAVE_ADDON)('a callback that failed ends the call with the rollback failure; the next transaction opens', async () => {
+    const addon = await loadRustArmAddon();
+    const state = { fail: true, rollbacks: 0 };
+    const Real = (addon as unknown as { Brain: new (pool: unknown) => Record<string, (...args: unknown[]) => Promise<unknown>> }).Brain;
+    class FailingBrain extends Real {}
+    Object.defineProperty(FailingBrain.prototype, 'rollbackTransaction', {
+      async value(this: Record<string, (...args: unknown[]) => Promise<unknown>>, ...args: unknown[]) {
+        state.rollbacks++;
+        await (Real.prototype as Record<string, (...a: unknown[]) => Promise<unknown>>).rollbackTransaction!.apply(this, args);
+        if (state.fail) throw rollbackFailure();
+      },
+    });
+    const engine = openRustEngine({ addon: Object.create(addon, { Brain: { value: FailingBrain } }), databasePath: mkdtempSync(join(tmpdir(), 'gbrain-rollback-failure-')) });
+    await engine.connect({ engine: 'pglite', database_path: engine.databasePath } as never);
+    const brain = engine as unknown as BrainEngine;
+    try {
+      const boom = new Error('the callback failed');
+      const { error } = await failure(() => brain.transaction(async () => { throw boom; }));
+      expect(state.rollbacks).toBe(1);
+      expect((error as { code?: string }).code).toBe('rust_store_unreadable');
+      expect((error as Error).cause).toBe(boom);
+      state.fail = false;
+      expect(await brain.transaction(async () => 'next')).toBe('next');
+    } finally {
+      state.fail = false;
+      await engine.disconnect();
+      removeBrainDir(engine.databasePath);
+    }
+  }, 60_000);
+});
