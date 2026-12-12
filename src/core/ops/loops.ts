@@ -39,7 +39,7 @@ import {
   type OpenLoopRow,
 } from '../loops/loops-store.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 
 const STALE_AFTER_MS = 24 * 3_600_000;
 
@@ -434,7 +434,7 @@ const open_loops: Operation = {
   scope: 'read',
   annotations: { readOnlyHint: true },
   handler: async (ctx, p) => {
-    const trusted = ctx.remote === false;
+    const trusted = !appliesHiddenCitationPolicy(ctx);
     const nowMs = p.as_of === undefined ? Date.now() : Date.parse(String(p.as_of));
     if (!Number.isFinite(nowMs)) {
       throw invalidParam(ctx, 'open_loops', 'as_of', `open_loops: as_of must be an ISO 8601 timestamp, got ${JSON.stringify(p.as_of)}`,
@@ -461,7 +461,7 @@ const open_loops: Operation = {
     // derive from private email — so a remote source_id must sit inside the
     // caller's grant, scalar or federated.
     if (!trusted && typeof p.source_id === 'string') {
-      const allowed = ctx.auth?.allowedSources;
+      const allowed = grantedSourceList(ctx);
       const inGrant =
         (allowed && allowed.length > 0 && allowed.includes(p.source_id)) ||
         (!(allowed && allowed.length > 0) && ctx.sourceId === p.source_id);
@@ -647,8 +647,13 @@ function requestedLoopId(ctx: OperationContext, raw: unknown): number | undefine
     { def: open_loops.params.id, example: 42 });
 }
 
+/** The sources a caller's grant names: its key's list, or under a local `--as` preview the sources the member's floor spans. */
+function grantedSourceList(ctx: OperationContext): readonly string[] | undefined {
+  return ctx.auth?.allowedSources ?? (ctx.remote === false ? ctx.localFederatedSourceIds : undefined);
+}
+
 function grantedSources(ctx: OperationContext): string[] {
-  const allowed = ctx.auth?.allowedSources;
+  const allowed = grantedSourceList(ctx);
   if (allowed && allowed.length > 0) return [...allowed];
   return ctx.sourceId ? [ctx.sourceId] : [];
 }
