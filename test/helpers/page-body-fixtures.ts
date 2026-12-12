@@ -53,7 +53,7 @@ export function bodyColumns(texts: readonly SegmentTextInput[], overrides: Parti
 }
 
 export function chunk(occurrenceId: number, localOrdinal: number, text: string): SegmentChunkInput {
-  return { chunk_text: text, chunk_source: 'compiled_truth', occurrence_id: occurrenceId, local_ordinal: localOrdinal, raw_byte_start: 0, raw_byte_end: text.length };
+  return { chunk_text: text, chunk_source: 'compiled_truth', occurrence_id: occurrenceId, local_ordinal: localOrdinal, raw_byte_start: 0, raw_byte_end: Buffer.byteLength(text) };
 }
 
 export function flipInput(pageId: number, expectedGeneration: number, stagingId: string, texts: readonly SegmentTextInput[],

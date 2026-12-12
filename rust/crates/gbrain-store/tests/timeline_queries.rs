@@ -272,9 +272,10 @@ fn an_event_page_outside_the_scope_nulls_out_and_a_deleted_one_hides_the_row() {
         .get_timeline_for_date("2026-07-01", &chronicle(json!({"sourceId": "default"})))
         .unwrap();
     assert_eq!(field(&scoped, "summary"), vec![json!("Foreign event")]);
-    assert_eq!(scoped[0]["event_slug"], Value::Null);
-    assert_eq!(scoped[0]["effective_date"], Value::Null);
-    assert_eq!(scoped[0]["kind"], Value::Null);
+    // `get`, not indexing: a property the row omits must fail, not read as null.
+    assert_eq!(scoped[0].get("event_slug"), Some(&Value::Null));
+    assert_eq!(scoped[0].get("effective_date"), Some(&Value::Null));
+    assert_eq!(scoped[0].get("kind"), Some(&Value::Null));
     assert_eq!(scoped[0]["event_page_id"], json!(foreign));
 
     let unscoped = b

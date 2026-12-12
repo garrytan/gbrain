@@ -144,16 +144,26 @@ for (const kind of testBackends()) {
       expect(local.isError).toBe(true);
       // A trusted local caller is told the current tail even when the tail is guarded.
       expect(JSON.stringify(local.body)).toContain('current_tail_sha256');
+      const appended = async () => (await brain.body(slug)).truth.split(TEXT).length - 1;
+      const before = await appended();
       const ok = await brain.call('append_page', { slug, text: TEXT, request_id: randomUUID() });
       expect(ok.isError).toBe(false);
+      expect(await appended()).toBe(before + 1);
       const callAs = async (params: Record<string, unknown>) => {
         const out = await dispatchToolCall(brain.engine, 'append_page', params, { remote: true, transport: 'http', auth: unlisted, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
-        return JSON.parse((out.content[0] as { text: string }).text);
+        return { isError: out.isError === true, body: JSON.parse((out.content[0] as { text: string }).text) };
       };
       const remote = await callAs({ slug, text: TEXT, request_id: randomUUID(), expected_tail_sha256: '0'.repeat(64) });
-      expect(remote.code ?? remote.error?.code).toBe('tail_changed');
+      expect(remote.isError).toBe(true);
+      expect(remote.body.code ?? remote.body.error?.code).toBe('tail_changed');
+      // The stale request changed nothing.
+      expect(await appended()).toBe(before + 1);
+      // The unconditional remote append succeeds (an error envelope naming the page does not count) and commits once.
       const remoteOk = await callAs({ slug, text: TEXT, request_id: randomUUID() });
-      expect(remoteOk.slug ?? remoteOk.error?.slug).toBeDefined();
+      expect(remoteOk.isError).toBe(false);
+      expect(remoteOk.body.error).toBeUndefined();
+      expect(remoteOk.body.slug).toBe(slug);
+      expect(await appended()).toBe(before + 2);
     }, 600_000);
 
     test('tailDigest batches its prefix into one read (and stays byte-identical for a full-visibility reader)', async () => {
