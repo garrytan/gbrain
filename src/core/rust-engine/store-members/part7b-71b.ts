@@ -139,16 +139,12 @@ export const listAdmittedPageDateFields: Member<'listAdmittedPageDateFields'> = 
   const wire = await pageScopeWire(brain, member, scope);
   return call(member, undefined, () => brain.readAdmittedPageDateFields(refs.map(r => ({ source_id: r.source_id, slug: r.slug })), wire));
 };
-/** Two store reads (the live pages of any source with the slugs, then the scope's admission of them): the SQL is one statement over the same two filters. */
+/** One store read in one snapshot (the live pages of any source with the slugs that the scope admits), as the SQL is one statement over the same two filters. */
 export const listReadableEntityPages: Member<'listReadableEntityPages'> = async (brain, slugs, scope) => {
   const member = 'listReadableEntityPages';
   const wire = await pageScopeWire(brain, member, scope);
-  return call(member, undefined, async () => {
-    const live = (await brain.listPageRefsForSlugs({ slugs: [...slugs] })) as Array<{ slug: string; source_id: string }>;
-    if (live.length === 0) return [];
-    const admitted = (await brain.readAdmittedPageRefs(live.map(r => ({ source_id: r.source_id, slug: r.slug })), wire)) as Array<{ slug: string; source_id: string }>;
-    return admitted.map(r => ({ slug: r.slug, source_id: r.source_id }));
-  });
+  return call(member, undefined, async () =>
+    ((await brain.readReadableEntityPages([...slugs], wire)) as Array<{ slug: string; source_id: string }>).map(r => ({ slug: r.slug, source_id: r.source_id })));
 };
 export const listOversizedStaleFacts: Member<'listOversizedStaleFacts'> = (brain, opts) =>
   call('listOversizedStaleFacts', opts.sourceId, () => brain.listOversizedStaleFacts({

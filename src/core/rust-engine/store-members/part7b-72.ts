@@ -8,7 +8,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { PageKind } from '../../types.ts';
 import type { StoreBrain } from '../store.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { storeCall, type StoreMember } from './common.ts';
 import { withDates } from '../store-codec.ts';
 import { checkedRepairFilter } from '../../engine-sql/generation-repair.ts';
 import { storePageTextPolicy } from './private-provenance.ts';
@@ -81,9 +81,13 @@ export const countSegmentedVersionsOfPage: Member<'countSegmentedVersionsOfPage'
 export const listFactsFromQuotedPages: Member<'listFactsFromQuotedPages'> = (brain, q) => call('listFactsFromQuotedPages', () => brain.listFactsFromQuotedPages({
   ids: [...new Set(q.ids.map(Number))], pageTypes: [...q.pageTypes], backstop: q.backstop.map(([source, prefix]) => [source, prefix]) }));
 
+/**
+ * `days` goes to the store as the text the SQL concatenates (`String(days)`), and the store casts it as `(days || ' days')::interval`
+ * does: the fraction as microseconds, 22007 for a spelling with an exponent, `NaN` or `Infinity`, 22015 for whole days outside `int4`,
+ * 22008 for a cutoff outside the timestamp range. As the SQL's per-row expression, the cast runs only once a held row is produced.
+ */
 export const listHeldHomeRows: Member<'listHeldHomeRows'> = async (brain, sourceId, days) => {
-  if (!Number.isSafeInteger(days)) refuseMember('listHeldHomeRows', 'a day count that is not a whole number');
-  return (await call('listHeldHomeRows', () => brain.listHeldHomeRows({ sourceId, days })) as Row[]).map(row => withDates(row, FENCE_DATES)) as never;
+  return (await call('listHeldHomeRows', () => brain.listHeldHomeRows({ sourceId, days: String(days) })) as Row[]).map(row => withDates(row, FENCE_DATES)) as never;
 };
 /** The store answers the held fence rows whose page is gone, `id` a number and `created_at` the `timestamptz::text`, as master's statement reads them. */
 export const listOrphanedFenceHoldRows: Member<'listOrphanedFenceHoldRows'> = async (brain, sourceIds, kinds, filter = {}) => {
