@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1329/1530
+# covered: 1347/1548
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -35,6 +35,12 @@
 # segmented_body_p8_83: 1/1
 # takes_p8_83: 1/1
 # write_misc_p8_83: 10/10
+# chunks_p8_84: 2/2
+# facts_p8_84: 1/1
+# health_p8_84: 3/3
+# minion_queue_p8_84: 4/4
+# pages_p8_84: 7/7
+# persistence_journal_p8_84: 1/1
 # part7b_76_journal: 11/11
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
@@ -498,7 +504,7 @@ upsertOpFileRow	raw_files_p8_83	yes	5	no	yes	yes	serves
 upsertRawFileRow	raw_files_p8_83	yes	4	no	yes	yes	serves
 upsertSyncFileRow	raw_files_p8_83	yes	4	no	yes	yes	serves
 listFileRowsForVerify	raw_files_p8_83	yes	3	no	yes	yes	serves
-readPageIdInSource	raw_files_p8_83	yes	8	no	yes	yes	serves
+readPageIdInSource	raw_files_p8_83	yes	9	no	yes	yes	serves
 listOwnedContentRows	repair_bookkeeping_p8_83	yes	2	no	yes	yes	serves
 listAliasTargets	repair_bookkeeping_p8_83	yes	1	no	yes	yes	serves
 readRetiredChunkVectors	segmented_body_p8_83	yes	1	no	yes	yes	serves
@@ -513,6 +519,24 @@ readGitGapPageBatch	write_misc_p8_83	yes	1	no	yes	yes	serves
 readGitGapSourceRow	write_misc_p8_83	yes	1	no	yes	yes	serves
 readGitGapSourceRows	write_misc_p8_83	yes	1	no	yes	yes	serves
 writeOpCheckpointRecord	write_misc_p8_83	yes	1	no	yes	yes	serves
+listSymbolChunkIds	chunks_p8_84	yes	1	no	yes	yes	serves
+listWalkChunkRows	chunks_p8_84	yes	1	no	yes	yes	serves
+hasFactWithdrawalForSubject	facts_p8_84	yes	1	no	yes	yes	serves
+countChunksBySource	health_p8_84	yes	1	no	yes	yes	serves
+countLivePagesBySource	health_p8_84	yes	1	no	yes	yes	serves
+readEmbedBacklogRows	health_p8_84	yes	1	no	yes	yes	serves
+countJobsByStatus	minion_queue_p8_84	yes	2	no	yes	yes	serves
+readEmbedBackfillBySource	minion_queue_p8_84	yes	2	no	yes	yes	serves
+readLastSyncJob	minion_queue_p8_84	yes	2	no	yes	yes	serves
+readSourceJobCounts	minion_queue_p8_84	yes	2	no	yes	yes	serves
+detachPageOrigin	pages_p8_84	yes	1	no	yes	yes	serves
+listLiveOriginPages	pages_p8_84	yes	1	no	yes	yes	serves
+listLiveSlugOrigins	pages_p8_84	yes	1	no	yes	yes	serves
+listPathTwinSlugs	pages_p8_84	yes	1	no	yes	yes	serves
+listRepairScanPages	pages_p8_84	yes	1	no	yes	yes	serves
+readFirstLiveSlugAtPath	pages_p8_84	yes	1	no	yes	yes	serves
+readRenameIdentityRows	pages_p8_84	yes	1	no	yes	yes	serves
+readFirstDue	persistence_journal_p8_84	yes	1	no	yes	yes	serves
 readTakeClaim	part7b_76_journal	yes	1	no	yes	yes	serves
 upsertTakeHorizon	part7b_76_journal	yes	2	no	yes	yes	serves
 deleteTakeHorizon	part7b_76_journal	yes	1	no	yes	yes	serves
@@ -1101,7 +1125,7 @@ readLinkContextOriginPages	link_reads	no	0	no	-	-	-
 getLatestCalibrationProfile	calibration_profiles	yes	3	no	yes	yes	refuses:pages
 insertCalibrationProfile	calibration_profiles	yes	3	no	yes	yes	refuses:pages
 purgeCalibrationProfilesByWave	calibration_profiles	yes	1	no	yes	yes	refuses:pages
-insertFactWithdrawal	trust	yes	7	no	yes	yes	serves
+insertFactWithdrawal	trust	yes	8	no	yes	yes	serves
 isFactPurged	trust	yes	1	no	yes	yes	serves
 readSourcePurgeFlags	trust	yes	1	no	yes	yes	refuses:pages
 listPurgedTakeRows	trust	no	0	no	-	-	-
@@ -1256,7 +1280,7 @@ getPage	pages	yes	106	yes	yes	yes	serves
 readPageSnapshot	pages	yes	38	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	420	yes	yes	yes	serves
+putPage	pages	yes	424	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	23	yes	yes	yes	serves
@@ -1319,7 +1343,7 @@ generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
 upsertChunks	chunks	yes	29	yes	yes	yes	serves
-sealChunks	chunks	yes	42	no	yes	yes	serves
+sealChunks	chunks	yes	44	no	yes	yes	serves
 getChunks	chunks	yes	35	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
@@ -1429,12 +1453,12 @@ mergeOntologyFact	ontology	yes	6	no	yes	yes	serves
 getOntology	ontology	yes	4	no	yes	yes	serves
 discoverOntologyDimensions	ontology	yes	1	no	yes	yes	serves
 findOntologyConflicts	ontology	yes	2	no	yes	yes	serves
-putRawData	raw_files	yes	4	yes	yes	yes	serves
-getRawData	raw_files	yes	3	yes	yes	yes	serves
+putRawData	raw_files	yes	5	yes	yes	yes	serves
+getRawData	raw_files	yes	4	yes	yes	yes	serves
 upsertFile	raw_files	yes	11	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	4	no	yes	yes	serves
-listFiles	raw_files	yes	8	no	yes	yes	refuses:raw_sql
+listFiles	raw_files	yes	8	no	yes	yes	serves
 addTakesBatch	takes	yes	57	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	8	no	yes	yes	serves
 listTakes	takes	yes	37	no	yes	yes	serves
