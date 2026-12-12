@@ -41,7 +41,7 @@ import { waitForWrite, writeResponse } from '../persistence/service.ts';
 import type { PageType } from '../types.ts';
 import { readCandidateFacts } from './candidates.ts';
 import { applyMoves, PEOPLE_MOVE_ANCHOR, PEOPLE_MOVE_INTENT, type MoveBatch, type MoveResult } from './moves.ts';
-import { planPromote, readersWiden, stableRequestId, UNDONE_TOMBSTONE_SQL, type PromoteOptions, type PromotePlan } from './plan.ts';
+import { planPromote, readersWiden, stableRequestId, UNDONE_TOMBSTONE_SQL, worldCreateEligibilityBlock, worldPrivateEvidence, type PromoteOptions, type PromotePlan } from './plan.ts';
 import { assertPeopleOwner, PEOPLE_DOCS } from './access.ts';
 
 /** The frontmatter key a created page carries: the candidate it was made from (name-free). */
@@ -102,10 +102,13 @@ const stored = (r: PromotionReceipt): StoredPlan => {
 
 const frontmatterAliases = (fm: Record<string, unknown> | undefined) => Array.isArray(fm?.aliases) ? (fm!.aliases as unknown[]).filter((a): a is string => typeof a === 'string') : [];
 
-/** Whether a page is still exactly as promote creates it: no body or tags, the plan's title and aliases, and this candidate's marker. */
+const pageIsPrivate = (s: PageSnapshot) => String(s.page.frontmatter?.visibility ?? '').toLowerCase() === 'private';
+
+/** Whether a page is still exactly as promote creates it: no body or tags, the plan's title, visibility and aliases, and this candidate's marker. */
 const asCreated = (s: PageSnapshot, plan: StoredPlan) => !(s.page.compiled_truth ?? '').trim() && !(s.page.timeline ?? '').trim()
   && Number(s.page.body_bytes ?? 0) === 0 && !s.tags.length && s.page.title === plan.title
-  && s.page.frontmatter?.[PROMOTED_FROM] === plan.candidate_id && JSON.stringify(frontmatterAliases(s.page.frontmatter)) === JSON.stringify(plan.aliases);
+  && s.page.frontmatter?.[PROMOTED_FROM] === plan.candidate_id && JSON.stringify(frontmatterAliases(s.page.frontmatter)) === JSON.stringify(plan.aliases)
+  && pageIsPrivate(s) === plan.target_private;
 
 async function putPage(ctx: OperationContext, params: Record<string, unknown>, databaseOnly: boolean): Promise<void> {
   const { submitPageMutation } = await import('../persistence/page-mutations.ts');
@@ -159,18 +162,26 @@ async function publishPage(ctx: OperationContext, r: PromotionReceipt, plan: Sto
   const requestId = stableRequestId(['people-promote-page-v1', r.id]);
   await engine.patchPeoplePromotionReceipt(r.id, { page_request_id: requestId });
   if (plan.mode === 'create') {
-    const [row] = await engine.executeRaw<{ live: boolean; ours: boolean; tombstone: boolean }>(`SELECT p.deleted_at IS NULL AS live,
-        COALESCE(p.frontmatter->>'${PROMOTED_FROM}', '') = $3 AS ours, (${UNDONE_TOMBSTONE_SQL}) AS tombstone
-      FROM pages p WHERE p.source_id = $1 AND p.slug = $2`, [r.source_id, plan.target, plan.candidate_id]);
-    if (row?.live && row.ours) return 'created';
+    const [row] = await engine.executeRaw<{ live: boolean; ours: boolean; private: boolean; tombstone: boolean }>(`SELECT p.deleted_at IS NULL AS live,
+        COALESCE(p.frontmatter->>'${PROMOTED_FROM}', '') = $3 AS ours,
+        COALESCE(lower(p.frontmatter->>'visibility') = 'private', false) AS private,
+        (${UNDONE_TOMBSTONE_SQL}) AS tombstone
+      FROM pages p WHERE p.source_id = $1 AND p.slug = $2`, [r.source_id, plan.target, plan.candidate_id, plan.target_private]);
+    if (row?.live && row.ours) {
+      if (row.private !== plan.target_private) {
+        throw opError('preview_changed', `${plan.target} changed its visibility since it was created, so nothing was moved onto it.`,
+          `Release this promote with gbrain people undo ${r.id}, then preview again.`, { docs: `${PEOPLE_DOCS}#promote` });
+      }
+      return 'created';
+    }
     const tombstone = row?.tombstone ? await engine.readPageSnapshot(plan.target, { sourceId: r.source_id, includeDeleted: true }) : null;
     if (row && !(tombstone?.page.deleted_at && asCreated(tombstone, plan))) {
       throw refused('target_exists', `A page ${plan.target} was written in source ${r.source_id} after the preview.`,
         `Release this promote with gbrain people undo ${r.id}, then preview again.`);
     }
-    const content = serializeMarkdown({ visibility: 'private', ...(plan.aliases.length ? { aliases: plan.aliases } : {}), [PROMOTED_FROM]: plan.candidate_id },
+    const content = serializeMarkdown({ visibility: plan.target_private ? 'private' : 'world', ...(plan.aliases.length ? { aliases: plan.aliases } : {}), [PROMOTED_FROM]: plan.candidate_id },
       '', '', { type: plan.type as PageType, title: plan.title, tags: [] });
-    await putPage(ctx, { slug: plan.target, content, source_id: r.source_id, request_id: requestId, ...(tombstone ? { expected_revision: tombstone.revision } : {}) }, true);
+    await putPage(ctx, { slug: plan.target, content, source_id: r.source_id, request_id: requestId, ...(tombstone ? { expected_revision: tombstone.revision } : {}) }, plan.target_private);
     return 'created';
   }
   if (!snapshot || snapshot.page.deleted_at) throw refused('target_missing', `${plan.target} is no longer a live page.`, `Release this promote with gbrain people undo ${r.id}.`);
@@ -254,11 +265,43 @@ async function resumeLeased(ctx: OperationContext, r: PromotionReceipt, resumed:
   if (r.state === 'committed') {
     return { ...report, status: 'already_promoted', page: (r.outcome?.page as PromoteReport['page']) ?? null, moved: (r.outcome?.moved as number[]) ?? [] };
   }
-  const readers = async (what: string) => {
-    const widen = await readersWiden(engine, r.source_id, plan.target, plan.target_private, await readCandidateFacts(engine, r.source_id, plan.moves.map(m => m.id)));
+  const verifyBefore = async (what: string, beforePage: boolean) => {
+    const moveIds = plan.moves.map(m => m.id);
+    if (plan.mode === 'create' && !plan.target_private) {
+      const worldBlock = await worldCreateEligibilityBlock(engine, r.source_id, ctx.config);
+      if (worldBlock) throw refused(worldBlock.reason, `Promote stopped before ${what}: ${worldBlock.message}`, `Release this promote with gbrain people undo ${r.id}.`);
+      const allIds = [...new Set([...moveIds, ...plan.ineligible.map(i => i.id)])];
+      const liveAll = await readCandidateFacts(engine, r.source_id, allIds);
+      const nonWorld = liveAll.filter(f => f.visibility !== 'world').map(f => f.id);
+      if (nonWorld.length) {
+        throw refused('world_requires_world_facts', `Promote stopped before ${what}: selected fact(s) ${nonWorld.join(', ')} are no longer world.`,
+          `Release this promote with gbrain people undo ${r.id}.`);
+      }
+      const pages = [...new Set([...plan.moves.map(m => m.page), ...liveAll.map(f => f.page)])];
+      const { privatePages, ownerOnlyFactIds } = await worldPrivateEvidence(engine, r.source_id, pages, allIds);
+      if (privatePages.size) {
+        throw refused('world_requires_world_facts', `Promote stopped before ${what}: conversation page(s) ${[...privatePages].sort().join(', ')} are now private, restricted, or owner-only.`,
+          `Release this promote with gbrain people undo ${r.id}.`);
+      }
+      if (ownerOnlyFactIds.length) {
+        throw refused('world_requires_world_facts', `Promote stopped before ${what}: selected fact(s) ${ownerOnlyFactIds.join(', ')} carry owner-only lineage.`,
+          `Release this promote with gbrain people undo ${r.id}.`);
+      }
+      if (beforePage && r.step === 'page') {
+        const liveById = new Map(liveAll.map(f => [f.id, f]));
+        for (const m of plan.moves) {
+          const cur = liveById.get(m.id);
+          if (!cur || cur.revision !== m.revision) {
+            throw opError('preview_changed', `Fact row ${m.id} changed since the preview of this promote, so nothing was written.`,
+              `Release this promote with gbrain people undo ${r.id}, then preview again.`, { docs: `${PEOPLE_DOCS}#promote` });
+          }
+        }
+      }
+    }
+    const widen = await readersWiden(engine, r.source_id, plan.target, plan.target_private, await readCandidateFacts(engine, r.source_id, moveIds));
     if (widen) throw refused('readers_widen', `Promote stopped before ${what}: ${widen}.`, `Release this promote with gbrain people undo ${r.id}.`);
   };
-  await readers('writing anything');
+  await verifyBefore('writing anything', true);
   report.page = await publishPage(ctx, r, plan);
   if (plan.mode === 'create' && plan.held) {
     const answer = await resolveStrictEntityReference(engine, r.source_id, plan.key, { sameName: true });
@@ -269,8 +312,16 @@ async function resumeLeased(ctx: OperationContext, r: PromotionReceipt, resumed:
     }
   }
   const created = plan.mode === 'create' && r.page_revision === null ? await engine.readPageSnapshot(plan.target, { sourceId: r.source_id }) : null;
+  const pageRevision = created && asCreated(created, plan) ? created.revision : r.page_revision;
   await settle(engine, r.id, { step: 'moves', ...(created && asCreated(created, plan) ? { page_revision: created.revision } : {}) });
-  await readers('moving any row');
+  try {
+    await verifyBefore('moving any row', false);
+  } catch (err) {
+    if (plan.mode === 'create' && !plan.target_private && err instanceof OperationError && err.code === 'people_promote_refused') {
+      await undoLeased(ctx, { ...r, step: 'moves', page_revision: pageRevision });
+    }
+    throw err;
+  }
   const moved = await runMoves(ctx, r.source_id, { receipt_id: r.id, target: plan.target, direction: 'promote', moves: plan.moves }, r.id);
   report.moved = moved.moved;
   await settle(engine, r.id, { state: 'committed', step: 'done', outcome: { page: report.page, moved: moved.moved, ineligible: plan.ineligible.length } });
@@ -283,9 +334,12 @@ export async function promote(ctx: OperationContext, opts: PromoteOptions & { ex
   const { engine } = ctx;
   if (opts.expect && !opts.dryRun) {
     const prior = await receiptForDigest(engine, opts.sourceId, opts.expect);
-    if (prior) return resume(ctx, prior, true);
+    const visibilityMatches = !prior || opts.visibility === undefined || !('target_private' in prior.plan)
+      || (opts.visibility === 'private') === prior.plan.target_private;
+    const modeMatches = !prior || (opts.into === undefined ? true : prior.mode === 'into');
+    if (prior && visibilityMatches && modeMatches) return resume(ctx, prior, true);
   }
-  const plan = await planPromote(engine, opts);
+  const plan = await planPromote(engine, { ...opts, config: opts.config !== undefined ? opts.config : ctx.config });
   const summary: PromoteReport = { status: plan.blocked ? 'blocked' : 'would_promote', receipt_id: null, digest: plan.digest, source_id: plan.source_id,
     candidate_id: plan.candidate_id, mode: plan.mode, target: plan.target, page: null, moved: [], ineligible: plan.ineligible, resumed: false, plan };
   if (opts.dryRun) return summary;

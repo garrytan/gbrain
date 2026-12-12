@@ -13,7 +13,7 @@ import { assertPeopleOwner } from '../core/people/access.ts';
 
 export const PEOPLE_USAGE = `Usage: gbrain people candidates [--source <id>] [--json]
        gbrain people promote <candidate> [--source <id>] [--into <slug> | --slug <slug> --name "<Full Name>"]
-                             [--alias "<name>"]... [--facts <id,id,...>] (--dry-run | --expect <digest>) [--json]
+                             [--visibility private|world] [--alias "<name>"]... [--facts <id,id,...>] (--dry-run | --expect <digest>) [--json]
        gbrain people reject <candidate> [--source <id>] [--json]
        gbrain people hold <candidate> [--source <id>] [--json]
        gbrain people undo <receipt> [--source <id>] [--json]
@@ -25,8 +25,10 @@ export const PEOPLE_USAGE = `Usage: gbrain people candidates [--source <id>] [--
   promote makes a private person page for one candidate (or adds it to an existing page
   with --into) and moves the listed facts onto it. Preview with --dry-run, then run it
   again with --expect <digest>; a changed preview refuses. Pages built from private chat
-  facts stay private and in the database only. A first name or a relationship ("my
-  sister") needs --slug and --name. Aliases are added only when you pass --alias.
+  facts stay private and in the database only. On a personal brain where every selected
+  fact is already world, pass --visibility world to opt into a world page instead. A
+  first name or a relationship ("my sister") needs --slug and --name. Aliases are added
+  only when you pass --alias.
 
   reject hides a candidate that is not a person worth a page. hold marks a name two
   people share: it is then promoted only with --facts naming one person's rows.
@@ -120,20 +122,27 @@ async function runCandidates(engine: BrainEngine, rest: string[]): Promise<void>
 }
 
 async function runPromote(engine: BrainEngine, rest: string[]): Promise<void> {
-  const { flags, on, positional } = parseFlags(rest, ['--source', '--into', '--slug', '--name', '--alias', '--facts', '--expect'], ['--dry-run', '--json']);
+  const { flags, on, positional } = parseFlags(rest, ['--source', '--into', '--slug', '--name', '--visibility', '--alias', '--facts', '--expect'], ['--dry-run', '--json']);
   if (positional.length !== 1) usageError('Name exactly one candidate id.');
   if (flags['--into'] && (flags['--slug'] || flags['--name'])) usageError('--into merges into an existing page; it takes no --slug or --name.');
+  const visibilityArgs = flags['--visibility'] ?? [];
+  for (const v of visibilityArgs) {
+    if (v !== 'private' && v !== 'world') usageError(`Invalid --visibility "${v}" (expected private or world).`);
+  }
+  if (new Set(visibilityArgs).size > 1) usageError('Conflicting --visibility flags; pass --visibility private or --visibility world once.');
+  const rawVisibility = visibilityArgs[0] as 'private' | 'world' | undefined;
+  if (flags['--into'] && rawVisibility !== undefined) usageError('--into merges into an existing page and keeps its visibility; omit --visibility.');
   if (!on.has('--dry-run') && !flags['--expect']) usageError('Preview first with --dry-run, then pass the digest it prints with --expect.');
   const facts = flags['--facts']?.flatMap(v => v.split(',')).map(v => v.trim()).filter(Boolean);
   if (facts?.some(v => !/^[0-9]+$/.test(v))) usageError('--facts takes fact row ids separated by commas.');
   const sourceId = await sourceOf(engine, flags);
   const { promote } = await import('../core/people/promote.ts');
   const report = await promote(contextFor(engine, sourceId), { sourceId, candidate: positional[0]!, into: flags['--into']?.at(-1), slug: flags['--slug']?.at(-1),
-    name: flags['--name']?.at(-1), aliases: flags['--alias'], facts: facts?.map(Number), expect: flags['--expect']?.at(-1), dryRun: on.has('--dry-run') });
+    name: flags['--name']?.at(-1), visibility: rawVisibility, aliases: flags['--alias'], facts: facts?.map(Number), expect: flags['--expect']?.at(-1), dryRun: on.has('--dry-run') });
   print(on.has('--json'), report, () => {
     if (report.status === 'would_promote' || report.status === 'blocked') {
       const p = report.plan!;
-      const lines = [`Preview (nothing written): ${p.mode === 'create' ? `create private page ${p.target}` : `merge into ${p.target}`}${p.title ? ` titled "${p.title}"` : ''}, type ${p.type}.`,
+      const lines = [`Preview (nothing written): ${p.mode === 'create' ? `create ${p.target_private ? 'private' : 'world'} page ${p.target}` : `merge into ${p.target}`}${p.title ? ` titled "${p.title}"` : ''}, type ${p.type}.`,
         `  Moves ${p.moves.length} fact(s): ${p.moves.map(m => m.id).join(', ') || 'none'}`,
         ...(p.ineligible.length ? [`  Not movable: ${p.ineligible.map(i => `${i.id} (${i.reason})`).join(', ')}`] : []),
         ...(p.aliases.length ? [`  Aliases added: ${p.aliases.join(', ')}`] : []),

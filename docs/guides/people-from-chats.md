@@ -31,12 +31,13 @@ promote needs. Names below the thresholds are counted, not listed. Change the th
 ```bash
 gbrain people promote <candidate> --dry-run                 # shows the page and the facts it would move, plus a digest
 gbrain people promote <candidate> --expect <digest>         # does exactly what the dry run showed
+gbrain people promote <candidate> --visibility world --dry-run   # personal brain only, when all selected facts are already world
 gbrain people promote <candidate> --into people/alice-example --alias "Alice" --expect <digest>
 gbrain people promote relationship/sister --slug people/dana-example --name "Dana Example" --expect <digest>
 ```
 
 The dry run is the preview; the real run needs its digest and refuses with `preview_changed` if the facts moved since.
-Promote makes a person page, or with `--into` adds to a page you already have, and moves the listed facts onto it in
+Promote makes a private person page by default, or with `--into` adds to a page you already have, and moves the listed facts onto it in
 one step. A first name or a relationship needs `--slug` and `--name`, because the right page name is yours to say.
 Aliases are added only when you pass `--alias`, and each must appear in one of the facts the promote moves; a model's
 suggested aliases are shown, never applied. Adding them, and `undo` removing them, changes only the page's aliases: the
@@ -47,7 +48,10 @@ conversation are not counted or listed at all.
 
 A page built from private chat facts is private and lives in the database only. Facts marked `world` never move onto
 a private page, and neither do lines the assistant or someone else said; they stay where they are and the preview says
-so. Each promote writes a receipt, printed at the end,
+so. On a personal brain (not shared, not multi-member, and not an owner-only or guest source) where every selected fact
+is already `world` and comes from non-private conversations, pass `--visibility world` to create a `world` person page
+in the same source instead. `--visibility` applies only when creating a new page (never with `--into`), is bound into
+the preview digest, and is re-checked before writing or moving rows so a stale preview cannot widen visibility. Each promote writes a receipt, printed at the end,
 which `undo` takes. If a promote stops partway (a crash, a pending write), running the same command again finishes it.
 
 ## Reject and hold

@@ -4600,7 +4600,7 @@ More: [docs/guides/people-from-chats.md#promote](../../docs/guides/people-from-c
 |---|---|---|---|---|---|---|
 | The promote plan cannot be applied as previewed; nothing was moved. | Promote writes only a plan the owner previewed, never a duplicate page, a page readable by someone who cannot read every contributing fact, or a move that would drop or redirect another row. | Read the reason and the message, change the options it names, preview with --dry-run and pass the new --expect. | agent | `repeat the read that failed` | 1 | no |
 
-Reasons: `target_missing`, `target_not_person`, `needs_slug_and_name`, `target_exists`, `duplicate_unresolved`, `duplicate_check_incomplete`, `held_needs_facts`, `target_adopts_held_key`, `alias_without_evidence`, `alias_collision`, `facts_not_in_candidate`, `no_movable_rows`, `readers_widen`, `expect_required`, `slot_conflict`, `supersession_crosses`.
+Reasons: `target_missing`, `target_not_person`, `needs_slug_and_name`, `target_exists`, `duplicate_unresolved`, `duplicate_check_incomplete`, `held_needs_facts`, `target_adopts_held_key`, `alias_without_evidence`, `alias_collision`, `facts_not_in_candidate`, `no_movable_rows`, `readers_widen`, `expect_required`, `slot_conflict`, `supersession_crosses`, `visibility_with_into`, `world_requires_personal_brain`, `world_requires_world_facts`.
 
 More: [docs/guides/people-from-chats.md#promote](../../docs/guides/people-from-chats.md#promote)
 
