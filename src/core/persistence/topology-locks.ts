@@ -1,14 +1,15 @@
 import { join } from 'node:path';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { assertPhysicalRoot, foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
-import { inspectRelocatedPhysicalRoot, PHYSICAL_ROOT_MARKER, physicalRootError, readPhysicalRootReservation } from './physical-root-record.ts';
+import { describeForeignPhysicalRoot, inspectRelocatedPhysicalRoot, PHYSICAL_ROOT_MARKER, physicalRootError, readPhysicalRootReservation } from './physical-root-record.ts';
 import type { BrainEngine } from '../engine.ts';
-import { opError } from '../ops/contract.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { opError, OperationError } from '../ops/contract.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { persistenceHome, currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter, hostIdFor } from './identity.ts';
 import { acquireNativeLock, tryAcquireNativeLock, type NativeLockHandle } from './native-lock.ts';
-import { containsPath, getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
+import { containsPath, getWorktreeBinding, readPersistenceBrain, type WorktreeBinding } from './ownership.ts';
 import { completeWrite, lockCounters } from './journal.ts';
 import { principalKey, requestPrincipal, type WriteRequest } from './model.ts';
 import { catalogueError } from '../error-catalogue.ts';
@@ -17,6 +18,7 @@ import { checkoutGitMetadata } from './root-registry.ts';
 import { ACTIVE_REFRESH_STATES_SQL } from './worktree-refresh-schema.ts';
 
 export type TopologyBinding=WorktreeBinding & { unbound?:boolean };
+type TopologyRootOptions = { relocation?: boolean; operation?: string; automaticClaim?: boolean; requestedPath?: string };
 
 const ownerStatusFix=(sourceId:string):Action=>readFix(
   `Shows source ${sourceId}'s owner host, worktree state, pending or recovering requests and blocking effects, read-only.`,
@@ -42,7 +44,7 @@ export async function lockTopologyPrincipal(engine: BrainEngine, id: string): Pr
  * instead of failing the realpath check; the transaction moves its records.
  */
 export async function withTopologyLocks<T>(engine: BrainEngine, sourceId: string,
-  run: (bindings: TopologyBinding[]) => Promise<T>, additionalRoot?: string, waitMs=5000, opts: { relocation?: boolean } = {}): Promise<T> {
+  run: (bindings: TopologyBinding[]) => Promise<T>, additionalRoot?: string, waitMs=5000, opts: TopologyRootOptions = {}): Promise<T> {
   const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1');
   const handles: NativeLockHandle[] = [];
   const take = async (path: string) => {
@@ -62,7 +64,7 @@ export async function withTopologyLocks<T>(engine: BrainEngine, sourceId: string
         `The worktree holding source ${item.source_id || sourceId} is owned by host ${item.owner_host_id}, not this host (${hostIdFor(engine)}), or has no coordination path here, so nothing changed. Run the lifecycle command on the owning host; moving ownership is a separate, deliberate writer transfer.`,
         {fix:ownerStatusFix(sourceId)});
       await take(item.coordination_path);
-      assertBindingPhysicalRoot(item,sourceId,additionalRoot,opts);
+      await assertBindingPhysicalRoot(engine,item,sourceId,additionalRoot,opts);
     }
     return await run(bindings);
   } finally { for (const handle of handles.reverse()) await handle.release(); }
@@ -83,11 +85,44 @@ async function topologyBindings(engine: BrainEngine, sourceId: string, additiona
   return bindings;
 }
 
-function assertBindingPhysicalRoot(item: TopologyBinding, sourceId: string, additionalRoot: string|undefined, opts: { relocation?: boolean }): void {
+async function isUnboundRecreatedRoot(engine: BrainEngine, item: TopologyBinding, additionalRoot: string | undefined, opts: TopologyRootOptions): Promise<boolean> {
+  const root = item.local_path;
+  if (opts.operation !== 'add' || opts.automaticClaim || item.unbound !== true || item.state !== 'active'
+    || !root || !item.coordination_path || additionalRoot !== root || (opts.requestedPath && !containsPath(root, opts.requestedPath))) return false;
+  try {
+    const hostId = hostIdFor(engine);
+    if (item.owner_host_id !== hostId || lstatSync(root).isSymbolicLink() || realpathSync(root) !== root) return false;
+    const brain = await readPersistenceBrain(engine);
+    if (brain.enabled !== true) return false;
+    const reservation = readPhysicalRootReservation(root);
+    if (!reservation || reservation.root !== root || reservation.brainId !== brain.brain_id || reservation.hostId !== hostId
+      || reservation.worktreeId !== item.worktree_id || reservation.coordinationPath !== item.coordination_path
+      || describeForeignPhysicalRoot(root, brain.brain_id)) return false;
+    try { lstatSync(join(root, PHYSICAL_ROOT_MARKER)); }
+    catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; } // silent-read-ok: ENOENT confirms the stamp is absent; any other error returns false to preserve the fail-closed refusal
+  } catch (error) { rethrowCapabilityRefusal(error); return false; } // silent-read-ok: returning false preserves the fail-closed generic physicalRootError
+  return false;
+}
+
+async function assertBindingPhysicalRoot(engine: BrainEngine, item: TopologyBinding, sourceId: string, additionalRoot: string|undefined, opts: TopologyRootOptions): Promise<void> {
   if(!item.local_path||!existsSync(item.local_path)) return;
   const identity={worktreeId:item.worktree_id,coordinationPath:item.coordination_path};
-  if(opts.relocation&&item.source_id===sourceId&&additionalRoot&&item.local_path!==additionalRoot&&realpathSync(item.local_path)===additionalRoot) inspectRelocatedPhysicalRoot(item.local_path,additionalRoot,identity);
-  else assertPhysicalRoot(item.local_path,identity);
+  if(opts.relocation&&item.source_id===sourceId&&additionalRoot&&item.local_path!==additionalRoot&&realpathSync(item.local_path)===additionalRoot) {
+    inspectRelocatedPhysicalRoot(item.local_path,additionalRoot,identity);
+    return;
+  }
+  try { assertPhysicalRoot(item.local_path,identity); }
+  catch (error) {
+    if (!(error instanceof OperationError) || error.code !== 'recovery_required' || error.detail !== undefined
+      || !await isUnboundRecreatedRoot(engine, item, additionalRoot, opts)) throw error;
+    throw opError('recovery_required',
+      `${item.local_path} still has an active unbound worktree reservation from a removed source on this brain. The checkout was recreated and its ownership stamp is missing. Writer transfer with --confirm-relocated-root requires a bound source.`,
+      `Clone or place the checkout in a different directory, neither inside nor above ${item.local_path}, then run gbrain sources add ${sourceId} --path <new-path>. `
+      + `If you must reuse this path, ask the user before switching the entire brain to classic mode. Run gbrain sources writer deactivate --dry-run, review blockers and run its printed apply command. `
+      + `Re-add ${sourceId} at ${opts.requestedPath ?? item.local_path}, run gbrain sources writer claim ${sourceId} --path <path> and reclaim the other checkouts, then run gbrain sources writer activate --confirm-quiesced. `
+      + `For each claim and activation, use the matching --admin-intent and a fresh --expected-state from gbrain sources writer status --json. Never remove ownership markers by hand.`,
+      { detail: 'unbound_recreated_root', docs: 'docs/guides/write-refusals.md#unbound-recreated-root' });
+  }
 }
 
 /**
@@ -96,9 +131,9 @@ function assertBindingPhysicalRoot(item: TopologyBinding, sourceId: string, addi
  * new root. Read-only: it takes no lock and writes no stamp, reservation or row.
  */
 export async function inspectTopologyPhysicalRoot(engine: BrainEngine, sourceId: string, additionalRoot?: string,
-  opts: { relocation?: boolean; operation?: string; requestedPath?: string } = {}): Promise<TopologyBinding[]> {
+  opts: TopologyRootOptions = {}): Promise<TopologyBinding[]> {
   const bindings = await topologyBindings(engine, sourceId, opts.operation === 'add' ? additionalRoot : undefined);
-  for (const binding of bindings) if (binding.owner_host_id === hostIdFor(engine) && binding.coordination_path) assertBindingPhysicalRoot(binding, sourceId, additionalRoot, opts);
+  for (const binding of bindings) if (binding.owner_host_id === hostIdFor(engine) && binding.coordination_path) await assertBindingPhysicalRoot(engine, binding, sourceId, additionalRoot, opts);
   if (additionalRoot && (opts.operation === 'add' || opts.operation === 'claim')) await inspectClaimedPhysicalRoot(engine, sourceId, additionalRoot, opts.operation, hostIdFor(engine), opts.requestedPath);
   return bindings;
 }
