@@ -525,6 +525,69 @@ for (const kind of testBackends()) {
         expect(pub.facts_inserted).toBe(0);
       });
 
+      test('re-extracting a winning conversation page with a different typed observation does not reconnect the old supersession chain', async () => {
+        const winSlug = 'conversations/typed-win-change';
+        await seedPage(winSlug, 'conversation', 'Typed Win Change');
+        const oldFact = await remember({ fact: 'Acme Example metric is 40k.', entity: ACME, visibility: 'world', valid_from: '2026-01-15T09:00:00Z' });
+        const winId = await seedConvFact({ entity: ACME, convSlug: winSlug, fact: 'Acme Example metric is 45k.', vecCos: 0.99, rowNum: 1, visibility: 'world', validFrom: '2026-02-10T09:00:00Z' });
+        await engine.executeRaw(`UPDATE facts SET claim_metric='mrr', claim_value=45000, claim_unit='USD', claim_period='monthly' WHERE id=$1`, [winId]);
+        const pid = await insertProposal(engine, {
+          source_id: src, sweep_id: 'gst6624-typed-nxt', pair_index: 0,
+          old_fact_id: Number(oldFact.id), new_fact_id: winId, direction: 'new_supersedes_old',
+          p_supersede: 0.99, threshold: 0.8, proposal_floor: 0.5, model_resolved: 'test:model',
+        });
+        await applyProposalAction(engine, pid!, 'accept', { engine: engine.kind } as never);
+        // Re-extract winning page with same text/date/speaker but DIFFERENT typed metric (arr instead of mrr):
+        // old MRR winner is retired and NOT replaced by the same observation.
+        await publishConversationFacts(engine, src, winSlug, [{
+          fact: 'Acme Example metric is 45k.', entity_slug: ACME, kind: 'fact', source: CONV_SRC,
+          visibility: 'world', confidence: 1, notability: 'medium', valid_from: new Date('2026-02-10T09:00:00Z'),
+          claim_metric: 'arr', claim_value: 45000, claim_unit: 'USD', claim_period: 'annual',
+        }], { scope: 'full' });
+        const otherSlug = 'conversations/typed-win-other';
+        await seedPage(otherSlug, 'conversation', 'Typed Win Other');
+        const replay = await publishConversationFacts(engine, src, otherSlug, [{
+          fact: 'Acme Example metric is 40k.', entity_slug: ACME, kind: 'fact', source: CONV_SRC,
+          visibility: 'world', confidence: 1, notability: 'medium', valid_from: new Date('2026-01-15T09:00:00Z'),
+        }], { scope: 'full' });
+        expect(replay.facts_inserted).toBe(1);
+      });
+
+      test('planFence uses brain.timezone so naive evening dates match canonical UTC month bucket', async () => {
+        await engine.setConfig('brain.timezone', 'America/Los_Angeles');
+        try {
+          const mkRow = (id: string, day: string) => ({
+            id, source_id: src, entity_slug: ACME, fact: monthly.fact, kind: 'fact' as const,
+            visibility: 'world' as const, notability: 'medium' as const, confidence: 1, context: null,
+            source: 'ledger', valid_from: new Date(day), valid_until: null, expired_at: null,
+            claim_metric: 'mrr', claim_value: 40000, claim_unit: 'USD', claim_period: 'monthly', attributed_to: null,
+          });
+          await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num, valid_from, claim_metric, claim_value, claim_unit, claim_period)
+            VALUES ($1, $2, $3, 'fact', 'world', 'ledger', $2, 1, '2026-02-01T04:00:00Z', 'mrr', 40000, 'USD', 'monthly')`, [src, ACME, monthly.fact]);
+          // 2026-01-31T20:00:00 in America/Los_Angeles is 2026-02-01T04:00:00Z (February UTC).
+          const tzBody = '---\ntype: company\ntitle: Acme Example\ndate: 2026-01-31T20:00:00\n---\n\n# Acme Example\n\n## Facts\n\n' + renderFactsTable([{
+            rowNum: 1, active: true, claim: monthly.fact, kind: 'fact', confidence: 1, visibility: 'world',
+            notability: 'medium', source: 'ledger', claimMetric: 'mrr', claimValue: 40000, claimUnit: 'USD', claimPeriod: 'monthly',
+          }]) + '\n';
+          // January row is a DIFFERENT month from February owned row, so it must be adopted (not rejected as duplicate_claim).
+          const janPlan = await planFence(engine, src, ACME, tzBody, [mkRow('201', '2026-01-15T00:00:00Z')]);
+          expect('warnings' in janPlan).toBe(false);
+          if (!('warnings' in janPlan)) {
+            expect(janPlan.assignments.map(a => a.id)).toEqual(['201']);
+            expect(janPlan.rejected).toEqual([]);
+          }
+        } finally {
+          await engine.executeRaw("DELETE FROM config WHERE key = 'brain.timezone'");
+        }
+      });
+
+      test('claimBucket zero-pads sub-1000 years and matches SQL on 0999-03-15 remember replay', async () => {
+        const input = { ...monthly, entity: ACME, valid_from: '0999-03-15T00:00:00Z' };
+        const saved = await remember(input);
+        expect(saved.status).toBe('inserted');
+        expect(await remember(input)).toMatchObject({ status: 'duplicate', id: saved.id });
+      });
+
       test('capture dedup matches an older daily typed observation even past the 50-row scan limit', async () => {
         await engine.executeRaw(`INSERT INTO facts
           (source_id, entity_slug, fact, kind, visibility, source, valid_from, created_at, claim_metric, claim_value, claim_unit, claim_period)

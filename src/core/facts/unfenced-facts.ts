@@ -464,7 +464,8 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
   // and a world row with one text are two facts and both adopt, as before.
   // GST-2492: on a holding page a row also names its entity, and two entities' rows with one claim are two facts.
   let pageEffectiveDate: Date | null = null;
-  try { pageEffectiveDate = pageFactDate({ slug: entitySlug, frontmatter: parseMarkdown(body, entitySlug).frontmatter }); } catch { /* unparseable frontmatter has no stated page date */ }
+  const timeZone = typeof engine.getConfig === 'function' ? await engine.getConfig('brain.timezone').catch(() => null) : null;
+  try { pageEffectiveDate = pageFactDate({ slug: entitySlug, frontmatter: parseMarkdown(body, entitySlug).frontmatter, timeZone }); } catch { /* unparseable frontmatter has no stated page date */ }
   const cellEntity = (entity: string | null | undefined) => isHoldingSlug(entitySlug) && entity && entity !== entitySlug ? entity : '';
   const fenceDate = (f: ParsedFact) => parseValidDate(f.validFrom) ?? pageEffectiveDate;
   const fenceObs = (f: ParsedFact) => typedClaimObservationKey({ row_num: f.rowNum, claim_metric: f.claimMetric, claim_value: f.claimValue,

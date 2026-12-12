@@ -692,6 +692,10 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
               AND gbrain_fact_fingerprint(nxt.fact)=gbrain_fact_fingerprint(cur.fact)
               AND nxt.valid_from IS NOT DISTINCT FROM cur.valid_from
               AND nxt.attributed_to IS NOT DISTINCT FROM cur.attributed_to
+              AND ${canonicalMetricSql('nxt.claim_metric')} IS NOT DISTINCT FROM ${canonicalMetricSql('cur.claim_metric')}
+              AND nxt.claim_value IS NOT DISTINCT FROM cur.claim_value
+              AND nxt.claim_unit IS NOT DISTINCT FROM cur.claim_unit
+              AND nxt.claim_period IS NOT DISTINCT FROM cur.claim_period
               AND nxt.id > cur.id
               AND (nxt.expired_at IS NULL OR nxt.superseded_by IS NOT NULL)
               AND NOT EXISTS (
@@ -702,6 +706,10 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
                   AND gbrain_fact_fingerprint(r.fact)=gbrain_fact_fingerprint(cur.fact)
                   AND r.valid_from IS NOT DISTINCT FROM cur.valid_from
                   AND r.attributed_to IS NOT DISTINCT FROM cur.attributed_to
+                  AND ${canonicalMetricSql('r.claim_metric')} IS NOT DISTINCT FROM ${canonicalMetricSql('cur.claim_metric')}
+                  AND r.claim_value IS NOT DISTINCT FROM cur.claim_value
+                  AND r.claim_unit IS NOT DISTINCT FROM cur.claim_unit
+                  AND r.claim_period IS NOT DISTINCT FROM cur.claim_period
                   AND NOT ${onOwnedMemoryPageSql('r')}
                   AND (n.visibility='private' OR r.visibility='world')
                   AND (r.expired_at IS NULL OR r.superseded_by IS NOT NULL)

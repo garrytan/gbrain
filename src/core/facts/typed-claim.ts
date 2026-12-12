@@ -196,22 +196,29 @@ const CADENCE: Record<string, 'week' | 'month' | 'quarter' | 'year'> = {
 };
 const SQL_FORMAT = { year: 'YYYY', quarter: 'YYYY-"Q"Q', month: 'YYYY-MM', week: 'IYYY-"W"IW' } as const;
 const pad = (n: number): string => String(n).padStart(2, '0');
+const pad4 = (n: number): string => String(n).padStart(4, '0');
+const utcDay = (y: number, m: number, d: number): Date => {
+  const out = new Date(0);
+  out.setUTCFullYear(y, m, d);
+  out.setUTCHours(0, 0, 0, 0);
+  return out;
+};
 
 /** The as-of bucket of a claim: its valid_from UTC day, or the ISO week, month, quarter or year its period names. */
 export function claimBucket(period: string | null | undefined, validFrom: Date | string): string {
   const at = validFrom instanceof Date ? validFrom : new Date(validFrom);
   const y = at.getUTCFullYear(), m = at.getUTCMonth();
   switch (CADENCE[(period ?? '').trim().toLowerCase()]) {
-    case 'year': return String(y);
-    case 'quarter': return y + '-Q' + (Math.floor(m / 3) + 1);
-    case 'month': return y + '-' + pad(m + 1);
+    case 'year': return pad4(y);
+    case 'quarter': return pad4(y) + '-Q' + (Math.floor(m / 3) + 1);
+    case 'month': return pad4(y) + '-' + pad(m + 1);
     case 'week': {
-      const day = new Date(Date.UTC(y, m, at.getUTCDate()));
+      const day = utcDay(y, m, at.getUTCDate());
       day.setUTCDate(day.getUTCDate() + 4 - (day.getUTCDay() || 7));
       const isoYear = day.getUTCFullYear();
-      return isoYear + '-W' + pad(Math.ceil(((day.getTime() - Date.UTC(isoYear, 0, 1)) / 86_400_000 + 1) / 7));
+      return pad4(isoYear) + '-W' + pad(Math.ceil(((day.getTime() - utcDay(isoYear, 0, 1).getTime()) / 86_400_000 + 1) / 7));
     }
-    default: return y + '-' + pad(m + 1) + '-' + pad(at.getUTCDate());
+    default: return pad4(y) + '-' + pad(m + 1) + '-' + pad(at.getUTCDate());
   }
 }
 
