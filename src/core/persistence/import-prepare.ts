@@ -160,8 +160,11 @@ export async function managedStreamedIdentity(sourcePath: string, input: string,
   if (!policy.segmented || !/\.mdx?$/i.test(sourcePath)) return null;
   if (realpathSync(input) !== resolve(input) || !lstatSync(input).isFile()) return null;
   const bytes = lstatSync(input).size;
-  if (bytes <= importSizeLimit(input) || bytes > policy.maxBytes) return null;
+  if (bytes <= importSizeLimit(input)) return null;
   managedImportPathChecks(sourcePath);
+  // Over this brain's ceiling: say so here, or the single-string reader below names its own lower limit.
+  if (bytes > policy.maxBytes) throw opError('invalid_params', `File too large (${bytes} bytes, max ${policy.maxBytes}).`,
+    `${basename(input)} is over this brain's page ceiling (pages.max_bytes) and was not imported. Split it into files under that limit, or leave it out.`);
   if (target !== input) throw outsideRootTooLarge(input, target, sourceId, bytes,
     `${basename(input)} is over the single-string import limit, so it imports only from its place inside the source root (its canonical file is never rewritten). Move it into the source and import it there.`);
   const hash = createHash('sha256');
