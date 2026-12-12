@@ -1,6 +1,6 @@
 //! The repair and purge-mirror reads of part 7b (7.3, 7.5): the failed-writes scans over the request journal, the
 //! attribution backfill's batch read and fill, and the reads the restore's purge-mirror replay makes. Store side:
-//! `gbrain_store::repair_failed_writes_scans`, `repair_attribution`, `jobs::facts_absorb_run` and
+//! `gbrain_store::persistence::failed_write_scans`, `repair_attribution`, `jobs::facts_absorb_run` and
 //! `trust::belief_purge_mirror`; the statements they stand for are in `src/core/engine-sql/part7b-7375-r.ts`.
 //!
 //! One `#[napi] impl Brain` block per family file; `families/mod.rs` lists every family once.

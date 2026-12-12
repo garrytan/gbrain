@@ -16,10 +16,9 @@ use crate::error::{Result, StoreError};
 use crate::facts::{read_fact, source_rows, store_fact_attribution};
 use crate::journal::RequestRecord;
 use crate::kv::KvRead;
-use crate::pages::{PageRecord, all_pages, read_page_by_id};
+use crate::pages::{PageRecord, all_pages, proven_revision_actor, read_page_by_id};
 use crate::persistence::all_requests;
 use crate::trust::tier_reads::all_versions;
-use crate::write_receipt::ActorColumns;
 use crate::{keys, put_json};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -314,11 +313,7 @@ impl Store {
             let rows = proven_in_range(&*tx, table, source_ids, first, last)?;
             let mut filled = Vec::new();
             for (entry, proof) in rows {
-                let actor = ActorColumns {
-                    request_id: Some(proof.request),
-                    principal_kind: Some(proof.kind),
-                    principal_id: Some(proof.principal),
-                };
+                let actor = proven_revision_actor(proof.request, proof.kind, proof.principal);
                 let stored = match table {
                     "pages" => match read_page_by_id(&*tx, entry.id)? {
                         Some(mut page) => {

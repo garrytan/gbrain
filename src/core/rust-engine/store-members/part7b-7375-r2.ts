@@ -1,7 +1,7 @@
 /**
  * Part 7b (7.3 purge, 7.5 repair): the Rust store adapters for the failed-writes scans, the attribution backfill, the
  * planner and write-scope settings, and the purge-mirror reads of engine-members/part7b-7375-r.ts, over the natives of
- * `repair_failed_writes_scans`, `repair_attribution`, `jobs::facts_absorb_run` and `trust::belief_purge_mirror`.
+ * `persistence::failed_write_scans`, `repair_attribution`, `jobs::facts_absorb_run` and `trust::belief_purge_mirror`.
  */
 import type { Part7b7375RepairMembers } from '../../engine-members/part7b-7375-r.ts';
 import type { RustEngine } from '../../rust-engine.ts';

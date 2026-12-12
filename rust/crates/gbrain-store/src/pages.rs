@@ -200,6 +200,20 @@ pub(crate) struct PageRecord {
     pub revision_receipt: RevisionReceipt,
 }
 
+/// The revision actor (`pages.revision_*`) of one committed request, all three columns set, as
+/// `fillProvenAttribution` stamps it on a page or a version that has none yet.
+pub(crate) fn proven_revision_actor(
+    request_id: String,
+    principal_kind: String,
+    principal_id: String,
+) -> RevisionReceipt {
+    RevisionReceipt {
+        request_id: Some(request_id),
+        principal_kind: Some(principal_kind),
+        principal_id: Some(principal_id),
+    }
+}
+
 /// The `database_only_reason` markers a `putPage` that names a file clears (PGLite `putPage`'s `CASE`).
 fn clears_database_only(reason: Option<&str>) -> bool {
     matches!(
