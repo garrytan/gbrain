@@ -638,28 +638,17 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
   `GBRAIN_TEST_RUST_ENGINE_ADDON` at another addon file to use one you built elsewhere (`bunfig.toml` strips
   `GBRAIN_RUST_ENGINE_ADDON` from a test run, so that name does nothing here).
 - A case that reaches a member or an option the Rust engine refuses must end on the typed `engine_capability_missing`
-  refusal. Every other case must return what PGLite returns.
-- A method earns credit only when a case calls it and the Rust answer equals the reference answer. A served member that a
-  case calls and the engine refuses is counted `refused`, and a served member a case declares in `methods` but never
-  calls is `unproven`. When every case of a file reaches the Rust arm (a run filtered to some cases skips this), the file
-  logs a `[rust arm proof]` line and fails when any served member is `unproven`.
+  refusal. Every other case must return what PGLite returns. Credit needs a call and equal results (`engine-parity/method-proof.ts`).
 - A case that differs on purpose gets a row in `test/rust-expected-divergence/<family>.tsv` (parity file, case name,
   normaliser from `DIVERGENCE_NORMALIZERS` in `test/engine-parity/rust-arm.ts`, reason). Rust must still return a value, both
   answers must be equal after the normaliser, and when the case starts to match PGLite the run fails until the row is
-  removed. A thrown error never passes. `search.tsv` is empty today.
+  removed. A thrown error never passes.
 - Rules: `test/engine-parity/rust-arm.ts` header; what the engine serves and refuses: `docs/ENGINES.md` ("What a Rust
   brain serves now").
 - CLI parity: `test/rust-cli-parity.serial.test.ts` runs each read command through the real CLI on a PGLite brain and on
-  a brain whose config says `engine: 'rust'`, both filled from `test/fixtures/rust-cli-parity-brain/`. When the Rust brain refuses a setup write, the Rust reads
-  are compared with a third PGLite brain that holds only the setup writes the Rust brain completed. A command ends
-  `equal` (the same exit code and the same stdout bytes, where only the volatile values, such as temporary paths and
-  clock values, are normalised in place, and the named score keys (`DECAYED_KEYS` in `test/rust-cli-parity-compare.ts`: salience `score`; whoknows `score`,
-  `expertise`, `recency_decay`, `recency_factor`) may differ by one part per million, relative; the stderr of a failed command is
-  compared too), `refused` with the typed `engine_capability_missing`, or `diverged` (another answer or an untyped
-  error). `diverged` fails, and so does a refusal that names no member or is not allowed, and a `no-engine` answer after
-  the setup chose the Rust engine. A refusal passes only for a member on the documented unsupported list or for a
-  command, member and option listed in `test/rust-cli-parity-option-refusals.ts`; the run also fails on a listed
-  refusal that no command raised any more. It needs the addon from `bun run rust:build` and skips without it;
+  a brain whose config says `engine: 'rust'`, both filled from `test/fixtures/rust-cli-parity-brain/`. A command ends
+  `equal`, `refused` or `diverged`; only `equal` and a listed refusal pass (rules: `test/rust-cli-parity-compare.ts`
+  header; a PGLite mirror covers refused setup writes). It needs the addon from `bun run rust:build` and skips without it;
   `GBRAIN_TEST_REQUIRE_RUST_ADDON=1` makes a missing addon an error, which the Rust engine workflow sets for this test,
   `test/rust-cli-source-target.test.ts` and `test/rust-engine-private-reads.test.ts` (the page, link, timeline and
   keyword-count reads under `excludePrivate` on a real Rust store, which the shadow compares).
