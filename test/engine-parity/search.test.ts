@@ -526,7 +526,7 @@ describe('engine parity: search', () => {
             } catch (e) {
               const err = e as { code?: string; message: string };
               outcome = `refused ${err.code ?? ''} ${err.message}`;
-              expect(['22023', '22003']).toContain(err.code);
+              expect(['22023', '22003']).toContain(err.code as string);
             }
             evidence.push(`${backend} | ${scopeName} | ${round} | offset ${offset}: ${outcome}`);
           }
