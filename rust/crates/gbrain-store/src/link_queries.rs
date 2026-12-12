@@ -311,12 +311,14 @@ struct Pages<'a> {
 }
 
 /// The page a walk row stands on. A seed comes from the page records and every later step was read
-/// by id, so a miss means a page record with no id key: a damaged or old store, refused as corrupt.
+/// by id, so a miss means the id does not resolve to a page record (no id key, or an id key that
+/// points at a record nothing holds): a damaged or old store, refused as corrupt. Storage errors
+/// propagate unchanged.
 fn walked_page(pages: &mut Pages<'_>, id: u64) -> Result<Rc<PageRecord>> {
     pages.get(id)?.ok_or_else(|| {
         StoreError::new(
             STORE_CORRUPT,
-            format!("the page record for id {id} is missing its id key"),
+            format!("the walked page for id {id} cannot be resolved by id"),
         )
     })
 }
