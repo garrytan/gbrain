@@ -36,7 +36,11 @@ export const v048: Migration = {
       UPDATE takes
          SET weight = (ROUND(weight::numeric * 20) / 20)::real
        WHERE weight IS NOT NULL
-         AND abs(weight::numeric - ROUND(weight::numeric * 20) / 20) > 0.001;
+         AND (abs(weight::numeric - ROUND(weight::numeric * 20) / 20) > 0.001
+              -- Within the tolerance, compare as REAL (the assignment target
+              -- type) so a distinct value like 0.5005 is rounded while stored
+              -- grid points compare equal and are left alone.
+              OR weight <> (ROUND(weight::numeric * 20) / 20)::real);
     `,
   transaction: false,
 };
