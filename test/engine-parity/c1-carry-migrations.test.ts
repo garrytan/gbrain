@@ -25,8 +25,9 @@ import { archiveSource, createSource, parityArms, rustArmTally } from './harness
 import { testBackends } from '../helpers/test-backends.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { scanBrainSources, type AuditReport } from '../../src/core/brain-writer.ts';
+import { readDoctorSources } from '../../src/core/engine-sql/doctor-sources.ts';
 
-const { parityTest, selected } = parityArms(testBackends());
+const { parityTest, selected, arms, resetArm } = parityArms(testBackends());
 const reached = new Set<string>();
 const MEMBERS = ['readDoctorSources'] as const;
 
@@ -85,6 +86,41 @@ describe('C1 carry: migration reads', () => {
     expect(answers.unknownId).toEqual({ total: 0, sources: [] });
     return answers;
   });
+});
+
+/**
+ * The audit's source order on Postgres is the order of the statements it ran before it moved to the typed read:
+ * `ORDER BY id` in the database's collation, live statement first and the pre-v34 statement (no `archived` column)
+ * second. On an en_US database that order is a-b, ab, a-c; byte order (COLLATE "C") would give a-b, a-c, ab. The Rust
+ * store keeps byte order (docs/guides/engine-swap.md names this list among the lists that reorder on a non-C source).
+ */
+const OLD_LIVE = "SELECT id, local_path, config->>'kind' AS kind FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE ORDER BY id";
+const OLD_ANY = "SELECT id, local_path, config->>'kind' AS kind FROM sources WHERE local_path IS NOT NULL ORDER BY id";
+
+test('[postgres] the v0.22.4 audit keeps the old source order, live and pre-v34 statements both', async () => {
+  const arm = arms().find(a => a.backend === 'postgres');
+  if (!arm) return; // Postgres arm only: the order is the database collation's.
+  await resetArm(arm);
+  const engine = arm.engine;
+  for (const id of ['ab', 'a-c', 'a-b', 'a-a']) await createSource(engine, 'postgres', id, {}, join(NOTES, id));
+  await archiveSource(engine, 'postgres', 'a-a');
+  const [{ collation }] = await engine.executeRaw<{ collation: string }>('SELECT datcollate AS collation FROM pg_database WHERE datname = current_database()');
+
+  const oldLive = await engine.executeRaw(OLD_LIVE);
+  const oldAny = await engine.executeRaw(OLD_ANY);
+  const sent: string[] = [];
+  const preV34 = (async (sql: string, params?: unknown[]) => {
+    sent.push(sql);
+    if (sent.length === 1) throw new Error('column "archived" does not exist');
+    return engine.executeRaw(sql, params);
+  }) as Parameters<typeof readDoctorSources>[0];
+
+  expect(await engine.readDoctorSources('brain_writer_live')).toEqual(oldLive as never);
+  expect(await readDoctorSources(preV34, 'brain_writer_live')).toEqual(oldAny as never);
+  expect(sent).toEqual([OLD_LIVE, OLD_ANY]);
+  expect((await scanBrainSources(engine)).per_source.map(s => s.source_id)).toEqual(oldLive.map(r => (r as { id: string }).id));
+  // The pinned e2e image is en_US: there the old order is not byte order, so this case tells the two apart.
+  if (/^en_US/.test(collation)) expect(oldLive.map(r => (r as { id: string }).id)).toEqual(['a-b', 'ab', 'a-c']);
 });
 
 // Every case is served by the Rust store: a typed refusal fails here, not only a missing member.

@@ -73,7 +73,7 @@ export interface DoctorSourceRows {
   storage_shelf: SourceShelfRow;
   /** One source (`scope.sourceId`), archived or not, with its config kind. */
   brain_writer_by_id: SourceKindRow;
-  /** Live sources with a path and their config kind, by id (a schema without `archived` answers every source with a path). */
+  /** Live sources with a path and their config kind, by id in the database's collation (a schema without `archived` answers every source with a path). */
   brain_writer_live: SourceKindRow;
   /** Every live source with its incarnation. */
   live_incarnations: SourceConnectorRow;
@@ -106,8 +106,9 @@ const ROOTS_LIVE = 'SELECT id, local_path, config FROM sources WHERE local_path 
 const ROOTS_ANY = 'SELECT id, local_path, config FROM sources WHERE local_path IS NOT NULL';
 const LIVE_PATH_IDS = 'SELECT id FROM sources WHERE archived IS NOT TRUE AND local_path IS NOT NULL';
 const LIVE_PATH_IDS_SCOPED = 'SELECT id FROM sources WHERE archived IS NOT TRUE AND local_path IS NOT NULL AND id = ANY($1::text[])';
-const KIND_LIVE = "SELECT id, local_path, config->>'kind' AS kind FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE ORDER BY id COLLATE \"C\"";
-const KIND_ANY = "SELECT id, local_path, config->>'kind' AS kind FROM sources WHERE local_path IS NOT NULL ORDER BY id COLLATE \"C\"";
+// The v0.22.4 audit's own statements, verbatim: `ORDER BY id` in the database's collation, so a Postgres brain keeps its old order.
+const KIND_LIVE = "SELECT id, local_path, config->>'kind' AS kind FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE ORDER BY id";
+const KIND_ANY = "SELECT id, local_path, config->>'kind' AS kind FROM sources WHERE local_path IS NOT NULL ORDER BY id";
 const FRESH_UPSTREAM = 'SELECT id, name, local_path, last_sync_at, last_commit, chunker_version, newest_content_at, config, upstream_checked_at, upstream_commit, upstream_behind FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE';
 const FRESH_UPSTREAM_SCOPED = 'SELECT id, name, local_path, last_sync_at, last_commit, chunker_version, newest_content_at, config, upstream_checked_at, upstream_commit, upstream_behind FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE AND id = ANY($1::text[])';
 const FRESH_BARE = 'SELECT id, name, local_path, last_sync_at, last_commit, chunker_version, newest_content_at, config, NULL AS upstream_checked_at, NULL AS upstream_commit, NULL AS upstream_behind FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE';

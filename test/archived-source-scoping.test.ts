@@ -86,7 +86,7 @@ describe('#3880 structural pins — all-source local_path selections filter arch
   // src/core/engine-sql/doctor-sources.ts (ROOTS_LIVE, KIND_LIVE and the four FRESH_* live rosters).
   const sites: Array<{ file: string; patched: number; calls?: string[] }> = [
     { file: 'src/commands/sync/run.ts', patched: 1 },
-    { file: 'src/core/brain-writer.ts', patched: 1 },
+    { file: 'src/core/brain-writer.ts', patched: 0, calls: ["readDoctorSources('brain_writer_live')"] },
     { file: 'src/commands/doctor/checks/extraction-sync.ts', patched: 2 },
     // sync_freshness's loader (loadSyncFreshnessSources) moved here from extraction-sync.ts.
     { file: 'src/core/source-health.ts', patched: 0, calls: ["readDoctorSources('freshness'"] },

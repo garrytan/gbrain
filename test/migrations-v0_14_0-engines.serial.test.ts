@@ -12,7 +12,12 @@
  *    phase always skips there; no test runs the phase on a brain of each engine.
  * 4. Seams: the real orchestrator in one child process per arm, on a temp GBRAIN_HOME whose config names the engine.
  *    The Rust arm needs the addon `bun run rust:build` writes; it skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1
- *    makes a missing addon an error).
+ *    makes a missing addon an error). Two Rust cases change only the answer of the real engine's listCatalogRelations
+ *    (`C1_CATALOG` in the child): a keyspace catalog without the jobs keyspace must fail the phase with its own detail,
+ *    never skip it; a catalog that answers `sql` on an engine without raw_sql reaches the information_schema read, so
+ *    the phase fails with the typed raw_sql refusal, never skips. No engine answers the second shape today (only the
+ *    Rust engine lacks raw_sql, and its listCatalogRelations always answers `keyspaces`); the case pins that the
+ *    phase stays fail-closed if one ever does.
  */
 import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -43,13 +48,24 @@ const engine = await createEngine(toEngineConfig(cfg));
 await engine.connect(toEngineConfig(cfg));
 await engine.initSchema();
 await engine.disconnect();
+const mode = process.env.C1_CATALOG;
+if (mode) {
+  const { RustEngine } = await import(${JSON.stringify(join(ROOT, 'src/core/rust-engine.ts'))});
+  const real = RustEngine.prototype.listCatalogRelations;
+  RustEngine.prototype.listCatalogRelations = async function (...args) {
+    const catalog = await real.apply(this, args);
+    if (mode === 'no-jobs') return { ...catalog, keyspaces: catalog.keyspaces.filter(k => k.family !== 'jobs') };
+    if (mode === 'sql') return { store: 'sql', relations: [] };
+    throw new Error('unknown C1_CATALOG ' + mode);
+  };
+}
 const { v0_14_0 } = await import(${JSON.stringify(join(ROOT, 'src/commands/migrations/v0_14_0.ts'))});
 const result = await v0_14_0.orchestrator({ yes: true, dryRun: false, noAutopilotInstall: true });
 console.log('RESULT ' + JSON.stringify({ status: result.status, schema: result.phases.find(p => p.name === 'schema') }));
 process.exit(0);
 `;
 
-async function runArm(arm: Arm): Promise<{ status?: string; schema?: unknown; failure?: string }> {
+async function runArm(arm: Arm, catalog?: 'no-jobs' | 'sql'): Promise<{ status?: string; schema?: unknown; failure?: string }> {
   const home = mkdtempSync(join(tmpdir(), `gbrain-v0_14_0-${arm}-`));
   try {
     mkdirSync(join(home, '.gbrain'), { recursive: true });
@@ -61,6 +77,7 @@ async function runArm(arm: Arm): Promise<{ status?: string; schema?: unknown; fa
       GBRAIN_SELF_UPGRADE_MODE: 'off', GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_SWEEP: '0', GBRAIN_SKIP_REFERENCE_SWEEP: '1',
     };
     if (arm === 'rust') env.GBRAIN_RUST_ENGINE_ADDON = ADDON;
+    if (catalog) env.C1_CATALOG = catalog;
     if (arm === 'postgres') env.GBRAIN_TEST_ALLOW_DATABASE_URL = '1';
     const proc = Bun.spawn([process.execPath, '--no-env-file', '-e', DRIVER], { cwd: home, env, stdout: 'pipe', stderr: 'pipe' });
     const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
@@ -85,5 +102,18 @@ describe('v0.14.0 schema phase on each engine', () => {
       status: 'complete',
       schema: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5 (the store\'s jobs keyspace)' },
     });
+  }, 120_000);
+
+  test.skipIf(!HAVE_ADDON)('a Rust brain whose catalog lists no jobs keyspace fails the phase, never skips it', async () => {
+    const out = await runArm('rust', 'no-jobs');
+    expect(out.schema).toEqual({ name: 'schema', status: 'failed', detail: 'the store\'s catalog lists no jobs keyspace' });
+    expect(out.status).not.toBe('complete');
+  }, 120_000);
+
+  test.skipIf(!HAVE_ADDON)('an engine without raw_sql whose catalog is not a keyspace store fails the phase on the raw_sql refusal', async () => {
+    const out = await runArm('rust', 'sql') as { status?: string; schema?: { name?: string; status?: string; detail?: string } };
+    expect({ name: out.schema?.name, status: out.schema?.status }).toEqual({ name: 'schema', status: 'failed' });
+    expect(out.schema?.detail ?? '').toContain('raw_sql');
+    expect(out.status).not.toBe('complete');
   }, 120_000);
 });
