@@ -102,7 +102,7 @@ async function withoutHiddenExactSnippets(ctx: OperationContext, matches: ExactM
       const truth = snap?.page.compiled_truth ?? '';
       const timeline = snap?.page.timeline ?? '';
       const canon = snap?.page ? await visibleCanon(ctx, ref.source_id, truth, timeline) : [];
-      // A missing snapshot counts as hidden (Capy, search-exact.ts): the empty canon then blanks
+      // A missing snapshot counts as hidden: the empty canon then blanks
       // every snippet's visible text, so the match is dropped — fail closed, as before this PR.
       state = { canon, hasHidden: !snap?.page || (canon[0] !== truth || canon[1] !== timeline) };
       canons.set(match.page_id, state);

@@ -88,7 +88,7 @@ for (const kind of testBackends()) {
     const unlisted = { identity: [`member:${UNLISTED}`], hidePrivate: true, applyRemoteReadPolicy: true, restricted: true };
     const prefix = `- **2026-12-01** | ${HIDDEN} — hidden\n\n`;
     // Indented detail is the bullet's own detail line: the read filter drops it with the bullet
-    // (unindented prose after the blank is its own paragraph and stays, per the overflow ruling).
+    // (unindented prose after the blank is its own paragraph and stays).
     const prose = `  ${SECRET} canonical detail\n`;
     const guarded = await withCallerAccess(unlisted, () => hiddenCitationTailGuarded(engine, 'default', prose, (async function* () { yield Buffer.from(prefix); })()));
     const visible = await withCallerAccess(unlisted, () => withoutHiddenSourceBullets(engine, 'default', `${prefix}${prose}- **2026-12-02** | ${PUBLIC} — public\n`));

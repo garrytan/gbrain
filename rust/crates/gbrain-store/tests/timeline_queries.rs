@@ -891,7 +891,7 @@ fn exclude_private_drops_rows_whose_depth_or_event_page_the_policy_hides() {
     assert_eq!(kept["last_event_slug"], json!("life/events/open"));
 }
 
-/// PR11319 chronicle_last_seen follow-up: the newest-sighting read must judge an entry's free-text
+/// chronicle_last_seen: the newest-sighting read must judge an entry's free-text
 /// source mention by the source-mention policy BEFORE it picks the newest row, as every chronicle
 /// read already does; an older visible sighting answers when one exists.
 #[test]

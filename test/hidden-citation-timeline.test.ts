@@ -129,7 +129,7 @@ for (const kind of testBackends()) {
       .toEqual({ visible: true, hidden: false, source: false });
   }, 180_000);
 
-  // Owner rulings red-team#1/2#2 and #3: a citation hides under the SAME read check get_page applies to its cited page
+  // A citation hides under the SAME read check get_page applies to its cited page
   // (trust floor, quarantine, re-derive hold), and a citation to a page that does not exist hides like one to a private page.
   const GATE = { text: 'canary-gate-citation-text', floor: 'operator_curated' as const };
   const cite = (target: string) => `# Gate parent\n\n- **2025-06-18** | ${target} — ${GATE.text}`;

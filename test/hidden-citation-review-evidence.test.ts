@@ -1,4 +1,4 @@
-/** Regression coverage for PR11319 findings 1, 4 and 5 in the evidence filter. */
+/** Regression coverage for the evidence filter's hidden-citation checks. */
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';

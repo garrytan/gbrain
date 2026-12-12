@@ -1,5 +1,5 @@
 /**
- * Regression coverage for PR11319's delivery-decoration findings in the evidence filter.
+ * Regression coverage for delivery decorations (code-chunk headers, date headers, cut markers) in the evidence filter.
  *
  * visibleChunkTextFor used to demand that a row's delivered text be a contiguous
  * substring of the page's canonical visible body. That is false for three

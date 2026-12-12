@@ -1,5 +1,5 @@
 /**
- * Fail-first (Capy finding, search-exact.ts:110): a page whose snapshot read returns
+ * Fail-first (search-exact.ts): a page whose snapshot read returns
  * null between the scan and the citation recheck must count as hidden, not visible.
  * Before the fix, `hasHidden: !!snap?.page && ...` turned a missing snapshot into
  * hasHidden=false, so the match came back with its original, unfiltered snippets —

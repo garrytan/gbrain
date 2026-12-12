@@ -1,5 +1,5 @@
 /**
- * PR11319 finding 7: direct timeline members must filter an unreadable source
+ * Direct timeline members must filter an unreadable source
  * mention before their LIMIT, including when the mention is a one-hop slug
  * alias. PGLite and Postgres are the reference engines; GBRAIN_TEST_RUST_ARM=1
  * adds the real Rust-store member arm.

@@ -1,5 +1,5 @@
 /**
- * Alias fan-out over vector rows (EMBER-11319-ship2-2, class A #6). A vector hit keeps its stored chunk text, hidden
+ * Alias fan-out over vector rows. A vector hit keeps its stored chunk text, hidden
  * citation included. When no entity resolves, the fan-out reads alias declarations from the top rows, so it must read
  * them from the text a remote caller can see: a name declared only inside a hidden citation is never searched and never
  * named in the fan-out meta. Serial: the embedding transport seam is process-global.

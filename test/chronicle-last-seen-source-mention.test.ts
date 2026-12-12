@@ -1,5 +1,5 @@
 /**
- * PR11319 chronicle_last_seen follow-up: the newest-sighting read must filter an
+ * chronicle_last_seen: the newest-sighting read must filter an
  * unreadable source mention BEFORE it selects the newest row, exactly as
  * getTimeline/getTimelineForDate/getSince/getOnThisDay already do. The leak: a
  * public entity whose newest timeline row cites an inaccessible page leaked that

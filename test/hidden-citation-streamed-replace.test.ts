@@ -1,6 +1,6 @@
 /**
- * A streamed (staged, over PAGE_MAX_BYTES) whole-page replace must not delete a citation its writer cannot read
- * (EMBER-11319-ship2-2). put_page refuses such a replace on its string path (assertWholeReplaceSeesHidden); the streamed
+ * A streamed (staged, over PAGE_MAX_BYTES) whole-page replace must not delete a citation its writer cannot read.
+ * put_page refuses such a replace on its string path (assertWholeReplaceSeesHidden); the streamed
  * path used to check only takes, facts and stored timeline rows, so a citation-only paragraph (no timeline row) went
  * missing. The streamed replace is now refused with the same `invalid_params`, for a stored page held inline and for a
  * stored page that is itself over the ceiling (judged from its manifest); a writer who reads every cited page is not

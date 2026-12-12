@@ -1,8 +1,8 @@
 /**
- * Capy 01M9HTGAVBKEMEJBG8YKNBQG3E (recall-citation.ts:13): the question-path visibility
- * recheck parsed the raw question with websearch OR semantics while the keyword statement
- * compiles it with sanitizeLiteralWebsearchQuery (AND, standalone `or` removed) — the merge
- * that brought GST-5929 introduced the split. Trace: a keyless brain, a question holding
+ * The question-path visibility recheck (recall-citation.ts) parsed the raw question with
+ * websearch OR semantics while the keyword statement compiles it with
+ * sanitizeLiteralWebsearchQuery (AND, standalone `or` removed) — the master change that let a
+ * plain question search pages introduced the split. Trace: a keyless brain, a question holding
  * "Alice or Bob", a page whose visible text names Alice and whose hidden citation names Bob.
  * The statement matches the page only through the hidden "bob", and an OR-witness accepts
  * it through the visible "alice", so the page's presence disclosed the hidden "bob".

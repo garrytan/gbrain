@@ -1,5 +1,5 @@
 /**
- * PR11319 finding 6: a dropped vector-only page never belonged to the strict
+ * A dropped vector-only page never belonged to the strict
  * keyword count. Exercise the real search/query delivery and count paths;
  * Stub hybrid retrieval so no embedding provider is needed; also model a
  * hidden-evidence filter that removes an entirely redacted vector row. At

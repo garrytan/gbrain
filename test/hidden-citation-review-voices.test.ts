@@ -1,5 +1,5 @@
 /**
- * Review-voice repros for hidden citations (EMBER-11319-ship2-2, class A). Each case reads a page through a remote
+ * Repros for hidden citations. Each case reads a page through a remote
  * caller who cannot read a cited source page and checks that the citation's text never comes back.
  *
  * - A fenced code block that holds a blank line is still one code block: the paragraph right after its closing fence
