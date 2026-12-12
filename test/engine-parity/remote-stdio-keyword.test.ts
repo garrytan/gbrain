@@ -11,7 +11,8 @@
  *    searchKeywordPages passes, so the stdio caller record (member-access short form, private pages hidden) matched no
  *    callerless baseline and the read refused with "<member> (excludePrivate for a caller whose member pages, grants or
  *    lineage widen the policy)". MCP `query` refused on searchKeyword; the alias hop swallowed the resolveAliases
- *    refusal, so the aliases were lost silently. MCP `search` served because it reads through searchKeywordPages.
+ *    refusal, so the aliases were lost silently. MCP `search` refused too, except with match "keyword", which reads
+ *    through searchKeywordPages and already reached the readPageTrustRows stop below.
  *  - Why existing coverage misses it: the keyword and alias parity cases call the engine without a caller record in
  *    scope, and the MCP dispatch cases run as a trusted local caller or never reach searchKeyword.
  *  - Seam: the pages and chunks `gbrain import <dir> --no-embed` writes are seeded with putPage and sealChunks, because
