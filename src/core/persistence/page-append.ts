@@ -55,7 +55,7 @@ import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, type RegionTail } f
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { remoteTargetUnreadable } from './page-visibility.ts';
-import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { remoteLinkHint } from './page-advisories.ts';
 import { applySegmentedBody, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { StreamedFileContent } from './large-file.ts';
@@ -184,9 +184,10 @@ export async function admitPageAppend(ctx: OperationContext, input: AppendPageIn
     // own, legacy-slug-put.ts); only a slug the caller typed is normalized.
     const slug = typeof error.receiptFields?.slug === 'string' && error.receiptFields.slug ? error.receiptFields.slug : normalizeSlug(input.slug);
     const snapshot = await readableTailSnapshot(ctx, sourceId, slug);
-    const hidden = ctx.remote === false ? undefined : (at: string) => callerTargetHidden(ctx.engine, sourceId, at);
+    const readsAsMember = appliesHiddenCitationPolicy(ctx);
+    const hidden = readsAsMember ? (at: string) => callerTargetHidden(ctx.engine, sourceId, at) : undefined;
     const found = snapshot && !snapshot.page.deleted_at ? await regionTail(ctx.engine, snapshot, intent.region, hidden) : null;
-    const tail = found && !(ctx.remote !== false && found.guarded) ? found : null;
+    const tail = found && !(readsAsMember && found.guarded) ? found : null;
     Object.assign(error, tailChangedError(sourceId, slug, tail));
     throw error;
   }
@@ -199,10 +200,10 @@ export async function admitPageAppend(ctx: OperationContext, input: AppendPageIn
 async function readableTailSnapshot(ctx: OperationContext, sourceId: string, slug: string): Promise<PageSnapshot | null> {
   // A stored spelling that is not in normal form is read as that exact spelling on every engine (the Rust store reads it from withStoredSlug).
   const read = <T>(run: () => Promise<T>) => slug === normalizeSlug(slug) ? run() : withStoredSlug(slug, run);
-  if (ctx.remote === false) return read(() => ctx.engine.readPageSnapshot(slug, { sourceId }));
+  if (!appliesHiddenCitationPolicy(ctx)) return read(() => ctx.engine.readPageSnapshot(slug, { sourceId }));
   try {
-    return await read(async () => await remoteTargetUnreadable(ctx.engine, ctx.remote, sourceId, slug) ? null
-      : ctx.engine.readPageSnapshot(slug, { sourceId, excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote) }));
+    return await read(async () => await remoteTargetUnreadable(ctx.engine, true, sourceId, slug) ? null
+      : ctx.engine.readPageSnapshot(slug, { sourceId, excludePrivate: await resolveExcludePrivatePages(ctx.engine, true) }));
   } catch {
     return null;
   }

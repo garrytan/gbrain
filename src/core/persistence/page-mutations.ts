@@ -64,7 +64,7 @@ import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { perCallWriteSource } from '../access/attest-sources.ts';
 import type { GuestSource } from '../guests/sources.ts';
 import { admitGuestOperation, assertGuestFrontmatter, assertGuestReaders, GUEST_NOTE_INTENT_KEY, guestPageImmutable, guestSourcesUnreadable, refuseRemoteGuestDelete, schemaBehindGuests } from '../guests/admission.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { OWNED_FOLDER_KINDS } from '../owned-folder/paths.ts';
 import { assertPolicySlugWrite } from '../policy/admission.ts';
@@ -648,20 +648,21 @@ export async function preparePageAdmission(ctx: OperationContext,
   // #5616: typed edit refusals before admission; publication repeats them on the locked snapshot.
   if (input.operation === 'edit_page') {
     const { applyPageEdits, applyPageSectionEdit, assertEditRevision, assertSegmentedEditFences, parseEditTarget } = await import('./page-edit.ts');
+    const readsAsMember = appliesHiddenCitationPolicy(ctx);
     if (!snapshot || snapshot.page.deleted_at) throw new OperationError('page_not_found', `Page not found: ${slug}`, 'edit_page changes an existing page; create it with put_page.');
     assertEditRevision(snapshot.revision, p.expected_revision);
     const target = parseEditTarget(p);
     // A segmented page is matched by its preparation, which streams the segments (spec 6.3): never read whole here.
     if (!isSegmentedPage(snapshot.page)) {
-      const hiddenSources = ctx.remote !== false ? await hiddenSourceSlugs(ctx.engine, sourceId, Object.values(fenceBody(snapshot.page)),
+      const hiddenSources = readsAsMember ? await hiddenSourceSlugs(ctx.engine, sourceId, Object.values(fenceBody(snapshot.page)),
         at => remoteTargetHidden(ctx.engine, true, sourceId, at)) : undefined;
-      if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within, undefined, undefined, hiddenSources);
-      else applyPageSectionEdit(snapshot.page, snapshot.tags, ctx.remote !== false, target.section, undefined, undefined, hiddenSources);
+      if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, readsAsMember, target.edits, target.within, undefined, undefined, hiddenSources);
+      else applyPageSectionEdit(snapshot.page, snapshot.tags, readsAsMember, target.section, undefined, undefined, hiddenSources);
     } else {
       // D3/D7: a segmented body's citation blocks can cross segment boundaries, so a remote edit refuses (named
       // reason) while any hidden one exists for this caller, instead of splicing raw segment bytes around it.
-      if (ctx.remote !== false) await (await import('../ops/get-page-body.ts')).assertSegmentedReadsPermitted(ctx, snapshot.page, undefined, snapshot.revision);
-      await assertSegmentedEditFences(ctx.engine, snapshot.page, target.kind === 'edits' ? target.within : undefined, ctx.remote !== false);
+      if (readsAsMember) await (await import('../ops/get-page-body.ts')).assertSegmentedReadsPermitted(ctx, snapshot.page, undefined, snapshot.revision);
+      await assertSegmentedEditFences(ctx.engine, snapshot.page, target.kind === 'edits' ? target.within : undefined, readsAsMember);
     }
   }
   // Wave B: an append names an existing page; its preconditions are checked when it is prepared, on the page it extends.
