@@ -66,6 +66,16 @@ describe('backfillSearchVectors', () => {
     return { resumed: { rows: r.rows, ticked: r.ticked }, finished: { rows: done.rows, ticked: done.ticked }, expected: ids.length - 2 };
   });
 
+  parityTest('pages: a fractional saved cursor is read as the SQL range comparison does (ids above it, whole ids only)', { methods: ['putPage', 'getPage', 'backfillSearchVectors', 'getConfig', 'setConfig'] }, async (engine) => {
+    const ids = await seed(engine, SLUGS);
+    // `id > 0.5` and `id > ids[1] - 0.5` select whole ids: the first id's window starts at 0.5, the second's at ids[1] - 0.5.
+    const fromStart = await pass(engine, 'pages', 'parity-fraction-start', { saved: 0.5 });
+    const fromSecond = await pass(engine, 'pages', 'parity-fraction-second', { saved: ids[1]! - 0.5 });
+    expect(fromStart.cursor).toBeGreaterThanOrEqual(ids[ids.length - 1]!);
+    expect(fromSecond.cursor).toBeGreaterThanOrEqual(ids[ids.length - 1]!);
+    return { fromStart: { rows: fromStart.rows, ticked: fromStart.ticked }, fromSecond: { rows: fromSecond.rows, ticked: fromSecond.ticked }, expected: [ids.length, ids.length - 1] };
+  });
+
   parityTest('pages: a small range walks the table in windows and still covers every row once', { methods: ['putPage', 'getPage', 'backfillSearchVectors', 'getConfig', 'setConfig'] }, async (engine) => {
     const ids = await seed(engine, SLUGS);
     const hi = ids[ids.length - 1]!;
