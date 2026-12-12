@@ -893,6 +893,8 @@ mod tests {
         for (slug, frontmatter) in [
             ("people/a", json!({})),
             ("notes/hidden", json!({"visibility": "private"})),
+            // A cited page that does not exist hides like a private one, so the visible rows cite a live, open page.
+            ("notes/open", json!({})),
         ] {
             let input: PageInput = serde_json::from_value(json!({
                 "type": "note", "title": slug, "compiled_truth": "body", "frontmatter": frontmatter,

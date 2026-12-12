@@ -1040,6 +1040,8 @@ mod tests {
         };
         let depth = put("people/a", json!({}));
         put("notes/hidden", json!({"visibility": "private"}));
+        // A cited page that does not exist hides like a private one, so the visible row cites a live, open page.
+        put("notes/open", json!({}));
         store
             .write(|tx| {
                 let mut visible = entry(next_entry_id(tx)?, depth, "2026-01-01", "visible", 1);
