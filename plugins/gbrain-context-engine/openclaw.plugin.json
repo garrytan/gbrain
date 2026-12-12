@@ -1,7 +1,7 @@
 {
   "id": "gbrain-context-engine",
   "name": "GBrain Context Engine",
-  "version": "0.60.840.0",
+  "version": "0.60.841.0",
   "description": "Personal knowledge brain with Postgres + pgvector hybrid search",
   "kind": "context-engine",
   "configSchema": {

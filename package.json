@@ -284,7 +284,7 @@
     "bun": ">=1.4.4"
   },
   "license": "MIT",
-  "version": "0.60.840.0",
+  "version": "0.60.841.0",
   "overrides": {
     "cross-spawn": "^7.1.0",
     "@aws-sdk/util-format-url": "3.972.9",
