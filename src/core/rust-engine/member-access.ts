@@ -429,6 +429,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // @gen85b:reads
   // Part 8.5 carried reads: wake crons, active access tokens, one job
   'countWakeWatches', 'findActiveAccessTokens', 'getJob', 'hasWakeCron', 'listWakeCrons',
+  // Part 8.5 edge-contradictions reads
+  'listEdgeContradictionCandidates', 'listEdgeProposalCliRows', 'listKnownEdgeProposals', 'listLinkContexts', 'listAppliedEdgeProposalIds', 'readEdgeProposal', 'readEdgeProposalEvidence', 'readEdgeProposalHash', 'readEdgeProposalSourceId', 'readLastContradictionsPromptVersion', 'edgeClosureLanded',
   // @gen85b-end:reads
 ]);
 
@@ -690,6 +692,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // @gen85b:writes
   // Part 8.5 carried writes: wake crons and a token's read floor
   'addWakeCron', 'recordWakeCronRun', 'removeWakeCron', 'setAccessTokenMinTrust',
+  // Part 8.5 edge-proposal writes
+  'deleteEdgeProposalError', 'deleteHeldEdgeProposalErrors', 'markEdgeProposalDated', 'markEdgeProposalStale', 'markEdgeProposalUndone', 'markRevertedEdgeProposals', 'recordEdgeProposal', 'rejectOpenEdgeProposal', 'setEdgeProposalStatus',
   // @gen85b-end:writes
 ]);
 

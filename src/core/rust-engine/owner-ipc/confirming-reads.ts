@@ -382,6 +382,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // @gen85b:typed
   // Part 8.5 carried typed reads
   'countWakeWatches', 'findActiveAccessTokens', 'getJob', 'hasWakeCron', 'listWakeCrons',
+  // Part 8.5 edge-contradictions typed reads
+  'listEdgeContradictionCandidates', 'listEdgeProposalCliRows', 'listKnownEdgeProposals', 'listLinkContexts', 'listAppliedEdgeProposalIds', 'readEdgeProposal', 'readEdgeProposalEvidence', 'readEdgeProposalHash', 'readEdgeProposalSourceId', 'readLastContradictionsPromptVersion', 'edgeClosureLanded',
   // @gen85b-end:typed
 ]);
 
@@ -929,6 +931,15 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   recordWakeCronRun: 'listWakeCrons',
   removeWakeCron: 'listWakeCrons',
   setAccessTokenMinTrust: 'listAccessTokens',
+  deleteEdgeProposalError: 'readEdgeProposal for that id',
+  deleteHeldEdgeProposalErrors: 'listEdgeProposalCliRows for the error status',
+  markEdgeProposalDated: 'readEdgeProposal for that id',
+  markEdgeProposalStale: 'readEdgeProposal for that id',
+  markEdgeProposalUndone: 'readEdgeProposal for that id',
+  markRevertedEdgeProposals: 'listEdgeProposalCliRows for the reverted_by_user status',
+  recordEdgeProposal: 'listKnownEdgeProposals for that subject, link type and evidence hash',
+  rejectOpenEdgeProposal: 'readEdgeProposal for that id',
+  setEdgeProposalStatus: 'readEdgeProposal for that id',
   // @gen85b-end:confirm
 };
 

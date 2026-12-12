@@ -19,6 +19,7 @@ import * as part886 from './part8-86.ts';
 import * as part885 from './part8-85.ts';
 import * as part56carried85 from './part56-carried-85.ts';
 import * as part885served from './part8-85-served.ts';
+import * as part885b from './part8-85b.ts';
 import * as catalogHoldTriple from './catalog-hold-triple.ts';
 import * as poolPairs from './pool-pairs.ts';
 import * as originPurgeReads from './origin-purge-reads.ts';
@@ -190,6 +191,7 @@ const BASE_STORE_MEMBERS = {
   ...part885,
   ...part56carried85,
   ...part885served,
+  ...part885b,
   ...factsTrustReads,
   ...repairApplies,
 

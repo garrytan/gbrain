@@ -15,6 +15,7 @@ import type { Part56Carried87Members } from './part56-carried-87.ts';
 import type { Part886Members } from './part8-86.ts';
 import type { Part885Members } from './part8-85.ts';
 import type { Part56Carried85Members } from './part56-carried-85.ts';
+import type { Part885bMembers } from './part8-85b.ts';
 import type { Part56Carried85bMembers } from './part56-carried-85b.ts';
 
 export interface FactsRepairMembers extends FactsStatementMembers, Part7FactsMembers, RepairTrack2Members,
@@ -26,4 +27,5 @@ export interface FactsRepairMembers extends FactsStatementMembers, Part7FactsMem
   Part886Members,
   Part885Members,
   Part56Carried85Members,
-  Part56Carried85bMembers {}
+  Part56Carried85bMembers,
+  Part885bMembers {}

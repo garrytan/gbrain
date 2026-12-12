@@ -267,6 +267,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // Part 8.5 carried typed engine members.
   'addWakeCron', 'countWakeWatches', 'findActiveAccessTokens', 'getJob', 'hasWakeCron', 'listWakeCrons',
   'recordWakeCronRun', 'removeWakeCron', 'setAccessTokenMinTrust',
+  // Part 8.5 edge-contradictions typed engine members.
+  'deleteEdgeProposalError', 'deleteHeldEdgeProposalErrors', 'edgeClosureLanded', 'listAppliedEdgeProposalIds', 'listEdgeContradictionCandidates', 'listEdgeProposalCliRows', 'listKnownEdgeProposals', 'listLinkContexts', 'markEdgeProposalDated', 'markEdgeProposalStale', 'markEdgeProposalUndone', 'markRevertedEdgeProposals', 'readEdgeProposal', 'readEdgeProposalEvidence', 'readEdgeProposalHash', 'readEdgeProposalSourceId', 'readLastContradictionsPromptVersion', 'recordEdgeProposal', 'rejectOpenEdgeProposal', 'setEdgeProposalStatus',
   // @gen85b-end:surface
   // Part 6 typed engine members.
   'probePageTypes', 'readLongPageSizes', 'listMalformedReaderPages', 'listUnknownReaders', 'listRecentReaderNarrowings',

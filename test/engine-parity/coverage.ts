@@ -170,6 +170,8 @@ export const FAMILIES: Record<string, readonly string[]> = {
   wake_reads_direct: ['listWakeWatches','countPendingWakeForgets'],
   // part8-85b carried: the wake cron registry, a token's read floor and one job read
   wake_crons_direct: ['addWakeCron', 'countWakeWatches', 'hasWakeCron', 'listWakeCrons', 'recordWakeCronRun', 'removeWakeCron'],
+  // part8-85b: edge proposals and the edge-contradictions phase (engine-sql/contradictions-cycle.ts)
+  edge_proposals_direct: ['deleteEdgeProposalError', 'deleteHeldEdgeProposalErrors', 'edgeClosureLanded', 'listAppliedEdgeProposalIds', 'listEdgeContradictionCandidates', 'listEdgeProposalCliRows', 'listKnownEdgeProposals', 'listLinkContexts', 'markEdgeProposalDated', 'markEdgeProposalStale', 'markEdgeProposalUndone', 'markRevertedEdgeProposals', 'readEdgeProposal', 'readEdgeProposalEvidence', 'readEdgeProposalHash', 'readEdgeProposalSourceId', 'readLastContradictionsPromptVersion', 'recordEdgeProposal', 'rejectOpenEdgeProposal', 'setEdgeProposalStatus'],
   access_token_floor_job_read_direct: ['findActiveAccessTokens', 'setAccessTokenMinTrust', 'getJob'],
   oauth_refresh_direct: ['readOauthRefreshTokenForUpdate','deleteOauthRefreshToken'],
   oauth_authorization_direct: ['oauthClientHoldsAuthorization'],

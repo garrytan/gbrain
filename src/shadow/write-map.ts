@@ -590,6 +590,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // @gen85b:unmapped
   // Part 8.5 carried typed writes
   'addWakeCron', 'recordWakeCronRun', 'removeWakeCron', 'setAccessTokenMinTrust',
+  'deleteEdgeProposalError', 'deleteHeldEdgeProposalErrors', 'markEdgeProposalDated', 'markEdgeProposalStale', 'markEdgeProposalUndone', 'markRevertedEdgeProposals', 'recordEdgeProposal', 'rejectOpenEdgeProposal', 'setEdgeProposalStatus',
   // @gen85b-end:unmapped
 ]);
 

@@ -7,6 +7,7 @@ import { Part886SqlMembers } from './part8-86-facade.ts';
 import { Part885SqlMembers } from './part8-85-facade.ts';
 import { Part56Carried85SqlMembers } from './part56-carried-85-facade.ts';
 import { Part56Carried85bSqlMembers } from './part56-carried-85b-facade.ts';
+import { Part885bSqlMembers } from './part8-85b-facade.ts';
 
 /** Re-exported so an engine installs the 7b and 8 facade lists from one import. */
 export { PART7B_SQL_FACADES } from './part7b-facades.ts';
@@ -20,4 +21,5 @@ export const PART8_SQL_FACADES = [
   Part885SqlMembers,
   Part56Carried85SqlMembers,
   Part56Carried85bSqlMembers,
+  Part885bSqlMembers,
 ] as const;

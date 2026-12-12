@@ -1002,7 +1002,6 @@ src/core/entity-identity.ts#isIdentityUnionEnabled	catch_empty	1
 src/core/entity-identity.ts#listEntityIdentities	capability_refusal_swallowed	1
 src/core/entity-identity.ts#unionLinksAcrossIdentity	catch_empty	1
 src/core/entity-references-config.ts#readRowPageStatus	promise_catch_empty	1
-src/core/eval-contradictions/cost-prompt.ts#readLastPromptVersion	capability_refusal_swallowed	1
 src/core/eval-contradictions/cost-prompt.ts#readLastPromptVersion	catch_empty	1
 src/core/eval/drift-watch.ts#resolveGbrainSourceRoot	catch_empty	1
 src/core/extract-frontmatter.ts#resolveIncludeFrontmatter	catch_empty	1
