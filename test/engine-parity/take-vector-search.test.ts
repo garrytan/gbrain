@@ -159,8 +159,7 @@ describe('engine parity: take vector search', () => {
     return view;
   });
 
-  // The Rust adapter refuses the excludePrivate option (part 8.6 serves the page privacy filter), so this case stops on
-  // that typed refusal on the Rust arm.
+  // The Rust store applies the page policy to a take's page, so this case compares on the Rust arm.
   parityTest('searchTakesVector applies excludePrivate, a reader identity and excludePrivate beside the other filters', {
     methods: ['putPage', 'softDeletePage', 'transaction', 'applyTransactionSettings', 'addTakesBatch', 'listTakes',
       'updateTakeEmbeddings', 'supersedeTake', 'upsertWriteGateReceipt', 'searchTakesVector'],
@@ -181,8 +180,7 @@ describe('engine parity: take vector search', () => {
     return view;
   });
 
-  // The Rust adapter refuses the take-tier floor and the flag filter until the tier read is served there (part 8.6), so
-  // this case stops on that typed refusal on the Rust arm; the other cases above compare every other filter.
+  // The Rust store takes the floor and the flag filter over a take's stored tier, so this case compares on the Rust arm.
   parityTest('searchTakesVector filters on the take tier floor and the write-gate flag', {
     methods: ['putPage', 'softDeletePage', 'transaction', 'applyTransactionSettings', 'addTakesBatch', 'listTakes',
       'updateTakeEmbeddings', 'supersedeTake', 'upsertWriteGateReceipt', 'searchTakesVector'],
@@ -214,10 +212,10 @@ describe('engine parity: take vector search', () => {
   });
 });
 
-// Part 8.6 pin: the excludePrivate option, the take-tier floor and the flag filter are refused by the Rust adapter until part 8.6 serves them, so those
-// cases stop on a typed refusal and the other three compare. A case that starts or stops refusing fails here.
-test('the Rust arm compares 3 cases and stops on a typed refusal in 2', () => {
+// Every case compares on the Rust arm: the adapter serves excludePrivate, the take-tier floor and the flag filter. A case
+// that starts refusing, or diverges, fails here.
+test('the Rust arm compares all 5 cases', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/take-vector-search.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 2, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
 });

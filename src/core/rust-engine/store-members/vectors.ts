@@ -18,6 +18,7 @@ import { resolveBoostMap, resolveHardExcludes } from '../../search/source-boost.
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { eligibilityScope } from './takes.ts';
 import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 /** The `SearchOpts` keys the vector statement reads and the store applies. */
@@ -132,16 +133,14 @@ export const searchTakesVector: StoreMember<
   [embedding: Float32Array, opts?: SearchOpts & { takesHoldersAllowList?: string[]; sourceId?: string; sourceIds?: string[]; eligibility?: ReadEligibility }],
   TakeHit[]
 > = async (brain, embedding, opts = {}) => {
-  const o = takeOptions('searchTakesVector', opts, ['limit', 'takesHoldersAllowList', 'sourceId', 'sourceIds', 'eligibility'], TAKES_IGNORED) as
-    { limit?: number; takesHoldersAllowList?: string[]; sourceId?: string; sourceIds?: string[]; eligibility?: ReadEligibility };
-  const policy = o.eligibility;
-  if (policy?.floor) refuseMember('searchTakesVector', 'option eligibility.floor');
-  if (policy?.suppressFlagged) refuseMember('searchTakesVector', 'option eligibility.suppressFlagged');
+  const o = takeOptions('searchTakesVector', opts, ['limit', 'takesHoldersAllowList', 'sourceId', 'sourceIds', 'eligibility', 'excludePrivate'], TAKES_IGNORED) as
+    { limit?: number; takesHoldersAllowList?: string[]; sourceId?: string; sourceIds?: string[]; eligibility?: ReadEligibility; excludePrivate?: boolean };
   const options = {
     limit: clampSearchLimit(o.limit, 30, 100),
     allow_list: o.takesHoldersAllowList ?? null,
     source_ids: sourceScope(o),
-    eligible_only: !!policy,
+    ...eligibilityScope(o.eligibility),
+    exclude_private: await storePagePolicy(brain, 'searchTakesVector', o.excludePrivate, { callerReaders: true }) ?? null,
   };
   const query = Array.from(embedding);
   const rows: TakeHit[] = await storeCall({ member: 'searchTakesVector' }, () => brain.searchTakesVector(query, options));
