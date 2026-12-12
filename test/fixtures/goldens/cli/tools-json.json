@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 352361,
-    "stdoutSha256": "ff63fbfbb0c43894236b966485dd21af991b9db163bd9dfa789ce4d8c637dd6e",
+    "stdoutBytes": 352329,
+    "stdoutSha256": "6c310f9e165c5a33d00d4f5e2bfe940c1ccff558a16eef113d6cdb1dc8f15ec9",
     "toolNames": [
       "remember",
       "entity",
@@ -1214,14 +1214,14 @@
         "scope": "read"
       },
       {
-        "description": "Partial edit: prefer this over put_page for small changes. Pass edits (each old_text matches exactly once, all or none) or section. expected_revision: from get_page. Stale: revision_conflict.",
+        "description": "Partial edit: prefer this over put_page. Pass edits (each matches exactly once, all or none) or section; expected_revision from get_page. Stale: revision_conflict.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
         "name": "edit_page",
         "parameters": {
           "edits": "array?",
-          "expected_revision": "string",
+          "expected_revision": "string?",
           "reason": "string?",
           "refuse_lowering": "boolean?",
           "request_id": "string?",
@@ -1234,7 +1234,7 @@
         "schema": {
           "properties": {
             "edits": {
-              "description": "1-50 replacements (or use section).",
+              "description": "1-50 edits (not with section).",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -1243,11 +1243,11 @@
                     "type": "integer"
                   },
                   "new_text": {
-                    "description": "Replacement; empty deletes.",
+                    "description": "Replacement.",
                     "type": "string"
                   },
                   "old_text": {
-                    "description": "Exact text to replace.",
+                    "description": "Exact text.",
                     "type": "string"
                   }
                 },
@@ -1260,7 +1260,7 @@
               "type": "array"
             },
             "expected_revision": {
-              "description": "From get_page.",
+              "description": "From get_page; optional on inline section append/prepend.",
               "type": "string"
             },
             "reason": {
@@ -1272,15 +1272,15 @@
               "type": "boolean"
             },
             "request_id": {
-              "description": "Reuse only to retry.",
+              "description": "Required UUID when omitting expected_revision; reuse only to retry.",
               "type": "string"
             },
             "section": {
               "additionalProperties": false,
-              "description": "Heading section edit (not with edits).",
+              "description": "Heading section (not with edits).",
               "properties": {
                 "content": {
-                  "description": "Markdown body.",
+                  "description": "Body.",
                   "type": "string"
                 },
                 "create_if_missing": {
@@ -1288,11 +1288,11 @@
                   "type": "boolean"
                 },
                 "heading": {
-                  "description": "Heading text.",
+                  "description": "Heading.",
                   "type": "string"
                 },
                 "mode": {
-                  "description": "Edit mode.",
+                  "description": "Mode.",
                   "enum": [
                     "replace",
                     "append",
@@ -1301,7 +1301,7 @@
                   "type": "string"
                 },
                 "occurrence": {
-                  "description": "1-based index.",
+                  "description": "1-based.",
                   "type": "integer"
                 }
               },
@@ -1313,7 +1313,7 @@
               "type": "object"
             },
             "slug": {
-              "description": "Page slug.",
+              "description": "Slug.",
               "type": "string"
             },
             "source_id": {
@@ -1341,8 +1341,7 @@
             }
           },
           "required": [
-            "slug",
-            "expected_revision"
+            "slug"
           ],
           "type": "object"
         },
