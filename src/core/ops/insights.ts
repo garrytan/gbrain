@@ -19,7 +19,7 @@ import { opError } from './contract.ts';
 import { withoutHiddenSourceBullets } from './timeline-quote.ts';
 import { withoutHiddenCitationHits } from '../search/evidence.ts';
 import type { SearchResult } from '../types.ts';
-import { invalidParam, paramUse } from './op-fix.ts';
+import { invalidParam, opTransport, paramUse } from './op-fix.ts';
 import { federatedSearchScope, sourceScopeOpts, readPolicyOpts } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { currentReadMode } from '../access/scope-read.ts';
@@ -95,13 +95,13 @@ const volunteer_context: Operation = {
       throw opError(
         'invalid_params',
         `window is required unless ${paramUse(ctx, 'stats')}`,
-        `${ctx.remote === false ? 'Pipe the recent turns on stdin' : 'Pass `window` with the recent turns as a string'}, or pass ${paramUse(ctx, 'stats')} for the volunteered-vs-used summary.`,
+        `${opTransport(ctx) === 'cli' ? 'Pipe the recent turns on stdin' : 'Pass `window` with the recent turns as a string'}, or pass ${paramUse(ctx, 'stats')} for the volunteered-vs-used summary.`,
       );
     }
     const turns = parseWindow(p.window);
     const { loadConfig: loadCfgForArms } = await import('../config.ts');
     const { lexicalArmsEnabled } = await import('../context/reflex.ts');
-    const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
+    const { resolveExcludePrivatePages, appliesHiddenCitationPolicy } = await import('../search/private-visibility.ts');
     const withheldKeys = new Set<string>();
     const pages = await volunteerContext(ctx.engine, turns, {
       sourceIds,
@@ -112,7 +112,7 @@ const volunteer_context: Operation = {
       // surname) — file-plane gate, threaded per ResolvePointersOpts.
       lexicalArms: lexicalArmsEnabled(loadCfgForArms()),
       // N8-1: the same private-page gate remote search applies.
-      excludePrivate: asScope || await resolveExcludePrivatePages(ctx.engine, ctx.remote),
+      excludePrivate: asScope || await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx)),
       // #5575: token floor + min_trust + activation control (CEO-20, DX-10).
       eligibility: await proactiveEligibility(ctx, 'volunteer', { minTrust: p.min_trust }),
       onWithheld: keys => { for (const k of keys) withheldKeys.add(k); },
@@ -356,15 +356,15 @@ const find_trajectory: Operation = {
     const until  = typeof p.until  === 'string' ? p.until  : undefined;
     const limit  = typeof p.limit  === 'number' ? p.limit  : undefined;
     const scope = sourceScopeOpts(ctx);
-    const { resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
+    const { resolveExcludePrivatePages, worldOnlyFacts, appliesHiddenCitationPolicy } = await import('../search/private-visibility.ts');
 
     // D-CDX-1: the engine filters visibility in SQL. GST-2951: world-only for every remote caller but the brain owner,
     // as recall and think's trajectory (worldOnlyFacts); page rules still apply through excludePrivate.
     const points = await ctx.engine.findTrajectory({
       entitySlug: p.entity_slug,
       ...scope,
-      remote: worldOnlyFacts(ctx.remote),
-      excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
+      remote: worldOnlyFacts(appliesHiddenCitationPolicy(ctx)),
+      excludePrivate: await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx)),
       metric,
       kind,
       since,

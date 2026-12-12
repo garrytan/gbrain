@@ -9,7 +9,7 @@
  *
  * Remote posture (approved D4-A): open_loops is NOT localOnly — hosted
  * gbrain.io serves it over HTTP to its authenticated owner. Fail-closed
- * evidence redaction instead: `ctx.remote !== false` gets counts +
+ * evidence redaction instead: any member-policy caller (a remote key or a --as preview) gets counts +
  * counterparty + summary + due; verbatim quotes, Gmail deep links, and the
  * injectable text block are trusted-local only.
  *
@@ -22,7 +22,7 @@
 import { opError, type Operation, type OperationContext, type OperationError } from './contract.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { hostFix, invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
-import { resolveRequestedScope, sourceScopeOpts } from './context.ts';
+import { previewSourceIds, resolveRequestedScope, sourceScopeOpts } from './context.ts';
 import { validateSourceId } from '../utils.ts';
 import { isGmailHoldKey } from '../google/types.ts';
 import { closedLoopWithActiveFact, retireLoopFact } from '../persistence/loop-fact-retirement.ts';
@@ -203,7 +203,7 @@ async function deepLinksFor(
       // source-scoped so the composite (source_id, slug) unique index serves
       // the lookup — a slug-only predicate would sequential-scan pages.
       const sourceIds = [...new Set(loops.map((l) => l.source_id))];
-      const rows = await ctx.engine.readTextMentionPages(sourceIds, slugs, { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote) });
+      const rows = await ctx.engine.readTextMentionPages(sourceIds, slugs, { excludePrivate: await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx)) });
       for (const r of rows) {
         // `frontmatter->>'account'` read any scalar as text.
         const raw = r.frontmatter?.account;
@@ -649,7 +649,7 @@ function requestedLoopId(ctx: OperationContext, raw: unknown): number | undefine
 
 /** The sources a caller's grant names: its key's list, or under a local `--as` preview the sources the member's floor spans. */
 function grantedSourceList(ctx: OperationContext): readonly string[] | undefined {
-  return ctx.auth?.allowedSources ?? (ctx.remote === false ? ctx.localFederatedSourceIds : undefined);
+  return ctx.auth?.allowedSources ?? (previewSourceIds(ctx) ?? undefined);
 }
 
 function grantedSources(ctx: OperationContext): string[] {

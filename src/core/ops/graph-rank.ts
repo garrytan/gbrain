@@ -195,7 +195,7 @@ const rank_entities: Operation = {
       ? { status: 'explicit' as const, filter: { types: params.types, per_source: [] } }
       : await resolveEntityTypes(ctx.engine, sourceIds ?? null);
     const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
-    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx));
     const statement = {
       direction: params.direction,
       types: resolution.filter,
