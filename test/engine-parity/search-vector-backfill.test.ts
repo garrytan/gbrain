@@ -17,13 +17,12 @@
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
-import { parityArms, type EngineMethod } from './harness.ts';
+import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 
 const { parityTest } = parityArms(testBackends());
 
-const BASE: EngineMethod[] = ['putPage', 'getPage', 'backfillSearchVectors', 'getConfig'];
 const SLUGS = ['notes/a', 'notes/b', 'notes/c', 'notes/d', 'notes/e'];
 
 function page(title: string): PageInput {
@@ -49,7 +48,7 @@ async function pass(engine: BrainEngine, target: 'pages' | 'chunks', checkpoint:
 
 describe('backfillSearchVectors', () => {
   parityTest('pages: a pass returns the rows it covered, ticks the same number and leaves the checkpoint past the highest id',
-    { methods: [...BASE, 'softDeletePage'] },
+    { methods: ['putPage', 'getPage', 'backfillSearchVectors', 'getConfig', 'softDeletePage'] },
     async (engine) => {
       const ids = await seed(engine, SLUGS);
       await engine.softDeletePage('notes/e');
@@ -59,7 +58,7 @@ describe('backfillSearchVectors', () => {
     },
   );
 
-  parityTest('pages: a saved cursor makes the pass start after it', { methods: [...BASE, 'setConfig'] }, async (engine) => {
+  parityTest('pages: a saved cursor makes the pass start after it', { methods: ['putPage', 'getPage', 'backfillSearchVectors', 'getConfig', 'setConfig'] }, async (engine) => {
     const ids = await seed(engine, SLUGS);
     const r = await pass(engine, 'pages', 'parity-resume', { saved: ids[1]! });
     expect(r.cursor).toBeGreaterThanOrEqual(ids[ids.length - 1]!);
@@ -67,7 +66,7 @@ describe('backfillSearchVectors', () => {
     return { resumed: { rows: r.rows, ticked: r.ticked }, finished: { rows: done.rows, ticked: done.ticked }, expected: ids.length - 2 };
   });
 
-  parityTest('pages: a small range walks the table in windows and still covers every row once', { methods: [...BASE, 'setConfig'] }, async (engine) => {
+  parityTest('pages: a small range walks the table in windows and still covers every row once', { methods: ['putPage', 'getPage', 'backfillSearchVectors', 'getConfig', 'setConfig'] }, async (engine) => {
     const ids = await seed(engine, SLUGS);
     const hi = ids[ids.length - 1]!;
     const r = await pass(engine, 'pages', 'parity-range', { range: 2, saved: ids[0]! - 1 });

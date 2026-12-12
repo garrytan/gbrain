@@ -75,7 +75,7 @@ const GUARDED: Array<[EngineMethod & keyof BrainEngine, (id: number) => unknown[
 ];
 
 parityTest('r19 a --as preview reads page ids only for pages the member may read, as a remote member does',
-  { methods: GUARDED.map(([m]) => m) }, async (engine, backend) => {
+  { methods: ['readPageFeedbackWeights', 'readPageDateFieldsByIds', 'readSegmentedPageHead', 'readBriefPageVersions'] }, async (engine, backend) => {
     const f = await setup(engine, backend);
     const out: Record<string, Record<string, string>> = {};
     for (const [member, args] of GUARDED) {

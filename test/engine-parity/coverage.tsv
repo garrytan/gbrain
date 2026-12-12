@@ -158,7 +158,7 @@ disconnect	lifecycle	yes	3	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	4	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	449	no	yes	yes	serves
+transaction	lifecycle	yes	460	no	yes	yes	serves
 transactionDirect	lifecycle	yes	30	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -175,17 +175,17 @@ scanTextColumns	lifecycle	yes	18	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	426	yes	yes	yes	serves
+getPage	pages	yes	432	yes	yes	yes	serves
 readPageSnapshot	pages	yes	178	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
-lockPageKeys	pages	yes	21	no	yes	yes	serves
-putPage	pages	yes	1924	yes	yes	yes	serves
+lockPageKeys	pages	yes	24	no	yes	yes	serves
+putPage	pages	yes	1931	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
 deletePages	pages	yes	11	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	3	yes	yes	yes	serves
-softDeletePage	pages	yes	412	yes	yes	yes	serves
+softDeletePage	pages	yes	413	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	22	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	16	no	yes	yes	serves
@@ -392,7 +392,7 @@ readReferrerRecordPages	link_temporal	yes	4	no	yes	yes	serves
 readReferrerTypes	link_temporal	yes	2	no	yes	yes	serves
 countSearchVectorRows	search_vector	yes	1	no	yes	yes	serves
 replaceSearchVectorTriggerFunction	search_vector	yes	1	no	yes	yes	serves
-backfillSearchVectors	search_vector	yes	1	no	yes	yes	serves
+backfillSearchVectors	search_vector	yes	6	no	yes	yes	serves
 ensureFactsKeywordIndex	search_vector	yes	1	no	yes	yes	serves
 countPendingProjectionPages	retrieval_coverage	yes	13	no	yes	yes	serves
 countEmbeddingHeldPages	retrieval_coverage	yes	1	no	yes	yes	serves
@@ -418,8 +418,8 @@ deleteChunksForPages	chunks	yes	3	no	yes	yes	serves
 listContextualModeCandidates	chunks	yes	1	no	yes	yes	serves
 resolveFrozenHits	chunks	yes	6	no	yes	yes	serves
 upsertChunks	chunks	yes	87	yes	yes	yes	serves
-sealChunks	chunks	yes	203	no	yes	yes	serves
-getChunks	chunks	yes	96	yes	yes	yes	serves
+sealChunks	chunks	yes	204	no	yes	yes	serves
+getChunks	chunks	yes	97	yes	yes	yes	serves
 getChunkPage	chunks	yes	30	no	yes	yes	serves
 getChunkWindows	chunks	yes	40	no	yes	yes	serves
 countStaleChunks	chunks	yes	10	no	yes	yes	serves
@@ -842,8 +842,8 @@ replaceDerivedAliases	sync_aliases	yes	19	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
-getConfig	config	yes	72	no	yes	yes	serves
-setConfig	config	yes	196	no	yes	yes	serves
+getConfig	config	yes	77	no	yes	yes	serves
+setConfig	config	yes	199	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	7	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -855,8 +855,8 @@ readPersistenceBrainId	import_guards	yes	34	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	17	no	yes	yes	serves
 listLocalWriters	import_guards	yes	5	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	18	no	yes	yes	serves
-readTransactionSettings	import_guards	yes	18	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	127	no	yes	yes	serves
+readTransactionSettings	import_guards	yes	25	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	135	no	yes	yes	serves
 beginSnapshotRead	import_guards	yes	4	no	yes	yes	serves
 readCurrentWriteTrust	import_guards	yes	1	no	yes	yes	serves
 setWriteContext	import_guards	yes	4	no	yes	yes	serves
@@ -898,7 +898,7 @@ writeDrainLeaseHolder	persistence_journal	yes	2	no	yes	yes	serves
 refreshDrainLeaseHolder	persistence_journal	no	0	no	-	-	-
 releaseDrainLeaseHolder	persistence_journal	yes	2	no	yes	yes	serves
 readChronicleBackfillBatch	persistence_journal	yes	2	no	yes	yes	serves
-declarePersistence	persistence_journal	yes	46	no	yes	yes	serves
+declarePersistence	persistence_journal	yes	49	no	yes	yes	serves
 requireSynchronousCommit	persistence_journal	yes	1	no	yes	yes	serves
 readJournalLimitRows	persistence_journal	yes	2	no	yes	yes	serves
 readHeldPageRows	persistence_journal	yes	3	no	yes	yes	serves
@@ -1498,7 +1498,7 @@ listExportWithdrawals	cli_reads_export	yes	4	no	yes	yes	serves
 listPurgeTombstones	cli_reads_export	yes	1	no	yes	yes	serves
 readExportPageRows	cli_reads_export	yes	4	no	yes	yes	serves
 normalizeFenceLines	cli_reads_export	yes	7	no	yes	yes	serves
-readSegmentedPageHead	cli_reads_export	yes	16	no	yes	yes	serves
+readSegmentedPageHead	cli_reads_export	yes	17	no	yes	yes	serves
 readBodyManifestRows	cli_reads_export	yes	5	no	yes	yes	serves
 readBodyManifestMeta	cli_reads_export	yes	2	no	yes	yes	serves
 readBodyManifestOutline	cli_reads_export	yes	1	no	yes	yes	serves
@@ -1510,7 +1510,7 @@ setLocalStatementTimeout	cli_reads_export	yes	1	no	yes	yes	serves
 scanExactBatch	cli_reads_ops	yes	6	no	yes	yes	serves
 probePageTypes	cli_reads_ops	yes	3	no	yes	yes	serves
 readLongPageSizes	cli_reads_ops	yes	3	no	yes	yes	serves
-nextLivePageAfter	cli_reads_ops	yes	2	no	yes	yes	serves
+nextLivePageAfter	cli_reads_ops	yes	3	no	yes	yes	serves
 listExactIdentityCandidates	cli_reads_ops	yes	10	no	yes	yes	serves
 rankEntities	cli_reads_ops	yes	4	no	yes	yes	serves
 readRankCoverage	cli_reads_ops	yes	1	no	yes	yes	serves
@@ -2269,7 +2269,7 @@ readVolunteerUsage	write_misc	yes	3	no	yes	yes	serves
 deleteVolunteerEventsOlderThan	write_misc	yes	1	no	yes	yes	serves
 insertRetrievalEvents	write_misc	yes	6	no	yes	yes	serves
 readRetrievalEvent	write_misc	yes	3	no	yes	yes	serves
-readPageFeedbackWeights	write_misc	yes	1	no	yes	yes	serves
+readPageFeedbackWeights	write_misc	yes	2	no	yes	yes	serves
 applyRetrievalRatings	write_misc	yes	5	no	yes	yes	serves
 readGitGapSourceRow	write_misc	no	0	no	-	-	-
 countGitGapLivePages	write_misc	yes	1	no	yes	yes	serves
@@ -2425,7 +2425,7 @@ readStoredBodyBytes	large_page	yes	1	no	yes	yes	serves
 readPageBodySizes	large_page	yes	1	no	yes	yes	serves
 readAdmittedPageRefs	relational_reads	yes	4	no	yes	yes	serves
 readAdmittedPageDateFields	relational_reads	yes	3	no	yes	yes	serves
-readPageDateFieldsByIds	relational_reads	yes	2	no	yes	yes	serves
+readPageDateFieldsByIds	relational_reads	yes	3	no	yes	yes	serves
 readPageSynopses	relational_reads	yes	4	no	yes	yes	serves
 readSeedTitleSlugs	relational_reads	yes	5	no	yes	yes	serves
 listFenceFactRows	trust_fence	yes	5	no	yes	yes	serves
@@ -2579,7 +2579,7 @@ readBriefEmailAliasPages	brief_reads	yes	1	no	yes	yes	serves
 readBriefWorldFacts	brief_reads	yes	6	no	yes	yes	serves
 readBriefEditPage	brief_reads	yes	6	no	yes	yes	serves
 readBriefTimelineEntry	brief_reads	yes	2	no	yes	yes	serves
-readBriefPageVersions	brief_reads	yes	6	no	yes	yes	serves
+readBriefPageVersions	brief_reads	yes	7	no	yes	yes	serves
 readReflexLiveKeys	reflex_reads	yes	4	no	yes	yes	serves
 readReflexPages	reflex_reads	yes	6	no	yes	yes	serves
 readBriefEntityPages	reflex_reads	yes	4	no	yes	yes	serves
