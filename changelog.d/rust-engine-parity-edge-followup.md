@@ -1,0 +1,10 @@
+**A Rust brain now stores odd text and numbers, and words its empty-overwrite refusal, the way PGLite and Postgres do; the fan-out edge list is now chosen the same way on every engine.**
+
+### Fixed
+- A Rust brain keeps a lone half of an emoji in a page and hashes it like PGLite and Postgres, and stores NaN and -0 in page properties the way they do (as null and 0) instead of refusing NaN.
+- The refusal for writing an empty body over a page with content now counts the stored size in the same unit and uses the same dash as PGLite and Postgres.
+- When two or more link walks reach the same page by the same pages in the same order (links of different types between the same two pages, or links in both directions), the relational fan-out now returns the smallest edge list on every engine; before, PGLite and Postgres returned whichever the database produced first.
+- More parity tests: the same refusals with their error class and code, whole-row fan-out ties and ordering, large-body byte checks, and meeting-page cases with padded types.
+
+<!-- behavior-change: rust_empty_overwrite_message_edge_followup -->
+<!-- behavior-change: fanout_edge_tiebreak_edge_followup -->
