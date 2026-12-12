@@ -1,0 +1,10 @@
+file	resolution
+internal/docs/designs/rust-engine/status.md	--theirs, then bun run regen:all --goldens
+plugins/gbrain-context-engine/index.js	--theirs, then bun run build:openclaw-plugin
+src/shadow/adapter-digests.generated.ts	--theirs, then regen:all --goldens
+test/engine-parity/coverage.tsv	--theirs, then bun test/engine-parity/coverage.ts --write (1486/1687)
+test/fixtures/goldens/sql-text/_classification.json	--theirs, then regen:all --goldens (test/engine-sql-sql-text.test.ts golden)
+scripts/engine-raw-sql-baseline.tsv	1 hunk (HEAD: eval-whoknows 1 + export 1; part 8: export 2); set from check-engine-raw-sql-ratchet --print on the merged tree: export.ts execute_raw 1, no eval-whoknows row; notes kept; ratchet exits 0
+src/core/rust-engine/store-members/index.ts	union: calibrationProfiles (part 9) + embedStaleWork, embeddingInstall, evalHarnessReads (part 8); 164 spreads = union of both sides, none dropped
+test/part5-rule409-surface-absence.test.ts	union: PART8_82_CARRIED_ALLOWED + PART9_CARRIED_ALLOWED in the expect set
+docs/designs/RUST_STORE_CRATE_BOUNDARIES.md	no conflict; docrows-all on merged --edges changed 0 rows; equals both parents; 683 rows, 59 empty items cells
