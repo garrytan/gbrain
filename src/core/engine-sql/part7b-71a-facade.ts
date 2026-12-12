@@ -11,11 +11,12 @@ export class Part7b71aSqlMembers {
   declare private readonly engineSql: SqlExecutor;
   /** Postgres only: engineSql whose statement a read-only session default refused (25006) runs once more in BEGIN READ WRITE, as executeRaw's did (#7183). */
   declare private readonly autocommitSql?: SqlExecutor;
+  /** Postgres only (postgres-engine.ts): the claim-clock-bounded read; PGLite has none. */
+  declare private readonly preparationRead?: <U>(run: (exec: SqlExecutor) => Promise<U>) => Promise<U>;
   protected get _part7bSql() { return refuseAborted(this.autocommitSql ?? this.engineSql); }
   /** A preparer's read: on Postgres it ends at the claim clock's deadline as master's raw statement did (TYPED_PREPARATION_READS); PGLite has no other session to wait on. */
   protected _part7bPrepared<T>(fn: (exec: SqlExecutor) => Promise<T>): Promise<T> {
-    const engine = this as unknown as { preparationRead?: (run: (exec: SqlExecutor) => Promise<T>) => Promise<T> };
-    return engine.preparationRead ? engine.preparationRead(fn) : fn(this._part7bSql);
+    return this.preparationRead ? this.preparationRead(fn) : fn(this._part7bSql);
   }
   protected _part7bRun<T>(fn: (exec: SqlExecutor) => Promise<T>): Promise<T> { return fn(this._part7bSql); }
   countActiveConversationFacts(sourceId: string, slug: string) { return this._part7bRun(exec => sql.countActiveConversationFacts(exec, sourceId, slug)); }

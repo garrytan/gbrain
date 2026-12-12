@@ -17,6 +17,7 @@ import type { TrustTier, WriteTrust } from '../../src/core/trust/tier.ts';
 import { publishFenceGeneration, fenceOwnerKey, fenceReadOf, FACT_FENCE_KIND, TAKE_FENCE_KIND, fenceRowKey, factRowIdentity, takeRowIdentity, type FenceGenerationRequest } from '../../src/core/generations/fence.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../../src/core/facts-fence.ts';
 import master from '../fixtures/part7b-72-master-sql.json';
+import { REFUSAL_MARK, settleRejection } from '../helpers/parity-rejections.ts';
 import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
@@ -31,7 +32,6 @@ const MEMBER_SET: ReadonlySet<string> = new Set(MEMBERS);
 const onlyMember = process.env.P7B72A_ONLY_MEMBER as typeof MEMBERS[number] | undefined;
 const reached = new Set<string>();
 
-const REFUSAL_MARK = 'typed refusal is a parity failure';
 const refusal = (member: string, error: unknown): unknown =>
   (error as { code?: unknown } | null)?.code === 'engine_capability_missing' ? new Error(`${member}: ${REFUSAL_MARK} (${(error as Error).message})`) : error;
 
@@ -88,13 +88,8 @@ const namer = (names: Record<string, number | undefined>) => {
   const byId = new Map(Object.entries(names).filter(([, id]) => id !== undefined).map(([name, id]) => [Number(id), name]));
   return (id: unknown): string | null => (id == null ? null : byId.get(Number(id)) ?? `unknown:${String(id)}`);
 };
-/** Runs one call; a plain rejection answers `rejected`, a typed refusal (the Rust arm cannot answer) still fails the case. */
-async function settle<T>(run: () => Promise<T>): Promise<{ value: T } | { rejected: true }> {
-  try { return { value: await run() }; } catch (error) {
-    if (String((error as Error)?.message).includes(REFUSAL_MARK)) throw error;
-    return { rejected: true };
-  }
-}
+/** Runs one call; an ordinary rejection answers `{ rejected, code }` (its SQLSTATE, null for a plain error), while a panic-derived `internal_error`, a typed refusal or a JavaScript runtime error fails the case. */
+const settle = settleRejection;
 /** A timestamp text from any engine (`2026-03-01 00:00:00+00`, ISO) as one ISO instant. */
 const instant = (text: string | null): string | null => {
   if (text === null) return null;
@@ -378,6 +373,22 @@ parityTest('readFenceHoldFiles names the live pages among the slugs of the sourc
   return out;
 }));
 
+parityTest('readFenceHoldFiles reads a path of only spaces as no file and any other whitespace as a file, as the SQL btrim (U+0020 only) does', { methods: ['readFenceHoldFiles'] }, tracked(async (e, b) => {
+  const paths: Record<string, string> = {
+    spaces: '   ', empty: '', tab: '\t', tabs: ' \t ', nbsp: '\u00a0', bom: '\ufeff', nel: '\u0085', ideographic: '\u3000', padded: ' h/x.md ',
+  };
+  const slugs: string[] = [];
+  for (const [name, sourcePath] of Object.entries(paths)) {
+    const slug = `ws/${name}`;
+    slugs.push(slug);
+    await e.putPage(slug, note(name));
+    await setPageOrigin(e, b, slug, { sourceId: SRC, sourcePath });
+  }
+  const rows = (await e.readFenceHoldFiles([SRC], slugs)).map(r => `${r.slug.slice(3)}:${r.database_only}`).sort();
+  expect(rows).toEqual(['bom:false', 'empty:true', 'ideographic:false', 'nbsp:false', 'nel:false', 'padded:false', 'spaces:true', 'tab:false', 'tabs:false']);
+  return rows;
+}));
+
 parityTest('countSegmentedFencePages counts live segmented pages with no walked file: no path, or a source whose checkout was not walked', { methods: ['countSegmentedFencePages'] }, tracked(async (e, b) => {
   await createSource(e, b, 'other');
   await createSource(e, b, 'third');
@@ -583,10 +594,11 @@ parityTest('readRowTrustTier reads the stored tier of a fact, a take or a page b
 
 parityTest('readRowTrustTier refuses a table that is not facts, takes or pages, on every engine', { methods: ['readRowTrustTier'] }, tracked(async (e) => {
   const factId = await fact(e, 'a fact', {}, SRC, 'operator_curated');
+  // Every engine throws the same plain error (no code) for a table outside the list, before it reads anything.
   const refused = await settle(() => e.readRowTrustTier('timeline_entries' as never, factId));
   const injected = await settle(() => e.readRowTrustTier('facts; select 1' as never, factId));
   const fine = await e.readRowTrustTier('facts', factId);
-  expect({ refused, injected, fine }).toEqual({ refused: { rejected: true }, injected: { rejected: true }, fine: { trust_tier: 'operator_curated' } });
+  expect({ refused, injected, fine }).toEqual({ refused: { rejected: true, code: null }, injected: { rejected: true, code: null }, fine: { trust_tier: 'operator_curated' } });
   return { refused, injected, fine };
 }));
 
@@ -607,6 +619,7 @@ parityTest('an id that is not a whole number is refused by every engine the same
     takeTier: await settle(() => e.readTakeRowTierByClaim(pageId + 0.5, 1, 'whole take')), takeTierRow: await settle(() => e.readTakeRowTierByClaim(pageId, 1.5, 'whole take')),
     liveTier: await settle(() => e.readLiveFactRowTier(SRC, 'w/page', 1.5, 'whole row')), rowTier: await settle(() => e.readRowTrustTier('facts', id + 0.5)),
   };
+  expect(Object.values(refused).map(r => (r as { code?: unknown }).code)).toEqual(Array(10).fill('22P02')); // the bigint cast, on every arm
   const whole = { factTier: await e.readFactTrustTier(id), entity: await e.readFactEntitySlugById(id), hasTake: await e.hasTakeClaim(pageId, 'whole take'), liveTier: (await e.readLiveFactRowTier(SRC, 'w/page', 1, 'whole row'))?.trust_tier ?? null };
   expect(whole).toEqual({ factTier: 'operator_curated', entity: 'people/x', hasTake: true, liveTier: 'operator_curated' });
   return { refused, whole };
@@ -697,7 +710,7 @@ parityTest('readPageKind answers the stored page kind of a page by id (the unfen
   const unknown = await e.readPageKind(pageId + 1000);
   expect(unknown).toBeNull();
   const refused = await settle(() => e.readPageKind(pageId + 0.5));
-  expect(refused).toEqual({ rejected: true });
+  expect(refused).toEqual({ rejected: true, code: '22P02' }); // the bigint cast's invalid_text_representation, on every arm
   return { kind, unknown, refused };
 }));
 

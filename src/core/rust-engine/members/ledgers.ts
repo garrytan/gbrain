@@ -58,6 +58,7 @@ export const LEDGER_MEMBERS = {
 
   readLivePageIdBySlug: 'pages',
   findTakeId: 'takes',
+  findLiveTakeId: 'takes',
   // Decide family, group B: calibration profiles (the eval_capture capability serves the decide family's Z-tag records).
   getLatestCalibrationProfile: 'eval_capture',
   insertCalibrationProfile: 'pages', // held: no Rust store member yet; served later as 'eval_capture'

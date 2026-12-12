@@ -24,6 +24,8 @@ import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { WRITE_ATTRIBUTION_CONTENT_COLUMNS } from '../src/core/persistence/attribution-schema.ts';
+import { attributionPhase, attributionProvenSql, type AttributionTable } from '../src/core/engine-sql/part7b-7375-s.ts';
+import { attributionFillSql } from '../src/core/engine-sql/part7b-7375-r.ts';
 import { attributionBackfillRepair } from '../src/core/repair/attribution-backfill.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
 import { buildAttributionHistory } from './helpers/attribution-history-fixture.ts';
@@ -78,17 +80,33 @@ const journalRescans = (plan: PlanNode) => planNodes(plan).filter(node => node['
  * cannot interrupt a running statement.
  */
 function explaining(engine: BrainEngine, plans: PlanNode[]): BrainEngine {
+  const explain = async (target: BrainEngine, sql: string, params?: unknown[]) => {
+    const [row] = await target.executeRaw<Record<string, unknown>>(`EXPLAIN (FORMAT JSON) ${sql}`, params);
+    const doc = Object.values(row)[0];
+    const plan = (typeof doc === 'string' ? JSON.parse(doc) : doc as Array<{ Plan: PlanNode }>)[0].Plan;
+    plans.push(plan);
+    if (journalRescans(plan).length) throw new Error(`planned a nested loop over the journal: ${sql.replace(/\s+/g, ' ').slice(0, 160)}`);
+  };
   return new Proxy(engine, {
     get(target, prop) {
       if (prop === 'executeRaw') return async (sql: string, params?: unknown[]) => {
-        if (sql.includes('persistence_requests r')) {
-          const [row] = await target.executeRaw<Record<string, unknown>>(`EXPLAIN (FORMAT JSON) ${sql}`, params);
-          const doc = Object.values(row)[0];
-          const plan = (typeof doc === 'string' ? JSON.parse(doc) : doc as Array<{ Plan: PlanNode }>)[0].Plan;
-          plans.push(plan);
-          if (journalRescans(plan).length) throw new Error(`planned a nested loop over the journal: ${sql.replace(/\s+/g, ' ').slice(0, 160)}`);
-        }
+        if (sql.includes('persistence_requests r')) await explain(target, sql, params);
         return target.executeRaw(sql, params);
+      };
+      // The preview's proofs run inside the typed member, on this engine's own connection and transaction: explain the
+      // statement the member runs (its SQL is the helper's) before the member runs it.
+      if (prop === 'listProvenAttributionTargets') return async (table: Parameters<BrainEngine['listProvenAttributionTargets']>[0], sourceIds: string[]) => {
+        await explain(target, `${attributionProvenSql(attributionPhase(table), false)} ORDER BY target_id`, [[...sourceIds]]);
+        return target.listProvenAttributionTargets(table, sourceIds);
+      };
+      // The batch's proof and its fill likewise run inside typed members.
+      if (prop === 'listProvenAttributionBatch') return async (table: AttributionTable, sourceIds: string[], first: number, last: number) => {
+        await explain(target, attributionProvenSql(attributionPhase(table), true), [[...sourceIds], first, last]);
+        return target.listProvenAttributionBatch(table, sourceIds, first, last);
+      };
+      if (prop === 'fillProvenAttribution') return async (table: AttributionTable, sourceIds: string[], first: number, last: number) => {
+        await explain(target, attributionFillSql(attributionPhase(table)), [[...sourceIds], first, last]);
+        return target.fillProvenAttribution(table, sourceIds, first, last);
       };
       if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>) => target.transaction(tx => fn(explaining(tx, plans)));
       const value = Reflect.get(target, prop);
@@ -231,6 +249,7 @@ function failingProofs(engine: BrainEngine): BrainEngine {
         if (sql.includes('persistence_requests r')) throw new Error('proof failed');
         return target.executeRaw(sql, params);
       };
+      if (prop === 'listProvenAttributionTargets' || prop === 'listProvenAttributionBatch' || prop === 'fillProvenAttribution') return async () => { throw new Error('proof failed'); };
       if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>) => target.transaction(tx => fn(failingProofs(tx)));
       const value = Reflect.get(target, prop);
       return typeof value === 'function' ? value.bind(target) : value;

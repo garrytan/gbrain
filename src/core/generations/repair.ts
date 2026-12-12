@@ -39,7 +39,6 @@ import { RELEASABLE_HELD_REASONS, type GenerationAdapter, type GenerationKey, ty
 import { listOrphanCandidates, listPendingMembers, planManagedGeneration, requestUuid } from './managed.ts';
 import { admitInPlaceGeneration } from './managed-retire.ts';
 import { SYNTHESIS_CLEANUP_RETIRED_BY } from './adapters/synthesis.ts';
-import { deleteOrphanedFenceHoldRow, lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { fenceSlugOf } from './fence.ts';
 import { applyFenceRestore, planFenceRestore } from './fence-restore.ts';
 import { activateGeneration, assertItemsLive, generationKeyLock, itemSetHash, lockGeneration, publishGeneration, readLiveGeneration, type LedgerItem } from './publish.ts';
@@ -227,7 +226,7 @@ function describeEntry(entry: Entry): string {
 }
 
 async function hashParts(engine: BrainEngine, scope: RepairScope, selection: GenerationsSelection, entries: Entry[]) {
-  const sources = await engine.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
+  const sources = await engine.listSourceIncarnations(scope.source_ids);
   return { kind: 'generations-v1', brain_id: scope.brain_id, sources, selection, entries };
 }
 
@@ -344,9 +343,8 @@ async function dropOrphanedFenceHold(engine: BrainEngine, adapter: GenerationAda
     return { applied: false, outcome: 'changed_since_preview', reason: `${approved.slug}: orphaned hold metadata missing from preview` };
   }
   const dropped = await engine.transaction(async tx => {
-    const raw = tx.executeRaw.bind(tx);
-    await lockGenerationKey(raw, generationKeyLock(key));
-    return deleteOrphanedFenceHoldRow(raw, {
+    await tx.lockGenerationKey(generationKeyLock(key));
+    return tx.deleteOrphanedFenceHoldRow({
       id: approved.generation_id!,
       sourceId: approved.source_id,
       kind: adapter.kind,

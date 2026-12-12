@@ -75,8 +75,10 @@ const PART8_84_CARRIED_ALLOWED = [
 ];
 // Part 7b carries four part-5 reads (forecast predictions, the prediction ledger events, the latest
 // take grades and the dream deferral receipt), each served on all three engines and checked by
-// test/engine-parity/part7b-76.test.ts.
+// test/engine-parity/part7b-76.test.ts, and the source incarnations read, checked by
+// test/engine-parity/part7b-7375-s.test.ts.
 const PART7B_CARRIED_ALLOWED = [
+  'listSourceIncarnations',
   'readDreamDeferralReceipt',
   'readForecastPredictions',
   'readLatestTakeGrades',

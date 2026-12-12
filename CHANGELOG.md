@@ -10,6 +10,39 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.839.0] - 2026-12-12
+
+**Added opt-in `refuse_lowering` page-write protection and generalized preview-first `accept-fences` for owner-reviewed pages.**
+
+**Select GPT-6.3 Astra for OpenAI cross-modal judge substitutions and register its canonical pricing.**
+
+**Apply existing page redaction, quarantine omission, and room access marking to optional timeline entries returned by page reads.**
+
+**Keep nightly race-hunt shards inside the 65-minute timeout on slow CI runners.**
+
+**Rust engine reviewers get one question and a checklist of traps; the Rust engine plan adds speed and fuzz notes.**
+
+### Added
+- Added opt-in `refuse_lowering` across `put_page`, `edit_page`, `append_page`, and `put_pages` (checked inside the write transaction under the page lock) so curator writes refuse with `trust_lowering_refused` instead of lowering `user_confirmed` or `operator_curated` pages (#10859).
+- Generalized preview-first `gbrain transcripts accept-fences` with `--include-reviewed`, `--type`, and `--slug` so owners can clear reviewed legacy conversation pages and email or non-transcript pages (such as Gmail pages with `email-participant` links) strictly bound to `(page_id, fingerprint, content_hash)` and `--expect <plan_hash>` (#11314, #10792).
+
+<!-- behavior-change: trust_ergonomics_refuse_lowering_10859 -->
+
+### Changed
+- Use `openai:gpt-6.3-astra` (`CROSS_MODAL_OPENAI_FRONTIER_MODEL`) instead of `openai:gpt-6.2-sol` when cross-modal evaluation substitutes OpenAI for an unkeyed default judge slot, falling back to the discovered OpenAI deep tier when account model discovery confirms Astra is absent and prioritizing frontier substitutes over implicit `tier_default` chat models while keeping `DEFAULT_SLOTS`, explicit pins, configured chat fallbacks, and regular OpenAI tier defaults unchanged.
+- Add `gpt-6.3-astra` to the OpenAI recipe chat model list and record canonical pricing ($8/$40/$0.40 per 1M tokens up to 272K input tokens and $16/$60/$0.80 above 272K) in `CANONICAL_PRICING`, bumping `CANONICAL_PRICING_VERSION` to `2026-12-11.v1`, enforcing `long_prompt` pricing in `BudgetMeter`, and failing closed as unknown in local usage-ledger pricing when measured cache writes arrive for a model without a canonical cache-write rate.
+
+- Add a review checklist for Rust engine changes with the one question every reviewer answers, a table of JavaScript and Postgres behaviors where the Rust code usually differs from the code it replaces, and a list of where the shared helpers live.
+- Add three speed-work notes to the Rust engine plan, and a rule that every fuzz crash input is kept as a regression case in the same change as its fix, reduced to a made-up input, never real brain data.
+
+### Fixed
+- Run retrieval output redaction across optional timeline entries returned by `get_page` so secret redaction matches `get_timeline` for both local and remote reads.
+- Omit optional timeline entries before querying or projecting when a page is quarantined for the caller.
+- Mark optional timeline entries in room access checks alongside the page body so room handling matches standalone timeline reads.
+
+- Lowered the nightly race-hunt shard budget from 55 minutes to 36 minutes and raised the three-iteration floor ceiling from 36 to 56 shards in `scripts/stress/gate.ts`, keeping slow Ubicloud runners inside the unchanged 65-minute job timeout while preserving 12-runner concurrency, single-worker isolation, grouped three-iteration skip detection, and the 1,980 shard-minute floor plus one isolated addon shard.
+- Updated race-hunt documentation in `scripts/stress/README.md` and `docs/architecture/key-files/tooling-and-tests.md`, and added targeted regression coverage in `test/scripts/stress-gate.test.ts` for warm slow-runner headroom, evicted-stress-cache fallback, isolated-addon partial-cache coverage, and loud over-budget failure when all weight caches are empty.
+
 ## [0.60.838.0] - 2026-12-12
 
 **Safe local-only checkout identity rebind on rebuilt containers and worktrees (`gbrain sync --rebind-checkout` and automatic rebind for read-only code sources).**

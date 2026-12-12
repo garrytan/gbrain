@@ -63,6 +63,11 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // part7b-72
   part7b_72: ['countRelinkCandidates', 'countSegmentedFencePages', 'countSegmentedVersionsOfPage', 'countUnfencedFactGroups', 'hasActiveFactText', 'hasBodylessPageVersion', 'hasTakeClaim', 'listCaptureDuplicateCandidates', 'listFactsFromQuotedPages', 'listFenceFactRowNums', 'listFenceRowClaims', 'listFenceVersionBodies', 'listHeldFenceFactRows', 'listHeldHomeRows', 'listInlineVersionTexts', 'listLiveEntityPages', 'listLivePersonTitles', 'listOrphanedFenceHoldRows', 'listOrphanedFenceRows', 'listPageAliasNames', 'listPageStates', 'listRecordedFenceItemKeys', 'listRelinkCandidateRows', 'listRetiredFenceItems', 'listTakeRowNums', 'listUnfencedFactRows', 'readFactCacheWatermark', 'readFactEntitySlugById', 'readFactTrustTier', 'readFenceHoldFiles', 'readFenceOriginGone', 'readLiveFactRowTier', 'readPageKind', 'readPageVersion', 'readProposalTargetRevision', 'readReviewAcceptedMark', 'readRowTrustTier', 'readSupersessionReplacement', 'readTakeRowTierByClaim', 'readTrustGeneration', 'readWithdrawalAnchor'],
   // part7b-7375
+  part7b_7375_repair: ['readRepairCursor', 'writeRepairCursor', 'deleteRepairCursor', 'readJournalCounterTotals', 'listRequestStates', 'listFactExtractionRequests', 'readLivePageIdText', 'readFactsAbsorbRun', 'listLostCallerWrites', 'countCompactedCallerRefusals', 'listCommittedSlugSpans', 'listCommittedDigestSpans', 'listRequestStatesByIds', 'readLivePageRevisionText', 'readWriteRequestRowByRequestId', 'listLaterRequestCounts', 'readPageUpdatedAfter', 'listSupersedingRequests', 'listAdmittedRequestIds', 'readPlannerNestLoop', 'disablePlannerNestLoop', 'restorePlannerNestLoop', 'listProvenAttributionBatch', 'fillProvenAttribution', 'readReplayedPage', 'setWriteSources', 'listFactsByFingerprint', 'listTakesByFingerprint', 'listPagesBySlugsOrIds', 'readKnownFactBeliefKey', 'hasPurgeTombstoneForRequest', 'hasCoverageBeliefEvent', 'listRestoreCoverageEvents', 'listFactPurgeTombstones', 'listTakePurgeTombstones', 'listPagePurgeTombstones', 'listAllSourceIncarnations'],
+  part7b_7375_purge: ['listWithdrawalSlugs', 'countPurgedPageFacts', 'listPurgedPageFactCandidates', 'listVersionsByChangeReason', 'readPurgeReplaySchema', 'listActivePositionedFactIds', 'listExpiredArchivedSources', 'listUnverifiedArchivedSourceIds', 'listSourceOAuthClients', 'readSourceDeleteImpact', 'listFileTombstones'],
+  part7b_7375_page_scans: ['countLiveFileBackedPages', 'listOriginTwinGroups', 'listSourceIncarnations', 'listLegacyOriginPairs', 'countSegmentedOriginPages', 'listSegmentedSourcePageSlugs', 'countUnfilledAttribution', 'listProvenAttributionTargets', 'listFailedWriteRequests', 'listAccessReaderDrift'],
+  part7b_7375_fence_scans: ['listContactRowPages', 'listSplitFactsPages', 'listAtomFenceCandidates', 'listPageTruths', 'listConnectorFencePages', 'listDateBulletPages', 'listMaterializedMarkerPages', 'listTimelineMarkupRows'],
+  part7b_7375_takes_versions: ['listAcceptedTakeRemovals', 'listTakePointers', 'listTakeSupersedeReceipts', 'listTakeSupersessionCandidates', 'readTakeRowTier', 'readArchivedVersionBody', 'readVersionContent', 'readConfigForUpdate', 'readContentReceiptBinding'],
   // part7b-74
   // part7b-74-a1
   part7b_74_a1: ['listAgentSessionTakeCandidates', 'listCapturedFactsForClassification', 'listExpiredFactIds', 'listFenceRewriteRows', 'listInactiveTakeIds', 'listOtherAttributedFactIds', 'listSessionFactTwins', 'listSessionFactsForClassification', 'listSettledSessionFacts', 'readEntityRehomeState', 'listPagelessEntityFacts', 'readRepairBrainId'],
@@ -98,6 +103,8 @@ export const FAMILIES: Record<string, readonly string[]> = {
   minion_queue_p8_84: ['countJobsByStatus', 'readEmbedBackfillBySource', 'readLastSyncJob', 'readSourceJobCounts'],
   pages_p8_84: ['detachPageOrigin', 'listLiveOriginPages', 'listLiveSlugOrigins', 'listPathTwinSlugs', 'listRepairScanPages', 'readFirstLiveSlugAtPath', 'readRenameIdentityRows'],
   persistence_journal_p8_84: ['readFirstDue'],
+  // part7b-74-d
+  part7b_74_d: ['listSegmentedPageSlugs', 'listLivePageIdsBySlugs', 'listLiveSlugSources', 'listRetainedVersionBodies', 'readPageSourcePath', 'readPageInlineBody', 'restoreUnwithdrawnFact', 'deleteOrphanedFenceHoldRow'],
   // part7b-76
   part7b_76_journal: ['readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests', 'upsertTakeHorizon', 'deleteTakeHorizon'],
   c1a_page_delivery: ['readWindowChunk', 'countPageChunks', 'readStoredSlugSpellings', 'readRetirementHop', 'probeTargetRows', 'resolveFrozenHits'],
@@ -262,7 +269,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   receipt_diagnostics_direct: ['readReceiptBudget', 'listCompactableReceipts', 'listCapacityCounters', 'listRefusalBreakerRows'],
   checkpoint_validation_direct: ['readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork'],
   generation_reads_direct: ['readLiveGenerationRow', 'readGenerationRestored', 'clearTieHeldGenerationRows', 'listHeldGenerationRows'],
-  generation_ledger_members: ['activateGenerationRows', 'heldGenerationRowsForInput', 'readHeldGenerationContext', 'liveGenerationForOperation', 'countGenerationAttempt', 'clearGenerationAttempts', 'readGenerationValve', 'bumpGenerationValve', 'scrubGenerationPageRows', 'scrubGenerationTextRows', 'recordGenerationActivation', 'markGenerationActivated', 'readGenerationActivationState', 'settleGenerationMember', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations'],
+  generation_ledger_members: ['activateGenerationRows', 'heldGenerationRowsForInput', 'listHeldGenerationInputRows', 'readHeldGenerationContext', 'liveGenerationForOperation', 'countGenerationAttempt', 'clearGenerationAttempts', 'readGenerationValve', 'bumpGenerationValve', 'scrubGenerationPageRows', 'scrubGenerationTextRows', 'recordGenerationActivation', 'markGenerationActivated', 'readGenerationActivationState', 'settleGenerationMember', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations'],
   source_creation_holds_direct: ['holdPageEmbedding', 'insertSource', 'lockSourceForUpdate', 'readPageSizeRows'],
   owner_scans_direct: ['listOverdueHeldWrites', 'listOwnerRecoveryHeads', 'listSourceLastCommits'],
   belief_suppressions_direct: ['registerPurgeRedaction', 'releasePurgeRedactionsForField', 'readBeliefRedactions'],
@@ -309,7 +316,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   page_visibility: ['readWriterSlugFence', 'readWriteVisibilityProbe'],
   write_guards: ['sealImportedPage', 'readPageOrigin', 'readPageIndexingState'],
   access_members: ['readLinkedMember'],
-  cli_reads_import: ['readRowTrustRows', 'hasCompanyBrainReceipt', 'hasGuestSource', 'readSourceIncarnation', 'readPageTrustRows', 'listGuestSourceIds', 'listSourceRecords', 'readGuestSourceRow', 'filterPagesAtRevision'],
+  cli_reads_import: ['readRowTrustRows', 'hasCompanyBrainReceipt', 'hasGuestSource', 'readSourceIncarnation', 'readPageTrustRows', 'listGuestSourceIds', 'listSourceRecords', 'readGuestSourceRow', 'filterPagesAtRevision', 'listLinkPageMetadata', 'listLinkPageMetadataForSlugs'],
   lifecycle: ['connect', 'disconnect', 'reconnect', 'initSchema', 'holdSchemaMigrationLock', 'transaction', 'transactionDirect',
     'registerBeforeDisconnect', 'withReservedConnection'],
   pages: ['readLivePageIdBySlug', 'lockSourceRow', 'readSourceRow', 'readOwnerOnlySourceConfig', 'readOwnerOnlySourcesPresent', 'getPage', 'readPageSnapshot', 'readPageSnapshotsBatch', 'lockPageKeys', 'putPage', 'findDuplicatePage', 'findDuplicatePages',
@@ -337,7 +344,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'countSegmentedTimelinePages', 'countTimelineCommentMarkupRows', 'deleteTimelineRows', 'listStoredTimelineRowsOrdered', 'listTimelineOrphanPages', 'readMaxTimelineEntryId', 'sampleEffectiveDateSources', 'sampleEffectiveDates', 'storedTimelineRowsByPageIds'],
   ontology: ['mergeOntologyFact', 'getOntology', 'discoverOntologyDimensions', 'findOntologyConflicts'],
   raw_files: ['putRawData', 'getRawData', 'upsertFile', 'getFile', 'listFilesForPage', 'listFiles'],
-  takes: ['countOffGridTakeWeights', 'listHeldFenceTakeRows', 'listTakeRowsForPage', 'readTakeRowTrust', 'findTakeId', 'addTakesBatch', 'updateTakeEmbeddings', 'listTakes', 'searchTakes', 'searchTakesVector', 'getTakeEmbeddings',
+  takes: ['countOffGridTakeWeights', 'listHeldFenceTakeRows', 'listTakeRowsForPage', 'readTakeRowTrust', 'findTakeId', 'findLiveTakeId', 'addTakesBatch', 'updateTakeEmbeddings', 'listTakes', 'searchTakes', 'searchTakesVector', 'getTakeEmbeddings',
     'countStaleTakes', 'listStaleTakes', 'updateTake', 'supersedeTake', 'resolveTake', 'getScorecard', 'getCalibrationCurve',
     'addSynthesisEvidence', 'listActiveTakesForPages', 'matchTakeRows', 'deleteTakeRows',
     // 8.6: the grade cache, a calibration wave's undo, the nudge log, the take proposal queue and the takes reads of the generation adapters

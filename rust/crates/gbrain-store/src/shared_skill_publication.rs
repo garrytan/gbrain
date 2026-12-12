@@ -300,7 +300,7 @@ fn pack_key(source: &str, inc: &str) -> Vec<u8> {
     key(PACK, &[source, inc])
 }
 
-fn revision_row(r: &RevisionRecord) -> Value {
+pub(crate) fn revision_row(r: &RevisionRecord) -> Value {
     json!({
         "source_id": r.source_id,
         "source_incarnation": r.source_incarnation,

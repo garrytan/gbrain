@@ -81,11 +81,15 @@ impl Store {
     }
 
     /// `listGitGapNewestPages(sourceId, limit)`: `{ id, updated_at }` of the `limit` live pages
-    /// updated last (ties by the higher id), `updated_at` to the second in UTC
+    /// updated last (ties within the second by the greater id text), `updated_at` to the second in UTC
     /// (`YYYY-MM-DDTHH:MM:SSZ`).
     pub fn list_git_gap_newest_pages(&self, source_id: &str, limit: i64) -> Result<Vec<Value>> {
         let mut pages = eligible_pages(&*self.read()?, source_id)?;
-        pages.sort_by(|a, b| b.updated_at_us.cmp(&a.updated_at_us).then(b.id.cmp(&a.id)));
+        // `ORDER BY updated_at DESC, id DESC` binds to the output columns: the timestamp text cut to the second,
+        // then `id::text` (digits only, so its bytes order as the SQL's text does).
+        pages.sort_by_cached_key(|p| {
+            std::cmp::Reverse((p.updated_at_us.div_euclid(1_000_000), p.id.to_string()))
+        });
         pages.truncate(usize::try_from(limit.max(0)).unwrap_or(usize::MAX));
         Ok(pages
             .iter()
@@ -213,7 +217,8 @@ impl Store {
     ) -> Result<Value> {
         let read = self.read()?;
         let facts = crate::facts::source_rows(&*read, source_id)?;
-        let pages = eligible_pages(&*read, source_id)?;
+        // The source-wide statements carry no rederive filter: a live page awaiting re-derivation still counts.
+        let pages = live_pages(&*read, source_id)?;
         let live_slugs: HashSet<&str> = pages.iter().map(|p| p.slug.as_str()).collect();
         let unfenced = facts
             .iter()

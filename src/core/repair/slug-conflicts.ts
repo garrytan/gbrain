@@ -47,7 +47,7 @@
  * at apply and again at the write (file-repair.ts). Messages carry paths,
  * slugs, codes and amounts only.
  */
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { nullUnlessCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { execFileSync } from '../spawn.ts';
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -369,8 +369,7 @@ const nextAttempt = (reason: string, resetsAt?: string): string | null => reason
 /** Records the lane's verdict on the hold, stamped with this lane's version (#6865) and whether the named page has no file. */
 async function recordState(engine: BrainEngine, cand: Pick<Candidate, 'src' | 'path' | 'hold'>, state: Omit<ContentHoldRepairState, 'at'>): Promise<void> {
   if (!cand.hold) return;
-  const [named] = state.named ? await engine.executeRaw<{ source_path: string | null }>('SELECT source_path FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1',
-    [cand.src.id, state.named]).catch(() => []) : [];
+  const named = state.named ? await engine.readPageSourcePath(cand.src.id, state.named).catch(nullUnlessCapabilityRefusal) : null;
   await recordContentHoldRepair(engine, { sourceId: cand.src.id, incarnation: cand.src.incarnation, path: cand.path, upstreamVersion: cand.hold.upstream_version,
     state: { ...state, ...(named && named.source_path == null ? { named_db_only: true as const } : {}), lane_version: CONTENT_REPAIR_LANE_VERSION, at: new Date().toISOString() } }).catch(() => false);
 }
@@ -403,7 +402,7 @@ async function candidatePaths(engine: BrainEngine, src: FenceSource, selection: 
 
 /** The hash a preview of this selection prints when it finds nothing to repair. */
 async function emptyPlanHash(engine: BrainEngine, scope: RepairScope, selection: Selection): Promise<string> {
-  const sourcesRows = await engine.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
+  const sourcesRows = await engine.listSourceIncarnations(scope.source_ids);
   return previewHash({ kind: 'slug-conflicts-v1', brain_id: scope.brain_id, sources: sourcesRows, selection, items: [] });
 }
 
@@ -509,7 +508,7 @@ export const slugConflictsRepair: RepairHandler = {
     if (opts?.apply) approved.splice(0, approved.length, ...rotate(approved, rotationKey, await rotationAfter(engine, ROTATION_OP, scope.brain_id)));
     let waiting = 0;
     for (const entry of [...approved].reverse()) { if (entry.tier === 'llm') waiting++; entry.llm_waiting = entry.tier === 'llm' ? waiting : 0; }
-    const sourcesRows = await engine.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
+    const sourcesRows = await engine.listSourceIncarnations(scope.source_ids);
     const hash = previewHash({ kind: 'slug-conflicts-v1', brain_id: scope.brain_id, sources: sourcesRows, selection, items: approved });
     if (approved.length && !opts?.apply) await saveApprovedSet<ApprovedSetItem>(engine, { command: 'slug-conflicts', hash }, approved.map(entry => ({ ...entry, selection })));
     const listing: RepairListing[] = [
@@ -543,7 +542,7 @@ export const slugConflictsRepair: RepairHandler = {
   async onItemFailures(ctx, failures) {
     for (const { item } of failures) {
       const { entry } = item as ConflictItem;
-      const [source] = await ctx.engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [entry.source_id]);
+      const [source] = await ctx.engine.listSourceIncarnations([entry.source_id]);
       if (!source) continue;
       await recordHoldAttempt(ctx.engine, { sourceId: entry.source_id, incarnation: source.incarnation, path: entry.path, code: CONTENT_REPAIR_HOLD_CODE });
     }

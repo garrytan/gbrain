@@ -79,6 +79,7 @@ test/belief-ledger-w5-time-model.test.ts
 test/belief-ledger-weekly-diff.test.ts
 test/belief-ledger-weekly-probes.test.ts
 test/belief-mention-disable-9548.test.ts
+test/bootstrap-verify-probe-facts.test.ts
 test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
@@ -233,6 +234,7 @@ test/engine-parity/doctor-sources.test.ts
 test/engine-parity/dream-config-direct.test.ts
 test/engine-parity/dream-cycle-reads.test.ts
 test/engine-parity/duplicate-import.test.ts
+test/engine-parity/edge-inputs.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
 test/engine-parity/effect-settle-direct.test.ts
 test/engine-parity/embedding-noop-settle.test.ts
@@ -367,11 +369,17 @@ test/engine-parity/part7b-71a.test.ts
 test/engine-parity/part7b-71b.test.ts
 test/engine-parity/part7b-72-a.test.ts
 test/engine-parity/part7b-72-b.test.ts
+test/engine-parity/part7b-7375-f.test.ts
+test/engine-parity/part7b-7375-p.test.ts
+test/engine-parity/part7b-7375-r.test.ts
+test/engine-parity/part7b-7375-s.test.ts
+test/engine-parity/part7b-7375-t.test.ts
 test/engine-parity/part7b-74-a1.test.ts
 test/engine-parity/part7b-74-a2.test.ts
 test/engine-parity/part7b-74-b.test.ts
 test/engine-parity/part7b-74-c1.test.ts
 test/engine-parity/part7b-74-c2.test.ts
+test/engine-parity/part7b-74-d.test.ts
 test/engine-parity/part7b-76.test.ts
 test/engine-parity/part8-83-served.test.ts
 test/engine-parity/part8-84-served.test.ts
@@ -443,6 +451,7 @@ test/engine-parity/source-delete-direct.test.ts
 test/engine-parity/source-delete-people-promotion-receipts.test.ts
 test/engine-parity/source-page-count-direct.test.ts
 test/engine-parity/source-share-direct.test.ts
+test/engine-parity/source-state-direct.test.ts
 test/engine-parity/source-suggestion.test.ts
 test/engine-parity/source-verify-reads.test.ts
 test/engine-parity/source-watermarks-direct.test.ts
@@ -586,6 +595,7 @@ test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
 test/get-chunks-paging.test.ts
+test/get-page-timeline-privacy.test.ts
 test/get-versions-alias-10586.test.ts
 test/ghost-pages-git-canonical-7967.test.ts
 test/ghost-pages-move-evidence.test.ts
@@ -891,6 +901,9 @@ test/pages-source-created-idx-7379.test.ts
 test/pages-status-7179.test.ts
 test/parallel-projection-drain-9192.test.ts
 test/part6-source-lock-invariant.test.ts
+test/part7b-7375-f-bounded-scan.test.ts
+test/part7b-7375-s-bounded-count.test.ts
+test/part7b-7375-s-sql-scans.test.ts
 test/part7b-74-a2-doctor-deadline.test.ts
 test/pathological/a-36-facts-batch-partial-refusal.test.ts
 test/pathological/a-42-atom-dot-led-slug.test.ts
@@ -1146,6 +1159,7 @@ test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/run-child-engine-scope.test.ts
 test/rust-engine-special-json-members.test.ts
+test/rust-init-db-only.serial.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts

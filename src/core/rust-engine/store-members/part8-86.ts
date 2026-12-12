@@ -35,7 +35,7 @@ export const readTakePreimages: StoreMember<[read: TakePreimageRead], Array<{ pr
   checkTakePreimageRead(read);
   if (!read.gone.length && !read.incoming.length) return [];
   return storeCall({ member: 'readTakePreimages' }, () => brain.readTakePreimages({
-    pageId: read.pageId, by: read.by, gone: [...read.gone], incoming: read.incoming.map(take => ({ ...take })),
+    pageId: read.pageId, by: read.by, gone: [...read.gone], incoming: read.incoming.map(take => ({ row_num: take.row_num, claim: take.claim, kind: take.kind, holder: take.holder })),
   }));
 };
 
@@ -51,6 +51,12 @@ export const listTakePreimages: StoreMember<[pageId: number, ids: readonly numbe
 export const findTakeId: StoreMember<[pageId: number, rowNum: number], number | null> = async (brain, pageId, rowNum) => {
   ints('findTakeId', [pageId, rowNum]);
   const id = await storeCall({ member: 'findTakeId' }, () => brain.findTakeId(pageId, rowNum)) as number | null;
+  return id === null || id === undefined ? null : Number(id);
+};
+
+export const findLiveTakeId: StoreMember<[sourceId: string, slug: string, rowNum: number], number | null> = async (brain, sourceId, slug, rowNum) => {
+  ints('findLiveTakeId', [rowNum]);
+  const id = await storeCall({ member: 'findLiveTakeId' }, () => brain.findLiveTakeId(sourceId, slug, rowNum)) as number | null;
   return id === null || id === undefined ? null : Number(id);
 };
 

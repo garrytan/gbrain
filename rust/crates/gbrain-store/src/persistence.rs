@@ -77,6 +77,7 @@ mod effect_scans;
 mod effect_worker;
 pub(crate) mod effects;
 mod embedding_candidates;
+mod failed_write_scans;
 mod freshness;
 mod git_durability;
 mod git_effects;

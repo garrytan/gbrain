@@ -25,6 +25,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { withEnv } from '../helpers/with-env.ts';
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
 import { RustEngine } from '../../src/core/rust-engine.ts';
 import { registerLocalWriterValue, withVerifiedLocalRegistration } from '../../src/core/persistence/identity.ts';
@@ -288,9 +289,7 @@ parityTest('listOversizedStaleFacts lists the stale facts over the limit, not a 
   await e.setConfig('embedding_model', E2E_MODEL);
   await e.setConfig('embedding_dimensions', String((await readFactsEmbeddingDim(e)).dims!));
   // No `yes`: a preview. The 64-token floor makes the long fact oversized for the command too; the short control stays embeddable.
-  const before = process.env.GBRAIN_MAX_CHUNK_TOKENS;
-  process.env.GBRAIN_MAX_CHUNK_TOKENS = '64';
-  const preview = await embedStaleFacts(e, { sourceId: 'default' }).finally(() => { if (before === undefined) delete process.env.GBRAIN_MAX_CHUNK_TOKENS; else process.env.GBRAIN_MAX_CHUNK_TOKENS = before; });
+  const preview = await withEnv({ GBRAIN_MAX_CHUNK_TOKENS: '64' }, () => embedStaleFacts(e, { sourceId: 'default' }));
   expect({ dryRun: preview.dryRun, total: preview.total_stale, refused: preview.refused_oversized, wouldEmbed: preview.would_embed }).toEqual({ dryRun: true, total: 2, refused: 1, wouldEmbed: 1 });
   return { scoped: shape(scoped), all: shape(all), none, preview: { total: preview.total_stale, refused: preview.refused_oversized, samples: preview.refused_samples.length, wouldEmbed: preview.would_embed } };
 }));

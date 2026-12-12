@@ -84,6 +84,28 @@ parityTest('a take is found by its page and row number, and a live page by its s
   return { found: takeIds.map((id, i) => id === ids[i]), none, live: live.map(id => id === page.id ? 'page' : id), deleted };
 });
 
+parityTest('a live page and its take at a row number are found in one read of a slug and a source', {
+  methods: ['putPage', 'addTakesBatch', 'listTakes', 'softDeletePage', 'findLiveTakeId'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'other');
+  const { ids } = await pageWithTakes(engine, 'lookups/live-takes', [take(0, 1, 'one'), take(0, 3, 'three')]);
+  await pageWithTakes(engine, 'lookups/live-takes', [take(0, 2, 'other source')], 'other');
+  const found = [await engine.findLiveTakeId('default', 'lookups/live-takes', 1), await engine.findLiveTakeId('default', 'lookups/live-takes', 3)];
+  const none = [
+    await engine.findLiveTakeId('default', 'lookups/live-takes', 2),
+    await engine.findLiveTakeId('other', 'lookups/live-takes', 1),
+    await engine.findLiveTakeId('default', 'lookups/missing', 1),
+  ];
+  const otherSource = await engine.findLiveTakeId('other', 'lookups/live-takes', 2);
+  await engine.softDeletePage('lookups/live-takes');
+  const deleted = await engine.findLiveTakeId('default', 'lookups/live-takes', 1);
+  expect(found).toEqual(ids);
+  expect(none).toEqual([null, null, null]);
+  expect(otherSource).not.toBeNull();
+  expect(deleted).toBeNull();
+  return { found: found.map((id, i) => id === ids[i]), none, otherSource: otherSource !== null, deleted };
+});
+
 parityTest('a take before-state is the stored row, by id or by row number, with the rows an incoming write replaces', {
   methods: ['putPage', 'addTakesBatch', 'listTakes', 'readTakePreimages', 'listTakePreimages'],
 }, async engine => {
@@ -107,6 +129,35 @@ parityTest('a take before-state is the stored row, by id or by row number, with 
   expect(none).toEqual([]);
   expect(otherPage).toEqual([]);
   return { byId, byRow, listed, none, otherPage };
+});
+
+// Astra 6.3 P8-G5-3: an incoming row whose fields are accessors on a class (not own data properties) is still a row.
+// `listTakePreimages` reads each field; `readTakePreimages` spread the row (`{ ...take }`), which drops accessors, so the
+// Rust arm saw no incoming row and returned no before-state for a claim the write replaces.
+class IncomingRow {
+  constructor(private readonly r: { row_num: number; claim: string; kind: string; holder: string }) {}
+  get row_num() { return this.r.row_num; }
+  get claim() { return this.r.claim; }
+  get kind() { return this.r.kind; }
+  get holder() { return this.r.holder; }
+}
+
+parityTest('a take before-state is found for an incoming row whose fields are accessors', {
+  methods: ['putPage', 'addTakesBatch', 'listTakes', 'readTakePreimages', 'listTakePreimages'],
+}, async engine => {
+  const { page } = await pageWithTakes(engine, 'notes/preimages-accessors', [take(0, 1, 'old claim'), take(0, 2, 'same claim')]);
+  const incoming = [
+    new IncomingRow({ row_num: 1, claim: 'new claim', kind: 'take', holder: 'world' }),
+    new IncomingRow({ row_num: 2, claim: 'same claim', kind: 'take', holder: 'world' }),
+  ];
+  const shape = (rows: Array<{ preimage: Record<string, unknown>; gone: boolean }>) =>
+    rows.map(r => ({ gone: r.gone, row_num: r.preimage.row_num, claim: r.preimage.claim }));
+  const read = shape(await engine.readTakePreimages({ pageId: page.id, by: 'row_num', gone: [], incoming }) as never);
+  const listed = shape(await engine.listTakePreimages(page.id, [], incoming) as never);
+  // Row 1's claim changed, so its stored row is the before-state; row 2 is unchanged and is not one.
+  expect(read).toEqual([{ gone: false, row_num: 1, claim: 'old claim' }]);
+  expect(listed).toEqual(read);
+  return { read, listed };
 });
 
 parityTest('the count of takes an MCP caller resolved follows the source and holder scope', {
@@ -136,5 +187,5 @@ parityTest('the count of takes an MCP caller resolved follows the source and hol
 test('the Rust arm compares every take read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/take-reads-direct.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 0, diverged: 0 });
 });

@@ -6,7 +6,7 @@
  */
 import type { Part7b74A2Members } from '../../engine-members/part7b-74-a2.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { dateOutOfRange, refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof Part7b74A2Members> = Part7b74A2Members[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 const guarded = <T>(fn: () => Promise<T>): Promise<T> => { throwIfRequestAborted(); return fn(); };
@@ -17,9 +17,14 @@ export const listDuplicateFactRows: Member<'listDuplicateFactRows'> = (brain, so
 export const listExtractorFactsForClassification: Member<'listExtractorFactsForClassification'> = (brain, sourceIds, slug) =>
   guarded(() => storeCall({ member: 'listExtractorFactsForClassification' }, () => brain.listExtractorFactsForClassification({ sourceIds: [...sourceIds], slug })));
 
-/** A day that is not a real `YYYY-MM-DD` refuses: the SQL's `$2::date` would read other spellings, which a caller never sends. */
+/**
+ * A day that is not a `YYYY-MM-DD` spelling refuses (the SQL's `$2::date` would read other spellings, which a caller never sends).
+ * A day of that shape that is not a real calendar day fails as Postgres fails the `$2::date` cast (22008), never as a `RangeError`.
+ */
 export const listFactsOnValidDay: Member<'listFactsOnValidDay'> = (brain, sourceId, day) => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) !== day) refuseMember('listFactsOnValidDay', 'a day that is not a real YYYY-MM-DD date');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) refuseMember('listFactsOnValidDay', 'a day that is not a real YYYY-MM-DD date');
+  const outOfRange = dateOutOfRange(day);
+  if (outOfRange) return Promise.reject(outOfRange);
   return guarded(() => storeCall({ member: 'listFactsOnValidDay', sourceId }, () => brain.listFactsOnValidDay({ sourceId, day })));
 };
 

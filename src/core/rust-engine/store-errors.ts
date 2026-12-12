@@ -9,6 +9,11 @@
  *  - `origin_claimed` is `page_identity_changed` with detail `origin_already_claimed`, PGLite's origin-guard refusal.
  *  - `read_only_transaction` is Postgres's refusal of a write in a READ ONLY transaction: code `25006`
  *    (`read_only_sql_transaction`), message `cannot execute <member> in a read-only transaction`.
+ *  - `numeric_value_out_of_range`, `invalid_row_count_in_limit_clause` and `timestamp_out_of_range` are the errors Postgres raises
+ *    for an integer sum past int4, a negative LIMIT and a time outside the stored range: the same message under SQLSTATE
+ *    `22003`, `2201W` and `22008`.
+ *  - `invalid_datetime_format`, `interval_field_overflow`, `invalid_text_representation` and `value_out_of_range` carry
+ *    the message Postgres gives, the input text included, under SQLSTATE `22007`, `22015`, `22P02` and `22003`.
  *  - Every other code stays on the original error, which already carries it (`invalid_slug`, `empty_overwrite`, ...).
  */
 import { opError } from '../ops/contract.ts';
@@ -62,6 +67,21 @@ export function isRevisionRejection(error: unknown): boolean {
   return code === 'revision_conflict' || code === 'revision_required';
 }
 
+/** The errors the store raises under its own code, as `[SQLSTATE, message]` the SQL engines give for the same statement. */
+const SQL_ERRORS = {
+  numeric_value_out_of_range: ['22003', 'integer out of range'],
+  invalid_row_count_in_limit_clause: ['2201W', 'LIMIT must not be negative'],
+  timestamp_out_of_range: ['22008', 'timestamp out of range'],
+  interval_out_of_range: ['22008', 'interval out of range'],
+} as const;
+/** The errors the store raises under its own code with the SQL engines' message, the input text included: `[code] = SQLSTATE`. */
+const SQL_ERRORS_WITH_TEXT = {
+  invalid_datetime_format: '22007',
+  interval_field_overflow: '22015',
+  invalid_text_representation: '22P02',
+  value_out_of_range: '22003',
+} as const;
+
 export function mapStoreError(error: unknown, ctx: StoreErrorContext): unknown {
   const code = storeErrorCode(error);
   const detail = error instanceof Error ? error.message : String(error);
@@ -86,6 +106,16 @@ export function mapStoreError(error: unknown, ctx: StoreErrorContext): unknown {
       return originClaimed(error);
     case 'read_only_transaction':
       return Object.assign(new Error(`cannot execute ${ctx.member} in a read-only transaction`), { code: READ_ONLY_SQLSTATE });
+    case 'numeric_value_out_of_range':
+    case 'invalid_row_count_in_limit_clause':
+    case 'timestamp_out_of_range':
+    case 'interval_out_of_range':
+      return Object.assign(new Error(SQL_ERRORS[code][1]), { code: SQL_ERRORS[code][0] });
+    case 'invalid_datetime_format':
+    case 'interval_field_overflow':
+    case 'invalid_text_representation':
+    case 'value_out_of_range':
+      return Object.assign(new Error(detail), { code: SQL_ERRORS_WITH_TEXT[code] });
     case 'unmodeled_input':
       if (ctx.member === 'listEffectRecoveries') return capabilityMissing('persistence_journal', ctx.member);
       return error;

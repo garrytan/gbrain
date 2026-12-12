@@ -2,7 +2,7 @@
 //! seed pages the caller's read policy admits, and the title and bounded body prefix of each page the
 //! walk reached, and the title seed that names a typed page.
 //!
-//! Members: readAdmittedPageRefs, readPageSynopses, readSeedTitleSlugs.
+//! Members: readAdmittedPageRefs, readReadableEntityPages, readPageSynopses, readSeedTitleSlugs.
 //!
 //! Keys: this module adds none. It reads page and source records through `pages.rs` and
 //! `sources.rs`, and judges each page by the parent's read scope (`passes_read_scope`).
@@ -14,9 +14,11 @@ use crate::cli_reads::reads::retired;
 use crate::error::Result;
 use crate::facts::OwnerOnlyCache;
 use crate::generations::needs_rederive::page_marked;
+use crate::links::no_nul;
 use crate::pages::{PageRecord, all_pages, read_page};
 use crate::trust::TrustPolicy;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// `ACTIVATION_SERVED_REVISION` of `src/core/search/safe-chunks.ts`.
 const ACTIVATION_SERVED_REVISION: &str = "00000000-0000-0000-0000-000000000153";
@@ -58,6 +60,45 @@ impl Store {
                 && passes_read_scope(&*read, &page, &scope, &trust, &sources, &mut owner_only)?
             {
                 out.push(json!({ "source_id": page.source_id, "slug": page.slug }));
+            }
+        }
+        Ok(out)
+    }
+
+    /// `readReadableEntityPages(slugs, scope)`: `{ slug, source_id }` of each live page of any source whose slug is
+    /// listed and which the read scope admits (unquarantined, unarchived source, the live filter always applied), by
+    /// source then slug (the SQL sets no order). One snapshot answers both the slug match and the admission, as master's
+    /// single statement (`listReadableEntityPages`) reads them: a write that commits during the call is either wholly
+    /// seen or wholly missed. A bound transaction reads its own writes.
+    pub fn read_readable_entity_pages(
+        &self,
+        slugs: &[String],
+        scope: &PageReadScope,
+    ) -> Result<Vec<Value>> {
+        for slug in slugs {
+            no_nul("readReadableEntityPages", &[("slug", slug)])?;
+        }
+        if slugs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted: HashSet<&str> = slugs.iter().map(String::as_str).collect();
+        let read = self.read()?;
+        let sources = sources_by_id(&*read)?;
+        let trust = TrustPolicy::parse(scope.min_trust.as_deref(), scope.suppress_flagged)?;
+        let scope = PageReadScope {
+            live: true,
+            ..scope.clone()
+        };
+        let mut pages: Vec<PageRecord> = all_pages(&*read)?
+            .into_iter()
+            .filter(|p| p.deleted_at_us.is_none() && wanted.contains(p.slug.as_str()))
+            .collect();
+        pages.sort_by(|a, b| (&a.source_id, &a.slug).cmp(&(&b.source_id, &b.slug)));
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut out = Vec::new();
+        for page in &pages {
+            if passes_read_scope(&*read, page, &scope, &trust, &sources, &mut owner_only)? {
+                out.push(json!({ "slug": page.slug, "source_id": page.source_id }));
             }
         }
         Ok(out)
@@ -206,5 +247,102 @@ impl Store {
             }
         }
         Ok(slugs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pages::{PageInput, PutPageOptions};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    fn page(store: &Store, slug: &str) {
+        let input: PageInput = serde_json::from_value(json!({
+            "type": "person", "title": slug, "compiled_truth": "fixture", "frontmatter": {},
+        }))
+        .unwrap();
+        let options: PutPageOptions = serde_json::from_value(json!({})).unwrap();
+        store.put_page(slug, &input, &options).unwrap();
+    }
+
+    fn readable(store: &Store, slugs: &[&str]) -> Vec<Value> {
+        let slugs: Vec<String> = slugs.iter().map(|s| (*s).to_owned()).collect();
+        store
+            .read_readable_entity_pages(&slugs, &PageReadScope::default())
+            .unwrap()
+    }
+
+    /// One transaction, committed before the read's second snapshot if it takes one, replaces readable `people/a`
+    /// with readable `people/b`. Every committed state has exactly one of them, so an empty answer mixes two states.
+    #[test]
+    fn readable_entity_pages_match_and_admit_in_one_snapshot() {
+        let store = Rc::new(crate::test_support::store());
+        page(&store, "people/a");
+        let replace = |store: &Store| {
+            let tx = store.begin_transaction(false).unwrap();
+            assert!(
+                tx.soft_delete_page("people/a", Some("default"))
+                    .unwrap()
+                    .is_some()
+            );
+            page(&tx, "people/b");
+            tx.commit_transaction().unwrap();
+        };
+        let writer = Rc::clone(&store);
+        let opened = Rc::new(Cell::new(0usize));
+        let seen = Rc::clone(&opened);
+        crate::BEFORE_SNAPSHOT.with(|h| {
+            *h.borrow_mut() = Some((
+                0,
+                Box::new(move |n| {
+                    seen.set(n);
+                    if n == 2 {
+                        replace(&writer);
+                    }
+                }),
+            ))
+        });
+        let rows = readable(&store, &["people/a", "people/b"]);
+        crate::BEFORE_SNAPSHOT.with(|h| *h.borrow_mut() = None);
+        assert_eq!(
+            rows,
+            vec![json!({ "slug": "people/a", "source_id": "default" })],
+            "the slug match and the admission read different states"
+        );
+        assert_eq!(
+            opened.get(),
+            1,
+            "readReadableEntityPages opened more than one snapshot"
+        );
+        // The replacement commits afterwards (the hook never reached a second snapshot): the next read sees it whole.
+        replace(&store);
+        assert_eq!(
+            readable(&store, &["people/a", "people/b"]),
+            vec![json!({ "slug": "people/b", "source_id": "default" })]
+        );
+    }
+
+    #[test]
+    fn readable_entity_pages_in_a_transaction_read_its_own_writes() {
+        let store = crate::test_support::store();
+        page(&store, "people/a");
+        let tx = store.begin_transaction(false).unwrap();
+        page(&tx, "people/c");
+        assert!(
+            tx.soft_delete_page("people/a", Some("default"))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            readable(&tx, &["people/a", "people/c", "people/none"]),
+            vec![json!({ "slug": "people/c", "source_id": "default" })]
+        );
+        tx.rollback_transaction().unwrap();
+        assert_eq!(
+            readable(&store, &["people/a", "people/c"]),
+            vec![json!({ "slug": "people/a", "source_id": "default" })]
+        );
+        assert_eq!(readable(&store, &[]), Vec::<Value>::new());
     }
 }

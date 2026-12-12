@@ -806,6 +806,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   async lockLivePagesByKey(refs: readonly trustTierReads.PageKeyRef[]) { return trustTierReads.lockLivePagesByKey(this, refs); }
   async readLivePageIdBySlug(slug: string, sourceId: string) { return takesReads.readLivePageIdBySlug(this, slug, sourceId); }
   async findTakeId(pageId: number, rowNum: number) { return takesReads.findTakeId(this, pageId, rowNum); }
+  async findLiveTakeId(sourceId: string, slug: string, rowNum: number) { return takesReads.findLiveTakeId(this, sourceId, slug, rowNum); }
 
 }
 

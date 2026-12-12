@@ -1,7 +1,7 @@
 /**
  * Chunk reads beyond the core chunks members: one page of a page's chunks (BrainEngine getChunkPage), batched chunk
  * windows for evidence delivery (getChunkWindows) and the pages with a body but no chunks
- * (countChunklessPagesWithContent, listChunklessPagesWithContent).
+ * (countChunklessPagesWithContent, listChunklessPagesWithContent) and the import's keep-set delete (deleteChunksExcept).
  *
  * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves (see tags.ts):
  * index.ts spreads the whole module into STORE_MEMBERS, so every export is served. Row decoders and other helpers stay
@@ -85,6 +85,18 @@ export const resolveFrozenHits: StoreMember<[hits: FrozenHitKey[], scope: PageRe
   return rows.map(row => ({ ...row, ord: Number(row.ord), page_id: Number(row.page_id),
     effective_date: row.effective_date == null ? null : new Date(row.effective_date) }));
 };
+
+/**
+ * Deletes every chunk of the page except `keepIds`, keeping the text seal (unlike deleteChunks); the slug is matched as
+ * written, in `opts.sourceId` (the default source when unset). The SQL engines bind the ids into `int[]`, so an id that
+ * is not an int4 is refused rather than guessed at.
+ */
+export const deleteChunksExcept: StoreMember<[slug: string, keepIds: readonly number[], opts?: { sourceId?: string }], void> =
+  async (brain, slug, keepIds, opts) => {
+    if (keepIds.some(id => !Number.isInteger(id) || Math.abs(id) > 2 ** 31 - 1)) refuseMember('deleteChunksExcept', 'an id that is not a 32-bit integer');
+    const { sourceId } = takeOptions('deleteChunksExcept', opts, ['sourceId']) as { sourceId?: string };
+    await storeCall({ member: 'deleteChunksExcept', slug }, () => brain.deleteChunksExcept({ slug, keepIds: [...keepIds], sourceId: sourceId ?? 'default' }));
+  };
 
 export const countChunklessPagesWithContent: StoreMember<[opts?: { sourceId?: string }], number> = (brain, opts) => {
   const options = takeOptions('countChunklessPagesWithContent', opts, ['sourceId']);

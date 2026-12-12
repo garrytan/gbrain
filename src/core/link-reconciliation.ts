@@ -45,18 +45,8 @@ export function isLinkPageMetadataAttendanceOrigin(meta: LinkPageMetadata | unde
   });
 }
 
-const LINK_PAGE_METADATA_COLUMNS = `p.slug, p.source_id, p.type, p.title, p.frontmatter->'aliases' AS aliases,
-  pa.page_aliases, p.frontmatter->>'email' AS email, p.frontmatter->'emails' AS emails,
-  p.frontmatter->>'subtype' AS subtype, p.frontmatter->>'legacy_type' AS legacy_type,
-  p.frontmatter->>'category' AS category, p.frontmatter->>'source_type' AS source_type,
-  p.frontmatter->'tags' AS tags, p.knowledge_revision`;
-
-const PAGE_ALIASES_JOIN = `LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm) AS page_aliases FROM page_aliases pa
-  WHERE pa.source_id = p.source_id AND pa.slug = p.slug) pa ON true`;
-
-export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'executeRaw'>, sourceId?: string): Promise<LinkPageMetadata[]> {
-  return engine.executeRaw<LinkPageMetadata>(`SELECT ${LINK_PAGE_METADATA_COLUMNS} FROM pages p ${PAGE_ALIASES_JOIN}
-    WHERE p.deleted_at IS NULL${sourceId ? ' AND p.source_id=$1' : ''} ORDER BY p.source_id, p.slug`, sourceId ? [sourceId] : []);
+export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'listLinkPageMetadata'>, sourceId?: string): Promise<LinkPageMetadata[]> {
+  return engine.listLinkPageMetadata(sourceId);
 }
 
 export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sourceId: string): SlugResolver {
@@ -410,8 +400,7 @@ export async function replacePageFileLinks(engine: BrainEngine, slug: string, so
  */
 export async function fileLinkOwnership(engine: BrainEngine, sourceId: string, scope?: { slugs: readonly string[] }) {
   const pages = scope
-    ? await engine.executeRaw<LinkPageMetadata>(`SELECT ${LINK_PAGE_METADATA_COLUMNS}
-        FROM pages p ${PAGE_ALIASES_JOIN} WHERE p.deleted_at IS NULL AND p.source_id = $1 AND p.slug = ANY($2::text[]) ORDER BY p.slug`, [sourceId, [...scope.slugs]])
+    ? await engine.listLinkPageMetadataForSlugs(sourceId, scope.slugs)
     : await loadLinkPageMetadata(engine);
   const metadata = new Map(pages.map(row => [`${row.source_id}\0${row.slug}`, row]));
   const resolver = makeIndexedLinkResolver(pages, sourceId);

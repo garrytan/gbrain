@@ -102,7 +102,7 @@ export function readRoomDeclaration(channels: RoomChannels | undefined, args: Re
  * kept off the response). Every other op answers op_not_covered.
  */
 const EXTRACTORS: Record<string, (result: unknown, src: string, original: unknown) => Array<Slot | null>> = {
-  get_page: (r, src, original) => [bodyPageSlot(r, src, original)],
+  get_page: (r, src, original) => [bodyPageSlot(r, src, original), ...(isObj(r) ? arr(r.timeline_entries).map(timelineSlot) : [])],
   search: (r, src) => listOf(r).map(i => pageSlot(i, src)),
   query: (r, src) => listOf(r).map(i => pageSlot(i, src)),
   list_pages: (r, src) => listOf(r).map(i => pageSlot(i, src)),

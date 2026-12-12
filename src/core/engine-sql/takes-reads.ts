@@ -228,6 +228,15 @@ export async function findTakeId(tx: Raw, pageId: number, rowNum: number): Promi
   return take ? Number(take.id) : null;
 }
 
+/** The id of the take at `rowNum` on the live page `slug` in `sourceId`, or null; one statement (`takes horizon set|clear`). */
+export async function findLiveTakeId(tx: Raw, sourceId: string, slug: string, rowNum: number): Promise<number | null> {
+  const [take] = await tx.executeRaw<{ id: number | string }>(
+    'SELECT t.id FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 AND p.slug = $2 AND t.row_num = $3 AND p.deleted_at IS NULL',
+    [sourceId, slug, rowNum],
+  );
+  return take ? Number(take.id) : null;
+}
+
 /** A take_grade_cache row's key: one verdict per take, prompt, judge and evidence. */
 export interface TakeGradeKey { takeId: number; promptVersion: string; judgeModelId: string; evidenceSignature: string }
 

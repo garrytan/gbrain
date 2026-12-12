@@ -10,6 +10,7 @@ import { parityArms, createSource, restrictFolder, sorted, type ParityBackend } 
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
+import { rejectionOf, settleRejection } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 
@@ -64,13 +65,8 @@ const LONG_AGO = new Date('2020-01-01T00:00:00Z');
 const note = (title: string, frontmatter: Record<string, unknown> = {}, type = 'note') => ({ type: type as 'note', title, compiled_truth: title, frontmatter });
 const iso = (v: unknown): string | null => (v == null ? null : new Date(v as string).toISOString());
 const num = (v: unknown): number | null => (v == null ? null : Number(v));
-/** Runs one call; a plain rejection answers `rejected`, a typed refusal (the Rust arm cannot answer) still fails the case. */
-async function settle<T>(run: () => Promise<T>): Promise<{ value: T } | { rejected: true }> {
-  try { return { value: await run() }; } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing' || String((error as Error)?.message).includes('typed refusal')) throw error;
-    return { rejected: true };
-  }
-}
+/** Runs one call; an ordinary rejection answers `{ rejected, code }` (its SQLSTATE, null for a plain error), while a panic-derived `internal_error`, a typed refusal or a JavaScript runtime error fails the case. */
+const settle = settleRejection;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** One fact through the typed `insertFact`; returns the id as a number. */
@@ -273,6 +269,25 @@ parityTest('listUnfencedFactRows lists the fenceable rows of the named sources i
   return { here: view(here), both: view(both), otherOnly: view(otherOnly), unknown, none };
 }));
 
+parityTest('listUnfencedFactRows lists in byte order of source and entity, whatever the server locale', { methods: ['listUnfencedFactRows'] }, tracked(async (e, b) => {
+  // en_US.UTF-8 puts people/ä before people/z and ignores the hyphen of `a-b` against `aa`; byte order (COLLATE "C") reverses both.
+  await createSource(e, b, 'a-b');
+  await createSource(e, b, 'aa');
+  for (const sourceId of ['a-b', 'aa']) {
+    await e.putPage('people/z', note('Z', {}, 'person'), { sourceId });
+    await e.putPage('people/ä', note('A umlaut', {}, 'person'), { sourceId });
+  }
+  const ids: Record<string, number> = {};
+  for (const sourceId of ['aa', 'a-b']) {
+    for (const entity of ['people/ä', 'people/z']) ids[`${sourceId}|${entity}`] = await fact(e, `fact of ${entity} in ${sourceId}`, { entity_slug: entity }, sourceId);
+  }
+  const name = namer(ids);
+  const rows = await e.listUnfencedFactRows({ fenceableSourceIds: ['aa', 'a-b'] });
+  const order = rows.map(r => name(r.id));
+  expect(order).toEqual(['a-b|people/z', 'a-b|people/ä', 'aa|people/z', 'aa|people/ä']);
+  return order;
+}));
+
 parityTest('listUnfencedFactRows flags a row a write-gate flag receipt suppresses, at or below the agent tier only', { methods: ['listUnfencedFactRows'] }, tracked(async (e, b) => {
   await e.putPage('people/alice', note('Alice', {}, 'person'));
   const plain = await fact(e, 'plain fact', { entity_slug: 'people/alice' });
@@ -389,6 +404,50 @@ parityTest('listHeldHomeRows lists the rows a holding page holds about another e
   expect(otherSource.map(r => name(r.id))).toEqual(['away']);
   expect(unknown).toEqual([]);
   return { now: view(now), month: view(month), century: view(century), otherSource: view(otherSource), unknown };
+}));
+
+/**
+ * The SQL reads `days` as `(days || ' days')::interval` in the row's `old` column: a fraction counts as hours, a spelling with an
+ * exponent, `NaN` or `Infinity` fails (22007), whole days outside int4 fail (22015), and a cutoff outside the timestamp range fails
+ * (22008, "timestamp out of range"). The cast is a per-row expression: with no held row nothing fails. Every answer is compared
+ * across the arms with its message, except one: the most negative count does not negate, and the server version words that 22008
+ * differently (PGLite's Postgres 17 says "interval out of range", Postgres 16 says "timestamp out of range"). Its message is pinned
+ * per arm: PGLite and Rust must give PGLite's text byte for byte, and the Postgres arm must give its own server's text for the cast.
+ */
+const MOST_NEGATIVE_DAYS = '-2147483648';
+const PGLITE_MOST_NEGATIVE = { code: '22008', message: 'interval out of range' };
+const rejectionText = (error: unknown) => ({ ...rejectionOf(error), message: error instanceof Error ? error.message : String(error) });
+parityTest('listHeldHomeRows casts the day count as the SQL casts it: fractions count, and a bad count fails only once a row is held', { methods: ['listHeldHomeRows'] }, tracked(async (e, b) => {
+  const DAYS = [0, 0.5, -0.5, 1.5, 2_000_000, NaN, Infinity, 1e21, 1e-7, 2_147_483_648, 2_147_483_647, 2_500_000, -2_147_483_648];
+  const answer = async (days: number): Promise<unknown> => {
+    try {
+      return (await e.listHeldHomeRows(SRC, days)).map(r => r.old);
+    } catch (error) {
+      return rejectionText(error);
+    }
+  };
+  const answers = async () => { const out: Record<string, unknown> = {}; for (const days of DAYS) out[String(days)] = await answer(days); return out; };
+  await e.putPage(HOLDING, note('Holding'));
+  await e.putPage('people/alice', note('Alice', {}, 'person'));
+  const empty = await answers();
+  await fenced(e, [{ fact: 'held for alice', entity_slug: 'people/alice', source_markdown_slug: HOLDING, row_num: 1 }]);
+  const { [MOST_NEGATIVE_DAYS]: mostNegative, ...held } = await answers();
+  // The SQL arms' oracle is their own server's answer to the same cast; the Rust arm owes PGLite's text.
+  const serverCast = async () => e.executeRaw(`SELECT now() - ($1 || ' days')::interval AS cutoff`, [MOST_NEGATIVE_DAYS]).then(() => null, rejectionText);
+  expect({ backend: b, mostNegative }).toEqual({ backend: b, mostNegative: b === 'rust' ? PGLITE_MOST_NEGATIVE : await serverCast() });
+  if (b === 'pglite') expect(mostNegative).toEqual(PGLITE_MOST_NEGATIVE);
+  expect(empty).toEqual(Object.fromEntries(DAYS.map(days => [String(days), []])));
+  const outOfRange = { code: '22008', message: 'timestamp out of range' };
+  expect(held).toEqual({
+    '0': [true], '0.5': [false], '-0.5': [true], '1.5': [false], '2000000': [false],
+    NaN: { code: '22007', message: 'invalid input syntax for type interval: "NaN days"' },
+    Infinity: { code: '22007', message: 'invalid input syntax for type interval: "Infinity days"' },
+    '1e+21': { code: '22007', message: 'invalid input syntax for type interval: "1e+21 days"' },
+    '1e-7': { code: '22007', message: 'invalid input syntax for type interval: "1e-7 days"' },
+    '2147483648': { code: '22015', message: 'interval field value out of range: "2147483648 days"' },
+    '2147483647': outOfRange, '2500000': outOfRange,
+  });
+  return { empty, held, mostNegativeCode: (mostNegative as { code?: unknown }).code };
 }));
 
 parityTest('listOrphanedFenceRows lists the live fence rows whose page is gone or deleted, in id order, for one source', { methods: ['listOrphanedFenceRows'] }, tracked(async (e, b) => {

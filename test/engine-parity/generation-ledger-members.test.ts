@@ -22,6 +22,8 @@ import { expect, test } from 'bun:test';
 import { createSource, parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { currentHoldIds, recordHeld } from '../../src/core/generations/publish.ts';
+import { readGenerationsConfig } from '../../src/core/generations/config.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -59,6 +61,41 @@ parityTest('listGenerationSourceIncarnations lists the source ids in id order', 
   for (const row of rows) expect(row.incarnation).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   expect(await engine.listGenerationSourceIncarnations([])).toEqual([]);
   return rows.map(row => row.id);
+});
+
+parityTest('listHeldGenerationInputRows lists the pinned held rows of one kind across sources in byte order, and currentHoldIds reads them in one call', {
+  methods: ['transaction', 'recordHeldGenerationRow', 'listHeldGenerationInputRows', 'getConfig'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'ab');
+  await createSource(engine, backend, 'az');
+  const at = (sourceId: string, kind: string, ownerKey: string) => ({ sourceId, kind, ownerKey });
+  // Heap order is neither byte order (`B` before `a`) nor en_US order (`a` before `B`); one row has no pin, one is another kind.
+  const config = await readGenerationsConfig(engine);
+  const rows: Array<[string, string, string, string, string | null]> = [
+    ['az', 'hold_inputs', 'input:a', 'h-az-a', 'pin-az-a'],
+    ['default', 'hold_inputs', 'input:b', 'h-default-b', 'pin-default-b'],
+    ['ab', 'hold_inputs', 'input:b', 'h-ab-b', 'pin-ab-b'],
+    ['ab', 'hold_inputs', 'input:B', 'h-ab-upper', 'pin-ab-upper'],
+    ['ab', 'hold_inputs', 'input:unpinned', 'h-ab-none', null],
+    ['ab', 'hold_other_kind', 'input:a', 'h-ab-other', 'pin-ab-other'],
+  ];
+  for (const [sourceId, kind, ownerKey, holdId, pin] of rows) {
+    await engine.transaction(tx => tx.recordHeldGenerationRow(at(sourceId, kind, ownerKey), held(holdId, '{"partial":false}', '[{"key":"x"}]', pin)));
+  }
+  // A hold recorded the way a producer does, so its id matches its input and the current policy.
+  const realKey = at('ab', 'hold_inputs', 'input:real');
+  const real = await engine.transaction(tx => recordHeld(tx, realKey, config, { key: realKey, items: [], input: { pin: 'pin-real', size: 1 } } as never, 'set-real', 'no_proof', {}));
+  const listed = await engine.listHeldGenerationInputRows('hold_inputs');
+  const none = await engine.listHeldGenerationInputRows('hold_missing');
+  // `currentHoldIds` keeps the holds whose id still matches the input and the current policy: only the producer-recorded one does.
+  const current = await currentHoldIds(engine, 'hold_inputs');
+  const answers = { listed, none, current };
+  expect(listed.map(row => `${row.source_id} ${row.owner_key} ${row.hold_id} ${row.input_pin}`)).toEqual([
+    'ab input:B h-ab-upper pin-ab-upper', 'ab input:b h-ab-b pin-ab-b', 'ab input:real ' + (real as { holdId: string }).holdId + ' pin-real', 'az input:a h-az-a pin-az-a', 'default input:b h-default-b pin-default-b']);
+  expect(listed[0]).toEqual({ source_id: 'ab', owner_key: 'input:B', input_pin: 'pin-ab-upper', hold_id: 'h-ab-upper', item_set_hash: 'h', held_reason: 'no_proof' });
+  expect(none).toEqual([]);
+  expect(current).toEqual([(real as { holdId: string }).holdId]);
+  return answers;
 });
 
 parityTest('the publish walk: replay, activation, held rows of one input, attempt counter and valve', {
@@ -278,5 +315,5 @@ parityTest('the page scrub nulls the preimages and proposals of one page and del
 test('the Rust arm compares every generation ledger case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/generation-ledger-members.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 7, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 8, refused: 0, diverged: 0 });
 });

@@ -118,6 +118,7 @@ pub mod trust;
 pub mod trust_owner;
 pub mod trust_reads;
 mod unwithdrawn_restore;
+pub mod unwithdrawn_restore_write;
 pub mod visibility_scans;
 mod widen;
 pub mod withdrawal_discovery;
@@ -501,6 +502,14 @@ fn fact_write_token_key(id: u64) -> Vec<u8> {
     let mut key = vec![keys::FACT, WRITE_TOKEN];
     key.extend_from_slice(&id.to_be_bytes());
     key
+}
+
+/// Stores `fact` after an attribution-only update (`UPDATE facts SET write_* ...` of the attribution backfill): the row
+/// as given, with a fresh write token, and no stamping or index change.
+pub(crate) fn store_fact_attribution(tx: &mut dyn KvWrite, fact: &FactRecord) -> Result<()> {
+    let token = tx.allocate(&keys::meta(WRITE_TOKEN_COUNTER), 1)?;
+    tx.put(&fact_write_token_key(fact.id), &token.to_be_bytes())?;
+    put_json(tx, &fact_key(fact.id), fact)
 }
 
 /// The opaque version a stale embedding batch must present. Rows written before this token was
