@@ -25,6 +25,9 @@ const COLS = ['id', 'filename', 'storage_path', 'content_hash'] as const;
 const file = (id: number): unknown[] => [id, `f${id}`, `/s/${id}`, `h${id}`];
 const nextId = async (e: BrainEngine): Promise<number> => Number((await e.executeRaw<{ n: string }>(`SELECT nextval(pg_get_serial_sequence('files', 'id'))::text AS n`))[0]!.n);
 const setSequence = (e: BrainEngine, to: number): Promise<unknown> => e.executeRaw(`SELECT setval(pg_get_serial_sequence('files', 'id'), ${to})`);
+const clearFiles = (e: BrainEngine): Promise<unknown> => e.executeRaw('DELETE FROM files');
+/** Puts the sequence where `value` is the next id it issues (is_called = false), as a fresh or setval(.., false) sequence is. */
+const setSequenceUncalled = (e: BrainEngine, to: number): Promise<unknown> => e.executeRaw(`SELECT setval(pg_get_serial_sequence('files', 'id'), ${to}, false)`);
 
 for (const arm of arms) {
   describe(`failback replay of explicit ids on ${arm.name}`, () => {
@@ -64,6 +67,32 @@ for (const arm of arms) {
       await setSequence(engine, 900);
       await upsertRowsById(engine, 'files', COLS, []);
       expect(await nextId(engine)).toBe(901);
+    }, 60_000);
+
+    test('a sequence that has not issued 100 yet (is_called = false) still issues 100 after a replay of ids 79 and 80', async () => {
+      await clearFiles(engine);
+      await setSequenceUncalled(engine, 100);
+      await upsertRowsById(engine, 'files', COLS, [file(79), file(80)]);
+      expect(await nextId(engine)).toBe(100);
+    }, 60_000);
+
+    test('an uncalled sequence at 100 moves to 151 after a replay of id 150, and to 101 after a replay of id 100', async () => {
+      await clearFiles(engine);
+      await setSequenceUncalled(engine, 100);
+      await upsertRowsById(engine, 'files', COLS, [file(150)]);
+      expect(await nextId(engine)).toBe(151);
+      await clearFiles(engine);
+      await setSequenceUncalled(engine, 100);
+      await upsertRowsById(engine, 'files', COLS, [file(100)]);
+      expect(await nextId(engine)).toBe(101);
+    }, 60_000);
+
+    test('an uncalled sequence stays uncalled and in place when the replayed ids are below it', async () => {
+      await clearFiles(engine);
+      await setSequenceUncalled(engine, 1000);
+      await upsertRowsById(engine, 'files', COLS, [file(79)]);
+      const [row] = await engine.executeRaw<{ last_value: string; is_called: boolean }>(`SELECT last_value::text AS last_value, is_called FROM files_id_seq`);
+      expect({ last_value: row!.last_value, is_called: row!.is_called }).toEqual({ last_value: '1000', is_called: false });
     }, 60_000);
   });
 }
