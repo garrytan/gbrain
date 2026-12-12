@@ -50,6 +50,7 @@ import type { ManagedFactsRefusal } from '../persistence/facts-maintenance.ts';
 import type { GBrainConfig } from '../config.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { withAIInvocationPreflight } from '../ai/invocation-guard.ts';
+import { BackgroundChatRefusedError, checkBackgroundChatSource, isExplicitBackgroundChatOptOut, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { decideSingleFact } from './single-prepare.ts';
 import { cosineVerdict, dedupCapturedFacts, isCaptureLane, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
 import { warnSamePageShadow } from './same-page-shadow.ts';
@@ -389,6 +390,18 @@ export async function runFactsBackstop(
     return mode === 'queue'
       ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'extraction_disabled' }
       : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'extraction_disabled' };
+  }
+  if (ctx.source !== 'mcp:extract_facts') {
+    const bgVerdict = await checkBackgroundChatSource(ctx.engine, ctx.sourceId);
+    if (!bgVerdict.permitted) {
+      if (!isExplicitBackgroundChatOptOut(bgVerdict.reason) && mode === 'inline') {
+        throw new BackgroundChatRefusedError(bgVerdict.reason, [ctx.sourceId], bgVerdict.error);
+      }
+      const skipped = isExplicitBackgroundChatOptOut(bgVerdict.reason) ? 'source_background_chat_off' : bgVerdict.reason;
+      return mode === 'queue'
+        ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped }
+        : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped };
+    }
   }
 
   const eligible = isFactsBackstopEligible(parsedPage.slug, parsedPage);
@@ -901,12 +914,17 @@ async function runPipelineBodyInner(
     notabilityAdmission, observationDate: input.observationDate ?? observationDateFrom(ctx.validFrom ?? ctx.turnAt ?? null),
     ...(managed ? { embedding: managed.embedding ?? null } : {}),
   });
-  const outcome = managed ? await withAIInvocationPreflight(async call => {
+  const outcome = await (ctx.source !== 'mcp:extract_facts' ? withBackgroundChatPreflight(ctx.engine, [ctx.sourceId], () => (managed ? withAIInvocationPreflight(async call => {
     if (call.kind !== 'embedding') return;
     abortSignal?.throwIfAborted();
     await assertManagedFactsEmbedding(ctx.engine, managed.config, managed.embedding);
     if (call.model !== managed.embedding!.model) throw new Error('Fact embedding provider does not match the selected brain.');
-  }, extract) : await extract();
+  }, extract) : extract())) : (managed ? withAIInvocationPreflight(async call => {
+    if (call.kind !== 'embedding') return;
+    abortSignal?.throwIfAborted();
+    await assertManagedFactsEmbedding(ctx.engine, managed.config, managed.embedding);
+    if (call.model !== managed.embedding!.model) throw new Error('Fact embedding provider does not match the selected brain.');
+  }, extract) : extract()));
 
   if (!outcome.ok) {
     // Transport-class failures PROPAGATE as a typed error: the queue-mode

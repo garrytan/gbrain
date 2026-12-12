@@ -9,6 +9,8 @@ import type { BrainEngine, NewFact } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { observationDateFrom, resolveObservationDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { checkBackgroundChatSource, withBackgroundChatPreflight, type BackgroundChatSourceRef } from '../background-chat-policy.ts';
 import { deriveDateContext } from '../conversation-parser/parse.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
 import { emptySaveTimeResolutionCounts, mergeSaveTimeResolutionCounts, resolveExtractedEntitiesForSave, unbackedEntityKeysEnabled, type SaveTimeResolutionCounts } from '../entities/resolve-on-save.ts';
@@ -30,9 +32,26 @@ import { tagSlots } from './slot-tagging.ts';
 import { tightenToStoredPage, type FactVisibility } from './visibility.ts';
 
 /** What one window's extraction needs from the run. */
+export async function resolveConversationFactsBgRef(engine: BrainEngine, sourceId: string): Promise<BackgroundChatSourceRef | null> {
+  const verdict = await checkBackgroundChatSource(engine, sourceId);
+  return verdict.permitted ? { sourceId, expectedIncarnation: verdict.incarnation } : null;
+}
+
+export function runWithConversationFactsBgPreflight<T>(
+  engine: BrainEngine,
+  bgSourceRef: BackgroundChatSourceRef | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  return bgSourceRef ? withBackgroundChatPreflight(engine, [bgSourceRef], run) : run();
+}
+
+export { isAIInvocationPolicyError as isConversationFactsBgPolicyRefusal };
+
 export interface ConversationWindowRun {
   engine: BrainEngine;
   sourceId: string;
+  backgroundChatGuarded?: boolean;
+  bgSourceRef?: BackgroundChatSourceRef;
   factVisibility: FactVisibility;
   signal: AbortSignal | undefined;
   /** Injected per-segment extractor (BrainBench decision 15); undefined runs the production fail-hard extractor. */
@@ -79,7 +98,10 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   entityHints: ExtractInput['entityHints'], quietFrom: ConversationSegment['messages'] = seg.messages): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts; noiseSkipped?: boolean; noiseScrubbed?: boolean }> {
   const sessionId = `${CONVERSATION_FACTS_SOURCE_PREFIX}:${page.slug}`;
   let extracted: ExtractedFact[];
-  const owner = await conversationOwner(run.engine, run.sourceId, page);
+  const owner = await conversationOwner(run.engine, run.sourceId, page, { requireBackgroundChatPermitted: run.backgroundChatGuarded === true });
+  const bgRefs: BackgroundChatSourceRef[] | null = run.backgroundChatGuarded
+    ? [run.bgSourceRef ?? run.sourceId, ...(owner.contributingRefs ?? [])]
+    : null;
   const scrubberMode = run.scrubberMode ?? (await resolveNoiseScrubberConfig(run.engine)).mode;
   const chatType = (page.frontmatter?.transcript_archive as { chat_type?: unknown } | undefined)?.chat_type;
   const preserveGroupSender = chatType === 'group' || chatType === 'room';
@@ -93,10 +115,11 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   const deliveryText = scrubberMode === 'on' ? projected.modelText : text;
   const input: ExtractInput = { turnText: deliveryText, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
     entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP, ...(owner.label !== null ? { owner: { label: owner.label, entity: owner.entity, ...(owner.names ? { names: owner.names } : {}) } } : {}), ...(run.noEmbed ? { embedding: null } : {}) };
+  const runGuarded = <T>(fn: () => Promise<T>): Promise<T> => bgRefs ? withBackgroundChatPreflight(run.engine, bgRefs, fn) : fn();
   if (run.extractor) {
-    extracted = await run.extractor(input);
+    extracted = await runGuarded(() => run.extractor!(input));
   } else {
-    const extraction = await extractFactsFromTurnWithOutcome({ ...input, observationDate: segmentObservationDate(page, seg.startIso) });
+    const extraction = await runGuarded(() => extractFactsFromTurnWithOutcome({ ...input, observationDate: segmentObservationDate(page, seg.startIso) }));
     if (!extraction.ok) {
       if (extraction.error instanceof BudgetExhausted) throw extraction.error;
       const detail = extraction.error instanceof Error ? `: ${extraction.error.message}` : '';
@@ -209,7 +232,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
       remappedUnbacked!.set(k, unbackedName);
     }
   }
-  const tagged = await tagSlots(run.engine, run.sourceId, rows, exact, run.signal, remappedUnbacked);
+  const tagged = await runGuarded(() => tagSlots(run.engine, run.sourceId, rows, exact, run.signal, remappedUnbacked));
   if (tagged.failed) {
     run.result.slot_tagging_failed = (run.result.slot_tagging_failed ?? 0) + 1;
     process.stderr.write(`[extract-conversation-facts] ${page.slug} segment ${seg.startIso}..${seg.endIso}: slot tagging failed; `

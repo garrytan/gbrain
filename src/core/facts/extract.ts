@@ -25,6 +25,7 @@
 
 import { observationDateLine, observationDateRule, parseExtractedEventDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { chat, embedOne, isAvailable, getEmbeddingModel } from '../ai/gateway.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 import { classifyGlobalLlmError, UNPARSEABLE_RESPONSE_CODE } from '../ai/errors.ts';
 import { stripReasoningBlocks } from '../llm-json.ts';
 import type { ChatResult } from '../ai/gateway.ts';
@@ -769,9 +770,9 @@ export async function extractFactsFromTurnWithOutcome(
       }
     }
   } catch (err) {
-    // Re-throw aborts. Strict callers receive a failure outcome; the historical
+    // Re-throw aborts and policy refusals. Strict callers receive a failure outcome; the historical
     // wrapper below converts that outcome to [] for best-effort call sites.
-    if (isAbort(err)) throw err;
+    if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
     return { ok: false, reason: 'provider_error', model, error: err };
   }
 
@@ -803,7 +804,7 @@ export async function extractFactsFromTurnWithOutcome(
         responseSchema,
       });
     } catch (err) {
-      if (isAbort(err)) throw err;
+      if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
       return { ok: false, reason: 'provider_error', model, error: err };
     }
 

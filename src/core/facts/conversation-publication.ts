@@ -61,6 +61,7 @@ import { cronExcludedPageSql } from './conversation-noise-policy.ts';
 import { ALL_FACT_KINDS } from '../engine.ts';
 import { isTerminal } from '../persistence/model.ts';
 import { opError, OperationError } from '../ops/contract.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 import { ensureWellFormed } from '../text-safe.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { authorizeStoredRequest, authorizeWrite } from '../persistence/authority.ts';
@@ -1036,5 +1037,6 @@ async function publishBatch(state: ManagedRunState, m: ManagedConversationPublis
 /** Managed admission backpressure and exhausted request ids stop the whole run, not one page. */
 export function stopsRun(err: unknown): boolean {
   return (!!err && typeof err === 'object' && RUN_STOPPING.has(err))
+    || isAIInvocationPolicyError(err)
     || (err instanceof OperationError && (err.code === 'maintenance_backpressure' || err.code === 'queue_capacity' || err.code === 'write_quota_exhausted' || err.code === 'write_capacity_backpressure'));
 }
