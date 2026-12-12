@@ -648,8 +648,8 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
   brain serves now").
 - CLI parity: `test/rust-cli-parity.serial.test.ts` runs each read command through the real CLI on a PGLite brain and on
   a brain whose config says `engine: 'rust'`, both filled from `test/fixtures/rust-cli-parity-brain/`. A command ends
-  `equal`, `refused` with the typed `engine_capability_missing`, or `diverged` (another answer or an untyped error),
-  and `diverged` or an unlisted refusal fails. It needs the addon from `bun run rust:build` and skips without it;
+  `equal`, `refused` with the typed `engine_capability_missing`, `diverged` or `no-engine`;
+  `diverged`, an unlisted refusal or `no-engine` after setup chose Rust fails. It needs the addon from `bun run rust:build` and skips without it;
   `GBRAIN_TEST_REQUIRE_RUST_ADDON=1` makes a missing addon an error, which the Rust engine workflow sets for this test,
   `test/rust-cli-source-target.test.ts` and `test/rust-engine-private-reads.test.ts` (the page, link, timeline and
   keyword-count reads under `excludePrivate` on a real Rust store, which the shadow compares).

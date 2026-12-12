@@ -1169,8 +1169,9 @@ addon, and refusing a missing or mismatched one, belong to the loader (below), n
 What the Rust arm of the test suite requires. How to run it: `docs/TESTING.md`, "Rust parity arm (opt-in)".
 
 - **Method credit** (`test/engine-parity/harness.ts`, `test/engine-parity/method-proof.ts`). A served member earns credit
-  only when a case calls it and the Rust answer is compared and equals the reference answer. A served member that a case
-  calls and that ends on a typed capability refusal counts as `refused`. A served member that a case declares in `methods`
+  only when a case calls it and the Rust answer is compared and equals the reference answer, or, in a case with a row in
+  `test/rust-expected-divergence/`, equals it after that row's normaliser. A served member that a case calls and that
+  ends on a typed capability refusal counts as `refused`, unless another case credits it. A served member that a case declares in `methods`
   and that is neither credited nor refused is `unproven`. When every registered case of a file reaches the Rust arm (a run
   filtered to some cases skips this), the file logs a `[rust arm proof]` line and fails if any served member is
   `unproven`. A member the store does not serve needs no proof. `test/rust-expected-divergence/search.tsv` holds no rows
@@ -1184,9 +1185,10 @@ What the Rust arm of the test suite requires. How to run it: `docs/TESTING.md`, 
   `recency_factor`) may differ, by one part per million, relative.
 - **`refused`** passes only for a typed `engine_capability_missing` refusal that names a member on the documented
   unsupported list, or whose command, member and option are listed in `test/rust-cli-parity-option-refusals.ts`. A
-  refusal that names no member, or that is not allowed, fails, and so does a listed entry that no command raised any
-  more. A `no-engine` answer after setup chose the Rust engine fails. `diverged` (another answer or an untyped error)
-  fails.
+  refusal that names no member, or that is not allowed, fails, and so does an entry of
+  `test/rust-cli-parity-option-refusals.ts` that no command raised any more (the unsupported list has no such check). A
+  `no-engine` answer after setup chose the Rust engine fails. `diverged` (a different exit code, stdout or stderr, or an
+  untyped error the reference does not give) fails. The same error on both brains compares `equal`.
 
 ### What a Rust brain serves now
 
