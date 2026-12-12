@@ -70,6 +70,14 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  expireFactWithNote: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[1]) } }] },
+  expirePageFactsBySource: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { source_id: a[0], source_markdown_slug: a[1] } }] },
+  restoreRedactedFactTexts: { tables: ['facts'], plan: (a) => a[1].map((r: { id: unknown }): Target => ({ relation: 'facts', sel: { id: id(r.id) } })) },
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   upsertTakeHorizon: { tables: ['take_horizons'] },
   deleteTakeHorizon: { tables: ['take_horizons'] },
@@ -263,6 +271,13 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  // Selects the named rows FOR UPDATE and never commits a write.
+  'lockFactRows',
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   // part8-83
   'markTransactionReadOnly', 'sourceIdExists', 'entityFeatureCoverage', 'probeSlugSources',
@@ -323,10 +338,16 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // Cut 8.1 extraction writes: no relation plan yet, so they invalidate like the rest of the list.
   'commitPageExtraction', 'clearPageExtractionState', 'writePageExtractionReceipt', 'upsertExtractRollupDay',
   // part7b-71a
+  'upsertFactRelinkAttempt', 'deleteFactRelinkMemos',
   // part7b-71b
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   // part8-83
   'advanceSourcePurgeEpoch', 'claimFilePage', 'insertReasonPurgeTombstones', 'registerFileRow', 'upsertCliFileRow',

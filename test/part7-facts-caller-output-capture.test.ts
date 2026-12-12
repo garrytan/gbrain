@@ -60,6 +60,7 @@ function deletedFactsExpiryRecorder(typed?: unknown[]) {
       if (text.startsWith('UPDATE facts SET expired_at')) return [{ id: 17 }];
       return [];
     },
+    lockGenerationKey: async () => {}, readFenceOriginGone: async () => true,
     ...(typed ? { expireFactsByIds: async (...args: unknown[]) => { typed.push(args); return [{ id: 17 }]; } } : {}),
   } as never;
 }
@@ -110,7 +111,7 @@ test('moveKeptRows freezes the immutable-master void result and reaches its type
 test('scanFactsHome freezes the immutable-master report and reaches scanUnfencedFactRows', async () => {
   const row = { id: 71, entity_slug: 'people/example', dimension: null, page_exists: true, page_deleted: false };
   const typed: unknown[][] = [];
-  const engine = { scanUnfencedFactRows: async (...args: unknown[]) => { typed.push(args); return [row]; }, executeRaw: async () => [] } as never;
+  const engine = { scanUnfencedFactRows: async (...args: unknown[]) => { typed.push(args); return [row]; }, listHeldHomeRows: async () => [], listOrphanedFenceRows: async () => [], executeRaw: async () => [] } as never;
   const output = await factsHome.scanFactsHome(engine, 'synthetic-source');
   expect(output).toEqual({
     source_id: 'synthetic-source', strict: false, rows: [{ id: 71, entity_slug: 'people/example', group: 'entity_page_exists' }],
@@ -137,6 +138,7 @@ test('setRowTier freezes the immutable-master same-tier result and reaches setRo
     transaction: async (run: (tx: never) => Promise<unknown>) => run(engine as never),
     lockPageKeys: async () => {}, readLedgerSource: async () => null,
     executeRaw: async (text: string) => text.startsWith('SELECT COALESCE(source_markdown_slug') ? [{ slug: 'notes/caller-output' }] : text.startsWith('SELECT trust_tier') ? [{ trust_tier: 'private' }] : [],
+    readRowTrustTier: async () => ({ trust_tier: 'private' }),
     setRowTrustTier: async (...args: unknown[]) => { typed.push(args); return [{ id: 8 }]; },
   } as never;
   const input = { table: 'facts' as const, id: 8, sourceId: 'synthetic-source', tier: 'private' as const, by: { kind: 'local_cli' as const, id: 'synthetic-writer' } };

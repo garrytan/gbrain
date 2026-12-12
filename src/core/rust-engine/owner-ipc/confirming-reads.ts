@@ -25,10 +25,34 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readExtractKindRollup7d',
   'countAtomExtractionBacklog',
   // part7b-71a
+  'countActiveConversationFacts', 'countConversationFactsOutsideWindows', 'countConversationPagesToExtract',
+  'countConversationWindowFacts', 'countEmbeddedFactsAmong', 'countPageConversationFacts', 'findOntologyTwin', 'findSameClaimFenceRow',
+  'findSpentConversationRequest', 'listClearedRelinkedFacts', 'listConversationBatchRequests', 'listConversationRelinkPages',
+  'listEntityHintPages', 'listHeldFactSlots', 'listMergedEntityAliases', 'listPurgeTombstoneMatches', 'listUnbackedConversationRows',
+  'listUnlinkedConversationRows', 'readConversationSlotValueHash', 'readPrincipalCounters', 'readRelinkSource',
+  'readStoredConversationEntry', 'readNewestConversationFactId', 'readReextractOutcomeRow', 'readFactContext',
+  'factRelinkAttemptsTableExists', 'listFactRelinkOutcomes',
   // part7b-71b
   // part7b-72
+  'countRelinkCandidates', 'countSegmentedFencePages', 'countSegmentedVersionsOfPage', 'countUnfencedFactGroups', 'hasActiveFactText', 'hasBodylessPageVersion',
+  'hasTakeClaim', 'listCaptureDuplicateCandidates', 'listFactsFromQuotedPages', 'listFenceFactRowNums', 'listFenceRowClaims', 'listFenceVersionBodies',
+  'listHeldFenceFactRows', 'listHeldHomeRows', 'listInlineVersionTexts', 'listLiveEntityPages', 'listLivePersonTitles', 'listOrphanedFenceHoldRows', 'listOrphanedFenceRows',
+  'listPageAliasNames', 'listPageStates', 'listRecordedFenceItemKeys', 'listRelinkCandidateRows', 'listRetiredFenceItems', 'listTakeRowNums',
+  'listUnfencedFactRows', 'readFactCacheWatermark', 'readFactEntitySlugById', 'readFactTrustTier', 'readPageKind', 'readPageVersion', 'readProposalTargetRevision', 'readFenceHoldFiles', 'readFenceOriginGone', 'readLiveFactRowTier',
+  'readReviewAcceptedMark', 'readRowTrustTier', 'readSupersessionReplacement', 'readTakeRowTierByClaim', 'readTrustGeneration', 'readWithdrawalAnchor',
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  'listAgentSessionTakeCandidates', 'listCapturedFactsForClassification', 'listExpiredFactIds', 'listFenceRewriteRows', 'listInactiveTakeIds', 'listOtherAttributedFactIds', 'listSessionFactTwins', 'listSessionFactsForClassification', 'listSettledSessionFacts', 'readEntityRehomeState', 'listPagelessEntityFacts', 'readRepairBrainId',
+  // part7b-74-a2
+  'listDuplicateFactRows', 'listExtractorFactsForClassification', 'listFactsOnValidDay', 'listUnwithdrawnFacts', 'listOntologyFactCandidates', 'readLivePageByPath', 'hasDatabaseOnlyClaim', 'readSourceCloneRow', 'listLiveDuplicateRows', 'listCommittedRestorePages', 'readFactRestorePage',
+  // part7b-74-b
+  // The conversation-labels and redacted-facts preview reads: SELECTs over facts and pages, the same local scope.
+  'countLabelFacts', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'hasActiveAuditMarker', 'listRedactedFactCandidates', 'listProjectedFenceRows', 'listUnexpiredFactIds', 'readMaxFactRowNum',
+  // part7b-74-c1
+  'readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt',
+  // part7b-74-c2
+  'readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds',
   // part7b-76
   // part8-83
   'countFilesRegisteredElsewhere', 'countGitGapFactsOnPages', 'countGitGapLivePages', 'countGitGapTimelineOnPages',
@@ -363,10 +387,21 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   writePageExtractionReceipt: 'readPageExtractionReceipt for that page',
   upsertExtractRollupDay: 'readExtractKindRollup7d for that kind (the sum over 7 days; no read returns the one day row)',
   // part7b-71a
+  upsertFactRelinkAttempt: 'listFactRelinkOutcomes for that source and fact id',
+  deleteFactRelinkMemos: 'nothing: a second delete finds no memo left, so running it again repeats no write',
   // part7b-71b
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  lockFactRows: 'nothing: the lock is released when the call ends, so running it again repeats no write',
+  expireFactWithNote: 'listUnexpiredFactIds for that fact id',
+  expirePageFactsBySource: 'hasActiveAuditMarker for that page and those sources',
+  restoreRedactedFactTexts: 'listRedactedFactCandidates for those fact ids',
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   // part8-83
   advanceSourcePurgeEpoch: 'readSourcePurgeEpoch for that source id',
@@ -871,6 +906,11 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts',
   'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders',

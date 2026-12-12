@@ -47,10 +47,30 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  */
 export const FAMILIES: Record<string, readonly string[]> = {
   // part7b-71a
+  part7b_71a_conversation: [
+    'countActiveConversationFacts', 'countConversationFactsOutsideWindows', 'countConversationPagesToExtract',
+    'countConversationWindowFacts', 'countEmbeddedFactsAmong', 'countPageConversationFacts', 'findOntologyTwin', 'findSameClaimFenceRow',
+    'findSpentConversationRequest', 'listClearedRelinkedFacts', 'listConversationBatchRequests', 'listConversationRelinkPages',
+    'listEntityHintPages', 'listHeldFactSlots', 'listMergedEntityAliases', 'listPurgeTombstoneMatches', 'listUnbackedConversationRows',
+    'listUnlinkedConversationRows', 'readConversationSlotValueHash', 'readPrincipalCounters', 'readRelinkSource',
+    'readStoredConversationEntry', 'readNewestConversationFactId', 'readReextractOutcomeRow', 'readFactContext',
+    'factRelinkAttemptsTableExists', 'upsertFactRelinkAttempt', 'listFactRelinkOutcomes', 'deleteFactRelinkMemos',
+  ],
   // part7b-71b
   // part7b-72
+  part7b_72: ['countRelinkCandidates', 'countSegmentedFencePages', 'countSegmentedVersionsOfPage', 'countUnfencedFactGroups', 'hasActiveFactText', 'hasBodylessPageVersion', 'hasTakeClaim', 'listCaptureDuplicateCandidates', 'listFactsFromQuotedPages', 'listFenceFactRowNums', 'listFenceRowClaims', 'listFenceVersionBodies', 'listHeldFenceFactRows', 'listHeldHomeRows', 'listInlineVersionTexts', 'listLiveEntityPages', 'listLivePersonTitles', 'listOrphanedFenceHoldRows', 'listOrphanedFenceRows', 'listPageAliasNames', 'listPageStates', 'listRecordedFenceItemKeys', 'listRelinkCandidateRows', 'listRetiredFenceItems', 'listTakeRowNums', 'listUnfencedFactRows', 'readFactCacheWatermark', 'readFactEntitySlugById', 'readFactTrustTier', 'readFenceHoldFiles', 'readFenceOriginGone', 'readLiveFactRowTier', 'readPageKind', 'readPageVersion', 'readProposalTargetRevision', 'readReviewAcceptedMark', 'readRowTrustTier', 'readSupersessionReplacement', 'readTakeRowTierByClaim', 'readTrustGeneration', 'readWithdrawalAnchor'],
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  part7b_74_a1: ['listAgentSessionTakeCandidates', 'listCapturedFactsForClassification', 'listExpiredFactIds', 'listFenceRewriteRows', 'listInactiveTakeIds', 'listOtherAttributedFactIds', 'listSessionFactTwins', 'listSessionFactsForClassification', 'listSettledSessionFacts', 'readEntityRehomeState', 'listPagelessEntityFacts', 'readRepairBrainId'],
+  // part7b-74-a2
+  part7b_74_a2: ['listDuplicateFactRows', 'listExtractorFactsForClassification', 'listFactsOnValidDay', 'listUnwithdrawnFacts', 'listOntologyFactCandidates', 'readLivePageByPath', 'hasDatabaseOnlyClaim', 'readSourceCloneRow', 'listLiveDuplicateRows', 'listCommittedRestorePages', 'readFactRestorePage'],
+  // part7b-74-b
+  part7b_74_b: ['countLabelFacts', 'expireFactWithNote', 'expirePageFactsBySource', 'hasActiveAuditMarker', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'listUnexpiredFactIds', 'readMaxFactRowNum', 'lockFactRows', 'listProjectedFenceRows', 'listRedactedFactCandidates', 'restoreRedactedFactTexts'],
+  // part7b-74-c1
+  part7b_74_c1_repair_reads: ['readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt'],
+  // part7b-74-c2
+  part7b_74_c2: ['readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds'],
   // part8-83
   chunks_p8_83: ['listQualifiedSymbolNames', 'listSupportedChunkIds', 'listSymbolLanguages'],
   doctor_pages_p8_83: ['probeSlugSources'],

@@ -48,10 +48,29 @@ const DIM = 1536;
  */
 const INTERFACE_METHODS: readonly string[] = [
   // part7b-71a
+  'countActiveConversationFacts', 'countConversationFactsOutsideWindows', 'countConversationPagesToExtract',
+  'countConversationWindowFacts', 'countEmbeddedFactsAmong', 'countPageConversationFacts', 'findOntologyTwin', 'findSameClaimFenceRow',
+  'findSpentConversationRequest', 'listClearedRelinkedFacts', 'listConversationBatchRequests', 'listConversationRelinkPages',
+  'listEntityHintPages', 'listHeldFactSlots', 'listMergedEntityAliases', 'listPurgeTombstoneMatches', 'listUnbackedConversationRows',
+  'listUnlinkedConversationRows', 'readConversationSlotValueHash', 'readPrincipalCounters', 'readRelinkSource',
+  'readStoredConversationEntry', 'readNewestConversationFactId', 'readReextractOutcomeRow', 'readFactContext',
+  'factRelinkAttemptsTableExists', 'upsertFactRelinkAttempt', 'listFactRelinkOutcomes', 'deleteFactRelinkMemos',
   // part7b-71b
   // part7b-72
+  'countRelinkCandidates', 'countSegmentedFencePages', 'countSegmentedVersionsOfPage', 'countUnfencedFactGroups', 'hasActiveFactText', 'hasBodylessPageVersion', 'hasTakeClaim', 'listCaptureDuplicateCandidates', 'listFactsFromQuotedPages', 'listFenceFactRowNums', 'listFenceRowClaims', 'listFenceVersionBodies', 'listHeldFenceFactRows', 'listHeldHomeRows', 'listInlineVersionTexts', 'listLiveEntityPages', 'listLivePersonTitles', 'listOrphanedFenceHoldRows', 'listOrphanedFenceRows', 'listPageAliasNames', 'listPageStates', 'listRecordedFenceItemKeys', 'listRelinkCandidateRows', 'listRetiredFenceItems', 'listTakeRowNums', 'listUnfencedFactRows', 'readFactCacheWatermark', 'readFactEntitySlugById', 'readFactTrustTier', 'readPageKind', 'readPageVersion', 'readProposalTargetRevision', 'readFenceHoldFiles', 'readFenceOriginGone', 'readLiveFactRowTier', 'readReviewAcceptedMark', 'readRowTrustTier', 'readSupersessionReplacement', 'readTakeRowTierByClaim', 'readTrustGeneration', 'readWithdrawalAnchor',
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  'listAgentSessionTakeCandidates', 'listCapturedFactsForClassification', 'listExpiredFactIds', 'listFenceRewriteRows', 'listInactiveTakeIds', 'listOtherAttributedFactIds', 'listSessionFactTwins', 'listSessionFactsForClassification', 'listSettledSessionFacts', 'readEntityRehomeState', 'listPagelessEntityFacts', 'readRepairBrainId',
+  // part7b-74-a2
+  'listDuplicateFactRows', 'listExtractorFactsForClassification', 'listFactsOnValidDay', 'listUnwithdrawnFacts', 'listOntologyFactCandidates', 'readLivePageByPath', 'hasDatabaseOnlyClaim', 'readSourceCloneRow', 'listLiveDuplicateRows', 'listCommittedRestorePages', 'readFactRestorePage',
+  // part7b-74-b
+  'countLabelFacts', 'expireFactWithNote', 'expirePageFactsBySource', 'hasActiveAuditMarker', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'listUnexpiredFactIds', 'readMaxFactRowNum', 'lockFactRows', 'listProjectedFenceRows', 'listRedactedFactCandidates', 'restoreRedactedFactTexts',
+  // part7b-74-c1
+  // Real c1 reads: engine-parity/part7b-74-c1.test.ts.
+  'readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt',
+  // part7b-74-c2
+  'readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds',
   // part8-83
   'advanceSourcePurgeEpoch', 'claimFilePage', 'countDatedMeetingPages', 'countEntityPages', 'countFilesRegisteredElsewhere', 'countGitGapFactsOnPages', 'countGitGapLivePages', 'countGitGapTimelineOnPages', 'countGitGapUnreadFacts', 'countTakes', 'countUnreadableFilesAt', 'entityFeatureCoverage', 'hasFileWithHash', 'insertReasonPurgeTombstones', 'listAliasTargets', 'listEmailAliasPages', 'listFactsForPage', 'listFileRowsForVerify', 'listGitGapNewestPages', 'listOpenTwinRows', 'listOwnedContentRows', 'listPageTypePairs', 'listQualifiedSymbolNames', 'listReadableFilePaths', 'listReadableFileRows', 'listSourcePathPages', 'listSourcePathRows', 'listSupportedChunkIds', 'listSymbolLanguages', 'markTransactionReadOnly', 'probeSlugSources', 'readCanonicalTwin', 'readFileOwner', 'readFirstSourceId', 'readGitGapPageBatch', 'readGitGapSourceRow', 'readGitGapSourceRows', 'readHeadBlockerRows', 'readImageSealProbe', 'readMeetingPage', 'readPageIdInSource', 'readPlainSyncSource', 'readReadableFileForUrl', 'readReadableFileForVerify', 'readReadablePageId', 'readRecoveringHeadRow', 'readRetiredChunkVectors', 'readSourceLocalPathForVerify', 'readSourcesNotReadable', 'readTextMentionPages', 'registerFileRow', 'sourceIdExists', 'upsertCliFileRow', 'upsertOpFileRow', 'upsertRawFileRow', 'upsertSyncFileRow', 'writeConnectorDbCursor', 'writeOpCheckpointRecord', 'writeSourceSyncHeartbeat',
   // part7b-76

@@ -24,10 +24,33 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readExtractionLagCounts', 'readOntologyRival', 'filterPagesAtRevision', 'listAttendanceMatches',
   'listExtractionPendingPages', 'readExtractKindRollup7d', 'countAtomExtractionBacklog',
   // part7b-71a
+  'countActiveConversationFacts', 'countConversationFactsOutsideWindows', 'countConversationPagesToExtract',
+  'countConversationWindowFacts', 'countEmbeddedFactsAmong', 'countPageConversationFacts', 'findOntologyTwin', 'findSameClaimFenceRow',
+  'findSpentConversationRequest', 'listClearedRelinkedFacts', 'listConversationBatchRequests', 'listConversationRelinkPages',
+  'listEntityHintPages', 'listHeldFactSlots', 'listMergedEntityAliases', 'listPurgeTombstoneMatches', 'listUnbackedConversationRows',
+  'listUnlinkedConversationRows', 'readConversationSlotValueHash', 'readPrincipalCounters', 'readRelinkSource',
+  'readStoredConversationEntry', 'readNewestConversationFactId', 'readReextractOutcomeRow', 'readFactContext',
+  'factRelinkAttemptsTableExists', 'listFactRelinkOutcomes',
   // part7b-71b
   // part7b-72
+  'countRelinkCandidates', 'countSegmentedFencePages', 'countSegmentedVersionsOfPage', 'countUnfencedFactGroups', 'hasActiveFactText', 'hasBodylessPageVersion',
+  'hasTakeClaim', 'listCaptureDuplicateCandidates', 'listFactsFromQuotedPages', 'listFenceFactRowNums', 'listFenceRowClaims', 'listFenceVersionBodies',
+  'listHeldFenceFactRows', 'listHeldHomeRows', 'listInlineVersionTexts', 'listLiveEntityPages', 'listLivePersonTitles', 'listOrphanedFenceHoldRows', 'listOrphanedFenceRows',
+  'listPageAliasNames', 'listPageStates', 'listRecordedFenceItemKeys', 'listRelinkCandidateRows', 'listRetiredFenceItems', 'listTakeRowNums',
+  'listUnfencedFactRows', 'readFactCacheWatermark', 'readFactEntitySlugById', 'readFactTrustTier', 'readPageKind', 'readPageVersion', 'readProposalTargetRevision', 'readFenceHoldFiles', 'readFenceOriginGone', 'readLiveFactRowTier',
+  'readReviewAcceptedMark', 'readRowTrustTier', 'readSupersessionReplacement', 'readTakeRowTierByClaim', 'readTrustGeneration', 'readWithdrawalAnchor',
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  'listAgentSessionTakeCandidates', 'listCapturedFactsForClassification', 'listExpiredFactIds', 'listFenceRewriteRows', 'listInactiveTakeIds', 'listOtherAttributedFactIds', 'listSessionFactTwins', 'listSessionFactsForClassification', 'listSettledSessionFacts', 'readEntityRehomeState', 'listPagelessEntityFacts', 'readRepairBrainId',
+  // part7b-74-a2
+  'listDuplicateFactRows', 'listExtractorFactsForClassification', 'listFactsOnValidDay', 'listUnwithdrawnFacts', 'listOntologyFactCandidates', 'readLivePageByPath', 'hasDatabaseOnlyClaim', 'readSourceCloneRow', 'listLiveDuplicateRows', 'listCommittedRestorePages', 'readFactRestorePage',
+  // part7b-74-b
+  'countLabelFacts', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'hasActiveAuditMarker', 'listRedactedFactCandidates', 'listProjectedFenceRows', 'listUnexpiredFactIds', 'readMaxFactRowNum',
+  // part7b-74-c1
+  'readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt',
+  // part7b-74-c2
+  'readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds',
   // part7b-76
   // part8-83
   'countFilesRegisteredElsewhere', 'countGitGapFactsOnPages', 'countGitGapLivePages', 'countGitGapTimelineOnPages',
@@ -386,10 +409,17 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // Cut 8.1 extraction writes: the watermark commit, the receipt delete and upsert, the rollup day upsert.
   'commitPageExtraction', 'clearPageExtractionState', 'writePageExtractionReceipt', 'upsertExtractRollupDay',
   // part7b-71a
+  'upsertFactRelinkAttempt', 'deleteFactRelinkMemos',
   // part7b-71b
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  'lockFactRows', 'expireFactWithNote', 'expirePageFactsBySource', 'restoreRedactedFactTexts',
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   // part8-83
   'advanceSourcePurgeEpoch', 'claimFilePage', 'insertReasonPurgeTombstones', 'markTransactionReadOnly',

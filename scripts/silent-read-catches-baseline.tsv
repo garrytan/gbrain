@@ -1018,8 +1018,6 @@ src/core/extract/rollup-writer.ts#readRecordedHaltReasons7d	capability_refusal_s
 src/core/extract/rollup-writer.ts#upsertExtractRollup	catch_empty	1
 src/core/facts/absorb-log.ts#pendingReceipt	capability_refusal_swallowed	1
 src/core/facts/absorb-log.ts#pendingReceipt	catch_empty	1
-src/core/facts/capture-dedup.ts#collapseFactReads	capability_refusal_swallowed	1
-src/core/facts/capture-dedup.ts#entityNames	capability_refusal_swallowed	1
 src/core/facts/capture-dedup.ts#entityNames	catch_empty	1
 src/core/facts/contested-claims.ts#withDecideContested	capability_refusal_swallowed	1
 src/core/facts/dead-absorb-retry.ts#loadMaxResubmits	promise_catch_empty	1
@@ -1049,8 +1047,6 @@ src/core/facts/recall-config.ts#readRecallSwitches	promise_catch_empty	2
 src/core/facts/reconcile-watermark.ts#readFactsReconcileBacklog	capability_refusal_swallowed	1
 src/core/facts/reconcile-watermark.ts#readFactsReconcileBacklog	promise_catch_empty	1
 src/core/facts/supersession-threshold.ts#readSupersessionThreshold	promise_catch_empty	1
-src/core/facts/unfenced-facts.ts#fenceDatabaseOnlyPage	capability_refusal_swallowed	1
-src/core/facts/write-single.ts#expireSuperseded	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/facts/writeback-audience.ts#classifyBrainAudience	capability_refusal_swallowed	2
 src/core/facts/writeback-audience.ts#classifyBrainAudience	catch_empty	1
 src/core/facts/writeback-audience.ts#classifyBrainAudience	promise_catch_empty	1
@@ -1058,7 +1054,6 @@ src/core/feedback/record.ts#recordAnswer	catch_empty	1
 src/core/feedback/settings.ts#loadFeedbackSettings>read	catch_empty	1
 src/core/fence-repair/census.ts#passHorizon	capability_refusal_swallowed	1
 src/core/fence-repair/config.ts#readFenceRepairCaps>read	catch_empty	1
-src/core/fence-repair/hold-fix.ts#readFenceAutoRepair	capability_refusal_swallowed	1
 src/core/fence-repair/hold-fix.ts#readFenceAutoRepair	promise_catch_empty	1
 src/core/fence-repair/model.ts#fileConfig	catch_empty	1
 src/core/fence-repair/model.ts#resolveFenceRepairModelWithSource	promise_catch_empty	1
@@ -1441,7 +1436,6 @@ src/core/persistence/refresh-barrier.ts#deferredWaiting	capability_refusal_swall
 src/core/persistence/refresh-barrier.ts#expireDeferredWrites	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/refresh-retry-hint.ts#refreshRetryHint	capability_refusal_swallowed	1
 src/core/persistence/refresh-retry-hint.ts#refreshRetryHint	promise_catch_empty	1
-src/core/persistence/repair-busy.ts#loadRepairBusySet	capability_refusal_swallowed	1
 src/core/persistence/resolve-paths.ts#resolveSourcePaths	promise_catch_empty	1
 src/core/persistence/root-registry.ts#isGitDirectory	catch_empty	1
 src/core/persistence/schema-admission.ts#readSchemaBehind	capability_refusal_swallowed	1
@@ -1586,7 +1580,6 @@ src/core/questions/refresh.ts#resolveMaxOutputTokens	promise_catch_empty	1
 src/core/questions/refresh.ts#retrieveEvidence	promise_catch_empty	1
 src/core/raw-file-upload.ts#rawUploadRefusedFor	promise_catch_empty	1
 src/core/readiness.ts#stdioRegistration<anon@2>	catch_empty	1
-src/core/reindex-consent.ts#estimateReindexSpend	capability_refusal_swallowed	1
 src/core/remediation-checkpoint.ts#listRemediationCheckpoints	catch_empty	1
 src/core/remediation/context.ts#firstSourceLocalPath	capability_refusal_swallowed	1
 src/core/remediation/context.ts#firstSourceLocalPath	catch_empty	1
@@ -1594,18 +1587,14 @@ src/core/remediation/context.ts#loadRecommendationContext	catch_empty	1
 src/core/remediation/run.ts#manualOnlySkips>withoutManualOnly	capability_refusal_swallowed	1
 src/core/remediation/run.ts#manualOnlySkips>withoutManualOnly	promise_catch_empty	1
 src/core/remote-token-cache.ts#readCachedToken	catch_empty	1
-src/core/repair/agent-session-facts.ts#brainId	capability_refusal_swallowed	1
 src/core/repair/agent-session-facts.ts#brainId	promise_catch_empty	1
 src/core/repair/captured-facts.ts#codexSessionIds>walk	catch_empty	1
 src/core/repair/captured-facts.ts#harnessSessionIds	catch_empty	1
-src/core/repair/captured-facts.ts#plan	capability_refusal_swallowed	1
 src/core/repair/captured-facts.ts#plan	promise_catch_empty	1
-src/core/repair/captured-facts.ts#plan>emptyHash	capability_refusal_swallowed	1
 src/core/repair/captured-facts.ts#plan>emptyHash	promise_catch_empty	1
 src/core/repair/core.ts#resolveRepairScope	capability_refusal_swallowed	1
 src/core/repair/core.ts#resolveRepairScope	promise_catch_empty	1
 src/core/repair/failed-writes.ts#previewTimeoutRefusal	promise_catch_empty	1
-src/core/repair/fences.ts#reportFences	capability_refusal_swallowed	1
 src/core/repair/fences.ts#settings	promise_catch_empty	1
 src/core/repair/fences.ts#tier3	promise_catch_empty	1
 src/core/repair/file-drift-class.ts#readManifest	catch_empty	1
@@ -1618,7 +1607,6 @@ src/core/repair/open-facts.ts#countReasons	capability_refusal_swallowed	1
 src/core/repair/origin-twins-heal.ts#healOriginTwinsAfterManagedSync	capability_refusal_swallowed	1
 src/core/repair/origin-twins.ts#originFileId	catch_empty	1
 src/core/repair/orphan-children.ts#probeTornPages	capability_refusal_swallowed	2
-src/core/repair/redacted-facts.ts#hashParts	capability_refusal_swallowed	1
 src/core/repair/redacted-facts.ts#hashParts	promise_catch_empty	1
 src/core/repair/redacted-facts.ts#pageTexts	promise_catch_empty	1
 src/core/repair/registry.ts#repairRunner	catch_empty	1
@@ -1630,7 +1618,6 @@ src/core/repair/settle.ts#repairPublicationOwner	promise_catch_empty	1
 src/core/repair/slug-conflicts.ts#judge	promise_catch_empty	1
 src/core/repair/slug-conflicts.ts#recordState	capability_refusal_swallowed	1
 src/core/repair/slug-conflicts.ts#recordState	promise_catch_empty	1
-src/core/repair/slug-conflicts.ts#reportConflicts	capability_refusal_swallowed	1
 src/core/repair/slug-conflicts.ts#settings	promise_catch_empty	1
 src/core/repo-root.ts#autoDetectSkillsDirReadOnly	catch_empty	1
 src/core/repo-root.ts#hasFrontmatterTriggerSkill	catch_empty	1

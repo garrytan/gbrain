@@ -4,10 +4,62 @@
  */
 import type { SqlExecutor } from './executor.ts';
 import { refuseAborted } from './abort-aware.ts';
+import type { EngineRawRead } from './cli-reads-ops.ts';
+import * as sql72 from './part7b-72.ts';
+import * as factsPurge from './facts-purge.ts';
+import * as factsTrust from './facts-trust.ts';
+import * as fenceCensus from './fence-census.ts';
+import * as fenceHolds from './fence-holds.ts';
+import type { GenerationRowKey } from './derived-generations.ts';
+import type { RowTrustTable } from '../engine-members/part7-facts.ts';
 
 export class Part7b72SqlMembers {
   declare private readonly engineSql: SqlExecutor;
   /** Postgres only: engineSql whose statement a read-only session default refused (25006) runs once more in BEGIN READ WRITE, as executeRaw's did (#7183). */
   declare private readonly autocommitSql?: SqlExecutor;
-  protected get _part7bSql() { return refuseAborted(this.autocommitSql ?? this.engineSql); }
+  private get _raw72(): EngineRawRead {
+    const exec = refuseAborted(this.autocommitSql ?? this.engineSql);
+    return (<R = Record<string, unknown>>(sql: string, params?: unknown[]) => exec.executeRaw<R>(sql, params)) as EngineRawRead;
+  }
+  countRelinkCandidates(sourceId: string) { return factsPurge.countRelinkCandidates(this._raw72, sourceId); }
+  countSegmentedFencePages(sourceIds: readonly string[], walkedSourceIds: readonly string[]) { return fenceCensus.countSegmentedFencePages(this._raw72, sourceIds, walkedSourceIds); }
+  countSegmentedVersionsOfPage(sourceId: string, slug: string) { return sql72.countSegmentedVersionsOfPage(this._raw72, sourceId, slug); }
+  countUnfencedFactGroups(opts: { sourceId?: string }) { return factsPurge.countUnfencedFactGroups(this._raw72, opts); }
+  hasActiveFactText(sourceId: string, slug: string, fact: string, visibility: string) { return sql72.hasActiveFactText(this._raw72, sourceId, slug, fact, visibility); }
+  hasBodylessPageVersion(sourceId: string, slug: string) { return sql72.hasBodylessPageVersion(this._raw72, sourceId, slug); }
+  hasTakeClaim(pageId: number, claim: string) { return sql72.hasTakeClaim(this._raw72, pageId, claim); }
+  listCaptureDuplicateCandidates(opts: Parameters<typeof factsTrust.listCaptureDuplicateCandidates>[1]) { return factsTrust.listCaptureDuplicateCandidates(this._raw72, opts); }
+  listFactsFromQuotedPages(opts: Parameters<typeof factsTrust.listFactsFromQuotedPages>[1]) { return factsTrust.listFactsFromQuotedPages(this._raw72, opts); }
+  listFenceFactRowNums(sourceId: string, slug: string) { return sql72.listFenceFactRowNums(this._raw72, sourceId, slug); }
+  listFenceRowClaims(sourceId: string, slug: string) { return sql72.listFenceRowClaims(this._raw72, sourceId, slug); }
+  listFenceVersionBodies(sourceId: string, slug: string, before: number | null, limit: number) { return sql72.listFenceVersionBodies(this._raw72, sourceId, slug, before, limit); }
+  listHeldFenceFactRows(sourceId: string, slug: string) { return factsPurge.listHeldFenceFactRows(this._raw72, sourceId, slug); }
+  listHeldHomeRows(sourceId: string, days: number) { return sql72.listHeldHomeRows(this._raw72, sourceId, days); }
+  listInlineVersionTexts(pageId: number) { return sql72.listInlineVersionTexts(this._raw72, pageId); }
+  listLiveEntityPages(sourceId: string, slugs: readonly string[]) { return sql72.listLiveEntityPages(this._raw72, sourceId, slugs); }
+  listLivePersonTitles(sourceId: string, slugs: string[]) { return factsTrust.listLivePersonTitles(this._raw72, sourceId, slugs); }
+  listOrphanedFenceHoldRows(sourceIds: readonly string[], kinds: readonly string[], filter: fenceHolds.OrphanedFenceHoldFilter = {}) { return fenceHolds.listOrphanedFenceHoldRows(this._raw72, sourceIds, kinds, filter); }
+  listOrphanedFenceRows(sourceId: string) { return sql72.listOrphanedFenceRows(this._raw72, sourceId); }
+  listPageAliasNames(sourceId: string, slugs: string[]) { return factsTrust.listPageAliasNames(this._raw72, sourceId, slugs); }
+  listPageStates(sourceId: string, slug: string) { return sql72.listPageStates(this._raw72, sourceId, slug); }
+  listRecordedFenceItemKeys(key: GenerationRowKey, itemKeys: readonly string[]) { return sql72.listRecordedFenceItemKeys(this._raw72, key, itemKeys); }
+  listRelinkCandidateRows(opts: { sourceId: string; afterId: number; since: Date | null; limit: number }) { return factsPurge.listRelinkCandidateRows(this._raw72, opts); }
+  listRetiredFenceItems(sourceIds: readonly string[], only: { source_id: string; slug: string } | null) { return sql72.listRetiredFenceItems(this._raw72, sourceIds, only); }
+  listTakeRowNums(pageId: number) { return sql72.listTakeRowNums(this._raw72, pageId); }
+  listUnfencedFactRows(opts: { fenceableSourceIds: string[] }) { return factsPurge.listUnfencedFactRows(this._raw72, opts); }
+  readPageKind(pageId: number) { return sql72.readPageKind(this._raw72, pageId); }
+  readFactEntitySlugById(id: number) { return factsTrust.readFactEntitySlugById(this._raw72, id); }
+  readPageVersion(versionId: number, pageId: number) { return sql72.readPageVersion(this._raw72, versionId, pageId); }
+  readProposalTargetRevision(proposalId: number) { return sql72.readProposalTargetRevision(this._raw72, proposalId); }
+  readFactCacheWatermark(sourceId: string) { return sql72.readFactCacheWatermark(this._raw72, sourceId); }
+  readFactTrustTier(id: number) { return sql72.readFactTrustTier(this._raw72, id); }
+  readFenceHoldFiles(sourceIds: readonly string[], slugs: readonly string[]) { return sql72.readFenceHoldFiles(this._raw72, sourceIds, slugs); }
+  readFenceOriginGone(sourceId: string, slug: string) { return sql72.readFenceOriginGone(this._raw72, sourceId, slug); }
+  readLiveFactRowTier(sourceId: string, slug: string, rowNum: number, fact: string) { return sql72.readLiveFactRowTier(this._raw72, sourceId, slug, rowNum, fact); }
+  readReviewAcceptedMark(id: number, sourceId: string, mark: string) { return factsTrust.readReviewAcceptedMark(this._raw72, id, sourceId, mark); }
+  readRowTrustTier(table: RowTrustTable, id: number) { return sql72.readRowTrustTier(this._raw72, table, id); }
+  readSupersessionReplacement(newId: number, oldId: number) { return factsTrust.readSupersessionReplacement(this._raw72, newId, oldId); }
+  readTakeRowTierByClaim(pageId: number, rowNum: number, claim: string) { return sql72.readTakeRowTierByClaim(this._raw72, pageId, rowNum, claim); }
+  readTrustGeneration() { return sql72.readTrustGeneration(this._raw72); }
+  readWithdrawalAnchor(factId: number, sourceId: string) { return factsTrust.readWithdrawalAnchor(this._raw72, factId, sourceId); }
 }

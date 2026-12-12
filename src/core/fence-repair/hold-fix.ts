@@ -23,6 +23,7 @@
  * Location only: fence, section, rows, columns, classes and lines.
  */
 import type { BrainEngine } from '../engine.ts';
+import { readConfigRows, type ConfigReader } from '../config-values.ts';
 import type { Action, ActionInput } from '../agent-output.ts';
 import type { GitHoldRecord } from '../persistence/sync-holds.ts';
 import { FENCE_REPAIR_ENABLED_KEY, FENCE_REPAIR_LLM_KEY } from './config.ts';
@@ -31,7 +32,7 @@ import { FENCE_REASONS, renderFenceFix, type FenceMessageLocation } from './reas
 import { fenceWhere } from './refusal.ts';
 import type { FenceReason, FenceTier } from './types.ts';
 
-type Exec = Pick<BrainEngine, 'executeRaw'>;
+type Exec = ConfigReader & Pick<BrainEngine, 'readLastFinishedJobAt'>;
 
 /** A brain-wide maintenance pass at most this old counts as an active maintenance job (autopilot runs one about hourly). */
 export const FENCE_MAINTENANCE_ACTIVE_MS = 24 * 3_600_000;
@@ -54,11 +55,9 @@ const FALSE = /^(false|0|off|no)$/i;
 
 /** Two reads: the fence switches with the maintenance stamp, and the last completed maintenance job. A read error counts as no evidence. */
 export async function readFenceAutoRepair(engine: Exec, now: Date = new Date()): Promise<FenceAutoRepair> {
-  const config = await engine.executeRaw<{ key: string; value: string | null }>('SELECT key, value FROM config WHERE key = ANY($1::text[])',
-    [[FENCE_REPAIR_ENABLED_KEY, FENCE_REPAIR_LLM_KEY, LAST_GLOBAL_MAINTENANCE_KEY]]).catch(() => []);
+  const config = await readConfigRows(engine, [FENCE_REPAIR_ENABLED_KEY, FENCE_REPAIR_LLM_KEY, LAST_GLOBAL_MAINTENANCE_KEY]).catch(() => []);
   const value = (key: string) => config.find(row => row.key === key)?.value?.trim() ?? '';
-  const job = await engine.executeRaw<{ at: string | null }>(`SELECT to_char(max(finished_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
-    FROM minion_jobs WHERE name='autopilot-global-maintenance' AND status='completed'`).then(rows => rows[0]?.at ?? '', () => '');
+  const job = await engine.readLastFinishedJobAt('autopilot-global-maintenance').then(at => at ?? '', () => '');
   const times = [value(LAST_GLOBAL_MAINTENANCE_KEY), job].map(at => Date.parse(at)).filter(Number.isFinite);
   const last = times.length ? Math.max(...times) : null;
   const enabled = !FALSE.test(value(FENCE_REPAIR_ENABLED_KEY));

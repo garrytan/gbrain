@@ -72,18 +72,7 @@ export interface DuplicateGroup {
 
 /** Every same-fingerprint group of active facts in these sources, in (source, visibility, fingerprint) order. Read-only. */
 export async function findDuplicateFacts(engine: BrainEngine, sourceIds: string[]): Promise<DuplicateGroup[]> {
-  const rows = await engine.executeRaw<{ id: number | string; source_id: string; visibility: string; fp: string; fact: string; entity_slug: string | null;
-    fenced: boolean; row_num: number | string | null; source_markdown_slug: string | null; speaker: string }>(`
-    SELECT * FROM (
-      SELECT f.id, f.source_id, f.visibility, gbrain_fact_fingerprint(f.fact) AS fp, f.fact, f.entity_slug, f.row_num, f.source_markdown_slug, f.created_at,
-             COALESCE(f.attributed_to, '') AS speaker,
-             (f.row_num IS NOT NULL AND f.source_markdown_slug IS NOT NULL AND COALESCE(f.source, '') NOT LIKE 'cli:%') AS fenced,
-             count(*) OVER (PARTITION BY f.source_id, f.visibility, COALESCE(f.attributed_to, ''), gbrain_fact_fingerprint(f.fact)) AS n
-        FROM facts f
-       WHERE f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())
-         AND f.superseded_by IS NULL AND COALESCE(f.source, '') <> ALL($2::text[])
-    ) d WHERE d.n > 1
-    ORDER BY d.source_id, d.visibility, d.fp, d.speaker, d.fenced DESC, d.created_at, d.id`, [sourceIds, [...AUDIT_ROW_SOURCES]]);
+  const rows = await engine.listDuplicateFactRows(sourceIds, [...AUDIT_ROW_SOURCES]);
   const groups: DuplicateGroup[] = [];
   let key = '';
   for (const row of rows) {
@@ -211,15 +200,11 @@ export const duplicateFactsRepair: RepairHandler = {
 
 /** The rows still active, unsuperseded and stating the group's claim on the entity and fence row the preview saw. */
 async function unchanged(db: BrainEngine, group: DuplicateGroup, rows: DuplicateRow[]): Promise<DuplicateRow[]> {
-  const live = await db.executeRaw<{ id: number | string; entity_slug: string | null; row_num: number | string | null; source_markdown_slug: string | null }>(
-    `SELECT id, entity_slug, row_num, source_markdown_slug FROM facts
-      WHERE source_id=$1 AND id=ANY($2::bigint[]) AND visibility=$3 AND gbrain_fact_fingerprint(fact)=$4
-        AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND superseded_by IS NULL`,
-    [group.source_id, rows.map(r => r.id), group.visibility, group.fingerprint]);
-  const byId = new Map(live.map(r => [Number(r.id), r]));
+  const live = await db.listLiveDuplicateRows(group.source_id, rows.map(r => r.id), group.visibility, group.fingerprint);
+  const byId = new Map(live.map(r => [r.id, r]));
   return rows.filter(r => {
     const now = byId.get(r.id);
-    return !!now && now.entity_slug === r.entity_slug && (now.row_num === null ? null : Number(now.row_num)) === r.row_num
+    return !!now && now.entity_slug === r.entity_slug && now.row_num === r.row_num
       && (r.fence_page === null || now.source_markdown_slug === r.fence_page);
   });
 }

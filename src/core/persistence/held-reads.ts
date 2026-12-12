@@ -28,7 +28,7 @@ import { fenceHoldLocation, fenceHoldRelay, type FenceAutoRepair, type FenceHold
 import { COVERAGE_COUNT_CAP, type CoverageRelevance } from '../search/retrieval-coverage.ts';
 import { READERS_FIX_EFFECT } from './readers-request.ts';
 
-type Exec = Pick<BrainEngine, 'executeRaw'>;
+type Exec = Pick<BrainEngine, 'executeRaw' | 'readLastFinishedJobAt'>;
 
 /** `fenceAuto`: whether the maintenance run repairs fence holds, read only when some returned hold is one. */
 export interface HeldPage { record: GitHoldRecord; revision: string | null; fenceAuto?: FenceAutoRepair }

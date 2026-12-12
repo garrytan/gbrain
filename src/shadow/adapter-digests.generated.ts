@@ -25,7 +25,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/pages.ts", "4c9b9372dea5bae2576a8aa6c962fa4e216b2fe3cd1a5906bf5b1e5dfd1fefc5"],
 
-  ["members/part7b.ts", "f871a7be398828ea6e9a576440395fdcb90c1a690ff72ca726f26f4d457caadb"],
+  ["members/part7b.ts", "893e162a7c2da7526ee52695cee9ef54ddf92f3e96822f6f81461656171801f3"],
 
   ["members/part8-86.ts", "5faecdf6f2e69ca8e3310249409f744c15b77a851802817f4c6eb63c5c7e35a3"],
 
@@ -203,6 +203,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/keyword.ts", "a727c2bacfa5cb17afcda63dc95374c956eb8a59b2e022fed65142df65c53f6f"],
 
+  ["store-members/label-line.ts", "b5ea6e47ca54c72fe34f19fc24b1954b2f2bbafacdbc37f4c6ae24ba69b90fc7"],
+
   ["store-members/lexical-reads.ts", "951bf2a2b010c0807625ad745ca1daaf8b2229ff0cb53b57df03a92d8333854a"],
 
   ["store-members/link-evidence.ts", "8f4bcd8ce422bed63f67fd84625b6b19aa06ebed734758ff225f7c1160b05d1d"],
@@ -283,15 +285,25 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part7-facts.ts", "ff64c2da6cac6fa5db85af0ea6daa4ccb5f97e3b44e9436cda947297cd551f68"],
 
-  ["store-members/part7b-71a.ts", "c71f74d7eba382535de57ba6b609a320711d9943272c5a72b6105e5ce5f61c7a"],
+  ["store-members/part7b-71a.ts", "5b1ba8114e8a00d5c52596d12289256978e55d7f0e800e4d44e8da0b609f50eb"],
 
   ["store-members/part7b-71b.ts", "d1a618f0f7ab5e4d849e6e058c9bca291aadc2d7d117ebcbf7dd8321fcbb5dd1"],
 
-  ["store-members/part7b-72.ts", "54abac533162f7a536a61fd805d6001ee9d1c07de7fd01e72a19c406f8744c34"],
+  ["store-members/part7b-72.ts", "4bd64537b9ad3d3615c6ba235f89b4f38ef4cc89a0e130e477fa6d551c5c2bc3"],
 
   ["store-members/part7b-7375.ts", "c4a36c1e4597dcf5fd19464bf99901bccf30b55fd11e338e05724915a67ae9c2"],
 
-  ["store-members/part7b-74.ts", "46909a2d6047c50bc63d000627b1200fab8e1d078b0f12f9d3a9bf33a4ce25b4"],
+  ["store-members/part7b-74-a1.ts", "5ceba30c5dec6505ec35a6ca669336f9f865143550e8968e484db3a6303dff4f"],
+
+  ["store-members/part7b-74-a2.ts", "013cc333ac5108d117163a77231955ec22f907e5f8e751335ce4d0113881419c"],
+
+  ["store-members/part7b-74-b.ts", "d0f6a5058a0398b91a153ff5a11acc112b2be42c1dc1a95aa83b3d372160b3e5"],
+
+  ["store-members/part7b-74-c1.ts", "74f6ea09cb01e9c2e74fa96df865179ab2348baca01ce757c02012975ed5e624"],
+
+  ["store-members/part7b-74-c2.ts", "c42b629289129ab0e32e1d7059188f78c57c92724546449c569f5d6d3d66a19d"],
+
+  ["store-members/part7b-74.ts", "f1a56c4daf23cb6725514b3c6f18a8cd28a2f8cee954479fcb289ed967bfe412"],
 
   ["store-members/part7b-76.ts", "100b629a33cdbb339f504d592ff92d9e15cadbece4bfe08fe54a2a59f8da7c8a"],
 

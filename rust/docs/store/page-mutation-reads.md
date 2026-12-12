@@ -39,3 +39,9 @@ its identities, or a folder rule it satisfies), false for one that does not, nul
 
 `capture --file` reads the source's local path through `readSourceLocalPath`, the member
 [memory_mutation_reads.md](memory_mutation_reads.md) documents (the same statement).
+
+The trust page handlers' two reads are `page_version_reads.rs`: `brain.readPageVersion(versionId, pageId)` is the whole
+`page_versions` row (`SELECT *`, every column in table order; `trust_tier` reads `unknown` and `body_storage` `inline` when the record names none,
+and `content_hash` is null on an inline snapshot) when the version belongs to the page, null otherwise; `brain.readProposalTargetRevision(proposalId)`
+is the `knowledge_revision` of the page a `pages`-targeting trust proposal names (a soft-deleted page too), null for another table, a missing page or an
+unknown proposal. Tests: `crates/gbrain-store/tests/page_version_reads.rs`, `test/engine-parity/part7b-72-b.test.ts`.
