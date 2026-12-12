@@ -10,6 +10,8 @@ import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { applyTransactionSettings, readTransactionSettings } from './transactions.ts';
 import { WRITE_SOURCES } from './write-scope.ts';
+import { checkPgIntegers } from './pg-integer.ts';
+import { attributionPhase } from '../../engine-sql/part7b-7375-s.ts';
 
 type Member<K extends keyof Part7b7375RepairMembers> = Part7b7375RepairMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -83,13 +85,21 @@ export const setWriteSources = async function setWriteSources(this: RustEngine, 
   await applyTransactionSettings.call(this, brain, [WRITE_SOURCES], [JSON.stringify([...sourceIds])]);
 };
 
+/** The id range binds to the table's own `id` column: `integer` for pages and page_versions, `bigint` for facts (as the statement's `t.id BETWEEN $2 AND $3` types it). */
+const checkAttributionRange = (table: string, first: number, last: number): void => {
+  attributionPhase(table);
+  checkPgIntegers(table === 'facts' ? 'int8' : 'int4', first, last);
+};
+
 export const listProvenAttributionBatch: Member<'listProvenAttributionBatch'> = (brain, table, sourceIds, first, last) => {
   throwIfRequestAborted();
+  checkAttributionRange(table, first, last);
   return storeCall({ member: 'listProvenAttributionBatch' }, () => brain.listProvenAttributionBatch(table, [...sourceIds], first, last)) as ReturnType<Member<'listProvenAttributionBatch'>>;
 };
 
 export const fillProvenAttribution: Member<'fillProvenAttribution'> = async (brain, table, sourceIds, first, last) => {
   throwIfRequestAborted();
+  checkAttributionRange(table, first, last);
   const ids = await storeCall({ member: 'fillProvenAttribution' }, () => brain.fillProvenAttribution(table, [...sourceIds], first, last)) as unknown[];
   return ids.map(Number);
 };
@@ -113,6 +123,7 @@ export const listTakesByFingerprint: Member<'listTakesByFingerprint'> = (brain, 
 
 export const listPagesBySlugsOrIds: Member<'listPagesBySlugsOrIds'> = (brain, sourceId, slugs, pageIds) => {
   throwIfRequestAborted();
+  checkPgIntegers('int4', ...pageIds); // the statement binds `$3::int[]`
   return storeCall({ member: 'listPagesBySlugsOrIds' }, () => brain.listPagesBySlugsOrIds(sourceId, [...slugs], [...pageIds])) as ReturnType<Member<'listPagesBySlugsOrIds'>>;
 };
 

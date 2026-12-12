@@ -460,7 +460,9 @@ fn delete_row(tx: &mut dyn KvWrite, record: &GenerationRecord) -> Result<()> {
 
 /// A JavaScript number bound to a `BIGINT` column: an integer, or refused.
 fn int8(op: &str, column: &str, value: f64) -> Result<i64> {
-    if value.fract() != 0.0 || !value.is_finite() || value.abs() > 9.007_199_254_740_992e15 {
+    // Every whole number a BIGINT holds: -2^63 up to, not including, 2^63 (both exact doubles).
+    let in_range = (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value);
+    if value.fract() != 0.0 || !value.is_finite() || !in_range {
         return Err(StoreError::new(
             INVALID_ARGUMENT,
             format!("{op}: invalid input syntax for type bigint: \"{value}\" ({column})"),
@@ -1753,6 +1755,24 @@ mod tests {
     use super::*;
     use crate::access_flag::RESTRICTIONS_PRESENT_KEY as FLAG;
     use crate::test_support::store;
+
+    /// A JavaScript number bound to a BIGINT column is every whole number the column holds, past 2^53 too
+    /// (the SQL engines bind the number's decimal text), and nothing the column cannot hold.
+    #[test]
+    fn int8_takes_every_whole_number_a_bigint_holds() {
+        for (value, want) in [
+            (0.0, 0_i64),
+            (-0.0, 0),
+            (9_007_199_254_740_992.0, 9_007_199_254_740_992),
+            (4_611_686_018_427_387_904.0, 4_611_686_018_427_387_904),
+            (-9_223_372_036_854_775_808.0, i64::MIN),
+        ] {
+            assert_eq!(int8("op", "id", value).unwrap(), want, "{value}");
+        }
+        for value in [1.5, f64::NAN, f64::INFINITY, 9_223_372_036_854_775_808.0, 1e20, -1e20] {
+            assert!(int8("op", "id", value).is_err(), "{value}");
+        }
+    }
 
     /// A stored page with no readers (a real `put_page`), so a raw write can name its readers.
     fn put_open_page(store: &Store, slug: &str) {
