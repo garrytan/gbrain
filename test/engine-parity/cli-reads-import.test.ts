@@ -512,11 +512,11 @@ describe('engine parity: CLI import reads', () => {
   });
 });
 
-// The import's page-metadata reads and the page trust rows are served by the Rust store. The eight refused cases are
-// the row trust reads (readRowTrustRows and the callers built on it), which the Rust adapters do not carry yet; the
+// The import's page-metadata reads are served by the Rust store. The ten refused cases are the trust-row reads
+// (readPageTrustRows, readRowTrustRows and the callers built on them), which the Rust adapters do not carry yet; the
 // pin moves to refused 0 when they do.
-test('the Rust arm compares the page-metadata reads and refuses only the row trust reads', () => {
+test('the Rust arm compares the page-metadata reads and refuses only the trust-row reads', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/cli-reads-import.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 12, refused: 8, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 10, refused: 10, diverged: 0 });
 });

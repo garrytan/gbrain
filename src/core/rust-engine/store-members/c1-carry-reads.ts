@@ -1,6 +1,6 @@
 /**
- * The Rust store adapters for the reads and seals a C1 brain reaches on import, search, get and recall: page trust
- * rows, the case-sensitive alias rows, the notifier coverage probe, the unsealed-page probe, the cycle lock rows, the
+ * The Rust store adapters for the reads and seals a C1 brain reaches on import, search, get and recall: the
+ * case-sensitive alias rows, the notifier coverage probe, the unsealed-page probe, the cycle lock rows, the
  * owner-only trigger state, the import seal, the extracted-events probe and the held fence cells. The native store
  * and N-API members were already here; these adapters expose them. Carried by hand from the store members of the
  * earlier part 8 branch (914f9cfd1b).
@@ -8,7 +8,7 @@
  * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves: index.ts
  * spreads the whole module into STORE_MEMBERS, so every export is served. Helpers stay unexported.
  */
-import type { CycleLockFilter, CycleLockRow, PageTrustLookup, PageTrustRow } from '../../engine.ts';
+import type { CycleLockFilter, CycleLockRow } from '../../engine.ts';
 import type { CaseSensitiveAliasRow } from '../../engine-sql/alias-fanout-reads.ts';
 import type { UnsealedPageScope } from '../../engine-sql/chunk-reads.ts';
 import type { HeldFenceCellKey, HeldFenceCellRow } from '../../engine-sql/cli-reads-ops.ts';
@@ -19,12 +19,6 @@ import { withDates } from '../store-codec.ts';
 import { refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 import { storeCall, takeOptions, type StoreMember } from './common.ts';
 import { heldCaller } from './c1-carry-common.ts';
-
-/** Trust tier, write origin, activation and guest flags of pages by id and by (source, slug). */
-export const readPageTrustRows: StoreMember<[lookup: PageTrustLookup], PageTrustRow[]> = (brain, lookup) =>
-  storeCall({ member: 'readPageTrustRows' }, () => brain.readPageTrustRows({
-    ids: [...(lookup.ids ?? [])], keys: [...(lookup.keys ?? [])], includeDeleted: lookup.includeDeleted === true,
-  }));
 
 /** The case-sensitive alias rows of the aliases in the sources, by source, slug, alias. */
 export const resolveCaseSensitiveAliases: StoreMember<[aliasNorms: readonly string[], sourceIds: readonly string[]], CaseSensitiveAliasRow[]> =

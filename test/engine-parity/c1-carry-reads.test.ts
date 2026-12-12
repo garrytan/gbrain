@@ -1,7 +1,7 @@
 /**
  * C1 carry parity: the reads and seals a fresh Rust brain reaches on import, search, get and recall, on every arm
- * (PGLite always; Postgres with DATABASE_URL; Rust through test/engine-parity/harness.ts): page trust rows, the
- * case-sensitive alias rows, the notifier coverage probe, the unsealed-page probe with the import seal, the cycle lock
+ * (PGLite always; Postgres with DATABASE_URL; Rust through test/engine-parity/harness.ts): the case-sensitive
+ * alias rows, the notifier coverage probe, the unsealed-page probe with the import seal, the cycle lock
  * rows, the owner-only trigger state, the extracted-events probe and the held fence cells.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
@@ -25,7 +25,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
-const MEMBERS = ['readPageTrustRows', 'resolveCaseSensitiveAliases', 'hasNotifierCoverage', 'hasUnsealedPages', 'sealImportedPage',
+const MEMBERS = ['resolveCaseSensitiveAliases', 'hasNotifierCoverage', 'hasUnsealedPages', 'sealImportedPage',
   'readCycleLocks', 'ownerOnlyMarkTriggers', 'hasExtractedEvents', 'listHeldFenceCells'] as const;
 
 /** The engine, with each member call recorded as reached on success and a typed refusal turned into a failure (transactions included). */
@@ -59,29 +59,6 @@ const native = (engine: BrainEngine, member: string) => (engine as unknown as Ru
 const note = (title: string, type = 'note') => ({ type: type as 'note', title, compiled_truth: 'body', timeline: '' });
 
 describe('c1 carry parity: reads and seals', () => {
-  parityTest('readPageTrustRows reads pages by id (deleted ones too) and by key (a deleted page only with includeDeleted), a guest source flagged', {
-    methods: ['putPage', 'softDeletePage', 'readPageTrustRows'],
-  }, async (raw, backend) => {
-    const e = strict(raw, backend);
-    await createSource(raw, backend as never, 'guest-a', { guest: true });
-    const a = await e.putPage('notes/a', note('A'));
-    const b = await e.putPage('notes/b', note('B'));
-    const g = await e.putPage('notes/g', note('G'), { sourceId: 'guest-a' });
-    await e.softDeletePage('notes/b');
-    const label: Record<string, string> = { [String(a.id)]: 'a', [String(b.id)]: 'b', [String(g.id)]: 'g' };
-    const view = (rows: Awaited<ReturnType<BrainEngine['readPageTrustRows']>>) =>
-      sorted(rows.map(r => ({ ...r, id: label[String(r.id)] ?? `unlabelled:${r.id}` })), r => `${r.byId}|${r.source_id}|${r.slug}`);
-    const keys = [{ source_id: 'default', slug: 'notes/a' }, { source_id: 'default', slug: 'notes/b' }, { source_id: 'guest-a', slug: 'notes/g' },
-      { source_id: 'default', slug: 'notes/missing' }];
-    const live = view(await e.readPageTrustRows({ ids: [Number(a.id), Number(b.id), 999999], keys }));
-    const withDeleted = view(await e.readPageTrustRows({ ids: [Number(b.id)], keys: [{ source_id: 'default', slug: 'notes/b' }], includeDeleted: true }));
-    const none = await e.readPageTrustRows({});
-    expect(live.map(r => `${r.id}:${r.byId}:${r.guest}`)).toEqual(['a:false:false', 'g:false:true', 'a:true:false', 'b:true:false']);
-    expect(withDeleted.map(r => `${r.id}:${r.byId}`)).toEqual(['b:false', 'b:true']);
-    expect(none).toEqual([]);
-    return { live, withDeleted, none };
-  });
-
   parityTest('resolveCaseSensitiveAliases returns the case-sensitive derived rows of the asked sources, by source, slug, alias', {
     methods: ['putPage', 'replaceDerivedAliases', 'resolveCaseSensitiveAliases'],
   }, async (raw, backend) => {
