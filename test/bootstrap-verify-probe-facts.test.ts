@@ -59,7 +59,7 @@ for (const kind of testBackends()) {
 
     // A second pool connection exists on Postgres only (PGLite has one connection).
     test.skipIf(kind !== 'postgres')('keeps a fact another session moved to a user page between the list and the delete', async () => {
-      const moved = await seed(VERIFY_PROBE_SLUG, 'probe fence fact moved by another session', { rowNum: 1, source: 'test' });
+      const moved = await seed(VERIFY_PROBE_SLUG, 'probe fence fact moved by another session', { rowNum: 3, source: 'test' });
       const moveFact = () => engine.executeRaw(`UPDATE facts SET source_markdown_slug = $2 WHERE id = $1::bigint AND source_markdown_slug = $3`, [moved, USER_PAGE, VERIFY_PROBE_SLUG]);
       const wrapped = new Proxy(engine, { get(target, prop, recv) {
         if (prop !== 'transaction') return Reflect.get(target, prop, recv);
