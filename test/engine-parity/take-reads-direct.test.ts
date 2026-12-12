@@ -109,6 +109,35 @@ parityTest('a take before-state is the stored row, by id or by row number, with 
   return { byId, byRow, listed, none, otherPage };
 });
 
+// Astra 6.3 P8-G5-3: an incoming row whose fields are accessors on a class (not own data properties) is still a row.
+// `listTakePreimages` reads each field; `readTakePreimages` spread the row (`{ ...take }`), which drops accessors, so the
+// Rust arm saw no incoming row and returned no before-state for a claim the write replaces.
+class IncomingRow {
+  constructor(private readonly r: { row_num: number; claim: string; kind: string; holder: string }) {}
+  get row_num() { return this.r.row_num; }
+  get claim() { return this.r.claim; }
+  get kind() { return this.r.kind; }
+  get holder() { return this.r.holder; }
+}
+
+parityTest('a take before-state is found for an incoming row whose fields are accessors', {
+  methods: ['putPage', 'addTakesBatch', 'listTakes', 'readTakePreimages', 'listTakePreimages'],
+}, async engine => {
+  const { page } = await pageWithTakes(engine, 'notes/preimages-accessors', [take(0, 1, 'old claim'), take(0, 2, 'same claim')]);
+  const incoming = [
+    new IncomingRow({ row_num: 1, claim: 'new claim', kind: 'take', holder: 'world' }),
+    new IncomingRow({ row_num: 2, claim: 'same claim', kind: 'take', holder: 'world' }),
+  ];
+  const shape = (rows: Array<{ preimage: Record<string, unknown>; gone: boolean }>) =>
+    rows.map(r => ({ gone: r.gone, row_num: r.preimage.row_num, claim: r.preimage.claim }));
+  const read = shape(await engine.readTakePreimages({ pageId: page.id, by: 'row_num', gone: [], incoming }) as never);
+  const listed = shape(await engine.listTakePreimages(page.id, [], incoming) as never);
+  // Row 1's claim changed, so its stored row is the before-state; row 2 is unchanged and is not one.
+  expect(read).toEqual([{ gone: false, row_num: 1, claim: 'old claim' }]);
+  expect(listed).toEqual(read);
+  return { read, listed };
+});
+
 parityTest('the count of takes an MCP caller resolved follows the source and holder scope', {
   methods: ['putPage', 'addTakesBatch', 'listTakes', 'resolveTake', 'countMcpResolvedTakes'],
 }, async (engine, backend) => {
@@ -136,5 +165,5 @@ parityTest('the count of takes an MCP caller resolved follows the source and hol
 test('the Rust arm compares every take read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/take-reads-direct.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
 });
