@@ -764,7 +764,9 @@ brain can do (gated by `mcp.publish_skills` on the host).
 ## Remove
 
 Run `openclaw mcp unset gbrain` (or delete `mcp.servers.gbrain` from
-`~/.openclaw/openclaw.json`), and uninstall the plugin if installed
-(`openclaw plugins uninstall gbrain --force` for Tier 1, or
-`openclaw plugins uninstall gbrain-turn-rule --force` / remove
-`plugins.load.paths` for Tier 2).
+`~/.openclaw/openclaw.json`), and remove whichever plugin you installed:
+`openclaw plugins uninstall gbrain --force` for Tier 1, remove
+`plugins/gbrain-context-engine` from `plugins.load.paths` (and delete
+`plugins.entries.gbrain-context-engine`) for Tier 2, or
+`openclaw plugins uninstall gbrain-turn-rule --force` for Option 2's
+standalone turn-rule hook.

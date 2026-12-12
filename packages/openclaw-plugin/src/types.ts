@@ -105,6 +105,7 @@ export interface ProfileKeyRecord {
   keyName: string;
   url: string;
   tokenSha256: string;
+  previousTokenSha256?: string;
   status: 'pending' | 'active' | 'revoked';
   updatedAt: string;
 }

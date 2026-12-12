@@ -18,6 +18,7 @@ import {
   syncMcpServerConfig,
 } from './config-sync.js';
 import {
+  deleteProfileState,
   exposeReceiptPathForBrain,
   profileKeyForConfigPath,
   profileShortHash,
@@ -27,7 +28,6 @@ import {
   sha256Hex,
   stateFilePathForBrain,
   upsertProfileState,
-  writePluginStateFile,
 } from './state.js';
 import {
   redactSecrets,
@@ -268,7 +268,7 @@ export function parseExposeStatusJson(
 }
 
 async function terminateChild(child: ChildProcess, timeoutMs = DEFAULT_STOP_TIMEOUT_MS): Promise<void> {
-  if (child.exitCode !== null || child.killed) return;
+  if (!child.pid || child.exitCode !== null || child.killed) return;
   await new Promise<void>((resolve) => {
     let settled = false;
     const finish = () => {
@@ -299,16 +299,34 @@ async function terminateChild(child: ChildProcess, timeoutMs = DEFAULT_STOP_TIME
 async function waitForLoopbackHealth(
   baseUrl: string,
   child: ChildProcess | null,
-  opts: { fetchImpl?: typeof fetch; sleep: (ms: number) => Promise<void>; timeoutMs: number },
+  opts: {
+    fetchImpl?: typeof fetch;
+    sleep: (ms: number) => Promise<void>;
+    timeoutMs: number;
+    getSpawnError?: () => Error | null;
+  },
 ): Promise<{ ok: true; version: string; engine: string } | { ok: false; reason: string }> {
   const deadline = Date.now() + opts.timeoutMs;
   let lastReason = 'server did not become healthy before timeout';
   while (Date.now() < deadline) {
-    if (child && child.exitCode !== null) {
+    const spawnErr = opts.getSpawnError?.();
+    if (spawnErr) {
+      return { ok: false, reason: `managed gbrain HTTP server failed to spawn: ${spawnErr.message}` };
+    }
+    if (child && (child.exitCode !== null || child.killed)) {
       return { ok: false, reason: `managed gbrain HTTP server exited prematurely (code ${child.exitCode})` };
     }
     const health = await verifyGbrainHealth(baseUrl, { fetchImpl: opts.fetchImpl, timeoutMs: 2_000 });
-    if (health.ok) return health;
+    if (health.ok) {
+      const postErr = opts.getSpawnError?.();
+      if (postErr) {
+        return { ok: false, reason: `managed gbrain HTTP server failed to spawn: ${postErr.message}` };
+      }
+      if (child && (child.exitCode !== null || child.killed)) {
+        return { ok: false, reason: `managed gbrain HTTP server exited right after health probe (code ${child.exitCode})` };
+      }
+      return health;
+    }
     lastReason = health.reason;
     await opts.sleep(200);
   }
@@ -337,6 +355,10 @@ export function createProvisioner(opts: {
 
   let mcpReady = Boolean(opts.initialMcpReady);
   let managedChild: ChildProcess | null = null;
+  let managedChildMode: 'wrapper' | 'direct' | null = null;
+  let managedStatePath: string | null = null;
+  let managedProfileKey: string | null = null;
+  let managedMcpUrl: string | null = null;
   let lastResult: ProvisionResult | null = null;
 
   const setMcpReady = (ready: boolean) => {
@@ -346,6 +368,7 @@ export function createProvisioner(opts: {
 
   const finish = (result: ProvisionResult): ProvisionResult => {
     lastResult = result;
+    setMcpReady(result.phase === 'ready' || result.phase === 'preserved');
     return result;
   };
 
@@ -377,7 +400,7 @@ export function createProvisioner(opts: {
   async function start(ctx: OpenClawServiceContext): Promise<ProvisionResult> {
     const logger: PluginLogger = ctx.logger ?? opts.api.logger;
     const env = deps.env ?? process.env;
-    const homeDir = deps.homeDir ?? env.HOME?.trim() ?? homedir();
+    const homeDir = deps.homeDir ?? (env.HOME?.trim() || homedir());
     const platform = deps.platform ?? process.platform;
     const arch = deps.arch ?? process.arch;
     const secretsToRedact: string[] = [];
@@ -472,6 +495,20 @@ export function createProvisioner(opts: {
         portToRun: number,
       ): Promise<{ ok: true } | { ok: false; detail: string }> => {
         const targetBaseUrl = `http://127.0.0.1:${portToRun}`;
+        if (managedChild) {
+          const prior = managedChild;
+          managedChild = null;
+          managedChildMode = null;
+          await terminateChild(prior);
+        }
+        // Fail closed if another unverified listener already holds this port before we spawn.
+        const preHealth = await verifyGbrainHealth(targetBaseUrl, { fetchImpl: deps.fetchImpl, timeoutMs: 1_000 });
+        if (preHealth.ok || preHealth.status === 503) {
+          return {
+            ok: false,
+            detail: `Refusing to start managed GBrain HTTP server on ${targetBaseUrl}: another listener is already answering /health on that port.`,
+          };
+        }
         let cmd: string;
         let args: string[];
         const spawnEnv: NodeJS.ProcessEnv = { ...childEnv };
@@ -480,8 +517,9 @@ export function createProvisioner(opts: {
           if (!existsSync(wrapperPath)) {
             return { ok: false, detail: `Expected manual service wrapper not found at ${wrapperPath}` };
           }
-          cmd = '/bin/sh';
-          args = [wrapperPath];
+          // Execute the generated executable directly so its #!/bin/bash shebang is honored.
+          cmd = wrapperPath;
+          args = [];
         } else {
           const adminToken = readAdminToken(brainDir);
           secretsToRedact.push(adminToken);
@@ -490,26 +528,51 @@ export function createProvisioner(opts: {
           cmd = resolvedBin.path;
           args = ['serve', '--http', '--bind', '127.0.0.1', '--port', String(portToRun), '--surface', 'core'];
         }
-        const child = spawnChild(cmd, args, { env: spawnEnv });
+        let spawnError: Error | null = null;
+        let child: ChildProcess;
+        try {
+          child = spawnChild(cmd, args, { env: spawnEnv });
+        } catch (err) {
+          const msg = redactSecrets(err instanceof Error ? err.message : String(err), secretsToRedact);
+          return { ok: false, detail: `Failed to spawn managed GBrain HTTP server: ${msg}` };
+        }
+        child.on('error', (err) => {
+          spawnError = err instanceof Error ? err : new Error(String(err));
+        });
         let stderrTail = '';
         child.stderr?.on('data', (chunk: Buffer | string) => {
           stderrTail = (stderrTail + String(chunk)).slice(-1024);
         });
         managedChild = child;
+        managedChildMode = mode;
+        managedStatePath = statePath;
+        managedProfileKey = profileKey;
+        managedMcpUrl = `${targetBaseUrl}/mcp`;
         const waited = await waitForLoopbackHealth(targetBaseUrl, child, {
           fetchImpl: deps.fetchImpl,
           sleep,
           timeoutMs: healthTimeoutMs,
+          getSpawnError: () => spawnError,
         });
         if (!waited.ok) {
           await terminateChild(child);
-          managedChild = null;
+          if (managedChild === child) {
+            managedChild = null;
+            managedChildMode = null;
+          }
           const tail = redactSecrets(stderrTail.trim(), secretsToRedact);
           return {
             ok: false,
             detail: `Managed GBrain HTTP server failed to become healthy on ${targetBaseUrl}: ${waited.reason}${tail ? ` (${tail})` : ''}`,
           };
         }
+        child.once('exit', () => {
+          if (managedChild === child) {
+            managedChild = null;
+            managedChildMode = null;
+            setMcpReady(false);
+          }
+        });
         return { ok: true };
       };
 
@@ -708,10 +771,7 @@ export function createProvisioner(opts: {
       const adminCookie = await loginAdminSession(baseUrl, adminToken, { fetchImpl: deps.fetchImpl });
       secretsToRedact.push(adminCookie);
 
-      if (existingProfile?.status === 'pending' && existingProfile.keyId) {
-        await revokeApiKey(baseUrl, adminCookie, existingProfile.keyId, { fetchImpl: deps.fetchImpl }).catch(() => false);
-      }
-
+      const previousPending = existingProfile?.status === 'pending' ? existingProfile : null;
       const keyName = `openclaw-plugin-${profileHash}`;
       const minted = await mintScopedApiKey(baseUrl, adminCookie, keyName, { fetchImpl: deps.fetchImpl });
       if (!minted.ok) {
@@ -727,7 +787,8 @@ export function createProvisioner(opts: {
       }
       secretsToRedact.push(minted.token);
 
-      // [C7] step 1: persist pending state BEFORE touching openclaw.json.
+      // [C7] step 1: persist pending state BEFORE touching openclaw.json, retaining any prior
+      // pending token hash so a crash mid-write never strands the existing config entry as custom.
       const pendingRecord: ProfileKeyRecord = {
         profileKey,
         openclawConfigPath: configPath,
@@ -735,30 +796,53 @@ export function createProvisioner(opts: {
         keyName: minted.name,
         url: mcpUrl,
         tokenSha256: sha256Hex(minted.token),
+        ...(previousPending ? { previousTokenSha256: previousPending.tokenSha256 } : {}),
         status: 'pending',
         updatedAt: new Date().toISOString(),
       };
-      stateFile = upsertProfileState(statePath, pendingRecord);
+      upsertProfileState(statePath, pendingRecord);
+
+      const rollbackFailedSync = async () => {
+        await revokeApiKey(baseUrl, adminCookie, minted.id, { fetchImpl: deps.fetchImpl }).catch(() => false);
+        if (previousPending) {
+          upsertProfileState(statePath, previousPending);
+        } else {
+          deleteProfileState(statePath, profileKey, minted.id);
+        }
+      };
 
       // [C7] step 2: transactionally write mcp.servers.gbrain via mutateConfigFile.
-      const syncRes = await syncMcpServerConfig({
-        runtime: opts.api.runtime,
-        mcpUrl,
-        bearerToken: minted.token,
-        expectedOwnership: existingProfile ? { url: existingProfile.url, tokenSha256: existingProfile.tokenSha256 } : null,
-        logger,
-      });
+      let syncRes;
+      try {
+        syncRes = await syncMcpServerConfig({
+          runtime: opts.api.runtime,
+          mcpUrl,
+          bearerToken: minted.token,
+          expectedOwnership: existingProfile
+            ? {
+                url: existingProfile.url,
+                tokenSha256: existingProfile.tokenSha256,
+                ...(existingProfile.previousTokenSha256 ? { previousTokenSha256: existingProfile.previousTokenSha256 } : {}),
+              }
+            : null,
+          logger,
+        });
+      } catch (syncErr) {
+        await rollbackFailedSync();
+        throw syncErr;
+      }
       if (syncRes.action !== 'written' && syncRes.action !== 'unchanged') {
-        // Best-effort cleanup of the unused key and pending record.
-        await revokeApiKey(baseUrl, adminCookie, minted.id, { fetchImpl: deps.fetchImpl }).catch(() => false);
-        delete stateFile.profiles[profileKey];
-        writePluginStateFile(statePath, stateFile);
+        await rollbackFailedSync();
         if (syncRes.action === 'preserved') {
-          setMcpReady(true);
           return finish({ phase: 'preserved', detail: syncRes.detail, port: activePort, mcpUrl, childPid: managedChild?.pid });
         }
         logger.warn(`[gbrain] ${syncRes.detail}`);
         return finish({ phase: 'degraded', detail: syncRes.detail, port: activePort, mcpUrl, childPid: managedChild?.pid });
+      }
+
+      // Only revoke the superseded pending key AFTER OpenClaw committed the replacement token.
+      if (previousPending?.keyId && previousPending.keyId !== minted.id) {
+        await revokeApiKey(baseUrl, adminCookie, previousPending.keyId, { fetchImpl: deps.fetchImpl }).catch(() => false);
       }
 
       // [C7] step 3: live POST /mcp initialize + tools/list verification (rejects status-only servers) before marking active.
@@ -778,9 +862,10 @@ export function createProvisioner(opts: {
         return finish({ phase: 'degraded', detail: msg, port: activePort, mcpUrl, childPid: managedChild?.pid });
       }
 
-      // [C7] step 4: mark active and enable in-memory turn-rule readiness.
+      // [C7] step 4: mark active (dropping temporary previousTokenSha256) and enable turn-rule readiness.
+      const { previousTokenSha256: _cleared, ...activeBase } = pendingRecord;
       upsertProfileState(statePath, {
-        ...pendingRecord,
+        ...activeBase,
         status: 'active',
         updatedAt: new Date().toISOString(),
       });
@@ -801,9 +886,29 @@ export function createProvisioner(opts: {
   }
 
   async function stop(_ctx?: OpenClawServiceContext): Promise<void> {
+    setMcpReady(false);
     if (managedChild) {
       const child = managedChild;
+      const mode = managedChildMode;
+      const stPath = managedStatePath;
+      const profKey = managedProfileKey;
+      const url = managedMcpUrl;
       managedChild = null;
+      managedChildMode = null;
+      if (mode === 'wrapper' && stPath && profKey && url) {
+        try {
+          const fresh = readPluginStateFile(stPath);
+          const otherActive = Object.values(fresh.profiles).some(
+            (p) => p.profileKey !== profKey && p.status === 'active' && p.url === url && existsSync(p.openclawConfigPath),
+          );
+          if (otherActive) {
+            child.unref?.();
+            return;
+          }
+        } catch {
+          // Fall through to clean termination on unreadable state
+        }
+      }
       await terminateChild(child);
     }
   }

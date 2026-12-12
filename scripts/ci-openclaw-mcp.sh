@@ -36,7 +36,9 @@ server=$(GBRAIN_REPO="$PWD" bun -e '
 : > "$GBRAIN_TEST_TIER2_MCP_TAP_LOG"
 : > "$GBRAIN_TEST_TIER2_MCP_TAP_LOG.responses"
 "$openclaw" mcp set gbrain "$server"
-shown=$("$openclaw" mcp show gbrain --json 2>/dev/null) || true
+err_file=$(mktemp)
+trap 'rm -f "$err_file"' EXIT
+shown=$("$openclaw" mcp show gbrain --json 2>"$err_file") || true
 if ! EXPECTED="$server" SHOWN="$shown" bun -e '
   let b;
   try { b = JSON.parse(process.env.SHOWN); } catch { process.exit(1); }
@@ -51,7 +53,8 @@ if ! EXPECTED="$server" SHOWN="$shown" bun -e '
     && envSame;
   process.exit(same ? 0 : 1);
 '; then
-  echo "::error::OpenClaw does not report the gbrain MCP server that was just saved; \`openclaw mcp show gbrain --json\` printed: $shown" >&2
+  stderr_out=$(cat "$err_file" 2>/dev/null || true)
+  echo "::error::OpenClaw does not report the gbrain MCP server that was just saved; \`openclaw mcp show gbrain --json\` printed: $shown${stderr_out:+ (stderr: $stderr_out)}" >&2
   exit 1
 fi
 echo "OpenClaw reports the gbrain MCP server: $server"

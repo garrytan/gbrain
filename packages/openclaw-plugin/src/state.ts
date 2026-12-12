@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync,
-  realpathSync, renameSync, rmSync, writeFileSync,
+  realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -78,10 +78,23 @@ function checkedState(data: PluginStateFile): PluginStateFile {
   const profiles: PluginStateFile['profiles'] = {};
   for (const [key, record] of Object.entries(data.profiles)) {
     if (!record || !/^[a-f0-9]{64}$/.test(key) || record.profileKey !== key) throw invalid;
-    const { profileKey, openclawConfigPath, keyId, keyName, url, tokenSha256, status, updatedAt } = record;
+    const { profileKey, openclawConfigPath, keyId, keyName, url, tokenSha256, previousTokenSha256, status, updatedAt } = record;
     if (![openclawConfigPath, keyId, keyName, url, tokenSha256, status, updatedAt].every(v => typeof v === 'string') ||
         !/^[a-f0-9]{64}$/.test(tokenSha256) || !['pending', 'active', 'revoked'].includes(status)) throw invalid;
-    profiles[key] = { profileKey, openclawConfigPath, keyId, keyName, url, tokenSha256, status, updatedAt };
+    if (previousTokenSha256 !== undefined && (typeof previousTokenSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(previousTokenSha256))) {
+      throw invalid;
+    }
+    profiles[key] = {
+      profileKey,
+      openclawConfigPath,
+      keyId,
+      keyName,
+      url,
+      tokenSha256,
+      ...(previousTokenSha256 ? { previousTokenSha256 } : {}),
+      status,
+      updatedAt,
+    };
   }
   return { schemaVersion: 1, profiles };
 }
@@ -117,9 +130,70 @@ export function writePluginStateFile(statePath: string, data: PluginStateFile): 
   }
 }
 
+const STATE_LOCK_STALE_MS = 30_000;
+const STATE_LOCK_TIMEOUT_MS = 5_000;
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms: number): void {
+  try {
+    Atomics.wait(SLEEP_BUF, 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) { /* fallback busy-wait */ }
+  }
+}
+
+function withStateLock<T>(statePath: string, fn: () => T): T {
+  mkdirSync(dirname(statePath), { mode: 0o700, recursive: true });
+  const lockPath = `${statePath}.lock`;
+  const deadline = Date.now() + STATE_LOCK_TIMEOUT_MS;
+  let lockFd: number | null = null;
+  while (lockFd === null) {
+    try {
+      lockFd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'EEXIST') throw error;
+      try {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > STATE_LOCK_STALE_MS) {
+          rmSync(lockPath, { force: true });
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error('Timed out waiting for GBrain plugin state lock.');
+      }
+      sleepSync(20);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { closeSync(lockFd); } catch { /* ignore */ }
+    try { rmSync(lockPath, { force: true }); } catch { /* ignore */ }
+  }
+}
+
 export function upsertProfileState(statePath: string, record: ProfileKeyRecord): PluginStateFile {
-  const data = readPluginStateFile(statePath);
-  data.profiles[record.profileKey] = record;
-  writePluginStateFile(statePath, data);
-  return data;
+  return withStateLock(statePath, () => {
+    const data = readPluginStateFile(statePath);
+    data.profiles[record.profileKey] = record;
+    writePluginStateFile(statePath, data);
+    return data;
+  });
+}
+
+export function deleteProfileState(statePath: string, profileKey: string, expectedKeyId?: string): PluginStateFile {
+  return withStateLock(statePath, () => {
+    const data = readPluginStateFile(statePath);
+    const existing = data.profiles[profileKey];
+    if (existing && (!expectedKeyId || existing.keyId === expectedKeyId)) {
+      delete data.profiles[profileKey];
+      writePluginStateFile(statePath, data);
+    }
+    return data;
+  });
 }

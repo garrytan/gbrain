@@ -3,7 +3,7 @@ import { sha256Hex } from './state.js';
 import type { OpenClawPluginRuntime, PluginLogger } from './types.js';
 
 type Config = Record<string, unknown>;
-type Ownership = { url: string; tokenSha256: string };
+type Ownership = { url: string; tokenSha256: string; previousTokenSha256?: string };
 
 function isObject(value: unknown): value is Config {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -156,7 +156,11 @@ function inspect(config: Config, owner?: Ownership | null, desired?: { url: stri
   const tokenSha256 = token ? sha256Hex(token) : null;
   const matchesDesired = !!desired && url === desired.url && entry.transport === 'streamable-http' &&
     isObject(entry.headers) && entry.headers.Authorization === desired.bearer;
-  if (matchesDesired || (url && owner?.url === url && tokenSha256 === owner.tokenSha256)) {
+  const tokenMatchesOwner =
+    tokenSha256 !== null &&
+    (tokenSha256 === owner?.tokenSha256 ||
+      (!!owner?.previousTokenSha256 && tokenSha256 === owner.previousTokenSha256));
+  if (matchesDesired || (url && owner?.url === url && tokenMatchesOwner)) {
     return { kind: 'owned', url, token, tokenSha256, matchesDesired };
   }
   return custom();

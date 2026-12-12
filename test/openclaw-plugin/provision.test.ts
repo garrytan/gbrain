@@ -103,8 +103,8 @@ async function startMockGbrainHttp(opts: {
   statusOnlyTools?: boolean;
 }) {
   const cookie = opts.cookie ?? 'gbrain_admin=sess_mock_cookie_12345';
-  const mintedToken = opts.mintedToken ?? 'gb_live_mock_bearer_secret_98765';
-  const mintedId = opts.mintedId ?? 'key-uuid-001';
+  const currentToken = () => opts.mintedToken ?? 'gb_live_mock_bearer_secret_98765';
+  const currentId = () => opts.mintedId ?? 'key-uuid-001';
   const calls: Array<{ method: string; url: string; auth?: string; body?: unknown }> = [];
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -144,7 +144,7 @@ async function startMockGbrainHttp(opts: {
           return;
         }
         res.writeHead(201, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ id: mintedId, name: parsed?.name, token: mintedToken }));
+        res.end(JSON.stringify({ id: currentId(), name: parsed?.name, token: currentToken() }));
         return;
       }
       if (req.url === '/admin/api/api-keys/revoke') {
@@ -158,7 +158,7 @@ async function startMockGbrainHttp(opts: {
           res.end(JSON.stringify({ error: 'rejected' }));
           return;
         }
-        if (req.headers.authorization !== `Bearer ${mintedToken}`) {
+        if (req.headers.authorization !== `Bearer ${currentToken()}`) {
           res.writeHead(401, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'invalid_token' }));
           return;
@@ -192,7 +192,7 @@ async function startMockGbrainHttp(opts: {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const addr = server.address() as { port: number };
-  return { port: addr.port, calls, mintedToken, mintedId, cookie };
+  return { port: addr.port, calls, mintedToken: currentToken(), mintedId: currentId(), cookie };
 }
 
 describe('provision pure helpers', () => {
@@ -535,6 +535,10 @@ describe('createProvisioner lifecycle & invariants', () => {
       deps: {
         env: { HOME: home, GBRAIN_HOME: home, GBRAIN_OPENCLAW_NO_SUPERVISOR: '1' },
         homeDir: home,
+        fetchImpl: ((input: RequestInfo | URL, init?: RequestInit) => {
+          if (spawnedChildren.length === 0) return Promise.reject(new Error('ECONNREFUSED'));
+          return fetch(input, init);
+        }) as typeof fetch,
         runCommand: (_cmd, args) => {
           expect(args).toContain('--no-service');
           return { exitCode: 0, stdout: '{}', stderr: '' };
@@ -557,7 +561,238 @@ describe('createProvisioner lifecycle & invariants', () => {
     expect(spawnedChildren[0]!.exitCode).toBeNull();
 
     await provisioner.stop();
+    expect(provisioner.isMcpReady()).toBe(false);
     expect(spawnedChildren[0]!.exitCode !== null || spawnedChildren[0]!.killed).toBe(true);
+  });
+
+  test('refuses to spawn managed server and never sends adminToken when another listener already holds the port', async () => {
+    const home = makeTempDir();
+    const stateDir = join(home, '.openclaw');
+    const brainDir = join(home, '.gbrain');
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(join(brainDir, 'serve'), { recursive: true });
+    const configPath = join(stateDir, 'openclaw.json');
+    const adminToken = 'adm_preoccupied_port_secret';
+    const mock = await startMockGbrainHttp({ adminToken });
+    const fakeBin = makeFakeGbrainBin(home);
+    writeFileSync(join(brainDir, 'config.json'), JSON.stringify({ engine: 'pglite' }));
+    writeFileSync(adminTokenPathForBrain(brainDir), adminToken, { mode: 0o600 });
+    chmodSync(adminTokenPathForBrain(brainDir), 0o600);
+
+    const { runtime } = makeRuntime(configPath, {});
+    const { logger } = makeLogger();
+    let spawned = false;
+    const provisioner = createProvisioner({
+      api: { id: 'gbrain', name: 'GBrain', config: {}, pluginConfig: { port: mock.port, binaryPath: fakeBin }, runtime, logger, registerService: () => {}, on: () => {} },
+      pluginConfig: normalizePluginConfig({ port: mock.port, binaryPath: fakeBin }),
+      initialMcpReady: true,
+      deps: {
+        env: { HOME: home, GBRAIN_HOME: home, GBRAIN_OPENCLAW_NO_SUPERVISOR: '1' },
+        homeDir: home,
+        runCommand: () => ({ exitCode: 0, stdout: '{}', stderr: '' }),
+        spawnChild: () => {
+          spawned = true;
+          return spawn(process.execPath, ['-e', 'process.exit(1)'], { stdio: 'ignore' });
+        },
+      },
+    });
+
+    const res = await provisioner.start({ config: {}, stateDir, logger });
+    expect(res.phase).toBe('failed');
+    expect(res.detail).toContain('already answering /health');
+    expect(spawned).toBe(false);
+    expect(provisioner.isMcpReady()).toBe(false);
+    expect(mock.calls.some((c) => c.url === '/admin/login')).toBe(false);
+  });
+
+  test('async ChildProcess spawn error (ENOENT) fails cleanly instead of crashing host', async () => {
+    const home = makeTempDir();
+    const stateDir = join(home, '.openclaw');
+    const brainDir = join(home, '.gbrain');
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(join(brainDir, 'serve'), { recursive: true });
+    const configPath = join(stateDir, 'openclaw.json');
+    const adminToken = 'adm_spawn_err_secret';
+    const fakeBin = makeFakeGbrainBin(home);
+    writeFileSync(join(brainDir, 'config.json'), JSON.stringify({ engine: 'pglite' }));
+    writeFileSync(adminTokenPathForBrain(brainDir), adminToken, { mode: 0o600 });
+    chmodSync(adminTokenPathForBrain(brainDir), 0o600);
+
+    const { runtime } = makeRuntime(configPath, {});
+    const { logger } = makeLogger();
+    const provisioner = createProvisioner({
+      api: { id: 'gbrain', name: 'GBrain', config: {}, pluginConfig: { port: 49991, binaryPath: fakeBin }, runtime, logger, registerService: () => {}, on: () => {} },
+      pluginConfig: normalizePluginConfig({ port: 49991, binaryPath: fakeBin }),
+      deps: {
+        env: { HOME: home, GBRAIN_HOME: home, GBRAIN_OPENCLAW_NO_SUPERVISOR: '1' },
+        homeDir: home,
+        fetchImpl: (() => Promise.reject(new Error('ECONNREFUSED'))) as unknown as typeof fetch,
+        runCommand: () => ({ exitCode: 0, stdout: '{}', stderr: '' }),
+        spawnChild: () => spawn('/nonexistent/gbrain-binary-missing', [], { stdio: 'ignore' }),
+      },
+    });
+
+    const res = await provisioner.start({ config: {}, stateDir, logger });
+    expect(res.phase).toBe('failed');
+    expect(res.detail).toContain('failed to spawn');
+    expect(provisioner.isMcpReady()).toBe(false);
+  });
+
+  test('interrupted pending-key recovery preserves prior ownership + sibling profiles and succeeds on next restart', async () => {
+    const home = makeTempDir();
+    const stateDir = join(home, '.openclaw');
+    const brainDir = join(home, '.gbrain');
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(join(brainDir, 'serve'), { recursive: true });
+    const configPath = join(stateDir, 'openclaw.json');
+    const siblingPath = join(home, '.openclaw-sibling', 'openclaw.json');
+    mkdirSync(join(home, '.openclaw-sibling'), { recursive: true });
+    writeFileSync(siblingPath, '{}');
+    const adminToken = 'adm_interrupted_recovery_secret';
+    const mockOpts = { adminToken, statusOnlyTools: true, mintedId: 'key-1', mintedToken: 'gb_tok_1_secret' };
+    const mock = await startMockGbrainHttp(mockOpts);
+    const fakeBin = makeFakeGbrainBin(home);
+    writeFileSync(join(brainDir, 'config.json'), JSON.stringify({ engine: 'pglite' }));
+    writeFileSync(adminTokenPathForBrain(brainDir), adminToken, { mode: 0o600 });
+    chmodSync(adminTokenPathForBrain(brainDir), 0o600);
+
+    let failMutate = false;
+    const base = makeRuntime(configPath, {});
+    const runtime = {
+      config: {
+        ...base.runtime.config,
+        mutateConfigFile: async (params: Parameters<typeof base.runtime.config.mutateConfigFile>[0]) => {
+          // Simulate a sibling gateway provisioning concurrently while our mutate awaits!
+          const siblingKey = profileKeyForConfigPath(siblingPath);
+          upsertProfileState(stateFilePathForBrain(brainDir), {
+            profileKey: siblingKey,
+            openclawConfigPath: siblingPath,
+            keyId: 'sib-key',
+            keyName: 'openclaw-plugin-sib',
+            url: `http://127.0.0.1:${mock.port}/mcp`,
+            tokenSha256: sha256Hex('gb_sibling_tok'),
+            status: 'active',
+            updatedAt: new Date().toISOString(),
+          });
+          if (failMutate) throw new Error('simulated config conflict');
+          return base.runtime.config.mutateConfigFile(params);
+        },
+      },
+    };
+    const { logger } = makeLogger();
+    const makeProv = () =>
+      createProvisioner({
+        api: { id: 'gbrain', name: 'GBrain', config: {}, pluginConfig: { port: mock.port, binaryPath: fakeBin }, runtime, logger, registerService: () => {}, on: () => {} },
+        pluginConfig: normalizePluginConfig({ port: mock.port, binaryPath: fakeBin }),
+        deps: {
+          env: { HOME: home, GBRAIN_HOME: home },
+          homeDir: home,
+          runCommand: () => ({ exitCode: 0, stdout: JSON.stringify({ status: 'exposed', receipt: { port: mock.port }, checks: [{ name: 'verify.local', status: 'ok' }] }), stderr: '' }),
+        },
+      });
+
+    // Run 1: writes key-1 to config, live probe degrades -> status: 'pending'
+    const r1 = await makeProv().start({ config: {}, stateDir, logger });
+    expect(r1.phase).toBe('degraded');
+
+    // Run 2: mints key-2, but mutateConfigFile throws! Must revoke key-2 (NOT key-1), keep sibling profile, restore key-1 pending
+    mockOpts.statusOnlyTools = false;
+    mockOpts.mintedId = 'key-2';
+    mockOpts.mintedToken = 'gb_tok_2_secret';
+    failMutate = true;
+    const r2 = await makeProv().start({ config: {}, stateDir, logger });
+    expect(r2.phase).toBe('failed');
+    const revokesAfterR2 = mock.calls.filter((c) => c.url === '/admin/api/api-keys/revoke').map((c) => (c.body as any)?.id);
+    expect(revokesAfterR2).toEqual(['key-2']);
+    const stAfterR2 = readPluginStateFile(stateFilePathForBrain(brainDir));
+    expect(stAfterR2.profiles[profileKeyForConfigPath(siblingPath)]?.keyId).toBe('sib-key');
+    expect(stAfterR2.profiles[profileKeyForConfigPath(configPath)]?.keyId).toBe('key-1');
+
+    // Run 3: config write succeeds! Must replace key-1 with key-3, then revoke key-1, and reach 'ready'
+    failMutate = false;
+    mockOpts.mintedId = 'key-3';
+    mockOpts.mintedToken = 'gb_tok_3_secret';
+    const r3 = await makeProv().start({ config: {}, stateDir, logger });
+    expect(r3.phase).toBe('ready');
+    const revokesAfterR3 = mock.calls.filter((c) => c.url === '/admin/api/api-keys/revoke').map((c) => (c.body as any)?.id);
+    expect(revokesAfterR3).toEqual(['key-2', 'key-1']);
+  });
+
+  test('headless wrapper executes gbrain-serve.sh directly (honoring shebang) and stop preserves it while sibling profile is active', async () => {
+    const home = makeTempDir();
+    const stateDirA = join(home, '.openclaw-a');
+    const stateDirB = join(home, '.openclaw-b');
+    const brainDir = join(home, '.gbrain');
+    mkdirSync(stateDirA, { recursive: true });
+    mkdirSync(stateDirB, { recursive: true });
+    mkdirSync(join(brainDir, 'serve'), { recursive: true });
+    const configPathA = join(stateDirA, 'openclaw.json');
+    const configPathB = join(stateDirB, 'openclaw.json');
+    writeFileSync(configPathB, '{}');
+    const wrapperPath = join(brainDir, 'serve', 'gbrain-serve.sh');
+    writeFileSync(wrapperPath, '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+    const adminToken = 'adm_wrapper_shared_secret';
+    const mock = await startMockGbrainHttp({ adminToken });
+    const fakeBin = makeFakeGbrainBin(home);
+    writeFileSync(join(brainDir, 'config.json'), JSON.stringify({ engine: 'pglite' }));
+    writeFileSync(exposeReceiptPathForBrain(brainDir), JSON.stringify({
+      mode: 'local',
+      port: mock.port,
+      service: { target: 'none', state: 'manual', wrapper_path: wrapperPath },
+    }));
+    writeFileSync(adminTokenPathForBrain(brainDir), adminToken, { mode: 0o600 });
+    chmodSync(adminTokenPathForBrain(brainDir), 0o600);
+
+    const { runtime } = makeRuntime(configPathA, {});
+    const { logger } = makeLogger();
+    let capturedCmd = '';
+    let capturedArgs: string[] = [];
+    const children: ChildProcess[] = [];
+
+    const provA = createProvisioner({
+      api: { id: 'gbrain', name: 'GBrain', config: {}, pluginConfig: { port: mock.port, binaryPath: fakeBin }, runtime, logger, registerService: () => {}, on: () => {} },
+      pluginConfig: normalizePluginConfig({ port: mock.port, binaryPath: fakeBin }),
+      deps: {
+        env: { HOME: home, GBRAIN_HOME: home },
+        homeDir: home,
+        fetchImpl: ((input: RequestInfo | URL, init?: RequestInit) => {
+          if (children.length === 0) return Promise.reject(new Error('ECONNREFUSED'));
+          return fetch(input, init);
+        }) as typeof fetch,
+        spawnChild: (cmd, args) => {
+          capturedCmd = cmd;
+          capturedArgs = args;
+          const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+          children.push(c);
+          return c;
+        },
+      },
+    });
+
+    const rA = await provA.start({ config: {}, stateDir: stateDirA, logger });
+    expect(rA.phase).toBe('ready');
+    expect(capturedCmd).toBe(wrapperPath);
+    expect(capturedArgs).toEqual([]);
+
+    // Simulate Profile B adopting the same shared headless wrapper
+    upsertProfileState(stateFilePathForBrain(brainDir), {
+      profileKey: profileKeyForConfigPath(configPathB),
+      openclawConfigPath: configPathB,
+      keyId: 'prof-b-key',
+      keyName: 'openclaw-plugin-b',
+      url: `http://127.0.0.1:${mock.port}/mcp`,
+      tokenSha256: sha256Hex('gb_tok_b'),
+      status: 'active',
+      updatedAt: new Date().toISOString(),
+    });
+
+    // Stopping Profile A must detach and leave the shared wrapper alive for Profile B
+    await provA.stop();
+    expect(provA.isMcpReady()).toBe(false);
+    expect(children[0]!.exitCode).toBeNull();
+    expect(children[0]!.killed).toBe(false);
+    // Clean up test child process
+    children[0]!.kill('SIGKILL');
   });
 
   test('preserves remote https://gbrain.io/mcp entry without touching binary or starting server', async () => {
@@ -652,7 +887,7 @@ describe('createProvisioner lifecycle & invariants', () => {
     mkdirSync(join(brainDir, 'serve'), { recursive: true });
     const configPath = join(stateDir, 'openclaw.json');
     const adminToken = 'adm_pending_revoke_secret_99';
-    const mockOpts = { adminToken, statusOnlyTools: true, mintedId: 'key-pending-1' };
+    const mockOpts = { adminToken, statusOnlyTools: true, mintedId: 'key-pending-1', mintedToken: 'gb_live_mock_bearer_secret_first' };
     const mock = await startMockGbrainHttp(mockOpts);
     const fakeBin = makeFakeGbrainBin(home);
     writeFileSync(join(brainDir, 'config.json'), JSON.stringify({ engine: 'pglite' }));
@@ -678,8 +913,10 @@ describe('createProvisioner lifecycle & invariants', () => {
     expect(mock.calls.filter((c) => c.url === '/admin/api/api-keys').length).toBe(1);
     expect(mock.calls.filter((c) => c.url === '/admin/api/api-keys/revoke').length).toBe(0);
 
-    // Start #2: server recovers; pending key-pending-1 is revoked before minting the replacement
+    // Start #2: server recovers; pending key-pending-1 is revoked after writing key-pending-2
     mockOpts.statusOnlyTools = false;
+    mockOpts.mintedId = 'key-pending-2';
+    mockOpts.mintedToken = 'gb_live_mock_bearer_secret_second';
     const r2 = await makeProv().start({ config: {}, stateDir, logger });
     expect(r2.phase).toBe('ready');
     const revokes = mock.calls.filter((c) => c.url === '/admin/api/api-keys/revoke');

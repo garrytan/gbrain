@@ -249,7 +249,7 @@ interface OpenClawRunHandle {
   teardown: () => Promise<void>;
 }
 
-async function runOpenClawHarness(tag: string, mirrorServer: ReturnType<typeof startMirror> | null) {
+async function runOpenClawHarness(tag: string, mirrorServer: ReturnType<typeof startMirror> | null): Promise<number> {
   const ocBinRaw = openclawBinFlag?.trim() || Bun.which('openclaw');
   if (!ocBinRaw || !existsSync(ocBinRaw)) {
     throw new Error('openclaw CLI not found; pass --openclaw-bin <path> or set OPENCLAW_BIN');
@@ -626,7 +626,7 @@ async function runOpenClawHarness(tag: string, mirrorServer: ReturnType<typeof s
       privateBoundaryVerified &&
       gatewayTurnVerified &&
       (concurrency <= 1 || plantedBugStdio?.caught_failure === true);
-    process.exit(allPass ? 0 : 1);
+    return allPass ? 0 : 1;
   } finally {
     if (last) {
       await last.teardown().catch(() => {});
@@ -643,11 +643,13 @@ if (!tag) throw new Error('could not read the stable release version; pass --ver
 const server = mirror ? startMirror(resolve(mirror), tag) : null;
 
 if (harness === 'openclaw') {
+  let code = 1;
   try {
-    await runOpenClawHarness(tag, server);
+    code = await runOpenClawHarness(tag, server);
   } finally {
     server?.stop(true);
   }
+  process.exit(code);
 }
 
 const results: Array<Record<string, unknown>> = [];
