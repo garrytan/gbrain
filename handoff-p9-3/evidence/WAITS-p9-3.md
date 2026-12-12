@@ -3,10 +3,10 @@
 | Test | Class | Waits on / fix | Owner |
 |---|---|---|---|
 | test/engine-parity/export-bytes.test.ts (case 1, Rust arm) | WAITS (pinned) | Rust does not serve beginSnapshotRead (engine_capability_missing, reason transactions), so `gbrain export` on a Rust brain prints `Error: Export failed: ...` and exits 1. The case pins that exit code and stderr on Rust (7ae07b6f2c); when Rust serves it, the pin fails and must flip to an export that succeeds and compares equal. C1-export-bytes-*.log | beginSnapshotRead on Rust: C1 carry lane if a C1 step reaches it, else the transactions post-part-9 backlog |
-| test/part7-repair33-caller-bytes.test.ts | WAITS | listRekeyLosers, readPurgeReplaySchema (red on part 8's own baseline) | part 8 queue (relayed by Ember) |
+| test/part7-repair33-caller-bytes.test.ts | WAITS | listRekeyLosers, readPurgeReplaySchema | 7b (EMBER-7b-repair33-1) |
 | test/engine-swap-cli.test.ts (2) | WAITS | 7b fix 705cc32b08, arrives through part 8 | 7b via part 8 |
-| test/cli-contract.test.ts (setup --json, 1) | inherited | same on b25f028624 and part 8 baselines | inherited |
-| test/e2e/shadow-off-cost.test.ts (1) | inherited | same on b25f028624 and part 8 baselines | inherited |
+| test/cli-contract.test.ts (setup --json, 1) | inherited from master | fails on master 1cbb948a85 (with doctor and value: 3 fails), 7b 9f7deeca95 and part 8 76ff565473 (3 each), and b25f028624 (setup only); attribution/ | master follow-up for Ember main |
+| test/e2e/shadow-off-cost.test.ts (Postgres, 1) | WAITS | green on master and 7b; red from part 8: 9fb1301e72 adds engine member listSharedSkillFollowSources, which the helper's /shadow\|follow/i name check rejects (test/helpers/shadow-off-cost.ts:89); attribution/ | part 8 |
 | test/engine-swap-kill.serial.test.ts | environment | fails only with DATABASE_URL set; 10/0 without it (engine-swap-kill-no-DATABASE_URL.log) | test environment |
 
 Note: MERGE-export-bytes-red.log has no pass/fail counts: runExport's process.exit(1) ended the bun test process.

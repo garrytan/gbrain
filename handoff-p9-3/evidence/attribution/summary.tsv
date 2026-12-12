@@ -1,0 +1,16 @@
+1cbb948a85	pglite	test/cli-contract.test.ts	33	3	0	(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure
+1cbb948a85	postgres	test/cli-contract.test.ts	33	3	0	(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure
+1cbb948a85	pglite	test/e2e/shadow-off-cost.test.ts	0	0	4	
+1cbb948a85	postgres	test/e2e/shadow-off-cost.test.ts	4	0	0	
+9f7deeca95	pglite	test/cli-contract.test.ts	33	3	0	(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure
+9f7deeca95	postgres	test/cli-contract.test.ts	33	3	0	(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure
+9f7deeca95	pglite	test/e2e/shadow-off-cost.test.ts	0	0	4	
+9f7deeca95	postgres	test/e2e/shadow-off-cost.test.ts	4	0	0	
+76ff565473	pglite	test/cli-contract.test.ts	33	3	0	(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure
+76ff565473	postgres	test/cli-contract.test.ts	33	3	0	(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure
+76ff565473	pglite	test/e2e/shadow-off-cost.test.ts	0	0	4	
+76ff565473	postgres	test/e2e/shadow-off-cost.test.ts	3	1	0	(fail) shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary en
+b25f028624	pglite	test/cli-contract.test.ts	35	1	0	(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure
+b25f028624	postgres	test/cli-contract.test.ts	35	1	0	(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure
+b25f028624	pglite	test/e2e/shadow-off-cost.test.ts	0	0	4	
+b25f028624	postgres	test/e2e/shadow-off-cost.test.ts	3	1	0	(fail) shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary en

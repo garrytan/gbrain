@@ -17,11 +17,34 @@ MERGE-owner-ipc-orphans-red.log	18	3	an extract rollup add whose reply was lost 
 MERGE-owner-ipc-orphans-revert-red.log	18	3	an extract rollup add whose reply was lost (trunk lead ruling B, option 2; operator inspection since P8-G3-1) > the classing and its note are pinned [0.27ms]
 MERGE1-05a6724a52-merge.log			
 MERGE2-c8947fcf81-merge.log			
+MF-admin-clients-order-green.log	7	0	
+MF-admin-clients-order-red.log	4	3	the SQL engines list admin clients with master's statement, text for text (no COLLATE "C" on the Postgres arm) [0.46ms]
+MF-admin-clients-order-revert-red.log	4	3	the SQL engines list admin clients with master's statement, text for text (no COLLATE "C" on the Postgres arm) [0.44ms]
+MF-collation-site-green.log	9	0	
+MF-collation-site-red.log	8	1	the collation_order_differs report > the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id [0.15ms]
+MF-collation-site-revert-red-collate-c.log	8	1	the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list [0.34ms]
 RLS-inventory-green-part8-e046d2830d.log	1	0	
 RLS-inventory-green.log	1	0	
 RLS-inventory-red-b25f028624.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [370.05ms]
 RLS-inventory-red-head.log	0	1	EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [322.38ms]
 WAITS-p9-3.md			
+attribution/1cbb948a85-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11829.05ms]
+attribution/1cbb948a85-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
+attribution/1cbb948a85-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11799.60ms]
+attribution/1cbb948a85-postgres-test_e2e_shadow-off-cost.test.ts.log	4	0	
+attribution/76ff565473-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [10976.20ms]
+attribution/76ff565473-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
+attribution/76ff565473-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [10976.51ms]
+attribution/76ff565473-postgres-test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [8159.68ms]
+attribution/9f7deeca95-pglite-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [14672.11ms]
+attribution/9f7deeca95-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
+attribution/9f7deeca95-postgres-test_cli-contract.test.ts.log	33	3	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [10919.73ms]
+attribution/9f7deeca95-postgres-test_e2e_shadow-off-cost.test.ts.log	4	0	
+attribution/b25f028624-pglite-test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11097.45ms]
+attribution/b25f028624-pglite-test_e2e_shadow-off-cost.test.ts.log	0	0	
+attribution/b25f028624-postgres-test_cli-contract.test.ts.log	35	1	D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11086.63ms]
+attribution/b25f028624-postgres-test_e2e_shadow-off-cost.test.ts.log	3	1	shadow mode off costs nothing (Postgres) > the brain has no shadow state and the factory engine is the primary engine itself, not a Proxy [8064.64ms]
+attribution/summary.tsv			
 cargo-clippy-merge2.log			
 cargo-test-merge2.log			
 engine-swap-kill-no-DATABASE_URL.log	10	0	
@@ -73,6 +96,18 @@ gates-7ae07b6f2c/store-boundary-tests.log	281	0
 gates-7ae07b6f2c/store-boundary.log			
 gates-7ae07b6f2c/typecheck.log			
 gates-7ae07b6f2c/verify.log			
+gates-a0184dcbd9/function-size.log			
+gates-a0184dcbd9/gates.tsv			
+gates-a0184dcbd9/master-preserved.log			
+gates-a0184dcbd9/module-size.log			
+gates-a0184dcbd9/postgres-lanes.log			
+gates-a0184dcbd9/raw-sql-ratchet.log			
+gates-a0184dcbd9/regen-all.log			
+gates-a0184dcbd9/rust-ci-evidence.log	12	0	
+gates-a0184dcbd9/store-boundary-tests.log	281	0	
+gates-a0184dcbd9/store-boundary.log			
+gates-a0184dcbd9/typecheck.log			
+gates-a0184dcbd9/verify.log			
 sweep-merge1/sw1-summary.tsv			
 sweep-merge1/sw2-rerun-summary.tsv			
 sweep-merge2/summary.tsv			
