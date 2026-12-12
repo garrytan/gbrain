@@ -346,6 +346,9 @@ pub struct ExactIdentityInput {
     pub remote: Option<RemoteCaller>,
     /// Probe only the email, basename and alias arms: no title arm, no phone arm.
     pub emails_only: bool,
+    /// Owner identity resolution (#10936): also project the copy-stub pointers and the page's
+    /// `entity_identities` links.
+    pub include_copy_meta: bool,
     pub limit: i64,
 }
 
@@ -362,6 +365,18 @@ pub struct ExactIdentityRow {
     pub phone: Value,
     pub phones: Value,
     pub aliases: Value,
+    /// With `includeCopyMeta` only: `frontmatter->'canonical_page'`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canonical_page: Option<Value>,
+    /// With `includeCopyMeta` only: `frontmatter->'redirect_to'`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirect_to: Option<Value>,
+    /// With `includeCopyMeta` only: `jsonb_agg(jsonb_build_object('entity_id', ei.entity_id,
+    /// 'canonical', ei.canonical))` over the page's `entity_identities` rows, null with none. The
+    /// table is unique on `(source_id, page_id)`, so the array holds at most one link and the
+    /// aggregate's unspecified order cannot show.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity_links: Option<Value>,
 }
 
 /// The phone arm: `frontmatter ? key`, then each element of the value (a scalar counts as a list
@@ -726,9 +741,32 @@ impl Store {
                 page.source_id.clone().into_bytes(),
                 page.slug.clone().into_bytes(),
             );
+            let identity_links = if input.include_copy_meta {
+                Some(
+                    match crate::entity_identities::record(&*read, page.id)?
+                        .filter(|r| r.source_id == page.source_id)
+                    {
+                        Some(r) => crate::jsonb::order(
+                            serde_json::json!([{"entity_id": r.entity_id, "canonical": r.canonical}]),
+                        ),
+                        None => Value::Null,
+                    },
+                )
+            } else {
+                None
+            };
+            let copy_meta = |key: &str| {
+                input
+                    .include_copy_meta
+                    .then(|| fm_value(&page.frontmatter, key))
+            };
+            let (canonical_page, redirect_to) = (copy_meta("canonical_page"), copy_meta("redirect_to"));
             found.insert(
                 key,
                 ExactIdentityRow {
+                    canonical_page,
+                    redirect_to,
+                    identity_links,
                     email: fm_value(&page.frontmatter, "email"),
                     emails: fm_value(&page.frontmatter, "emails"),
                     phone: fm_value(&page.frontmatter, "phone"),
