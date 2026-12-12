@@ -168,6 +168,9 @@ export const FAMILIES: Record<string, readonly string[]> = {
   member_token_direct: ['readAccessTokenMemberGrant'],
   receipt_client_direct: ['readOAuthClientReceiptGrant'],
   wake_reads_direct: ['listWakeWatches','countPendingWakeForgets'],
+  // part8-85b carried: the wake cron registry, a token's read floor and one job read
+  wake_crons_direct: ['addWakeCron', 'countWakeWatches', 'hasWakeCron', 'listWakeCrons', 'recordWakeCronRun', 'removeWakeCron'],
+  access_token_floor_job_read_direct: ['findActiveAccessTokens', 'setAccessTokenMinTrust', 'getJob'],
   oauth_refresh_direct: ['readOauthRefreshTokenForUpdate','deleteOauthRefreshToken'],
   oauth_authorization_direct: ['oauthClientHoldsAuthorization'],
   timeline_history_direct: ['listTimelineHistoryPages'],

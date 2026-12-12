@@ -34,6 +34,9 @@ const JOB_DATES = ['lock_until', 'delay_until', 'timeout_at', 'private_queue_lea
 
 const jobRow = (row: JobRow | null | undefined): JobRow | null => (row ? withDates(row, JOB_DATES) : null);
 
+export const getJob: StoreMember<[id: number], JobRow | null> = async (brain, id) =>
+  jobRow(await storeCall({ member: 'getJob' }, () => brain.getJob(id)));
+
 /**
  * A coalesced row is the one PGLite read with `submission_authority IS NULL AS legacy_authority_is_null`; the store
  * refuses an insert without an authority (the protocol trigger), so the column is whether the row's authority is null.

@@ -6,7 +6,7 @@
  * branches on one error shape. No store call here returns a token hash: the bearer read's row gets back the hash the
  * caller passed.
  */
-import type { AccessTokenInsert } from '../../engine-sql/access-tokens.ts';
+import type { AccessTokenInsert, ActiveAccessTokenRow } from '../../engine-sql/access-tokens.ts';
 import type { OauthClientGrantInsert, OauthTokenRung, TokenByHashCaller } from '../../engine-sql/access-credentials.ts';
 import type { ReceiptTokenGrant } from '../../engine-sql/access-grants.ts';
 import { uuidText, withDates } from '../store-codec.ts';
@@ -15,6 +15,13 @@ import { refusing } from './constraint-errors.ts';
 
 export const insertAccessToken: StoreMember<[row: AccessTokenInsert], { id: string }> = (brain, row) =>
   refusing('insertAccessToken', () => brain.insertAccessToken({ ...row, revoked_at: row.revoked_at?.toISOString() ?? null, created_at: row.created_at?.toISOString() ?? null })) as Promise<{ id: string }>;
+
+export const findActiveAccessTokens: StoreMember<[target: string], ActiveAccessTokenRow[]> = (brain, target) =>
+  storeCall({ member: 'findActiveAccessTokens' }, () => brain.findActiveAccessTokens(target)) as Promise<ActiveAccessTokenRow[]>;
+
+export const setAccessTokenMinTrust: StoreMember<[id: string, tier: string | null], void> = async (brain, id, tier) => {
+  await refusing('setAccessTokenMinTrust', () => brain.setAccessTokenMinTrust(id, tier));
+};
 
 export const revokeAccessTokensNamed: StoreMember<[name: string], string[]> = (brain, name) =>
   refusing('revokeAccessTokensNamed', () => brain.revokeAccessTokensNamed(name)) as Promise<string[]>;

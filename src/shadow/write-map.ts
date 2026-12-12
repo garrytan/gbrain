@@ -587,6 +587,10 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'appendFactForgetReason', 'decideWriteGateHold', 'deleteChunksForPages', 'deleteStalePageWriteGateReceipts',
   'deleteStaleWriteGateReceipts', 'insertBeliefRedaction', 'releaseBeliefRedactions',
   // @gen85-end:unmapped
+  // @gen85b:unmapped
+  // Part 8.5 carried typed writes
+  'addWakeCron', 'recordWakeCronRun', 'removeWakeCron', 'setAccessTokenMinTrust',
+  // @gen85b-end:unmapped
 ]);
 
 export function memberKind(name: string): MemberKind {

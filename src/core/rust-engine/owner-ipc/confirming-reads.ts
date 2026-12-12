@@ -379,6 +379,10 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readMovedBeliefLifetimes', 'readNewestBeliefEvent', 'readPageFeedbackWeights', 'readPairFactRow',
   'readTakeTrustRef',
   // @gen85-end:typed
+  // @gen85b:typed
+  // Part 8.5 carried typed reads
+  'countWakeWatches', 'findActiveAccessTokens', 'getJob', 'hasWakeCron', 'listWakeCrons',
+  // @gen85b-end:typed
 ]);
 
 const page = 'getPage for that slug and source';
@@ -919,6 +923,13 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   transitionTrustProposal: 'getTrustProposal for that id',
   updatePendingTrustProposalAfter: 'getTrustProposal for that id',
   // @gen85-end:confirm
+  // @gen85b:confirm
+  // Part 8.5 carried writes
+  addWakeCron: 'listWakeCrons',
+  recordWakeCronRun: 'listWakeCrons',
+  removeWakeCron: 'listWakeCrons',
+  setAccessTokenMinTrust: 'listAccessTokens',
+  // @gen85b-end:confirm
 };
 
 /**

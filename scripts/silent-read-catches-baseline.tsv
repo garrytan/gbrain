@@ -576,7 +576,6 @@ src/commands/upgrade.ts#runPostUpgrade	catch_empty	4
 src/commands/upgrade.ts#runPostUpgrade	promise_catch_empty	1
 src/commands/upgrade.ts#saveUpgradeState	catch_empty	1
 src/commands/wakeshift.ts#disable	catch_empty	1
-src/commands/wakeshift.ts#watchCounts	capability_refusal_swallowed	1
 src/commands/wakeshift.ts#watchCounts	catch_empty	1
 src/commands/whoknows.ts#findExperts	promise_catch_empty	1
 src/core/access/actor.ts#attestRightOf	capability_refusal_swallowed	1
@@ -1281,7 +1280,6 @@ src/core/ops/sources.ts#whoami.handler	catch_empty	1
 src/core/ops/takes.ts#countMcpResolved	catch_empty	1
 src/core/ops/valid-time-read.ts#amendmentsNotApplied	capability_refusal_swallowed	1
 src/core/ops/valid-time-read.ts#amendmentsNotApplied	promise_catch_empty	1
-src/core/ops/wakeshift.ts#openWatch	capability_refusal_swallowed	1
 src/core/ops/whois.ts#whois.handler	promise_catch_empty	1
 src/core/output/post-write.ts#isLintOnPutPageEnabled	catch_empty	1
 src/core/output/post-write.ts#writeLocalLintLog	catch_empty	1

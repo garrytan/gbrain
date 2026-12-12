@@ -263,6 +263,11 @@ const INTERFACE_METHODS: readonly string[] = [
   'readPairFactRow', 'readTakeTrustRef', 'releaseBeliefRedactions', 'renameBeliefLifetime', 'restoreSupersededFact',
   'transitionTrustProposal', 'updatePendingTrustProposalAfter',
   // @gen85-end:surface
+  // @gen85b:surface
+  // Part 8.5 carried typed engine members.
+  'addWakeCron', 'countWakeWatches', 'findActiveAccessTokens', 'getJob', 'hasWakeCron', 'listWakeCrons',
+  'recordWakeCronRun', 'removeWakeCron', 'setAccessTokenMinTrust',
+  // @gen85b-end:surface
   // Part 6 typed engine members.
   'probePageTypes', 'readLongPageSizes', 'listMalformedReaderPages', 'listUnknownReaders', 'listRecentReaderNarrowings',
   'listGuestSourceRows', 'listCheckoutRoots', 'listPendingRoster', 'countDefaultSourceFiles', 'listAdoptedSkillPackSourceIds', 'countSharedSourcePaths', 'countAccessReaderDrift',

@@ -265,7 +265,6 @@ src/commands/sync/renames.ts	execute_raw	1
 src/commands/sync/run.ts	execute_raw	3
 src/commands/trust.ts	execute_raw	1
 src/commands/upgrade.ts	execute_raw	2
-src/commands/wakeshift.ts	execute_raw	6
 src/core/access/actor.ts	execute_raw	6
 src/core/access/attest-sources.ts	sql_template	8
 src/core/access/caller.ts	execute_raw	1
@@ -625,7 +624,6 @@ src/core/ops/storage-manifest.ts	execute_raw	2
 src/core/ops/tags.ts	execute_raw	1
 src/core/ops/trust.ts	execute_raw	1
 src/core/ops/valid-time-read.ts	execute_raw	6
-src/core/ops/wakeshift.ts	execute_raw	5
 src/core/ops/whois.ts	execute_raw	2
 src/core/output/writer.ts	execute_raw	1
 src/core/oversized-backfill.ts	execute_raw	6
@@ -1156,8 +1154,6 @@ src/core/verbs/entity-text-mentions.ts	execute_raw	1
 src/core/verbs/entity-variants.ts	execute_raw	4
 src/core/wakeshift/drain.ts	execute_raw	11	GST-4023: one live read at delivery (owner binding plus the credential's current scope) so an owner-bound watch reads the whole queue only while it still holds admin, as agentOwnerFence does; the wakeshift tables have no engine methods yet
 src/core/wakeshift/forget.ts	sql_template	6
-src/core/wakeshift/spool.ts	execute_raw	3
-src/core/wakeshift/terms.ts	execute_raw	2
 src/core/wanted-links-store.ts	execute_raw	6
 src/core/write-gate-binding.ts	execute_raw	6	the identity carry of holds (merge identical twins, move, mark differing twins, repoint candidates) and the purge's removal of a purged page from candidate-marked holds (update, then delete the emptied ones), one statement each; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/write-gate-recheck.ts	execute_raw	10	the maintenance sweep of held writes a purge kept for another page: the notes-table and row-security preflights, one bounded read of notes, and per held write the row_security=off setting, a locked read, the reached-slugs read, a page-and-rename lookup and the deletes of the hold, its receipts and its notes; raw SQL like the other hold sweeps (write-gate-binding.ts, purge-slug-stores.ts) until holds have a typed engine method (on the Rust engine it reports skipped, engine_capability_missing)

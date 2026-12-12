@@ -64,3 +64,23 @@ export async function insertAccessToken(tx: Raw, row: AccessTokenInsert): Promis
   if (!id) throw new Error('token insert returned no id');
   return { id };
 }
+
+/** An active token a target names: the id, the name, and the read floor before a change. */
+export interface ActiveAccessTokenRow {
+  id: string;
+  name: string;
+  min_trust: string | null;
+}
+
+/** The tokens not yet revoked whose id or name is `target`, by id (names are not unique, so there may be several). */
+export async function findActiveAccessTokens(tx: Raw, target: string): Promise<ActiveAccessTokenRow[]> {
+  return tx.executeRaw<ActiveAccessTokenRow>(
+    `SELECT id::text AS id, name, min_trust FROM access_tokens
+      WHERE revoked_at IS NULL AND (id::text = $1 OR name = $1)
+      ORDER BY id::text`, [target]);
+}
+
+/** Set (or clear, with null) one token's read floor by row id. A tier outside the six is 23514 (`access_tokens_min_trust_check`). */
+export async function setAccessTokenMinTrust(tx: Raw, id: string, tier: string | null): Promise<void> {
+  await tx.executeRaw('UPDATE access_tokens SET min_trust = $1 WHERE id = $2::uuid', [tier, id]);
+}

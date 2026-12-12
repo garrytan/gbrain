@@ -2,7 +2,7 @@ import type {WakeRow} from '../../engine-sql/jobs-wake.ts';
 import type {EndWakeWatches,EndedWakeWatch,WakeWatchSettle} from '../../engine-sql/jobs-wake.ts';
 import type {WakeForgetClaim,WakeForgetSettle} from '../../engine-sql/jobs-wake.ts';
 import type {WakeWatchFilter,WakeWatchRow} from '../../engine-sql/jobs-wake.ts';
-import type { WakeCredentialKind, WakeWatchInsert } from '../../engine-sql/jobs-wake.ts';
+import type { WakeCredentialKind, WakeCronRow, WakeWatchInsert } from '../../engine-sql/jobs-wake.ts';
 import {withDates} from '../store-codec.ts';
 import {refusing} from './constraint-errors.ts';
 import {storeCall,type StoreMember} from './common.ts';
@@ -58,3 +58,22 @@ export const forgetWakeMember: StoreMember<[memberId: string], { ended: number; 
 
 export const forgetWakeCredential: StoreMember<[kind: WakeCredentialKind, id: string], { ended: number; queued: number }> = (brain, kind, id) =>
   call('forgetWakeCredential', () => brain.forgetWakeCredential(kind, id));
+
+export const countWakeWatches: StoreMember<[], Array<{ state: string; last_error: string | null; n: number }>> = brain =>
+  call('countWakeWatches', () => brain.countWakeWatches());
+
+export const listWakeCrons: StoreMember<[], WakeCronRow[]> = async brain =>
+  (await call<WakeCronRow[]>('listWakeCrons', () => brain.listWakeCrons())).map(r => withDates(r, ['created_at', 'last_finished_at'] as const));
+
+export const addWakeCron: StoreMember<[name: string], void> = async (brain, name) => {
+  await call('addWakeCron', () => brain.addWakeCron(name));
+};
+
+export const removeWakeCron: StoreMember<[name: string], EndedWakeWatch[]> = (brain, name) =>
+  call('removeWakeCron', () => brain.removeWakeCron(name));
+
+export const hasWakeCron: StoreMember<[name: string], boolean> = (brain, name) =>
+  call('hasWakeCron', () => brain.hasWakeCron(name));
+
+export const recordWakeCronRun: StoreMember<[run: { name: string; status: string; finishedAt: string | null }], { registered: boolean }> = (brain, run) =>
+  call('recordWakeCronRun', () => brain.recordWakeCronRun({ ...run, finishedAt: run.finishedAt === null ? null : isoText(run.finishedAt) }));

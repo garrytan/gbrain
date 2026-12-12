@@ -278,6 +278,20 @@ export const DOMAIN_OF: Record<string, string> = {
   'transitionTrustProposal': OOS.part8_85,
   'updatePendingTrustProposalAfter': OOS.part8_85,
   // @gen85-end:cases
+  // @gen85b:cases
+  // part8-85b
+  '_part56c85bEngine': OOS.helper,
+  '_part56c85bSql': OOS.helper,
+  'addWakeCron': OOS.part8_85,
+  'countWakeWatches': OOS.part8_85,
+  'findActiveAccessTokens': OOS.part8_85,
+  'getJob': OOS.part8_85,
+  'hasWakeCron': OOS.part8_85,
+  'listWakeCrons': OOS.part8_85,
+  'recordWakeCronRun': OOS.part8_85,
+  'removeWakeCron': OOS.part8_85,
+  'setAccessTokenMinTrust': OOS.part8_85,
+  // @gen85b-end:cases
   // part8-87
   '_part56c87Raw': OOS.part8_87,
   '_part56c87Sql': OOS.part8_87,

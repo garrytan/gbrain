@@ -293,3 +293,54 @@ export async function forgetWakeCredential(tx: Raw, kind: WakeCredentialKind, id
   await tx.executeRaw(FORGET_WAKE_CREDENTIAL_SQL.terms, [`${kind}:${principalId}`]);
   return { ended: ended.length, queued: queued.length };
 }
+
+/** Every watch counted by state and last error (`gbrain wakeshift status`), in bytewise order with a NULL error last. */
+export async function countWakeWatches(tx: Raw): Promise<Array<{ state: string; last_error: string | null; n: number }>> {
+  const rows = await tx.executeRaw<{ state: string; last_error: string | null; n: number | string }>(
+    `SELECT state, last_error, count(*)::int AS n FROM wake_subscriptions GROUP BY state, last_error
+      ORDER BY state COLLATE "C", last_error COLLATE "C"`);
+  return rows.map(r => ({ state: r.state, last_error: r.last_error, n: Number(r.n) }));
+}
+
+export interface WakeCronRow { name: string; created_at: Date; last_status: string | null; last_finished_at: Date | null }
+
+/** The registered crons by name (bytewise) with the status and time of each one's last reported run. */
+export async function listWakeCrons(tx: Raw): Promise<WakeCronRow[]> {
+  return tx.executeRaw<WakeCronRow>(
+    `SELECT c.name, c.created_at, r.status AS last_status, r.finished_at AS last_finished_at FROM wake_crons c
+      LEFT JOIN LATERAL (SELECT status, finished_at FROM wake_cron_runs WHERE name = c.name ORDER BY finished_at DESC, id DESC LIMIT 1) r ON true
+      ORDER BY c.name COLLATE "C"`);
+}
+
+/** Register a cron name; a name already registered stays as it is. */
+export async function addWakeCron(tx: Raw, name: string): Promise<void> {
+  await tx.executeRaw('INSERT INTO wake_crons (name) VALUES ($1) ON CONFLICT (name) DO NOTHING', [name]);
+}
+
+/** Unregister a cron name and end the open watches on it (`last_error` cron_removed); returns the watches that ended. */
+export async function removeWakeCron(tx: Raw, name: string): Promise<EndedWakeWatch[]> {
+  await tx.executeRaw('DELETE FROM wake_crons WHERE name = $1', [name]);
+  const rows = await tx.executeRaw<{ id: number | string; wake_user: string; ws_subscription_id: string }>(
+    `UPDATE wake_subscriptions SET state = 'ended', last_error = 'cron_removed', lease_until = NULL, updated_at = now()
+      WHERE state = 'open' AND event = $1 AND target = $2 RETURNING id, wake_user, ws_subscription_id`, [CRON_EVENT, name]);
+  return rows.map(r => ({ id: Number(r.id), wake_user: r.wake_user, ws_subscription_id: r.ws_subscription_id }));
+}
+
+/** Whether a cron name is registered. */
+export async function hasWakeCron(tx: Raw, name: string): Promise<boolean> {
+  return (await tx.executeRaw('SELECT 1 FROM wake_crons WHERE name = $1', [name])).length > 0;
+}
+
+/**
+ * Record one cron run, drop that cron's runs older than 30 days, and say whether the name is registered. A run with a
+ * `finishedAt` (a spooled one) is skipped when the same name, status and time are already recorded; a run without one
+ * finishes now.
+ */
+export async function recordWakeCronRun(tx: Raw, run: { name: string; status: string; finishedAt: string | null }): Promise<{ registered: boolean }> {
+  await tx.executeRaw(
+    `INSERT INTO wake_cron_runs (name, status, finished_at) SELECT $1, $2, COALESCE($3::timestamptz, now())
+      WHERE $3::timestamptz IS NULL OR NOT EXISTS (SELECT 1 FROM wake_cron_runs WHERE name = $1 AND status = $2 AND finished_at = $3::timestamptz)`,
+    [run.name, run.status, run.finishedAt]);
+  await tx.executeRaw("DELETE FROM wake_cron_runs WHERE name = $1 AND finished_at < now() - interval '30 days'", [run.name]);
+  return { registered: await hasWakeCron(tx, run.name) };
+}

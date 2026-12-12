@@ -278,3 +278,9 @@ export async function admitJobInTransaction(engine: BrainEngine, spec: AdmitJobS
     }
   });
 }
+
+/** One job row by id, or null. Rows come back raw; the queue maps them with `rowToMinionJob`. */
+export async function getJob(tx: Pick<BrainEngine, 'executeRaw'>, id: number): Promise<JobRow | null> {
+  const [row] = await tx.executeRaw<JobRow>('SELECT * FROM minion_jobs WHERE id = $1', [id]);
+  return row ?? null;
+}

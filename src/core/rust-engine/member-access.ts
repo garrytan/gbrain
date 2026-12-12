@@ -426,6 +426,10 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readMovedBeliefLifetimes', 'readNewestBeliefEvent', 'readPageFeedbackWeights', 'readPairFactRow',
   'readTakeTrustRef',
   // @gen85-end:reads
+  // @gen85b:reads
+  // Part 8.5 carried reads: wake crons, active access tokens, one job
+  'countWakeWatches', 'findActiveAccessTokens', 'getJob', 'hasWakeCron', 'listWakeCrons',
+  // @gen85b-end:reads
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
@@ -683,6 +687,10 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'queueWithdrawalReview', 'releaseBeliefRedactions', 'renameBeliefLifetime', 'restoreSupersededFact',
   'transitionTrustProposal', 'updatePendingTrustProposalAfter',
   // @gen85-end:writes
+  // @gen85b:writes
+  // Part 8.5 carried writes: wake crons and a token's read floor
+  'addWakeCron', 'recordWakeCronRun', 'removeWakeCron', 'setAccessTokenMinTrust',
+  // @gen85b-end:writes
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */
