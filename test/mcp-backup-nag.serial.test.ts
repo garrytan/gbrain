@@ -60,9 +60,12 @@ const { __resetBackupRefreshForTests } = await import('../src/core/backup/covera
 // ── engine stub (records executeRaw SQL; never a real PGLite) ───────────────
 
 let rawCalls: string[] = [];
+let typedSourceListings = 0;
 // A source listing. Search's own live read policy (the safe-chunk probe runs on
 // every remote result) references `FROM sources read_source`; that is not one.
 const BACKUP_SOURCES_QUERY = /\bfrom\s+sources\b(?!\s+read_source)/i;
+/** Source listings issued: the typed listSourceRecords member (loadAllSources) plus any raw `FROM sources` read. */
+const sourceListings = (): number => typedSourceListings + rawCalls.filter((sql) => BACKUP_SOURCES_QUERY.test(sql)).length;
 const engineStub = {
   kind: 'pglite',
   getConfig: async () => null,
@@ -74,6 +77,8 @@ const engineStub = {
   resolveCaseSensitiveAliases: async () => [],
   findPagesByTitles: async () => [],
   bumpPageRetrievals: async () => {},
+  // loadAllSources lists sources through this typed member; the stub has none.
+  listSourceRecords: async () => { typedSourceListings++; return []; },
   executeRaw: async (sql: string) => {
     rawCalls.push(String(sql));
     // countLivePages treats an EMPTY rowset as UNESTABLISHED (null → degraded
@@ -181,6 +186,7 @@ beforeEach(() => {
   __resetBackupNoticeForTests();
   __resetBackupRefreshForTests();
   rawCalls = [];
+  typedSourceListings = 0;
   nextResults = [Object.freeze({ id: encodeDeepResearchId('default', 'a'), page_id: 1, source_id: 'default', slug: 'a', chunk_text: 'x' })];
 });
 
@@ -319,7 +325,7 @@ describe('stdio-gated refresher (TRUST PIN)', () => {
     // to land before asserting it never did.
     await new Promise((r) => setTimeout(r, 300));
     expect(existsSync(backupStatusPath())).toBe(false);
-    expect(rawCalls.filter((sql) => BACKUP_SOURCES_QUERY.test(sql))).toEqual([]);
+    expect(sourceListings()).toBe(0);
   });
 
   test('transport UNSET is fail-closed: no compute, no sources query', async () => {
@@ -327,7 +333,7 @@ describe('stdio-gated refresher (TRUST PIN)', () => {
     await callSearch({ remote: true, transport: undefined });
     await new Promise((r) => setTimeout(r, 300));
     expect(existsSync(backupStatusPath())).toBe(false);
-    expect(rawCalls.filter((sql) => BACKUP_SOURCES_QUERY.test(sql))).toEqual([]);
+    expect(sourceListings()).toBe(0);
   });
 
   test("transport 'stdio' kicks the in-process refresher: absent cache gets computed + persisted", async () => {
@@ -343,7 +349,7 @@ describe('stdio-gated refresher (TRUST PIN)', () => {
     expect(s!.overall).toBe('ok'); // zero sources, zero pages → nothing at risk
     expect(s!.totals.assets).toBe(0);
     // The refresher DID walk the sources table on the stdio path.
-    expect(rawCalls.some((sql) => BACKUP_SOURCES_QUERY.test(sql))).toBe(true);
+    expect(sourceListings()).toBeGreaterThan(0);
   });
 
   test('attempt floor arms on the fresh-cache no-op path: a deleted cache is NOT recomputed within the hour', async () => {
@@ -352,7 +358,7 @@ describe('stdio-gated refresher (TRUST PIN)', () => {
     saveBackupStatus(okStatus());
     await callSearch({ remote: true, transport: 'stdio' });
     await new Promise((r) => setTimeout(r, 100));
-    expect(rawCalls.filter((sql) => BACKUP_SOURCES_QUERY.test(sql))).toEqual([]);
+    expect(sourceListings()).toBe(0);
 
     // Delete the cache. A second stdio call within the hour is still a no-op
     // — the floor, not the cache, gates the attempt.
@@ -360,13 +366,13 @@ describe('stdio-gated refresher (TRUST PIN)', () => {
     await callSearch({ remote: true, transport: 'stdio' });
     await new Promise((r) => setTimeout(r, 300));
     expect(existsSync(backupStatusPath())).toBe(false);
-    expect(rawCalls.filter((sql) => BACKUP_SOURCES_QUERY.test(sql))).toEqual([]);
+    expect(sourceListings()).toBe(0);
 
     // __resetBackupRefreshForTests clears the floor → the compute runs.
     __resetBackupRefreshForTests();
     await callSearch({ remote: true, transport: 'stdio' });
     const appeared = await waitFor(() => existsSync(backupStatusPath()), 2000);
     expect(appeared).toBe(true);
-    expect(rawCalls.some((sql) => BACKUP_SOURCES_QUERY.test(sql))).toBe(true);
+    expect(sourceListings()).toBeGreaterThan(0);
   });
 });
