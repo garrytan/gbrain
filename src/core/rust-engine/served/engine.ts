@@ -14,6 +14,8 @@ import type { BrainEngine, TransactionOptions } from '../../engine.ts';
 import type { EngineConfig } from '../../types.ts';
 import { opError } from '../../ops/contract.ts';
 import { installOwnerClient, missingOnRustOwner } from '../owner-ipc/client.ts';
+import { innermostNestedChild, insideNestedCallback, runInNestedCallback } from '../nested-callback.ts';
+import { NestedTransactionUnsafeError } from '../../page-state/transactions.ts';
 import { capabilityMissing } from '../errors.ts';
 import { RECEIPT_STOP_OWNERS } from '../receipt-stops.ts';
 import { OWNER_IPC_ROUTES, ownerIpcRefusal } from '../owner-ipc/routes.ts';
@@ -112,10 +114,16 @@ function transactionHandle(engine: object, connection: ServedConnection, ref: st
         ? (fn: (tx: BrainEngine) => Promise<unknown>, opts?: TransactionOptions) => runTransaction(engine, connection, fn, opts, ref, held)
         : member === 'lockPageKeys'
           ? async (...args: unknown[]) => {
+            // As PGLite and Postgres refuse it (page-state/transactions.ts `refuseThroughEnclosing`): the server would hold
+            // this call until the nested transaction ends, and that one is waiting for its callback, which is this call's caller.
+            if (insideNestedCallback(ref)) throw new NestedTransactionUnsafeError('Taking a page lock through an enclosing transaction\'s handle from inside a nested transaction\'s callback would run inside that nested transaction but count for the enclosing one. Use the nested transaction\'s own handle.');
             const value = await connection.request('call', member, args, { txn: ref });
             recordHeldPageKeys(held, (Array.isArray(args[0]) ? args[0] : []) as PageKey[]);
             return value;
           }
+        : member === 'applyTransactionSettings' || member === 'readTransactionSettings'
+          // From inside a nested callback the call runs inside that nested transaction, as on one connection; the server holds a call made on the enclosing one.
+          ? (...args: unknown[]) => connection.request('call', member, args, { txn: String(innermostNestedChild(ref) ?? ref) })
         : STORE_RETURNING_MEMBERS.has(member)
           ? () => servedStore(connection, member, ref)
         : route === 'refuse'
@@ -173,7 +181,7 @@ async function runTransactionOnce<T>(engine: object, connection: ServedConnectio
   if (rerun) rerun.begun.begun = ref;
   const tx = transactionHandle(engine, connection, ref, parentHeld);
   let value: T;
-  try { value = await fn(tx); }
+  try { value = await (parent !== undefined ? runInNestedCallback(parent, () => fn(tx), ref) : fn(tx)); }
   catch (error) {
     await connection.txn('rollback', { txn: ref }).catch(() => undefined);
     throw error;

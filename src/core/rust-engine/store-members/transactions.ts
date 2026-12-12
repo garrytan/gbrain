@@ -21,13 +21,15 @@
  * Export only BrainEngine members from this file: index.ts spreads the whole module into STORE_MEMBERS.
  */
 import type { BrainEngine, TransactionOptions } from '../../engine.ts';
+import { NestedTransactionUnsafeError } from '../../page-state/transactions.ts';
 import { PageSourceMissingError, withHeldPageKeys, type HeldPageKeys } from '../../page-state/guards.ts';
 import type { PageKey } from '../../page-state/types.ts';
 import { transactionAborted } from '../../postgres-engine/transaction-abort.ts';
 import { validateSlug } from '../../utils.ts';
 import type { RustEngine, RustTransactionScope } from '../../rust-engine.ts';
 import { opError } from '../../ops/contract.ts';
-import { cloneCallsSettled, cloneWritesSettled, newCloneCalls, runInNestedCallback, type CloneCalls } from '../clone-calls.ts';
+import { cloneCallsSettled, cloneWritesSettled, newCloneCalls, type CloneCalls } from '../clone-calls.ts';
+import { insideNestedCallback, runInNestedCallback } from '../nested-callback.ts';
 import { assertSavepointNotFailed, assertNotFailed, clearFailureAt, failStatement } from '../failed-statement.ts';
 import { assertManagedHeld } from '../../persistence/managed-operations.ts';
 import { isRollbackOnly } from '../optimistic-transaction.ts';
@@ -448,6 +450,12 @@ function holds(held: HeldPageKeys | null, id: string): boolean {
 /** guards.ts `lockUnheldPageKeys` + `lockPageKeys`: the same checks and errors, the lock taken in the store. */
 export const lockPageKeys = async function lockPageKeys(this: RustEngine, brain: StoreBrain, keys: readonly PageKey[]): Promise<void> {
   if (!this._txScope) throw new Error('lockPageKeys requires engine.transaction()');
+  // The store attaches a lock to the innermost open savepoint, so one taken through an enclosing handle from inside a
+  // nested callback would be released with that nested transaction while the enclosing held set kept it
+  // (page-state/transactions.ts `refuseThroughEnclosing`: the same refusal on PGLite and Postgres).
+  if (insideNestedCallback(this)) {
+    throw new NestedTransactionUnsafeError('Taking a page lock through an enclosing transaction\'s handle from inside a nested transaction\'s callback would run inside that nested transaction but count for the enclosing one. Use the nested transaction\'s own handle.');
+  }
   const held = (this as BoundEngine)._heldPageKeys!;
   const pending = keys.filter((key) => { const id = guardKey(key); return id === null || !holds(held, id); });
   if (!pending.length) return;

@@ -14,10 +14,10 @@
  * for the derived-link writes, they write only inside their own savepoint, which keeps the order above. A nested
  * `transaction` call is not counted here; the savepoint counts it (`_nestedPending`).
  */
-import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RustTransactionScope } from '../rust-engine.ts';
 import { assertNotFailed } from './failed-statement.ts';
 import { isReadMember } from './member-access.ts';
+import { insideNestedCallback } from './nested-callback.ts';
 
 /** The counts one clone keeps; made by `newCloneCalls` for each clone. */
 export interface CloneCalls {
@@ -53,19 +53,6 @@ const OWN_ORDER: ReadonlySet<string> = new Set([
  * makes then would land inside the nested transaction's savepoint and be lost, or restored, when it rolls back.
  */
 const HELD_WHILE_NESTED: ReadonlySet<string> = new Set(['lockPageKeys', 'applyTransactionSettings', 'readTransactionSettings']);
-
-/** The clones whose nested transaction's callback the running code is inside (outermost last). */
-const insideNested = new AsyncLocalStorage<readonly object[]>();
-
-/** Runs `fn`, a nested transaction's callback, so that calls it makes through the enclosing clone `parent` are known as its own. */
-export function runInNestedCallback<T>(parent: object, fn: () => Promise<T>): Promise<T> {
-  return insideNested.run([parent, ...(insideNested.getStore() ?? [])], fn);
-}
-
-/** True while the running code is inside the callback of a nested transaction opened on `engine` (a clone). */
-export function insideNestedCallback(engine: object): boolean {
-  return insideNested.getStore()?.includes(engine) ?? false;
-}
 
 export function newCloneCalls(): CloneCalls {
   return { pending: 0, running: 0, waiters: [] };
