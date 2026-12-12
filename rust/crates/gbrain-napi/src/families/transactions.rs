@@ -57,8 +57,10 @@ fn hex_key(hex: &str) -> Result<Vec<u8>, StoreError> {
         return Err(not_hex());
     }
     bytes
-        .chunks_exact(2)
-        .map(|pair| match (nibble(pair[0]), nibble(pair[1])) {
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[high, low]| match (nibble(high), nibble(low)) {
             (Some(high), Some(low)) => Ok(high << 4 | low),
             _ => Err(not_hex()),
         })
