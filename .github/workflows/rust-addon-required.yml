@@ -75,12 +75,17 @@ jobs:
           persist-credentials: false
       - name: Confirm the checkout is the commit under test
         env:
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          # Choose the expected commit by event, so a pull request event with no head commit fails here instead of
+          # falling back to the merge commit.
+          if [ "$EVENT_NAME" = pull_request ]; then expected="$PR_HEAD_SHA"; else expected="$PUSH_SHA"; fi
           actual="$(git rev-parse HEAD)"
-          if [ -z "$EXPECTED_SHA" ] || [ "$actual" != "$EXPECTED_SHA" ]; then
-            echo "::error::The checkout is $actual but this run must test ${EXPECTED_SHA:-<none>}, so no result here describes the commit under review."
+          if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+            echo "::error::The checkout is $actual but this run must test ${expected:-<none>}, so no result here describes the commit under review."
             exit 1
           fi
           echo "Testing $actual"
@@ -206,6 +211,16 @@ jobs:
           done < <(ls -S test/engine-parity/*.test.ts)
           if [ "$parity" -eq 0 ]; then
             echo "::error::No test/engine-parity/*.test.ts file was found, so the parity suite's Rust arm would not run."
+            exit 1
+          fi
+          # GitHub runs this file from the merge of the pull request into master, but the checkout is the pull request's own
+          # head. A branch cut before master added a lane's test file lacks that file, so say so here.
+          missing=()
+          while read -r id; do
+            [ -f "$(cat "$pool/$id.file")" ] || missing+=("$(cat "$pool/$id.file")")
+          done < "$pool/order.txt"
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::The checked-out commit has no ${missing[*]}, which this workflow's lane list names. This branch was cut before master added them, so merge master into it and push again."
             exit 1
           fi
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.

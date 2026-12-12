@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -38,36 +38,89 @@ describe('rust-addon-required tests the commit under review', () => {
     expect(guardIndex).toBeGreaterThan(steps.indexOf(checkouts[1]!));
     expect(steps.slice(steps.indexOf(checkouts[1]!) + 1, guardIndex).filter(step => step.uses?.startsWith('./') || /bun /.test(step.run ?? ''))).toEqual([]);
     expect(guard!.if).toBeUndefined();
-    expect(guard!.env?.EXPECTED_SHA).toBe(EXPRESSION);
+    expect(guard!.env).toEqual({
+      EVENT_NAME: '${{ github.event_name }}',
+      PR_HEAD_SHA: '${{ github.event.pull_request.head.sha }}',
+      PUSH_SHA: '${{ github.sha }}',
+    });
   });
 
-  describe('the guard step, run in a real repository', () => {
-    const run = (expected: string) => {
-      const dir = mkdtempSync(join(tmpdir(), 'addon-checkout-'));
+  describe('the lane-file check, run on a checkout that lacks a listed test file', () => {
+    const body = steps.find(step => /^\s*missing=\(\)/m.test(step.run ?? ''))?.run ?? '';
+    const check = /^( *)missing=\(\)\n[\s\S]*?\n\1fi\n/m.exec(body)?.[0] ?? '';
+
+    test('sits after the lane list and before the pool starts', () => {
+      expect(check).not.toBe('');
+      expect(body.indexOf(check)).toBeGreaterThan(body.indexOf('done < <(ls -S test/engine-parity/*.test.ts)'));
+      expect(body.indexOf(check)).toBeLessThan(body.indexOf('xargs -P'));
+    });
+
+    const runCheck = (present: boolean) => {
+      const dir = mkdtempSync(join(tmpdir(), 'addon-lanes-'));
       try {
-        const git = (...args: string[]) => spawnSync('git', ['-c', 'user.email=a@b.c', '-c', 'user.name=t', ...args], { cwd: dir, encoding: 'utf8' });
-        git('init', '-q');
-        git('commit', '-q', '--allow-empty', '-m', 'one');
-        const head = git('rev-parse', 'HEAD').stdout.trim();
-        const result = spawnSync('bash', ['-e', '-c', guard!.run!], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH!, EXPECTED_SHA: expected === 'HEAD' ? head : expected } });
+        mkdirSync(join(dir, 'pool'));
+        writeFileSync(join(dir, 'pool', 'order.txt'), '001\n');
+        writeFileSync(join(dir, 'pool', '001.file'), 'test/newer.test.ts\n');
+        if (present) {
+          mkdirSync(join(dir, 'test'));
+          writeFileSync(join(dir, 'test', 'newer.test.ts'), '');
+        }
+        const result = spawnSync('bash', ['-e', '-c', `set -euo pipefail\npool=${join(dir, 'pool')}\n${check}`], { cwd: dir, encoding: 'utf8' });
         return { status: result.status, output: result.stdout + result.stderr };
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
     };
 
-    test('passes when HEAD is the expected commit', () => {
-      expect(run('HEAD').status).toBe(0);
+    test('passes when every listed file exists', () => {
+      expect(runCheck(true).status).toBe(0);
+    });
+
+    test('fails naming the file and telling the author to merge master', () => {
+      const result = runCheck(false);
+      expect(result.status).not.toBe(0);
+      expect(result.output).toContain('test/newer.test.ts');
+      expect(result.output).toContain('merge master into it');
+    });
+  });
+
+  describe('the guard step, run in a real repository', () => {
+    const run = (event: 'pull_request' | 'push', prHead: string, pushSha: string) => {
+      const dir = mkdtempSync(join(tmpdir(), 'addon-checkout-'));
+      try {
+        const git = (...args: string[]) => spawnSync('git', ['-c', 'user.email=a@b.c', '-c', 'user.name=t', ...args], { cwd: dir, encoding: 'utf8' });
+        git('init', '-q');
+        git('commit', '-q', '--allow-empty', '-m', 'one');
+        const head = git('rev-parse', 'HEAD').stdout.trim();
+        const result = spawnSync('bash', ['-e', '-c', guard!.run!], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH!, EVENT_NAME: event, PR_HEAD_SHA: prHead === 'HEAD' ? head : prHead, PUSH_SHA: pushSha === 'HEAD' ? head : pushSha } });
+        return { status: result.status, output: result.stdout + result.stderr };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    const OTHER = '0123456789abcdef0123456789abcdef01234567';
+
+    test('passes on a pull request when HEAD is the pull request head', () => {
+      expect(run('pull_request', 'HEAD', OTHER).status).toBe(0);
+    });
+
+    test('passes on a push when HEAD is the pushed commit', () => {
+      expect(run('push', '', 'HEAD').status).toBe(0);
     });
 
     test('fails when HEAD is some other commit, such as the merge of the pull request into master', () => {
-      const result = run('0123456789abcdef0123456789abcdef01234567');
+      const result = run('pull_request', OTHER, 'HEAD');
       expect(result.status).not.toBe(0);
-      expect(result.output).toContain('0123456789abcdef0123456789abcdef01234567');
+      expect(result.output).toContain(OTHER);
     });
 
-    test('fails when no expected commit is given', () => {
-      expect(run('').status).not.toBe(0);
+    test('fails on a pull request with no head commit, even when HEAD is the merge commit', () => {
+      expect(run('pull_request', '', 'HEAD').status).not.toBe(0);
+    });
+
+    test('fails on a push with no commit', () => {
+      expect(run('push', '', '').status).not.toBe(0);
     });
   });
 });
