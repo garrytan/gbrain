@@ -85,3 +85,34 @@ describe('engine parity: a nested transaction and the handles around it', () => 
     };
   });
 });
+
+describe('engine parity: a nested transaction handle that ended', () => {
+  parityTest('a retained handle of a nested transaction that rolled back sends nothing to its parent', {
+    methods: ['transaction', 'putPage', 'addTimelineEntry', 'getTimeline', 'setConfig', 'getConfig'],
+  }, async (engine) => {
+    await engine.putPage(SEED, note('Seed'));
+    const seen: Record<string, string> = {};
+    await engine.transaction(async (tx) => {
+      let retained!: BrainEngine;
+      seen.child = await outcome(() => tx.transaction(async (inner) => { retained = inner; throw new Error('drop the nested transaction'); }));
+      seen.timeline = await outcome(() => retained.addTimelineEntry(SEED, { date: '2026-01-02', summary: 'after the rollback' }));
+      seen.config = await outcome(() => retained.setConfig('nested.retained', 'yes'));
+    });
+    return { seen, timeline: (await engine.getTimeline(SEED)).length, config: await engine.getConfig('nested.retained') };
+  });
+
+  parityTest('a retained handle of a nested transaction that was kept sends nothing to its parent either', {
+    methods: ['transaction', 'putPage', 'addTimelineEntry', 'getTimeline', 'setConfig', 'getConfig'],
+  }, async (engine) => {
+    await engine.putPage(SEED, note('Seed'));
+    const seen: Record<string, string> = {};
+    await engine.transaction(async (tx) => {
+      let retained!: BrainEngine;
+      seen.child = await outcome(() => tx.transaction(async (inner) => { retained = inner; }));
+      seen.timeline = await outcome(() => retained.addTimelineEntry(SEED, { date: '2026-01-02', summary: 'after the release' }));
+      seen.config = await outcome(() => retained.setConfig('nested.retained', 'yes'));
+      seen.nested = await outcome(() => retained.transaction(async (again) => { await again.setConfig('nested.retained', 'again'); }));
+    });
+    return { seen, timeline: (await engine.getTimeline(SEED)).length, config: await engine.getConfig('nested.retained') };
+  });
+});
