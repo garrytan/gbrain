@@ -569,3 +569,83 @@ fn identity_finds_a_page_by_its_phone_digits_and_emails_only_skips_titles_and_ph
     assert_eq!(rows[0].phones, json!(["415.555.0199", 4155550142_i64]));
     assert_eq!(rows[0].phone, Value::Null);
 }
+
+/// `includeCopyMeta` (#10936 owner stubs): each row also carries the `canonical_page` and
+/// `redirect_to` frontmatter values and the page's `entity_identities` links as
+/// `[{canonical, entity_id}]` (null with no link); without it the row has none of the three keys.
+#[test]
+fn identity_copy_meta_projects_copy_pointers_and_identity_links() {
+    use gbrain_store::entity_identities::IdentityLink;
+    let dir = TempDir::new("cli-reads-ops-copy-meta");
+    let store = open(&dir);
+    source(&store, "other");
+    page(
+        &store,
+        "default",
+        "people/alice-example",
+        "person",
+        json!({"email": "alice@example.com"}),
+    );
+    page(
+        &store,
+        "default",
+        "contacts/alice-stub",
+        "person",
+        json!({"email": "alice@example.com", "canonical_page": "people/alice-example", "redirect_to": {"slug": 1}}),
+    );
+    page(
+        &store,
+        "other",
+        "people/alice-copy",
+        "person",
+        json!({"email": "alice@example.com"}),
+    );
+    for (source_id, slug, canonical) in [
+        ("default", "people/alice-example", Some(true)),
+        ("other", "people/alice-copy", Some(false)),
+    ] {
+        store
+            .link_entity_identity(&IdentityLink {
+                entity_id: "g-alice".into(),
+                slug: slug.into(),
+                source_id: source_id.into(),
+                confidence: 1.0,
+                established_by: "manual".into(),
+                canonical,
+            })
+            .unwrap();
+    }
+    let read = |copy_meta: bool| -> Value {
+        let input: ExactIdentityInput = serde_json::from_value(json!({
+            "probes": {"emails": ["alice@example.com"]},
+            "sourceIds": ["default", "other"],
+            "types": {"types": ["person"], "perSource": []},
+            "emailsOnly": true,
+            "includeCopyMeta": copy_meta,
+            "limit": 10,
+        }))
+        .unwrap();
+        serde_json::to_value(store.list_exact_identity_candidates(&input).unwrap()).unwrap()
+    };
+    let meta: Vec<Value> = read(true)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            json!([r["slug"], r.get("canonical_page"), r.get("redirect_to"), r.get("identity_links")])
+        })
+        .collect();
+    assert_eq!(
+        meta,
+        [
+            json!(["contacts/alice-stub", "people/alice-example", {"slug": 1}, null]),
+            json!(["people/alice-example", null, null, [{"canonical": true, "entity_id": "g-alice"}]]),
+            json!(["people/alice-copy", null, null, [{"canonical": false, "entity_id": "g-alice"}]]),
+        ]
+    );
+    for row in read(false).as_array().unwrap() {
+        for key in ["canonical_page", "redirect_to", "identity_links"] {
+            assert!(row.get(key).is_none(), "{key} without includeCopyMeta");
+        }
+    }
+}
