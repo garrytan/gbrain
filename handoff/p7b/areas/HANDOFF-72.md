@@ -1,0 +1,4 @@
+# Area 72 handoff (head 0bfcffbd0e, worktree /code/p7b-72, branch vorflux/part7b-72)
+Done and committed: A1 items 1-4 (native orphan-hold list, readPageVersion, readProposalTargetRevision, no-version pin/parity).
+NOT yet rerun in CARGO_TARGET_DIR=/var/tmp/p7b/target-7.2 (job a41a38b7 was cut off): cargo fmt --check, clippy --all-targets --locked -D warnings, cargo test -p gbrain-store, store-boundaries, rust/scripts/check-store-boundaries.mjs, typecheck under flock, registry batch.
+Command: cd /code/p7b-72/rust && flock /var/tmp/p7b/cargo.lock env CARGO_TARGET_DIR=/var/tmp/p7b/target-7.2 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0 cargo clippy --all-targets --locked -- -D warnings ; then cargo test -p gbrain-store --locked -j 3 ; then cargo clean --target-dir /var/tmp/p7b/target-7.2

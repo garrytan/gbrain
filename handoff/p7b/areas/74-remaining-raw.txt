@@ -1,0 +1,30 @@
+src/core/generations/repair.ts:169:      ? (await listOrphanedFenceHoldRows(db.executeRaw.bind(db), sources, [adapter.kind], {
+src/core/generations/repair.ts:230:  const sources = await engine.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id',
+src/core/generations/repair.ts:347:    const raw = tx.executeRaw.bind(tx);
+src/core/repair/conversation-labels.ts:222:        emptyHash: async () => previewHash({ kind: 'conversation-labels-v1', brain_id: scope.brain_id, sources: (await engine.executeRaw<{ id: string; incarnation: str
+src/core/repair/conversation-labels.ts:253:    const sources = await engine.executeRaw<{ id: string; incarnation: string }>(
+src/core/repair/duplicate-facts.ts:94:  const segmented = new Set((await engine.executeRaw<{ source_id: string; slug: string }>(`SELECT p.source_id, p.slug FROM pages p
+src/core/repair/duplicate-facts.ts:122:const sourcesOf = (engine: BrainEngine, scope: RepairScope) => engine.executeRaw<{ id: string; incarnation: string }>(
+src/core/repair/extractor-facts.ts:166:  const [{ n }] = await engine.executeRaw<{ n: number | string }>('SELECT count(*)::int AS n FROM sources WHERE archived IS NOT TRUE');
+src/core/repair/extractor-facts.ts:200:  const sources = await engine.executeRaw<{ id: string; incarnation: string }>(
+src/core/repair/extractor-facts.ts:215:  const active = await engine.executeRaw<{ id: number | string }>(
+src/core/repair/extractor-facts.ts:233:      const pageIds = new Map((await engine.executeRaw<{ id: number | string; source_id: string; slug: string }>(
+src/core/repair/fact-claim-dates.ts:164:  const [brain] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id = $1', [sourceId]);
+src/core/repair/fences.ts:198:    const rows = await engine.executeRaw<{ source_id: string }>('SELECT source_id FROM pages WHERE slug=$1 AND source_id=ANY($2::text[]) AND deleted_at IS NULL', [slug, scope.sourc
+src/core/repair/fences.ts:230:  const sourcesRows = await engine.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', 
+src/core/repair/fences.ts:353:    const sourcesRows = await engine.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id'
+src/core/repair/ontology-facts.ts:108:      const sources = await engine.executeRaw<{ id: string; incarnation: string }>(
+src/core/repair/ontology-facts.ts:123:      emptyHash: async () => previewHash({ kind: 'ontology-facts-v1', brain_id: scope.brain_id, sources: (await engine.executeRaw<{ id: string; incarnation: string }>('SELE
+src/core/repair/redacted-facts.ts:155:  const versions = await db.executeRaw<{ id: number | string; compiled_truth: string }>(`SELECT id, compiled_truth FROM page_versions
+src/core/repair/redacted-facts.ts:219:  return (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(row => row.id);
+src/core/repair/redacted-facts.ts:223:  const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1').catch(() => []);
+src/core/repair/slug-conflicts.ts:371:  const [named] = state.named ? await engine.executeRaw<{ source_path: string | null }>('SELECT source_path FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL
+src/core/repair/slug-conflicts.ts:405:  const sourcesRows = await engine.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER 
+src/core/repair/slug-conflicts.ts:511:    const sourcesRows = await engine.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDE
+src/core/repair/slug-conflicts.ts:545:      const [source] = await ctx.engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [entry.source_id]);
+src/core/repair/unwithdrawn-facts.ts:102:    const [current] = await db.executeRaw<{ id: number; compiled_truth: string | null; timeline: string | null; body_storage: string | null }>(
+src/core/repair/unwithdrawn-facts.ts:169:  const [{ n }] = await engine.executeRaw<{ n: number | string }>('SELECT count(*)::int AS n FROM sources WHERE archived IS NOT TRUE');
+src/core/repair/unwithdrawn-facts.ts:180:  const sources = await engine.executeRaw<{ id: string; incarnation: string }>(
+src/core/repair/unwithdrawn-facts.ts:287:    const updated = same ? await tx.executeRaw<{ id: number }>(`UPDATE facts f SET expired_at=$4::timestamptz, valid_until=$5::timestamptz, superseded_by=$6::bigint,
+src/core/repair/url-clone-fences.ts:105:  const [source] = await engine.executeRaw<{ incarnation: string; local_path: string | null }>(
+src/core/repair/url-clone-fences.ts:124:  const sources = await engine.executeRaw<{ id: string; incarnation: string; local_path: string | null; config: unknown }>(

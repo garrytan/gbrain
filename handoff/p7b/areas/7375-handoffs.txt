@@ -1,0 +1,79 @@
+# file:line  R/W  manifest owner  disposition  (executeRaw sites at head, from the current code)
+src/core/repair/failed-writes.ts:281 R 7.5 | DECISION (not a hand-off): replayWalks, 8707 pin proxies executeRaw
+src/core/repair/segmented-mirror.ts:86 R 7.5 | DECISION (not a hand-off): shared overlayCanonicalBodies callback, page-state owner
+src/core/repair/duplicate-facts.ts:75 R 7.5 file; area 74 members (members-74.txt) | hand-off to area 74
+src/core/repair/duplicate-facts.ts:215 R 7.5 file; area 74 members (members-74.txt) | hand-off to area 74
+src/core/repair/extractor-facts.ts:127 R 7.5 file; area 74 members | hand-off to area 74
+src/core/repair/extractor-facts.ts:263 R 7.5 file; area 74 members | hand-off to area 74
+src/core/repair/extractor-facts.ts:283 R 7.5 file; area 74 members | hand-off to area 74
+src/core/repair/extractor-facts.ts:377 R 7.5 file; area 74 members | hand-off to area 74
+src/core/repair/extractor-facts.ts:379 R 7.5 file; area 74 members | hand-off to area 74
+src/core/repair/redacted-facts.ts:166 R 7.5 file; area 74 members | hand-off to area 74
+src/core/repair/redacted-facts.ts:303 R 7.5 file; area 74 members | hand-off to area 74
+src/core/repair/redacted-facts.ts:377 R 7.5 file; area 74 members | hand-off to area 74
+src/core/facts/withdrawal.ts:78 R 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:86 R 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:113 R 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:123 R 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:144 W 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:158 W 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:162 R 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:170 W 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:173 W 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:174 W 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:177 W 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:205 R 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:222 R 8.5 | hand-off to part 8
+src/core/facts/withdrawal.ts:289 R 8.5 | hand-off to part 8
+src/core/repair/legacy-twins.ts:173 R 8.4 | hand-off to part 8
+src/core/repair/legacy-twins.ts:193 R 8.4 | hand-off to part 8
+src/core/repair/legacy-twins.ts:207 R 8.4 | hand-off to part 8
+src/core/repair/legacy-twins.ts:303 R 8.4 | hand-off to part 8
+src/core/repair/legacy-twins.ts:357 W 8.4 | hand-off to part 8
+src/core/repair/legacy-twins.ts:361 W 8.4 | hand-off to part 8
+src/core/repair/legacy-twins.ts:363 R 8.4 | hand-off to part 8
+src/core/repair/origin-twins.ts:148 R 8.4 | hand-off to part 8
+src/core/repair/origin-twins.ts:291 R 8.4 | hand-off to part 8
+src/core/repair/origin-twins.ts:299 R 8.4 | hand-off to part 8
+src/core/repair/origin-twins.ts:343 R 8.4 | hand-off to part 8
+src/core/repair/origin-twins.ts:355 W 8.4 | hand-off to part 8
+src/core/persistence/twin-merge.ts:43 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:73 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:76 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:79 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:82 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:89 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:103 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:105 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:106 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:107 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:108 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:109 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:111 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:126 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:127 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:130 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/twin-merge.ts:138 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/drift-conflicts.ts:151 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/drift-conflicts.ts:186 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/drift-conflicts.ts:300 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/drift-conflicts.ts:328 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/drift-conflicts.ts:333 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/drift-conflicts.ts:344 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/drift-conflicts.ts:348 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/drift-conflicts.ts:403 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/drift-conflicts.ts:414 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/preview-approval.ts:85 W 6.7 | named follow-up (part 6.7)
+src/core/persistence/preview-approval.ts:96 R 6.7 | named follow-up (part 6.7)
+src/core/persistence/preview-approval.ts:113 W 6.7 | named follow-up (part 6.7)
+
+# DECISIONS: members that refuse on the Rust arm (typed engine_capability_missing); each case ends on that refusal
+# purge-mirror group (13): readReplayedPage setWriteSources listFactsByFingerprint listTakesByFingerprint listPagesBySlugsOrIds readKnownFactBeliefKey hasPurgeTombstoneForRequest hasCoverageBeliefEvent listRestoreCoverageEvents listFactPurgeTombstones listTakePurgeTombstones listPagePurgeTombstones listAllSourceIncarnations
+#   master cannot run these on a Rust brain: 509054b0be:src/commands/beliefs-replay-purges.ts:23 rejects every engine but postgres (replay-purges); 509054b0be:src/core/backup/snapshot.ts:271 restores into a PGLite cluster only (replayPurgesInRestore); readRestorePurgeReplay has no production caller (tests only).
+#   missing on Rust: no native of these shapes (fact_purges/take_purges/page_purges are kept natively, insert_fact_purge/list_purge_tombstones exist, but replay-by-fingerprint reads and the restore coverage read have no native); needs a native change test-first plus a fresh addon.
+# failed-writes group (9): listFactExtractionRequests readFactsAbsorbRun listLostCallerWrites countCompactedCallerRefusals listCommittedSlugSpans listCommittedDigestSpans listLaterRequestCounts readPageUpdatedAfter listSupersedingRequests
+#   master reaches executeRaw (raw_sql, refused on Rust) at the first read of the command: 509054b0be:src/core/repair/failed-writes.ts:176 (plan) and :95 (extractions); no Rust guard exists in master (git grep lacksRawSql 509054b0be -- src/core/repair src/commands finds none).
+#   data kept natively (requests in the journal store: list_failed_write_requests, list_later_persistence_requests exist); missing: natives of these shapes (digest/slug span aggregates, supersession join, minion job read, page updated_at compare).
+# attribution-backfill (5): readPlannerNestLoop disablePlannerNestLoop restorePlannerNestLoop listProvenAttributionBatch fillProvenAttribution
+#   master: 509054b0be:src/core/repair/attribution-backfill.ts:39 executeRaw (current_setting) refuses on Rust before any read; the planner settings have no meaning on the store (no planner); the plan already runs on Rust through listProvenAttributionTargets/countUnfilledAttribution (group s, strict); apply on Rust stops at fillProvenAttribution: no native attribution fill write exists (napi-fns.txt has list_proven_attribution_targets and count_unfilled_attribution only).
+# KEPT RAW (DECISION): src/core/repair/failed-writes.ts:281 replayWalks (request_id = ANY; test/repair-failed-writes-bounded-8707.test.ts pins it through an executeRaw proxy and may not be edited); src/core/repair/segmented-mirror.ts:86 overlayCanonicalBodies(engine.executeRaw) shared by ~8 callers across areas.
