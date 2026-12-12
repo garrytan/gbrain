@@ -743,7 +743,7 @@ impl Store {
             })
             .collect();
         let mut out = Vec::new();
-        for i in 0..len {
+        for (i, valid_from) in valid_froms.iter().copied().enumerate() {
             let fact = at(&c.facts, i);
             let visibility = at(&c.visibilities, i);
             let source = at(&c.sources, i);
@@ -770,7 +770,6 @@ impl Store {
                 },
                 _ => false,
             };
-            let valid_from = valid_froms[i];
             let is_superseded = hash.as_ref().is_some_and(|hash| {
                 superseded.iter().any(|f| {
                     f.entity_slug == entity
