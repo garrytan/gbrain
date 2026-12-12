@@ -2169,6 +2169,34 @@ for (const kind of testBackends()) {
         expect(corr.effect.fact).toBe('unchanged');
         expect(corr.effect.new_fact_id).toBeUndefined();
       });
+
+      test('C3 replaces priority: explicit typed replaces targeting an untyped copy refuses replaces_duplicate when a same-bucket typed copy already exists', async () => {
+        // Seed an untyped lower-ID row and a same-month typed higher-ID row on the same entity.
+        const untyped = await remember({
+          fact: 'Beta Example NRR is 120%.',
+          entity: BETA,
+        });
+        expect(untyped.status).toBe('inserted');
+        const [typedRow] = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, valid_from, claim_metric, claim_value, claim_unit, claim_period)
+           VALUES ($1, $2, $3, 'fact', 'world', 'test-typed', '2026-01-15T00:00:00Z'::timestamptz, 'nrr', 120, '%', 'monthly')
+           RETURNING id`,
+          [src, BETA, 'Beta Example NRR is 120%.'],
+        );
+        expect(Number(typedRow!.id)).toBeGreaterThan(Number(untyped.id));
+
+        const err = await refusal({
+          fact: 'Beta Example NRR is 120%.',
+          entity: BETA,
+          replaces: String(untyped.id),
+          claim_metric: 'nrr',
+          claim_value: 120,
+          claim_unit: '%',
+          claim_period: 'monthly',
+          valid_from: '2026-01-15',
+        });
+        expect(err.message).toContain('replaces_duplicate');
+      });
     });
   });
 }

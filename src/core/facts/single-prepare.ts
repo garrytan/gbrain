@@ -161,7 +161,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
     AND (valid_until IS NULL OR valid_until>now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($4)
     AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)${opts.excludePrivate && !input.page_slug ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}
     AND ${input.page_slug ? 'source_markdown_slug=$6::text' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}${filters}
-    ORDER BY ${orderPrefer}${input.slot?.claim_metric ? '(claim_metric IS NULL) ASC, ' : ''}id ASC LIMIT 1`, params);
+    ORDER BY ${input.slot?.claim_metric ? '(claim_metric IS NULL) ASC, ' : ''}${orderPrefer}id ASC LIMIT 1`, params);
   if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
