@@ -15,9 +15,9 @@
 import { opError, OperationError, type Operation, type OperationContext } from './contract.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { invalidParam, readFix } from './op-fix.ts';
-import { parseSourceIdParam } from './context.ts';
+import { parseSourceIdParam, previewSourceIds } from './context.ts';
 import { requestSourceScope } from './search-source-scope.ts';
-import { callerIdentities, callerIsOwner, currentCallerAccess, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, callerIdentities, callerIsOwner, currentCallerAccess, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { assertRemoteReadersValid, pageNotVisibleError, remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { initializeLocalPersistence, pageMutationSource, requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { admitChangeReason } from '../persistence/change-reason.ts';
@@ -83,8 +83,8 @@ function timezoneNotice(configured: string | null): Notice {
 
 /** Remote callers read only inside their grant, and only with a resolved scope (the open_loops fences). */
 function assertRemoteScope(ctx: OperationContext, requested: string | undefined, scope: { sourceId?: string; sourceIds?: string[] }): void {
-  if (ctx.remote === false) return;
-  const allowed = ctx.auth?.allowedSources;
+  if (!appliesHiddenCitationPolicy(ctx)) return;
+  const allowed = ctx.auth?.allowedSources ?? previewSourceIds(ctx) ?? undefined;
   const granted = allowed && allowed.length > 0 ? [...allowed] : ctx.sourceId ? [ctx.sourceId] : [];
   const sourcesFix = readFix('Lists the sources this connection can read.', { argv: ['gbrain', 'sources', 'list', '--json'], mcp: { tool: 'sources_list', arguments: {} } });
   if (requested !== undefined && requested !== '__all__' && !granted.includes(requested)) {
@@ -169,7 +169,7 @@ async function scanAndAssess(ctx: OperationContext, tool: string, p: Record<stri
   const requested = parseSourceIdParam(p.source_id, tool, { allowAll: true });
   const scope = await requestSourceScope(ctx, requested, undefined);
   assertRemoteScope(ctx, requested, scope);
-  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, appliesHiddenCitationPolicy(ctx));
   const about = typeof p.about === 'string' ? p.about.trim().toLowerCase() : undefined;
   const handledBy = typeof p.handled_by === 'string' ? p.handled_by.trim().toLowerCase() : undefined;
   const rows = scope.sourceIds?.length === 0 ? [] : await scanRecords(ctx, { excludePrivate, kinds, about, handledBy, scope });
@@ -186,7 +186,7 @@ async function scanAndAssess(ctx: OperationContext, tool: string, p: Record<stri
     if (!keep(read.record)) continue;
     records.push(read.record);
   }
-  const stale = ctx.remote === false ? [] : await stalePlacements(ctx.engine, records, new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter])));
+  const stale = !appliesHiddenCitationPolicy(ctx) ? [] : await stalePlacements(ctx.engine, records, new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter])));
   const assessed: HouseholdAssessment[] = [];
   for (const r of records) {
     if (stale.includes(`${r.source_id}:${r.slug}`)) continue;
@@ -317,7 +317,7 @@ async function classifySubjectPages(ctx: OperationContext, sourceId: string, abo
   for (const slug of about) {
     const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
     const live = snapshot && !snapshot.page.deleted_at ? snapshot : null;
-    if (snapshot && await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) throw opError('page_not_found', `Page not found: ${slug}`, 'Name a subject page this connection can read.');
+    if (snapshot && await remoteTargetHidden(ctx.engine, appliesHiddenCitationPolicy(ctx), sourceId, slug)) throw opError('page_not_found', `Page not found: ${slug}`, 'Name a subject page this connection can read.');
     if (live && String(live.page.frontmatter?.household_role ?? '') === role) continue;
     if (live) assertInlineBody(live.page, 'household_add about_role');
     if (ctx.remote !== false && !callerIsOwner() && await placedReaders(ctx.engine, 'adults')) throw nonOwnerRoleRefusal(slug, role);
@@ -343,7 +343,7 @@ async function classifySubjectPages(ctx: OperationContext, sourceId: string, abo
 export async function replaceHouseholdRecords(ctx: OperationContext, sourceId: string, about?: readonly string[], opts: { pin?: boolean } = {}): Promise<{ checked: number; replaced: string[] }> {
   const wanted = about?.length ? new Set(aboutOf(about)) : null;
   // A remote caller's preview places each record as its write will: a subject page the caller cannot read classifies nothing.
-  const subjectHidden = ctx.remote !== false ? (slug: string) => remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug) : undefined;
+  const subjectHidden = appliesHiddenCitationPolicy(ctx) ? (slug: string) => remoteTargetHidden(ctx.engine, appliesHiddenCitationPolicy(ctx), sourceId, slug) : undefined;
   const replaced: string[] = [];
   let checked = 0;
   for (let after: string | undefined; ;) {
@@ -469,7 +469,7 @@ const household_add: Operation = {
       fm.gift_for = Number((assessHouseholdRecord(check.record, day, { windowDays: 366 }).next_due ?? day).slice(0, 4));
     }
     const sourceId = pageMutationSource(ctx, p, 'household_add');
-    const stored = [...(await classifySubjects(ctx.engine, sourceId, about, { hidden: slug => remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug) })).values()];
+    const stored = [...(await classifySubjects(ctx.engine, sourceId, about, { hidden: slug => remoteTargetHidden(ctx.engine, appliesHiddenCitationPolicy(ctx), sourceId, slug) })).values()];
     const subjectClasses: SubjectClass[] = role ? about.map(() => (role === 'child' ? 'child' : 'not_child')) : stored;
     if (role === 'child' && stored.includes('not_child')) fm.audience = 'adults';
     const decision = placeRecord({ kind, school: p.school === true, subjects: subjectClasses, requested: fm.audience, team });
@@ -482,7 +482,7 @@ const household_add: Operation = {
     const replay = !!prior && prior.operation === 'put_page' && prior.slug === slug && prior.source_id === sourceId;
     if (prior && !replay) throw opError('idempotency_conflict', 'The request_id already belongs to a different write, so nothing was written.', 'Use a new request_id for a new household_add.');
     // A page the caller cannot read may read as no row here (a Rust brain's member read hides it), so the check does not wait for a row.
-    if (!replay && await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) throw pageNotVisibleError();
+    if (!replay && await remoteTargetHidden(ctx.engine, appliesHiddenCitationPolicy(ctx), sourceId, slug)) throw pageNotVisibleError();
     if (existing && !existing.page.deleted_at && !replay) {
       throw opError('household_exists', `A page already exists at ${slug}, so nothing was written.`,
         'Record an event on the existing record with household_mark, or pass slug to name this one differently.',
@@ -497,14 +497,14 @@ const household_add: Operation = {
     if (placed) assertRemoteReadersValid({ readable_by: placed }, callerIdentities(), currentCallerAccess().audience);
     if (role) for (const subject of about) {
       const snap = await ctx.engine.readPageSnapshot(subject, { sourceId, includeDeleted: true });
-      if (await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, subject)) throw opError('page_not_found', `Page not found: ${subject}`, 'Name a subject page this connection can read.');
+      if (await remoteTargetHidden(ctx.engine, appliesHiddenCitationPolicy(ctx), sourceId, subject)) throw opError('page_not_found', `Page not found: ${subject}`, 'Name a subject page this connection can read.');
       const live = snap && !snap.page.deleted_at ? snap.page : null;
       if (live && String(live.frontmatter?.household_role ?? '') === role) continue;
       if (placed && !callerIsOwner()) throw nonOwnerRoleRefusal(subject, role);
       if (live) assertInlineBody(live, 'household_add about_role');
       if (role === 'child') {
         if (remote) for (const row of await ctx.engine.listPages({ type: HOUSEHOLD_TYPE as never, sourceId, sort: 'slug', limit: 100_000, omitBodies: true }) as unknown as HouseholdPage[]) {
-          if (!aboutOf(row.frontmatter?.about).includes(subject) || !await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, row.slug)) continue;
+          if (!aboutOf(row.frontmatter?.about).includes(subject) || !await remoteTargetHidden(ctx.engine, appliesHiddenCitationPolicy(ctx), sourceId, row.slug)) continue;
           throw opError('household_reclassify', `A household record about ${subject} is not readable by this connection, so it cannot be narrowed here, and nothing was written.`,
             `Run gbrain household replace --about ${subject} --role child on the brain host.`);
         }
@@ -585,7 +585,7 @@ const household_mark: Operation = {
     const sourceId = pageMutationSource(ctx, p, 'household_mark');
     const { day } = await brainDay(ctx, p.on, 'household_mark');
     const snap = await ctx.engine.readPageSnapshot(slug, { sourceId });
-    if (!snap || snap.page.deleted_at || await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) {
+    if (!snap || snap.page.deleted_at || await remoteTargetHidden(ctx.engine, appliesHiddenCitationPolicy(ctx), sourceId, slug)) {
       throw opError('page_not_found', `No household record at ${slug}.`, 'Pick a slug from household_due.', { fix: dueFix('Lists the household records this connection can read.', { include: 'all' }) });
     }
     const read = readHouseholdRecord({ slug, source_id: sourceId, title: snap.page.title, frontmatter: snap.page.type === HOUSEHOLD_TYPE ? snap.page.frontmatter : { kind: null }, tags: snap.tags });

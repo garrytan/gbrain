@@ -28,7 +28,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
-import { callerReadersAllow, isPrivacyPrivatePage, PRIVACY_ALIASES, resolveExcludePrivatePages, withoutCallerAccess } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, callerReadersAllow, isPrivacyPrivatePage, PRIVACY_ALIASES, resolveExcludePrivatePages, withoutCallerAccess } from '../search/private-visibility.ts';
 import { HOUSEHOLD_TYPE, readHouseholdRecord, type HouseholdRecord } from './record.ts';
 import { assessHouseholdRecord, calendarDay, rankAssessments, type HouseholdAssessment } from './assess.ts';
 import { HOUSEHOLD_GROUPS, PLACEMENT, stalePlacements, teamOf } from './placement.ts';
@@ -218,11 +218,11 @@ export function renderAtRiskSection(digest: AtRiskDigest): { text: string; fallb
  * pack reads, under the caller's readers, private-page rule and trust floor.
  */
 export async function atRiskForPack(ctx: OperationContext, sources: readonly string[] | null | undefined, eligibility: ReadEligibility, includePrivate: boolean) {
-  const remote = ctx.remote !== false;
+  const remote = appliesHiddenCitationPolicy(ctx);
   const digest = await atRiskDigest(ctx.engine, {
     sourceIds: sources?.length ? sources : [ctx.sourceId ?? 'default'],
     allow: remote ? (fm, slug) => callerReadersAllow(fm, slug) : null,
-    excludePrivate: remote ? await resolveExcludePrivatePages(ctx.engine, ctx.remote) : !includePrivate,
+    excludePrivate: remote ? await resolveExcludePrivatePages(ctx.engine, remote) : !includePrivate,
     eligibility,
   });
   const rendered = renderAtRiskSection(digest);
