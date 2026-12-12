@@ -112,7 +112,9 @@ describe('repair preview identity reads', () => {
     const missing = await resolveRepairScope(failing(engine, 'readPersistenceBrainId', 'persistence_journal', 'missing'));
     expect(missing.brain_id).toBe('host');
     expect(await resolveRepairScope(failing(engine, 'readPersistenceBrainId', 'persistence_journal', 'plain'))).toEqual(missing);
-    expect((await resolveRepairScope(engine)).brain_id).toBe(await engine.readPersistenceBrainId());
+    const real = await engine.readPersistenceBrainId();
+    expect(real).not.toBeNull();
+    expect((await resolveRepairScope(engine)).brain_id).toBe(real!);
   });
 });
 
