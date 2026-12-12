@@ -203,7 +203,7 @@ export async function completeHousekeepingTurn(exec: SqlExecutor, turn: { op: st
 
 /** `listReservationsAfter`: $1 the sequence to read after, $2 the most rows. */
 export const RESERVATIONS_AFTER_SQL = `SELECT id,sequence::text AS sequence,compacted
-    FROM persistence_requests WHERE sequence>$1::bigint ORDER BY sequence LIMIT $2`;
+    FROM persistence_requests WHERE sequence>$1::bigint ORDER BY persistence_requests.sequence LIMIT $2`;
 
 /** One request of the compacted-reservation sweep window. */
 export interface ReservationWindowRow { id: string; sequence: string; compacted: boolean }

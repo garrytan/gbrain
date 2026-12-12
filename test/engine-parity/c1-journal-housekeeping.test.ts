@@ -145,11 +145,35 @@ describe('engine parity: C1 journal receipt housekeeping', () => {
     expect(windows.all.every(r => r.compacted === false)).toBe(true);
     return answers;
   });
+
+  // The window selects `sequence::text AS sequence`; it must order by the bigint column, not that text name, or
+  // sequence 10 sorts before 2 and the sweep's cursor skips 2..9.
+  parityTest('the reservation window lists 11 requests in numeric sequence order', {
+    methods: ['listReservationsAfter', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest'],
+    timeout: 60000,
+  }, async engine => {
+    const ids: string[] = [];
+    for (let n = 1; n <= 11; n++) ids.push(await admitOne(engine, `b0000000-0000-4000-8000-0000000c1d${n.toString(16).padStart(2, '0')}`));
+    const all = await strictly(() => engine.listReservationsAfter('0', 20));
+    const base = BigInt(all[0]!.sequence);
+    const shape = (rows: typeof all) => rows.map(r => ({ request: ids.indexOf(r.id), step: Number(BigInt(r.sequence) - base) }));
+    const windows = {
+      all: shape(all),
+      afterFirstThree: shape(await strictly(() => engine.listReservationsAfter(all[0]!.sequence, 3))),
+      afterNinth: shape(await strictly(() => engine.listReservationsAfter(all[8]!.sequence, 20))),
+    };
+    const order = Array.from({ length: 11 }, (_, i) => i);
+    expect(windows.all.map(r => r.request)).toEqual(order);
+    expect(windows.all.every((r, i) => i === 0 || r.step > windows.all[i - 1]!.step)).toBe(true);
+    expect(windows.afterFirstThree.map(r => r.request)).toEqual([1, 2, 3]);
+    expect(windows.afterNinth.map(r => r.request)).toEqual([9, 10]);
+    return windows;
+  });
 });
 
 // Every read must run on the Rust store: a refusal fails here and in the case.
 test('the Rust arm compares every C1 journal housekeeping case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-housekeeping.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
 });

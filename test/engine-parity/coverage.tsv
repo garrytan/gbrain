@@ -1274,8 +1274,8 @@ readAccessTokenWriteGrant	persistence_journal	no	0	no	-	-	-
 shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	yes	3	no	yes	yes	serves
 readAdmissionRate	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
-lockPersistenceCounters	persistence_journal	yes	23	no	yes	yes	serves
-insertWriteRequest	persistence_journal	yes	25	no	yes	yes	serves
+lockPersistenceCounters	persistence_journal	yes	24	no	yes	yes	serves
+insertWriteRequest	persistence_journal	yes	26	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
 stampWriteClaim	persistence_journal	yes	14	no	yes	yes	serves
 lockWriteRequest	persistence_journal	yes	4	no	yes	yes	serves
@@ -1283,7 +1283,7 @@ completeWriteRow	persistence_journal	yes	8	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	34	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	35	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
@@ -1905,7 +1905,7 @@ readSourceMovementRows	sync_movement_direct	yes	1	no	yes	yes	serves
 readLiveSyncJobId	sync_movement_direct	yes	1	no	yes	yes	serves
 listSourceBindingsForMovement	sync_movement_direct	yes	1	no	yes	yes	serves
 readHeldCoverageRows	held_reads_direct	yes	1	no	yes	yes	serves
-listReservationsAfter	receipt_sweep_direct	yes	1	no	yes	yes	serves
+listReservationsAfter	receipt_sweep_direct	yes	2	no	yes	yes	serves
 listManagedSyncBacklogHeaders	managed_sync_backlog_direct	yes	1	no	yes	yes	serves
 listHostCheckoutBindings	checkout_heads_direct	yes	1	no	yes	yes	serves
 setTakeSupersededBy	part7_facts_exact21	yes	2	no	yes	yes	serves
