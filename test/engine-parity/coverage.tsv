@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1463/1672
+# covered: 1464/1672
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -256,7 +256,7 @@
 # belief_ledger: 0/6
 # persistence_journal: 29/45
 # facts_recall: 2/2
-# facts_trust: 2/7
+# facts_trust: 3/7
 # purge_plan: 0/3
 # facts_purge: 4/42
 # reflex_reads: 2/2
@@ -1322,7 +1322,7 @@ listSlotRows	facts_recall	yes	12	no	yes	yes	serves
 readUnslottedTransitionRows	facts_recall	yes	7	no	yes	yes	serves
 listDerivedRows	facts_trust	no	0	no	-	-	-
 readOntologyRival	facts_trust	yes	1	no	yes	yes	serves
-listFactProvenance	facts_trust	no	0	no	-	-	-
+listFactProvenance	facts_trust	yes	1	no	yes	yes	refuses:pages
 expireDerivedFacts	facts_trust	no	0	no	-	-	-
 deactivateDerivedTakes	facts_trust	no	0	no	-	-	-
 softDeleteDerivedPages	facts_trust	no	0	no	-	-	-
@@ -1654,13 +1654,13 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	68	yes	yes	yes	serves
+insertFact	facts	yes	71	yes	yes	yes	serves
 insertFacts	facts	yes	88	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	28	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
-listFactsKeyset	facts	yes	2	no	yes	yes	serves
+listFactsKeyset	facts	yes	4	no	yes	yes	serves
 listFactsBySession	facts	yes	3	yes	yes	yes	serves
 listSupersessions	facts	yes	5	yes	yes	yes	serves
 countUnconsolidatedFacts	facts	yes	2	yes	yes	yes	serves
