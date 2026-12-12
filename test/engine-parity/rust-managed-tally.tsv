@@ -359,6 +359,8 @@ test/engine-parity/ontology-repair-sites.test.ts	4	0
 test/engine-parity/op-checkpoint.test.ts	2	0
 test/engine-parity/open-loops.test.ts	7	0
 test/engine-parity/open-pages.test.ts	5	0
+test/engine-parity/ops-r23-reads.test.ts	3	0
+test/engine-parity/ops-r23-remote.test.ts	1	1
 test/engine-parity/orphan-lifetimes.test.ts	1	0
 test/engine-parity/owner-captured-record.test.ts	2	0
 test/engine-parity/owner-fact-reads.test.ts	2	0
@@ -498,7 +500,7 @@ test/engine-parity/search-private-fence.test.ts	5	0
 test/engine-parity/search-reads.test.ts	21	0
 test/engine-parity/search-refusal-swallows.test.ts	3	0
 test/engine-parity/search-space-separators.test.ts	1	0
-test/engine-parity/search-vector-backfill.test.ts	5	0
+test/engine-parity/search-vector-backfill.test.ts	6	0
 test/engine-parity/search.test.ts	24	0
 test/engine-parity/segment-pending-stamp.test.ts	3	0
 test/engine-parity/segment-regions.test.ts	1	0
@@ -558,7 +560,7 @@ test/engine-parity/served-remote-resolve.test.ts	4	0
 test/engine-parity/served-remote-salience.test.ts	2	0
 test/engine-parity/served-remote-search-reads.test.ts	9	0
 test/engine-parity/served-remote-segmented.test.ts	4	0
-test/engine-parity/served-remote-skills-catalog.test.ts	1	0
+test/engine-parity/served-remote-skills-catalog.test.ts	2	0
 test/engine-parity/served-remote-skills-membership.test.ts	0	0
 test/engine-parity/served-remote-sources.test.ts	5	0
 test/engine-parity/served-remote-takes.test.ts	3	0
