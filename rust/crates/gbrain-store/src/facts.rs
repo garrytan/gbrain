@@ -999,11 +999,6 @@ fn fence_row(
 /// The row counts whatever its state: an expired, superseded or consolidated row, and a row
 /// whose page was soft-deleted, still exist. Only a deleted row (a page re-extract, a source
 /// delete) is gone. The caller matches the slug against `^facts/[0-9]{1,18}$` first.
-// Called by eval_capture (lane 5) once it drops its `facts/<id>` refusal.
-#[allow(
-    dead_code,
-    reason = "eval capture calls it once it drops its facts/<id> refusal"
-)]
 pub(crate) fn fact_exists(read: &dyn KvRead, id: u64, source_ids: &[String]) -> Result<bool> {
     Ok(read_fact(read, id)?
         .is_some_and(|row| source_ids.is_empty() || source_ids.contains(&row.source_id)))

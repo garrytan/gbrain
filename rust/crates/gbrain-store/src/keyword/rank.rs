@@ -7,13 +7,6 @@
 //! (f64) where it computes in `double`. The final value is a `float4`, so the callers get the f32
 //! PG returns. The SQL that multiplies the rank by a `numeric` or `float8` factor widens it after
 //! this point.
-// The keyword members (countKeywordPages, searchKeywordPages, searchTitles,
-// searchKeywordChunks) and lane 4's findCandidateDuplicates call these next; until they land,
-// only the golden tests use them.
-#![allow(
-    dead_code,
-    reason = "only the golden tests use these until the keyword members call them"
-)]
 
 use super::tsearch::{
     CheckCondition, MAXENTRYPOS, PhraseData, QItem, Tern, TsQuery, TsVector, ts_execute, wep_pos,
@@ -161,6 +154,10 @@ pub(crate) fn ts_rank(t: &TsVector, q: &TsQuery) -> f32 {
 /// and the query items (by index) that matched it.
 struct DocRow {
     pos: u16,
+    #[allow(
+        dead_code,
+        reason = "get_docrep records the vector entry of each row; no ranker reads it"
+    )]
     entry: usize,
     items: Vec<usize>,
 }

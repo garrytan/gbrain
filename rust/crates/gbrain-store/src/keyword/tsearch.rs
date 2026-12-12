@@ -18,12 +18,12 @@
 //!
 //! Positions and weights are stored as PG stores a `WordEntryPos`: a `u16` whose low 14 bits are
 //! the position and whose high 2 bits are the weight (3 = A, 2 = B, 1 = C, 0 = D).
-// The keyword members (countKeywordPages, searchKeywordPages, searchTitles,
-// searchKeywordChunks) and lane 4's findCandidateDuplicates call these next; until they land,
-// only the golden tests use them.
+// Some items here (such as `to_text`, `quote_lexeme`, `plainto_tsquery`, `infix`) have no caller outside the
+// tests yet; the keyword members (countKeywordPages, searchKeywordPages, searchTitles,
+// searchKeywordChunks) and lane 4's findCandidateDuplicates call them next.
 #![allow(
     dead_code,
-    reason = "only the golden tests use these until the keyword members call them"
+    reason = "some items have no caller outside the tests until the keyword members use them"
 )]
 
 use super::parser::{TokenType, parse};
@@ -138,10 +138,6 @@ fn wep_make(weight: u16, pos: u16) -> u16 {
 }
 
 /// A tsvector weight label.
-#[allow(
-    dead_code,
-    reason = "mirrors all four Postgres tsvector weights; not all are built"
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Weight {
     A = 3,

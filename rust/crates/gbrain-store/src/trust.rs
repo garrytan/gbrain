@@ -47,7 +47,7 @@
 // by its tests.
 #[allow(
     dead_code,
-    reason = "parts of the TypeScript contract it mirrors are read only by its tests"
+    reason = "`content_columns` and `page_frontmatter_content` mirror the TypeScript contract; only tests read them"
 )]
 mod stamp;
 
