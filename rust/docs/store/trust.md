@@ -471,8 +471,11 @@ The store serves the purge statements of src/core/engine-sql/belief-purge.ts
   across every incarnation, in id order. Each incarnation is a seek under `t 0x09 0x00 source \0 incarnation \0` to the
   id after the cursor; a NaN cursor, or one past the last id, answers none. The member serves one statement of
   engine-sql/facts-purge.ts, so it keeps the `facts` refusal class there; its case is in `belief-purge-probes.test.ts`.
-- `readPurgeReplaySchema` makes no store call: the store always has the live schema, so it answers every listed store
-  and every probed table and column as present.
+- `readPurgeReplaySchema` reads nothing of its own (its only store call is the `pingStoreWith` liveness round trip): the
+  store always has the live schema, so every probed table and column is present, and a listed store is kept when it
+  names a table or view both SQL engines have, spelled as `to_regclass` resolves it (an unquoted identifier in any case,
+  bare or `public.`-qualified). Any other name (an index, a sequence, a partition, another schema, a quoted spelling, a
+  table one SQL engine lacks) refuses, since the SQL probe resolves it against a catalog the store does not model.
 - Pinned by `test/engine-parity/belief-purge-probes.test.ts` on every arm and by the unit tests in each module.
 
 ## The belief-ledger half of a purge (`trust::belief_purge_ledger`)
