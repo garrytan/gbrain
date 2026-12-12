@@ -41,7 +41,7 @@ export async function quoteTimelineRows<T extends { page_id: number; summary: st
     }
     rows = visible;
   }
-  if (ctx.remote === false || rows.length === 0) return rows;
+  if (!appliesHiddenCitationPolicy(ctx) || rows.length === 0) return rows; // a --as preview gets them quoted as its member does
   const { types, operatorMeetings } = await pageQuoteInfoById(ctx.engine, rows.map(e => e.page_id));
   return rows.map(e => {
     const type = types.get(e.page_id);
