@@ -71,6 +71,11 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillFollowSources',
   'lockSharedSkillBrainId', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readSharedSkillDeliveryBatch',
   'readSharedSkillMember', 'readSharedSkillRevision',
+  // part8-84
+  'countChunksBySource', 'countJobsByStatus', 'countLivePagesBySource', 'hasFactWithdrawalForSubject',
+  'listLiveOriginPages', 'listLiveSlugOrigins', 'listPathTwinSlugs', 'listRepairScanPages', 'listSymbolChunkIds',
+  'listWalkChunkRows', 'readEmbedBackfillBySource', 'readEmbedBacklogRows', 'readFirstDue',
+  'readFirstLiveSlugAtPath', 'readLastSyncJob', 'readRenameIdentityRows', 'readSourceJobCounts',
   'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests',
   'readDoctorSources',
   'readChronicleBackfillBatch',
@@ -89,6 +94,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listAdoptedSkillPackSourceIds',
   'listAttendedOriginSlugs',
   'listCatalogForeignKeys',
+  'listCatalogRelations',
+  'readCatalogSchemaVersion',
   'listCheckoutRoots',
   'listDanglingOAuthClients',
   'listGuestSourceRows',
@@ -381,7 +388,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listDecideReceiptStats', 'listDecideReplayReceipts', 'listDecideResolvedModels', 'listDecideReviewProposalIds',
   'listDecideReviewProposals', 'listDecideSpendBySlot', 'listDueDecideReviewQueue', 'listDueDecideSweepDeferred',
   'listEmbeddingStateRows', 'listEnrichCandidates', 'listEvalCandidates', 'listEvalCaptureFailures',
-  'listFactsByEntity', 'listFactsBySession', 'listFactsKeyset', 'listFactsSince', 'listFilesForPage',
+  'listFactsByEntity', 'listFactsBySession', 'listFactsKeyset', 'listFactsSince', 'listFiles', 'listFilesForPage',
   'listImportOriginDirs', 'listLinkSources', 'listLocalPathSources', 'listOpenLoops', 'listPages', 'listPrefixSampledPages',
   'listPrivateQueueHealth', 'listQueueWedgeCounts', 'listSourceLocalPaths', 'listSourceRecords',
   'listSourceRoutingRows', 'listStaleChunks', 'listStaleFrontmatterKeyPages', 'listStalePagesForExtraction',
@@ -443,6 +450,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part8-87
   'acknowledgeSharedSkillDeliveryBatch', 'enrollSharedSkillMember', 'expireAllOauthCredentials', 'issueSharedSkillDeliveryBatch',
   'leaveSharedSkillMember', 'rebindSharedSkillMember',
+  // part8-84
+  'detachPageOrigin',
   'pruneHoldingPageVersions', 'pruneInlineVersionsById', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'insertFactWithdrawal', 'insertWriteRequest',
   'upsertTakeHorizon', 'deleteTakeHorizon',
   'backfillSearchVectors',

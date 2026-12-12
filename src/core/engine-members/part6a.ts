@@ -40,6 +40,10 @@ hasOAuthBoundSourceColumn(): Promise<boolean>;
 listDanglingOAuthClients(): Promise<GraduationDrainSql.DanglingOAuthClient[]>;
 countOffGridTakeWeights(): Promise<{ off_grid: number; total: number }>;
 listTakeRowsForPage(pageId: number): Promise<Array<{ row_num: number; claim: string }>>;
+/** The engine graduation inventory's relation-set read: the SQL relations of the current schema, or the Rust store's keyspace list. */
+listCatalogRelations(): Promise<GraduationCatalogSql.CatalogRelations>;
+/** The schema version the brain records (`config.version` on SQL, the store's own on Rust); null when it records none. */
+readCatalogSchemaVersion(): Promise<number | null>;
 listCatalogForeignKeys(): Promise<GraduationCatalogSql.CatalogForeignKey[]>;
 listHeldFenceTakeRows(spec: HeldFenceTakeSpec): Promise<HeldFenceTakeRow[]>;
 readTakeRowTrust(pageId: number, rowNum: number): Promise<{ id: number; claim: string; trust_tier: string } | null>;

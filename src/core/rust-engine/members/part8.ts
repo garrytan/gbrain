@@ -1,4 +1,4 @@
-/** The part 8 members (engine-members/part8-83.ts, part56-carried-83.ts). Part of the member-to-family map composed in ../members.ts. */
+/** The part 8 members (engine-members/part8-83.ts, part56-carried-83.ts, part8-84.ts, part56-carried-84.ts). Part of the member-to-family map composed in ../members.ts. */
 import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
@@ -82,4 +82,24 @@ export const PART8_MEMBERS = {
   readLocalWriterMemberGrant: 'persistence_journal',
   readOAuthClientMemberGrant: 'persistence_journal',
   readSharedSkillRevision: 'persistence_journal',
+  // part8-84: managed sync, sources and topology (engine-members/part8-84.ts, part56-carried-84.ts)
+  hasFactWithdrawalForSubject: 'facts',
+  // part8-84 carried: part 5/6 members its callers call
+  countChunksBySource: 'health',
+  countJobsByStatus: 'minion_queue',
+  countLivePagesBySource: 'health',
+  detachPageOrigin: 'pages',
+  listLiveOriginPages: 'pages',
+  listLiveSlugOrigins: 'pages',
+  listPathTwinSlugs: 'pages',
+  listRepairScanPages: 'pages',
+  listSymbolChunkIds: 'chunks',
+  listWalkChunkRows: 'chunks',
+  readEmbedBackfillBySource: 'minion_queue',
+  readEmbedBacklogRows: 'health',
+  readFirstDue: 'persistence_journal',
+  readFirstLiveSlugAtPath: 'pages',
+  readLastSyncJob: 'minion_queue',
+  readRenameIdentityRows: 'sources',
+  readSourceJobCounts: 'minion_queue',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

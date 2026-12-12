@@ -16,6 +16,8 @@ import * as part56carried83 from './part56-carried-83.ts';
 import * as part887 from './part8-87.ts';
 import * as part56carried87 from './part56-carried-87.ts';
 import * as part886 from './part8-86.ts';
+import * as part884 from './part8-84.ts';
+import * as part56carried84 from './part56-carried-84.ts';
 import * as catalogHoldTriple from './catalog-hold-triple.ts';
 import * as poolPairs from './pool-pairs.ts';
 import * as originPurgeReads from './origin-purge-reads.ts';
@@ -185,6 +187,8 @@ const BASE_STORE_MEMBERS = {
   ...part887,
   ...part56carried87,
   ...part886,
+  ...part884,
+  ...part56carried84,
   ...factsTrustReads,
   ...repairApplies,
 
@@ -233,6 +237,8 @@ listCheckoutRoots: cut11,
 listGuestSourceRows: cut12,
 listPendingRoster: cut13,
 listCatalogForeignKeys: cut14,
+listCatalogRelations: catalogCut1,
+readCatalogSchemaVersion: catalogCut2,
 hasOAuthBoundSourceColumn: cut15,
 listDanglingOAuthClients: cut16,
 readSourceChunkerVersion: cut17,
@@ -286,7 +292,7 @@ import { listAdoptedSkillPackSourceIds as cut10 } from './doctor-sources.ts';
 import { listCheckoutRoots as cut11 } from './doctor-sources.ts';
 import { listGuestSourceRows as cut12 } from './doctor-sources.ts';
 import { listPendingRoster as cut13 } from './doctor-sources.ts';
-import { listCatalogForeignKeys as cut14 } from './graduation-catalog.ts';
+import { listCatalogForeignKeys as cut14, listCatalogRelations as catalogCut1, readCatalogSchemaVersion as catalogCut2 } from './graduation-catalog.ts';
 import { hasOAuthBoundSourceColumn as cut15 } from './graduation-drain.ts';
 import { listDanglingOAuthClients as cut16 } from './graduation-drain.ts';
 import { readSourceChunkerVersion as cut17 } from './part6a-import-members.ts';

@@ -329,7 +329,15 @@ describe('engine parity: files commands and file operations statements', () => {
     await engine.putPage('notes/plan', note('Plan'));
     const here = await pageId(engine, 'notes/plan');
     const base = { page_slug: 'notes/plan', filename: 'r.pdf', storage_path: 'notes/plan/r.pdf', mime_type: 'application/pdf', size_bytes: 12, content_hash: 'h1' };
-    const outcome = (run: () => Promise<unknown>) => run().then(() => 'wrote', () => 'refused');
+    // A refusal is the foreign key the database names: SQLSTATE 23503 on the SQL arms, the store's constraint_violation on Rust,
+    // each carrying the constraint in its message. Any other rejection (a TypeError before the database was asked, an internal
+    // error) is reported as itself, so it cannot compare equal to the reference's refusal.
+    const FK_CODES = new Set(['23503', 'constraint_violation']);
+    const outcome = (run: () => Promise<unknown>) => run().then(() => 'wrote', (error: unknown) => {
+      const { name, code, message } = error as { name?: string; code?: unknown; message?: unknown };
+      const constraint = /violates foreign key constraint "([a-z_]+)"/.exec(String(message))?.[1];
+      return typeof code === 'string' && FK_CODES.has(code) && constraint ? `refused: foreign key ${constraint}` : `rejected unexpectedly: ${name} ${String(code)}: ${String(message).slice(0, 120)}`;
+    });
     const out: Record<string, unknown> = {
       unknownSource: await outcome(() => engine.upsertRawFileRow({ ...base, source_id: 'never-made' }, { storage: 'git' })),
       unknownPage: await outcome(() => engine.upsertOpFileRow({ ...base, source_id: 'default', page_id: 999_999 }, { storage: 'local' })),
@@ -343,8 +351,9 @@ describe('engine parity: files commands and file operations statements', () => {
     out.ownerAfter = await engine.readFileOwner(base.storage_path).then(o => o === null ? null : { source_id: o.source_id, page_id: o.page_id });
     out.missingPathOwner = await engine.readFileOwner('nothing.pdf');
     expect(out).toEqual({
-      unknownSource: 'refused', unknownPage: 'refused', registerUnknownPage: 'refused', afterRefused: 0,
-      claimUnknownSource: 'refused', claimUnknownPage: 'refused', claimMissingPath: 'wrote',
+      unknownSource: 'refused: foreign key files_source_id_fkey', unknownPage: 'refused: foreign key files_page_id_fkey',
+      registerUnknownPage: 'refused: foreign key files_page_id_fkey', afterRefused: 0,
+      claimUnknownSource: 'refused: foreign key files_source_id_fkey', claimUnknownPage: 'refused: foreign key files_page_id_fkey', claimMissingPath: 'wrote',
       ownerAfter: { source_id: 'default', page_id: null }, missingPathOwner: null,
     });
     return out;

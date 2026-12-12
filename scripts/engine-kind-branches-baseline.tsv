@@ -85,7 +85,7 @@ src/commands/storage.ts	kind_compare	1
 src/commands/sync-delegate.ts	kind_compare	1
 src/commands/sync.ts	kind_compare	1
 src/commands/sync/gitignore.ts	kind_compare	1
-src/commands/sync/imports.ts	kind_compare	2
+src/commands/sync/imports.ts	kind_compare	1
 src/commands/trust.ts	kind_compare	1
 src/commands/upgrade-restart.ts	kind_compare	1
 src/commands/wakeshift.ts	kind_compare	2

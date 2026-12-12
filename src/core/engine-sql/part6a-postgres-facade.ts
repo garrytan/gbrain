@@ -72,6 +72,8 @@ async listTakeRowsForPage(pageId: number) { return takesReads.listTakeRowsForPag
 async listHeldFenceTakeRows(spec: takesReads.HeldFenceTakeSpec) { return takesReads.listHeldFenceTakeRows(this, spec); }
 async readTakeRowTrust(pageId: number, rowNum: number) { return takesReads.readTakeRowTrust(this, pageId, rowNum); }
 async setTakeSupersededBy(pageId: number, rowNum: number, supersededBy: number | null) { return takesReads.setTakeSupersededBy(this, pageId, rowNum, supersededBy); }
+listCatalogRelations() { return graduationCatalog.listCatalogRelations(this); }
+readCatalogSchemaVersion() { return graduationCatalog.readCatalogSchemaVersion(this); }
 listCatalogForeignKeys() { return graduationCatalog.listCatalogForeignKeys(this); }
 async countZeroWeightWithTakes() { return takesReads.countZeroWeightWithTakes(this); }
 readDoctorSources<V extends doctorSourcesImpl.DoctorSourceVariant>(variant: V, scope?: doctorSourcesImpl.DoctorSourceScope) { return doctorSourcesImpl.readDoctorSources(this.executeRaw.bind(this), variant, scope); }

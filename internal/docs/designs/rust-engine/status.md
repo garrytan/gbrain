@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**1258 of 1545 members (81.4%)** run on the Rust engine: 220 lifecycle members the engine class handles itself and 1038 served by the store. 286 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**1279 of 1565 members (81.7%)** run on the Rust engine: 220 lifecycle members the engine class handles itself and 1059 served by the store. 285 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -18,7 +18,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 |---|---:|---:|---|
 | access_control | 71 | 71 | yes |
 | belief_ledger | 19 | 28 | no |
-| chunks | 16 | 22 | no |
+| chunks | 18 | 24 | no |
 | code_edges | 5 | 8 | no |
 | config | 11 | 11 | yes |
 | contradictions | 5 | 5 | yes |
@@ -26,25 +26,25 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | embeddings | 14 | 14 | yes |
 | entity_identities | 1 | 1 | yes |
 | eval_capture | 42 | 42 | yes |
-| facts | 122 | 125 | no |
-| files | 18 | 18 | yes |
+| facts | 123 | 126 | no |
+| files | 19 | 19 | yes |
 | graph | 7 | 7 | yes |
-| health | 16 | 17 | no |
+| health | 19 | 20 | no |
 | ingest_log | 3 | 3 | yes |
 | keyword_search | 12 | 12 | yes |
 | links | 32 | 37 | no |
 | managed_persistence | 33 | 35 | no |
-| minion_queue | 74 | 84 | no |
+| minion_queue | 78 | 88 | no |
 | ontology | 5 | 5 | yes |
 | page_body | 33 | 37 | no |
 | page_versions | 7 | 7 | yes |
-| pages | 144 | 264 | no |
-| persistence_journal | 160 | 224 | no |
+| pages | 150 | 270 | no |
+| persistence_journal | 161 | 225 | no |
 | raw_data | 2 | 2 | yes |
-| raw_sql | 1 | 51 | no |
+| raw_sql | 1 | 50 | no |
 | salience | 5 | 5 | yes |
-| schema | 1 | 1 | yes |
-| sources | 65 | 65 | yes |
+| schema | 3 | 3 | yes |
+| sources | 66 | 66 | yes |
 | tags | 5 | 5 | yes |
 | takes | 64 | 65 | no |
 | telemetry | 19 | 19 | yes |

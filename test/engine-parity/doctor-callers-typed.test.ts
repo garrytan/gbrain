@@ -4,10 +4,15 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: each caller below returns the same answer on PGLite, Postgres and the Rust engine: the doctor checks
  *    `edge_validity`, `default_source_local_path` and the four member-access checks, graduation's foreign-key read,
- *    the evidence long-page size preflight, and `gbrain sources default` / `tracked-branch` (their source read).
+ *    the evidence long-page size preflight, `gbrain sources default` / `tracked-branch` (their source read),
+ *    `gbrain sources list` (the source list and each source's live page count), the source lookup of
+ *    src/core/sources-load.ts, the duplicate-account check of `gbrain sources add --kind google`, and graduation's
+ *    schema-version read. Graduation's relation-set check refuses on Rust by name (the store keeps keyspaces, not SQL
+ *    relations), never through a raw-SQL stop.
  *  - Regression: a caller that goes back to `executeRaw` refuses on Rust (`engine_capability_missing`, capability
- *    raw_sql) where PGLite answers. The last test pins the Rust arm at "compared, refused none" for every case but
- *    graduation's foreign keys, whose typed member keeps its named refusal on Rust.
+ *    raw_sql) where PGLite answers; the duplicate-account check swallowed that refusal, so a Rust brain never warned.
+ *    The last test pins the Rust arm at "compared, refused none" for every case but graduation's foreign keys and
+ *    relation set, whose refusals name their own step, not `executeRaw`.
  *  - Why existing coverage misses it: the part 6 proofs call each member directly; no test ran the caller on Rust.
  *  - Seam: none. Fixtures use typed producers (and the harness fixtures for sources); no case reaches `executeRaw`.
  *  - Out of the comparison, by design: timestamps (`at` of a narrowing) are the engine's own text on each arm.
@@ -24,10 +29,12 @@ import type { DoctorContext } from '../../src/commands/doctor/context.ts';
 import { edgeValidityStats } from '../../src/commands/doctor/checks/edge-validity.ts';
 import { defaultSourceLocalPathCheck } from '../../src/commands/doctor/checks/default-source-path.ts';
 import { memberAccessEntry } from '../../src/commands/doctor/checks/member-access.ts';
-import { foreignKeys } from '../../src/core/persistence/graduation-inventory.ts';
+import { GRADUATION_INVENTORY, assertRelationSet, expectedRelations, foreignKeys } from '../../src/core/persistence/graduation-inventory.ts';
+import { LATEST_VERSION } from '../../src/core/migrate.ts';
+import { fetchSource as loadSource, loadAllSources } from '../../src/core/sources-load.ts';
 import { DEFAULT_LONG_PAGE_MIN_CHARS, selectLongPages, type EvidencePlan } from '../../src/core/search/evidence-delivery.ts';
 import { ACCESS_RESTRICTIONS_KEY } from '../../src/core/search/private-visibility.ts';
-import { runSources } from '../../src/commands/sources.ts';
+import { findDuplicateGoogleSource, runSources } from '../../src/commands/sources.ts';
 import { createSource, parityArms, rustArmTally, setPageOrigin } from './harness.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 import { rustArmRequested } from './rust-arm.ts';
@@ -53,6 +60,24 @@ const relationshipState = (from: number, to: number, type: string, status: strin
     first_start: '2026-01-01', last_start: '2026-01-01', last_end: lastEnd, undated_present: undatedPresent, undated_past: 0, disputed: false,
     recorded_at: '2026-01-01T00:00:00.000Z', retired_at: null, evidence_hash: `${scope === 'all' ? 'a' : 'b'}`.repeat(64),
   }));
+
+/** `gbrain sources <args>` on `engine`: its stdout and stderr lines in order, and `exit <code>` when it exits. */
+async function sources(engine: BrainEngine, args: string[]): Promise<string[]> {
+  const out: string[] = [];
+  const { log, error, exit } = { log: console.log, error: console.error, exit: process.exit };
+  console.log = (...parts: unknown[]) => { out.push(parts.join(' ')); };
+  console.error = (...parts: unknown[]) => { out.push(`stderr: ${parts.join(' ')}`); };
+  process.exit = ((code?: number) => { throw new Error(`exit ${code}`); }) as never;
+  try {
+    await runSources(engine, args);
+  } catch (e) {
+    if (!/^exit \d+$/.test((e as Error).message)) throw e;
+    out.push((e as Error).message);
+  } finally {
+    console.log = log; console.error = error; process.exit = exit;
+  }
+  return out;
+}
 
 describe('doctor and command callers read through typed members', () => {
   parityTest(
@@ -184,22 +209,7 @@ describe('doctor and command callers read through typed members', () => {
     { methods: ['getSource', 'setConfig'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'docs', { federated: true, tracked_branch: 'trunk' }, REPO);
-      const say = async (...args: string[]) => {
-        const out: string[] = [];
-        const { log, error, exit } = { log: console.log, error: console.error, exit: process.exit };
-        console.log = (...parts: unknown[]) => { out.push(parts.join(' ')); };
-        console.error = (...parts: unknown[]) => { out.push(`stderr: ${parts.join(' ')}`); };
-        process.exit = ((code?: number) => { throw new Error(`exit ${code}`); }) as never;
-        try {
-          await runSources(engine, args);
-        } catch (e) {
-          if (!/^exit \d+$/.test((e as Error).message)) throw e;
-          out.push((e as Error).message);
-        } finally {
-          console.log = log; console.error = error; process.exit = exit;
-        }
-        return out;
-      };
+      const say = (...args: string[]) => sources(engine, args);
       const tracked = await say('tracked-branch', 'docs');
       const chosen = await say('default', 'docs');
       const missing = await say('default', 'nowhere');
@@ -208,6 +218,84 @@ describe('doctor and command callers read through typed members', () => {
       expect(missing).toEqual(['stderr: Source "nowhere" not found.', 'exit 4']);
       expect(await engine.getConfig('sources.default')).toBe('docs');
       return { tracked, chosen, missing };
+    },
+  );
+  parityTest(
+    '`sources list` lists every source with its live page count, and the source lookup answers a known and a missing id',
+    { methods: ['listSourceRecords', 'countSourcePages'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'docs', { federated: true }, REPO);
+      for (const name of ['one', 'two', 'gone']) await engine.putPage(`notes/${name}`, note(name), { sourceId: 'docs' });
+      await engine.softDeletePage('notes/gone', { sourceId: 'docs' });
+      await engine.putPage('notes/home', note('home'));
+      const json = JSON.parse((await sources(engine, ['list', '--json'])).join('\n')) as { sources: { id: string; page_count: number }[] };
+      const table = await sources(engine, ['list']);
+      expect(json.sources.map(s => [s.id, s.page_count])).toEqual([['default', 1], ['docs', 2]]);
+      expect(table.filter(line => /pages/.test(line)).map(line => line.trim().replace(/\s+/g, ' '))).toEqual(['default federated 1 pages never synced', 'docs federated 2 pages never synced']);
+      const all = (await loadAllSources(engine, { includeArchived: true })).map(r => r.id);
+      const docs = await loadSource(engine, 'docs');
+      const missing = await loadSource(engine, 'nowhere');
+      expect({ all, docs: docs?.local_path, missing }).toEqual({ all: ['default', 'docs'], docs: REPO, missing: null });
+      return { json, table, all, docs: { id: docs?.id, local_path: docs?.local_path, config: docs?.config }, missing };
+    },
+  );
+
+  parityTest(
+    '`sources add --kind google` finds the active source that already syncs the account for an overlapping slice, and no other',
+    { methods: ['listAllSources'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'mail', { kind: 'google', g_account: 'alice@example.com', g_services: 'gmail,calendar' });
+      await createSource(engine, backend, 'team-cal', { kind: 'google', g_account: 'alice@example.com', g_services: 'calendar', g_calendar_id: 'team@example.com' });
+      await createSource(engine, backend, 'other', { kind: 'google', g_account: 'bob@example.com' });
+      const found = {
+        gmail: await findDuplicateGoogleSource(engine, 'alice@example.com', ['gmail'], 'primary'),
+        primaryCalendar: await findDuplicateGoogleSource(engine, 'alice@example.com', ['calendar', 'contacts'], 'primary'),
+        teamCalendar: await findDuplicateGoogleSource(engine, 'alice@example.com', ['calendar'], 'team@example.com'),
+        contactsOnly: await findDuplicateGoogleSource(engine, 'alice@example.com', ['contacts'], 'primary'),
+        bobAll: await findDuplicateGoogleSource(engine, 'bob@example.com', ['gmail', 'calendar', 'contacts'], 'primary'),
+        nobody: await findDuplicateGoogleSource(engine, 'carol@example.com', ['gmail'], 'primary'),
+      };
+      expect(found).toEqual({
+        gmail: { id: 'mail', overlap: 'gmail' }, primaryCalendar: { id: 'mail', overlap: 'calendar' }, teamCalendar: { id: 'team-cal', overlap: 'calendar' },
+        contactsOnly: null, bobAll: { id: 'other', overlap: 'gmail, calendar, contacts' }, nobody: null,
+      });
+      return found;
+    },
+  );
+
+  parityTest(
+    'graduation checks the relation set against its inventory on a SQL brain; a store of keyspaces refuses the check by name',
+    { methods: ['listCatalogRelations'], requires: 'raw_sql' },
+    async (engine, backend) => {
+      const kind = backend === 'postgres' ? 'postgres' : 'pglite';
+      const checked = await assertRelationSet(engine, kind).then(() => null, (e: unknown) => e);
+      if (checked !== null) {
+        // A store of keyspaces answers its keyspace list, and the check refuses instead of comparing an empty set.
+        const catalog = await engine.listCatalogRelations();
+        expect(catalog.store).toBe('keyspaces');
+        if (catalog.store === 'keyspaces') expect(catalog.keyspaces.length).toBeGreaterThan(40);
+        throw checked;
+      }
+      const catalog = await engine.listCatalogRelations();
+      if (catalog.store !== 'sql') throw new Error(`expected SQL relations, got ${catalog.store}`);
+      expect(catalog.relations.map(r => r.relation)).toContain('pages');
+      const short = { version: GRADUATION_INVENTORY.version, entries: [] };
+      const mismatch = await assertRelationSet(engine, kind, short).then(() => null, (e: unknown) => e as { code?: string; message?: string });
+      expect(mismatch?.code).toBe('graduation_unclassified_table');
+      expect(expectedRelations(kind)).toContain('pages');
+      return { matches: true, mismatch: mismatch?.code, unclassifiedPages: /unclassified: .*\bpages\b/.test(mismatch?.message ?? '') };
+    },
+  );
+
+  parityTest(
+    'graduation reads the schema version the brain records: the latest migration',
+    { methods: ['readCatalogSchemaVersion'] },
+    async (engine, backend) => {
+      // The arm reset clears the SQL arms' config rows; record the version initSchema writes, as a migrated brain holds it.
+      if (backend !== 'rust') await engine.setConfig('version', String(LATEST_VERSION));
+      const version = await engine.readCatalogSchemaVersion();
+      expect(version).toBe(LATEST_VERSION);
+      return version;
     },
   );
 });
@@ -261,15 +349,21 @@ describe('the two members the callers needed', () => {
   );
 });
 
-// Every case compares on the Rust arm, except graduation's foreign keys: the member keeps its named refusal until its owner
-// date, so that one case ends on the typed refusal of listCatalogForeignKeys (and nothing else in it is a raw-SQL stop).
+// Every case compares on the Rust arm, except graduation's foreign keys and relation set: the foreign-key member keeps its
+// named refusal until its owner date, and the relation-set check refuses by name on a store of keyspaces. Neither case
+// ends on a raw-SQL stop of executeRaw.
 test('the Rust arm compares every caller case and refuses only the foreign-key member', async () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/doctor-callers-typed.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 7, refused: 1, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 10, refused: 2, diverged: 0 });
   const rust = arms().find(arm => arm.backend === 'rust')!;
   const refusal = await foreignKeys(rust.engine).then(() => null, (e: unknown) => e as { code?: string; detail?: string });
   expect(refusal).toMatchObject({ code: 'engine_capability_missing' });
   expect(JSON.stringify(refusal)).toContain('member=listCatalogForeignKeys');
   expect(JSON.stringify(refusal)).not.toContain('member=executeRaw');
+  // The relation-set check refuses after the store answered its keyspace list, naming the step, not a raw-SQL stop.
+  const relations = await assertRelationSet(rust.engine, 'pglite').then(() => null, (e: unknown) => e as { code?: string; detail?: string });
+  expect(relations).toMatchObject({ code: 'engine_capability_missing' });
+  expect(JSON.stringify(relations)).toContain('member=listRelations');
+  expect(JSON.stringify(relations)).not.toContain('member=executeRaw');
 });

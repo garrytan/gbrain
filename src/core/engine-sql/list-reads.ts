@@ -71,3 +71,32 @@ export async function listEmailAliasPages(raw: EngineRawRead, aliasNorm: string,
     [aliasNorm, sourceId],
   );
 }
+
+/**
+ * Every live page at one of `slugs` (in the source when given) with its recorded file, by source then slug (sync-git.ts).
+ * Master's statement and order: a plain `ORDER BY source_id, slug`, which follows the database's collation.
+ */
+export async function listLiveSlugOrigins(raw: EngineRawRead, slugs: readonly string[], sourceId?: string): Promise<Array<{ slug: string; source_path: string | null }>> {
+  if (sourceId === undefined) {
+    return raw<{ slug: string; source_path: string | null }>(
+      `SELECT slug, source_path FROM pages WHERE slug = ANY($1::text[]) AND deleted_at IS NULL ORDER BY source_id, slug`, [[...slugs]]);
+  }
+  return raw<{ slug: string; source_path: string | null }>(
+    `SELECT slug, source_path FROM pages WHERE slug = ANY($1::text[]) AND deleted_at IS NULL AND source_id = $2 ORDER BY source_id, slug`, [[...slugs], sourceId]);
+}
+
+/** Each of `paths` more than one live page of the source records, with their slugs in order (sync-git.ts; master's statement). */
+export async function listPathTwinSlugs(raw: EngineRawRead, sourceId: string, paths: readonly string[]): Promise<Array<{ source_path: string; slugs: string[] }>> {
+  return raw<{ source_path: string; slugs: string[] }>(`SELECT source_path, array_agg(slug ORDER BY slug) AS slugs FROM pages
+        WHERE source_id = $1 AND deleted_at IS NULL AND source_path = ANY($2::text[]) GROUP BY source_path HAVING count(*) > 1`, [sourceId, [...paths]]);
+}
+
+/** The slug of the first live page, by source then slug, that records `path` as its file (sync-git.ts; master's statement). */
+export async function readFirstLiveSlugAtPath(raw: EngineRawRead, path: string): Promise<string | null> {
+  const rows = await raw<{ slug: string }>(
+    `SELECT slug FROM pages WHERE source_path = $1 AND deleted_at IS NULL
+            ORDER BY source_id, slug LIMIT 1`,
+    [path],
+  );
+  return rows.length > 0 && rows[0]!.slug ? rows[0]!.slug : null;
+}

@@ -9,6 +9,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import type { CatalogForeignKey } from '../engine-sql/graduation-catalog.ts';
+import { refuseKeyspaceStore, rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 import type { ColumnTransform, Inventory, InventoryClass, InventoryEntry, LossKind } from './engine-graduation.types.ts';
 
 type EngineKind = 'pglite' | 'postgres';
@@ -276,17 +277,20 @@ export function expectedRelations(engine: EngineKind, inv: Inventory = GRADUATIO
 
 /** Tables, partitioned tables, views, materialized views and foreign tables in the current schema. */
 export async function listRelations(engine: BrainEngine): Promise<readonly { relation: string; kind: 'table' | 'view' }[]> {
-  const rows = await engine.executeRaw<{ relname: string; relkind: string }>(`SELECT c.relname, c.relkind::text AS relkind FROM pg_class c
-    JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','v','m','f') AND NOT c.relispartition
-    ORDER BY c.relname COLLATE "C"`);
-  return rows.map(r => ({ relation: r.relname, kind: r.relkind === 'v' || r.relkind === 'm' ? 'view' : 'table' }));
+  const catalog = await engine.listCatalogRelations();
+  if (catalog.store !== 'sql') {
+    refuseKeyspaceStore('listRelations', `graduation copies SQL relations; this store keeps ${catalog.keyspaces.length} keyspaces of format ${catalog.formatVersion} instead`);
+  }
+  return catalog.relations;
 }
 
 async function schemaVersion(engine: BrainEngine): Promise<number | null> {
   try {
-    const [row] = await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key='version'");
-    return row ? Number(row.value) : null;
-  } catch { return null; }
+    return await engine.readCatalogSchemaVersion();
+  } catch (e) {
+    rethrowCapabilityMissing(e);
+    return null;
+  }
 }
 
 /** Throws graduation_unclassified_table when the live relation set differs from the inventory for this engine. */
