@@ -13,7 +13,8 @@
  *    statements through raw SQL; nothing compares the engines on one scenario, and a Rust engine has no raw SQL.
  *  - Seam: none. Real engines, typed methods only (no executeRaw), with one exception: lease-pressure bounces have no
  *    typed writer, so the countLeasePressure case seeds them with an INSERT on the SQL arms and the store's own
- *    insertLeasePressure on the Rust arm (harness-only). Jobs are seeded with `admitJob`. Ids are compared
+ *    insertLeasePressure on the Rust arm (harness-only); likewise a malformed progress value (UPDATE / updateJobProgress)
+ *    and the parent's child_done messages (readChildCompletions) in the decode-refusal cases. Jobs are seeded with `admitJob`. Ids are compared
  *    relative to the case's first job (sequences keep counting across resets on Postgres), and clock readings only as
  *    present or absent. Submissions are 2 ms apart, so the created_at order the claim uses never ties.
  *
@@ -28,6 +29,7 @@ import { NO_JOB_ACTOR } from '../../src/core/minions/types.ts';
 import { APPLICATION_AUTHORITY, coalesceDecision, parseSubmissionAuthority, type SubmissionAuthority } from '../../src/core/minions/submission-authority.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { TTL_REASON_PREFIX } from '../../src/core/minions/admission.ts';
+import { MinionQueue } from '../../src/core/minions/queue.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -136,6 +138,32 @@ function spendView(raw: unknown) {
 
 const PAST = '2000-01-01T00:00:00.000Z';
 const FUTURE = '2099-01-01T00:00:00.000Z';
+
+/** A stored progress value `rowToMinionJob` cannot read back: a JSON string that is not itself JSON. */
+const MALFORMED_PROGRESS = '{not json';
+
+/**
+ * Sets a held job's progress. Progress has no typed writer, so the SQL arms write it with an UPDATE and the Rust arm
+ * with the store's own updateJobProgress (harness-only).
+ */
+async function setProgress(raw: BrainEngine, backend: string, id: number, lockToken: string, progress: unknown): Promise<void> {
+  if (backend === 'rust') {
+    expect(await (raw as unknown as RustEngine).openStore('getJob').brain.updateJobProgress(id, lockToken, progress)).toBe(true);
+    return;
+  }
+  await raw.executeRaw('UPDATE minion_jobs SET progress = $3::text::jsonb WHERE id = $1 AND lock_token = $2', [id, lockToken, JSON.stringify(progress)]);
+}
+
+/**
+ * The child ids of the child_done messages a held parent has. No typed reader exists, so the SQL arms read them through
+ * MinionQueue.readChildCompletions and the Rust arm through the store's own readChildCompletions (harness-only).
+ */
+async function readChildDone(raw: BrainEngine, backend: string, parent: number, lockToken: string): Promise<number[]> {
+  const rows: Array<{ child_id: unknown }> = backend === 'rust'
+    ? await (raw as unknown as RustEngine).openStore('getJob').brain.readChildCompletions(parent, lockToken, null)
+    : await new MinionQueue(raw).readChildCompletions(parent, lockToken);
+  return rows.map(r => Number(r.child_id)).sort((a, b) => a - b);
+}
 
 describe('engine parity: minion queue members', () => {
   parityTest('listUnreviewedJobs returns the live jobs whose authority is not the application authority, by id',
@@ -291,6 +319,70 @@ describe('engine parity: minion queue members', () => {
         p2: view(await engine.getJob(p2)), removingAfter: view(await engine.getJob(removing)),
         p3: view(await engine.getJob(p3)), ignoringAfter: await engine.getJob(ignoring),
       };
+    });
+
+  parityTest('MinionQueue.completeJob on a row it cannot read back changes nothing: the job stays held, the parent waits, no child_done is posted',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'getJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const queue = new MinionQueue(engine);
+      const parent = await add(engine, 'parent');
+      const view = rowView(parent);
+      const child = await add(engine, 'work', { parent_job_id: parent, remove_on_complete: true });
+      await engine.claimNextJob(claimSpec('w1:a'));
+      await setProgress(raw, backend, child, 'w1:a', MALFORMED_PROGRESS);
+      const before = { child: view(await engine.getJob(child)), parent: view(await engine.getJob(parent)) };
+      const refused = await queue.completeJob(child, 'w1:a', { ok: 1 }).then(() => 'resolved', () => 'rejected');
+      const after = { child: view(await engine.getJob(child)), parent: view(await engine.getJob(parent)) };
+      expect(refused).toBe('rejected');
+      expect(after).toEqual(before);
+      // The same token still completes it once the row reads back, and the parent then holds exactly one child_done.
+      await setProgress(raw, backend, child, 'w1:a', { step: 1 });
+      const done = await queue.completeJob(child, 'w1:a', { ok: 1 });
+      await engine.claimNextJob(claimSpec('p1:a', { names: ['parent'] }));
+      const childDone = await readChildDone(raw, backend, parent, 'p1:a');
+      return { refused, before, after, done: done?.status ?? null, removed: await engine.getJob(child), childDone: childDone.map(id => id - parent) };
+    });
+
+  parityTest('MinionQueue.failJob on a row it cannot read back changes nothing: no delete, no fail_parent, the job stays held',
+    { methods: ['admitJob', 'claimNextJob', 'failJob', 'getJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const queue = new MinionQueue(engine);
+      const parent = await add(engine, 'parent');
+      const view = rowView(parent);
+      const child = await add(engine, 'work', { parent_job_id: parent, on_child_fail: 'fail_parent', remove_on_fail: true });
+      await engine.claimNextJob(claimSpec('w1:a'));
+      await setProgress(raw, backend, child, 'w1:a', MALFORMED_PROGRESS);
+      const before = { child: view(await engine.getJob(child)), parent: view(await engine.getJob(parent)) };
+      const refused = await queue.failJob(child, 'w1:a', 'boom', 'dead').then(() => 'resolved', () => 'rejected');
+      const after = { child: view(await engine.getJob(child)), parent: view(await engine.getJob(parent)) };
+      expect(refused).toBe('rejected');
+      expect(after).toEqual(before);
+      // The same token still fails it once the row reads back: the parent fails and the child row goes.
+      await setProgress(raw, backend, child, 'w1:a', { step: 1 });
+      const failed = await queue.failJob(child, 'w1:a', 'boom', 'dead');
+      return { refused, before, after, failed: failed?.status ?? null, removed: await engine.getJob(child), parent: (await engine.getJob(parent))?.status ?? null };
+    });
+
+  parityTest('MinionQueue.cancelJobs on a row it cannot read back changes nothing: the job stays held, the parent waits, no child_done is posted',
+    { methods: ['admitJob', 'claimNextJob', 'cancelJobs', 'getJob'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      const queue = new MinionQueue(engine);
+      const parent = await add(engine, 'parent');
+      const view = rowView(parent);
+      const child = await add(engine, 'work', { parent_job_id: parent });
+      await engine.claimNextJob(claimSpec('w1:a'));
+      await setProgress(raw, backend, child, 'w1:a', MALFORMED_PROGRESS);
+      const before = { child: view(await engine.getJob(child)), parent: view(await engine.getJob(parent)) };
+      const refused = await queue.cancelJobs([child], { reason: 'operator stop' }).then(() => 'resolved', () => 'rejected');
+      const after = { child: view(await engine.getJob(child)), parent: view(await engine.getJob(parent)) };
+      expect(refused).toBe('rejected');
+      expect(after).toEqual(before);
+      // Once the row reads back the same cancel goes through, wakes the parent, and posts exactly one child_done.
+      await setProgress(raw, backend, child, 'w1:a', { step: 1 });
+      const cancelled = (await queue.cancelJobs([child], { reason: 'operator stop' })).map(j => j.status);
+      await engine.claimNextJob(claimSpec('p1:a', { names: ['parent'] }));
+      const childDone = await readChildDone(raw, backend, parent, 'p1:a');
+      return { refused, before, after, cancelled, child: view(await engine.getJob(child)), childDone: childDone.map(id => id - parent) };
     });
 
   parityTest('claimNextJob from eight workers at once, while jobs keep arriving, hands each job to exactly one worker',

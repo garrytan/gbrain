@@ -11,6 +11,7 @@
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 import { QueueQuotaExceededError } from '../minions/admission.ts';
+import { rowToMinionJob } from '../minions/types.ts';
 import { WATCHDOG_SUSPECT_MARK } from '../minions/watchdog-attribution.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
@@ -436,6 +437,16 @@ export const RESOLVE_PARENT_SQL = `UPDATE minion_jobs SET status = 'waiting', st
                  AND status NOT IN ('completed', 'failed', 'dead', 'cancelled')
              )`;
 
+/**
+ * Throws when the finished row does not decode as the job MinionQueue returns (`rowToMinionJob`). completeJob and failJob
+ * call it right after their UPDATE and cancelJobs (jobs-queue.ts) before it returns, all inside the transaction, so a
+ * row the caller could not read back rolls the whole change back (status, parent rollup, child_done, parent update,
+ * delete) instead of committing it and then failing.
+ */
+export function readsBackAsJob(row: JobRow): void {
+  rowToMinionJob(row);
+}
+
 /** Locks the parent of job `id` (if any) before the child changes, so sibling completions serialize on the parent. */
 async function lockParentOf(tx: Raw, id: number): Promise<void> {
   const peek = await tx.executeRaw<{ parent_job_id: number | null }>(
@@ -455,7 +466,7 @@ async function lockParentOf(tx: Raw, id: number): Promise<void> {
  * Completes an active job this token holds, in the caller's transaction: stores the result, rolls its token counts up
  * to a live parent, posts `child_done` to the parent's inbox, wakes a `waiting-children` parent whose children all
  * finished, then deletes the row when `remove_on_complete`. Returns the completed row (before any delete), or null when
- * the token is stale.
+ * the token is stale. A completed row that does not decode as a job throws before any other statement (`readsBackAsJob`).
  */
 export async function completeJob(tx: Raw, id: number, lockToken: string, result?: Record<string, unknown>): Promise<JobRow | null> {
   await lockParentOf(tx, id);
@@ -468,6 +479,7 @@ export async function completeJob(tx: Raw, id: number, lockToken: string, result
   );
   const row = rows[0];
   if (!row) return null;
+  readsBackAsJob(row);
   const parentId = row.parent_job_id ?? null;
   if (parentId) {
     const [input, output, cacheRead] = [row.tokens_input ?? 0, row.tokens_output ?? 0, row.tokens_cache_read ?? 0] as number[];
@@ -494,7 +506,8 @@ export async function completeJob(tx: Raw, id: number, lockToken: string, result
  * Fails an active job this token holds, in the caller's transaction: `delayed` (a retry after `backoffMs`), `failed` or
  * `dead`, appending the error to its stack trace and keeping a handler `result`. A terminal failure posts `child_done`
  * to the parent, then applies the job's `on_child_fail` (fail the parent, drop the dependency, or leave it), and deletes
- * the row when `remove_on_fail`. Null when the token is stale.
+ * the row when `remove_on_fail`. Null when the token is stale. A failed row that does not decode as a job throws before any
+ * other statement (`readsBackAsJob`).
  */
 export async function failJob(
   tx: Raw, id: number, lockToken: string, errorText: string, newStatus: 'delayed' | 'failed' | 'dead', backoffMs?: number, result?: Record<string, unknown>,
@@ -515,6 +528,7 @@ export async function failJob(
   );
   const row = rows[0];
   if (!row) return null;
+  readsBackAsJob(row);
   const terminal = newStatus === 'failed' || newStatus === 'dead';
   const parentId = row.parent_job_id ?? null;
   if (terminal && parentId) {

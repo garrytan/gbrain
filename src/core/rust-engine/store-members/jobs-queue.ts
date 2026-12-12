@@ -4,15 +4,30 @@
  * finished job, served from the store's `minion_jobs` rows (rust/docs/store/jobs.md). Timestamps cross the binding as
  * ISO strings and come back as `Date`s, as PGLite returns them.
  */
-import type { ClaimJobSpec, JobRow } from '../../engine-sql/jobs.ts';
+import { readsBackAsJob, type ClaimJobSpec, type JobRow } from '../../engine-sql/jobs.ts';
 import type { CancelJobsSpec, FailedJobError, JobInsightRows, JobInsightSpec, JobSpendTreeSpec, JobStatsRead, LeasePressureFilter, ListJobsFilter, QueueFamilyRow, SpendTreeRow, TtlCancelledCount, WaitingScopeState } from '../../engine-sql/jobs-queue.ts';
 import { DREAM_INLINE_PRIVATE_QUEUE_PREFIX } from '../../minions/queue-families.ts';
 import { WATCHDOG_SUSPECT_MARK } from '../../minions/watchdog-attribution.ts';
+import type { RustEngine } from '../../rust-engine.ts';
 import { storeCall, type StoreMember } from './common.ts';
+import type { StoreBrain } from '../store.ts';
 import { minionJobRow, withDates } from '../store-codec.ts';
 
 const jobRow = (row: JobRow | null | undefined): JobRow | null => (row ? minionJobRow(row) : null);
 const call = <T>(member: string, run: () => Promise<T>): Promise<T> => storeCall({ member }, run);
+
+/**
+ * The store commits a completion, failure or cancel inside its own call, so the adapter runs that call in an engine
+ * transaction and decodes the rows there (engine-sql/jobs.ts `readsBackAsJob`): a row that does not read back as a job
+ * rolls the whole change back, as on the SQL engines.
+ */
+async function readBackInTransaction<T extends JobRow | JobRow[] | null>(engine: RustEngine, member: string, run: (brain: StoreBrain) => Promise<T>): Promise<T> {
+  return engine.transaction(async (tx) => {
+    const out = await run((await (tx as unknown as RustEngine).storeFor(member)).brain);
+    for (const row of Array.isArray(out) ? out : out ? [out] : []) readsBackAsJob(row);
+    return out;
+  });
+}
 
 export const listUnreviewedJobs: StoreMember<[], Array<{ id: number; submission_authority: unknown }>> = (brain) =>
   call('listUnreviewedJobs', () => brain.listUnreviewedJobs());
@@ -27,11 +42,15 @@ export const hasOverdueWatchdogSuspect: StoreMember<[queue: string, names: reado
 
 export const deleteTerminalJob: StoreMember<[id: number], boolean> = (brain, id) => call('deleteTerminalJob', () => brain.deleteTerminalJob(id));
 
-/** The store orders the cancelled rows by id; the SQL statement returns them in update order. */
-export const cancelJobs: StoreMember<[ids: readonly number[], spec?: CancelJobsSpec], JobRow[]> = async (brain, ids, spec) => {
+/**
+ * The store orders the cancelled rows by id; the SQL statement returns them in update order. The rows are read back in
+ * the engine transaction around the store call (`readBackInTransaction`).
+ */
+export const cancelJobs = async function cancelJobs(this: RustEngine, _brain: StoreBrain, ids: readonly number[], spec?: CancelJobsSpec): Promise<JobRow[]> {
   if (ids.length === 0) return [];
   const opts = { reason: spec?.reason ?? null, rootStatuses: spec?.rootStatuses ? [...spec.rootStatuses] : null, owner: spec?.owner ?? null };
-  return (await call<JobRow[]>('cancelJobs', () => brain.cancelJobs([...ids], opts))).map(r => jobRow(r)!);
+  return readBackInTransaction(this, 'cancelJobs', async brain =>
+    (await call<JobRow[]>('cancelJobs', () => brain.cancelJobs([...ids], opts))).map(r => jobRow(r)!));
 };
 
 export const pauseJob: StoreMember<[id: number], JobRow | null> = async (brain, id) => jobRow(await call('pauseJob', () => brain.pauseJob(id)));
@@ -56,12 +75,16 @@ export const renewJobLease: StoreMember<[id: number, lockToken: string, lockDura
     return call('renewJobLease', () => brain.renewJobLease(id, lockToken, lockDurationMs));
   };
 
-export const completeJob: StoreMember<[id: number, lockToken: string, result?: Record<string, unknown>], JobRow | null> =
-  async (brain, id, lockToken, result) => jobRow(await call('completeJob', () => brain.completeJob(id, lockToken, result ?? null)));
+export const completeJob = async function completeJob(this: RustEngine, _brain: StoreBrain, id: number, lockToken: string, result?: Record<string, unknown>): Promise<JobRow | null> {
+  return readBackInTransaction(this, 'completeJob', async brain => jobRow(await call('completeJob', () => brain.completeJob(id, lockToken, result ?? null))));
+};
 
-export const failJob: StoreMember<[id: number, lockToken: string, errorText: string, newStatus: 'delayed' | 'failed' | 'dead', backoffMs?: number, result?: Record<string, unknown>], JobRow | null> =
-  async (brain, id, lockToken, errorText, newStatus, backoffMs, result) =>
-    jobRow(await call('failJob', () => brain.failJob(id, lockToken, errorText, newStatus, backoffMs ?? null, result ?? null)));
+export const failJob = async function failJob(
+  this: RustEngine, _brain: StoreBrain, id: number, lockToken: string, errorText: string, newStatus: 'delayed' | 'failed' | 'dead', backoffMs?: number, result?: Record<string, unknown>,
+): Promise<JobRow | null> {
+  return readBackInTransaction(this, 'failJob', async brain =>
+    jobRow(await call('failJob', () => brain.failJob(id, lockToken, errorText, newStatus, backoffMs ?? null, result ?? null))));
+};
 
 /** The store clamps a negative limit or offset to 0; the SQL engines refuse it with these SQLSTATEs, so the adapter does too. */
 function refuseNegativePage(filter: ListJobsFilter | undefined): void {

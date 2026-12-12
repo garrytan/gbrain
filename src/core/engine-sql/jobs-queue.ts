@@ -12,7 +12,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { ChildDoneMessage, JobActor, JobOwner } from '../minions/types.ts';
 import { joinFragments, renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
-import { CHILD_DONE_SQL, RESOLVE_PARENT_SQL, overdueSuspectFragment, type JobRow } from './jobs.ts';
+import { CHILD_DONE_SQL, RESOLVE_PARENT_SQL, overdueSuspectFragment, readsBackAsJob, type JobRow } from './jobs.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -162,6 +162,8 @@ export async function cancelJobs(tx: Raw, ids: readonly number[], spec: CancelJo
     await tx.executeRaw(CHILD_DONE_SQL, [parentJobId, childDone]);
   }
   for (const parentId of parentIds) await tx.executeRaw(RESOLVE_PARENT_SQL, [parentId]);
+  // Still inside the transaction: a cancelled row that does not read back as a job rolls the whole cancel back.
+  for (const r of rows) readsBackAsJob(r);
   return rows;
 }
 

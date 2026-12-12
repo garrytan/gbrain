@@ -1796,7 +1796,7 @@ listUnreviewedJobs	jobs_queue	yes	1	no	yes	yes	serves
 promoteDelayedJobs	jobs_queue	yes	1	no	yes	yes	serves
 hasOverdueWatchdogSuspect	jobs_queue	yes	1	no	yes	yes	serves
 deleteTerminalJob	jobs_queue	yes	1	no	yes	yes	serves
-cancelJobs	jobs_queue	yes	6	no	yes	yes	serves
+cancelJobs	jobs_queue	yes	7	no	yes	yes	serves
 pauseJob	jobs_queue	yes	1	no	yes	yes	serves
 resumeJob	jobs_queue	yes	1	no	yes	yes	serves
 listJobs	jobs_queue	yes	2	no	yes	yes	serves
@@ -1809,11 +1809,11 @@ readWaitingScopeState	jobs_queue	yes	1	no	yes	yes	serves
 countLeasePressure	jobs_queue	yes	1	no	yes	yes	serves
 countRecentCompletedJobs	jobs_queue	yes	1	no	yes	yes	serves
 listRecentFailedJobErrors	jobs_queue	yes	1	no	yes	yes	serves
-getJob	jobs_queue	yes	10	no	yes	yes	serves
-claimNextJob	jobs_queue	yes	19	no	yes	yes	serves
+getJob	jobs_queue	yes	13	no	yes	yes	serves
+claimNextJob	jobs_queue	yes	22	no	yes	yes	serves
 renewJobLease	jobs_queue	yes	1	no	yes	yes	serves
-completeJob	jobs_queue	yes	13	no	yes	yes	serves
-failJob	jobs_queue	yes	7	no	yes	yes	serves
+completeJob	jobs_queue	yes	14	no	yes	yes	serves
+failJob	jobs_queue	yes	8	no	yes	yes	serves
 listVersionTrustTiers	trust_tier_reads	no	0	no	-	-	-
 listVersionReasonWriters	trust_tier_reads	no	0	no	-	-	-
 listCorePageRows	trust_tier_reads	no	0	no	-	-	-
@@ -1913,7 +1913,7 @@ listMentionSourceIds	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 readPageStampTimes	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
 pruneSatisfiedWantedMarkers	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
 recordNotifierSyncerHost	sync_routing_notifier_direct	yes	1	no	yes	yes	serves
-admitJob	sync_routing_job_admission_direct	yes	30	no	yes	yes	serves
+admitJob	sync_routing_job_admission_direct	yes	33	no	yes	yes	serves
 setTakeSupersededBy	part7_facts_exact21	yes	2	no	yes	yes	serves
 lockSourceShared	part7_facts_exact21	yes	2	no	yes	yes	serves
 clearConversationPageFacts	part7_facts_exact21	yes	1	no	yes	yes	serves
