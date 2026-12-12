@@ -765,4 +765,183 @@ describe('check-remote-flag-reads.ts', () => {
     expect(r.out).toContain('check-remote-flag-reads: ok');
     expect(r.code).toBe(0);
   });
+
+  // ---- round 21: marker problems are reported, ceiling-ops stays, call/apply/bind and parameter defaults are reads, scanner history is monotonic ----
+
+  test('N1: a malformed scope-change line fails the check instead of passing silently', () => {
+    for (const line of [
+      '# scope-change: scanner=2 ceiling=3->4',
+      '# scope-change: scanner=two ceiling=3->4 words',
+      '# scope-change: scanner=2 ceiling=3=>4 words',
+      '# scope-change: whatever it was',
+    ]) {
+      const root = tree({ 'src/core/ops/things.ts': OPS, [BASELINE]: withMarkers(baseline(3, CLEAN_ROWS), line) });
+      const r = run(root);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain('is neither the pinned legacy sha nor');
+      expect(r.out).toContain(`'${line}'`);
+    }
+    const good = tree({ 'src/core/ops/things.ts': OPS, [BASELINE]: withMarkers(baseline(3, CLEAN_ROWS), '# scope-change: scanner=2 ceiling=2->3 a well-formed marker') });
+    const g = run(good);
+    expect(g.out).toContain('check-remote-flag-reads: ok');
+    expect(g.code).toBe(0);
+  });
+
+  const noOps = (text: string): string => text.replace(/^# ceiling-ops: \d+\n/m, '');
+
+  test('N2: once the allowlist has `# ceiling-ops:` no commit may remove it, so a remove-then-re-add cannot reach the ceiling-ops widening excuse', () => {
+    const root = repo({ 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    writeFileSync(join(root, BASELINE), noOps(baseline(3, CLEAN_ROWS)));
+    const removed = commitAll(root, 'remove the ceiling-ops line');
+    writeFileSync(join(root, 'src/core/persistence-w.ts'), CORE);
+    writeFileSync(join(root, BASELINE), baseline(4, RAISED_ROWS, 3));
+    commitAll(root, 're-add ceiling-ops with a higher ceiling and a new row');
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`removed '# ceiling-ops:' in commit ${removed}`);
+
+    const live = repo({ 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    writeFileSync(join(live, BASELINE), noOps(baseline(3, CLEAN_ROWS)));
+    const l = run(live);
+    expect(l.code).toBe(1);
+    expect(l.out).toContain("removed '# ceiling-ops:' in the working tree");
+
+    // The one-time widening (a file that never had ceiling-ops gains it) stays excused by its shape.
+    const legacy = repo({ 'src/core/ops/things.ts': OPS, [BASELINE]: noOps(baseline(3, CLEAN_ROWS)) });
+    writeFileSync(join(legacy, BASELINE), baseline(3, CLEAN_ROWS));
+    commitAll(legacy, 'introduce ceiling-ops');
+    const k = run(legacy);
+    expect(k.out).toContain('check-remote-flag-reads: ok');
+    expect(k.code).toBe(0);
+  });
+
+  test('N3: isRemoteCaller.call, .apply and .bind, bare or through an alias, are reads', () => {
+    for (const method of ['call', 'apply', 'bind']) {
+      const args = method === 'apply' ? 'null, [ctx]' : method === 'call' ? 'null, ctx' : 'null';
+      const bare = run(tree({
+        'src/core/q.ts': `import { isRemoteCaller } from './rc.ts';\nexport function f(ctx: unknown) { return isRemoteCaller.${method}(${args}); }\n`,
+        [BASELINE]: baseline(0, '', 0),
+      }));
+      expect(bare.code).toBe(1);
+      expect(bare.out).toContain('FAIL: src/core/q.ts:2 1 ctx.remote read(s) in f');
+      const aliased = run(tree({
+        'src/core/q.ts': `import { isRemoteCaller as irc } from './rc.ts';\nexport function f(ctx: unknown) { return irc.${method}(${args}); }\n`,
+        [BASELINE]: baseline(0, '', 0),
+      }));
+      expect(aliased.code).toBe(1);
+      expect(aliased.out).toContain('FAIL: src/core/q.ts:2 1 ctx.remote read(s) in f');
+    }
+    const named = run(tree({
+      'src/core/q.ts': "import { isRemoteCaller } from './rc.ts';\nexport function f() { return isRemoteCaller.name; }\n",
+      [BASELINE]: baseline(0, '', 0),
+    }));
+    expect(named.out).not.toContain('in f');
+  });
+
+  test('K5b: a .remote read in a default value of a context-typed parameter is a read: the type scopes the whole function, not only its body', () => {
+    const OC = "import type { OperationContext } from './ops/contract.ts';\n";
+    const cases: Array<[string, string, string]> = [
+      ['a function declaration', `${OC}export function f(c: OperationContext, r = c.remote) { return r; }\n`, 'src/core/q.ts:2 1 ctx.remote read(s) in f'],
+      ['an arrow function', `${OC}export const g = (c: OperationContext, r = c.remote) => r;\n`, 'src/core/q.ts:2 1 ctx.remote read(s) in g'],
+      ['an operation handler', "export const h = {\n  name: 'dflt',\n  handler: async (c: any, r = c.remote) => r,\n};\n", 'src/core/q.ts:3 1 ctx.remote read(s) in op:dflt'],
+    ];
+    for (const [, src, hit] of cases) {
+      const r = run(tree({ 'src/core/q.ts': src, [BASELINE]: baseline(0, '', 0) }));
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`FAIL: ${hit}`);
+    }
+  });
+
+  const STALE_SRC = '/** keyed on ctx.remote once */\n// and again, ctx.remote, in prose\nexport function mixed(ctx: { remote?: boolean }) { return ctx.remote ? 1 : 2; }\n';
+  const STALE_ROW = (comments: string): string => `src/core/x.ts\tmixed\t3\tTRANSPORT\tnote${comments}\n`;
+
+  test('K5a: a code allowance above the code reads is stale (a slot that went from code to a comment must not go back to code), and --prune raises the comment column to cover it', () => {
+    // One code read and two comments, but the row still allows two code reads (count 3, comments 1).
+    const root = tree({ 'src/core/x.ts': STALE_SRC, [BASELINE]: baseline(3, STALE_ROW('\t1'), 0) });
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('src/core/x.ts mixed allows 2 code read(s) but the unit reads ctx.remote in code 1 time(s)');
+    const p = run(root, ['--prune']);
+    expect(p.code).toBe(0);
+    expect(readFileSync(join(root, BASELINE), 'utf8')).toContain('src/core/x.ts\tmixed\t3\tTRANSPORT\tnote\t2\n');
+    expect(run(root).code).toBe(0);
+    // The slot cannot go back to code: a second code read in place of a comment now fails.
+    writeFileSync(join(root, 'src/core/x.ts'), '/** keyed on ctx.remote once */\nexport function mixed(ctx: { remote?: boolean }) { return ctx.remote ? ctx.remote : ctx.remote; }\n');
+    const back = run(root);
+    expect(back.code).toBe(1);
+    expect(back.out).toContain('src/core/x.ts mixed reads ctx.remote in code 3 time(s), the row allows 1');
+    // A row with the exact comment column passes, and a COMMENT row is not held to the allowance rule.
+    const exact = tree({ 'src/core/x.ts': STALE_SRC, [BASELINE]: baseline(3, STALE_ROW('\t2'), 0) });
+    expect(run(exact).code).toBe(0);
+    const quiet = '/** keyed on ctx.remote once */\nexport function documented() { return 1; }\n';
+    const comment = tree({ 'src/core/x.ts': quiet, [BASELINE]: baseline(1, 'src/core/x.ts\tdocumented\t1\tCOMMENT\tprose\n', 0) });
+    expect(run(comment).code).toBe(0);
+  });
+
+  const stub = scannerStub;
+  const MARKER3 = '# scope-change: scanner=3 ceiling=3->4 the scanner now also reads core writes';
+  const widened = (root: string, version: number, marker: string): string => {
+    writeFileSync(join(root, SCRIPT), stub(version));
+    writeFileSync(join(root, 'src/core/persistence-w.ts'), CORE);
+    writeFileSync(join(root, BASELINE), withMarkers(baseline(4, RAISED_ROWS, 3), marker));
+    return commitAll(root, `widen the scanner to ${version} and add the marker`);
+  };
+
+  test('K3 (1): the scanner version before a marker step is the script as of the previous baseline version: lowering SCANNER_VERSION in one commit and restoring it with a marker in the next fails', () => {
+    const root = repo({ [SCRIPT]: stub(2), 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    writeFileSync(join(root, SCRIPT), stub(1));
+    const lowered = commitAll(root, 'lower the scanner version, baseline untouched');
+    const y = widened(root, 2, MARKER);
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`the scope-change marker added in commit ${y} needs the scanner to be widened in the same commit: it names scanner=2, and ${SCRIPT} was already at SCANNER_VERSION 2 before it`);
+    expect(r.out).toContain(lowered);
+  });
+
+  test('K3 (1): a scanner bump in one commit and its marker in the next is one widening, judged against the script at the previous baseline version', () => {
+    const root = repo({ [SCRIPT]: stub(2), 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    writeFileSync(join(root, SCRIPT), stub(3));
+    commitAll(root, 'bump the scanner version first');
+    widened(root, 3, MARKER3);
+    const r = run(root);
+    expect(r.out).toContain('check-remote-flag-reads: ok');
+    expect(r.code).toBe(0);
+  });
+
+  test('K3 (2): a new marker must name a scanner version above every marker already in the file, not only above the script', () => {
+    const earlier = '# scope-change: scanner=3 ceiling=2->3 an earlier widening';
+    const root = repo({ [SCRIPT]: stub(1), 'src/core/ops/things.ts': OPS, [BASELINE]: withMarkers(baseline(3, CLEAN_ROWS), earlier) });
+    const y = widened(root, 2, `${earlier}\n${MARKER}`);
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`in commit ${y}`);
+    expect(r.out).toContain('at or below the scanner version 3 an earlier marker already names');
+  });
+
+  test('K3 (3): SCANNER_VERSION never decreases across the script history, whatever the baseline did, and not in the working tree', () => {
+    const root = repo({ [SCRIPT]: stub(2), 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    expect(run(root).code).toBe(0);
+    writeFileSync(join(root, SCRIPT), stub(1));
+    const lowered = commitAll(root, 'lower the scanner version');
+    writeFileSync(join(root, SCRIPT), stub(2));
+    commitAll(root, 'restore it');
+    const r = run(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`${SCRIPT}:1 SCANNER_VERSION decreased from 2 to 1 in commit ${lowered}`);
+
+    const up = repo({ [SCRIPT]: stub(1), 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    writeFileSync(join(up, SCRIPT), stub(2));
+    commitAll(up, 'raise the scanner version');
+    writeFileSync(join(up, SCRIPT), `${stub(2)}// same version\n`);
+    commitAll(up, 'edit the script, same version');
+    const u = run(up);
+    expect(u.out).toContain('check-remote-flag-reads: ok');
+    expect(u.code).toBe(0);
+
+    const live = repo({ [SCRIPT]: stub(2), 'src/core/ops/things.ts': OPS, [BASELINE]: baseline(3, CLEAN_ROWS) });
+    writeFileSync(join(live, SCRIPT), stub(1));
+    const l = run(live);
+    expect(l.code).toBe(1);
+    expect(l.out).toContain(`${SCRIPT}:1 SCANNER_VERSION decreased from 2 to 1 in the working tree`);
+  });
 });
