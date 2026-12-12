@@ -284,8 +284,20 @@ export async function extractTakesFromFs(
     }
     // #6259: the stored page decides (the gate stamps quarantine on it); a quarantined page projects no takes.
     if ((await engine.executeRaw('SELECT 1 FROM pages WHERE id=$1 AND frontmatter ? $2', [pageId, QUARANTINE_KEY])).length) continue;
-    if (!await reconcileTakesGeneration(engine, false, { id: pageId, slug, source_id: sourceId }, readFenceBlocks({ compiled_truth: body, timeline: '' }, 'takes'),
-      takes, warnings, opts.rebuild === true, dryRun, body.includes(TAKES_FENCE_BEGIN), result)) continue;
+    const fence = readFenceBlocks({ compiled_truth: body, timeline: '' }, 'takes');
+    const reconcile = (db: BrainEngine, inTx: boolean) => reconcileTakesGeneration(db, inTx, { id: pageId, slug, source_id: sourceId }, fence,
+      takes, warnings, opts.rebuild === true, dryRun, body.includes(TAKES_FENCE_BEGIN), result);
+    if (!dryRun) {
+      // The takes that left the fence are retired in the transaction that writes the page's new takes, so a write that
+      // fails (a refused gate receipt, a held row) leaves the page's takes as they were, never deleted without their rewrite.
+      await maintenanceTransaction(engine, async tx => {
+        if (!await reconcile(tx, true) || takes.length === 0) return;
+        result.pagesWithTakes++;
+        result.takesUpserted += await upsertProjectedTakes(engine, takes.map(t => takesPreparation.toCanonicalBatchInput(pageId, t)), result, tx);
+      });
+      continue;
+    }
+    if (!await reconcile(engine, false)) continue;
     if (takes.length === 0) continue;
 
     result.pagesWithTakes++;
@@ -349,6 +361,15 @@ export async function extractTakesFromDb(
         const takes = await reconcilePageTakes(tx, true, page, read, slug, rebuild, false, result);
         result.takesUpserted += await upsertProjectedTakes(engine, takes.map(t => takesPreparation.toCanonicalBatchInput(page.id, t)), result, tx);
       })));
+      continue;
+    }
+    if (!dryRun) {
+      // As above for a covered source, without its belief bracket: the prune and the page's new takes commit together,
+      // so a failed write (a refused gate receipt, say) leaves the page's takes as they were.
+      await maintenanceTransaction(engine, async tx => {
+        const takes = await reconcilePageTakes(tx, true, page, read, slug, rebuild, false, result);
+        result.takesUpserted += await upsertProjectedTakes(engine, takes.map(t => takesPreparation.toCanonicalBatchInput(page.id, t)), result, tx);
+      });
       continue;
     }
     const takes = await reconcilePageTakes(engine, false, page, read, slug, rebuild, dryRun, result);
