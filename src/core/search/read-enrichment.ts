@@ -74,8 +74,10 @@ export async function readRelationalFanout(query: ReadQuery, seeds: string[], op
       array_agg(DISTINCT n.last_link_type) FILTER (WHERE n.last_link_type IS NOT NULL) AS via_link_types,
       (array_agg(array_to_string(n.path, chr(9)) ORDER BY n.depth ASC,
         array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) ASC))[1] AS path_str,
+      -- Walks with the same slug path (parallel links of different types, or links in both directions) tie on the first three
+      -- keys; the edge text is the last key so the choice does not depend on the order the walk produced its rows.
       (array_agg(array_to_string(n.edges, chr(9)) ORDER BY n.depth ASC,
-        array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) ASC))[1] AS edges_str,
+        array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) ASC, array_to_string(n.edges, chr(9)) ASC))[1] AS edges_str,
       (SELECT cc.id FROM content_chunks cc WHERE cc.page_id = n.id AND ${chunkGenerationProbe('cc', chunkManifest)}
         ${requiresSafeChunks(opts) ? `AND EXISTS (SELECT 1 FROM pages cp WHERE cp.id = n.id AND ${safeChunksFilter('cp')})` : ''}
         ORDER BY cc.chunk_index ASC LIMIT 1) AS canonical_chunk_id

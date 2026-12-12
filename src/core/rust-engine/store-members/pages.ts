@@ -4,6 +4,7 @@ import type { PageWriteOptions, PageSnapshotOptions } from '../../page-state/typ
 import type { GetPageOpts, Page, PageFilters, PageInput, PageReadScope } from '../../types.ts';
 import { toGetPage, toListPage, toPutPage, withIsoDates } from '../store-codec.ts';
 import { sourceOriginScope } from '../../persistence/origin-guard.ts';
+import { contentHash } from '../../utils.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
@@ -61,6 +62,22 @@ async function currentRevision(brain: StoreBrain, slug: string, sourceId: string
   return snapshot?.revision ?? null;
 }
 
+/**
+ * The page as the SQL engines store it, for the two inputs the store cannot read the way they do:
+ *  - `content_hash` is computed here, over the text as JavaScript holds it. The store only sees the text after the
+ *    addon call has turned a lone surrogate into U+FFFD, so it would hash two different lone halves alike, where
+ *    `contentHash` (hashing JSON that spells each lone half out) tells them apart.
+ *  - the frontmatter goes through JSON as the SQL engines write it, so NaN and Infinity become null and -0 becomes 0;
+ *    the addon refuses a non-finite number outright ("Failed to convert js number to serde_json::Number").
+ */
+function sameAsSqlEngines(page: PageInput): PageInput {
+  return {
+    ...page,
+    content_hash: page.content_hash || contentHash(page),
+    ...(page.frontmatter ? { frontmatter: JSON.parse(JSON.stringify(page.frontmatter)) } : {}),
+  };
+}
+
 export const putPage: StoreMember<[slug: string, page: PageInput, opts?: PageWriteOptions], Page> = async (brain, slug, page, opts) => {
   const options = takeOptions('putPage', opts, ['sourceId', 'allowEmptyOverwrite', 'expectedRevision', 'force', 'contextualRetrieval'], ['inline']);
   const sourceId = options.sourceId as string | undefined;
@@ -70,7 +87,7 @@ export const putPage: StoreMember<[slug: string, page: PageInput, opts?: PageWri
   if (page.source_path) await refuseLegacyOriginScope(brain, sourceId ?? 'default');
   // takeOptions drops an undefined `expectedRevision` (no check) and keeps `null` (the page must not exist); the store tells them apart.
   try {
-    return toPutPage(await brain.putPage(slug, withIsoDates(page), { ...options, index: false }));
+    return toPutPage(await brain.putPage(slug, withIsoDates(sameAsSqlEngines(page)), { ...options, index: false }));
   } catch (error) {
     const current = isRevisionRejection(error) ? await currentRevision(brain, slug.toLowerCase(), sourceId) : null;
     throw mapStoreError(error, { member: 'putPage', slug, sourceId, expectedRevision: opts?.expectedRevision, currentRevision: current });

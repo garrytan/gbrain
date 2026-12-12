@@ -127,7 +127,7 @@ PGLite lets four `pages` columns hold NULL, and the page record holds NULL in th
 - Inside the store, a NULL body reads as `''` through `&str`, so inline readers (`auto_chunks`, sizes, text
   matching) see an empty body. Use `is_null` or `as_deref` where NULL and `''` differ; equality never treats them as
   the same, so a writer that moves a page between segmented and inline sees a change.
-- A blank `putPage` over a live shell rejects `empty_overwrite` (`(segmented)` in the message) unless
+- A blank `putPage` over a live shell rejects `empty_overwrite` (`(N bytes, segmented)` in the message) unless
   `allowEmptyOverwrite`, as PGLite does.
 - Any other `putPage` over a shell, live or soft-deleted, rejects `constraint_violation` with PGLite's CHECK message
   (`new row for relation "pages" violates check constraint "pages_body_storage_chk"`) and stores nothing. PGLite's

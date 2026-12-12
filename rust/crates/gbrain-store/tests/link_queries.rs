@@ -758,6 +758,45 @@ fn relational_fanout_refuses_a_seed_whose_id_key_points_at_no_record() {
     );
 }
 
+/// A walk destination that does not resolve by id is skipped, as the SQL engines' join on `pages.id`
+/// drops it: no refusal, and the destinations that do resolve are still returned. (A seed that does not
+/// resolve is different: it was admitted as a seed first, and the two tests above refuse it.)
+#[test]
+fn relational_fanout_skips_a_destination_whose_id_key_is_missing_or_points_at_no_record() {
+    let options = FanoutOptions {
+        link_types: Some(vec!["invested_in".into()]),
+        direction: Some("out".into()),
+        depth: 1,
+        limit: 50,
+        ..FanoutOptions::default()
+    };
+    for damage in ["missing", "dangling"] {
+        let b = Brain::new(&format!("lq-fanout-dest-{damage}"));
+        b.page("seed", "default", "note");
+        b.page("inv-a", "default", "note");
+        let (lost, _) = b.page("inv-lost", "default", "note");
+        b.link("seed", "inv-a", "invested_in", "markdown");
+        b.link("seed", "inv-lost", "invested_in", "markdown");
+
+        let mut tx = b.kv.begin_write().unwrap();
+        if damage == "missing" {
+            tx.delete(&keys::page_id(lost)).unwrap();
+        } else {
+            tx.put(&keys::page_id(lost), b"no-such-page-record-key")
+                .unwrap();
+        }
+        tx.commit().unwrap();
+
+        let rows = b
+            .store
+            .relational_fanout(&["seed".into()], &options)
+            .unwrap_or_else(|e| {
+                panic!("{damage}: a destination that does not resolve is skipped: {e:?}")
+            });
+        assert_eq!(strings(&rows, "slug"), vec!["inv-a"], "{damage}");
+    }
+}
+
 #[test]
 fn relational_chain_hop_orients_edges() {
     let b = Brain::new("lq-chain");
