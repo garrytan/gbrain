@@ -13,7 +13,7 @@
  * in-flight queue, and registers with the background-work drain so the CLI's
  * bounded teardown awaits it. Coordination is per process.
  */
-import { BudgetTracker } from '../../budget/budget-tracker.ts';
+import { BudgetTracker, type PricingOverrides } from '../../budget/budget-tracker.ts';
 import { registerBackgroundWorkDrainer } from '../../background-work.ts';
 import { withBudgetTracker } from '../gateway.ts';
 
@@ -65,9 +65,9 @@ export function sampled(rate: number, random: () => number = Math.random): boole
  * bounded queue is full. The work runs under its own BudgetTracker so a
  * foreground call near its cap is never charged for shadow spend.
  */
-export function runShadow(fn: () => Promise<void>): boolean {
+export function runShadow(fn: () => Promise<void>, opts?: { pricingOverrides?: PricingOverrides }): boolean {
   if (inFlight.size >= MAX_SHADOW_IN_FLIGHT) return false;
-  const tracker = new BudgetTracker({ label: 'decide.shadow' });
+  const tracker = new BudgetTracker({ label: 'decide.shadow', pricingOverrides: opts?.pricingOverrides });
   const p = withBudgetTracker(tracker, fn).catch(() => { /* shadow never surfaces errors */ });
   inFlight.add(p);
   void p.finally(() => inFlight.delete(p));

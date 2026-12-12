@@ -1,3 +1,4 @@
+import { normalizeChatSdkUsage } from '../budget/chat-pricing.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 export interface AIInvocation {
@@ -24,6 +25,8 @@ export interface AIInvocationUsage {
   outputTokens: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  cacheWrite5mTokens?: number;
+  cacheWrite1hTokens?: number;
 }
 export interface AIInvocationPermit {
   settle(usage: AIInvocationUsage | null): Promise<void>;
@@ -182,21 +185,15 @@ export function sdkInvocationUsage(result: unknown): AIInvocationUsage | null {
   const r = result as Record<string, any>;
   const u = r.usage;
   if (!u || typeof u !== 'object') return null;
-  const reportedInput = u.inputTokens ?? u.input_tokens ?? u.prompt_tokens ?? u.tokens ?? u.total_tokens;
-  const output = u.outputTokens ?? u.output_tokens ?? u.completion_tokens ?? (u.tokens !== undefined || u.total_tokens !== undefined ? 0 : undefined);
-  if (!Number.isFinite(reportedInput) || reportedInput < 0 || !Number.isFinite(output) || output < 0) return null;
-  const cache = r.providerMetadata?.anthropic ?? {};
-  const read = u.inputTokenDetails?.cacheReadTokens ?? cache.cacheReadInputTokens ?? cache.cache_read_input_tokens
-    ?? u.cache_read_tokens ?? u.cache_read_input_tokens ?? u.cachedInputTokens ?? u.prompt_tokens_details?.cached_tokens ?? 0;
-  const write = u.inputTokenDetails?.cacheWriteTokens ?? cache.cacheCreationInputTokens ?? cache.cache_creation_input_tokens
-    ?? u.cache_creation_tokens ?? u.cache_creation_input_tokens ?? 0;
-  // AI SDK/OpenAI report total input including cached tokens. Anthropic's
-  // Messages API reports uncached input separately from cache reads/writes.
-  const input = u.inputTokenDetails?.noCacheTokens
-    ?? (u.inputTokens !== undefined || u.prompt_tokens !== undefined ? reportedInput - read - write : reportedInput);
-  if ([input, read, write].some(n => !Number.isFinite(n) || n < 0)) return null;
-  return { inputTokens: input, outputTokens: output,
-    cacheReadTokens: read, cacheWriteTokens: write };
+  const tokensOnly = u.tokens ?? u.total_tokens;
+  const normalized = normalizeChatSdkUsage(tokensOnly === undefined ? u : {
+    ...u, inputTokens: u.inputTokens ?? u.input_tokens ?? u.prompt_tokens ?? tokensOnly,
+    outputTokens: u.outputTokens ?? u.output_tokens ?? u.completion_tokens ?? 0,
+  }, r.providerMetadata);
+  if (normalized.unknownUsage) return null;
+  const { uncachedInputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cacheWrite5mTokens, cacheWrite1hTokens, hasExplicitCacheWriteSplit } = normalized;
+  return { inputTokens: uncachedInputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
+    ...(hasExplicitCacheWriteSplit ? { cacheWrite5mTokens, cacheWrite1hTokens } : {}) };
 }
 
 export async function responseInvocationUsage(response: Response): Promise<AIInvocationUsage | null> {

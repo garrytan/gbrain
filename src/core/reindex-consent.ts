@@ -13,6 +13,12 @@
  * `--dry-run`, `--no-embed` and a keyless or free-provider brain spend
  * nothing and never ask.
  */
+import { estimateCostFromChars } from './embedding-pricing.ts';
+import { getEmbeddingModel } from './ai/gateway.ts';
+import { embedWouldSpend, describeModelRate, previewCap } from './embed-consent.ts';
+import { formatUsdAmount } from './budget/format-usd.ts';
+import { effectiveEmbeddingRatePerMTok } from './budget/reservation-cost.ts';
+import { loadPricingOverrides, type PricingOverrides } from './budget/budget-tracker.ts';
 import type { BrainEngine } from './engine.ts';
 import { requireConsent, type Authorization } from './consent.ts';
 import { opError } from './ops/contract.ts';
@@ -21,17 +27,19 @@ import { MARKDOWN_CHUNKER_VERSION } from './chunkers/recursive.ts';
 export interface ReindexSpendPlan {
   /** Pages the run would re-embed (after `--limit`). */
   pages: number;
+  model?: string;
   /** Embedding cost estimate for those pages; null when the model has no known price. */
   est_usd: number | null;
 }
 
 /** Pre-flight estimate from the text of the pages the run would re-embed (the `countPending` predicate, embedding on). */
-export async function estimateReindexSpend(engine: BrainEngine, opts: { type: string | null; target: number }): Promise<ReindexSpendPlan> {
+export async function estimateReindexSpend(engine: BrainEngine, opts: { type: string | null; target: number }, overrides?: PricingOverrides): Promise<ReindexSpendPlan> {
   try {
-    const { getEmbeddingModel } = await import('./ai/gateway.ts');
-    const { estimateCostFromChars, lookupEmbeddingPrice } = await import('./embedding-pricing.ts');
-    const price = lookupEmbeddingPrice(getEmbeddingModel());
-    if (price.kind !== 'known') return { pages: opts.target, est_usd: null };
+    const rates = overrides ?? await loadPricingOverrides(engine) ?? {};
+    const id = getEmbeddingModel();
+    const model = describeModelRate(id, rates);
+    const rate = effectiveEmbeddingRatePerMTok(engine, id, rates);
+    if (rate === null) return { pages: opts.target, model, est_usd: null };
     const rows = await engine.executeRaw<{ n: string | number; chars: string | number | null }>(
       `SELECT COUNT(*)::bigint AS n, COALESCE(SUM(LENGTH(compiled_truth) + LENGTH(timeline)), 0)::bigint AS chars
          FROM pages
@@ -40,7 +48,7 @@ export async function estimateReindexSpend(engine: BrainEngine, opts: { type: st
       [MARKDOWN_CHUNKER_VERSION, opts.type]);
     const pending = Number(rows[0]?.n ?? 0);
     const chars = Number(rows[0]?.chars ?? 0) * (pending > 0 ? Math.min(1, opts.target / pending) : 1);
-    return { pages: opts.target, est_usd: estimateCostFromChars(chars, price.pricePerMTok) };
+    return { pages: opts.target, model, est_usd: estimateCostFromChars(chars, rate) };
   } catch {
     return { pages: opts.target, est_usd: null };
   }
@@ -61,11 +69,12 @@ export async function requireReindexConsent(engine: BrainEngine, opts: {
   /** The approved command without `--yes` (default `gbrain reindex <args>`), and its free preview. */
   argv?: string[];
   preview_argv?: string[];
-}): Promise<{ auth: Authorization; plan: ReindexSpendPlan } | null> {
-  const { embedWouldSpend } = await import('./embed-consent.ts');
-  if (opts.target <= 0 || !(await embedWouldSpend(engine))) return null;
-  const plan = await estimateReindexSpend(engine, opts);
-  const cost = plan.est_usd === null ? 'cost unknown in advance' : `about $${plan.est_usd.toFixed(2)}`;
+}): Promise<{ auth: Authorization; plan: ReindexSpendPlan; pricingOverrides: PricingOverrides } | null> {
+  const pricingOverrides = await loadPricingOverrides(engine) ?? {};
+  if (opts.target <= 0 || !(await embedWouldSpend(engine, { pricingOverrides }))) return null;
+  const plan = await estimateReindexSpend(engine, opts, pricingOverrides);
+  const cost = plan.est_usd === null ? 'cost unknown in advance' : `about ${formatUsdAmount(plan.est_usd)}`;
+  const quote = `${plan.pages} page(s) with ${plan.model ?? 'the configured provider'}, ${cost}, ${previewCap(opts.args, plan.est_usd)}`;
   const base = ['gbrain', 'reindex', ...opts.args.filter((a) => a !== '--yes' && a !== '--json')];
   const plain: string[] = [];
   for (let i = 0; i < opts.args.length; i++) {
@@ -78,10 +87,10 @@ export async function requireReindexConsent(engine: BrainEngine, opts: {
     command: 'reindex',
     effects: ['paid'],
     actor: 'agent',
-    what: `Re-embed ${plan.pages} markdown page(s)`,
-    why: `Re-chunking a page re-embeds it with the configured embedding provider, which bills per token (${cost} for ${plan.pages} page(s)); a contextual-retrieval mode that writes per-chunk synopses also calls a chat model per chunk.`,
+    what: `Re-embed ${quote}`,
+    why: `Re-chunking a page re-embeds it with the configured embedding provider, which bills per token (${quote}); a contextual-retrieval mode that writes per-chunk synopses also calls a chat model per chunk.`,
     risk: 'Spends money with the embedding provider (and the chat provider under per-chunk contextual retrieval). Search keeps working on the old chunks until the reindex runs.',
-    user_message: `Rebuilding the search index re-embeds ${plan.pages} page(s) and costs money (${cost}). OK to run it?`,
+    user_message: `Rebuilding the search index re-embeds ${quote} and costs money. OK to run it?`,
     argv: opts.argv ?? base,
     preview_argv: opts.preview_argv ?? ['gbrain', 'reindex', ...plain, '--dry-run'],
     est_usd: plan.est_usd,
@@ -89,9 +98,9 @@ export async function requireReindexConsent(engine: BrainEngine, opts: {
   }, { getConfig: (key) => engine.getConfig(key), ...(opts.interactive === false ? { interactive: false } : {}) });
   if (auth.cap_usd !== null && plan.est_usd !== null && plan.est_usd > auth.cap_usd) {
     throw opError('cost_cap_exceeded',
-      `The reindex of ${plan.pages} page(s) is estimated at $${plan.est_usd.toFixed(2)}, above the $${auth.cap_usd.toFixed(2)} cap; nothing ran.`,
+      `The reindex of ${quote} exceeds the ${formatUsdAmount(auth.cap_usd)} cap; nothing ran. Projected: ${formatUsdAmount(plan.est_usd)}; spent: $0.00.`,
       'Ask the user whether to raise the cap, then re-run with a higher --max-usd, or narrow the run with --limit or --type.',
       { why: 'A run whose estimate exceeds its cap would stop part-way.' });
   }
-  return { auth, plan };
+  return { auth, plan, pricingOverrides };
 }

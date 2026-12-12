@@ -33,6 +33,8 @@
  * best-effort: a disk-full audit never gates the run.
  */
 
+import { formatUsdAmount } from './format-usd.ts';
+import { priceChatUsage, uncachedTokens, type CacheWriteTtl } from './chat-pricing.ts';
 import { mkdirSync, appendFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { gbrainPath } from '../config.ts';
@@ -53,12 +55,14 @@ import { recordAgentContractEvent } from '../agent-contract-log.ts';
 import type { Action, Transport } from '../agent-output.ts';
 import type { CapSource } from '../consent.ts';
 
+export { priceChatUsage, normalizeChatSdkUsage } from './chat-pricing.ts';
 export { isModelPriceable } from './reservation-cost.ts';
 export type { BudgetKind, PricingOverrides, NoPricingGuidance };
 
 export type BudgetReason = 'cost' | 'runtime' | 'no_pricing';
 
 export interface BudgetEstimate {
+  cacheWriteTtl?: CacheWriteTtl;
   modelId: string;
   estimatedInputTokens: number;
   maxOutputTokens: number;
@@ -76,6 +80,14 @@ export interface BudgetEstimate {
 export type BudgetReservation = string & { readonly __budgetReservation: unique symbol };
 
 export interface BudgetActualUsage {
+  uncachedInputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  cacheWrite5mTokens?: number;
+  cacheWrite1hTokens?: number;
+  cacheWriteTtl?: CacheWriteTtl;
+  unknownUsage?: boolean;
+  fallbackCostUsd?: number;
   modelId: string;
   /** The reservation this usage settles, as returned by `reserve()`. */
   reservation?: BudgetReservation;
@@ -178,10 +190,12 @@ export function parsePricingOverrides(raw: unknown): PricingOverrides | undefine
       continue;
     }
     if (v && typeof v === 'object' && !Array.isArray(v)) {
-      const obj = v as { input?: unknown; output?: unknown; pricePerMTok?: unknown };
+      const obj = v as { cache_read?: unknown; cache_write?: unknown; input?: unknown; output?: unknown; pricePerMTok?: unknown };
       const input = obj.input ?? obj.pricePerMTok;
       if (isRate(input) && (obj.output === undefined || isRate(obj.output))) {
-        out[key] = { input, output: (obj.output as number | undefined) ?? input };
+        out[key] = { input, output: (obj.output as number | undefined) ?? input,
+          ...(isRate(obj.cache_read) ? { cache_read: obj.cache_read } : {}),
+          ...(isRate(obj.cache_write) ? { cache_write: obj.cache_write } : {}) };
       }
     }
   }
@@ -276,6 +290,13 @@ function defaultAuditPath(): string {
   return `${dir}/${isoWeekFilename('budget')}`;
 }
 
+export async function createBudgetTracker(
+  engine: { getConfig(key: string): Promise<string | null> } | null | undefined,
+  opts: BudgetTrackerOpts,
+): Promise<BudgetTracker> {
+  return new BudgetTracker({ ...opts, pricingOverrides: opts.pricingOverrides ?? (engine ? await loadPricingOverrides(engine) : undefined) });
+}
+
 export class BudgetTracker {
   private cumulativeUsd = 0;
   /**
@@ -305,6 +326,8 @@ export class BudgetTracker {
   }
 
   /** The SDK retries each call under this tracker may make (BudgetTrackerOpts.providerRetries). */
+  get pricingOverrides(): PricingOverrides | undefined { return this.opts.pricingOverrides; }
+
   get providerRetries(): number | undefined {
     return this.opts.providerRetries;
   }
@@ -363,7 +386,7 @@ export class BudgetTracker {
       estimate.kind,
       estimate.estimatedInputTokens,
       estimate.maxOutputTokens,
-      this.opts.pricingOverrides,
+      this.opts.pricingOverrides, estimate,
     );
 
     if (projected === null) {
@@ -407,7 +430,7 @@ export class BudgetTracker {
         _unpricedWarnings.add(memoKey);
         const gate = this.opts.maxCostUsd === undefined
           ? 'Running it without a cost gate'
-          : `The ${this.capSource} $${this.opts.maxCostUsd.toFixed(2)} cap can't meter it, so it runs unmetered`;
+          : `The ${this.capSource} ${formatUsdAmount(this.opts.maxCostUsd)} cap can't meter it, so it runs unmetered`;
         process.stderr.write(
           `[budget] BUDGET_TRACKER_NO_PRICING: model "${estimate.modelId}" (kind=${estimate.kind}) not in pricing maps. ` +
             `${gate}; to meter it, register its rate: ${pricingSetCommand(estimate.modelId, estimate.kind)}\n`,
@@ -444,8 +467,8 @@ export class BudgetTracker {
           max_cost_usd: this.opts.maxCostUsd,
         });
         throw this.costExhausted(
-          `${this.opts.label}: projected cost $${after.toFixed(4)} exceeds ${this.capName} $${this.opts.maxCostUsd.toFixed(2)} ` +
-            `(cumulative $${this.cumulativeUsd.toFixed(4)} + outstanding $${this.outstandingUsd.toFixed(4)} + this call $${projected.toFixed(4)})`,
+          `${this.opts.label}: projected cost ${formatUsdAmount(after)} exceeds ${this.capName} ${formatUsdAmount(this.opts.maxCostUsd)} ` +
+            `(cumulative ${formatUsdAmount(this.cumulativeUsd)} + outstanding ${formatUsdAmount(this.outstandingUsd)} + this call ${formatUsdAmount(projected)})`,
           this.opts.maxCostUsd, estimate.modelId, { projected, outstanding: this.outstandingUsd },
         );
       }
@@ -490,7 +513,7 @@ export class BudgetTracker {
   async admitReservation(estimate: BudgetEstimate, opts: { allowSplit?: boolean; signal?: AbortSignal } = {}): Promise<BudgetAdmission> {
     for (;;) {
       this.assertRuntime(estimate.modelId);
-      const projected = reservationCostUsd(estimate.modelId, estimate.kind, estimate.estimatedInputTokens, estimate.maxOutputTokens, this.opts.pricingOverrides);
+      const projected = reservationCostUsd(estimate.modelId, estimate.kind, estimate.estimatedInputTokens, estimate.maxOutputTokens, this.opts.pricingOverrides, estimate);
       const cap = this.opts.maxCostUsd;
       // The same sum, in the same order, as reserve(): the two can never disagree on whether a call fits.
       if (projected === null || cap === undefined || this.cumulativeUsd + this.outstandingUsd + projected <= cap) return { kind: 'admitted', reservation: this.reserve(estimate) };
@@ -544,15 +567,13 @@ export class BudgetTracker {
   record(actual: BudgetActualUsage & { kind?: BudgetKind }): void {
     this.callsRecorded++;
     const kind: BudgetKind = actual.kind ?? 'chat';
-    const cost = usageCostUsd(
-      actual.modelId,
-      actual.inputTokens,
-      actual.outputTokens ?? 0,
-      kind,
-      this.opts.pricingOverrides,
-    );
-    // The ledger sees every record — before the unpriced return and the TX1
-    // throw below — so an over-cap or unpriced call is never invisible.
+    const held = actual.reservation ? this.outstanding.get(actual.reservation) : undefined;
+    const cost = actual.unknownUsage
+      ? (held !== undefined && actual.fallbackCostUsd !== undefined ? Math.max(held, actual.fallbackCostUsd) : held ?? actual.fallbackCostUsd ?? null)
+      : kind === 'chat' ? priceChatUsage({ ...actual, overrides: this.opts.pricingOverrides,
+          uncachedInputTokens: actual.uncachedInputTokens ?? uncachedTokens(actual.inputTokens, actual),
+          outputTokens: actual.outputTokens ?? 0 })
+      : usageCostUsd(actual.modelId, actual.inputTokens, actual.outputTokens ?? 0, kind, this.opts.pricingOverrides);
     const servedModel = canonicalPricingKey(actual.modelId);
     this.ledger.add({
       requestedModel: actual.requestedModelId ?? servedModel,
@@ -574,7 +595,6 @@ export class BudgetTracker {
       // A served model can be unpriced while the requested one held a priced
       // projection (a fallback hop, a renamed id): the real cost is unknown,
       // so the held ceiling becomes spend and the cap stays a real ceiling.
-      const held = actual.reservation ? this.outstanding.get(actual.reservation) : undefined;
       if (held !== undefined) {
         this.settleReservation(actual.reservation!);
         this.cumulativeUsd += held;
@@ -590,6 +610,7 @@ export class BudgetTracker {
         input_tokens: actual.inputTokens,
         output_tokens: actual.outputTokens ?? 0,
         embedding_dims: actual.embeddingDims ?? null,
+        unknown_usage: actual.unknownUsage,
         charged_reservation_usd: held ?? null,
       });
       return;
@@ -610,6 +631,7 @@ export class BudgetTracker {
       input_tokens: actual.inputTokens,
       output_tokens: actual.outputTokens ?? 0,
       embedding_dims: actual.embeddingDims ?? null,
+      unknown_usage: actual.unknownUsage,
       actual_cost_usd: cost,
       cumulative_cost_usd: this.cumulativeUsd,
       max_cost_usd: this.opts.maxCostUsd ?? null,
@@ -618,7 +640,7 @@ export class BudgetTracker {
     if (this.opts.maxCostUsd !== undefined && this.cumulativeUsd > this.opts.maxCostUsd) {
       // TX1: hard-throw — a single under-estimated call exceeded the cap.
       throw this.costExhausted(
-        `${this.opts.label}: cumulative cost $${this.cumulativeUsd.toFixed(4)} exceeded ${this.capName} $${this.opts.maxCostUsd.toFixed(2)} after recording ${kind} call to ${actual.modelId}`,
+        `${this.opts.label}: cumulative cost ${formatUsdAmount(this.cumulativeUsd)} exceeded ${this.capName} ${formatUsdAmount(this.opts.maxCostUsd)} after recording ${kind} call to ${actual.modelId}`,
         this.opts.maxCostUsd, actual.modelId,
       );
     }
@@ -689,8 +711,8 @@ export class BudgetTracker {
     const after = this.cumulativeUsd + this.outstandingUsd + usd;
     if (after > this.opts.maxCostUsd) {
       throw this.costExhausted(
-        `${this.opts.label}: projected cost $${after.toFixed(4)} exceeds ${this.capName} $${this.opts.maxCostUsd.toFixed(2)} ` +
-          `(cumulative $${this.cumulativeUsd.toFixed(4)} + outstanding $${this.outstandingUsd.toFixed(4)} + this hold $${usd.toFixed(4)})`,
+        `${this.opts.label}: projected cost ${formatUsdAmount(after)} exceeds ${this.capName} ${formatUsdAmount(this.opts.maxCostUsd)} ` +
+          `(cumulative ${formatUsdAmount(this.cumulativeUsd)} + outstanding ${formatUsdAmount(this.outstandingUsd)} + this hold ${formatUsdAmount(usd)})`,
         this.opts.maxCostUsd, modelId, { projected: usd, outstanding: this.outstandingUsd },
       );
     }

@@ -11,6 +11,20 @@ import {
   type BudgetKind,
   type BudgetTracker,
 } from '../budget/budget-tracker.ts';
+import { normalizeChatSdkUsage, priceChatUsage, type CacheWriteTtl } from '../budget/chat-pricing.ts';
+import { reservationCostUsd, type PricingOverrides } from '../budget/reservation-cost.ts';
+
+export function partialChatCostUsd(modelId: string, usage: ReturnType<typeof normalizeChatSdkUsage>,
+  estimatedInputTokens: number, maxOutputTokens: number, overrides?: PricingOverrides): number | undefined {
+  const input = Math.max(estimatedInputTokens, usage.totalInputTokens);
+  const output = Math.max(maxOutputTokens, usage.outputTokens);
+  const ceiling = reservationCostUsd(modelId, 'chat', input, output, overrides, usage);
+  if (ceiling === null) return undefined;
+  const measured = priceChatUsage({ ...usage, modelId, overrides,
+    uncachedInputTokens: usage.totalInputTokens ? usage.uncachedInputTokens : estimatedInputTokens,
+    outputTokens: usage.outputTokens || maxOutputTokens });
+  return Math.max(ceiling, measured ?? 0);
+}
 
 export function recordOnTracker(tracker: BudgetTracker | null, actual: BudgetActualUsage & { kind?: BudgetKind }): void {
   if (!tracker) return;
@@ -72,4 +86,45 @@ export function failedCallUsage(
     estimated: found?.inputTokens == null || found?.outputTokens == null,
     billed,
   };
+}
+
+function failedCallRawUsage(err: unknown): { usage: unknown; providerMetadata?: unknown } | null {
+  for (const layer of wrappedErrorLayers(err)) {
+    const rec = layer as Record<string, unknown>;
+    const data = rec.data as Record<string, unknown> | undefined;
+    const resp = rec.response as Record<string, unknown> | undefined;
+    const rawUsage = rec.usage ?? data?.usage ?? resp?.usage;
+    if (rawUsage && typeof rawUsage === 'object') {
+      return { usage: rawUsage, providerMetadata: rec.providerMetadata ?? data?.providerMetadata ?? resp?.providerMetadata };
+    }
+  }
+  return null;
+}
+
+/** Cache-aware failed-call usage for BudgetTracker without writing a settled ledger row. */
+export function failedChatBudgetRecord(
+  err: unknown,
+  opts: { modelId: string; estimatedInputTokens: number; maxOutputTokens: number; cacheWriteTtl?: CacheWriteTtl; tracker: BudgetTracker | null },
+): Omit<BudgetActualUsage, 'modelId' | 'kind'> {
+  const usage = failedCallUsage(err, { inputTokens: opts.estimatedInputTokens, outputTokens: opts.maxOutputTokens });
+  const raw = failedCallRawUsage(err);
+  if (raw) {
+    const n = normalizeChatSdkUsage(raw.usage, raw.providerMetadata, opts.cacheWriteTtl);
+    const hasCacheBreakdown = n.cacheReadTokens > 0 || n.cacheWriteTokens > 0 || n.hasExplicitCacheWriteSplit;
+    if (!n.unknownUsage && (!opts.cacheWriteTtl || hasCacheBreakdown)) {
+      return {
+        ...usage, ...n, inputTokens: n.totalInputTokens,
+        cacheWriteTtl: opts.cacheWriteTtl,
+      };
+    }
+  }
+  if (opts.cacheWriteTtl) {
+    const worstInput = Math.max(opts.estimatedInputTokens, usage.inputTokens, usage.billed.inputTokens);
+    const worstOutput = Math.max(opts.maxOutputTokens, usage.outputTokens, usage.billed.outputTokens);
+    return {
+      ...usage, cacheWriteTtl: opts.cacheWriteTtl, unknownUsage: true,
+      fallbackCostUsd: reservationCostUsd(opts.modelId, 'chat', worstInput, worstOutput, opts.tracker?.pricingOverrides, { cacheWriteTtl: opts.cacheWriteTtl }) ?? undefined,
+    };
+  }
+  return { ...usage, cacheWriteTtl: opts.cacheWriteTtl };
 }

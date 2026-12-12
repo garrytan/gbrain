@@ -14,7 +14,7 @@
  * after v0.41.21.0; they differ in how they handle bare names (this returns
  * `{provider: null, model: 'bare'}`; the gateway one throws).
  *
- * Separator precedence: `:` wins over `/`. The motivating case is
+ * The first separator wins. The motivating case is
  * OpenRouter's nested form `openrouter:anthropic/claude-sonnet-4.6` —
  * the canonical transport-vs-vendor split is on the leading colon, so the
  * helper returns `{provider: 'openrouter', model: 'anthropic/claude-sonnet-4.6'}`.
@@ -44,22 +44,10 @@ export function splitProviderModelId(input: string | null | undefined): SplitPro
   const trimmed = input.trim();
   if (trimmed.length === 0) return EMPTY;
 
-  const colon = trimmed.indexOf(':');
-  if (colon !== -1) {
-    return {
-      provider: trimmed.slice(0, colon),
-      model: trimmed.slice(colon + 1),
-    };
+  const separator = trimmed.search(/[:/]/);
+  if (separator !== -1) {
+    return { provider: trimmed.slice(0, separator), model: trimmed.slice(separator + 1) };
   }
-
-  const slash = trimmed.indexOf('/');
-  if (slash !== -1) {
-    return {
-      provider: trimmed.slice(0, slash),
-      model: trimmed.slice(slash + 1),
-    };
-  }
-
   return { provider: null, model: trimmed };
 }
 
@@ -70,7 +58,7 @@ export function splitProviderModelId(input: string | null | undefined): SplitPro
  * the malformed `anthropic:anthropic/claude-sonnet-4-6`, which `resolveRecipe` accepted at
  * the provider level and only blew up later inside `gateway.chat()`.
  *
- * Behavior (built on `splitProviderModelId`, so it inherits colon-first precedence):
+ * Behavior (built on `splitProviderModelId`, so it uses the first separator):
  *   - `anthropic/claude-sonnet-4-6`        → `anthropic:claude-sonnet-4-6`  (slash → colon)
  *   - `claude-sonnet-4-6`                  → `anthropic:claude-sonnet-4-6`  (bare → default)
  *   - `anthropic:claude-sonnet-4-6`        → unchanged                      (colon identity)

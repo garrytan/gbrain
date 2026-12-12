@@ -1,4 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
+import { chatRates, priceChatUsage } from '../budget/chat-pricing.ts';
+import { splitProviderModelId } from '../model-id.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { overrideFor, priceFor, type PricingOverrides } from '../budget/reservation-cost.ts';
 import { lookupEmbeddingPrice } from '../embedding-pricing.ts';
@@ -13,7 +15,6 @@ export class DelegationPricingError extends UnrecoverableError {
 }
 
 function rowFor(call: AIInvocation, overrides?: PricingOverrides): ModelPricing | null {
-  if (call.kind === 'chat') return priceFor(call.model, 'chat', overrides)?.pricing ?? null;
   if (call.kind === 'embedding') return priceFor(call.model, 'embed', overrides)?.pricing ?? null;
   if (call.kind !== 'rerank') return null;
   const known = lookupEmbeddingPrice(call.model);
@@ -21,11 +22,15 @@ function rowFor(call: AIInvocation, overrides?: PricingOverrides): ModelPricing 
 }
 
 function prices(call: AIInvocation, overrides?: PricingOverrides): { input: number; output: number; read: number; write: number } | null {
+  if (call.kind === 'chat') {
+    const rates = chatRates(call.model, call.maxInputTokens ?? 0, overrides, call.route);
+    return rates && { ...rates, write: call.cacheWriteTtl === '1h' ? rates.hourly : rates.write };
+  }
   const row = rowFor(call, overrides);
   if (!row) return null;
   const p = pricingForRoute(row, call.route ?? 'sync');
   return { input: p.input, output: p.output, read: p.cache_read ?? p.input,
-    write: call.cacheWriteTtl === '1h' ? p.input * 2 : p.cache_write ?? p.input };
+    write: p.cache_write ?? p.input };
 }
 
 export function maximumInvocationCents(call: AIInvocation, overrides?: PricingOverrides): number | null {
@@ -44,11 +49,16 @@ export function unboundedInvocationCause(call: AIInvocation, overrides?: Pricing
 }
 
 export function actualCents(call: AIInvocation, usage: AIInvocationUsage | null, overrides?: PricingOverrides): number | null {
-  const p = prices(call, overrides);
-  if (!p || !usage) return null;
+  if (!usage) return null;
   const values = [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens ?? 0, usage.cacheWriteTokens ?? 0];
   if (values.some(v => !Number.isFinite(v) || v < 0)) return null;
-  return (values[0]! * p.input + values[1]! * p.output + values[2]! * p.read + values[3]! * p.write) / 10_000;
+  if (call.kind === 'chat') {
+    const cost = priceChatUsage({ ...usage, modelId: call.model, uncachedInputTokens: usage.inputTokens,
+      cacheWriteTtl: call.cacheWriteTtl, route: call.route, overrides });
+    return cost === null ? null : cost * 100;
+  }
+  const p = prices(call, overrides);
+  return p && (values[0]! * p.input + values[1]! * p.output + values[2]! * p.read + values[3]! * p.write) / 10_000;
 }
 
 export function withDelegatedSpend<T>(engine: BrainEngine, snapshot: DelegationSnapshot | null, jobId: number, run: () => Promise<T>): Promise<T> {
@@ -62,7 +72,7 @@ export function withDelegatedSpend<T>(engine: BrainEngine, snapshot: DelegationS
     if (cap !== null && max === null) throw new DelegationPricingError(`${call.operation} has no known price and enforced maximum for ${call.model}; no provider call was made`);
     const hold = await reserve(engine, { clientId: snapshot.clientId, capCents: cap,
       estimatedCents: max ?? 0, estimateKnown: max !== null, model: call.model,
-      provider: call.model.split(':')[0] || 'unknown', jobId,
+      provider: splitProviderModelId(call.model).provider || 'unknown', jobId,
       validateAdmission: async tx => { await effectiveDelegation(tx, snapshot, jobId); } });
     return { async settle(usage) {
       const cents = actualCents(call, usage, overrides);
