@@ -41,7 +41,7 @@ import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
 import { armHas, isCapabilityRefusal, missingCapability, refusalSource, type EngineCapability, type RefusalSource } from './arm-capabilities.ts';
-import { assertEveryServedMethodProven, proofSummary, type CaseRecord } from './method-proof.ts';
+import { assertEveryServedMethodProven, proofSummary, skippedProofError, type CaseRecord } from './method-proof.ts';
 import {
   archiveRustSource, createRustSource, newRustBrain, openRustBrain, refreshRustPageOrigin, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
 } from './rust-arm.ts';
@@ -433,6 +433,9 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
       if (rustReached === registered) {
         console.log(proofSummary(testFile, tally.cases ?? []));
         assertEveryServedMethodProven(testFile, tally.cases ?? []);
+      } else {
+        const skipped = skippedProofError(testFile, rustReached, registered, process.env, process.argv);
+        if (skipped !== null) throw new Error(skipped);
       }
     }
   }, 60_000);

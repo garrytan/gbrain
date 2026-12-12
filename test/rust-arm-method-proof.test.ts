@@ -12,7 +12,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { checkRustArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
-import { methodsWithoutProof, type CaseRecord } from './engine-parity/method-proof.ts';
+import { methodsWithoutProof, skippedProofError, type CaseRecord } from './engine-parity/method-proof.ts';
 import { rustMemberCapability, rustRefusal } from './engine-parity/rust-arm.ts';
 
 // Two members the store serves, and one it never serves (raw SQL, so a lane that adds a capability does not move it).
@@ -115,5 +115,22 @@ describe('the members the Rust arm proves', () => {
   test('members the store does not serve need no proof', () => {
     const cases: CaseRecord[] = [{ name: 'raw', outcome: 'refused', declared: [RAW], called: [RAW], notCompared: [], refusedBy: [rustMemberCapability(RAW)!] }];
     expect(methodsWithoutProof(cases)).toEqual([]);
+  });
+});
+
+describe('a run in which the per-member proof was skipped', () => {
+  const required = { GBRAIN_TEST_RUST_ADDON_REQUIRED: '1' };
+  const bun = ['bun', 'test', 'test/engine-parity/x.test.ts'];
+
+  test('fails when the addon is required, not every case reached the Rust arm, and no filter says why', () => {
+    expect(skippedProofError('x.test.ts', 3, 5, required, bun)).toContain('3 of 5');
+  });
+
+  test('passes when every case reached the Rust arm, a -t filter was given, or the addon is optional', () => {
+    expect(skippedProofError('x.test.ts', 5, 5, required, bun)).toBeNull();
+    expect(skippedProofError('x.test.ts', 3, 5, required, [...bun, '-t', 'one case'])).toBeNull();
+    expect(skippedProofError('x.test.ts', 3, 5, required, [...bun, '--test-name-pattern=one'])).toBeNull();
+    expect(skippedProofError('x.test.ts', 3, 5, {}, bun)).toBeNull();
+    expect(skippedProofError('x.test.ts', 3, 5, { GBRAIN_TEST_RUST_ADDON_REQUIRED: '0' }, bun)).toBeNull();
   });
 });
