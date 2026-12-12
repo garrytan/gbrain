@@ -9,7 +9,7 @@
 import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { hostFix, invalidParam } from './op-fix.ts';
-import { sourceScopeOpts } from './context.ts';
+import { readerSourceScope, sourceScopeOpts } from './context.ts';
 import { sortSourcesById, sourceRecordsRawConfig } from '../source-rows.ts';
 import {
   LIST_SKILLS_DESCRIPTION,
@@ -377,8 +377,8 @@ const get_status_snapshot: Operation = {
         config: (r.config ?? {}) as Record<string, unknown>,
       }));
     }
-    // Remote callers see only the sources their grant reads (the sources_list / get_health ladder); the trusted local CLI keeps every source.
-    const scope = ctx.remote === false ? {} : sourceScopeOpts(ctx);
+    // Remote callers see only the sources their grant reads (the sources_list / get_health ladder), a local `--as` preview those the member reads; the trusted local CLI keeps every source.
+    const scope = readerSourceScope(ctx);
     const allowed = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : undefined);
     if (allowed) sources = sources.filter((s) => allowed.includes(s.id));
     const sync = await buildSyncStatusReport(ctx.engine, sources);

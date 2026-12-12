@@ -22,7 +22,7 @@ import { readsFencesAsStored } from './reader-body.ts';
 
 import type { Operation, OperationContext } from './contract.ts';
 import { OperationError, opError } from './contract.ts';
-import { enforceClientSlugFence, sourceScopeOpts } from './context.ts';
+import { enforceClientSlugFence, readerSourceScope, sourceScopeOpts } from './context.ts';
 import { VERSION } from '../../version.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
 import { memoizedHealth } from '../health-memo.ts';
@@ -42,13 +42,14 @@ import { STATS_BY_PARAMS, statsBy, wantsStatsBy } from './stats-by.ts';
 /**
  * #4592: the #4433 ladder, shared by the three diagnostic aggregates
  * (get_stats / get_health / get_brain_identity). Trusted local CLI keeps the
- * brain-wide view; every remote caller is confined to sourceScopeOpts(ctx)
+ * brain-wide view; a local `--as <member>` preview is confined to the member's
+ * readable sources; every remote caller is confined to sourceScopeOpts(ctx)
  * (federated array > scalar > the unmatchable __all__ sentinel, which
  * fail-closes to zeros). Aggregates leak by subtraction, so they scope like
  * reads.
  */
 function diagnosticScope(ctx: OperationContext): { sourceId?: string; sourceIds?: string[] } {
-  return ctx.remote === false ? {} : sourceScopeOpts(ctx);
+  return readerSourceScope(ctx);
 }
 
 const get_stats: Operation = {
@@ -72,7 +73,7 @@ const get_stats: Operation = {
  * of the slug in its scope that it can read). The counters stay as memoized per scope.
  */
 async function visibleMostConnected(ctx: OperationContext, scope: { sourceId?: string; sourceIds?: string[] }, entries: Array<{ slug: string; link_count: number }>) {
-  if (ctx.remote === false || !entries?.length) return entries;
+  if (!appliesHiddenCitationPolicy(ctx) || !entries?.length) return entries;
   const sourceIds = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
   const policy = await resolveExcludePrivatePages(ctx.engine, true) ? 'read' : 'access';
   const rows = await ctx.engine.listVisiblePageSlugs(entries.map(e => e.slug), sourceIds, policy);
