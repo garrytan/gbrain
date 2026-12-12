@@ -19,6 +19,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSource, parityArms, type ParityBackend } from './harness.ts';
+import { chunk, installChunks } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { rustStandIn } from '../helpers/rust-stand-in.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
@@ -155,6 +156,19 @@ describe('engine parity: gbrain import completes on SQL or reaches its exact Rus
   parityTest('a markdown directory imports, then re-imports unchanged, with the same pages, tags and chunks', {
     methods: ['listPages', 'getChunks', 'getTags'], timeout: 180_000,
   }, (engine) => markdownScenario(engine));
+
+  // The import above stops the Rust arm at its first derived-alias write, before it reads anything back. This case
+  // stores a page and its tags and chunks with members every arm serves, then reads them through the same helper.
+  parityTest('a stored page reads back through the list, chunk and tag reads the import report is built from', {
+    methods: ['putPage', 'addTag', 'sealChunks', 'listPages', 'getChunks', 'getTags'],
+  }, async (engine) => {
+    await engine.putPage('notes/widgets', { type: 'note', title: 'Widgets', compiled_truth: 'Widgets Inc makes sprockets.', timeline: '' });
+    await engine.addTag('notes/widgets', 'company');
+    await installChunks(engine, 'notes/widgets', [chunk(0, 'Widgets Inc makes sprockets.')]);
+    const pages = await stored(engine);
+    expect(pages).toHaveLength(1);
+    return pages;
+  });
 
   parityTest('a registered folder source imports, then re-imports a changed body and a moved file, and stamps its last sync', {
     methods: ['listPages', 'getSource'], timeout: 180_000,

@@ -223,4 +223,17 @@ describe('engine parity: export reads', () => {
       missing: [await engine.listForcedCutSeqs(999999, 1), await engine.readSegmentedVersionBodyBytes(999999, 1)],
     };
   });
+
+  // The case above stops the Rust arm at `listForcedCutSeqs`, before it reaches `createVersion`. This one snapshots the
+  // published page with the members every arm serves and reads the version back.
+  parityTest('createVersion snapshots a published segmented page and getVersions lists it', {
+    methods: ['createVersion', 'getVersions', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts',
+      'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState', 'transaction'],
+  }, async (engine) => {
+    await publishSegmented(engine, 'notes/versioned', { row: () => ({ cutKind: 'heading' }) });
+    await engine.createVersion('notes/versioned');
+    const versions = (await engine.getVersions('notes/versioned')).map((v) => ({ storage: v.body_storage, generation: v.body_generation }));
+    expect(versions).toEqual([{ storage: 'segmented', generation: 1 }]);
+    return versions;
+  });
 });

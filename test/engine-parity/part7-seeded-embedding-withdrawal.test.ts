@@ -210,6 +210,39 @@ parityTest('embedStaleFacts embeds the eligible stale facts in one install call 
 });
 
 /**
+ * The end-to-end case above stops the Rust arm at its first raw read, before any install. This case installs through the
+ * member directly, with typed members only: the batch the scan lists, one embedding for the eligible control, and the
+ * source's incarnation read back. The withdrawn fact is left out of the install, so it stays stale and flagged.
+ */
+parityTest('installFactEmbeddings installs the eligible control and leaves the withdrawn fact stale', { methods: ['readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch', 'installFactEmbeddings', 'insertFactWithdrawal', 'readSourceIncarnation'] }, async (e) => {
+  const DIMS = 1536;
+  await e.setConfig('embedding_model', 'm1');
+  await e.setConfig('embedding_dimensions', String(DIMS));
+  const withdrawn = await e.insertFact({ fact: WITHDRAWN, entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'default' });
+  const control = await e.insertFact({ fact: CONTROL, entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'default' });
+  expect(await e.insertFactWithdrawal('default', 'private', WITHDRAWN, '*', WITHDRAWN_AT)).toBe(true);
+  const label = (id: string) => (id === String(withdrawn.id) ? 'withdrawn' : id === String(control.id) ? 'control' : `other:${id}`);
+  const query = { sourceId: 'default', model: 'm1', dims: DIMS, afterId: '0', lastId: String(control.id), limit: 10 };
+  const summary = async () => {
+    const census = await e.readStaleFactEmbeddingCensus(query);
+    const batch = await e.listStaleFactEmbeddingBatch(query);
+    return { census: { count: census.count, lastId: label(census.lastId) }, batch: batch.map((row) => ({ id: label(row.id), not_withdrawn: row.not_withdrawn })) };
+  };
+  const before = await summary();
+  const eligible = (await e.listStaleFactEmbeddingBatch(query)).filter((row) => row.not_withdrawn);
+  expect(eligible.map((row) => label(row.id))).toEqual(['control']);
+  const source = await e.readSourceIncarnation('default');
+  const installed = await e.installFactEmbeddings({
+    sourceId: 'default', incarnation: source!.incarnation, model: 'm1', dims: DIMS, columnType: 'halfvec', expect: { model: 'm1', dims: String(DIMS) },
+    rows: eligible.map((row) => ({ id: row.id, version: row.version, embedding: `[${Array(DIMS).fill(0.25).join(',')}]` })),
+  });
+  expect(installed).toEqual({ installed: 1 });
+  const after = await summary();
+  expect(after.batch.map((row) => row.id)).toEqual(['withdrawn']);
+  return { before, installed, after };
+});
+
+/**
  * The Rust arm of the end-to-end case (p6/outside-voice#8). Not converted in this PR: embedStaleFacts reads the source,
  * the writer grant, the column shape and the config locks with `engine.executeRaw` (src/core/embed-facts.ts), as
  * master's command did, so the Rust engine refuses its first raw read before any provider call or install. The harness

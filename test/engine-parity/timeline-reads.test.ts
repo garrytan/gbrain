@@ -186,6 +186,46 @@ describe('engine parity: timeline reads', () => {
       return { empty, segmented, markup, orphans };
     },
   );
+  // The three cases above stop the Rust arm at their first read, before the writes that stage their pages. These
+  // short cases reach `softDeletePage`, `upsertEventProjection` and `createSegmentedPageShell` first.
+  parityTest(
+    'softDeletePage hides a page from the live timeline sample and keeps it in the source-date sample',
+    { methods: ['putPage', 'softDeletePage', 'getPage'] },
+    async (engine) => {
+      await dated(engine, 'notes/gone-soon', new Date('1970-06-01T00:00:00Z'), 'fallback', { event_date: 'bad' });
+      await engine.softDeletePage('notes/gone-soon');
+      const live = await engine.getPage('notes/gone-soon');
+      const stored = await engine.getPage('notes/gone-soon', { includeDeleted: true });
+      expect(live).toBeNull();
+      expect(stored?.deleted_at).toBeInstanceOf(Date);
+      return { live: live === null, storedDeleted: stored?.deleted_at instanceof Date };
+    },
+  );
+
+  parityTest(
+    'upsertEventProjection writes one timeline row on the depth page for an event page',
+    { methods: ['putPage', 'upsertEventProjection', 'getTimeline'] },
+    async (engine) => {
+      await engine.putPage('notes/quiet-depth', page('Quiet'));
+      await engine.putPage('life/events/2026-04-01-001', page('Event', { type: 'event', frontmatter: { event: { kind: 'meeting' } } }));
+      await engine.upsertEventProjection({ depthSlug: 'notes/quiet-depth', eventSlug: 'life/events/2026-04-01-001', date: '2026-04-01', summary: 'Met' });
+      const rows = (await engine.getTimeline('notes/quiet-depth')).map(r => r.summary);
+      expect(rows).toEqual(['Met']);
+      return rows;
+    },
+  );
+
+  parityTest(
+    'createSegmentedPageShell creates an empty segmented page that getPage reads back',
+    { methods: ['createSegmentedPageShell', 'getPage'] },
+    async (engine) => {
+      const shell = await engine.createSegmentedPageShell('notes/shell-only', pageMeta('Shell only'), { sourceId: 'default' });
+      const read = await engine.getPage('notes/shell-only');
+      expect(read?.id).toBe(shell.id);
+      return { slug: read?.slug, title: read?.title };
+    },
+  );
+
   parityTest(
     'deleteTimelineRows clears the keyword stale flag when it deletes the row that set it',
     { methods: ['putPage', 'addTimelineEntry', 'listStoredTimelineRowsOrdered', 'deleteTimelineRows', 'searchKeyword'] },

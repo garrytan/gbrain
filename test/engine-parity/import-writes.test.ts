@@ -200,6 +200,33 @@ describe('engine parity: import-path writes', () => {
     },
   );
 
+  // The seal case above stops the Rust arm before it searches titles, and the derived-alias case stops it at
+  // `replaceDerivedAliases`. These two reach `searchTitles` and `resolveAliases` with members every arm serves.
+  parityTest(
+    'searchTitles finds a stored page by a word of its title',
+    { methods: ['putPage', 'sealChunks', 'searchTitles'] },
+    async (engine) => {
+      await engine.putPage('notes/title-search', { ...NOTE, title: 'Zebrafish title' });
+      await installChunks(engine, 'notes/title-search', [chunk(0, 'sealed body text')]);
+      const hits = await engine.searchTitles('zebrafish', { limit: 5 });
+      expect(hits.map((h) => h.slug)).toEqual(['notes/title-search']);
+      return hits.map((h) => h.slug);
+    },
+  );
+
+  parityTest(
+    'resolveAliases finds a page by the aliases its frontmatter names, in the source that holds it',
+    { methods: ['putPage', 'setPageAliases', 'resolveAliases'] },
+    async (engine) => {
+      await engine.putPage('companies/acme-alias', { type: 'company', title: 'Acme', compiled_truth: 'Acme makes things.', timeline: '' });
+      await engine.setPageAliases('companies/acme-alias', 'default', ['fm alias']);
+      const found = await engine.resolveAliases(['fm alias', 'no such alias'], { sourceId: 'default' });
+      const answer = [...found].map(([alias, rows]) => [alias, rows.map((r) => `${r.source_id}:${r.slug}`)]);
+      expect(answer).toEqual([['fm alias', ['default:companies/acme-alias']]]);
+      return answer;
+    },
+  );
+
   parityTest(
     'refreshPageOrigin records a live page\'s file path and fills a missing source URI without clobbering one',
     { methods: ['putPage', 'getPage', 'refreshPageOrigin', 'softDeletePage'] },

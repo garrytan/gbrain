@@ -70,4 +70,26 @@ describe('engine parity: a trust floor that names no tier', () => {
       return out;
     },
   );
+
+  // The case above ends the Rust arm at the first read that takes a floor, so it never reaches the two page marker
+  // reads. This one calls both with no floor, which every arm serves.
+  parityTest(
+    'the page marker reads answer without a trust floor',
+    { methods: ['putPage', 'sealChunks', 'getPage', 'getContentFlagsByPageIds', 'getUnverifiedExtractionPageIds'] },
+    async (engine) => {
+      await seedPage(engine, {
+        slug: 'notes/no-floor',
+        input: { type: 'note', title: 'No floor', compiled_truth: 'a page read with no trust floor.', timeline: '' },
+        chunks: [chunk(0, 'a page read with no trust floor.')],
+      });
+      const id = Number((await engine.getPage('notes/no-floor'))!.id);
+      const answer = {
+        contentFlags: (await engine.getContentFlagsByPageIds([id])).size,
+        unverified: (await engine.getUnverifiedExtractionPageIds([id])).size,
+        none: (await engine.getContentFlagsByPageIds([])).size,
+      };
+      expect(answer).toEqual({ contentFlags: 0, unverified: 0, none: 0 });
+      return answer;
+    },
+  );
 });
