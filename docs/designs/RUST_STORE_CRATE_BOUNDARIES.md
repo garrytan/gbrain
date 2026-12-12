@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**8,866 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,869 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,7 +104,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,408 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,411 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 105 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -1092,7 +1092,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `persistence` | `pages` | 208 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +15 | dep ops → pages |
 | `persistence` | `raw_files` | 2 | `jsonb_order`, `raw_files::jsonb_order` | dep ops → pages |
 | `persistence` | `sources` | 156 | `*`, `SourceInput`, `SourceInput::default`, `SourceRecord`, +19 | dep ops → pages |
-| `repair_attribution` | `pages` | 17 | `PageInput`, `PageRecord`, `PutPageOptions`, `ReadScope`, +12 | dep ops → pages |
+| `repair_attribution` | `pages` | 20 | `PageInput`, `PageRecord`, `PutPageOptions`, `ReadScope`, +12 | dep ops → pages |
 | `repair_fence_scans` | `page_body` | 2 | `manifest_rows`, `page_body::manifest_rows` | dep ops → pages |
 | `repair_fence_scans` | `pages` | 15 | `PageRecord`, `all_pages`, `pages::PageRecord`, `pages::all_pages` | dep ops → pages |
 | `repair_plan_scans` | `page_body` | 9 | `in_generation`, `manifest_rows`, `page_body::in_generation`, `page_body::manifest_rows`, +4 | dep ops → pages |

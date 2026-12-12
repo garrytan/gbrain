@@ -843,6 +843,7 @@ test/part7b-7375-f-bounded-scan.test.ts
 test/part7b-7375-s-bounded-count.test.ts
 test/part7b-7375-s-sql-scans.test.ts
 test/part7b-74-a2-doctor-deadline.test.ts
+test/part7b-doctor-fact-reads-deadline.test.ts
 test/pathological/a-36-facts-batch-partial-refusal.test.ts
 test/pathological/a-42-atom-dot-led-slug.test.ts
 test/pathological/a-51-conversation-batch-booking.test.ts
