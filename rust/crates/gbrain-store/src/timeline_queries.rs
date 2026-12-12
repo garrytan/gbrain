@@ -37,7 +37,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::Store;
 use crate::env::{iso, parse_iso};
-use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, StoreError};
+use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, STORE_CORRUPT, StoreError};
 use crate::facts::{PrivacyPolicy, page_hidden};
 use crate::keys;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
@@ -417,6 +417,18 @@ fn who_names(page: &PageRecord, slug: &str) -> bool {
         .any(|name| name == slug || name.contains(&exact) || name.contains(&labelled))
 }
 
+/// A stored entry's date is the `YYYY-MM-DD` text `parse_date` gave back: ten ASCII bytes, so the
+/// month-and-day predicates may cut it at a byte offset.
+fn is_stored_day(date: &str) -> bool {
+    let b = date.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+}
+
 /// Every timeline entry that passes the shared join and filter of the chronicle reads, and the
 /// `keep` predicate on the entry, in no particular order.
 ///
@@ -436,6 +448,15 @@ fn joined_entries(
     let mut failure = None;
     scan_prefix(read, &[keys::TIMELINE], false, &mut |_, v| {
         match serde_json::from_slice::<TimelineRecord>(v) {
+            Ok(entry) if !is_stored_day(&entry.date) => {
+                failure = Some(StoreError::new(
+                    STORE_CORRUPT,
+                    format!(
+                        "a stored timeline entry has a date that is not a day: {:?}",
+                        entry.date
+                    ),
+                ));
+            }
             Ok(entry) => {
                 if keep(&entry) {
                     entries.push(entry);
