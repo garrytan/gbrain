@@ -251,7 +251,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-visibility.ts", "929c852a8821af50f576f62ccde59138e097198a9832c79264e230c0dc8b3cd1"],
 
-  ["store-members/pages.ts", "ed26ed4effd76c1afc26f6b2d25222b9e2b7bcc20d4f3e8e94bd38967ba844cc"],
+  ["store-members/pages.ts", "ebebd03ad5e87379b0dec3c89577945a521c018775acd54c14b162523d7294b9"],
 
   ["store-members/part6a-cli-reads-import.ts", "be41c819bc62e6e921dde52b5ced7bc5d81e838f0589bfecdc0fd6dfee3a94c2"],
 
