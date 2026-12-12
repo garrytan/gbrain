@@ -44,7 +44,10 @@
  *     `const { isRemoteCaller: q } = ...`, `const f = isRemoteCaller`: the
  *     aliasing site counts one, and so does every call of the alias in that or
  *     an importing file; a bare reference (`guard(member, fn, isRemoteCaller)`)
- *     counts one too.
+ *     counts one too, and so does `isRemoteCaller.call(...)`, `.apply(...)` and
+ *     `.bind(...)` (bare or through an alias).
+ *   - a context-typed parameter is in scope in the whole function, so a later
+ *     parameter's default value (`(c: OperationContext, r = c.remote) =>`) is a read.
  * An uncompared `reader.remote` is not counted. Limits of the syntactic scan
  * (no type checker): a flag read through `const c = ctx; c.remote`, through a
  * callback typed only by context (any callback other than `handler`), through a
@@ -87,7 +90,10 @@
  *      has more code reads than the row allows, which is its count minus the
  *      optional sixth column `comments` (how many of the count sit in comments;
  *      left out when 0). So a comment read cannot be swapped for a code read in
- *      any row, and the allowance only goes down (rule 8).   -> FAIL
+ *      any row, and the allowance only goes down (rule 8). The other way
+ *      round fails too: a row that allows more code reads than its unit has
+ *      (a slot that went from code to a comment) is stale, so it cannot go back
+ *      to code; --prune sets the column to count minus code reads.  -> FAIL
  *   8. history: in a git checkout, every version of the file is compared with
  *      the last version that existed before it (see "History" below). A
  *      version that raised either ceiling (an old file with no ceiling-ops
@@ -95,9 +101,13 @@
  *      count or code allowance (count minus comments), or changed the class of a row (the only class changes are
  *      OPEN -> any class, and any class -> COMMENT, which rule 7 then checks),
  *      fails; so does a commit that deletes the file, a deleted working-tree
- *      file, and a checkout whose history cannot be read (a shallow clone).
- *      Only a scope change may raise the whole ceiling and add rows; nothing
- *      ever raises ceiling-ops.                          -> FAIL
+ *      file, a version that removes `# ceiling-ops:` once the file had it (a
+ *      remove-then-re-add would pass for the one-time widening), and a checkout
+ *      whose history cannot be read (a shallow clone). SCANNER_VERSION may
+ *      never decrease across the history of this script. Only a scope change
+ *      may raise the whole ceiling and add rows; nothing ever raises
+ *      ceiling-ops. A `# scope-change:` line that is neither the pinned sha nor
+ *      a well-formed marker fails.                        -> FAIL
  *   9. a row with an empty note, the note TODO or GUESS, or
  *      the class OPEN                                     -> FAIL
  *
@@ -120,6 +130,11 @@
  * shallow again). A fixture tree (GBRAIN_GUARD_ROOT that is not a git top
  * level) has no history to check.
  *
+ * The script a step is judged with is its text as of the previous commit in the
+ * walk (the one that gave the earlier baseline its bytes), not as of the first
+ * parent of the commit that changes the baseline next, so a scanner version
+ * lowered in one commit and restored in the next gets no marker.
+ *
  * Scope change (the only way the whole ceiling or a row may rise). A commit that
  * widens what the scanner counts (new patterns, a wider scope) bumps
  * `SCANNER_VERSION` in this file and adds, in the same commit, one marker line
@@ -129,8 +144,9 @@
  * merge (a squash is one step from the old file to the new, and a marker chain
  * covers several widenings in it). A marker is honoured only where, in the step
  * that adds it, (1) the SCANNER_VERSION of this file after the step is the
- * marker's `scanner` and above the version before the step (several new markers
- * need strictly rising versions), (2) `from` is the ceiling before the step,
+ * marker's `scanner` and above the version before the step and above every
+ * marker already in the file (several new markers need strictly rising
+ * versions), (2) `from` is the ceiling before the step,
  * each next `from` is the previous `to`, and the last `to` is the ceiling after
  * it, and (3) `to` is above `from`. A marker that fails any of these excuses
  * nothing and is itself a violation. A committed marker line is never edited,
