@@ -48,6 +48,8 @@ fn no_claims_answer_no_rows() {
 
 #[test]
 fn a_position_past_a_shorter_array_reads_as_null_and_matches_nothing_on_an_empty_page() {
+    // Position 2 reads a NULL claim and a NULL source, so the outcome-row test is NULL and
+    // drops it, as Postgres does; position 1 has a known claim and stays.
     let rows = read(json!({
         "sourceId": "default",
         "slug": "conversations/a",
@@ -56,9 +58,6 @@ fn a_position_past_a_shorter_array_reads_as_null_and_matches_nothing_on_an_empty
     .unwrap();
     assert_eq!(
         rows,
-        vec![
-            json!({ "ord": 1, "is_purged": false, "is_superseded": false }),
-            json!({ "ord": 2, "is_purged": false, "is_superseded": false })
-        ]
+        vec![json!({ "ord": 1, "is_purged": false, "is_superseded": false })]
     );
 }

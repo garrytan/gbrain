@@ -747,15 +747,16 @@ impl Store {
             let fact = at(&c.facts, i);
             let visibility = at(&c.visibilities, i);
             let source = at(&c.sources, i);
-            // `NOT (source IN (...) AND fact IN (...))`: a NULL source makes a marker's test NULL,
-            // which drops the claim as a true test does.
-            if fact
+            // `NOT (source IN (...) AND fact IN (...))` keeps a claim only when the test is true:
+            // the source is known to be outside the audit sources, or the claim is known not to be
+            // an outcome marker. A NULL on the other side makes the test NULL, which drops the claim.
+            let keep = source
                 .as_deref()
-                .is_some_and(|f| OUTCOME_MARKERS.contains(&f))
-                && source
+                .is_some_and(|s| !AUDIT_ROW_SOURCES.contains(&s))
+                || fact
                     .as_deref()
-                    .is_none_or(|s| AUDIT_ROW_SOURCES.contains(&s))
-            {
+                    .is_some_and(|f| !OUTCOME_MARKERS.contains(&f));
+            if !keep {
                 continue;
             }
             let entity = at(&c.entity_slugs, i);
