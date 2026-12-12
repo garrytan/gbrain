@@ -19,9 +19,9 @@
 //   float-to-string   `.to_string()` on a value that is visibly a float: a float literal (with a dot,
 //                     an exponent or an `f32`/`f64` suffix), an `as f32`/`as f64` cast, an `f32::`/`f64::`
 //                     constant or call, a parenthesized one of those, or a name or field the file declares
-//                     as `f32`/`f64` (the nearest declaration above the call decides, so a same-named
-//                     integer in another function is not counted). Text only, so it misses floats it
-//                     cannot see.
+//                     as `f32`/`f64` anywhere (scopes are not tracked, so a same-named integer in the file
+//                     counts too). Text only, so it misses floats it cannot see, such as a method result.
+// A symbolic link under src is an error (exit 2): a linked module is still compiled, so it must not go uncounted.
 // Usage:
 //   node rust/scripts/check-text-rule-ratchet.mjs              check (exit 0 ok, 1 over a ceiling, 2 setup error)
 //   node rust/scripts/check-text-rule-ratchet.mjs --write      lower ceilings to their counts (never raises or adds a row)
@@ -45,32 +45,18 @@ const HEADER = [
   'path\trule\tmax\tnote',
 ];
 
-const NON_FLOAT_TYPE = '(?:[A-Z]\\w*|u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|bool|char|str)';
-const DECL = new RegExp(
-  '(?:\\blet\\s+(?:mut\\s+)?|[,(]\\s*(?:mut\\s+)?|\\bpub(?:\\([^)]*\\))?\\s+|\\b(?:const|static)\\s+(?:mut\\s+)?|^\\s*)'
-  + `([A-Za-z_][A-Za-z0-9_]*)\\s*:\\s*(?:&\\s*(?:mut\\s+)?)?(f(?:32|64)\\b|${NON_FLOAT_TYPE}\\b)`,
-  'gm',
-);
-const FLOAT_LITERAL = /^\d[\d_]*(?:\.\d[\d_]*(?:[eE][+-]?\d[\d_]*)?(?:f32|f64)?|[eE][+-]?\d[\d_]*(?:f32|f64)?|(?:f32|f64))$/;
+// A name counts as a float when this file declares it as `f32` or `f64` anywhere: a let binding, a parameter,
+// a field, a const or a static. The check does not track scopes, so a same-named integer elsewhere in the
+// file counts too. That errs toward counting: the ceiling can be raised with a note, but a miss cannot be seen.
+const FLOAT_DECL = /(?:\blet\s+(?:mut\s+)?|[{,(]\s*(?:mut\s+)?|\bpub(?:\([^)]*\))?\s+|\b(?:const|static)\s+(?:mut\s+)?|^\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:&\s*(?:mut\s+)?)?f(?:32|64)\b/gm;
+const KEYWORDS = /^(?:return|in|if|else|match|while|for|let|break|loop|move|mut|unsafe|ref|as|yield|await)$/;
+// Integer constants of the float types, which print as plain integers.
+const INT_CONSTS = /\bf(?:32|64)\s*::\s*(?:MANTISSA_DIGITS|DIGITS|RADIX|MAX_EXP|MIN_EXP|MAX_10_EXP|MIN_10_EXP)\s*$/;
 
-/** Declarations of each name in `code`, as `{at, float}` in source order. */
-function declarations(code) {
-  const byName = new Map();
-  for (const m of code.matchAll(DECL)) {
-    const list = byName.get(m[1]) ?? [];
-    list.push({ at: m.index, float: m[2].startsWith('f') && /^f(?:32|64)$/.test(m[2]) });
-    byName.set(m[1], list);
-  }
-  return byName;
-}
-
-/** True when the nearest declaration of `name` above `at` is a float (else the first one below it). */
-function nameIsFloat(decls, name, at) {
-  const list = decls.get(name);
-  if (!list) return false;
-  let hit = list[0];
-  for (const d of list) if (d.at < at) hit = d;
-  return hit.float;
+/** True when `s` ends with a float literal: a dot, an exponent or an f32/f64 suffix after the digits. */
+function endsWithFloatLiteral(s) {
+  const m = /(?<![\w.])(\d[\d_]*)(\.[\d_]*)?([eE][+-]?_*\d[\d_]*)?(f32|f64)?$/.exec(s);
+  return Boolean(m && (m[2] || m[3] || m[4]));
 }
 
 /** Index of the `(` that matches the `)` at `close`, or -1. */
@@ -83,25 +69,23 @@ function openOf(code, close) {
   return -1;
 }
 
-/** Whether the expression text `expr`, which ends right before a `.to_string()` at `at`, is visibly a float. */
-function exprIsFloat(code, decls, expr, at) {
-  const e = expr.trimEnd();
+/** Whether the expression that ends at the end of `s` (the code before a `.to_string()`) is visibly a float. */
+function endsWithFloat(s, floats) {
+  const e = s.trimEnd();
   if (e.endsWith(')')) {
-    const open = openOf(code, at - (expr.length - e.length) - 1);
+    const open = openOf(e, e.length - 1);
     if (open < 0) return false;
-    const inner = code.slice(open + 1, at - (expr.length - e.length) - 1);
-    const callee = /([A-Za-z_][A-Za-z0-9_:]*)\s*$/.exec(code.slice(Math.max(0, open - 80), open));
-    if (callee) return /^f(?:32|64)::/.test(callee[1]);
+    const inner = e.slice(open + 1, -1);
+    const callee = /([A-Za-z_][A-Za-z0-9_:]*)\s*$/.exec(e.slice(0, open))?.[1];
+    if (callee && !KEYWORDS.test(callee)) return /\bf(?:32|64)\s*::/.test(callee);
     if (/\bas\s+f(?:32|64)\s*$/.test(inner.trimEnd())) return true;
-    const stripped = inner.trim().replace(/^[-&*\s]+/, '');
-    return exprIsFloat(code, decls, stripped, open + 1 + inner.indexOf(stripped) + stripped.length);
+    return endsWithFloat(inner, floats);
   }
-  if (/(?<![\w.])\d[\d_]*(?:\.\d[\d_]*)?[eE][+-]\d[\d_]*(?:f32|f64)?$/.test(e)) return true;
+  if (endsWithFloatLiteral(e)) return true;
   const token = /[A-Za-z0-9_.:]+$/.exec(e)?.[0] ?? '';
-  if (FLOAT_LITERAL.test(token)) return true;
-  if (/^f(?:32|64)::/.test(token)) return true;
+  if (/\bf(?:32|64)\s*::/.test(token)) return !INT_CONSTS.test(token);
   const last = token.split(/[.:]+/).filter(Boolean).pop() ?? '';
-  return nameIsFloat(decls, last, at);
+  return floats.has(last);
 }
 
 /** Counts each rule in one Rust source text. */
@@ -111,21 +95,20 @@ export function countText(src) {
   counts['str-trim'] = (code.match(/\.\s*trim\s*\(\s*\)|\bstr\s*::\s*trim\b(?!_)/g) ?? []).length;
   counts['to-lowercase'] = (code.match(/\.\s*to_lowercase\s*\(\s*\)|\bstr\s*::\s*to_lowercase\b/g) ?? []).length;
   counts['is-whitespace'] = (code.match(/\bis_whitespace\b/g) ?? []).length;
-  const decls = declarations(code);
+  const floats = new Set([...code.matchAll(FLOAT_DECL)].map((m) => m[1]));
   let n = 0;
-  for (const m of code.matchAll(/\.\s*to_string\s*\(\s*\)/g)) {
-    if (exprIsFloat(code, decls, code.slice(Math.max(0, m.index - 200), m.index), m.index)) n++;
-  }
+  for (const m of code.matchAll(/\.\s*to_string\s*\(\s*\)/g)) if (endsWithFloat(code.slice(0, m.index), floats)) n++;
   n += (code.match(/\bf(?:32|64)\s*::\s*to_string\b/g) ?? []).length;
   counts['float-to-string'] = n;
   return counts;
 }
 
 function walk(dir, out = []) {
-  // Dirent kinds do not follow symbolic links, so a link to a directory or a file is skipped: only real
-  // files under the store's src are counted and a directory cycle cannot loop.
+  // Dirent kinds do not follow symbolic links. A link is an error, not a skip: rustc would still compile a
+  // linked module, so leaving it uncounted would let its text calls pass.
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     const p = join(dir, entry.name);
+    if (entry.isSymbolicLink()) throw new Error(`${p} is a symbolic link; the ratchet cannot count a linked module. Move the source under src.`);
     if (entry.isDirectory()) walk(p, out);
     else if (entry.isFile() && entry.name.endsWith('.rs')) out.push(p);
   }
@@ -219,11 +202,13 @@ export function selfTest() {
     ['trim_matches and ascii lowercase do not count', 'fn f(s: &str) -> String { s.trim_matches(\' \').to_ascii_lowercase() }', {}],
     ['is_whitespace path and call', 'fn f(c: char) -> bool { c.is_whitespace() || s.split(char::is_whitespace).count() > 0 }', { 'is-whitespace': 2 }],
     ['float literal, cast, path and typed names', 'fn f(score: f64, n: u32) -> Vec<String> { let r: f32 = 1.0; vec![1.5.to_string(), (n as f64).to_string(), f64::to_string(&score), score.to_string(), r.to_string(), n.to_string()] }', { 'float-to-string': 5 }],
-    ['float constants and calls through an f32:: or f64:: path', 'fn f() -> Vec<String> { vec![f64::INFINITY.to_string(), f64::from(1).to_string(), f32::from_bits(1)\n.to_string(), (f64::MAX).to_string()] }', { 'float-to-string': 4 }],
+    ['float constants and calls through an f32:: or f64:: path', 'fn f() -> Vec<String> { vec![f64::INFINITY.to_string(), f64::from(1).to_string(), f32::from_bits(1)\n.to_string(), (f64::MAX).to_string(), std::primitive::f64::from(1).to_string(), f64::MANTISSA_DIGITS.to_string()] }', { 'float-to-string': 5 }],
     ['grouped float literals and names', 'fn f(x: f64, n: u8) -> Vec<String> { vec![(-0.0_f64).to_string(), (x).to_string(), (&x).to_string(), (n).to_string(), (n as u64).to_string()] }', { 'float-to-string': 3 }],
-    ['exponent and suffixed literals', 'fn f() -> Vec<String> { vec![1e21f64.to_string(), 1.5e-3.to_string(), 2f32.to_string(), 1_f64.to_string(), 7.to_string(), 0x1e5.to_string()] }', { 'float-to-string': 4 }],
+    ['a return before a grouped float', 'fn f(x: f64, n: u32) -> String { if n > 1 { return (n as f64).to_string(); } return (x).to_string(); }', { 'float-to-string': 2 }],
+    ['exponent and suffixed literals', 'fn f() -> Vec<String> { vec![1e21f64.to_string(), 1.5e-3.to_string(), 2f32.to_string(), 1_f64.to_string(), (1.).to_string(), 1e+_2.to_string(), 7.to_string(), 0x1e5.to_string()] }', { 'float-to-string': 6 }],
     ['const, static and field declarations', 'const LIMIT: f64 = 0.5;\nstatic mut LAST: f32 = 0.0;\nstruct S { pub ratio: f32, pub(crate) id: u64 }\nfn f(s: &S) -> Vec<String> { vec![LIMIT.to_string(), LAST.to_string(), s.ratio.to_string(), s.id.to_string()] }', { 'float-to-string': 3 }],
-    ['the nearest declaration decides a reused name', 'fn a(value: f32) -> String { value.to_string() }\nfn b(value: u64) -> String { value.to_string() }', { 'float-to-string': 1 }],
+    ['a float name declared anywhere counts, even beside a same-named integer', 'fn a(value: f64) -> String { { let value: u64 = 0; let _ = value; } value.to_string() }\nstruct S { value: f32 }\nfn b(value: u64, s: &S) -> String { s.value.to_string() }', { 'float-to-string': 2 }],
+    ['a long comment between a typed name and its call does not hide it', 'fn f(x: f64) -> String { x /* ' + 'c'.repeat(300) + ' */ .to_string() }', { 'float-to-string': 1 }],
   ];
   let failed = 0;
   for (const [name, src, want] of cases) {
@@ -240,28 +225,38 @@ export function selfTest() {
     && under.length === 1 && under[0].key === 'c.rs\tto-lowercase';
   if (!compareOk) failed++;
   process.stdout.write(`${compareOk ? 'ok  ' : 'FAIL'}  growth and unlisted files fail, a lower count is a note\n`);
-  // A symbolic link under the store's src is not followed: not to a directory outside it, not in a cycle.
+  // A symbolic link under the store's src is an error, not a skip: a linked module is still compiled.
   const tmp = mkdtempSync(join(tmpdir(), 'text-rule-ratchet-'));
   let linkOk = false;
+  let skipped = false;
   try {
     const src = join(tmp, SRC_REL);
-    const outside = join(tmp, 'outside');
     mkdirSync(src, { recursive: true });
-    mkdirSync(outside);
     writeFileSync(join(src, 'real.rs'), 'fn f(s: &str) -> &str { s.trim() }\n');
-    writeFileSync(join(outside, 'other.rs'), 'fn g(s: &str) -> &str { s.trim() }\n');
-    symlinkSync(outside, join(src, 'linked'));
-    symlinkSync(src, join(src, 'cycle'));
-    symlinkSync(join(outside, 'other.rs'), join(src, 'alias.rs'));
-    const got = [...measure(tmp)];
-    linkOk = got.length === 1 && got[0][0] === `${SRC_REL}/real.rs\tstr-trim` && got[0][1] === 1;
+    writeFileSync(join(tmp, 'shared.rs'), 'fn g(s: &str) -> &str { s.trim() }\n');
+    const clean = [...measure(tmp)];
+    try {
+      symlinkSync(join(tmp, 'shared.rs'), join(src, 'linked.rs'));
+    } catch (e) {
+      if (e.code !== 'EPERM' && e.code !== 'EACCES') throw e;
+      skipped = true; // this platform cannot create links, so there is nothing to follow
+    }
+    let refused = skipped;
+    if (!skipped) {
+      try {
+        measure(tmp);
+      } catch (e) {
+        refused = /symbolic link/.test(e.message);
+      }
+    }
+    linkOk = clean.length === 1 && refused;
   } catch {
-    linkOk = false; // a platform that cannot create the links fails loudly rather than skipping
+    linkOk = false;
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
   if (!linkOk) failed++;
-  process.stdout.write(`${linkOk ? 'ok  ' : 'FAIL'}  symbolic links under src are not followed\n`);
+  process.stdout.write(`${linkOk ? 'ok  ' : 'FAIL'}  a symbolic link under src is refused${skipped ? ' (skipped: this platform cannot create links)' : ''}\n`);
   return failed ? 1 : 0;
 }
 
