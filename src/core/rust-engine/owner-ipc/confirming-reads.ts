@@ -324,6 +324,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'getJob', 'hasOverdueWatchdogSuspect',
   // The `jobs list` and `jobs get` reads (engine-sql/jobs-queue.ts listJobs, readJobInsight, readJobSpendTree): SELECTs only.
   'listJobs', 'readJobInsight', 'readJobSpendTree',
+  // The `jobs stats` reads (engine-sql/jobs-queue.ts readJobStats, readQueueFamilyStats): SELECTs only.
+  'readJobStats', 'readQueueFamilyStats',
   'readOldestWaitingAge', 'readQueueDivergence', 'readWedgeSignals',
   // The core-edit notice read (engine-sql/trust-tier-reads.ts): a SELECT only, closed to remote callers like the other trust-tier reads.
   'listPendingCoreEditNotices',

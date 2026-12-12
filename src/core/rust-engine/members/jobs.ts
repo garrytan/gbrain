@@ -15,6 +15,8 @@ export const JOBS_MEMBERS = {
   listJobs: 'minion_queue',
   readJobInsight: 'minion_queue',
   readJobSpendTree: 'minion_queue',
+  readJobStats: 'minion_queue',
+  readQueueFamilyStats: 'minion_queue',
   getJob: 'minion_queue',
   claimNextJob: 'minion_queue',
   renewJobLease: 'minion_queue',

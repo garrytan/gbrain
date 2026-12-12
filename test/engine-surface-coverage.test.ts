@@ -149,6 +149,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'listJobs',
   'readJobInsight',
   'readJobSpendTree',
+  'readJobStats',
+  'readQueueFamilyStats',
   // Trust-tier reads (engine-sql/trust-tier-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)
   'listVersionTrustTiers', 'listVersionReasonWriters',   // Withdrawal discovery (engine-sql/withdrawal-discovery.ts)
   'readWithdrawalDiscovery',

@@ -19,7 +19,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/foundation.ts", "3b8c72ac04e39c36671c91760c580fbd13f41449a0227b244b2e6968c4fb8d41"],
 
-  ["members/jobs.ts", "c59e68a8b43768290b9cb8f651e460af7b533cc8d3b40c763abf611858820365"],
+  ["members/jobs.ts", "0bc669a84273e0113cfc7b291865dd6b66dc6d3cc8e49767b57562a70299f75f"],
 
   ["members/ledgers.ts", "ae60f70c0ea81fafcbea6e784e4734b32dd4b77e70c7cd1c247b1df5e4f22e63"],
 
@@ -211,7 +211,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs-health.ts", "cef996824591ff1640b320957632ccba8d3a0ad6d2c0b5fa861359cf3696374a"],
 
-  ["store-members/jobs-queue.ts", "77ae031c6f38742ee93bcf99571e4211983951e3ece2be1ec1abfae69e2e0c7b"],
+  ["store-members/jobs-queue.ts", "8cdd08fd95ca577ce43d4dfb2ea369f5881b64ad01f1a370012574bc1c296592"],
 
   ["store-members/jobs.ts", "e5c4684c79bcf39ecb755ef0ec3e92898be6f80a6b30cab8a5eb932913426cf9"],
 

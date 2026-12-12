@@ -899,108 +899,49 @@ export class MinionQueue {
       minutes_since_completion: number | null;
     };
   }> {
-    requireLegacyPart5Sql(this.engine, 'readJobStats');
     const since = opts?.since ?? new Date(Date.now() - 86400000);
     const wedgeQueue = opts?.queue ?? 'default';
-
-    // Status counts
-    const statusRows = await this.engine.executeRaw<{ status: string; count: string }>(
-      `SELECT status, count(*)::text as count FROM minion_jobs GROUP BY status`
-    );
+    // One typed read (engine-sql/jobs-queue.ts readJobStats): status counts, per-name intake (`total` counts rows
+    // CREATED in the window) and outflow (rows that reached a terminal status IN the window, keyed on finished_at,
+    // split by status because cancellations are outflow but not useful work), point-in-time waiting depth, stalled
+    // leases, and the queue-scoped wedge signature (issue #1801). Every list arrives by name (or status) bytewise.
+    const read = await this.engine.readJobStats(since, wedgeQueue);
     const by_status: Record<string, number> = {};
-    for (const r of statusRows) by_status[r.status] = parseInt(r.count, 10);
-
-    // Type breakdown (within time window)
-    const typeRows = await this.engine.executeRaw<Record<string, unknown>>(
-      `SELECT name,
-        count(*)::text as total,
-        count(*) FILTER (WHERE status = 'completed')::text as completed,
-        count(*) FILTER (WHERE status = 'failed')::text as failed,
-        count(*) FILTER (WHERE status = 'dead')::text as dead,
-        avg(EXTRACT(EPOCH FROM (finished_at - started_at)) * 1000) FILTER (WHERE finished_at IS NOT NULL AND started_at IS NOT NULL) as avg_duration_ms
-       FROM minion_jobs WHERE created_at >= $1
-       GROUP BY name ORDER BY total DESC`,
-      [since.toISOString()]
-    );
-    // True per-type outflow: rows that reached a terminal status IN the
-    // window, keyed on finished_at (a row created last week and finished
-    // today drained today). Split by status — cancellations (incl. the
-    // waiting-TTL sweep) are outflow but not useful work.
-    const drainRows = await this.engine.executeRaw<Record<string, unknown>>(
-      `SELECT name,
-        count(*) FILTER (WHERE status = 'completed')::text AS d_completed,
-        count(*) FILTER (WHERE status = 'failed')::text AS d_failed,
-        count(*) FILTER (WHERE status = 'dead')::text AS d_dead,
-        count(*) FILTER (WHERE status = 'cancelled')::text AS d_cancelled
-       FROM minion_jobs
-       WHERE finished_at IS NOT NULL AND finished_at >= $1
-         AND status IN ('completed','failed','dead','cancelled')
-       GROUP BY name`,
-      [since.toISOString()]
-    );
-    const drainByName = new Map(drainRows.map(r => [r.name as string, r]));
-
-    // Point-in-time per-type waiting depth + oldest wait age.
-    const depthRows = await this.engine.executeRaw<Record<string, unknown>>(
-      `SELECT name,
-        count(*)::text AS waiting_now,
-        EXTRACT(EPOCH FROM (now() - min(created_at)))::text AS oldest_waiting_seconds
-       FROM minion_jobs WHERE status = 'waiting'
-       GROUP BY name`,
-      []
-    );
-    const depthByName = new Map(depthRows.map(r => [r.name as string, r]));
+    for (const r of read.by_status) by_status[r.status] = r.count;
 
     // Union of names so a type with waiting rows but zero window intake (or
     // vice versa) still gets a row — divergence alerting needs both sides.
     const typeNames = new Set<string>([
-      ...typeRows.map(r => r.name as string),
-      ...drainRows.map(r => r.name as string),
-      ...depthRows.map(r => r.name as string),
+      ...read.types.map(r => r.name),
+      ...read.drained.map(r => r.name),
+      ...read.depth.map(r => r.name),
     ]);
-    const typeByName = new Map(typeRows.map(r => [r.name as string, r]));
+    const typeByName = new Map(read.types.map(r => [r.name, r]));
+    const drainByName = new Map(read.drained.map(r => [r.name, r]));
+    const depthByName = new Map(read.depth.map(r => [r.name, r]));
     const by_type = [...typeNames].map(name => {
       const r = typeByName.get(name);
       const d = drainByName.get(name);
       const w = depthByName.get(name);
-      const oldest = w?.oldest_waiting_seconds != null ? Number(w.oldest_waiting_seconds) : null;
+      const oldest = w ? w.oldest_waiting_seconds : null;
       return {
         name,
-        total: r ? parseInt(r.total as string, 10) : 0,
-        completed: r ? parseInt(r.completed as string, 10) : 0,
-        failed: r ? parseInt(r.failed as string, 10) : 0,
-        dead: r ? parseInt(r.dead as string, 10) : 0,
-        avg_duration_ms: r?.avg_duration_ms != null ? Math.round(r.avg_duration_ms as number) : null,
-        drained_completed: d ? parseInt(d.d_completed as string, 10) : 0,
-        drained_failed: d ? parseInt(d.d_failed as string, 10) : 0,
-        drained_dead: d ? parseInt(d.d_dead as string, 10) : 0,
-        drained_cancelled: d ? parseInt(d.d_cancelled as string, 10) : 0,
-        waiting_now: w ? parseInt(w.waiting_now as string, 10) : 0,
+        total: r?.total ?? 0,
+        completed: r?.completed ?? 0,
+        failed: r?.failed ?? 0,
+        dead: r?.dead ?? 0,
+        avg_duration_ms: r?.avg_duration_ms != null ? Math.round(r.avg_duration_ms) : null,
+        drained_completed: d?.completed ?? 0,
+        drained_failed: d?.failed ?? 0,
+        drained_dead: d?.dead ?? 0,
+        drained_cancelled: d?.cancelled ?? 0,
+        waiting_now: w?.waiting_now ?? 0,
         oldest_waiting_minutes: oldest != null && Number.isFinite(oldest) ? Math.round(oldest / 60) : null,
       };
     }).sort((a, b) => b.total - a.total);
 
-    // Queue health: stalled = active with expired lock
-    const stalledRows = await this.engine.executeRaw<{ count: string }>(
-      `SELECT count(*)::text as count FROM minion_jobs WHERE status = 'active' AND lock_until < now()`
-    );
-    const stalled = parseInt(stalledRows[0]?.count ?? '0', 10);
-
-    // issue #1801 — queue-scoped wedge signature (one query, one queue).
-    const wedgeRows = await this.engine.executeRaw<{
-      active_healthy: string;
-      waiting: string;
-      last_completed: string | null;
-    }>(
-      `SELECT
-         count(*) FILTER (WHERE status = 'active' AND lock_until > now())::text AS active_healthy,
-         count(*) FILTER (WHERE status = 'waiting')::text AS waiting,
-         max(updated_at) FILTER (WHERE status = 'completed')::text AS last_completed
-       FROM minion_jobs
-       WHERE queue = $1`,
-      [wedgeQueue],
-    );
-    const wr = wedgeRows[0] ?? { active_healthy: '0', waiting: '0', last_completed: null };
+    const stalled = read.stalled;
+    const wr = read.wedge;
     const wedgeLastCompleted = wr.last_completed ? new Date(wr.last_completed) : null;
 
     return {
@@ -1014,8 +955,8 @@ export class MinionQueue {
       by_queue: await (await import('./queue-families.ts')).queueFamilyStats(this.engine, since),
       wedge: {
         queue: wedgeQueue,
-        active_healthy: parseInt(wr.active_healthy ?? '0', 10),
-        waiting: parseInt(wr.waiting ?? '0', 10),
+        active_healthy: wr.active_healthy,
+        waiting: wr.waiting,
         last_completed_at: wr.last_completed,
         minutes_since_completion: wedgeLastCompleted
           ? Math.round((Date.now() - wedgeLastCompleted.getTime()) / 60_000)

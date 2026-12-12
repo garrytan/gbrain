@@ -613,6 +613,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     listJobs(filter?: jobsQueue.ListJobsFilter) { return jobsQueue.listJobs(this, filter); }
     readJobInsight(spec: jobsQueue.JobInsightSpec) { return jobsQueue.readJobInsight(this, spec); }
     readJobSpendTree(spec: jobsQueue.JobSpendTreeSpec) { return jobsQueue.readJobSpendTree(this, spec); }
+    readJobStats(since: Date, queue: string) { return jobsQueue.readJobStats(this, since, queue); }
+    readQueueFamilyStats(since: Date) { return jobsQueue.readQueueFamilyStats(this, since); }
     getJob(id: number) { return jobsAdmission.getJob(this, id); }
     claimNextJob(spec: jobsAdmission.ClaimJobSpec) { return jobsAdmission.claimNextJob(this, spec); }
     renewJobLease(id: number, lockToken: string, lockDurationMs: number, opts?: { signal?: AbortSignal }) { return jobsAdmission.renewJobLease(this, id, lockToken, lockDurationMs, opts); }

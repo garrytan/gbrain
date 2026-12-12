@@ -1,6 +1,6 @@
 import type {OauthClientInsert,OauthClientPatch,OauthClientPatchGuard,OauthClientPatched} from '../engine-sql/oauth-clients.ts';
 import type { AdmitJobPolicy, AdmitJobResult, AdmitJobSpec, ClaimJobSpec, JobRow } from '../engine-sql/jobs.ts';
-import type { CancelJobsSpec, JobInsightRows, JobInsightSpec, JobSpendTreeSpec, ListJobsFilter, SpendTreeRow } from '../engine-sql/jobs-queue.ts';
+import type { CancelJobsSpec, JobInsightRows, JobInsightSpec, JobSpendTreeSpec, JobStatsRead, ListJobsFilter, QueueFamilyRow, SpendTreeRow } from '../engine-sql/jobs-queue.ts';
 import type * as JobsWake from '../engine-sql/jobs-wake.ts';
 
 import type { OauthClientRow } from '../engine-sql/oauth-clients.ts';
@@ -35,6 +35,10 @@ export interface JobsMembers {
   readJobInsight(spec: JobInsightSpec): Promise<JobInsightRows>;
   /** The settled and unsettled spend reservations of each described job and its (owned) descendants. */
   readJobSpendTree(spec: JobSpendTreeSpec): Promise<SpendTreeRow[]>;
+  /** The counts behind `jobs stats`: by status, per-name intake and outflow since `since`, waiting depth, stalled leases and the wedge of `queue`. */
+  readJobStats(since: Date, queue: string): Promise<JobStatsRead>;
+  /** The `jobs stats` per-queue lines: private `dream-inline-*` queues fold into one family; families bytewise. */
+  readQueueFamilyStats(since: Date): Promise<QueueFamilyRow[]>;
   // The worker's job lifecycle (engine-sql/jobs.ts). Rows come back raw; the queue maps them with `rowToMinionJob`.
   /** One job by id, or null. */
   getJob(id: number): Promise<JobRow | null>;

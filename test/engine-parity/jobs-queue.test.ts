@@ -31,7 +31,7 @@ const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
 const MEMBERS = [
   'listUnreviewedJobs', 'promoteDelayedJobs', 'hasOverdueWatchdogSuspect', 'deleteTerminalJob', 'getJob', 'claimNextJob', 'renewJobLease',
-  'completeJob', 'failJob', 'cancelJobs', 'pauseJob', 'resumeJob', 'listJobs', 'readJobInsight', 'readJobSpendTree',
+  'completeJob', 'failJob', 'cancelJobs', 'pauseJob', 'resumeJob', 'listJobs', 'readJobInsight', 'readJobSpendTree', 'readJobStats', 'readQueueFamilyStats',
 ] as const;
 
 /** The engine, with each member call recorded as reached on success and a typed refusal turned into a failure (transactions included). */
@@ -534,5 +534,62 @@ describe('engine parity: minion queue members', () => {
         fenced: await engine.readJobSpendTree({ jobIds: [root], owner: ownerA }),
         none: await engine.readJobSpendTree({ jobIds: [], owner: null }),
       };
+    });
+
+  /** A queue with every state `jobs stats` counts: waiting, live and expired leases, completed, failed, cancelled, private queues. */
+  async function statsFixture(engine: BrainEngine) {
+    await add(engine, 'work');
+    await add(engine, 'work');
+    await add(engine, 'work', { queue: 'other' });
+    await add(engine, 'work', { queue: 'Zeta' });
+    await add(engine, 'sync', { queue: 'dream-inline-1-aaaa' });
+    await add(engine, 'sync', { queue: 'dream-inline-2-bbbb' });
+    const live = await add(engine, 'busy');
+    expect(Number((await engine.claimNextJob(claimSpec('w1:a', { names: ['busy'] })))?.id)).toBe(live);
+    const expired = await add(engine, 'slow');
+    expect(Number((await engine.claimNextJob(claimSpec('w2:a', { names: ['slow'], lockDurationMs: 1 })))?.id)).toBe(expired);
+    const done = await add(engine, 'done');
+    await engine.claimNextJob(claimSpec('w3:a', { names: ['done'] }));
+    await Bun.sleep(5);
+    expect((await engine.completeJob(done, 'w3:a'))?.status).toBe('completed');
+    const flaky = await add(engine, 'flaky');
+    await engine.claimNextJob(claimSpec('w4:a', { names: ['flaky'] }));
+    expect((await engine.failJob(flaky, 'w4:a', 'boom', 'failed'))?.status).toBe('failed');
+    const dropped = await add(engine, 'drop');
+    await engine.cancelJobs([dropped]);
+    await Bun.sleep(5);
+  }
+
+  parityTest('readJobStats counts jobs by status, name intake, name outflow, waiting depth, stalled leases and one queue wedge',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'failJob', 'cancelJobs', 'readJobStats'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      await statsFixture(engine);
+      // The oldest-wait age and the completion stamp are clock readings: kept as their kind, not their value.
+      const view = (read: Awaited<ReturnType<BrainEngine['readJobStats']>>) => ({
+        ...read,
+        depth: read.depth.map(d => ({ ...d, oldest_waiting_seconds: typeof d.oldest_waiting_seconds === 'number' && d.oldest_waiting_seconds >= 0 })),
+        types: read.types.map(t => ({ ...t, avg_duration_ms: t.avg_duration_ms === null ? null : typeof t.avg_duration_ms === 'number' && t.avg_duration_ms > 0 })),
+        wedge: { ...read.wedge, last_completed: read.wedge.last_completed === null ? null : /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?\+00$/.test(read.wedge.last_completed) },
+      });
+      const all = view(await engine.readJobStats(new Date(0), 'default'));
+      expect(all.by_status).toEqual([
+        { status: 'active', count: 2 }, { status: 'cancelled', count: 1 }, { status: 'completed', count: 1 }, { status: 'failed', count: 1 }, { status: 'waiting', count: 6 },
+      ]);
+      expect(all.stalled).toBe(1);
+      expect(all.wedge).toEqual({ active_healthy: 1, waiting: 2, last_completed: true });
+      return {
+        all,
+        future: view(await engine.readJobStats(new Date(Date.now() + 86_400_000), 'other')),
+        privateQueue: view(await engine.readJobStats(new Date(0), 'dream-inline-1-aaaa')).wedge,
+      };
+    });
+
+  parityTest('readQueueFamilyStats folds the private queues into one family, bytewise by family, with the window intake',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob', 'failJob', 'cancelJobs', 'readQueueFamilyStats'] }, async (raw, backend) => {
+      const engine = strict(raw, backend);
+      await statsFixture(engine);
+      const all = await engine.readQueueFamilyStats(new Date(0));
+      expect(all.map(r => r.queue)).toEqual(['Zeta', 'default', 'dream-inline', 'other']);
+      return { all, future: await engine.readQueueFamilyStats(new Date(Date.now() + 86_400_000)) };
     });
 });

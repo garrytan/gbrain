@@ -354,3 +354,101 @@ export async function readJobSpendTree(tx: Raw, spec: JobSpendTreeSpec): Promise
     priced: num(r.priced), unsettled: num(r.unsettled),
   }));
 }
+
+// ---------------------------------------------------------------- `jobs stats`
+
+/** The raw counts behind `MinionQueue.getStats` (the queue merges, sorts and rounds them). Every list is by name (or status) bytewise. */
+export interface JobStatsRead {
+  by_status: Array<{ status: string; count: number }>;
+  /** Jobs created since `since`, per name; `avg_duration_ms` over the finished ones. */
+  types: Array<{ name: string; total: number; completed: number; failed: number; dead: number; avg_duration_ms: number | null }>;
+  /** Jobs finished since `since`, per name and terminal status. */
+  drained: Array<{ name: string; completed: number; failed: number; dead: number; cancelled: number }>;
+  /** Jobs waiting now, per name, and the age of the oldest in seconds. */
+  depth: Array<{ name: string; waiting_now: number; oldest_waiting_seconds: number }>;
+  /** Active jobs whose lease expired. */
+  stalled: number;
+  /** One queue's live-lease active rows, waiting rows and latest completion (Postgres timestamptz text). */
+  wedge: { active_healthy: number; waiting: number; last_completed: string | null };
+}
+
+/** The job statistics of the whole table, with the wedge signature of `queue`. */
+export async function readJobStats(tx: Raw, since: Date, queue: string): Promise<JobStatsRead> {
+  const sinceIso = since.toISOString();
+  const statusRows = await tx.executeRaw<{ status: string; count: string }>(
+    `SELECT status, count(*)::text as count FROM minion_jobs GROUP BY status ORDER BY status COLLATE "C"`);
+  const typeRows = await tx.executeRaw<Record<string, unknown>>(
+    `SELECT name,
+        count(*)::text as total,
+        count(*) FILTER (WHERE status = 'completed')::text as completed,
+        count(*) FILTER (WHERE status = 'failed')::text as failed,
+        count(*) FILTER (WHERE status = 'dead')::text as dead,
+        avg(EXTRACT(EPOCH FROM (finished_at - started_at)) * 1000) FILTER (WHERE finished_at IS NOT NULL AND started_at IS NOT NULL) as avg_duration_ms
+       FROM minion_jobs WHERE created_at >= $1
+       GROUP BY name ORDER BY name COLLATE "C"`,
+    [sinceIso]);
+  const drainRows = await tx.executeRaw<Record<string, unknown>>(
+    `SELECT name,
+        count(*) FILTER (WHERE status = 'completed')::text AS d_completed,
+        count(*) FILTER (WHERE status = 'failed')::text AS d_failed,
+        count(*) FILTER (WHERE status = 'dead')::text AS d_dead,
+        count(*) FILTER (WHERE status = 'cancelled')::text AS d_cancelled
+       FROM minion_jobs
+       WHERE finished_at IS NOT NULL AND finished_at >= $1
+         AND status IN ('completed','failed','dead','cancelled')
+       GROUP BY name ORDER BY name COLLATE "C"`,
+    [sinceIso]);
+  const depthRows = await tx.executeRaw<Record<string, unknown>>(
+    `SELECT name,
+        count(*)::text AS waiting_now,
+        EXTRACT(EPOCH FROM (now() - min(created_at)))::text AS oldest_waiting_seconds
+       FROM minion_jobs WHERE status = 'waiting'
+       GROUP BY name ORDER BY name COLLATE "C"`);
+  const stalledRows = await tx.executeRaw<{ count: string }>(
+    `SELECT count(*)::text as count FROM minion_jobs WHERE status = 'active' AND lock_until < now()`);
+  const [wedge] = await tx.executeRaw<{ active_healthy: string; waiting: string; last_completed: string | null }>(
+    `SELECT
+         count(*) FILTER (WHERE status = 'active' AND lock_until > now())::text AS active_healthy,
+         count(*) FILTER (WHERE status = 'waiting')::text AS waiting,
+         max(updated_at) FILTER (WHERE status = 'completed')::text AS last_completed
+       FROM minion_jobs
+       WHERE queue = $1`,
+    [queue]);
+  return {
+    by_status: statusRows.map(r => ({ status: r.status, count: num(r.count) })),
+    types: typeRows.map(r => ({
+      name: String(r.name), total: num(r.total), completed: num(r.completed), failed: num(r.failed), dead: num(r.dead),
+      avg_duration_ms: r.avg_duration_ms == null ? null : Number(r.avg_duration_ms),
+    })),
+    drained: drainRows.map(r => ({
+      name: String(r.name), completed: num(r.d_completed), failed: num(r.d_failed), dead: num(r.d_dead), cancelled: num(r.d_cancelled),
+    })),
+    depth: depthRows.map(r => ({ name: String(r.name), waiting_now: num(r.waiting_now), oldest_waiting_seconds: Number(r.oldest_waiting_seconds) })),
+    stalled: num(stalledRows[0]?.count),
+    wedge: { active_healthy: num(wedge?.active_healthy), waiting: num(wedge?.waiting), last_completed: wedge?.last_completed ?? null },
+  };
+}
+
+/** One `by_queue` line: a named queue, or every private `dream-inline-*` queue folded into `dream-inline`. */
+export interface QueueFamilyRow { queue: string; queues: number; waiting_now: number; active_now: number; total: number; completed: number; failed: number; dead: number }
+
+/**
+ * Per queue family: live waiting and active counts now, and the intake since `since` by terminal status. Private
+ * queues fold into one family; families sort bytewise.
+ */
+export async function readQueueFamilyStats(tx: Raw, since: Date): Promise<QueueFamilyRow[]> {
+  const rows = await tx.executeRaw<Record<string, string>>(
+    `SELECT CASE WHEN queue LIKE 'dream-inline-%' THEN 'dream-inline' ELSE queue END AS queue,
+       count(DISTINCT queue)::text AS queues,
+       count(*) FILTER (WHERE status = 'waiting')::text AS waiting_now,
+       count(*) FILTER (WHERE status = 'active')::text AS active_now,
+       count(*) FILTER (WHERE created_at >= $1)::text AS total,
+       count(*) FILTER (WHERE created_at >= $1 AND status = 'completed')::text AS completed,
+       count(*) FILTER (WHERE created_at >= $1 AND status = 'failed')::text AS failed,
+       count(*) FILTER (WHERE created_at >= $1 AND status = 'dead')::text AS dead
+     FROM minion_jobs WHERE created_at >= $1 OR status IN ('waiting', 'active')
+     GROUP BY 1 ORDER BY (CASE WHEN queue LIKE 'dream-inline-%' THEN 'dream-inline' ELSE queue END) COLLATE "C"`,
+    [since.toISOString()]);
+  return rows.map(r => ({ queue: r.queue!, queues: Number(r.queues), waiting_now: Number(r.waiting_now), active_now: Number(r.active_now),
+    total: Number(r.total), completed: Number(r.completed), failed: Number(r.failed), dead: Number(r.dead) }));
+}

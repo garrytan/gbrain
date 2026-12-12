@@ -5,7 +5,8 @@
  * ISO strings and come back as `Date`s, as PGLite returns them.
  */
 import type { ClaimJobSpec, JobRow } from '../../engine-sql/jobs.ts';
-import type { CancelJobsSpec, JobInsightRows, JobInsightSpec, JobSpendTreeSpec, ListJobsFilter, SpendTreeRow } from '../../engine-sql/jobs-queue.ts';
+import type { CancelJobsSpec, JobInsightRows, JobInsightSpec, JobSpendTreeSpec, JobStatsRead, ListJobsFilter, QueueFamilyRow, SpendTreeRow } from '../../engine-sql/jobs-queue.ts';
+import { DREAM_INLINE_PRIVATE_QUEUE_PREFIX } from '../../minions/queue-families.ts';
 import { WATCHDOG_SUSPECT_MARK } from '../../minions/watchdog-attribution.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { minionJobRow, withDates } from '../store-codec.ts';
@@ -83,3 +84,11 @@ export const readJobInsight: StoreMember<[spec: JobInsightSpec], JobInsightRows>
 
 export const readJobSpendTree: StoreMember<[spec: JobSpendTreeSpec], SpendTreeRow[]> = (brain, spec) =>
   call('readJobSpendTree', () => brain.readJobSpendTree(spec));
+
+/** `readJobStats`: the store's job statistics, by status and name bytewise; `oldest_waiting_seconds` against the store clock. */
+export const readJobStats: StoreMember<[since: Date, queue: string], JobStatsRead> = (brain, since, queue) =>
+  call('readJobStats', () => brain.readJobStats(since.toISOString(), queue));
+
+/** `readQueueFamilyStats`: the private `dream-inline-*` queues fold into one family; families bytewise. */
+export const readQueueFamilyStats: StoreMember<[since: Date], QueueFamilyRow[]> = (brain, since) =>
+  call('readQueueFamilyStats', () => brain.readQueueFamilyStats(since.toISOString(), DREAM_INLINE_PRIVATE_QUEUE_PREFIX));
