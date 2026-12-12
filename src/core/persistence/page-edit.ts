@@ -48,6 +48,7 @@ import {
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { WriteRequest } from './model.ts';
 import type { PreparedMutation } from './coordinator.ts';
+import { replyReadsAsMember } from './page-reply-policy.ts';
 
 export const EDIT_PAGE_MAX_EDITS = 50;
 /** Highest non-overlapping match count one edit item's expect_matches may require. */
@@ -1366,8 +1367,8 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
     const omitRows = readsHeld ? undefined
       : (await projectedLayout(engine, await openSegmentedBody(engine, { pageId: page.id, generation: page.generation, ledger, hideHeld: true }))).overlay?.held;
     const located = target.kind === 'edits'
-      ? await locateSegmentedEdits(engine, { sourceId: row.source_id, slug: row.slug, page, edits: target.edits, within: target.within, remote: row.authority.remote, head, ledger, omitRows })
-      : await locateSegmentedSectionEdit(engine, { sourceId: row.source_id, slug: row.slug, page, section: target.section, remote: row.authority.remote, head, ledger, omitRows });
+      ? await locateSegmentedEdits(engine, { sourceId: row.source_id, slug: row.slug, page, edits: target.edits, within: target.within, remote: replyReadsAsMember(row), head, ledger, omitRows })
+      : await locateSegmentedSectionEdit(engine, { sourceId: row.source_id, slug: row.slug, page, section: target.section, remote: replyReadsAsMember(row), head, ledger, omitRows });
     return located && { replacements: located.replacements, outcome: located.diff };
   } });
 }
