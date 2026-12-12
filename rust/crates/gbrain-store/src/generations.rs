@@ -91,7 +91,7 @@ pub(crate) use needs_rederive::{
     fact_hidden_by_rederive, page_marked, take_hidden_by_rederive, timeline_hidden_by_rederive,
 };
 pub use page_rows::GenerationPageRowsQuery;
-pub use repair::RepairFilter;
+pub use repair::{OrphanedHoldKey, RepairFilter};
 
 const RECORD: u8 = 0x01;
 const POINTER: u8 = 0x02;

@@ -186,6 +186,7 @@ mod raw_files;
 mod relations;
 mod remote_links;
 mod repair_applies;
+mod repair_page_reads;
 mod retention_purge;
 mod salience;
 mod schema_detect;
