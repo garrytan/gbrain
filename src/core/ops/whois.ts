@@ -23,7 +23,7 @@ import { foldNonDecomposingLatin } from '../latin-fold.ts';
 import { normalizeAlias, normalizeAliasList } from '../search/alias-normalize.ts';
 import { slugify } from '../entities/resolve.ts';
 import { slugifySegment } from '../sync.ts';
-import { exactIdentityStatement, type ExactIdentityProbes, type ExactIdentityRow } from '../engine-sql/exact-identity.ts';
+import type { ExactIdentityProbes, ExactIdentityRow } from '../engine-sql/exact-identity.ts';
 import { canonicalPhone, DEFAULT_PHONE_COUNTRY_CODE, parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY, phoneProbeDigits } from '../phone-key.ts';
 
 export const WHOIS_MAX_QUERY_CHARS = 320;
@@ -142,21 +142,20 @@ const whois: Operation = {
     await assertExplicitSourceLive(ctx, sourceIdParam);
     const sourceIds = scope.sourceIds ?? (scope.sourceId !== undefined
       ? [scope.sourceId]
-      : (await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(r => r.id));
+      : (await ctx.engine.listAllSources()).map(r => r.id).sort());
     const { resolveEntityTypes } = await import('../schema-pack/entity-types.ts');
     const resolution = params.types
       ? { status: 'explicit' as const, filter: { types: params.types, per_source: [] } }
       : await resolveEntityTypes(ctx.engine, sourceIds);
     const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-    const { text, params: values } = exactIdentityStatement({
+    const rows = await ctx.engine.listExactIdentityCandidates({
       probes: probesFor(params.raw, params.query),
       sourceIds,
       types: resolution.filter,
       ...(ctx.remote !== false ? { remote: { excludePrivate } } : {}),
       limit: WHOIS_CANDIDATE_CAP + 1,
     });
-    const rows = await ctx.engine.executeRaw<ExactIdentityRow>(text, values);
     const matches = rows.slice(0, WHOIS_CANDIDATE_CAP)
       .map(r => ({ slug: r.slug, source_id: r.source_id, title: r.title, type: r.type, match: identityMatchKind(params.query, r) }))
       .filter((m): m is typeof m & { match: IdentityMatchKind } => m.match !== null)

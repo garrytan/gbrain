@@ -9,7 +9,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
-  ["members/content.ts", "c7126f91d0370cab8783ed6242dc598deb41910776d3dcb9e39e15cf80bd7f87"],
+  ["members/content.ts", "1461549b9886755d8968b1d7ceee98dc4861e0330081ccc124784c047f0d1f77"],
 
   ["members/cycle.ts", "c5cfaa888685605924cf45218ab86c2d0ac87b70ff2b6cee0910da5aa071c1c1"],
 
@@ -23,7 +23,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/ledgers.ts", "ae60f70c0ea81fafcbea6e784e4734b32dd4b77e70c7cd1c247b1df5e4f22e63"],
 
-  ["members/pages.ts", "a7c045d33b8f1599e01fe96211c3457558cd62f52b51e888fae98cf7e6bd0634"],
+  ["members/pages.ts", "bf144cbdc9b39598f96cd0c99360a3847f68ff6725900e0253142eb0b7874d97"],
 
   ["members/part7b.ts", "6f3c478610dae3f8fa6ed105fcfecfd5de3c26e4c607d7813093bfda3c9a3133"],
 
@@ -95,7 +95,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/cli-reads-import.ts", "8609b799cc521769a6cf57d4806e595a822f9a74a86a952988cf71933b022f5a"],
 
-  ["store-members/cli-reads-ops.ts", "2174548b2a29d40d5b664b11eddd3c8fe8f28e00d0fc359d93aef64fd6fa8237"],
+  ["store-members/cli-reads-ops.ts", "0e1dc7ba1a80792a31d64092db7c16c9be42561852b18f1f123b8c4493901a86"],
 
   ["store-members/cli-reads-search-pages.ts", "ce46bbca2974b1bcf2df7440eec58a3519949dc089fee04e6b647415f7b2bf17"],
 
@@ -173,7 +173,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-write-path.ts", "45b7557546ad67014dc83f45f65fa4fd64378634c8081057ebcd1f796cf51808"],
 
-  ["store-members/facts.ts", "c2e0cacf7222b6f36d0ebb6ddb383852799fbc8d3753cb116b2a1c6274942ca1"],
+  ["store-members/facts.ts", "58417abd003bb63e003e253388c669efc788431d789015fd18da39a34fa872ac"],
 
   ["store-members/fence-census.ts", "d388583a53a8abcbcaf6f612b89fd8d6ec9b944d7f0df25060d85b2ffebdd4fb"],
 

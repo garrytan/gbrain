@@ -20,7 +20,7 @@ import type { BrainEngine } from '../engine.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { listMembers } from '../access/members.ts';
 import { MEMBER_PAGE_PREFIX, RESERVED_OWNER_SLUG } from '../access/principals.ts';
-import { exactIdentityStatement, type ExactIdentityRow } from '../engine-sql/exact-identity.ts';
+import type { ExactIdentityRow } from '../engine-sql/exact-identity.ts';
 import { resolvePersonTypes } from '../schema-pack/entity-types.ts';
 import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 
@@ -135,12 +135,12 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
     const connectorSources = new Set(liveSources.filter(r => isConnectorSourceKind(r.kind)).map(r => r.id));
     const resolved = await resolvePersonTypes(engine, sourceIds);
     if (resolved.status === 'pack_unavailable') degraded = 'person_types_unavailable';
-    const { text, params } = exactIdentityStatement({
+    const candidates = await engine.listExactIdentityCandidates({
       probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: [...new Set(emails.flatMap(e => [...(spellings.get(e) ?? [e])]))].sort() },
       sourceIds, types: resolved.filter, emailsOnly: true, limit: CANDIDATE_CAP,
     });
     const wanted = new Set(emails);
-    pages = (await engine.executeRaw<ExactIdentityRow>(text, params))
+    pages = candidates
       .filter(r => frontmatterEmails(r).some(e => wanted.has(e)))
       .map(r => ({ slug: r.slug, source_id: r.source_id }));
     const own = pages.length === 1 ? pages : pages.filter(p => !connectorSources.has(p.source_id));

@@ -110,6 +110,8 @@ Each answer below is what Postgres gives for a brain that never wrote the missin
   policy the store method rejects the call with `invalid_argument`. `scanExactBatch` with `excludePrivate` reads the
   same policy as `excludePrivate` and leaves hidden pages out of the batch.
   `readRankCoverage`, `readExactSnippetChunks` and `listExactRescanChunks` with `excludePrivate` read the same policy.
+- **Marked pages.** The store never reads a page marked for re-derivation, so the TypeScript member of
+  `listExactIdentityCandidates` refuses `includeMarked: true` (the contact write path) by name.
 - **Mention-pass state.** `readRankCoverage` reads the stored per-page mention state. With `mentionTypes`, `mention_due`
   is true only when a readable page owes a mention pass under `mentionVersion` (no state, or state behind the page's
   knowledge revision or the version), or a readable page of one of those types owes an alias refresh under `aliasVersion`.

@@ -1031,7 +1031,9 @@ async function assembleDelta(
             ...trust,
           })),
         };
-      } catch {
+      } catch (err) {
+        // An engine refusal is not a failed read: a retry can never succeed, so it surfaces (as the pack arms do).
+        rethrowCapabilityRefusal(err);
         acc.pages = { status: 'failed' };
       }
     }
@@ -1081,7 +1083,8 @@ async function assembleDelta(
             ...(r.quoted ? { quoted: r.quoted } : {}),
           })),
         };
-      } catch {
+      } catch (err) {
+        rethrowCapabilityRefusal(err);
         acc.facts = { status: 'failed' };
       }
     }
@@ -1104,7 +1107,8 @@ async function assembleDelta(
             if (!since || (t.date && isAfter(t.date, since))) items.push(t);
           }
         }
-      } catch {
+      } catch (err) {
+        rethrowCapabilityRefusal(err);
         failed = true;
       }
     }
