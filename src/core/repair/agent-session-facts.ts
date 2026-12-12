@@ -41,6 +41,7 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync, type Dirent } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { sortSourcesById } from '../source-rows.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { parseFactsFence } from '../facts-fence.ts';
@@ -255,12 +256,7 @@ const targetSlug = (row: Pick<FactRow, 'source_markdown_slug' | 'entity_slug'>) 
  */
 export async function classifyAgentSessionFacts(db: BrainEngine, sourceIds: string[],
   opts: AgentSessionOptions & { corpusDir?: string | null; ids?: number[]; indexes?: Map<string | null, CorpusIndex> } = {}): Promise<AgentSessionFactsClassification> {
-  const rows = await db.executeRaw<FactRow>(`
-    SELECT f.id, f.source_id, f.source_session, f.fact, f.visibility, f.entity_slug, f.row_num, f.source_markdown_slug, f.attributed_to, f.context
-      FROM facts f
-     WHERE f.source_id=ANY($1::text[]) AND f.source=ANY($2::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL
-       AND (f.attributed_to IS NULL OR f.attributed_to='user') AND ($3::bigint[] IS NULL OR f.id=ANY($3::bigint[]))
-     ORDER BY f.source_id, f.id`, [sourceIds, [...CAPTURE_LANES], opts.ids ?? null]);
+  const rows: FactRow[] = await db.listSessionFactsForClassification(sourceIds, [...CAPTURE_LANES], opts.ids ?? null);
   if (!rows.length) return { candidates: [], unclassifiable: 0, not_suspect: 0, unreadable_corpus_files: [] };
   const corpusDir = (opts.corpusDir === undefined ? await db.getConfig(CORPUS_KEY) : opts.corpusDir) ?? null;
   const index = opts.indexes?.get(corpusDir) ?? corpusIndex(corpusDir);
@@ -282,16 +278,7 @@ export async function classifyAgentSessionFacts(db: BrainEngine, sourceIds: stri
     else if (hit === 'not_suspect') notSuspect++;
     else suspect.push({ row, hit });
   }
-  const twins = new Map(!suspect.length ? [] : (await db.executeRaw<{ id: number | string; owner_twin: boolean; twin_sessions: Array<string | null> | null }>(`
-    SELECT f.id,
-           EXISTS (SELECT 1 FROM facts a WHERE a.source_id=f.source_id AND a.visibility IN ('private','world') AND gbrain_fact_fingerprint(a.fact)=gbrain_fact_fingerprint(f.fact)
-             AND a.id<>f.id AND a.expired_at IS NULL AND a.superseded_by IS NULL AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug
-             AND (a.attributed_to IS NULL OR a.attributed_to='user') AND COALESCE(a.source,'') <> ALL($2::text[])) AS owner_twin,
-           ARRAY(SELECT DISTINCT COALESCE(a.source_session,'') FROM facts a WHERE a.source_id=f.source_id AND a.visibility IN ('private','world')
-             AND gbrain_fact_fingerprint(a.fact)=gbrain_fact_fingerprint(f.fact) AND a.id<>f.id AND a.expired_at IS NULL AND a.superseded_by IS NULL
-             AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug AND (a.attributed_to IS NULL OR a.attributed_to='user') AND a.source=ANY($2::text[])) AS twin_sessions
-      FROM facts f
-     WHERE f.id=ANY($1::bigint[])`, [suspect.map(({ row }) => Number(row.id)), [...CAPTURE_LANES]])).map(row => [Number(row.id), row]));
+  const twins = new Map(!suspect.length ? [] : (await db.listSessionFactTwins(suspect.map(({ row }) => Number(row.id)), [...CAPTURE_LANES])).map(row => [Number(row.id), row]));
   const candidates: AgentSessionFactCandidate[] = suspect.map(({ row, hit }) => {
     const twin = twins.get(Number(row.id));
     const owner = !!twin && (twin.owner_twin || (twin.twin_sessions ?? []).some(s => typeof verdict(s) === 'string'));
@@ -312,21 +299,7 @@ export async function classifyAgentSessionFacts(db: BrainEngine, sourceIds: stri
  * the fact's own source.
  */
 export async function agentSessionTakes(db: BrainEngine, sourceIds: string[], reattributed: ReadonlySet<number>, ids?: number[]): Promise<AgentSessionTake[]> {
-  const rows = await db.executeRaw<{ id: number | string; source_id: string; slug: string; row_num: number | string; claim: string;
-    fact_ids: Array<number | string>; user_fact_ids: Array<number | string>; noted: boolean }>(`
-    WITH contributing AS (
-      SELECT f.consolidated_into AS take_id, array_agg(f.id ORDER BY f.id) AS fact_ids,
-             COALESCE(array_agg(f.id ORDER BY f.id) FILTER (WHERE f.attributed_to IS NULL OR f.attributed_to='user'), '{}'::bigint[]) AS user_fact_ids,
-             COALESCE(bool_or(f.attributed_to='other' AND position($3::text in COALESCE(f.context,''))>0), false) AS noted,
-             min(f.consolidated_at) AS first_consolidated_at
-        FROM facts f
-       WHERE f.source_id=ANY($1::text[]) AND f.consolidated_into IS NOT NULL AND ($2::bigint[] IS NULL OR f.consolidated_into=ANY($2::bigint[]))
-       GROUP BY f.consolidated_into)
-    SELECT t.id, p.source_id, p.slug, t.row_num, t.claim, c.fact_ids, c.user_fact_ids, c.noted
-      FROM contributing c JOIN takes t ON t.id=c.take_id JOIN pages p ON p.id=t.page_id
-     WHERE p.source_id=ANY($1::text[]) AND t.kind='fact' AND t.holder='self' AND t.active AND t.resolved_at IS NULL
-       AND t.created_at >= c.first_consolidated_at - interval '1 second'
-     ORDER BY p.source_id, p.slug, t.id`, [sourceIds, ids ?? null, NOTE_MARK]);
+  const rows = await db.listAgentSessionTakeCandidates(sourceIds, ids ?? null, NOTE_MARK);
   return rows.filter(row => row.user_fact_ids.every(id => reattributed.has(Number(id))) && (row.noted || row.user_fact_ids.length > 0))
     .map(row => {
       const factIds = row.fact_ids.map(Number);
@@ -347,12 +320,11 @@ function previewCommand(scope: RepairScope, all: string[], opts: AgentSessionOpt
 }
 
 async function activeSources(engine: BrainEngine): Promise<string[]> {
-  return (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(row => row.id);
+  return sortSourcesById(await engine.listAllSources()).map(row => row.id);
 }
 
 async function brainId(engine: BrainEngine): Promise<string> {
-  const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1').catch(() => []);
-  return brain?.brain_id ?? 'host';
+  return (await engine.readRepairBrainId().catch(() => null)) ?? 'host';
 }
 
 /**
@@ -436,9 +408,7 @@ export const agentSessionFactsRepair: RepairHandler = {
     if (page.facts) {
       const live = new Map((await classifyAgentSessionFacts(engine, [page.source_id], { ...options, ids: page.facts.map(f => f.id), indexes })).candidates.map(c => [c.id, c]));
       const gone = page.facts.filter(f => !live.has(f.id));
-      const settled = gone.length ? await engine.executeRaw<{ id: number | string; context: string | null }>(
-        "SELECT id, context FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) AND attributed_to='other' AND expired_at IS NULL AND superseded_by IS NULL",
-        [page.source_id, gone.map(f => f.id)]) : [];
+      const settled = gone.length ? await engine.listSettledSessionFacts(page.source_id, gone.map(f => f.id)) : [];
       done.push(...gone.filter(f => settled.some(row => Number(row.id) === f.id && (row.context ?? '').includes(speakerContextNote(f.principal)))).map(f => f.id));
       const unchanged = page.facts.filter(f => {
         const current = live.get(f.id);
@@ -523,8 +493,7 @@ async function rewriteFencedFacts(ctx: Parameters<RepairHandler['apply']>[0], it
   const engine = ctx.engine;
   const snapshot = await wholeBodySnapshot(engine, await engine.readPageSnapshot(page.slug, { sourceId: page.source_id }), 'repair agent-session-facts');
   if (!snapshot) return [];
-  const rows = await engine.executeRaw<{ id: number | string; fact: string; row_num: number }>(
-    'SELECT id, fact, row_num FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) AND expired_at IS NULL', [page.source_id, facts.map(f => f.id)]);
+  const rows = await engine.listFenceRewriteRows(page.source_id, facts.map(f => f.id));
   let body = snapshot.page.compiled_truth ?? '';
   const rewritten: number[] = [];
   for (const row of rows) {
@@ -541,8 +510,7 @@ async function rewriteFencedFacts(ctx: Parameters<RepairHandler['apply']>[0], it
   await submitPageMutation(ctx, { operation: 'put_page', params: { slug: page.slug, source_id: page.source_id,
     content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags), expected_revision: snapshot.revision,
     request_id: await repairRequestId(ctx, 'agent-session-facts', item, snapshot.revision) } });
-  return (await engine.executeRaw<{ id: number | string }>("SELECT id FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) AND attributed_to='other'",
-    [page.source_id, rewritten])).map(row => Number(row.id));
+  return (await engine.listOtherAttributedFactIds(page.source_id, rewritten)).map(row => Number(row.id));
 }
 
 /**
@@ -564,8 +532,7 @@ async function retireTakes(ctx: Parameters<RepairHandler['apply']>[0], item: Rep
     const content = takesPreparation.replaceFence(body, fence.takes.map(row => rows.has(row.rowNum) ? { ...row, active: false } : row));
     await submitPageMutation(ctx, { operation: 'put_page', params: { slug: page.slug, source_id: page.source_id, content,
       expected_revision: snapshot.revision, request_id: await repairRequestId(ctx, 'agent-session-facts', item, snapshot.revision) } });
-    retired.push(...(await engine.executeRaw<{ id: number | string }>('SELECT id FROM takes WHERE id=ANY($1::bigint[]) AND active=false',
-      [fenced.map(t => t.id)])).map(row => Number(row.id)));
+    retired.push(...(await engine.listInactiveTakeIds(fenced.map(t => t.id))).map(row => Number(row.id)));
   }
   return retired;
 }

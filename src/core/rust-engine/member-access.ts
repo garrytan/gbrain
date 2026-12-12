@@ -30,6 +30,16 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  'listAgentSessionTakeCandidates', 'listCapturedFactsForClassification', 'listExpiredFactIds', 'listFenceRewriteRows', 'listInactiveTakeIds', 'listOtherAttributedFactIds', 'listSessionFactTwins', 'listSessionFactsForClassification', 'listSettledSessionFacts', 'readEntityRehomeState', 'listPagelessEntityFacts', 'readRepairBrainId',
+  // part7b-74-a2
+  'listDuplicateFactRows', 'listExtractorFactsForClassification', 'listFactsOnValidDay', 'listUnwithdrawnFacts', 'listOntologyFactCandidates', 'readLivePageByPath', 'hasDatabaseOnlyClaim', 'readSourceCloneRow', 'listLiveDuplicateRows', 'listCommittedRestorePages', 'readFactRestorePage',
+  // part7b-74-b
+  'countLabelFacts', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'hasActiveAuditMarker', 'listRedactedFactCandidates', 'listProjectedFenceRows', 'listUnexpiredFactIds', 'readMaxFactRowNum',
+  // part7b-74-c1
+  'readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt',
+  // part7b-74-c2
+  'readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds',
   // part7b-76
   'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests',
   'readDoctorSources',
@@ -353,6 +363,12 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  'lockFactRows', 'expireFactWithNote', 'expirePageFactsBySource', 'restoreRedactedFactTexts',
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   'upsertTakeHorizon', 'deleteTakeHorizon',
   'pruneHoldingPageVersions', 'insertFactWithdrawal', 'insertWriteRequest',

@@ -45,6 +45,28 @@ fn fact_id_rows_keep_sql_fence_columns_and_nulls() {
             assert!(row.get(key).is_some(), "missing SQL column {key}");
         }
     }
+    // Every `facts` column, as SELECT * returns it: the write receipt, source window and claim cells too.
+    for key in [
+        "claim_metric",
+        "claim_value",
+        "claim_unit",
+        "claim_period",
+        "source_window",
+        "write_origin",
+        "write_principal_kind",
+        "write_principal_id",
+        "write_request_id",
+        "last_write_principal_kind",
+        "last_write_principal_id",
+        "last_write_request_id",
+        "last_written_at",
+        "embedding",
+        "trust_tier",
+    ] {
+        assert!(rows[1].get(key).is_some(), "missing SQL column {key}");
+    }
+    assert_eq!(rows[1]["claim_metric"], Value::Null);
+    assert_eq!(rows[1]["source_window"], Value::Null);
     assert_eq!(rows[1]["row_num"], Value::Null);
     assert_eq!(rows[1]["source_markdown_slug"], Value::Null);
     let other = b

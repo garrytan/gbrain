@@ -254,6 +254,41 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  '_part7b74a1Sql': OOS.helper,
+  'listAgentSessionTakeCandidates': 'out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)',
+  'listCapturedFactsForClassification': 'out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)',
+  'listExpiredFactIds': 'out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)',
+  'listFenceRewriteRows': 'out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)',
+  'listInactiveTakeIds': 'out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)',
+  'listOtherAttributedFactIds': 'out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)',
+  'listSessionFactTwins': 'out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)',
+  'listSessionFactsForClassification': 'out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)',
+  'listSettledSessionFacts': 'out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)',
+  'readEntityRehomeState': 'out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)',
+  'listPagelessEntityFacts': 'out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)',
+  'readRepairBrainId': 'out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)',
+  // part7b-74-a2
+  '_part7b74a2Sql': OOS.helper,
+  '_part7b74a2Read': OOS.helper,
+  ...Object.fromEntries(['listDuplicateFactRows', 'listExtractorFactsForClassification', 'listFactsOnValidDay', 'listUnwithdrawnFacts', 'listOntologyFactCandidates', 'readLivePageByPath', 'hasDatabaseOnlyClaim', 'readSourceCloneRow', 'listLiveDuplicateRows', 'listCommittedRestorePages', 'readFactRestorePage'].map(member => [member, 'out-of-scope:part7b-74-a2-caller-raw-sql (7b group a2 members that replaced repair callers\' executeRaw statements; exact master SQL/binds pinned by test/part7b-74-a2-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a2.test.ts)'])),
+  // part7b-74-b
+  '_part7b74bSql': OOS.helper,
+  // Conversation-labels and redacted-facts repair members: exact master SQL/binds pinned by test/part7b-74-b-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-b.test.ts.
+  ...Object.fromEntries(['countLabelFacts', 'expireFactWithNote', 'expirePageFactsBySource', 'hasActiveAuditMarker', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'listUnexpiredFactIds', 'readMaxFactRowNum', 'lockFactRows', 'listProjectedFenceRows', 'listRedactedFactCandidates', 'restoreRedactedFactTexts'].map((member) => [member, 'out-of-scope:part7b-74-b-caller-raw-sql (conversation-labels and redacted-facts repair callers; exact master SQL/binds pinned by test/part7b-74-b-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-b.test.ts)'])),
+  // part7b-74-c1
+  '_part7b74c1Sql': OOS.helper,
+  readGenerationItemsByIds: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  listUnmatchedGenerationRows: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  listRestorableGenerationRows: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  readHeldGenerationProposal: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  readLastFinishedJobAt: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  readOldestSyncHoldAt: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  // part7b-74-c2
+  '_part7b74c2Sql': OOS.helper,
+  'readRepairBusyRows': 'out-of-scope:part7b-74-c2 (typed read of the repair busy set; exact master SQL pinned by test/part7b-74-c2-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-c2.test.ts)',
+  'readReindexSpendInputs': 'out-of-scope:part7b-74-c2 (typed read of the reindex spend estimate; exact master SQL pinned by test/part7b-74-c2-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-c2.test.ts)',
+  'listFactRowsByIds': 'out-of-scope:part7b-74-c2 (typed read of whole fact rows by id; SQL pinned by test/part7b-74-c2-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-c2.test.ts)',
   // part7b-76
   'deleteTakeHorizon': 'out-of-scope:takes (member=deleteTakeHorizon; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
   'listHorizonScanRows': 'out-of-scope:takes (member=listHorizonScanRows; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',

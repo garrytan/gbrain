@@ -25,7 +25,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/pages.ts", "98b81a68e60c0f51db02336b357af2052646297edea667e112dff8c639864072"],
 
-  ["members/part7b.ts", "5f488cb071f19a08e1f7a71806b218cc26be52599f593c01c60b466247d4e1ff"],
+  ["members/part7b.ts", "2958f6c7c2beb9a9cd099dfef5987202b508f916c9528aefc23b68b4c7222783"],
 
   ["members/persistence.ts", "47dbaace36144e9b39dc0e712d261573ba035531df209781b169bab0268d8d07"],
 
@@ -191,6 +191,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/keyword.ts", "a727c2bacfa5cb17afcda63dc95374c956eb8a59b2e022fed65142df65c53f6f"],
 
+  ["store-members/label-line.ts", "b5ea6e47ca54c72fe34f19fc24b1954b2f2bbafacdbc37f4c6ae24ba69b90fc7"],
+
   ["store-members/lexical-reads.ts", "951bf2a2b010c0807625ad745ca1daaf8b2229ff0cb53b57df03a92d8333854a"],
 
   ["store-members/link-evidence.ts", "8f4bcd8ce422bed63f67fd84625b6b19aa06ebed734758ff225f7c1160b05d1d"],
@@ -273,7 +275,17 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part7b-7375.ts", "c4a36c1e4597dcf5fd19464bf99901bccf30b55fd11e338e05724915a67ae9c2"],
 
-  ["store-members/part7b-74.ts", "46909a2d6047c50bc63d000627b1200fab8e1d078b0f12f9d3a9bf33a4ce25b4"],
+  ["store-members/part7b-74-a1.ts", "5ceba30c5dec6505ec35a6ca669336f9f865143550e8968e484db3a6303dff4f"],
+
+  ["store-members/part7b-74-a2.ts", "013cc333ac5108d117163a77231955ec22f907e5f8e751335ce4d0113881419c"],
+
+  ["store-members/part7b-74-b.ts", "d0f6a5058a0398b91a153ff5a11acc112b2be42c1dc1a95aa83b3d372160b3e5"],
+
+  ["store-members/part7b-74-c1.ts", "74f6ea09cb01e9c2e74fa96df865179ab2348baca01ce757c02012975ed5e624"],
+
+  ["store-members/part7b-74-c2.ts", "c42b629289129ab0e32e1d7059188f78c57c92724546449c569f5d6d3d66a19d"],
+
+  ["store-members/part7b-74.ts", "f1a56c4daf23cb6725514b3c6f18a8cd28a2f8cee954479fcb289ed967bfe412"],
 
   ["store-members/part7b-76.ts", "100b629a33cdbb339f504d592ff92d9e15cadbece4bfe08fe54a2a59f8da7c8a"],
 

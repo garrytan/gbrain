@@ -56,6 +56,9 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   // Part 7b (71a): the relink preparer's classify reads, raw statements on master that ended at the claim clock's deadline.
   findSameClaimFenceRow: (e) => e.findSameClaimFenceRow('default', 'people/a', 'a claim', 'cli:test'),
   findOntologyTwin: (e) => e.findOntologyTwin('default', 'people/a', 7),
+  // Part 7b group c2: the repair busy set a drift classification reads (persistence/repair-busy.ts): its rows and the sync manifest.
+  readRepairBusyRows: (e) => e.readRepairBusyRows('default', 'inc', { ignoreNonSyncQueued: true }),
+  readOpCheckpointRecord: (e) => e.readOpCheckpointRecord('managed-sync-manifest', 'run-1'),
 };
 
 test('labelledOnlyFor reads only the wanted member ids, one bounded by-id statement each', async () => {
