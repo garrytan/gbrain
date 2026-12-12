@@ -387,6 +387,57 @@ describe('engine parity: search', () => {
   );
 
   parityTest(
+    'searchVector refuses an offset its statement cannot represent, with the message the SQL engines raise',
+    { methods: ['searchVector'] },
+    async (engine) => {
+      // The statement is `LIMIT offset + max(limit * 5, 100) OFFSET offset`. An unscoped, unfiltered search takes the
+      // index-walk form, which also sets `hnsw.max_scan_tuples` to max(2000, 2 * that window) as an int4; a search
+      // narrowed by a page type uses bigint parameters. A value neither can hold is refused, never saturated into an
+      // empty page. The refusal is the same on an empty and on a populated store, so the case runs on both.
+      const OFFSETS: Array<[string, number]> = [
+        ['zero', 0], ['one', 1], ['1073741723', 1073741723], ['1073741724', 1073741724], ['2^31-1', 2 ** 31 - 1], ['2^31', 2 ** 31],
+        ['2^53', 2 ** 53], ['2^63-1', 2 ** 63 - 1], ['2^63', 2 ** 63], ['1e19', 1e19], ['1e21', 1e21],
+        ['epsilon', Number.EPSILON], ['1.5', 1.5], ['2813227656015.5312', 2813227656015.5312],
+        ['-1', -1], ['Infinity', Infinity], ['-Infinity', -Infinity],
+      ];
+      const query = basisEmbedding(7);
+      const outcome = async (opts: Record<string, unknown>) => {
+        const out: Record<string, string> = {};
+        for (const [name, offset] of OFFSETS) {
+          try {
+            const rows = await engine.searchVector(query, { limit: 20, offset, ...opts });
+            out[name] = `ok ${rows.map((r) => r.slug).join(',')}`;
+          } catch (e) {
+            out[name] = `refused ${(e as Error).message}`;
+          }
+        }
+        return out;
+      };
+      const probe = async () => ({ walk: await outcome({}), narrowed: await outcome({ type: 'note' }) });
+      const empty = await probe();
+      await seedPage(engine, {
+        slug: 'notes/probe',
+        input: { type: 'note', title: 'Probe', compiled_truth: 'probe.', timeline: '' },
+        chunks: [chunk(0, 'probe.', { embedding: basisEmbedding(7) })],
+      });
+      const populated = await probe();
+      // The refusals do not depend on what is stored.
+      for (const [name, text] of Object.entries(populated.walk)) {
+        if (text.startsWith('refused')) expect(empty.walk[name]).toBe(text);
+      }
+      for (const [name, text] of Object.entries(populated.narrowed)) {
+        if (text.startsWith('refused')) expect(empty.narrowed[name]).toBe(text);
+      }
+      // A window past int4 is refused by the walk statement but a bigint statement holds it.
+      expect(populated.walk['2^31']).toStartWith('refused');
+      expect(populated.walk['1e21']).toStartWith('refused');
+      expect(populated.narrowed['2^31']).toBe('ok ');
+      expect(populated.narrowed['2^63']).toStartWith('refused');
+      return { empty, populated };
+    },
+  );
+
+  parityTest(
     'getEmbeddingsByChunkIds returns stored vectors keyed by chunk id',
     { methods: ['putPage', 'getChunks', 'getEmbeddingsByChunkIds'] },
     async (engine) => {
