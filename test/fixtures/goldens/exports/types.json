@@ -1375,6 +1375,7 @@
           "requireSafeChunks?: boolean | undefined",
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
+          "sourceMentionFloor?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
           "suppressFlagged?: boolean | undefined",
           "week?: boolean | undefined"
         ],
@@ -1845,6 +1846,7 @@
           "requireSafeChunks?: boolean | undefined",
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
+          "sourceMentionFloor?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
           "suppressFlagged?: boolean | undefined"
         ],
         "name": "LastSeenOpts"
@@ -3747,6 +3749,7 @@
           "requireSafeChunks?: boolean | undefined",
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
+          "sourceMentionFloor?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
           "suppressFlagged?: boolean | undefined"
         ],
         "name": "TimelineOpts"
@@ -14120,6 +14123,7 @@
           "requireSafeChunks?: boolean | undefined",
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
+          "sourceMentionFloor?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
           "suppressFlagged?: boolean | undefined",
           "week?: boolean | undefined"
         ],
@@ -14590,6 +14594,7 @@
           "requireSafeChunks?: boolean | undefined",
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
+          "sourceMentionFloor?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
           "suppressFlagged?: boolean | undefined"
         ],
         "name": "LastSeenOpts"
@@ -15202,6 +15207,7 @@
           "requireSafeChunks?: boolean | undefined",
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
+          "sourceMentionFloor?: \"agent_written\" | \"external_untrusted\" | \"operator_curated\" | \"tool_observed\" | \"unknown\" | \"user_confirmed\" | undefined",
           "suppressFlagged?: boolean | undefined"
         ],
         "name": "TimelineOpts"
