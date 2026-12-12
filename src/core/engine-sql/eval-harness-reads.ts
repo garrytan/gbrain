@@ -327,8 +327,16 @@ function withRestoreError(error: unknown, restoreError: unknown): unknown {
   return Object.assign(new AggregateError([error, restoreError], PAUSE_BOTH_FAILED), { restoreError });
 }
 
-/** The engines (in this process) that hold a harness pause now. */
-const pausesHeld = new WeakSet<object>();
+/**
+ * The held-pause mark, a non-enumerable slot on the real engine object (not module state): every copy of this module
+ * sees it, and a spread or Object.assign copy of the engine does not carry it. Read as an own property, so a Proxy
+ * double's get trap cannot invent it.
+ */
+const PAUSE_HELD = Symbol.for('gbrain.engine-sql.managed-pause-held');
+const pauseHeld = (key: object): boolean => Reflect.getOwnPropertyDescriptor(key, PAUSE_HELD)?.value === true;
+const markPauseHeld = (key: object, held: boolean): void => {
+  Object.defineProperty(key, PAUSE_HELD, { value: held, enumerable: false, configurable: true, writable: true });
+};
 
 /**
  * The restore on the engine itself (not a deadline wrapper), outside the request's abort signal and the read and
@@ -349,18 +357,18 @@ const restoreUncancelled = (engine: Pick<BrainEngine, 'restoreManagedPersistence
  * The restore runs outside the request's abort signal and the read and statement deadlines.
  *
  * Contract: this is the eval harness's hook only, one pause at a time per brain. A second pause on the same engine
- * object while one is held is refused (`managed_pause_held`); nothing records a pause, so pauses through two engine
- * objects or two processes are not seen. A pause whose process dies before the restore leaves the brain at
- * enabled=false at the same epoch; `gbrain sources writer activate` turns it back on (and moves the epoch).
+ * object while one is held is refused (`managed_pause_held`); the mark lives on that engine object only, so pauses
+ * through two engine objects or two processes are not seen. A pause whose process dies before the restore leaves the
+ * brain at enabled=false at the same epoch; `gbrain sources writer activate` turns it back on (and moves the epoch).
  */
 export async function withManagedPersistencePaused<T>(
   engine: Pick<BrainEngine, 'pauseManagedPersistence' | 'restoreManagedPersistence'>, fn: () => Promise<T>,
 ): Promise<ManagedPauseOutcome<T>> {
   const key = engineCacheKey(engine);
-  if (pausesHeld.has(key)) {
+  if (pauseHeld(key)) {
     throw Object.assign(new Error('withManagedPersistencePaused: this brain already holds a harness pause; pauses do not nest'), { code: 'managed_pause_held' });
   }
-  pausesHeld.add(key);
+  markPauseHeld(key, true);
   try {
     const prior = await engine.pauseManagedPersistence();
     let result: T;
@@ -378,6 +386,6 @@ export async function withManagedPersistencePaused<T>(
     const restored = await restoreUncancelled(engine, prior);
     return { result, restore: restored ? 'restored' : 'paused_state_changed' };
   } finally {
-    pausesHeld.delete(key);
+    markPauseHeld(key, false);
   }
 }
