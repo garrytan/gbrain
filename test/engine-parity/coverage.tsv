@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1327/1528
+# covered: 1329/1530
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -269,7 +269,7 @@
 # withdrawal_fence: 0/1
 # import_guards: 9/12
 # cycle_locks: 6/9
-# catalog: 1/1
+# catalog: 3/3
 # raw_sql: 4/4
 # code_edges: 8/8
 # eval_capture: 5/5
@@ -786,7 +786,7 @@ listAccessGroupMemberships	access_group_diagnostics_direct	yes	2	no	yes	yes	serv
 listAccessMemberStatuses	access_group_diagnostics_direct	yes	2	no	yes	yes	serves
 listArchivedSourceRows	source_archive_direct	yes	2	no	yes	yes	serves
 archiveSource	source_archive_direct	yes	2	no	yes	yes	serves
-countSourcePages	source_page_count_direct	yes	2	no	yes	yes	serves
+countSourcePages	source_page_count_direct	yes	3	no	yes	yes	serves
 listFactsForRelevance	fact_relevance_direct	yes	2	no	yes	yes	serves
 readPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
 listPendingPeoplePromotions	people_promotion_receipts	yes	3	no	yes	yes	serves
@@ -1234,7 +1234,7 @@ readPageOrigin	write_guards	no	0	no	-	-	-
 sealImportedPage	write_guards	no	0	no	-	-	-
 readPageIndexingState	write_guards	no	0	no	-	-	-
 readLinkedMember	access_members	yes	1	no	yes	yes	serves
-listSourceRecords	cli_reads_import	yes	4	no	yes	yes	serves
+listSourceRecords	cli_reads_import	yes	5	no	yes	yes	serves
 readGuestSourceRow	cli_reads_import	yes	1	no	yes	yes	serves
 readSourceIncarnation	cli_reads_import	yes	4	no	yes	yes	serves
 hasCompanyBrainReceipt	cli_reads_import	yes	1	no	yes	yes	serves
@@ -1277,7 +1277,7 @@ listIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listRestrictedIdentityMembers	pages	yes	1	no	yes	yes	refuses:pages
 applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listAllPageRefs	pages	yes	2	yes	yes	yes	serves
-listAllSources	pages	yes	5	no	yes	yes	serves
+listAllSources	pages	yes	6	no	yes	yes	serves
 updateSourceConfig	pages	yes	18	no	yes	yes	serves
 getSource	pages	yes	17	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
@@ -1578,6 +1578,8 @@ deleteCycleLockIfStale	cycle_locks	yes	1	no	yes	yes	refuses:minion_queue
 takePageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 renewPageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 releasePageEmbeddingLease	cycle_locks	no	0	no	-	-	-
+listCatalogRelations	catalog	yes	1	no	yes	yes	serves
+readCatalogSchemaVersion	catalog	yes	1	no	yes	yes	serves
 listCatalogForeignKeys	catalog	yes	2	no	yes	yes	refuses:raw_sql
 runMigration	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 executeRaw	raw_sql	yes	10	yes	yes	yes	refuses:raw_sql
