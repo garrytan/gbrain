@@ -134,7 +134,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   stale_origin_release_direct: ['releaseStaleOriginParkHolds'],
   origin_purge_scan_direct: ['listPurgeOrigins'],
   shared_serving_epoch_direct: ['readSharedSkillServingEpoch'],
-  shared_skill_members: ['listSharedSkillFollowSources', 'listSharedSkillCatalogHeads', 'lockSharedSkillBrainId', 'readSharedSkillMember', 'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'enrollSharedSkillMember', 'rebindSharedSkillMember', 'leaveSharedSkillMember', 'issueSharedSkillDeliveryBatch', 'readSharedSkillDeliveryBatch', 'acknowledgeSharedSkillDeliveryBatch', 'readSharedSkillRevision'],
+  shared_skill_members: ['listSharedSkillEnrollableSources', 'listSharedSkillCatalogHeads', 'lockSharedSkillBrainId', 'readSharedSkillMember', 'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'enrollSharedSkillMember', 'rebindSharedSkillMember', 'leaveSharedSkillMember', 'issueSharedSkillDeliveryBatch', 'readSharedSkillDeliveryBatch', 'acknowledgeSharedSkillDeliveryBatch', 'readSharedSkillRevision'],
   shared_skill_member_grants_direct: ['readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'expireAllOauthCredentials'],
   derivation_edges_write_direct: ['recordDerivationEdges'],
   untiled_scan_direct: ['listUntiledSegmentedPages'],
