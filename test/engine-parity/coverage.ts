@@ -299,7 +299,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   connect_gate: ['listManagedRootBindings', 'hasPersistenceTable'],
   projection_rebuild: ['queuePageProjectionJob', 'releaseDeferredReplacementClaim', 'renewDeferredReplacementClaim', 'isDeferredReplacementHeld', 'readProjectionHead', 'countPendingTextChunks', 'clearChunkVectors', 'listStaleChunkVectors', 'deleteUnkeptChunks', 'readChunkRowsFingerprint', 'hasDrainableProjectionJob', 'setProjectionChunkerVersion', 'clearUnkeptChunkVectors', 'readChunkKeepState'],
   facts_cycle_sites: ['readLiveStoredBody'],
-  cli_reads_ops: ['readFenceOverlayRows', 'listHeldFenceCells', 'listExtractionPendingPages'],
+  cli_reads_ops: ['readFenceOverlayRows', 'listHeldFenceCells', 'listExtractionPendingPages', 'listExactIdentityCandidates', 'rankEntities', 'readRankCoverage'],
   link_reads: ['readLinkContextOriginPages', 'readLinkContextMatches'],
   calibration_profiles: ['purgeCalibrationProfilesByWave', 'insertCalibrationProfile', 'getLatestCalibrationProfile'],
   trust: ['upsertPageWriteGateReceipt', 'listPurgedTakeRows', 'readSourcePurgeFlags', 'insertFactWithdrawal', 'getWriteGateHoldRow', 'listWriteGateHoldRows', 'upsertWriteGateHold', 'listWriteGateReceiptsFor', 'upsertWriteGateReceipt', 'isFactPurged'],

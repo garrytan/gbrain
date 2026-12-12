@@ -55,6 +55,8 @@ import type { RetrievalEventInsert, RetrievalRatingBatch } from '../engine-sql/r
 import { runDerivationSweep } from '../page-body/segment-derive.ts';
 import * as idleProbeImpl from '../engine-sql/persistence-idle-probe.ts';
 import type { ExactScanOpts } from '../search/exact-scan.ts';
+import type { ExactIdentityStatementOpts } from '../engine-sql/exact-identity.ts';
+import type { RankCoverageStatementOpts, RankEntitiesStatementOpts } from '../engine-sql/graph-rank.ts';
 import * as gitHoldsImpl from '../engine-sql/git-holds.ts';
 import * as memoryMutationReads from '../engine-sql/memory-mutation-reads.ts';
 import * as listReadsImpl from '../engine-sql/list-reads.ts';
@@ -150,6 +152,7 @@ import * as effectScansImpl from '../engine-sql/persistence-effect-scans.ts';
 import * as effectWorkerImpl from '../engine-sql/persistence-effect-worker.ts';
 import * as noopSettleImpl from '../engine-sql/persistence-embedding-noop-settle.ts';
 import * as cliReadsOpsImpl from '../engine-sql/cli-reads-ops.ts';
+import * as cliReadsRankingImpl from '../engine-sql/cli-reads-ranking.ts';
 import * as retrievalCoverageImpl from '../engine-sql/retrieval-coverage.ts';
 import * as dreamCycleImpl from '../engine-sql/dream-cycle.ts';
 import * as writerAdminImpl from '../engine-sql/writer-admin.ts';
@@ -590,6 +593,9 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     async planFactPurgeTakes(spec: takesReads.PurgeTakesSpec) { return takesReads.planFactPurgeTakes(this, spec); }
     requestGitHoldRetry(sourceId: string, incarnation: string, paths: readonly string[], requestedAt: string) { return gitHoldsImpl.requestGitHoldRetry(this, sourceId, incarnation, paths, requestedAt); }
     scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number) { return cliReadsOpsImpl.scanExactBatch(this.rawRead, opts, afterPageId, batchPages, timeoutMs); }
+    listExactIdentityCandidates(opts: ExactIdentityStatementOpts) { return cliReadsRankingImpl.listExactIdentityCandidates(this.rawRead, opts); }
+    rankEntities(opts: RankEntitiesStatementOpts, timeoutMs: number) { return cliReadsRankingImpl.rankEntities(this.rawRead, opts, timeoutMs); }
+    readRankCoverage(opts: RankCoverageStatementOpts, timeoutMs: number) { return cliReadsRankingImpl.readRankCoverage(this.rawRead, opts, timeoutMs); }
     readExactSnippetChunks(keys: readonly cliReadsOpsImpl.ExactSnippetKey[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.readExactSnippetChunks(this.rawRead, keys, opts); }
     listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.listExactRescanChunks(this.rawRead, pageIds, opts); }
     countPendingProjectionPages(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope, relevance: import('../search/retrieval-coverage.ts').CoverageRelevance) { return retrievalCoverageImpl.countPendingProjectionPages(this.rawRead, scope, relevance); }

@@ -91,6 +91,7 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   // stays local-only: it exposes every member's email.
   'readLiveMember',
   'findPagesByTitles', 'listWantedPages', 'scanExactBatch', 'readExactSnippetChunks', 'listExactRescanChunks',
+  'listExactIdentityCandidates', 'rankEntities', 'readRankCoverage',
   'readPrivateOnlySlugs', 'readRetirementHop', 'readIdentitySiblingCandidates', 'readSiblingGroupRows', 'resolveFrozenHits',
   'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles',
   'searchVector', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths',
