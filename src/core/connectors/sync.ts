@@ -363,21 +363,7 @@ export async function runConnectorSync(
   const sourceId = input.sourceId ?? 'default';
   const log = deps.log ?? (() => {});
   const provider = getConnectorProvider(input.provider);
-  const base: ConnectorSyncResult = {
-    status: 'success',
-    provider: input.provider,
-    listed: 0,
-    fetched: 0,
-    fetchErrors: 0,
-    skippedUnchanged: 0,
-    quarantined: [],
-    pending: [],
-    unresolved: 0,
-    held: [],
-    gone: [],
-    spoolPaths: [],
-    embedKickoff: 'none',
-  };
+  const base = createBaseSyncResult(input.provider);
 
   if (!provider) {
     return { ...base, status: 'not_supported', hint: `no live connector for '${input.provider}'` };
@@ -655,6 +641,24 @@ export async function runConnectorSync(
         ? 'nothing_new'
         : 'success';
   return base;
+}
+
+function createBaseSyncResult(provider: string): ConnectorSyncResult {
+  return {
+    status: 'success',
+    provider,
+    listed: 0,
+    fetched: 0,
+    fetchErrors: 0,
+    skippedUnchanged: 0,
+    quarantined: [],
+    pending: [],
+    unresolved: 0,
+    held: [],
+    gone: [],
+    spoolPaths: [],
+    embedKickoff: 'none',
+  };
 }
 
 async function writeReceipt(engine: BrainEngine, result: ConnectorSyncResult, sourceId: string, clean: boolean, now: () => number) {
