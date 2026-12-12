@@ -366,10 +366,31 @@ empty, `TODO` or `GUESS` note, fails. The list only shrinks:
   the ceiling may not sit above the sum, so adding a row cannot pass;
 - `# ceiling-ops: M` pins the rows under `src/core/ops/` and `src/core/verbs`
   the same way, on its own;
-- in a git checkout, a commit (or the working tree) that raises either ceiling,
-  adds a row or raises a row's count fails, except the one commit named by
-  `# scope-change: <sha>` (the scope widening), which may raise the whole
-  ceiling and add rows but never `ceiling-ops`.
+- in a git checkout, every version of the file is compared with the last
+  version that existed before it (first-parent history, then the working tree
+  against HEAD): a version that raises either ceiling, adds a row, raises a
+  row's count or changes a row's class fails. A commit that deletes the file
+  fails (so deleting it and re-creating it higher cannot hide the rise), and so
+  does a deleted working-tree file. The only class changes are `OPEN` to a real
+  class and any class to `COMMENT` (which the `COMMENT` rule then verifies);
+  `COMMENT` never turns into a live class and `WRITE-TRUST` and `TRANSPORT`
+  never swap;
+- the history check fails closed: in a shallow clone (or when git cannot read
+  the history) the check fails and says so, rather than skipping. CI jobs that
+  run `bun run verify` check out with `fetch-depth: 0` and fetch `master`
+  without `--depth`, because a depth-limited fetch makes a full clone shallow
+  again. Locally, run `git fetch --unshallow`;
+- only a scope change may raise the whole ceiling or add rows (never
+  `ceiling-ops`, which no change raises): a commit that widens what the scanner
+  counts bumps `SCANNER_VERSION` in the script and adds one marker line,
+  `# scope-change: scanner=<N> ceiling=<from>-><to> <reason>`, to the baseline.
+  The marker is matched by content, not by commit sha, so it survives a squash
+  merge. It counts only if the script's `SCANNER_VERSION` after that commit is
+  `<N>` and higher than before, `<from>` is the ceiling before and `<to>` the
+  ceiling after; a committed marker is never edited, moved or removed; a bare
+  `# scope-change: <sha>` line excuses nothing. A marker cannot prove the rise
+  is only what the new scanner found: a change to the script and its
+  `SCANNER_VERSION` is reviewed as the code that defines the guard.
 
 `--prune` only shrinks: it lowers counts and drops rows, and refuses (file
 untouched) when the tree has a read the file does not allow, when the kept rows

@@ -41,8 +41,8 @@
  * `path<TAB>unit<TAB>count<TAB>class<TAB>note`, byte-sorted by path then unit,
  * under the header lines `# ceiling: N` (every row) and `# ceiling-ops: M` (the
  * rows under src/core/ops/, src/core/verbs.ts and src/core/verbs/, the scope the
- * ratchet had before it covered all of src), and at most one
- * `# scope-change: <40-hex sha>` line. Classes: WRITE-TRUST (the read gates a
+ * ratchet had before it covered all of src), and the scope-change lines
+ * (below). Classes: WRITE-TRUST (the read gates a
  * write, so a preview may not widen it), TRANSPORT (the read is about the
  * transport: stdio versus HTTP, a recorded `remote` field, or a policy helper
  * choosing the credential grant ladder), COMMENT (every read of the unit sits
@@ -60,16 +60,63 @@
  *      so that subtotal cannot grow while the whole total stays under its
  *      ceiling                                            -> FAIL
  *   7. a COMMENT row whose unit reads the flag in code   -> FAIL
- *   8. history: in a git checkout, a commit that raised either ceiling over
- *      its first parent's (an old file with no ceiling-ops counts its ceiling
- *      as the ops ceiling), added a row or raised a row's count, or a working
- *      tree that does any of that over HEAD's file, fails unless that commit is
- *      the one named by `# scope-change:` (the commit that widened the scope to
- *      all of src; it may raise the whole ceiling and add rows, never
- *      ceiling-ops). Deleting the file and re-creating it is a rise like any
- *      other.                                             -> FAIL
+ *   8. history: in a git checkout, every version of the file is compared with
+ *      the last version that existed before it (see "History" below). A
+ *      version that raised either ceiling (an old file with no ceiling-ops
+ *      counts its ceiling as the ops ceiling), added a row, raised a row's
+ *      count, or changed the class of a row (the only class changes are
+ *      OPEN -> any class, and any class -> COMMENT, which rule 7 then checks),
+ *      fails; so does a commit that deletes the file, a deleted working-tree
+ *      file, and a checkout whose history cannot be read (a shallow clone).
+ *      Only a scope change may raise the whole ceiling and add rows; nothing
+ *      ever raises ceiling-ops.                          -> FAIL
  *   9. a row with an empty note, the note TODO or GUESS, or
  *      the class OPEN                                     -> FAIL
+ *
+ * History (rule 8). The walk is `git log --first-parent --full-history
+ * --reverse -- <baseline>`: first-parent, because a merge (or a squash) is ONE
+ * change to the line it lands on, so the net change of a side branch is judged
+ * and the order its commits were made in cannot hide anything; --full-history
+ * so no commit that touches the file is simplified away. The last version that
+ * existed is tracked across the walk, so deleting the file in one commit and
+ * re-creating it with a higher ceiling in the next is compared with the file as
+ * it was before the deletion (and the deletion itself fails). The working tree
+ * is compared with HEAD's file, or with the last version that existed. Where
+ * git cannot answer (a shallow clone: `git rev-parse --is-shallow-repository`
+ * is true; a failing git command) the check FAILS and says how to fetch the
+ * full history, because skipping it would let a rewritten history through. CI
+ * jobs that run `bun run verify` therefore check out with `fetch-depth: 0`
+ * and never follow it with a depth-limited fetch (that makes a full clone
+ * shallow again). A fixture tree (GBRAIN_GUARD_ROOT that is not a git top
+ * level) has no history to check.
+ *
+ * Scope change (the only way the whole ceiling or a row may rise). A commit that
+ * widens what the scanner counts (new patterns, a wider scope) bumps
+ * `SCANNER_VERSION` in this file and adds, in the same commit, one marker line
+ * to the baseline per widening:
+ *     # scope-change: scanner=<N> ceiling=<from>-><to> <reason>
+ * The marker is matched by CONTENT, never by commit sha, so it survives a squash
+ * merge (a squash is one step from the old file to the new, and a marker chain
+ * covers several widenings in it). A marker is honoured only where, in the step
+ * that adds it, (1) the SCANNER_VERSION of this file after the step is the
+ * marker's `scanner` and above the version before the step (several new markers
+ * need strictly rising versions), (2) `from` is the ceiling before the step,
+ * each next `from` is the previous `to`, and the last `to` is the ceiling after
+ * it, and (3) `to` is above `from`. A marker that fails any of these excuses
+ * nothing and is itself a violation. A committed marker line is never edited,
+ * moved or removed (the file's `# scope-change:` lines may only grow at the end).
+ * Rows may be added and raised only in such a step, and every row still has to
+ * match the tree's reads, so the rise is exactly what the widened scanner
+ * found. ceiling-ops never rises, with or without a marker. A bare
+ * `# scope-change: <40-hex sha>` line excuses nothing (a sha named after the
+ * fact is forgeable); the one sha pinned in this file is kept as a historical
+ * note, any other fails. The one-time step that introduced ceiling-ops (the file
+ * had none, the new one has it: the widening to all of src) is excused by its
+ * shape, which no later version of the file can imitate.
+ * What a marker cannot prove: that the rise IS only what the new scanner found.
+ * Whoever edits this script and the baseline in one commit can still lie, so a
+ * change to this script and its SCANNER_VERSION is reviewed as the code that
+ * defines the guard.
  *
  * Modes (the only flags; any other flag fails, and no flag raises a ceiling):
  *   --prune            shrink the file: lower counts to the current reads and
@@ -78,10 +125,9 @@
  *                      has a read the file does not allow, when the kept rows
  *                      sum above either ceiling, or when the shrunk file would
  *                      still fail the check.
- *   --write            the create path, only where no file exists (the one
- *                      scope-change commit): every unit becomes a row classed
- *                      OPEN with note TODO, which rule 9 fails until a person
- *                      classes each row; rule 8 fails the created file where
+ *   --write            the create path, only where no file exists: every unit
+ *                      becomes a row classed OPEN with note TODO, which rule 9
+ *                      fails until a person classes each row; rule 8 fails the created file where
  *                      its ceilings or rows rise over the last committed ones.
  *                      Where the file exists it refuses to overwrite it.
  *
@@ -97,6 +143,13 @@ const ROOT = process.env.GBRAIN_GUARD_ROOT ?? join(import.meta.dir, '..');
 export const BASELINE_REL = 'scripts/remote-flag-reads-baseline.tsv';
 const ANCHOR = 'docs/ci-guards.md#remote-flag-reads';
 export const CLASSES = new Set(['WRITE-TRUST', 'TRANSPORT', 'COMMENT', 'OPEN']);
+/** The scanner's version. A scope-change marker names the version it was written for; the commit adding it must set this number to it. */
+export const SCANNER_VERSION = 1;
+const SCRIPT_REL = 'scripts/check-remote-flag-reads.ts';
+/** The one commit that widened the scope to all of src before markers existed; a `# scope-change: <sha>` line is only honoured as a note when it names this sha. */
+const PINNED_SCOPE_CHANGE = '3491526282f94143d00e83f36f03e5e3cd494634';
+/** `# scope-change: scanner=<N> ceiling=<from>-><to> <reason>`: one marker per scanner widening, matched by content, never by commit sha. */
+const MARKER_RE = /^# scope-change: scanner=(\d+) ceiling=(\d+)->(\d+) (\S.*)$/;
 const OPS_SCOPE = (path: string): boolean => path.startsWith('src/core/ops/') || path === 'src/core/verbs.ts' || path.startsWith('src/core/verbs/');
 /** Text patterns; each counts the position of its `remote` token (or of `isRemoteCaller`), so one token is one read. */
 const READS: Array<{ re: RegExp; at: (m: RegExpMatchArray) => number }> = [
@@ -244,8 +297,12 @@ export interface Baseline {
   ceiling: number | null; ceilingProblem: string | null;
   ceilingOps: number | null; ceilingOpsProblem: string | null;
   scopeChange: string | null; scopeChangeProblem: string | null;
+  /** Every `# scope-change:` line in file order (the legacy sha line and the content markers), raw. */
+  scopeLines: string[];
+  markers: Marker[]; markerProblems: string[];
   rows: Row[];
 }
+export interface Marker { raw: string; lineNo: number; index: number; scanner: number; from: number; to: number }
 
 const byteCompare = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const keyOf = (path: string, unit: string): string => `${path}\t${unit}`;
@@ -257,6 +314,9 @@ export function parseBaseline(text: string): Baseline {
   let ceilingOpsProblem: string | null = "missing the header line '# ceiling-ops: <N>'";
   let scopeChange: string | null = null;
   let scopeChangeProblem: string | null = null;
+  const scopeLines: string[] = [];
+  const markers: Marker[] = [];
+  const markerProblems: string[] = [];
   const rows: Row[] = [];
   text.split('\n').forEach((raw, i) => {
     if (raw.trim() === '') return;
@@ -273,9 +333,16 @@ export function parseBaseline(text: string): Baseline {
       }
       const sc = /^#\s*scope-change:\s*(\S*)\s*$/.exec(raw);
       if (sc) {
+        scopeLines.push(raw);
         if (scopeChange !== null || scopeChangeProblem) scopeChangeProblem = 'more than one scope-change line (one entry only)';
-        else if (/^[0-9a-f]{40}$/.test(sc[1])) scopeChange = sc[1];
-        else scopeChangeProblem = `scope-change '${sc[1]}' is not a full 40-hex commit sha`;
+        else if (!/^[0-9a-f]{40}$/.test(sc[1])) scopeChangeProblem = `scope-change '${sc[1]}' is not a full 40-hex commit sha`;
+        else if (sc[1] !== PINNED_SCOPE_CHANGE) scopeChangeProblem = `scope-change '${sc[1]}' is not the one commit pinned in the script (a commit sha named in the file excuses nothing; a scope change is a content marker, see the script header)`;
+        else scopeChange = sc[1];
+      } else if (/^#\s*scope-change:/.test(raw)) {
+        scopeLines.push(raw);
+        const mk = MARKER_RE.exec(raw);
+        if (mk) markers.push({ raw, lineNo: i + 1, index: scopeLines.length - 1, scanner: Number(mk[1]), from: Number(mk[2]), to: Number(mk[3]) });
+        else markerProblems.push(`line ${i + 1}: '${raw}' is neither the pinned legacy sha nor '# scope-change: scanner=<N> ceiling=<from>-><to> <reason>'`);
       }
       return;
     }
@@ -286,10 +353,10 @@ export function parseBaseline(text: string): Baseline {
       : null;
     rows.push({ lineNo: i + 1, raw, path, unit, count: Number(count) || 0, cls, note, problem });
   });
-  return { ceiling, ceilingProblem, ceilingOps, ceilingOpsProblem, scopeChange, scopeChangeProblem, rows };
+  return { ceiling, ceilingProblem, ceilingOps, ceilingOpsProblem, scopeChange, scopeChangeProblem, scopeLines, markers, markerProblems, rows };
 }
 
-export function renderBaseline(ceiling: number, rows: Array<{ path: string; unit: string; count: number; cls: string; note: string }>, scopeChange: string | null = null): string {
+export function renderBaseline(ceiling: number, rows: Array<{ path: string; unit: string; count: number; cls: string; note: string }>, scopeLines: string[] = []): string {
   const sorted = [...rows].sort((a, b) => byteCompare(keyOf(a.path, a.unit), keyOf(b.path, b.unit)));
   const ops = rows.filter((r) => OPS_SCOPE(r.path)).reduce((s, r) => s + r.count, 0);
   return [
@@ -300,8 +367,9 @@ export function renderBaseline(ceiling: number, rows: Array<{ path: string; unit
     '#   class  WRITE-TRUST | TRANSPORT | COMMENT | OPEN (an open read-visibility row, to be converted; see the script header); every row names its reason',
     '# The list only shrinks: the rows may not sum above the ceiling, and the ceiling may only be lowered.',
     '# ceiling-ops pins the rows under src/core/ops/ and src/core/verbs the same way, on its own.',
-    '# Never raise a ceiling or a count or add a row; the check fails any commit that does, except the one scope-change commit.',
-    ...(scopeChange ? [`# scope-change: ${scopeChange}`] : []),
+    '# Never raise a ceiling or a count or add a row; the check fails any commit that does, except a scope change: a commit that widens the scanner (SCANNER_VERSION) and adds one marker line below.',
+    '# A marker is `# scope-change: scanner=<N> ceiling=<from>-><to> <reason>`, matched by content and never edited or removed once committed.',
+    ...scopeLines,
     `# ceiling: ${ceiling}`,
     `# ceiling-ops: ${ops}`,
     ...sorted.map((r) => [r.path, r.unit, r.count, r.cls, r.note].join('\t')),
@@ -315,9 +383,34 @@ export interface Evaluation { violations: string[]; total: number; opsTotal: num
 
 // ---- history ----------------------------------------------------------------
 
-function git(root: string, args: string[]): string | null {
+interface GitResult { ok: boolean; out: string; err: string }
+
+function git(root: string, args: string[]): GitResult {
   const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  return r.status === 0 ? r.stdout : null;
+  return { ok: r.status === 0, out: r.stdout ?? '', err: (r.stderr ?? '').trim() || (r.error ? String(r.error.message) : '') };
+}
+
+/** Thrown when git cannot answer; the history check turns it into one failure (it never skips). */
+class HistoryError extends Error {}
+
+function gitOut(root: string, args: string[]): string {
+  const r = git(root, args);
+  if (!r.ok) throw new HistoryError(`git ${args.join(' ')} failed: ${r.err || 'no output'}`);
+  return r.out;
+}
+
+/** The text of `path` at `rev`, or null where the commit has no such file. Any other git failure throws. */
+function blobAt(root: string, rev: string, path: string): string | null {
+  const tree = gitOut(root, ['ls-tree', '--name-only', rev, '--', path]);
+  return tree.trim() === '' ? null : gitOut(root, ['show', `${rev}:${path}`]);
+}
+
+const firstParent = (root: string, sha: string): string | null => gitOut(root, ['rev-list', '--parents', '-n', '1', sha]).trim().split(/\s+/)[1] ?? null;
+
+/** The SCANNER_VERSION a script text declares; 0 for no script (or none declared). */
+export function scannerVersionOf(script: string | null): number {
+  const m = script === null ? null : /^export const SCANNER_VERSION = (\d+);/m.exec(script);
+  return m ? Number(m[1]) : 0;
 }
 
 /** The two ceilings of a file; an old file with no ceiling-ops pinned only the ops and verbs scope, so its ceiling is that one too. */
@@ -327,48 +420,126 @@ function ceilingsOf(text: string): { all: number; ops: number } {
   return { all, ops: b.ceilingOps ?? (/^#\s*ceiling-ops:/m.test(text) ? Number.POSITIVE_INFINITY : all) };
 }
 
-/** Rows of a file that are new or counted higher than in the file before it. */
-function rowRises(before: string, after: string, where: string): string[] {
-  const was = new Map(parseBaseline(before).rows.filter((r) => !r.problem).map((r) => [keyOf(r.path, r.unit), r.count]));
-  const out: string[] = [];
-  for (const r of parseBaseline(after).rows) {
-    if (r.problem) continue;
-    const prior = was.get(keyOf(r.path, r.unit));
-    if (prior === undefined) out.push(`FAIL: ${BASELINE_REL}:${r.lineNo} a new row ${r.path} ${r.unit} (${r.count}) appeared in ${where}\n      Fix:  the allowlist never gains a key; convert the read instead: ${FIX}`);
-    else if (r.count > prior) out.push(`FAIL: ${BASELINE_REL}:${r.lineNo} the row ${r.path} ${r.unit} rose from ${prior} to ${r.count} in ${where}\n      Fix:  a row only goes down; convert the read instead: ${FIX}`);
-  }
-  return out;
-}
+/**
+ * Class changes of an existing row: an OPEN row may be classed, and any row may
+ * become COMMENT (rule 7 then proves every read of its unit sits in a comment).
+ * Nothing else: a COMMENT row never turns into a live class, and WRITE-TRUST
+ * and TRANSPORT never swap, so a read cannot be re-labelled to escape review.
+ */
+const CLASS_STEPS_ALLOWED = (from: string, to: string): boolean => (from === 'OPEN' && to !== 'OPEN') || (to === 'COMMENT' && from !== 'COMMENT');
+const classFix = `a row keeps its class: only an OPEN row may be classed, and any row may become COMMENT (rule 7 then proves its reads sit in comments); a COMMENT row that gained a live read needs the read converted: ${FIX}`;
 
-function rises(before: string, after: string, where: string): string[] {
+/**
+ * One step of the allowlist's history, `before` (the last committed version)
+ * to `after`. Returns every rule-8 violation of the step: a row that is new or
+ * counted higher, a row whose class changed, a ceiling that rose, and an
+ * edited or removed scope-change marker. A scope change (see the header)
+ * excuses the rises of the whole ceiling and of rows, never `ceiling-ops`.
+ */
+function step(before: string, after: string, scripts: { before: string | null; after: string | null }, where: string): string[] {
+  const was = parseBaseline(before);
+  const now = parseBaseline(after);
   const a = ceilingsOf(before);
   const b = ceilingsOf(after);
-  const out: string[] = rowRises(before, after, where);
-  if (b.all > a.all) out.push(`FAIL: ${BASELINE_REL}:1 the ceiling rose from ${a.all} to ${b.all} in ${where}\n      Fix:  a ceiling only goes down; only the commit named by '# scope-change:' may raise it`);
+  const out: string[] = [];
+
+  const kept = was.scopeLines.every((line, i) => now.scopeLines[i] === line);
+  if (!kept) out.push(`FAIL: ${BASELINE_REL}:1 a scope-change marker was edited or removed in ${where}\n      Fix:  a committed '# scope-change:' line never changes and is never deleted; restore it`);
+
+  // A scope change: new markers that chain from the old ceiling to the new one, each for a scanner version this very step introduced.
+  const fresh = kept ? now.markers.filter((m) => m.index >= was.scopeLines.length) : [];
+  const problems: string[] = [];
+  const svBefore = scannerVersionOf(scripts.before);
+  const svAfter = scannerVersionOf(scripts.after);
+  let from = a.all;
+  let floor = svBefore;
+  fresh.forEach((m, i) => {
+    if (m.to <= m.from) problems.push(`the scope-change marker on line ${m.lineNo} raises nothing (ceiling ${m.from}->${m.to})`);
+    if (m.scanner <= floor) {
+      problems.push(i === 0
+        ? `the scope-change marker added in ${where} needs the scanner to be widened in the same commit: it names scanner=${m.scanner}, and ${SCRIPT_REL} was already at SCANNER_VERSION ${svBefore} before it`
+        : `more than one new scope-change marker names scanner version ${m.scanner} in ${where}; each marker needs its own, higher, scanner version`);
+    }
+    if (m.from !== from) problems.push(`the scope-change marker on line ${m.lineNo} starts from ceiling ${m.from}, but the ceiling before it was ${from} in ${where}`);
+    from = m.to;
+    floor = Math.max(floor, m.scanner);
+  });
+  if (fresh.length && svAfter !== floor) {
+    problems.push(`the scope-change marker added in ${where} needs the scanner to be widened in the same commit: ${SCRIPT_REL} must set SCANNER_VERSION to ${floor} (it says ${svAfter})`);
+  }
+  if (fresh.length && from !== b.all) problems.push(`the scope-change marker says ceiling ${fresh[0].from}->${from} but the ceiling went ${a.all}->${b.all} in ${where}`);
+  for (const p of problems) out.push(`FAIL: ${BASELINE_REL}:1 ${p}\n      Fix:  a scope change adds one marker per scanner widening, naming the exact ceilings, in the commit that raises SCANNER_VERSION in ${SCRIPT_REL}`);
+
+  // The one-time widening to all of src (round 19) turned a file with no ceiling-ops into one with it; that step may raise the whole ceiling and add rows.
+  const widening = !/^#\s*ceiling-ops:/m.test(before) && /^#\s*ceiling-ops:/m.test(after);
+  const excused = widening || (fresh.length > 0 && problems.length === 0);
+
+  const rows = new Map(was.rows.filter((r) => !r.problem).map((r) => [keyOf(r.path, r.unit), r]));
+  for (const r of now.rows) {
+    if (r.problem) continue;
+    const prior = rows.get(keyOf(r.path, r.unit));
+    if (prior === undefined) {
+      if (!excused) out.push(`FAIL: ${BASELINE_REL}:${r.lineNo} a new row ${r.path} ${r.unit} (${r.count}) appeared in ${where}\n      Fix:  the allowlist never gains a key; convert the read instead: ${FIX}`);
+      continue;
+    }
+    if (r.count > prior.count && !excused) out.push(`FAIL: ${BASELINE_REL}:${r.lineNo} the row ${r.path} ${r.unit} rose from ${prior.count} to ${r.count} in ${where}\n      Fix:  a row only goes down; convert the read instead: ${FIX}`);
+    if (r.cls !== prior.cls && !CLASS_STEPS_ALLOWED(prior.cls, r.cls)) {
+      out.push(`FAIL: ${BASELINE_REL}:${r.lineNo} the row ${r.path} ${r.unit} changed class from ${prior.cls} to ${r.cls} in ${where}\n      Fix:  ${classFix}`);
+    }
+  }
+  if (b.all > a.all && !excused) out.push(`FAIL: ${BASELINE_REL}:1 the ceiling rose from ${a.all} to ${b.all} in ${where}\n      Fix:  a ceiling only goes down; only a scope change (a '# scope-change:' marker in the commit that widens the scanner) may raise it`);
   if (b.ops > a.ops) out.push(`FAIL: ${BASELINE_REL}:1 the ceiling-ops rose from ${a.ops} to ${b.ops} in ${where}\n      Fix:  ceiling-ops only goes down; no commit may raise it`);
   return out;
 }
 
+const unreadable = (why: string): string => `FAIL: ${BASELINE_REL}:1 history cannot be read: ${why}\n      Fix:  fetch the full history before running this check (git fetch --unshallow; in GitHub Actions use actions/checkout with fetch-depth: 0, and do not follow it with a depth-limited fetch)`;
+
 /**
- * Rule 8. Walks every commit that touched the allowlist (first parent as the
- * before) and the working tree against HEAD. Outside a git checkout whose top
- * level is the guarded root (a fixture tree), there is no history to check.
+ * Rule 8. Walks the first-parent history of the allowlist (every commit on the
+ * checked-out line whose file differs from its first parent, oldest first) and
+ * then the working tree. It tracks the last version that existed: a commit that
+ * deletes the file fails, and every later version is judged against that last
+ * one, so deleting the file and re-creating it with a higher ceiling is the
+ * same rise as editing it. First parent, because a merge counts as one change
+ * to the line it lands on, whatever order the merged branch committed in.
+ * Outside a git checkout whose top level is the guarded root (a fixture tree),
+ * there is no history to check. In a checkout whose history cannot be read (a
+ * shallow clone, a git failure) it fails closed rather than skipping.
  */
-export function historyViolations(root: string, baseline: Baseline, text: string): string[] {
-  const top = git(root, ['rev-parse', '--show-toplevel'])?.trim();
-  if (!top || realpathSync(top) !== realpathSync(root)) return [];
-  const out: string[] = [];
-  const head = git(root, ['show', `HEAD:${BASELINE_REL}`]);
-  if (head !== null && head !== text) out.push(...rises(head, text, 'the working tree'));
-  for (const sha of (git(root, ['log', '--format=%H', '--', BASELINE_REL]) ?? '').split('\n').filter(Boolean)) {
-    const after = git(root, ['show', `${sha}:${BASELINE_REL}`]);
-    const before = git(root, ['show', `${sha}^:${BASELINE_REL}`]);
-    if (after === null || before === null) continue;
-    const found = rises(before, after, `commit ${sha}`);
-    // The one named scope change may raise the whole ceiling and add rows (the scope grew); never ceiling-ops.
-    out.push(...(sha === baseline.scopeChange ? found.filter((v) => v.includes('ceiling-ops rose')) : found));
+export function historyViolations(root: string, text: string | null): string[] {
+  const top = git(root, ['rev-parse', '--show-toplevel']);
+  if (!top.ok) return existsSync(join(root, '.git')) ? [unreadable(`git could not open the checkout (${top.err || 'no answer'})`)] : [];
+  if (realpathSync(top.out.trim()) !== realpathSync(root)) return [];
+  try {
+    if (!git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).ok) return [];
+    if (gitOut(root, ['rev-parse', '--is-shallow-repository']).trim() === 'true') {
+      return [unreadable('this is a shallow clone, so the commits before its cut-off are missing and a deleted, re-created or raised allowlist could hide there')];
+    }
+    const out: string[] = [];
+    let prior: string | null = null;
+    for (const sha of gitOut(root, ['log', '--first-parent', '--full-history', '--reverse', '--format=%H', '--', BASELINE_REL]).split('\n').filter(Boolean)) {
+      const after = blobAt(root, sha, BASELINE_REL);
+      if (after === null) {
+        if (prior !== null) out.push(`FAIL: ${BASELINE_REL}:1 commit ${sha} deleted ${BASELINE_REL}\n      Fix:  the allowlist is never deleted (a later copy would escape the comparison with its past); restore it`);
+        continue;
+      }
+      if (prior !== null) {
+        const parent = firstParent(root, sha);
+        out.push(...step(prior, after, { before: parent === null ? null : blobAt(root, parent, SCRIPT_REL), after: blobAt(root, sha, SCRIPT_REL) }, `commit ${sha}`));
+      }
+      prior = after;
+    }
+    const head = blobAt(root, 'HEAD', BASELINE_REL) ?? prior;
+    if (head !== null && text === null) out.push(`FAIL: ${BASELINE_REL}:1 the working tree deleted ${BASELINE_REL}\n      Fix:  git checkout ${BASELINE_REL}`);
+    else if (head !== null && text !== null && head !== text) {
+      const disk = join(root, SCRIPT_REL);
+      out.push(...step(head, text, { before: blobAt(root, 'HEAD', SCRIPT_REL), after: existsSync(disk) ? readFileSync(disk, 'utf8') : null }, 'the working tree'));
+    }
+    return out;
+  } catch (e) {
+    if (e instanceof HistoryError) return [unreadable(e.message)];
+    throw e;
   }
-  return out;
 }
 
 export function evaluate(root: string, baselineText: string | null): Evaluation {
@@ -445,7 +616,7 @@ export function evaluate(root: string, baselineText: string | null): Evaluation 
       violations.push(`FAIL: ${BASELINE_REL}:1 stale ceiling-ops: the ops and verbs rows sum to ${opsTotal}, the ceiling-ops is ${baseline.ceilingOps}\n      Fix:  lower '# ceiling-ops:' to ${opsTotal} (or: bun scripts/check-remote-flag-reads.ts --prune)`);
     }
   }
-  if (baselineText !== null) violations.push(...historyViolations(root, baseline, baselineText));
+  violations.push(...historyViolations(root, baselineText));
   return { violations, total, opsTotal, baseline, hits };
 }
 
@@ -486,7 +657,7 @@ export function shrunkBaseline(root: string, existing: string): string {
   if (old.ceilingOps === null || ops > old.ceilingOps) {
     throw new Error(`refusing to write: the kept src/core/ops and src/core/verbs rows sum to ${ops}, above the ceiling-ops ${old.ceilingOps ?? '(missing)'}. A shrink never raises ceiling-ops.`);
   }
-  const text = renderBaseline(total, kept, old.scopeChange);
+  const text = renderBaseline(total, kept, old.scopeLines);
   const after = evaluate(root, text).violations;
   if (after.length) throw new Error(`refusing to write: the shrunk allowlist would still fail:\n${after.join('\n')}`);
   return text;

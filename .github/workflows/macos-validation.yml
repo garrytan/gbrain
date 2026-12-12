@@ -133,6 +133,9 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          # check:remote-flag-reads (in bun run verify) reads the allowlist's history and fails closed on a shallow clone.
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -201,7 +204,7 @@ jobs:
           export PATH="$RUNNER_TEMP/bash32:$PATH"
           bash --version | head -1
           bun run check:bash32
-          git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master
+          git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master
           bun run verify
       # Run evidence for gstack's pregate (.gstack/pregate.json run_profiles
       # "macos-validation.yml/macos-26"): the tree this job tested and the test

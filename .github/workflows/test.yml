@@ -687,10 +687,15 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         continue-on-error: true
+        with:
+          # check:remote-flag-reads reads the history of its allowlist and fails closed on a shallow clone.
+          fetch-depth: 0
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
+        with:
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -716,8 +721,10 @@ jobs:
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
       # check:schema-migration-order compares new schema migrations with
-      # origin/master's latest version; a depth-1 fetch of the ref is enough.
-      - run: git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master
+      # origin/master's latest version. No --depth here: a depth-limited fetch
+      # would make this full checkout shallow again, and check:remote-flag-reads
+      # fails closed on a shallow clone.
+      - run: git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master
       # check:vendor-postgres rebuilds vendor/postgres from two pinned downloads (npm, GitHub). They are kept by content
       # hash, so a transient outage cannot turn verify red; every file is hash-checked on use, so a mismatch still fails.
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
