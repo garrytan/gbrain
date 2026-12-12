@@ -412,7 +412,7 @@ test/scripts/nightly-e2e.test.ts	nightly E2E scheduling	4	readFileSync
 test/scripts/nightly-issue.test.ts	.github/nightly-known-red.tsv	4	readFileSync
 test/scripts/nightly-issue.test.ts	master-red: push-to-master runs	30	readFileSync
 test/scripts/nightly-issue.test.ts	nightly-watch coverage ratchet	2	readFileSync
-test/scripts/nightly-issue.test.ts	nightly-watch incidents	12	readFileSync
+test/scripts/nightly-issue.test.ts	nightly-watch incidents	13	readFileSync
 test/scripts/nightly-issue.test.ts	nightly-watch routing and guard	9	readFileSync
 test/scripts/nightly-issue.test.ts	operator messages carry docs anchors that resolve	1	readFileSync
 test/scripts/openclaw-cell-receipts.test.ts	(file-level)	2	readFileSync

@@ -30,6 +30,7 @@
  * fails with a 5xx is skipped with a ::warning:: naming its run id and
  * attempt, so one poison run never fails the whole watch.
  */
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
@@ -52,7 +53,18 @@ export const JSON_MARKER = 'nightly-watch:json';
 export const DOCS = 'docs/RELEASING.md#nightly-red-issues';
 
 export interface KnownRow { workflow: string; job: string; signature: string; kind: 'known-red' | 'known-skipped'; todo: string; review_by: string }
-export interface Failure { job: string; job_id: number; job_url?: string; conclusion: string; step: string; errors: string[]; files: string[] }
+export interface Failure {
+  job: string;
+  job_id: number;
+  job_url?: string;
+  conclusion: string;
+  step: string;
+  steps: string[];
+  errors: string[];
+  uncovered_errors: string[];
+  incomplete_annotations: boolean;
+  files: string[];
+}
 export interface Assessment {
   state: 'green' | 'red' | 'known-red' | 'known-skipped';
   failures: Failure[];
@@ -69,7 +81,7 @@ export interface IncidentRecord {
   run_attempt: number;
   run_url: string;
   head_sha: string;
-  failing: Array<{ job: string; job_id: number; step: string; errors: string[]; files?: string[] }>;
+  failing: Array<{ job: string; job_id: number; step: string; steps?: string[]; errors: string[]; uncovered_digest?: string; files?: string[] }>;
   known: Array<{ job: string; signature: string; kind: string; todo: string; review_by: string }>;
   first_red: { run_id: number; sha: string };
   last_green_sha: string | null;
@@ -110,7 +122,8 @@ export function parseKnownRed(text: string): { rows: KnownRow[]; problems: strin
       problems.push(`line ${i + 1}: kind must be known-red or known-skipped, got '${kind}'`);
       valid = false;
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(review_by) || Number.isNaN(Date.parse(`${review_by}T00:00:00Z`))) {
+    const parsedMs = /^\d{4}-\d{2}-\d{2}$/.test(review_by) ? Date.parse(`${review_by}T00:00:00Z`) : Number.NaN;
+    if (Number.isNaN(parsedMs) || new Date(parsedMs).toISOString().slice(0, 10) !== review_by) {
       problems.push(`line ${i + 1}: review_by must be an ISO date (YYYY-MM-DD), got '${review_by}'`);
       valid = false;
     }
@@ -167,27 +180,38 @@ export interface AssessOptions {
 
 export function assessRun(run: RunInfo, jobs: JobInfo[], annotations: Record<number, Annotation[]>, rows: KnownRow[], today: string, opts: AssessOptions = {}): Assessment {
   const incomplete = opts.incompleteAnnotations instanceof Set ? opts.incompleteAnnotations : new Set(opts.incompleteAnnotations ?? []);
-  const failingStepCounts = new Map<number, number>();
   const failures: Failure[] = jobs.filter(j => FAILING.has(j.conclusion ?? '')).map(j => {
-    const failingSteps = (j.steps ?? []).filter(s => FAILING.has(s.conclusion ?? ''));
-    failingStepCounts.set(j.id, failingSteps.length);
-    const step = failingSteps[0];
+    const failingSteps = (j.steps ?? []).filter(s => FAILING.has(s.conclusion ?? '')).map(s => s.name);
     const errors = (annotations[j.id] ?? []).filter(a => a.annotation_level === 'failure' && !GENERIC_ERROR.test(a.message.trim()))
       .map(a => [a.title, a.message].filter(Boolean).join(': '));
-    return { job: j.name, job_id: j.id, job_url: j.html_url, conclusion: j.conclusion!, step: step?.name ?? '(job-level)', errors, files: annotationFiles(annotations[j.id] ?? []) };
+    return {
+      job: j.name,
+      job_id: j.id,
+      job_url: j.html_url,
+      conclusion: j.conclusion!,
+      step: failingSteps[0] ?? '(job-level)',
+      steps: failingSteps,
+      errors,
+      uncovered_errors: [...errors],
+      incomplete_annotations: incomplete.has(j.id),
+      files: annotationFiles(annotations[j.id] ?? []),
+    };
   });
   const mine = rows.filter(r => r.workflow === run.name && !NO_KNOWN_RED_JOBS.test(r.job));
   const matched: Assessment['matched'] = [];
   const stale: KnownRow[] = [];
   const unmatched = failures.filter(f => {
     const jobRows = mine.filter(r => r.kind === 'known-red' && r.job === f.job);
+    const uncovered = jobRows.length
+      ? f.errors.filter(err => !jobRows.some(r => err.includes(r.signature)))
+      : [...f.errors];
+    f.uncovered_errors = uncovered;
     if (!jobRows.length) return true;
-    if (incomplete.has(f.job_id) || (failingStepCounts.get(f.job_id) ?? 0) > 1 || f.errors.length === 0) return true;
+    if (f.incomplete_annotations || f.steps.length > 1 || f.errors.length === 0 || uncovered.length > 0) return true;
     const covering = new Set<KnownRow>();
     for (const err of f.errors) {
       const row = jobRows.find(r => err.includes(r.signature));
-      if (!row) return true;
-      covering.add(row);
+      if (row) covering.add(row);
     }
     for (const row of covering) matched.push({ row, failure: f });
     return false;
@@ -218,7 +242,34 @@ export function dispatchArgv(run: RunInfo, failures: Failure[]): string[] {
   return argv;
 }
 
-const failingKey = (rec: Pick<IncidentRecord, 'failing'> | undefined) => (rec?.failing ?? []).map(f => `${f.job} > ${f.step} > ${f.errors.join(' / ')}`).sort().join('\n');
+const sanitizeError = (e: string) => inert(redactCredentials(e), 400);
+
+const isOwnerOnlyFailure = (f: Failure): boolean =>
+  !f.incomplete_annotations
+  && f.steps.length <= 1
+  && f.uncovered_errors.length > 0
+  && f.uncovered_errors.every(e => OWNER_SIGNAL.test(e));
+
+const prioritizedErrors = (f: Failure): string[] => {
+  if (!f.uncovered_errors.length) return f.errors;
+  const uncoveredSet = new Set(f.uncovered_errors);
+  return [...f.uncovered_errors, ...f.errors.filter(e => !uncoveredSet.has(e))];
+};
+
+const failureDigest = (f: Failure): string | undefined => {
+  const hasExtra = f.steps.length > 1 || f.incomplete_annotations || f.uncovered_errors.length > 3 || f.uncovered_errors.length !== f.errors.length;
+  if (!hasExtra) return undefined;
+  const payload = JSON.stringify({
+    steps: f.steps.map(s => inert(s)),
+    incomplete: f.incomplete_annotations,
+    uncovered: f.uncovered_errors.map(e => inert(redactCredentials(e), 4000)).sort(),
+  });
+  return createHash('sha256').update(payload).digest('hex').slice(0, 16);
+};
+
+const failingKey = (rec: Pick<IncidentRecord, 'failing'> | undefined) => (rec?.failing ?? [])
+  .map(f => `${f.job} > ${f.steps?.length ? f.steps.join(' + ') : f.step} > ${f.errors.join(' / ')}${f.uncovered_digest ? ` [${f.uncovered_digest}]` : ''}`)
+  .sort().join('\n');
 
 function nextStepText(rec: IncidentRecord, assessment: Assessment): string {
   const dispatch = `\`${rec.dispatch_argv.join(' ')}\``;
@@ -233,7 +284,7 @@ function nextStepText(rec: IncidentRecord, assessment: Assessment): string {
       return `**Review-by date passed** for: ${assessment.reviewPassed.map(r => `\`${inert(r.job)}\` (${r.review_by}, TODO: ${inert(r.todo)})`).join('; ')}. `
         + `Fix the cell and delete its row, or re-justify the row with a new date in a reviewed PR. Docs: ${DOCS}`;
     case 'code_fix': {
-      const owner = assessment.unmatched.filter(f => OWNER_SIGNAL.test(f.errors.join(' ')));
+      const owner = assessment.unmatched.filter(isOwnerOnlyFailure);
       return `**Code fix.** Read the failing step log (\`gh run view ${rec.run_id} --log-failed\`), reproduce it locally with the owning workflow's command, `
         + `then within 24 hours open a repair PR or add a \`${KNOWN_RED_FILE}\` row (at most ${KNOWN_RED_MAX}) with a P1 TODO. Re-check with ${dispatch}. Docs: ${DOCS}`
         + (owner.length ? `\n\nAlso an **owner action** (not a code fix) for ${owner.map(f => `\`${inert(f.job)}\``).join(', ')}: ask the repo owner to apply the fix its error names.` : '');
@@ -261,7 +312,10 @@ export function renderBody(rec: IncidentRecord, assessment: Assessment, exemptio
       const tracked = matchedRows.length
         ? matchedRows.map(row => `known-red (TODO: ${inert(row.todo)}, review by ${row.review_by})`).join('; ')
         : 'no';
-      lines.push(`| \`${inert(f.job)}\` | \`${inert(f.step)}\` | ${inert(f.conclusion, 20)} | ${tracked} |`);
+      const stepCell = f.steps.length > 1
+        ? f.steps.slice(0, 5).map(s => `\`${inert(s)}\``).join(', ') + (f.steps.length > 5 ? ` (+${f.steps.length - 5} more)` : '')
+        : `\`${inert(f.step)}\``;
+      lines.push(`| \`${inert(f.job)}\` | ${stepCell} | ${inert(f.conclusion, 20)} | ${tracked} |`);
     }
     lines.push('');
     const files = [...new Set([...(rec.files ?? []), ...rec.failing.flatMap(f => f.files ?? [])])].sort();
@@ -275,7 +329,9 @@ export function renderBody(rec: IncidentRecord, assessment: Assessment, exemptio
       lines.push('', '</details>', '');
     }
     for (const f of assessment.failures.filter(x => x.errors.length)) {
-      lines.push(`Errors in \`${inert(f.job)}\` (sanitized excerpts):`, '~~~text', inertBlock(f.errors.slice(0, 3).map(redactCredentials).join('\n')), '~~~', '');
+      const shown = prioritizedErrors(f);
+      const extra = f.uncovered_errors.length > 3 ? ` (+${f.uncovered_errors.length - 3} more uncovered)` : '';
+      lines.push(`Errors in \`${inert(f.job)}\` (sanitized excerpts${extra}):`, '~~~text', inertBlock(shown.slice(0, 3).map(redactCredentials).join('\n')), '~~~', '');
     }
   }
   for (const m of assessment.matched.filter(x => x.row.kind === 'known-skipped')) {
@@ -342,7 +398,18 @@ export function planIncident(run: RunInfo, assessment: Assessment, existing: Iss
     run_url: runUrl,
     head_sha: run.head_sha,
     failing: [
-      ...assessment.failures.map(f => ({ job: inert(f.job), job_id: f.job_id, step: inert(f.step), errors: f.errors.slice(0, 3).map(e => inert(redactCredentials(e), 400)), files: f.files })),
+      ...assessment.failures.map(f => {
+        const digest = failureDigest(f);
+        return {
+          job: inert(f.job),
+          job_id: f.job_id,
+          step: inert(f.step),
+          ...(f.steps.length > 1 ? { steps: f.steps.slice(0, 10).map(s => inert(s)) } : {}),
+          errors: prioritizedErrors(f).slice(0, 3).map(sanitizeError),
+          ...(digest ? { uncovered_digest: digest } : {}),
+          files: f.files,
+        };
+      }),
       ...(continuing && run.conclusion === 'cancelled' ? previous.failing.filter(f =>
         !succeededJobs.some(job => inert(job) === f.job) && !assessment.failures.some(next => inert(next.job) === f.job)) : []),
     ],
@@ -351,7 +418,7 @@ export function planIncident(run: RunInfo, assessment: Assessment, existing: Iss
     last_green_sha: lastGreenSha,
     dispatch_argv: dispatchArgv(run, assessment.failures),
     next_step: assessment.state === 'red'
-      ? (assessment.unmatched.every(f => OWNER_SIGNAL.test(f.errors.join(' '))) ? 'owner_action' : 'code_fix')
+      ? (assessment.unmatched.every(isOwnerOnlyFailure) ? 'owner_action' : 'code_fix')
       : assessment.reviewPassed.length ? 'review_by_passed'
         : assessment.state === 'known-skipped' ? 'owner_action' : 'known_red_wait',
     review_by_notified: [...notified, ...newlyPassed.map(reviewKey)],

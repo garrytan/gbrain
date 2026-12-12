@@ -340,6 +340,105 @@ describe('nightly-watch incidents', () => {
     expect(secondNotified.plan.record!.review_by_notified).toContain('scale pglite 20000|find_orphans: an island page is missing|2026-10-25');
   });
 
+  test('mixed owner-action + code failures route to code_fix, surface uncovered steps, and later-page error changes drive dedup while staying bounded and sanitized', async () => {
+    // 1) Known secret-is-empty step 1 + failed Verify artifacts step 2 (no non-generic annotation): must route to code_fix and show Verify artifacts.
+    const secretRow: KnownRow = { ...scaleRow, signature: 'ANTHROPIC_API_KEY secret is empty' };
+    const mixedStepsRun = {
+      ...scaleRun('ANTHROPIC_API_KEY secret is empty'),
+      jobs: { total_count: 2, jobs: [
+        { id: 1, name: 'scale pglite 20000', conclusion: 'failure', steps: [
+          { number: 7, name: 'Scale tier (pglite, 20000 pages, enforce)', conclusion: 'failure' },
+          { number: 8, name: 'Verify artifacts', conclusion: 'failure' },
+        ] },
+        { id: 2, name: 'scale postgres 20000', conclusion: 'success', steps: [] },
+      ] },
+      annotations: {
+        1: [
+          { annotation_level: 'failure', title: 'Secret check', message: 'ANTHROPIC_API_KEY secret is empty' },
+          { annotation_level: 'failure', title: '', message: 'Process completed with exit code 1.' },
+        ],
+      },
+    };
+    const mixedSteps = await watchRun({ client: fakeClient(mixedStepsRun).client, repo: REPO, runId: 1, rows: [secretRow], today: TODAY, dryRun: true });
+    expect(mixedSteps.assessment.state).toBe('red');
+    expect(mixedSteps.plan.record!.next_step).toBe('code_fix');
+    expect(mixedSteps.plan.body).not.toContain('Do not open a code PR for this');
+    expect(mixedSteps.plan.body).not.toContain('not a code fix');
+    expect(mixedSteps.plan.body).toContain('Verify artifacts');
+    expect(mixedSteps.plan.record!.failing[0]!.steps).toEqual(['Scale tier (pglite, 20000 pages, enforce)', 'Verify artifacts']);
+
+    // Same step with one owner-action error + one code error: must route to code_fix (not owner_action).
+    const sameStepMixed = await watchRun({
+      client: fakeClient({
+        ...scaleRun('ANTHROPIC_API_KEY secret is empty'),
+        annotations: {
+          1: [
+            { annotation_level: 'failure', title: 'Secret check', message: 'ANTHROPIC_API_KEY secret is empty' },
+            { annotation_level: 'failure', title: 'Scale correctness', message: '[scale] FAIL find_orphans: an island page is missing' },
+          ],
+        },
+      }).client,
+      repo: REPO, runId: 1, rows: [], today: TODAY, dryRun: true,
+    });
+    expect(sameStepMixed.plan.record!.next_step).toBe('code_fix');
+    expect(sameStepMixed.plan.body).not.toContain('Do not open a code PR for this');
+
+    // Pure single-step owner-action job still routes to owner_action.
+    const pureOwner = await watchRun({
+      client: fakeClient({
+        ...scaleRun('ANTHROPIC_API_KEY secret is empty'),
+        annotations: { 1: [{ annotation_level: 'failure', title: 'Secret check', message: 'ANTHROPIC_API_KEY secret is empty' }] },
+      }).client,
+      repo: REPO, runId: 1, rows: [], today: TODAY, dryRun: true,
+    });
+    expect(pureOwner.plan.record!.next_step).toBe('owner_action');
+
+    // 2) 50 covered page-1 annotations + 1 uncovered page-2 error: uncovered error is surfaced first (sanitized) and changing it triggers 'Failing set changed'.
+    const page1Known = Array.from({ length: 50 }, (_, i) => ({
+      annotation_level: 'failure', title: 'Scale phase watchdog', message: `[scale] FAIL phase watchdog: vectors ran ${676 + i} s`,
+    }));
+    const syntheticDbUrl = ['postgresql', '://', 'u', ':', 'synthetic-pw', '@127.0.0.1:5432/db'].join('');
+    const page2Alpha = fakeClient({
+      ...scaleRun('x'),
+      annotations: { 1: [...page1Known, { annotation_level: 'failure', title: 'Page2', message: `uncovered alpha @attacker https://evil.example DATABASE_URL=${syntheticDbUrl}` }] },
+    });
+    const firstPage2 = await watchRun({ client: page2Alpha.client, repo: REPO, runId: 1, rows: scaleRows, today: TODAY, dryRun: false });
+    expect(firstPage2.assessment.state).toBe('red');
+    expect(firstPage2.plan.record!.failing[0]!.errors[0]).toContain('uncovered alpha');
+    expect(firstPage2.plan.record!.failing[0]!.errors.length).toBeLessThanOrEqual(3);
+    expect(firstPage2.plan.body).toContain('uncovered alpha');
+    expect(firstPage2.plan.body).not.toContain('@attacker');
+    expect(firstPage2.plan.body).not.toContain('synthetic-pw');
+
+    const page2Beta = fakeClient({
+      ...scaleRun('x'),
+      annotations: { 1: [...page1Known, { annotation_level: 'failure', title: 'Page2', message: 'uncovered beta' }] },
+      issues: [{ ...issueWith('open', firstPage2.plan.record!, ['nightly-red']), title: 'Nightly red: Scale tier' }],
+    });
+    const secondPage2 = await watchRun({ client: page2Beta.client, repo: REPO, runId: 1, rows: scaleRows, today: TODAY, dryRun: false });
+    expect(secondPage2.plan.comment).toContain('Failing set changed');
+    expect(String(page2Beta.calls.find(c => c.path.endsWith('/comments'))?.body?.body ?? '')).toContain('Failing set changed');
+
+    // 3) 50 uncovered page-1 errors + 1 uncovered page-2 error (past the 3-excerpt display cap): displayed errors stay bounded to 3, yet changing ONLY error #51 triggers 'Failing set changed'.
+    const page1Uncovered = Array.from({ length: 50 }, (_, i) => ({
+      annotation_level: 'failure', title: 'Failure', message: `[scale] FAIL check-${i}`,
+    }));
+    const manyA = await watchRun({
+      client: fakeClient({ ...scaleRun('x'), annotations: { 1: [...page1Uncovered, { annotation_level: 'failure', title: 'Page2', message: '[scale] FAIL page2-alpha' }] } }).client,
+      repo: REPO, runId: 1, rows: [], today: TODAY, dryRun: false,
+    });
+    expect(manyA.plan.record!.failing[0]!.errors).toHaveLength(3);
+    const manyBClient = fakeClient({
+      ...scaleRun('x'),
+      annotations: { 1: [...page1Uncovered, { annotation_level: 'failure', title: 'Page2', message: '[scale] FAIL page2-beta' }] },
+      issues: [{ ...issueWith('open', manyA.plan.record!, ['nightly-red']), title: 'Nightly red: Scale tier' }],
+    });
+    const manyB = await watchRun({ client: manyBClient.client, repo: REPO, runId: 1, rows: [], today: TODAY, dryRun: false });
+    expect(manyB.plan.record!.failing[0]!.errors).toHaveLength(3);
+    expect(manyB.plan.comment).toContain('Failing set changed');
+    expect(String(manyBClient.calls.find(c => c.path.endsWith('/comments'))?.body?.body ?? '')).toContain('Failing set changed');
+  });
+
   test('a known-skipped row (the keyless Hermes leg) keeps the run from reading green: the run is not green and the issue stays open with an owner action', async () => {
     const h = heavy();
     const jobs = h.jobs.jobs.map(j => j.name.startsWith('Hermes') ? { ...j, conclusion: 'success', steps: j.steps!.map(s => ({ ...s, conclusion: s.name === 'Run hermes door tests' ? 'skipped' : 'success' })) }
@@ -432,10 +531,18 @@ describe('.github/nightly-known-red.tsv', () => {
     expect(validateKnownRed(skipped, todos, { workflowSteps })).toEqual([]);
   });
 
-  test('parseKnownRed drops rows with malformed kind or review_by so they can never match at runtime', () => {
+  test('parseKnownRed drops rows with malformed kind or invalid/rollover review_by dates so they can never match at runtime', () => {
     const parsedBadDate = parseKnownRed(header + row({ review_by: 'TBD' }));
     expect(parsedBadDate.problems.length).toBe(1);
     expect(parsedBadDate.rows).toEqual([]);
+    const parsedRollover = parseKnownRed(header + row({ review_by: '2026-02-31' }));
+    expect(parsedRollover.problems.length).toBe(1);
+    expect(parsedRollover.rows).toEqual([]);
+    expect(validateKnownRed(header + row({ review_by: '2026-02-31' }), todos).join('\n')).toContain('ISO date');
+    const parsedNonLeap = parseKnownRed(header + row({ review_by: '2026-02-29' }));
+    expect(parsedNonLeap.problems.length).toBe(1);
+    expect(parsedNonLeap.rows).toEqual([]);
+    expect(parseKnownRed(header + row({ review_by: '2024-02-29' })).rows.length).toBe(1);
     const parsedBadKind = parseKnownRed(header + row({ kind: 'flaky' as KnownRow['kind'] }));
     expect(parsedBadKind.problems.length).toBe(1);
     expect(parsedBadKind.rows).toEqual([]);
