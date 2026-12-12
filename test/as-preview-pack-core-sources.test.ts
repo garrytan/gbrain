@@ -12,19 +12,31 @@
  * does. (b) With `default` shared (nobody's personal source) and the caller's source set outside the floor
  * (GBRAIN_SOURCE, a .gbrain-source file, or a source that is not federated), a --as preview of the member or of the owner
  * dropped `default`'s core page where the remote key and the trusted local caller keep it; it now keeps it.
+ *
+ * Third repro (carol owns `default`). A remote call that reads as someone other than its credential's own member, or as nobody,
+ * has no single member the core block can narrow by: an on_behalf_of naming several members, a guest, or a group (identity
+ * empty or a group), a non-owner key (or a shared one) acting for the owner, and a shared credential whose x-qm-actor names the
+ * owner. The block read the audience's identity, found no member (or the owner, who is exempt), kept both sources and packed
+ * carol's `default` core page. It now narrows to the member that read is judged as (nobody: every personal source is hidden),
+ * and the owner exemption is the credential's own, never one an audience or an attested actor names.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { addGroup, addMember, bindCredential } from '../src/core/access/members.ts';
+import { linkMember } from '../src/core/access/actor.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { bindMemberSource } from '../src/core/access/member-sources.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { openAsPreview } from '../src/cli/as-preview.ts';
 import { CORE_CONFIG_KEYS } from '../src/core/core-memory.ts';
-import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { coreAllowedSources } from '../src/core/ops/core-sources.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -114,6 +126,82 @@ for (const kind of testBackends()) {
         local: { defaultCore: true, teamCore: false },
       });
     }, 60_000);
+
+    describe('a remote call that reads as an audience, a group, a guest or an attested person', () => {
+      const GROUP = 'team-a';
+      const DAVE = 'dave-example';
+      const ids: Record<string, string> = {};
+      const provider = () => new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      const mint = async (name: string, binding: { member?: string; mayActFor?: string[]; attestActor?: string; attestOps?: string[] }) => {
+        const minted = await mintLegacyToken(engine, { name, scopes: ['read'], takesHolders: ['world'] });
+        ids[name] = minted.token;
+        if (Object.keys(binding).length) await bindCredential(engine, { kind: 'token', id: minted.id }, binding);
+        if (!binding.member) await readsUnscopedOnPurpose(engine, minted.id);
+      };
+      beforeAll(async () => {
+        await addMember(engine, DAVE);
+        await addGroup(engine, GROUP, [MEMBER]);
+        await mint('shared', { mayActFor: ['*'] });
+        await mint('bob-key', { member: MEMBER, mayActFor: ['*'] });
+        await mint('owner-key', { member: OWNER, mayActFor: ['*'] });
+        await mint('carol-key', { member: OTHER, mayActFor: ['*'] });
+        await mint('attest', { attestActor: 'qm', attestOps: ['context_pack'] });
+        for (const [member, id] of [[OWNER, 'U0OWNER'], [MEMBER, 'U0BOB'], [OTHER, 'U0CAROL']] as const) await linkMember(engine, member, 'qm', id);
+      }, 120_000);
+
+      const verify = async (key: string) => await provider().verifyAccessToken(ids[key]!) as unknown as AuthInfo;
+      const packAs = async (key: string, ch: { obo?: string; actor?: string } = {}) => view(text2(await dispatchToolCall(engine, 'context_pack', { ...params },
+        { remote: true, transport: 'http', auth: await verify(key), ...floor, takesHoldersAllowList: ['world'],
+          ...(ch.obo ? { onBehalfOf: { header: ch.obo } } : {}), ...(ch.actor ? { actor: { header: ch.actor } } : {}) } as never)));
+      const kept = { defaultCore: true, teamCore: expect.anything() };
+      const dropped = { defaultCore: false, teamCore: expect.anything() };
+
+      test('control: carol\'s own key, and an audience of just carol, read her default core page', async () => {
+        expect(await packAs('carol-key')).toMatchObject(kept);
+        expect(await packAs('shared', { obo: `member:${OTHER}` })).toMatchObject(kept);
+        expect(await packAs('bob-key', { obo: `member:${OTHER}` })).toMatchObject(kept);
+      }, 60_000);
+
+      for (const [label, obo] of [
+        ['several members', `member:${MEMBER},member:${DAVE}`],
+        ['a guest', 'guest'],
+        ['a group', `group:${GROUP}`],
+      ] as const) {
+        for (const key of ['bob-key', 'shared', 'owner-key']) {
+          test(`on_behalf_of ${label} (${key}) packs no core page of another member's personal source`, async () => {
+            expect(await packAs(key, { obo })).toMatchObject(dropped);
+          }, 60_000);
+        }
+      }
+
+      test('a non-owner key, and a shared key, acting for the owner pack no core page of carol\'s personal source', async () => {
+        expect({ bob: await packAs('bob-key', { obo: `member:${OWNER}` }), shared: await packAs('shared', { obo: `member:${OWNER}` }) })
+          .toMatchObject({ bob: dropped, shared: dropped });
+      }, 60_000);
+
+      test('a shared credential whose x-qm-actor names the owner packs no core page of carol\'s personal source; bob and carol read as themselves', async () => {
+        expect({ owner: await packAs('attest', { actor: 'U0OWNER' }), bob: await packAs('attest', { actor: 'U0BOB' }), carol: await packAs('attest', { actor: 'U0CAROL' }) })
+          .toMatchObject({ owner: dropped, bob: dropped, carol: kept });
+      }, 60_000);
+
+      test('an attested actor naming the owner narrows the core block with no owner exemption (the dispatch also narrows the grant first, so this reads the block itself)', async () => {
+        const ctx = { engine, remote: true, transport: 'http' } as never;
+        const as = (member: string) => withCallerAccess({ identity: [`member:${member}`], audience: [`member:${member}`], actor: { system: 'qm', external_id: 'U0X', member } },
+          () => coreAllowedSources(ctx, false, 'default'));
+        expect({ owner: await as(OWNER), bob: await as(MEMBER), carol: await as(OTHER) }).toEqual({ owner: [], bob: [], carol: null });
+      }, 60_000);
+
+      test('guards: the owner\'s key, an audience of the owner on the owner\'s own key, --as <owner> and the trusted local caller keep the core page; --as <member> and a bound floor key drop it', async () => {
+        expect({
+          ownerKey: await packAs('owner-key'),
+          ownerKeyForOwner: await packAs('owner-key', { obo: `member:${OWNER}` }),
+          bobKey: await packAs('bob-key'),
+          asOwner: view(text2(await asCliCall(engine, OWNER, 'context_pack', { ...params }))),
+          asBob: view(text2(await asCliCall(engine, MEMBER, 'context_pack', { ...params }))),
+          local: view(text2(await dispatchToolCall(engine, 'context_pack', { ...params }, { remote: false, ...floor }))),
+        }).toMatchObject({ ownerKey: kept, ownerKeyForOwner: kept, bobKey: dropped, asOwner: kept, asBob: dropped, local: kept });
+      }, 60_000);
+    });
 
     describe('(b) default shared, the caller\'s source set outside the floor', () => {
       const dirs: string[] = [];
