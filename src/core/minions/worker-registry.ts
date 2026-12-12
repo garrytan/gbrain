@@ -260,7 +260,7 @@ export function parseEtimeToMs(etime: string): number | null {
  * the offset and dropping live workers on UTC+ hosts (#4885). `etime` is used
  * instead of Linux-only `etimes` so this also works on macOS.
  */
-function processStartMs(pid: number): number | null {
+export function processStartMs(pid: number): number | null {
   try {
     const out = execFileSync('ps', ['-o', 'etime=', '-p', String(pid)], {
       encoding: 'utf8',
