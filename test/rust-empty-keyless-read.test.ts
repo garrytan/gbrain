@@ -57,7 +57,7 @@ const RECORD = process.env.RECORD_RUST_EMPTY_READ;
 
 type Caller = 'stdio' | 'local';
 type Cell = { embeddings: 'off' | 'on'; caller: Caller; tool: 'query' | 'search'; args: Record<string, unknown> };
-type Observed = { isError: boolean; refusals: string[]; bumps: number[][]; evalWrites: string[]; writes: string[]; moved: boolean; out: unknown };
+type Observed = { isError: boolean; refusals: string[]; bumps: number[][]; evalWrites: string[]; writes: string[]; moved: boolean; out: unknown; landed?: string[] };
 
 /** No page holds it; an alias; a lower-case and a case-sensitive alias the store cannot hold; a fenced cell; a hit. */
 const TERMS = ['zzyzxqat', 'quuxcorp', 'marko', 'Marko', 'fencezz', 'sprockets'];
@@ -119,7 +119,7 @@ function callSite(member: string, stack: string): string {
 }
 
 /** The engine, recording page bumps, eval capture writes, every write member and each typed refusal a member raised (caught ones too). */
-function watched(engine: BrainEngine, seen: Pick<Observed, 'bumps' | 'evalWrites' | 'writes' | 'refusals'> & { inFlight: number }): BrainEngine {
+function watched(engine: BrainEngine, seen: Pick<Observed, 'bumps' | 'evalWrites' | 'writes' | 'refusals'> & { landed: string[]; inFlight: number }): BrainEngine {
   return new Proxy(engine, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
@@ -132,6 +132,8 @@ function watched(engine: BrainEngine, seen: Pick<Observed, 'bumps' | 'evalWrites
         const result = (value as (...a: unknown[]) => unknown).apply(target, args);
         if (!(result instanceof Promise)) return result;
         seen.inFlight++;
+        // A write member whose call resolved ran: through an owner client, that means the owner wrote it.
+        if (WRITE_MEMBERS.has(prop)) result.then(() => { seen.landed.push(prop); }, () => undefined);
         return result.catch((error: unknown) => {
           if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') seen.refusals.push(callSite(prop, stack));
           throw error;
@@ -164,10 +166,23 @@ async function settled(seen: { inFlight: number }): Promise<void> {
 }
 
 /**
+ * Runs `call` inside `depth - 1` timed CLI read wrappers, the one src/cli/main.ts puts around an enforced member's
+ * dispatched read (withHeldTimeout where the code has one, else withTimeout), so a write's caller is checked under
+ * nested request scopes too.
+ */
+async function nested<T>(depth: number, call: () => Promise<T>): Promise<T> {
+  if (depth <= 1) return call();
+  const timeout = await import('../src/core/timeout.ts') as Record<string, unknown> & typeof import('../src/core/timeout.ts');
+  const held = timeout.withHeldTimeout as ((fn: () => Promise<T>, ms: number, label: string) => Promise<T>) | undefined;
+  const inner = () => nested(depth - 1, call);
+  return held ? held(inner, 60_000, 'gbrain search') : timeout.withTimeout(inner(), 60_000, 'gbrain search');
+}
+
+/**
  * Runs one cell on a new Rust brain. Eval capture is on, so a write before a refusal would show. With `viaClient`
  * the call runs on a second engine that is a client of the brain's owner, so every member crosses the owner socket.
  */
-async function run(cell: Cell, viaClient = false): Promise<Observed> {
+async function run(cell: Cell, viaClient = false, depth = 1): Promise<Observed> {
   __resetBehaviorNoticeForTests(); // the notice looks once per brain key per process: every cell sees the first look
   const home = mkdtempSync(join(tmpdir(), 'gbrain-rust-empty-read-home-'));
   roots.push(home);
@@ -184,15 +199,16 @@ async function run(cell: Cell, viaClient = false): Promise<Observed> {
     return await withEnv({ GBRAIN_BACKUP_CHECK: 'off', GBRAIN_NO_ONBOARD_NUDGE: '1', GBRAIN_HOME: home }, async () => {
       await seed(engine, cell.embeddings);
       const before = await retrieved(engine);
-      const seen = { bumps: [] as number[][], evalWrites: [] as string[], writes: [] as string[], refusals: [] as string[], inFlight: 0 };
+      const seen = { bumps: [] as number[][], evalWrites: [] as string[], writes: [] as string[], refusals: [] as string[], landed: [] as string[], inFlight: 0 };
       const opts = { remote: cell.caller === 'stdio', admissionOrigin: 'interactive', transport: 'stdio' as const, takesHoldersAllowList: ['world'],
         sourceId: 'default', config: { engine: 'rust', eval: { capture: true } } };
-      const result = await dispatchToolCall(watched(caller, seen), cell.tool, cell.args as never, opts as never);
+      const result = await nested(depth, () => dispatchToolCall(watched(caller, seen), cell.tool, cell.args as never, opts as never));
       await awaitPendingLastRetrievedWrites();
       expect(await awaitPendingEvalCaptures()).toEqual({ unfinished: 0 });
       await settled(seen);
       return { isError: (result as { isError?: boolean }).isError ?? false, refusals: [...new Set(seen.refusals)].sort(), bumps: seen.bumps,
-        evalWrites: seen.evalWrites, writes: [...seen.writes].sort(), moved: JSON.stringify(await retrieved(engine)) !== JSON.stringify(before), out: comparable(result) };
+        evalWrites: seen.evalWrites, writes: [...seen.writes].sort(), moved: JSON.stringify(await retrieved(engine)) !== JSON.stringify(before), out: comparable(result),
+        landed: [...seen.landed].sort() };
     });
   } finally {
     await client?.disconnect().catch(() => undefined);
@@ -257,6 +273,9 @@ const CLIENT_ONLY_REFUSALS = new Set([
   'getUnverifiedExtractionPageIds <- stampUnverifiedExtractions (src/core/search/hybrid.ts)',
 ]);
 
+/** The caught refusals of reads: a client's refusal of a remote caller's write is not a read the store refused. */
+const readRefusals = (refusals: string[]) => refusals.filter(r => !WRITE_MEMBERS.has(r.slice(0, r.indexOf(' <- '))));
+
 describe.skipIf(!RUN_RUST || !!RECORD)('MCP query and search on a client of the Rust brain\'s owner keep master\'s answers and errors', () => {
   const master = RECORD ? {} : JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, Observed>;
   for (const cell of CELLS) {
@@ -264,7 +283,13 @@ describe.skipIf(!RUN_RUST || !!RECORD)('MCP query and search on a client of the 
       const was = master[key(cell)]!;
       const now = await run(cell, true);
       expect({ isError: now.isError, out: now.out }).toEqual({ isError: was.isError, out: was.out });
-      if (cell.caller === 'stdio' && !was.isError) return; // the client refuses a remote caller's writes, as on master
+      if (cell.caller === 'stdio') {
+        // A remote caller's write never reaches the owner: the client refuses each one before it sends it, as on master.
+        expect({ landed: now.landed, moved: now.moved }).toEqual({ landed: [], moved: false });
+        if (!was.isError) expect(now.refusals.some(r => r.startsWith('logEvalCandidate <- '))).toBe(true);
+        expect(readRefusals(now.refusals)).toEqual([...new Set([...was.refusals, ...readRefusals(now.refusals).filter(r => CLIENT_ONLY_REFUSALS.has(r))])].sort());
+        return;
+      }
       // Master's caught refusals, each one, plus at most the two the client refuses before sending.
       const refusals = [...new Set([...was.refusals, ...now.refusals.filter(r => CLIENT_ONLY_REFUSALS.has(r))])].sort();
       expect(now.refusals).toEqual(refusals);
@@ -291,4 +316,33 @@ describe.skipIf(!RUN_RUST || !!RECORD)('a Rust search whose MCP response is refu
       cap.mockRestore();
     }
   }, 60_000);
+});
+
+/**
+ * S1: a remote (stdio) caller's search or query sends no write to the brain's owner, wherever its writes start: the
+ * client refuses each one in the caller's own context, so a write the call starts later (after its answer, from an
+ * enclosing scope) must not reach the owner as the owner's own. Pinned through one and two timed CLI read wrappers
+ * around the dispatch, on calls that answer, refuse after their first write, and refuse before any write.
+ */
+describe.skipIf(!RUN_RUST || !!RECORD)('a remote caller\'s search sends no write to the brain\'s owner at any nesting depth', () => {
+  const master = RECORD ? {} : JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, Observed>;
+  const picks = [
+    'embeddings off: stdio search {"query":"zzyzxqat","match":"keyword"}',
+    'embeddings off: stdio search {"query":"fencezz","match":"keyword"}',
+    'embeddings off: stdio query {"query":"zzyzxqat","expand":false,"cross_modal":"image"}',
+    'embeddings off: stdio search {"query":"sprockets","match":"keyword"}',
+    'embeddings on: stdio search {"query":"zzyzxqat","match":"keyword"}',
+  ];
+  for (const depth of [2, 3]) {
+    for (const pick of picks) {
+      test(`depth ${depth}: ${pick} gives master's result and the owner writes nothing`, async () => {
+        const cell = CELLS.find(c => key(c) === pick)!;
+        const was = master[pick]!;
+        const now = await run(cell, true, depth);
+        expect({ isError: now.isError, out: now.out }).toEqual({ isError: was.isError, out: was.out });
+        expect({ landed: now.landed, moved: now.moved }).toEqual({ landed: [], moved: false });
+        if (!was.isError) expect(now.refusals.some(r => r.startsWith('logEvalCandidate <- '))).toBe(true);
+      }, 60_000);
+    }
+  }
 });
