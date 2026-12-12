@@ -98,9 +98,27 @@ function contentToText(content: unknown): string {
   return t;
 }
 
+const HERMES_SYNTHETIC_USER_DISPLAY_KINDS = new Set([
+  'process_complete',
+  'model_switch',
+  'internal_notification',
+  'async_delegation_complete',
+  'heartbeat',
+]);
+
+function isSyntheticHermesUserDisplayKind(displayKind: unknown): boolean {
+  if (typeof displayKind !== 'string') return false;
+  return HERMES_SYNTHETIC_USER_DISPLAY_KINDS.has(displayKind.trim().toLowerCase());
+}
+
 const HERMES_SKILL_SCAFFOLDING_RE = /^\[IMPORTANT: The user has invoked the "[^"\n]*" skill\b/;
 const HERMES_SKILL_INSTRUCTION_MARKER = '\n\nThe user has provided the following instruction alongside the skill invocation:';
 const HERMES_ASYNC_DELEGATION_RE = /^\[ASYNC DELEGATION(?:\s+(?:BATCH|TASK))?\s+(?:COMPLETE|COMPLETED|FAILED|TIMED OUT|CANCELLED|CANCELED|RESULT)(?:\s*(?:—|--|-|:|\(|#)\s*[^\n\]]*)?\]/;
+const HERMES_BG_PROCESS_RE = /^\[IMPORTANT: Background process\s+\S+\s+(?:exited\b|completed\s+normally\b)/;
+const HERMES_MODEL_SWITCH_RE = /^\[System: The active model for this chat has changed\b/;
+const HERMES_INTERNAL_REASONING_RE = /^\[System: Your previous response contained only internal reasoning\b/;
+const HERMES_SESSION_HANDOFF_RE = /^\[Session was just handed off from\s+\S[^\n]*?\bto\b/;
+const HERMES_HEARTBEAT_RE = /^\[Heartbeat\s*(?:—|--|-)\s*recurring instruction(?:,\s*fires\s+every\s+[^\n\]]+)?\]/;
 const HERMES_COMPACTION_PREFIX_RE = /^\[(?:CONTEXT COMPACTION(?:\s*(?:—|--|-|:)\s*[^\n\]]*|\s+SUMMARY(?:\s*(?:—|--|-|:)\s*[^\n\]]*)?)?|CONTEXT SUMMARY)\]/;
 const HERMES_MERGED_PRIOR_CONTEXT_RE = /^\[PRIOR CONTEXT — for reference only; not a new message\]/;
 const HERMES_MERGED_SUMMARY_DELIMITER_RE = /^\[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW\][ \t]*\r?$/m;
@@ -131,7 +149,16 @@ function normalizeHermesUserTurn(text: string, sessionSource: string | null): st
     out = extractAfterCompactionEndMarker(out);
     if (!out) return null;
   }
-  if (HERMES_ASYNC_DELEGATION_RE.test(out)) return null;
+  if (
+    HERMES_ASYNC_DELEGATION_RE.test(out) ||
+    HERMES_BG_PROCESS_RE.test(out) ||
+    HERMES_MODEL_SWITCH_RE.test(out) ||
+    HERMES_INTERNAL_REASONING_RE.test(out) ||
+    HERMES_SESSION_HANDOFF_RE.test(out) ||
+    HERMES_HEARTBEAT_RE.test(out)
+  ) {
+    return null;
+  }
   if (HERMES_SKILL_SCAFFOLDING_RE.test(out)) {
     if (sessionSource === 'cron') return null;
     out = extractHermesSkillUserInstruction(out);
@@ -155,6 +182,7 @@ interface MessageRow {
   content: string | null;
   timestamp: number | null;
   tool_call_id: string | null;
+  display_kind: string | null;
 }
 
 /**
@@ -271,14 +299,15 @@ export const hermesAdapter: TranscriptAdapter = {
           };
         }
 
-        // Older stores have no tool columns; they import user/assistant rows as before.
+        // Older stores may lack tool columns or display_kind; select them only when present.
         const columns = new Set(db.query<{ name: string }, []>('PRAGMA table_info(messages)').all().map(c => c.name));
         const toolColumns = columns.has('tool_name') && columns.has('tool_call_id');
+        const displayKindExpr = columns.has('display_kind') ? 'display_kind' : 'NULL AS display_kind';
         const msgQuery = db.query<MessageRow, [string]>(
           toolColumns
-            ? "SELECT role, content, timestamp, tool_call_id FROM messages WHERE session_id = ? " +
+            ? `SELECT role, content, timestamp, tool_call_id, ${displayKindExpr} FROM messages WHERE session_id = ? ` +
               "AND (role IN ('user','assistant') OR (role = 'tool' AND tool_name = 'clarify')) ORDER BY timestamp, id"
-            : "SELECT role, content, timestamp, NULL AS tool_call_id FROM messages WHERE session_id = ? " +
+            : `SELECT role, content, timestamp, NULL AS tool_call_id, ${displayKindExpr} FROM messages WHERE session_id = ? ` +
               "AND role IN ('user','assistant') ORDER BY timestamp, id",
         );
         for (const row of sessionRows) {
@@ -307,6 +336,7 @@ export const hermesAdapter: TranscriptAdapter = {
               }
               const role = m.role === 'user' || m.role === 'assistant' ? m.role : null;
               if (!role) continue;
+              if (role === 'user' && isSyntheticHermesUserDisplayKind(m.display_kind)) continue;
               const text = contentToText(m.content);
               if (!text) continue;
               let outText = text;
