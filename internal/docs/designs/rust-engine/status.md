@@ -10,14 +10,14 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**1390 of 1637 members (84.9%)** run on the Rust engine: 303 lifecycle members the engine class handles itself and 1087 served by the store. 246 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**1398 of 1637 members (85.4%)** run on the Rust engine: 303 lifecycle members the engine class handles itself and 1095 served by the store. 238 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
 | Capability | Served | Total | Reported |
 |---|---:|---:|---|
 | access_control | 65 | 65 | yes |
-| belief_ledger | 19 | 28 | no |
+| belief_ledger | 20 | 28 | no |
 | chunks | 24 | 24 | yes |
 | code_edges | 5 | 8 | no |
 | config | 11 | 11 | yes |
@@ -38,7 +38,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | ontology | 5 | 5 | yes |
 | page_body | 33 | 37 | no |
 | page_versions | 7 | 7 | yes |
-| pages | 156 | 268 | no |
+| pages | 161 | 268 | no |
 | persistence_journal | 177 | 226 | no |
 | raw_data | 2 | 2 | yes |
 | raw_sql | 1 | 43 | no |
@@ -48,7 +48,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | tags | 5 | 5 | yes |
 | takes | 65 | 66 | no |
 | telemetry | 19 | 19 | yes |
-| timeline | 15 | 19 | no |
+| timeline | 17 | 19 | no |
 | transactions | 8 | 10 | no |
 | vector_search | 2 | 2 | yes |
 

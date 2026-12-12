@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 1452/1635
+# covered: 1456/1635
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -235,7 +235,7 @@
 # sources: 16/16
 # keyword_search: 3/3
 # mention_pass: 0/1
-# belief_purge: 1/2
+# belief_purge: 2/2
 # connect_gate: 0/2
 # projection_rebuild: 0/14
 # facts_cycle_sites: 0/1
@@ -248,8 +248,8 @@
 # persistence_journal: 33/45
 # facts_recall: 2/2
 # facts_trust: 2/7
-# purge_plan: 0/3
-# facts_purge: 3/42
+# purge_plan: 1/3
+# facts_purge: 4/42
 # reflex_reads: 0/2
 # trust_proposals: 2/3
 # remote_links: 0/5
@@ -258,7 +258,7 @@
 # access_members: 1/1
 # cli_reads_import: 11/11
 # lifecycle: 9/9
-# pages: 41/48
+# pages: 42/48
 # search: 7/7
 # search_reads: 11/11
 # chunks: 24/33
@@ -1189,7 +1189,7 @@ backfillSearchVectors	keyword_search	yes	4	no	yes	yes	serves
 ensureFactsKeywordIndex	keyword_search	yes	2	no	yes	yes	serves
 storeSegmentDerivationsIfLive	mention_pass	no	0	no	-	-	-
 bumpSourcePurgeEpoch	belief_purge	yes	1	no	yes	yes	refuses:pages
-hasBeliefEvents	belief_purge	no	0	no	-	-	-
+hasBeliefEvents	belief_purge	yes	1	no	yes	yes	serves
 hasPersistenceTable	connect_gate	no	0	no	-	-	-
 listManagedRootBindings	connect_gate	no	0	no	-	-	-
 readChunkKeepState	projection_rebuild	no	0	no	-	-	-
@@ -1217,7 +1217,7 @@ insertCalibrationProfile	calibration_profiles	yes	3	no	yes	yes	refuses:pages
 purgeCalibrationProfilesByWave	calibration_profiles	yes	1	no	yes	yes	refuses:pages
 insertFactWithdrawal	trust	yes	10	no	yes	yes	serves
 isFactPurged	trust	yes	1	no	yes	yes	serves
-readSourcePurgeFlags	trust	yes	1	no	yes	yes	refuses:pages
+readSourcePurgeFlags	trust	yes	2	no	yes	yes	serves
 listPurgedTakeRows	trust	no	0	no	-	-	-
 upsertWriteGateReceipt	trust	yes	7	no	yes	yes	refuses:pages
 upsertPageWriteGateReceipt	trust	yes	2	no	yes	yes	refuses:pages
@@ -1289,11 +1289,11 @@ softDeleteDerivedPages	facts_trust	no	0	no	-	-	-
 markNeedsRederive	facts_trust	yes	2	no	yes	yes	refuses:pages
 listRequestsHoldingStagings	purge_plan	no	0	no	-	-	-
 countPurgeProbe	purge_plan	no	0	no	-	-	-
-listPurgeProbeItems	purge_plan	no	0	no	-	-	-
+listPurgeProbeItems	purge_plan	yes	1	no	yes	yes	serves
 countFactFingerprintLeftovers	facts_purge	no	0	no	-	-	-
 loadPurgeTarget	facts_purge	yes	2	no	yes	yes	refuses:pages
-insertFactPurge	facts_purge	yes	1	no	yes	yes	refuses:pages
-insertTakePurge	facts_purge	no	0	no	-	-	-
+insertFactPurge	facts_purge	yes	2	no	yes	yes	serves
+insertTakePurge	facts_purge	yes	1	no	yes	yes	serves
 upsertPagePurges	facts_purge	no	0	no	-	-	-
 listPageGitEffectsForStrip	facts_purge	yes	1	no	yes	yes	serves
 listPageChangeReasons	facts_purge	no	0	no	-	-	-
@@ -1364,15 +1364,15 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	99	no	yes	yes	serves
+transaction	lifecycle	yes	100	no	yes	yes	serves
 transactionDirect	lifecycle	yes	3	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	113	yes	yes	yes	serves
+getPage	pages	yes	115	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	488	yes	yes	yes	serves
+putPage	pages	yes	491	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	24	yes	yes	yes	serves
@@ -1408,7 +1408,7 @@ markSourceSynced	pages	yes	12	no	yes	yes	serves
 listActiveSourceConfigs	pages	no	0	no	-	-	-
 readOwnerOnlySourcesPresent	pages	no	0	no	-	-	-
 readOwnerOnlySourceConfig	pages	no	0	no	-	-	-
-lockSourceRow	pages	no	0	no	-	-	-
+lockSourceRow	pages	yes	1	no	yes	yes	serves
 listPrefixSampledPages	pages	yes	2	no	yes	yes	serves
 listCorpusSample	pages	yes	3	no	yes	yes	serves
 bumpPageRetrievals	pages	yes	2	no	yes	yes	serves
@@ -1482,7 +1482,7 @@ writePageExtractionReceipt	extraction	yes	3	no	yes	yes	serves
 readExtractReceiptSlot	extraction	yes	1	no	yes	yes	serves
 readExtractReceiptSeal	extraction	yes	1	no	yes	yes	serves
 upsertExtractRollupDay	extraction	yes	2	no	yes	yes	serves
-addLink	links	yes	44	yes	yes	yes	serves
+addLink	links	yes	45	yes	yes	yes	serves
 addLinksBatch	links	yes	6	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	8	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	7	no	yes	yes	serves
@@ -1525,13 +1525,13 @@ getTags	tags	yes	7	yes	yes	yes	serves
 sampleEffectiveDates	timeline	yes	1	no	yes	yes	refuses:raw_sql
 sampleEffectiveDateSources	timeline	yes	1	no	yes	yes	refuses:raw_sql
 readMaxTimelineEntryId	timeline	yes	1	no	yes	yes	refuses:raw_sql
-listStoredTimelineRowsOrdered	timeline	yes	2	no	yes	yes	refuses:timeline
+listStoredTimelineRowsOrdered	timeline	yes	3	no	yes	yes	serves
 deleteTimelineRows	timeline	yes	2	no	yes	yes	refuses:timeline
 storedTimelineRowsByPageIds	timeline	yes	1	no	yes	yes	refuses:raw_sql
 countSegmentedTimelinePages	timeline	yes	1	no	yes	yes	refuses:raw_sql
 countTimelineCommentMarkupRows	timeline	yes	1	no	yes	yes	refuses:raw_sql
 listTimelineOrphanPages	timeline	yes	1	no	yes	yes	refuses:raw_sql
-addTimelineEntry	timeline	yes	20	yes	yes	yes	serves
+addTimelineEntry	timeline	yes	22	yes	yes	yes	serves
 addTimelineEntriesBatch	timeline	yes	1	no	yes	yes	serves
 getTimeline	timeline	yes	15	yes	yes	yes	serves
 getTimelineForDate	timeline	yes	2	no	yes	yes	serves
@@ -1539,19 +1539,19 @@ getSince	timeline	yes	1	no	yes	yes	serves
 getOnThisDay	timeline	yes	1	no	yes	yes	serves
 getLastSeen	timeline	yes	1	no	yes	yes	serves
 upsertEventProjection	timeline	yes	8	no	yes	yes	serves
-removeTimelineRows	timeline	yes	2	no	yes	yes	refuses:timeline
+removeTimelineRows	timeline	yes	3	no	yes	yes	serves
 updateTimelineDetails	timeline	yes	1	no	yes	yes	refuses:timeline
 mergeOntologyFact	ontology	yes	6	no	yes	yes	serves
 getOntology	ontology	yes	4	no	yes	yes	serves
 discoverOntologyDimensions	ontology	yes	1	no	yes	yes	serves
 findOntologyConflicts	ontology	yes	2	no	yes	yes	serves
-putRawData	raw_files	yes	5	yes	yes	yes	serves
+putRawData	raw_files	yes	6	yes	yes	yes	serves
 getRawData	raw_files	yes	4	yes	yes	yes	serves
 upsertFile	raw_files	yes	11	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	4	no	yes	yes	serves
 listFiles	raw_files	yes	8	no	yes	yes	serves
-addTakesBatch	takes	yes	64	yes	yes	yes	serves
+addTakesBatch	takes	yes	65	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	8	no	yes	yes	serves
 listTakes	takes	yes	42	no	yes	yes	serves
 searchTakes	takes	yes	5	no	yes	yes	serves

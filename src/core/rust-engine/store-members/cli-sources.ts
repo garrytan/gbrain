@@ -28,6 +28,10 @@ async function sourceCheckRow(brain: StoreBrain, member: string, sourceId: strin
 export const readSourceRow: StoreMember<[sourceId: string], SourceCheckRow | null> = (brain, sourceId) =>
   sourceCheckRow(brain, 'readSourceRow', sourceId);
 
+/** The store serializes its writes and the Rust engine runs no SQL transaction, so there is no row lock to take. */
+export const lockSourceRow: StoreMember<[sourceId: string], SourceCheckRow | null> = (brain, sourceId) =>
+  sourceCheckRow(brain, 'lockSourceRow', sourceId);
+
 /** The active sources with their raw config, from the store's source records (it keeps no separate statement for them). */
 export const listActiveSourceConfigs: StoreMember<[], ActiveSourceConfigRow[]> = async (brain) => {
   const rows = (await storeCall({ member: 'listActiveSourceConfigs' }, () => brain.listSourceRecords())) as SourceRecordRow[];
