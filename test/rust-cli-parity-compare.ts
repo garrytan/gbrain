@@ -19,42 +19,78 @@ const CLOCK_KEY = /(^|_)(latency_ms|duration_ms|duration_s|elapsed_ms|took_ms|da
 /** Row ids: serial numbers that follow insert order, never the brain's content. */
 const ID_KEY = /^(id|page_id|event_page_id|chunk_id)$/;
 
-/** The JSON with run-specific values replaced; `paths` maps this brain's temp paths to a shared placeholder. */
-function normalize(value: unknown, paths: PathMarks, key = ''): unknown {
-  if (value === null || value === undefined) return value === null ? null : '<undefined>';
-  if (typeof value === 'string') {
-    if (UUID.test(value)) return '<uuid>';
-    if (TIMESTAMP_KEY.test(key) || INSTANT.test(value)) return '<timestamp>';
-    return paths.reduce((text, [path, mark]) => text.split(path).join(mark), value);
-  }
-  if (typeof value === 'number') {
-    if (ID_KEY.test(key)) return '<id>';
-    if (CLOCK_KEY.test(key)) return '<clock>';
-    return value;
-  }
-  if (Array.isArray(value)) return value.map((item) => normalize(item, paths, key));
-  if (typeof value === 'object') {
-    const obj = value as Record<string, unknown>;
-    return Object.fromEntries(Object.keys(obj).sort().map((k) => [k, normalize(obj[k], paths, k)]));
-  }
-  return value;
-}
+/**
+ * Values that decay with the clock, by command: salience and whoknows recency scores move between two runs a few
+ * milliseconds apart. Only these keys of only these commands may drift (by one part in a million); every other number of
+ * every other command compares to the digit.
+ */
+const DECAYED_KEYS: Record<string, RegExp> = {
+  salience: /^score$/,
+  whoknows: /^(score|expertise|recency_decay|recency_factor)$/,
+};
+const DRIFT = 1e-6;
+
+const SPACE = /[ \t\n\r]+/y;
+const NUMBER = /-?\d+(\.\d+)?([eE][+-]?\d+)?/y;
+const LITERAL = /true|false|null/y;
 
 /**
- * Same normalised JSON. Fractions may differ by one part in a million: scores that decay with the clock (salience,
- * whoknows recency) move between two runs a few milliseconds apart. Integers, strings and order compare exactly.
+ * The raw stdout with only the run-specific values replaced, and the clock-decayed numbers taken out in order. A
+ * scanner walks the JSON text and rewrites the text of each volatile value in place, so key order, number spelling,
+ * whitespace, escapes and the final newline stay in what is compared. Text that is not JSON is compared whole, with
+ * only the temp paths replaced.
  */
-function same(a: unknown, b: unknown): boolean {
-  if (typeof a === 'number' && typeof b === 'number') {
-    if (Number.isInteger(a) && Number.isInteger(b)) return a === b;
-    return Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs(b));
+function scan(stdout: string, paths: PathMarks, decayed: RegExp | undefined): { text: string; decayed: number[] } {
+  const replacePaths = (text: string) => paths.reduce((out, [path, mark]) => out.split(path).join(mark), text);
+  if (parseJson(stdout) === undefined) return { text: replacePaths(stdout), decayed: [] };
+  const out: string[] = [];
+  const drifting: number[] = [];
+  // One entry per open object or array: the key of the member being read (an array reads under its parent's key).
+  const stack: Array<{ object: boolean; key: string; expectKey: boolean }> = [];
+  const keyNow = () => (stack.length === 0 ? '' : stack[stack.length - 1]!.key);
+  let at = 0;
+  while (at < stdout.length) {
+    const char = stdout[at]!;
+    SPACE.lastIndex = at;
+    const space = SPACE.exec(stdout);
+    if (space) { out.push(space[0]); at += space[0].length; continue; }
+    if (char === '{' || char === '[') {
+      stack.push({ object: char === '{', key: char === '{' ? '' : keyNow(), expectKey: char === '{' });
+      out.push(char); at++; continue;
+    }
+    if (char === '}' || char === ']') { stack.pop(); out.push(char); at++; continue; }
+    if (char === ',') { const top = stack[stack.length - 1]; if (top?.object) top.expectKey = true; out.push(char); at++; continue; }
+    if (char === ':') { out.push(char); at++; continue; }
+    if (char === '"') {
+      let end = at + 1;
+      while (stdout[end] !== '"') end += stdout[end] === '\\' ? 2 : 1;
+      const token = stdout.slice(at, end + 1);
+      at = end + 1;
+      const top = stack[stack.length - 1];
+      if (top?.object && top.expectKey) { top.key = JSON.parse(token) as string; top.expectKey = false; out.push(token); continue; }
+      const value = JSON.parse(token) as string;
+      if (UUID.test(value)) out.push('"<uuid>"');
+      else if (TIMESTAMP_KEY.test(keyNow()) || INSTANT.test(value)) out.push('"<timestamp>"');
+      else out.push(replacePaths(token));
+      continue;
+    }
+    NUMBER.lastIndex = at;
+    const number = NUMBER.exec(stdout);
+    if (number) {
+      at += number[0].length;
+      const key = keyNow();
+      if (ID_KEY.test(key)) out.push('<id>');
+      else if (CLOCK_KEY.test(key)) out.push('<clock>');
+      else if (decayed?.test(key)) { drifting.push(Number(number[0])); out.push('<decayed>'); }
+      else out.push(number[0]);
+      continue;
+    }
+    LITERAL.lastIndex = at;
+    const literal = LITERAL.exec(stdout);
+    if (!literal) throw new Error(`rust-cli-parity-compare: unexpected text at offset ${at} of JSON that parsed`);
+    out.push(literal[0]); at += literal[0].length;
   }
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i]));
-  if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)) {
-    const ka = Object.keys(a), kb = Object.keys(b);
-    return ka.length === kb.length && ka.every((k, i) => k === kb[i] && same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
-  }
-  return a === b;
+  return { text: out.join(''), decayed: drifting };
 }
 
 /** stdout parsed as JSON, or undefined when it is not JSON. */
@@ -62,13 +98,18 @@ export function parseJson(text: string): unknown {
   try { return JSON.parse(text); } catch { return undefined; }
 }
 
-/** Whether the answer of `got` equals the reference answer `want` (the parsed, normalised JSON; `command` is unused). */
-export function sameAnswer(want: Run, got: Run, wantPaths: PathMarks, gotPaths: PathMarks, _command: readonly string[]): boolean {
+/**
+ * Whether the answer of `got` equals the reference answer `want`: the same exit code and the same stdout bytes, once
+ * only what two runs cannot share is set aside (see `scan`). `command` is the CLI argument list that produced both; it
+ * names the clock-decayed keys.
+ */
+export function sameAnswer(want: Run, got: Run, wantPaths: PathMarks, gotPaths: PathMarks, command: readonly string[]): boolean {
   if (want.exitCode !== got.exitCode) return false;
-  const a = parseJson(want.stdout), b = parseJson(got.stdout);
-  if (a !== undefined && b !== undefined) return same(normalize(a, wantPaths), normalize(b, gotPaths));
-  const text = (run: Run, paths: PathMarks) => paths.reduce((out, [path, mark]) => out.split(path).join(mark), run.stdout.trim());
-  return text(want, wantPaths) === text(got, gotPaths);
+  const decayed = DECAYED_KEYS[command[0] ?? ''];
+  const a = scan(want.stdout, wantPaths, decayed), b = scan(got.stdout, gotPaths, decayed);
+  if (a.text !== b.text || a.decayed.length !== b.decayed.length) return false;
+  return a.decayed.every((x, i) => Number.isFinite(x) && Number.isFinite(b.decayed[i]!)
+    && Math.abs(x - b.decayed[i]!) <= DRIFT * Math.max(Math.abs(x), Math.abs(b.decayed[i]!)));
 }
 
 /** The member a typed `engine_capability_missing` refusal names, or null when the output is not that refusal. */
