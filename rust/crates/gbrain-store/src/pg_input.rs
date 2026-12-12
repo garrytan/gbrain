@@ -13,7 +13,7 @@ use crate::Result;
 use crate::env::{days_from_civil, days_in_month};
 use crate::error::{
     DATETIME_FIELD_OVERFLOW, INVALID_BYTE_SEQUENCE, INVALID_DATETIME_FORMAT,
-    INVALID_TIME_ZONE_DISPLACEMENT, StoreError, UNMODELED_INPUT,
+    INVALID_TIME_ZONE_DISPLACEMENT, StoreError, UNMODELED_INPUT, VALUE_OUT_OF_RANGE,
 };
 
 /// The smallest timestamp Postgres stores (4714-11-24 BC 00:00:00), in microseconds since 1970-01-01.
@@ -302,6 +302,77 @@ impl<'de> serde::Deserialize<'de> for JsBigint {
     }
 }
 
+/// A `float8` field that arrives as a JavaScript number, or as the text node-postgres binds for a number JSON cannot hold
+/// (`NaN`, `Infinity`, `-Infinity`).
+pub struct JsFloat8(pub f64);
+
+impl<'de> serde::Deserialize<'de> for JsFloat8 {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = JsFloat8;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a number, or the text NaN, Infinity or -Infinity")
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> std::result::Result<JsFloat8, E> {
+                Ok(JsFloat8(v as f64))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<JsFloat8, E> {
+                Ok(JsFloat8(v as f64))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> std::result::Result<JsFloat8, E> {
+                Ok(JsFloat8(v))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<JsFloat8, E> {
+                match v {
+                    "NaN" => Ok(JsFloat8(f64::NAN)),
+                    "Infinity" => Ok(JsFloat8(f64::INFINITY)),
+                    "-Infinity" => Ok(JsFloat8(f64::NEG_INFINITY)),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(v), &self)),
+                }
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// `#[serde(deserialize_with)]` for an `f64` given as a JavaScript number, or as the text of one JSON cannot hold.
+pub fn de_float8<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<f64, D::Error> {
+    JsFloat8::deserialize(deserializer).map(|n| n.0)
+}
+
+/// `float8mul`: the product, or the error Postgres raises when two finite numbers multiply past the range of a double (or
+/// to zero from two non-zero ones).
+pub(crate) fn float8_mul(a: f64, b: f64) -> Result<f64> {
+    let product = a * b;
+    if product.is_infinite() && a.is_finite() && b.is_finite() {
+        return Err(StoreError::new(
+            VALUE_OUT_OF_RANGE,
+            "value out of range: overflow",
+        ));
+    }
+    if product == 0.0 && a != 0.0 && b != 0.0 {
+        return Err(StoreError::new(
+            VALUE_OUT_OF_RANGE,
+            "value out of range: underflow",
+        ));
+    }
+    Ok(product)
+}
+
+/// `float8ge`: Postgres orders NaN equal to itself and above every number, so `a >= b` is false only when `a` is below `b`
+/// with `b` not NaN, or `b` is NaN and `a` is not.
+pub(crate) fn float8_ge(a: f64, b: f64) -> bool {
+    if b.is_nan() {
+        return a.is_nan();
+    }
+    a.is_nan() || a >= b
+}
+
 /// `#[serde(deserialize_with)]` for an `Option<i64>` id given as a JavaScript number.
 pub fn de_opt_bigint<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -362,6 +433,53 @@ mod tests {
         ] {
             assert_eq!(js_bigint(number), want, "{number}");
         }
+    }
+
+    #[test]
+    fn a_share_threshold_follows_the_float8_rules_of_postgres() {
+        let (nan, inf, ninf) = (f64::NAN, f64::INFINITY, f64::NEG_INFINITY);
+        // NaN equals NaN and sorts above every number, Infinity included.
+        assert!(float8_ge(nan, nan) && float8_ge(nan, inf) && float8_ge(nan, 1.0));
+        assert!(!float8_ge(inf, nan) && !float8_ge(5.0, nan) && !float8_ge(ninf, nan));
+        assert!(float8_ge(inf, inf) && !float8_ge(5.0, inf) && float8_ge(5.0, ninf));
+        assert!(float8_ge(5.0, 5.0) && !float8_ge(4.0, 5.0) && float8_ge(0.0, -0.0));
+        // The product: NaN in, NaN out; Infinity times zero is NaN; an overflow of two finite numbers is an error.
+        assert!(float8_mul(5.0, nan).unwrap().is_nan());
+        assert!(float8_mul(0.0, inf).unwrap().is_nan());
+        assert_eq!(float8_mul(5.0, inf).unwrap(), inf);
+        assert_eq!(float8_mul(5.0, ninf).unwrap(), ninf);
+        assert_eq!(float8_mul(5.0, 0.8).unwrap(), 4.0);
+        let over = float8_mul(5.0, f64::MAX).unwrap_err();
+        assert_eq!(over.message, "value out of range: overflow");
+        assert_eq!(
+            float8_mul(5.0, 5e-324).unwrap(),
+            2.5e-323,
+            "a subnormal times a whole number is not an underflow"
+        );
+        assert!(float8_mul(1e-200, 1e-200).is_err());
+    }
+
+    #[test]
+    fn a_float8_field_reads_a_number_or_the_text_of_one_json_cannot_hold() {
+        #[derive(serde::Deserialize)]
+        struct Share {
+            #[serde(deserialize_with = "de_float8")]
+            share: f64,
+        }
+        let read = |v: serde_json::Value| {
+            serde_json::from_value::<Share>(serde_json::json!({ "share": v })).map(|s| s.share)
+        };
+        assert_eq!(read(serde_json::json!(0.5)).unwrap(), 0.5);
+        assert_eq!(read(serde_json::json!(3)).unwrap(), 3.0);
+        assert_eq!(read(serde_json::json!(-3)).unwrap(), -3.0);
+        assert!(read(serde_json::json!("NaN")).unwrap().is_nan());
+        assert_eq!(read(serde_json::json!("Infinity")).unwrap(), f64::INFINITY);
+        assert_eq!(
+            read(serde_json::json!("-Infinity")).unwrap(),
+            f64::NEG_INFINITY
+        );
+        assert!(read(serde_json::json!("0.5")).is_err());
+        assert!(read(serde_json::json!(null)).is_err());
     }
 
     #[test]

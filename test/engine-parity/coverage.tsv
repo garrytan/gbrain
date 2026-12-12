@@ -322,7 +322,7 @@ listSlugHolderSourceIds	part7b_71b_closure	yes	1	no	yes	yes	serves
 listFreshExtractionOutcomes	part7b_71b	yes	2	no	yes	yes	serves
 listFenceRowGroups	part7b_71b	yes	1	no	yes	yes	serves
 countLegacyFactsPending	part7b_71b	yes	1	no	yes	yes	serves
-findBulkFactDays	part7b_71b	yes	2	no	yes	yes	serves
+findBulkFactDays	part7b_71b	yes	3	no	yes	yes	serves
 readFenceRowOccupant	part7b_71b	yes	4	no	yes	yes	serves
 readFenceRowNumHint	part7b_71b	yes	3	no	yes	yes	serves
 listFenceRowSupersession	part7b_71b	yes	3	no	yes	yes	serves

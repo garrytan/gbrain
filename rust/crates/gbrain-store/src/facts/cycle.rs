@@ -26,6 +26,7 @@ use crate::error::Result;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::read_page;
+use crate::pg_input::{float8_ge, float8_mul};
 use crate::sources::{all_sources, read_source};
 use crate::trust::TrustPolicy;
 use crate::{StoreError, keys};
@@ -144,6 +145,8 @@ pub struct BucketQuery {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct BulkDayRule {
     pub min_facts: f64,
+    /// A JavaScript number, or the text `NaN`, `Infinity` or `-Infinity`: Postgres reads each as a `float8`.
+    #[serde(deserialize_with = "crate::pg_input::de_float8")]
     pub min_share: f64,
     pub min_entities: f64,
 }
@@ -628,8 +631,9 @@ impl Store {
                     .iter()
                     .filter_map(|r| r.entity_slug.as_deref())
                     .collect();
+                // `count(*) >= t.n * $2::float8`: both counts widen to float8 and the product raises on an overflow.
                 if n < min_facts
-                    || (n as f64) < total as f64 * q.rule.min_share
+                    || !float8_ge(n as f64, float8_mul(total as f64, q.rule.min_share)?)
                     || (entities.len() as i64) < min_entities
                 {
                     continue;

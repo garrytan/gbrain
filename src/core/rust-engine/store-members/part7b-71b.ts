@@ -6,7 +6,7 @@ import { throwIfRequestAborted } from '../../request-signal.ts';
 import { withDates } from '../store-codec.ts';
 import { FACTS_FENCE_BEGIN } from '../../facts-fence.ts';
 import { checkPgIntegers } from './pg-integer.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { storeCall, type StoreMember } from './common.ts';
 import { refuseUnmodelledLineage, storePageTextPolicy, storePagePolicy, storePrivacyPolicy } from './private-provenance.ts';
 
 type Member<K extends keyof Part7b71bMembers> = Part7b71bMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -20,11 +20,11 @@ export const listFreshExtractionOutcomes: Member<'listFreshExtractionOutcomes'> 
   call('listFreshExtractionOutcomes', sourceId, () => brain.listFreshExtractionOutcomes({ sourceId, slugs, sources, preferredSource }));
 export const listFenceRowGroups: Member<'listFenceRowGroups'> = brain => call('listFenceRowGroups', undefined, () => brain.listFenceRowGroups());
 export const countLegacyFactsPending: Member<'countLegacyFactsPending'> = (brain, sourceId) => call('countLegacyFactsPending', sourceId, () => brain.countLegacyFactsPending(sourceId));
-/** The count thresholds are checked as the `::int` casts of the SQL read them; a share that is not finite refuses (Postgres orders NaN above every number, the store's comparison does not). */
+/** The count thresholds are checked as the `::int` casts of the SQL read them. The share is a `float8`: a NaN or an infinity goes to the store as the text node-postgres binds for it, since JSON holds neither. */
+const float8 = (value: number): number | string => (Number.isFinite(value) ? value : String(value));
 export const findBulkFactDays: Member<'findBulkFactDays'> = (brain, sourceIds, rule) => {
   checkPgIntegers('int4', rule.min_facts, rule.min_entities);
-  if (!Number.isFinite(rule.min_share)) refuseMember('findBulkFactDays', 'a share threshold that is not finite');
-  return call('findBulkFactDays', undefined, () => brain.findBulkFactDays({ sourceIds: sourceIds ?? null, rule: { minFacts: rule.min_facts, minShare: rule.min_share, minEntities: rule.min_entities } }));
+  return call('findBulkFactDays', undefined, () => brain.findBulkFactDays({ sourceIds: sourceIds ?? null, rule: { minFacts: rule.min_facts, minShare: float8(rule.min_share), minEntities: rule.min_entities } }));
 };
 export const readFenceRowOccupant: Member<'readFenceRowOccupant'> = async (brain, sourceId, slug, rowNum) => {
   checkPgIntegers('int4', rowNum);
