@@ -36,6 +36,8 @@ import { initGuestSource, changeGuestWriters } from '../src/core/guests/sources.
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { factWithdrawnRefusal } from '../src/core/facts/single-prepare.ts';
+import { writeResponse } from '../src/core/persistence/service.ts';
+import { getWriteRequestById } from '../src/core/persistence/journal.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -263,6 +265,19 @@ for (const kind of testBackends()) {
       const preview = await withCallerAccess({ applyRemoteReadPolicy: true }, () => detail({ remote: false }));
       expect({ remote: await detail({ remote: true }), as: preview }).toEqual({ remote: undefined, as: undefined });
       expect((await detail({ remote: false }))?.visibility).toBe('world');
+    }, 120_000);
+
+    test('a committed write that normalized a fence names no file of the brain host to a --as preview, as the member\'s key is told none; the local caller keeps them', async () => {
+      await seed('people/zqfence-example', 'Zqfence Example', [{ claim: 'Zqfence seed claim', visibility: 'world' }]);
+      await local('forget_fact', { request_id: randomUUID(), id: await factId('Zqfence seed claim') });
+      const [last] = await engine.executeRaw<{ id: string }>(`SELECT id::text AS id FROM persistence_requests WHERE state = 'committed' ORDER BY sequence DESC LIMIT 1`);
+      const stored = (await getWriteRequestById(engine, last!.id))!;
+      const report = { count: 1, by_class: { kind_map: 1 }, sample_paths: ['people/zqfence-example.md'], common_prefix: 'people' };
+      // A remote writer's report is stored without the paths (fence-repair/report.ts); the local writer's carries them.
+      const row = (remote: boolean) => ({ ...stored, authority: { ...stored.authority!, remote }, outcome: { ...(stored.outcome ?? {}), fences_normalized: remote ? { count: 1, by_class: { kind_map: 1 } } : report } });
+      const pathsIn = (out: Record<string, unknown>) => JSON.stringify(out).includes('people/zqfence-example.md');
+      const preview = withCallerAccess({ applyRemoteReadPolicy: true }, () => writeResponse(row(false) as never));
+      expect({ remote: pathsIn(writeResponse(row(true) as never)), as: pathsIn(preview), local: pathsIn(writeResponse(row(false) as never)) }).toEqual({ remote: false, as: false, local: true });
     }, 120_000);
   });
 }
