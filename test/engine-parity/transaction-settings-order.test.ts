@@ -18,6 +18,11 @@
  *    too, so a call on it through the enclosing handle from inside a nested callback runs inside the innermost nested
  *    transaction; the served Rust client sent it to the enclosing transaction, which the server held for the nested one
  *    that was waiting for it (a deadlock).
+ *  - Gemini round 8 G1: a nested transaction (`transaction` or `transactionDirect`) opened through an enclosing handle from
+ *    inside a nested callback, one level or two deep, is refused with NestedTransactionUnsafeError on PGLite and Postgres
+ *    (page-state/transactions.ts `openNested`) and nothing it would write lands; the served and embedded Rust engines held
+ *    it for the nested transaction that was waiting for it (a deadlock). A nested transaction opened through the handle's
+ *    own callback still opens.
  *
  * Postgres and PGLite send a statement a parent makes while its nested transaction is open after that transaction ends,
  * so a parent's setting made then is the parent's and survives the nested rollback.
@@ -214,6 +219,61 @@ describe('engine parity: one ordered transaction stream', () => {
     const out = { outcome, attempts: (await engine.readChronicleRow(key))?.attempts ?? null,
       deepKept: (await engine.getPage('notes/store-deep-kept', { sourceId: 'default' })) !== null };
     expect(out).toEqual({ outcome: { kept: { seen: true, attempts: 1 }, dropped: { innerEnded: 'dropped', attempts: 1, page: false } }, attempts: 1, deepKept: true });
+    return out;
+  });
+
+  // Gemini round 8 G1: a nested transaction opened through an enclosing handle from inside a nested callback is refused on
+  // PGLite and Postgres (it would run inside the nested transaction but count for the enclosing one). The race turns a Rust
+  // deadlock into an answer that differs from PGLite's.
+  const refusal = (error: unknown) => {
+    const e = error as { name?: unknown; code?: unknown; message?: unknown } | null;
+    return { name: e?.name ?? null, code: e?.code ?? null, message: String(e?.message ?? error), unsafe: error instanceof Error && e?.name === 'NestedTransactionUnsafeError' };
+  };
+  const open = (handle: BrainEngine, member: 'transaction' | 'transactionDirect', key: string) =>
+    handle[member](async (g) => { await g.setConfig(key, 'x'); return 'opened'; }).then((v) => v, refusal);
+
+  parityTest('a nested transaction opened through the enclosing handle from inside a nested callback is refused and writes nothing', {
+    methods: ['transaction', 'transactionDirect', 'setConfig', 'getConfig'],
+  }, async (engine) => {
+    const run = engine.transaction(async (tx) => {
+      const oneDeep = await tx.transaction(async () => ({
+        transaction: await open(tx, 'transaction', 'g1.one.transaction'),
+        transactionDirect: await open(tx, 'transactionDirect', 'g1.one.direct'),
+      }));
+      const twoDeep = await tx.transaction(async (middle) => middle.transaction(async () => ({
+        outerTransaction: await open(tx, 'transaction', 'g1.two.outer'),
+        outerDirect: await open(tx, 'transactionDirect', 'g1.two.outerDirect'),
+        middleTransaction: await open(middle, 'transaction', 'g1.two.middle'),
+        middleDirect: await open(middle, 'transactionDirect', 'g1.two.middleDirect'),
+      })));
+      // Through the nested transaction's own handle, and through the enclosing handle from its own flow, it still opens.
+      const own = await tx.transaction(async (inner) => ({
+        transaction: await open(inner, 'transaction', 'g1.own.transaction'),
+        transactionDirect: await open(inner, 'transactionDirect', 'g1.own.direct'),
+      }));
+      const parentFlow = await open(tx, 'transaction', 'g1.parent');
+      return { oneDeep, twoDeep, own, parentFlow };
+    });
+    const outcome = await hangs(run);
+    if (outcome === 'hung') return { outcome };
+    const keys = ['g1.one.transaction', 'g1.one.direct', 'g1.two.outer', 'g1.two.outerDirect', 'g1.two.middle', 'g1.two.middleDirect',
+      'g1.own.transaction', 'g1.own.direct', 'g1.parent'];
+    const written: Record<string, string | null> = {};
+    for (const key of keys) written[key] = await engine.getConfig(key);
+    const out = { outcome, written };
+    const refused = { name: 'NestedTransactionUnsafeError', code: 'nested_transaction_unsafe',
+      message: "Opening a nested transaction through an enclosing transaction's handle from inside a nested transaction's callback would run inside that nested transaction but count for the enclosing one. Use the nested transaction's own handle.",
+      unsafe: true };
+    expect(out).toEqual({
+      outcome: {
+        oneDeep: { transaction: refused, transactionDirect: refused },
+        twoDeep: { outerTransaction: refused, outerDirect: refused, middleTransaction: refused, middleDirect: refused },
+        own: { transaction: 'opened', transactionDirect: 'opened' },
+        parentFlow: 'opened',
+      },
+      written: { 'g1.one.transaction': null, 'g1.one.direct': null, 'g1.two.outer': null, 'g1.two.outerDirect': null, 'g1.two.middle': null,
+        'g1.two.middleDirect': null, 'g1.own.transaction': 'x', 'g1.own.direct': 'x', 'g1.parent': 'x' },
+    });
     return out;
   });
 });
