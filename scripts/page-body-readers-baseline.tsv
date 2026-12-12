@@ -150,7 +150,7 @@ src/core/cycle/extract-atoms-page-state.ts	withdrawnQuoteAtoms	sql	INLINE	page_v
 src/core/cycle/extract-atoms.ts	minCompiledTruthChars	sql	STREAM	false for a segmented page (NULL body): skip
 src/core/cycle/extract-atoms.ts	runPhaseExtractAtoms	call:serializeMarkdown	SEGW	
 src/core/cycle/extract-facts.ts	canonicalCacheState	field	INLINE	inline arm; a segmented page compares its stored regions with the canonical file by length and SHA-256 (segmentedBodyMatchesFile)
-src/core/cycle/extract-facts.ts	expireDeletedPageFacts	sql	INLINE	reads the deleted page's stored fence through readFenceBlocks, which reads a segmented page as segmented: no fence proof, so its rows expire only when a live generation recorded them (GBRA-161 PR 2)
+src/core/engine-sql/part7b-71b.ts	readDeletedPageBody	sql	INLINE	reads the deleted page's stored fence through readFenceBlocks, which reads a segmented page as segmented: no fence proof, so its rows expire only when a live generation recorded them (GBRA-161 PR 2); statement moved from src/core/cycle/extract-facts.ts expireDeletedPageFacts (part 7b typed member)
 src/core/cycle/extract-facts.ts	planFenceReconcile	field	NONE	view.timeline is the parsed facts fence of the timeline section (FactsFenceView); a segmented page reads it from its marker segments (segmentedFactsFenceView)
 src/core/cycle/extract-facts.ts	sameBody	field	INLINE	inline arm; segmented pages compare content_hash and body_bytes
 src/core/cycle/extract-takes.ts	readPageTakes	field	INLINE	inline arm; a segmented page streams through parseTakesFenceBlocks (page-body/segment-takes.ts)
@@ -316,7 +316,7 @@ src/core/facts/file-body-guard.ts	mirroredBody	field	NONE	the parsed checkout fi
 src/core/facts/file-body-guard.ts	replaceStoredBody	call:contentHash	META	hash of the inline file body being mirrored
 src/core/facts/file-body-guard.ts	replaceStoredBody	call:refreshPageBody	SEGW	runs only after fileBodyMatchesStored matched the inline row under the lock, so never on a segmented page
 src/core/facts/file-body-guard.ts	replaceStoredBody	field	SEGW	runs only after fileBodyMatchesStored matched the inline row under the lock, so never on a segmented page
-src/core/facts/file-body-guard.ts	replaceableFile	sql	SEGW	a segmented page reads NULL inline columns, so its file is never replaceable and the caller holds it
+src/core/engine-sql/part7b-72.ts	listPageStates	sql	SEGW	a segmented page reads NULL inline columns, so its file is never replaceable and the caller holds it; statement moved from src/core/facts/file-body-guard.ts replaceableFile (part 7b typed member)
 src/core/facts/file-body-guard.ts	storedBodyUnchanged	field	SEGW	compares the inline preimage only after the fence and forget callers have refused a segmented page
 src/core/facts/forget.ts	forgetFactInFence	call:contentHash	META	inline pages only
 src/core/facts/forget.ts	forgetFactInFence	call:refreshPageBody	SEGW	assertInlineBody first
@@ -333,7 +333,7 @@ src/core/facts/purge.ts	rewritePageBodies	field	SEGW	segmented page: getter thro
 src/core/facts/purge.ts	rewritePageBodies	sql	SEGW	refuses a segmented target with page_body_segmented before rewriting (segment purge in PR 2)
 src/core/facts/purge.ts	rewriteVersionBodies	field	SEGW	lane 1e: segmented versions carry no body
 src/core/facts/purge.ts	rewriteVersionBodies	sql	SEGW	lane 1e: segmented versions carry no body
-src/core/facts/reconcile-watermark.ts	readFactsReconcileBacklog	sql	STREAM	
+src/core/engine-sql/part7b-71b.ts	listFactsReconcileBacklog	sql	STREAM	statement moved from src/core/facts/reconcile-watermark.ts readFactsReconcileBacklog (part 7b typed member)
 src/core/facts/relink-publish.ts	prepareRelinkMutation	call:serializePageToMarkdown	SEGW	
 src/core/facts/relink-publish.ts	prepareRelinkMutation	field	SEGW	
 src/core/facts/retire.ts	retireFactsFromPage	call:serializePageToMarkdown	INLINE	a segmented page is skipped (its rows counted failed) before its body is read
@@ -383,7 +383,8 @@ src/core/generations/adapters/single-page.ts	publishSinglePage	field	NONE	hashes
 src/core/generations/adapters/single-page.ts	singlePageAdapter	field	NONE	restoreItem reads the body field of a ledger preimage JSON copy; segmented and oversize pages have no preimage
 src/core/generations/adapters/single-page.ts	writePage	call:putPage	SEGW	writes a single-item derived page (dream summary, think synthesis, drift report) from the writer's proposed content or a ledger preimage; a segmented live page is held segmented_unsupported by the generation before any write
 src/core/generations/adapters/single-page.ts	writePage	field	INLINE	passes the proposed content's compiled_truth to putPage; no stored page body is read (the prior page is versioned by createVersion)
-src/core/generations/fence-evidence.ts	factsFenceHeld	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL); a segmented version has none, is not read, and marks the evidence incomplete
+src/core/engine-sql/part7b-72.ts	listFenceVersionBodies	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL); a segmented version has none, is not read, and marks the evidence incomplete; statement moved from src/core/generations/fence-evidence.ts factsFenceHeld (part 7b typed member)
+src/core/engine-sql/part7b-72.ts	hasBodylessPageVersion	sql	INLINE	part 7b, split from fence-evidence.ts factsFenceHeld: tests only whether a version holds no body copy (compiled_truth IS NULL) and never reads the text; a segmented version counts as bodyless and marks the evidence incomplete, as on master
 src/core/generations/fence-evidence.ts	fenceRowKeys	field	INLINE	inline arm only: a segmented body yields no rows here (pageFenceRowKeys reads it from its marker segments)
 src/core/generations/fence-evidence.ts	pageFenceRowKeys	field	INLINE	inline arm; a segmented page reads its fence from its marker segments (segmentedFactsFenceView)
 src/core/generations/fence-restore.ts	planFenceRestore	call:serializePageToMarkdown	INLINE	a segmented page is refused segmented_unsupported before the page is serialized for the guarded restore write
@@ -657,7 +658,7 @@ src/core/questions/pages.ts	syncQuestionPage	field	INLINE
 src/core/questions/refresh.ts	refreshPin	field	INLINE	owner claims of the question page (readQuestionPage asserts inline)
 src/core/questions/refresh.ts	retrieveEvidence	field	LEAD	inline candidates only
 src/core/questions/refresh.ts	retrieveEvidence	sql	LEAD	segmented candidate pages excluded in SQL (skip): their excerpt and laundering check need the body
-src/core/reindex-consent.ts	estimateReindexSpend	sql	META	
+src/core/engine-sql/part7b-74-c2.ts	PART7B_74_C2_SQL	sql	META	statement moved from src/core/reindex-consent.ts estimateReindexSpend (part 7b typed member)
 src/core/repair/accepted-takes.ts	archivedRow	field	SEGW	inline versions only: a segmented archived version counts as version_missing (the v0.60.253.0 accept refused segmented pages, so none exists)
 src/core/repair/accepted-takes.ts	archivedRow	sql	SEGW	selects body_storage; a segmented archived version counts as version_missing
 src/core/repair/accepted-takes.ts	livePage	call:serializePageToMarkdown	SEGW	materializedSnapshot within the single-string ceiling; over it counts as fence_unreadable (no fences there)
@@ -674,12 +675,13 @@ src/core/repair/connector-fences.ts	connectorFencesRepair	field	STREAM
 src/core/repair/connector-fences.ts	relocateTimelineFences	field	STREAM	
 src/core/repair/contact-rows.ts	plannedChange	call:serializePageToMarkdown	SEGW	SQL exclusion in scan: body_storage='inline' only
 src/core/repair/contact-rows.ts	plannedChange	field	SEGW	SQL exclusion in scan: body_storage='inline' only; the read-back compares the re-rendered body
-src/core/repair/conversation-labels.ts	classifyLabelFacts	sql	STREAM	
-src/core/repair/conversation-labels.ts	countLabelFacts	sql	STREAM	
+src/core/engine-sql/part7b-74-b.ts	listLabelFactCandidates	sql	STREAM	statement moved from src/core/repair/conversation-labels.ts classifyLabelFacts (part 7b typed member)
+src/core/engine-sql/part7b-74-b.ts	countLabelFacts	sql	STREAM	statement moved from src/core/repair/conversation-labels.ts countLabelFacts (part 7b typed member)
 src/core/repair/duplicate-facts.ts	strikeFencedCopies	call:serializePageToMarkdown	INLINE	inline pages only: a segmented page returns before the read, and its fenced copies stay active (listed as segmented_page)
 src/core/repair/duplicate-facts.ts	strikeFencedCopies	field	INLINE	inline pages only: a segmented page returns before the read, and its fenced copies stay active (listed as segmented_page)
 src/core/repair/extractor-facts.ts	restorePageFacts	field	STREAM	
-src/core/repair/extractor-facts.ts	restorePageFacts	sql	STREAM	
+src/core/engine-sql/part7b-74-a2.ts	readFactRestorePage	sql	STREAM	statement moved from src/core/repair/extractor-facts.ts restorePageFacts (part 7b typed member)
+src/core/engine-sql/part7b-74-a2.ts	readFactRestorePage	field	STREAM	part 7b: maps the compiled_truth column its own statement reads (restorePageFacts' live-page row on master) into the typed row; a segmented page maps null, as master's row did
 src/core/repair/fact-claim-dates.ts	movePage	call:serializePageToMarkdown	SEGW	refuses a segmented page: the plan lists it segmented_page and movePage keeps one as changed_since_preview
 src/core/repair/fences.ts	afterBytes	field	STREAM	
 src/core/repair/fences.ts	fencesRepair	field	STREAM	
@@ -691,7 +693,7 @@ src/core/repair/lost-fence-rows.ts	lostIn	field	NONE	walks the history scanLostF
 src/core/repair/lost-fence-rows.ts	plannedPage	call:serializePageToMarkdown	SEGW	materializedSnapshot within the single-string ceiling; over it counts as fence_unreadable (segmentedOverCeiling, checked before the read)
 src/core/repair/lost-fence-rows.ts	plannedPage	field	SEGW	materializedSnapshot within the single-string ceiling; over it counts as fence_unreadable (segmentedOverCeiling, checked before the read)
 src/core/repair/lost-fence-rows.ts	scanLostFenceRows	field	SEGW	materializedSnapshot within the single-string ceiling; over it counts as fence_unreadable (segmentedOverCeiling, checked before the read)
-src/core/repair/lost-fence-rows.ts	scanLostFenceRows	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL); a segmented version has none and is not read
+src/core/engine-sql/part7b-72.ts	listInlineVersionTexts	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL); a segmented version has none and is not read; statement moved from src/core/repair/lost-fence-rows.ts scanLostFenceRows (part 7b typed member)
 src/core/repair/open-facts.ts	applyFence	call:serializePageToMarkdown	INLINE	inline pages only: a segmented page returns before the read and its fenced facts stay private for the owner
 src/core/repair/open-facts.ts	applyFence	field	INLINE	inline pages only: a segmented page returns before the read and its fenced facts stay private for the owner
 src/core/repair/origin-carry.ts	stamp	call:serializePageToMarkdown	SEGW	a segmented page fails before the read (segmented_page) and parks its origin
@@ -748,6 +750,7 @@ src/core/rust-engine/store-codec.ts	guardNullBody	field	META	reads only whether 
 src/core/rust-engine/store-members/chunks.ts	sealChunks	field	STREAM	mirrors sealPageTextProjection (text-seal.ts): sends sanitizeRemoteBody(timeline) with the seal for the page keyword vector; a segmented page (null timeline from the Rust store) sends none
 src/core/rust-engine/store-members/field-usage.ts	readFieldUsageSamples	field	LEAD	the Rust arm of engine-sql/field-usage.ts readFieldUsageSamples: passes the store's sampled compiled_truth through; a segmented page samples a null body (TODOS.md)
 src/core/rust-engine/store-members/page-body.ts	refreshPageBody	call:refreshPageBody	SEGW	forwards to the Rust store, which refuses a segmented page as the body-storage CHECK does; callers assert first
+src/core/rust-engine/store-members/part7b-72.ts	listInlineVersionTexts	field	INLINE	part 7b: the Rust arm of engine-sql/part7b-72.ts listInlineVersionTexts; maps the store's rows (page_versions that hold a body copy, compiled_truth IS NOT NULL); a segmented version is not returned
 src/core/rust-engine/store-members/page-ops.ts	toDomainBankRow	field	INLINE	copies the domain-bank body the Rust store returned; the store keeps every body inline
 src/core/rust-engine/store-members/pages.ts	putPage	call:putPage	INLINE	forwards the caller's page to the Rust store, which keeps every body inline; it reads no stored body
 src/core/schema-migrations/v091-pages-generation-trigger-and-bookmark.ts	v091	sql	NONE	not the page body: historical generation trigger
