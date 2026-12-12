@@ -56,7 +56,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { _resetCorpusScanCursorForTests, runMaintenanceSweep } from '../src/core/sweep.ts';
 import { heartbeatPath } from '../src/core/context/hook-heartbeat.ts';
-import { makeContextPackIpcHandler } from '../src/mcp/context-pack-handler.ts';
+import { makeContextPackIpcHandler, makeFreezeSessionSourceIpcHandler } from '../src/mcp/context-pack-handler.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -171,6 +171,7 @@ for (const backend of testBackends()) {
       rootTmp = mkdtempSync(join(tmpdir(), `gbrain-11486-${backend}-`));
       llmCalls = 0;
       _resetCorpusScanCursorForTests(engine);
+      await engine.unsetConfig('sweep.corpus_scan_cursor');
       await seedSources(engine);
       __setChatTransportForTests(async (): Promise<ChatResult> => {
         llmCalls += 1;
@@ -239,6 +240,7 @@ for (const backend of testBackends()) {
       const handlers = {
         resolve: async () => ({ text: '', pointers: [], mode: 'pointers' as const }),
         context_pack: handler,
+        freeze_session_source: makeFreezeSessionSourceIpcHandler(engine, boundSource, { ipcConfig: ipcCfg }),
       };
       const servers: Array<{ close: () => void }> = [];
       const keyed = resolveSocketPathForConfig(ipcCfg, 'resolve', boundSource)!;
@@ -777,60 +779,235 @@ for (const backend of testBackends()) {
       }
     });
 
-    test('unpinned SessionStart/PreCompact hitting serve A when Tier-4 cwd resolves to B refuses source_mismatch without touching A state', async () => {
-      const repoWork = join(rootTmp, 'tier4-mismatch-work');
+    test('single default-bound serve keeps serving unpinned SessionStart + UserPromptSubmit inside a registered local_path repo without source_mismatch', async () => {
+      const repoWork = join(rootTmp, 'single-serve-work');
       mkdirSync(repoWork, { recursive: true });
       await seedSources(engine, [{ id: 'work', localPath: repoWork, archived: false }]);
-      const f = makeEnvFixture('tier4-mismatch');
+      const f = makeEnvFixture('single-serve-live');
       await engine.setConfig('dream.synthesize.session_corpus_dir', f.corpusDir);
 
-      // Direct handler check: SessionStart on serve 'default' with unresolved record whose cwd belongs to 'work'
-      await openSessionSource(f.corpusDir, 'sess-tier4-start', { cwd: repoWork, harness: 'claude-code' });
-      const handler = makeContextPackIpcHandler(engine, 'default', { ipcConfig: f.ipcCfg });
-      await expect(handler({
-        protocol: 2,
-        secret: 's',
-        sessionId: 'sess-tier4-start',
-        trigger: 'session-start',
-        entities: ['people/alice-example'],
-      } as never)).rejects.toThrow('source_mismatch');
-      const recStart = readSessionSource(corpusSpoolDir(f.corpusDir), 'sess-tier4-start');
-      expect(recStart?.source_id).toBe('work');
-      expect(recStart?.tier).toBe('engine');
-      expect(recStart?.source_incarnation).toBeTruthy();
-      expect(await getSessionContextState(engine, 'default', null, 'sess-tier4-start')).toBeNull();
-
-      // Direct handler check: PreCompact (bankOnly with entities) refuses source_mismatch and leaves 'default' state untouched
-      await openSessionSource(f.corpusDir, 'sess-tier4-precompact', { cwd: repoWork, harness: 'claude-code' });
-      await expect(handler({
-        protocol: 2,
-        secret: 's',
-        sessionId: 'sess-tier4-precompact',
-        bankOnly: true,
-        trigger: 'pre-compact',
-        entities: ['people/alice-example'],
-      } as never)).rejects.toThrow('source_mismatch');
-      expect(await getSessionContextState(engine, 'default', null, 'sess-tier4-precompact')).toBeNull();
-
-      // Wire IPC check: over a real socket, requestContextPack returns exact error === 'source_mismatch'
-      await openSessionSource(f.corpusDir, 'sess-tier4-wire', { cwd: repoWork, harness: 'claude-code' });
+      // Unpinned SessionStart (no GBRAIN_SOURCE, no .gbrain-source) in registered repo 'work'
+      // with only a 'default'-bound serve running must NOT freeze to 'work' + break subsequent turns.
+      await openSessionSource(f.corpusDir, 'sess-live-default', { cwd: repoWork, harness: 'claude-code' });
       await withEnv(f.env, async () => {
         const serve = await startServeForSource(f.ipcCfg, 'default', { bindLegacy: true });
         try {
           const secret = ensureIpcSecretForConfig(f.ipcCfg)!;
-          const resp = await requestContextPack(serve.socketPath, {
+          const resp1 = await requestContextPack(serve.socketPath, {
             secret,
-            sessionId: 'sess-tier4-wire',
+            sessionId: 'sess-live-default',
             trigger: 'session-start',
             entities: ['people/alice-example'],
           }, { timeoutMs: 1500 });
-          expect(typeof resp === 'object' && resp !== null && 'ok' in resp && resp.ok).toBe(false);
-          expect(typeof resp === 'object' && resp !== null && 'error' in resp ? resp.error : undefined).toBe('source_mismatch');
-          expect(await getSessionContextState(engine, 'default', null, 'sess-tier4-wire')).toBeNull();
+          expect(typeof resp1 === 'object' && resp1 !== null && 'ok' in resp1 && resp1.ok).toBe(true);
+          const rec = readSessionSource(corpusSpoolDir(f.corpusDir), 'sess-live-default');
+          expect(rec?.source_id).toBe('default');
+          expect(rec?.source_incarnation).toBeTruthy();
+
+          // Subsequent hook request using the frozen session record ('default') succeeds with zero source_mismatch
+          const resp2 = await requestContextPack(serve.socketPath, {
+            secret,
+            sessionId: 'sess-live-default',
+            sourceId: rec!.source_id!,
+            trigger: 'session-start:resume',
+            entities: ['people/alice-example'],
+          }, { timeoutMs: 1500 });
+          expect(typeof resp2 === 'object' && resp2 !== null && 'ok' in resp2 && resp2.ok).toBe(true);
         } finally {
           serve.close();
         }
       });
+    });
+
+    test('version skew: SessionEnd against a pre-upgrade v2 serve without freeze_session_source leaves registered repo B unresolved for sweep', async () => {
+      const repoB = join(rootTmp, 'legacy-skew-repo-b');
+      mkdirSync(repoB, { recursive: true });
+      await seedSources(engine, [{ id: 'work', localPath: repoB, archived: false }]);
+      const f = makeEnvFixture('legacy-skew');
+      await engine.setConfig('dream.synthesize.session_corpus_dir', f.corpusDir);
+
+      // Simulated pre-upgrade v2 serve: has context_pack (which blindly freezes to 'default'), NO freeze_session_source handler!
+      const secret = ensureIpcSecretForConfig(f.ipcCfg)!;
+      const legacySock = resolveSocketPathForConfig(f.ipcCfg)!;
+      const keyedSock = resolveSocketPathForConfig(f.ipcCfg, 'resolve', 'default')!;
+      const legacyHandlers = {
+        resolve: async () => ({ text: '', pointers: [], mode: 'pointers' as const }),
+        context_pack: async (req: { sessionId?: string }) => {
+          if (req.sessionId) freezeSessionSource(f.corpusDir, req.sessionId, 'default', 'serve');
+          return { text: '', pointers: [], factsCount: 0, mode: 'pack' as const };
+        },
+      };
+      const servers: Array<{ close: () => void }> = [];
+      const s1 = await startResolveIpcServer(keyedSock, legacyHandlers, { boundSourceId: 'default', secret });
+      if (s1) servers.push(s1);
+      if (legacySock !== keyedSock) {
+        const s2 = await startResolveIpcServer(legacySock, legacyHandlers, { boundSourceId: 'default', secret });
+        if (s2) servers.push(s2);
+      }
+      try {
+        const tPath = join(f.claudeProjects, 'proj', 'sess-legacy-skew.jsonl');
+        mkdirSync(join(f.claudeProjects, 'proj'), { recursive: true });
+        writeFileSync(tPath, jsonlTranscript([{ user: 'Alice Example updated repo B architecture.', assistant: 'Saved.' }]));
+        await withEnv(f.env, async () => {
+          await runHook(['session-end'], {
+            write: () => {},
+            stdin: JSON.stringify({ session_id: 'sess-legacy-skew', transcript_path: tPath, cwd: repoB }),
+            cwd: repoB,
+            transcriptRoot: f.claudeProjects,
+            spawnPush: () => {},
+            spawnBackupCheck: () => {},
+          });
+        });
+        // Legacy serve rejected unknown_kind:freeze_session_source WITHOUT freezing to 'default'!
+        expect(readSessionSource(corpusSpoolDir(f.corpusDir), 'sess-legacy-skew')?.source_id).toBeNull();
+
+        // Next sweep resolves via Tier-4 local_path to 'work' (never misattributed to 'default')!
+        const report = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, batchLimit: 20 });
+        expect(report.corpusIngested).toBe(1);
+        expect(readSessionSource(corpusSpoolDir(f.corpusDir), 'sess-legacy-skew')?.source_id).toBe('work');
+      } finally {
+        for (const s of servers) { try { s.close(); } catch { /* cleanup */ } }
+      }
+    });
+
+    test('pre-upgrade two-file session keeps using existing stamped file so turns retired under writeback off are never revived', async () => {
+      const f = makeEnvFixture('two-file-off-upgrade');
+      await engine.setConfig('dream.synthesize.session_corpus_dir', f.corpusDir);
+      const spool = ensureCorpusSpoolDir(f.corpusDir);
+
+      // Pre-upgrade state: BOTH an older unresolved file AND a newer stamped file exist on disk,
+      // and turn 1 was captured under memory.auto_writeback = off (its capture-off sidecar lives beside the stamped file).
+      const sid = 'sess-two-file-off';
+      freezeSessionSource(f.corpusDir, sid, 'work', 'serve');
+      const unresolvedPath = join(spool, sessionCorpusFileName(sid, CORPUS_UNRESOLVED_STAMP));
+      const stampedPath = join(spool, sessionCorpusFileName(sid, 'work'));
+      writeFileSync(unresolvedPath, corpusTurnText('old-turn-0'));
+      writeFileSync(unresolvedPath + CORPUS_INGESTED_SUFFIX, JSON.stringify({ ingested_at: new Date().toISOString() }) + '\n');
+
+      const tPath = join(f.claudeProjects, 'proj', sid + '.jsonl');
+      mkdirSync(join(f.claudeProjects, 'proj'), { recursive: true });
+      const offTurn = { user: 'CONFIDENTIAL OFF TURN DO NOT EXTRACT', assistant: 'Understood.' };
+      writeFileSync(tPath, jsonlTranscript([offTurn]));
+
+      await engine.setConfig('memory.auto_writeback', 'off');
+      writeFileSync(join(f.cfgDir, 'config.json'), JSON.stringify({
+        ...f.ipcCfg,
+        memory: { auto_writeback: 'off' },
+        dream: { synthesize: { session_corpus_dir: f.corpusDir } },
+      }));
+      try {
+        writeFileSync(stampedPath, '[user]\n' + offTurn.user + '\n\n[assistant]\n' + offTurn.assistant + '\n');
+        await withEnv(f.env, async () => {
+          const rOff = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, batchLimit: 20 });
+          expect(skipCount(rOff, 'writeback_off')).toBeGreaterThanOrEqual(1);
+        });
+
+        await engine.unsetConfig('memory.auto_writeback');
+        writeFileSync(join(f.cfgDir, 'config.json'), JSON.stringify({
+          ...f.ipcCfg,
+          dream: { synthesize: { session_corpus_dir: f.corpusDir } },
+        }));
+        const onTurn = { user: 'Alice Example shipped the Q4 milestone for Acme Example.', assistant: 'Great.' };
+        writeFileSync(tPath, jsonlTranscript([offTurn, onTurn]));
+
+        const extractedTexts: string[] = [];
+        __setChatTransportForTests(async (req): Promise<ChatResult> => {
+          llmCalls += 1;
+          extractedTexts.push(JSON.stringify(req.messages));
+          return chatResult();
+        });
+
+        await withEnv(f.env, async () => {
+          await runHook(['session-end'], {
+            write: () => {},
+            stdin: JSON.stringify({ session_id: sid, transcript_path: tPath, cwd: rootTmp }),
+            cwd: rootTmp,
+            transcriptRoot: f.claudeProjects,
+            spawnPush: () => {},
+            spawnBackupCheck: () => {},
+          });
+          expect(readFileSync(stampedPath, 'utf8')).toContain('Q4 milestone');
+          expect(readFileSync(unresolvedPath, 'utf8')).not.toContain('Q4 milestone');
+
+          const rOn = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, batchLimit: 20 });
+          expect(rOn.corpusIngested).toBe(1);
+          expect(extractedTexts.join('\n')).toContain('Q4 milestone');
+          expect(extractedTexts.join('\n')).not.toContain('CONFIDENTIAL OFF TURN');
+        });
+      } finally {
+        await engine.unsetConfig('memory.auto_writeback');
+      }
+    });
+
+    test('standalone sweep --once advances persisted scan cursor across fresh engine instances and unsets it once drained', async () => {
+      const corpusDir = join(rootTmp, 'persisted-cursor-corpus');
+      const spool = ensureCorpusSpoolDir(corpusDir);
+      await engine.setConfig('dream.synthesize.session_corpus_dir', corpusDir);
+
+      for (let i = 0; i < 8; i++) {
+        const sid = 'aaa-persist-' + String(i).padStart(2, '0');
+        await openSessionSource(corpusDir, sid, { cwd: null, harness: 'claude-code' });
+        writeFileSync(join(spool, sessionCorpusFileName(sid, CORPUS_UNRESOLVED_STAMP)), corpusTurnText(sid));
+      }
+      freezeSessionSource(corpusDir, 'zzz-persist-healthy', 'work', 'serve');
+      writeFileSync(join(spool, sessionCorpusFileName('zzz-persist-healthy', 'work')), corpusTurnText('persist-healthy'));
+
+      // Reset in-memory cursor before EVERY tick (simulating a brand-new standalone sweep --once process each time)
+      let ingested = 0;
+      let sawPersistedConfig = false;
+      for (let tick = 0; tick < 8 && ingested === 0; tick++) {
+        _resetCorpusScanCursorForTests(engine);
+        let clockReads = 0;
+        const r = await runMaintenanceSweep(engine, {
+          sourceId: 'default',
+          capabilities: KEYED,
+          budgetMs: 100,
+          now: () => (++clockReads > 11 ? 10_000 : 0),
+        });
+        if (await engine.getConfig('sweep.corpus_scan_cursor')) sawPersistedConfig = true;
+        ingested += r.corpusIngested;
+      }
+      expect(sawPersistedConfig).toBe(true);
+      expect(ingested).toBe(1);
+
+      // One final full-budget pass completes the scan and unsets the persisted cursor config row
+      _resetCorpusScanCursorForTests(engine);
+      await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: KEYED, budgetMs: 5000 });
+      expect(await engine.getConfig('sweep.corpus_scan_cursor')).toBeNull();
+    });
+
+    test('keyless writeback-off retirement stops immediately when sweep aborts or hits deadline between held files', async () => {
+      const fOff = makeEnvFixture('keyless-off-abort');
+      const spool = ensureCorpusSpoolDir(fOff.corpusDir);
+      await engine.setConfig('dream.synthesize.session_corpus_dir', fOff.corpusDir);
+      await engine.setConfig('memory.auto_writeback', 'off');
+      writeFileSync(join(fOff.cfgDir, 'config.json'), JSON.stringify({
+        ...fOff.ipcCfg,
+        memory: { auto_writeback: 'off' },
+        dream: { synthesize: { session_corpus_dir: fOff.corpusDir } },
+      }));
+      try {
+        for (let i = 0; i < 6; i++) {
+          const sid = 'aaa-keyless-off-' + i;
+          await openSessionSource(fOff.corpusDir, sid, { cwd: null, harness: 'claude-code' });
+          writeFileSync(join(spool, sessionCorpusFileName(sid, CORPUS_UNRESOLVED_STAMP)), corpusTurnText(sid));
+        }
+        await withEnv(fOff.env, async () => {
+          let reads = 0;
+          const r = await runMaintenanceSweep(engine, {
+            sourceId: 'default',
+            capabilities: KEYLESS,
+            batchLimit: 1,
+            budgetMs: 100,
+            now: () => (++reads > 13 ? 10_000 : 0),
+          });
+          expect(skipCount(r, 'writeback_off')).toBeGreaterThanOrEqual(0);
+          expect(skipCount(r, 'writeback_off')).toBeLessThan(6);
+          expect(skipCount(r, 'writeback_off') + skipCount(r, 'keyless')).toBeGreaterThan(0);
+        });
+      } finally {
+        await engine.unsetConfig('memory.auto_writeback');
+      }
     });
 
     test('recreating a source after SessionEnd serve-freeze before first sweep holds corpus_source_incarnation_changed (both serve and Tier-4 paths)', async () => {

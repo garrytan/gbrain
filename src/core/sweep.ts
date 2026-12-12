@@ -52,9 +52,10 @@ import { join } from 'node:path';
 import { readdir, readFile, writeFile, rm, stat } from 'node:fs/promises';
 import {
   _resetCorpusScanCursorForTests,
+  clearCorpusCursorYieldFirst,
   collectCorpusPassCandidates,
-  corpusScanCursorFor,
   handleHeldCorpusFiles,
+  markCorpusCursorYieldFirst,
   retireCorpusCandidatesIfOff,
 } from './context/corpus-windows.ts';
 export { _resetCorpusScanCursorForTests };
@@ -809,7 +810,7 @@ async function runCorpusIngestPass(
   // and a later re-enable would extract text the operator already revoked.
   const { applyCaptureGate, captureLaneForFile, resolveCaptureGate } = await import('./context/capture-consent.ts');
   const gate = await resolveCaptureGate(engine);
-  const retireCandidatesIfOff = () => retireCorpusCandidatesIfOff([...candidates, ...held], gate, applyCaptureGate, captureLaneForFile, skip);
+  const retireCandidatesIfOff = () => retireCorpusCandidatesIfOff([...candidates, ...held], gate, applyCaptureGate, captureLaneForFile, skip, overBudget);
 
   // [CX-P0.5] Keyless rule: no extraction provider configured ⇒ skip the
   // whole pass. Agent-authored fences (pass 1) carry keyless memory.
@@ -841,10 +842,7 @@ async function runCorpusIngestPass(
   let windowsLeft = windows.resolveCorpusWindowsPerSweepTotal(process.env, log);
   for (let i = 0; i < candidates.length; i++) {
     if (overBudget()) {
-      if (i === 0) {
-        const cBase = candidates[0].base;
-        corpusScanCursorFor(engine).set(cBase, { after: beforeFirstByBase.get(cBase), yieldFirst: true });
-      }
+      if (i === 0) await markCorpusCursorYieldFirst(engine, candidates[0].base, beforeFirstByBase.get(candidates[0].base));
       skip('budget_exhausted:corpus', candidates.length - i);
       break;
     }
@@ -853,11 +851,7 @@ async function runCorpusIngestPass(
       break;
     }
     const { base, name, location, label } = candidates[i];
-    const curCursor = corpusScanCursorFor(engine).get(base);
-    if (curCursor?.yieldFirst) {
-      if (curCursor.after) corpusScanCursorFor(engine).set(base, { after: curCursor.after });
-      else corpusScanCursorFor(engine).delete(base);
-    }
+    await clearCorpusCursorYieldFirst(engine, base);
     const full = join(base, name);
 
     // Atomic claim BEFORE any spend — the losing sweep skips, never re-pays.

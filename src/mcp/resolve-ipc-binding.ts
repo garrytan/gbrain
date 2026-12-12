@@ -44,7 +44,7 @@ import { attachBrief, briefEnabled, BRIEF_MAX_BYTES, recordBriefDelivered, turnB
 
 const turnBriefClock = (now = Date.now()): BriefClock => ({ now, stopAt: now + TURN_BRIEF_CUTOFF_MS });
 import { proactiveEligibility } from '../core/eligibility/registry.ts';
-import { makeContextPackIpcHandler } from './context-pack-handler.ts';
+import { makeContextPackIpcHandler, makeFreezeSessionSourceIpcHandler } from './context-pack-handler.ts';
 import { logBriefDeliveryFireAndForget, logTurnContextDeliveryFireAndForget } from '../core/context/volunteer-events.ts';
 import { persistenceSocketPathForConfig, startPersistenceIpcServer, type PersistenceIpcProvider, type PersistenceIpcBinding } from '../core/persistence/ipc.ts';
 import { residentPersistenceConfig } from '../core/persistence/local-client.ts';
@@ -318,6 +318,7 @@ export async function bindResolveIpcForServe(
         deadlineMs: contextPackBudgetMs,
         ipcConfig: cfg,
       }),
+      freeze_session_source: makeFreezeSessionSourceIpcHandler(engine, defaultSource, { ipcConfig: cfg }),
       ...syncHandlers,
       ...sweepHandlers,
       // GST-4183 3c-B: the harness policy hook's authoritative answer; a lean (read-only) serve cannot hold budgets.

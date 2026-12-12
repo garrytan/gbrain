@@ -19,6 +19,7 @@ import {
   hookResolveSocketForConfig,
   readIpcSecretForConfig,
   requestContextPack,
+  requestFreezeSessionSource,
   type ContextPackResponse,
   type IpcPathConfig,
 } from './resolve-ipc.ts';
@@ -210,10 +211,11 @@ export async function contextSourceId(openSession: (() => Promise<{ source?: str
 
 /**
  * #11486: best-effort serve IPC freeze for a SessionEnd-first (or previously
- * offline) session whose `<sid>.source.json` is still unresolved. Sends an
- * empty `bankOnly` `context_pack` over the existing resolve socket so the live
- * serve can freeze the record via Tier-4 local_path or its own binding without
- * opening the engine from the hook. Never throws; returns false when offline.
+ * offline) session whose `<sid>.source.json` is still unresolved. Uses the
+ * dedicated `freeze_session_source` IPC kind so pre-upgrade serves answer
+ * `unknown_kind` without mutating records, while upgraded serves apply full
+ * Tier-4 local_path / archived-hold / competing-serve / progress-reconcile
+ * rules without opening the engine from the hook. Never throws.
  */
 export async function freezeUnresolvedSessionViaServe(
   cfg: IpcPathConfig | null,
@@ -227,12 +229,7 @@ export async function freezeUnresolvedSessionViaServe(
     const secret = readIpcSecretForConfig(cfg);
     if (!secret) return false;
     const timeoutMs = opts.timeoutMs ?? hookBudgetsForConfig(cfg, { sessionStartMs: 0, userPromptMs: 0 }).contextPackClientMs;
-    const res = await requestContextPack(socket, {
-      secret,
-      sessionId,
-      bankOnly: true,
-      trigger: 'session-end',
-    }, { timeoutMs });
+    const res = await requestFreezeSessionSource(socket, { secret, sessionId }, { timeoutMs });
     return res !== IPC_UNAVAILABLE && !('degraded' in res) && res.ok === true;
   } catch { // silent-read-ok: fail-open; offline or busy serve leaves the session held for sweep/assign-corpus
     return false;

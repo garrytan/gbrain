@@ -16,7 +16,7 @@ import { readPressureGate } from '../core/context/pressure.ts';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
-import type { ContextPackHandler, IpcPathConfig } from '../core/context/resolve-ipc.ts';
+import type { ContextPackHandler, FreezeSessionSourceIpcHandler, IpcPathConfig } from '../core/context/resolve-ipc.ts';
 import { CONTEXT_PACK_SERVER_BUDGET_MS } from '../core/context/resolve-ipc.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { assembleContextPack } from '../core/context/turn-context.ts';
@@ -163,30 +163,20 @@ export function makeContextPackIpcHandler(
         fromWindow = extractCandidatesFromWindow(req.window).map((c) => c.query);
       }
     } catch { /* extraction is best-effort */ }
-    const isEmptyBankFreeze = req.bankOnly === true && !req.flushCorpusFile && fromReq.length === 0 && fromWindow.length === 0;
-    // #6268/#11486: an unpinned session (no sourceId) resolves via Tier-4
-    // local_path (preserving #7868 archived holds) or this serve's own binding;
-    // an UNRESOLVED corpus record it already wrote is frozen so its files
-    // follow the right source instead of lingering corpus_source_unresolved.
-    let frozenRecord: Awaited<ReturnType<typeof freezeSessionSourceFromServe>> = null;
+    // #6268: an unpinned session (no sourceId) uses this serve's own binding;
+    // an UNRESOLVED corpus record it already wrote is frozen to this serve's
+    // source (binding incarnation atomically and respecting .progress.source)
+    // without breaking live context injection on single-serve brains.
+    // SessionEnd-first Tier-4 freeze uses the dedicated freeze_session_source IPC kind (#11486).
     if (sessionId && sessionId !== 'unknown' && !req.sourceId) {
       try {
-        frozenRecord = await freezeSessionSourceFromServe(engine, await serveCorpusDir(engine), sessionId, sessionSource, {
-          ...(opts.ipcConfig !== undefined ? { ipcConfig: opts.ipcConfig } : {}),
-          refuseAmbiguousServe: req.trigger === 'session-end',
-        });
-      } catch (e) {
+        await freezeSessionSourceFromServe(engine, await serveCorpusDir(engine), sessionId, sessionSource, { tier4: false });
+      } catch (e) { // silent-read-ok: best-effort session source freeze; sweep/assign-corpus remains backstop
         rethrowCapabilityRefusal(e);
-        // silent-read-ok: best-effort session source freeze; sweep/assign-corpus remains backstop
       }
     }
-    if (isEmptyBankFreeze) {
+    if (req.bankOnly === true && !req.flushCorpusFile && fromReq.length === 0 && fromWindow.length === 0) {
       return { text: '', pointers: [], factsCount: 0, mode: 'pack' as const };
-    }
-    if (frozenRecord?.source_id && frozenRecord.source_id !== sessionSource) {
-      throw opError('source_mismatch', `source_mismatch: session "${sessionId}" belongs to source "${frozenRecord.source_id}", not "${sessionSource}"`,
-        "Send the session's requests to the serve bound to its own source; nothing was rerouted.",
-        { why: "A session's manifest, state and harvest belong to the source it was captured under." });
     }
     const state = sessionId
       ? await getSessionContextState(engine, sessionSource, null, sessionId)
@@ -338,5 +328,34 @@ export function makeContextPackIpcHandler(
       return attachBrief(result, brief);
     }
     return result;
+  };
+}
+
+/**
+ * #11486: dedicated SessionEnd source-freeze IPC handler. Pre-upgrade serves do
+ * not register `freeze_session_source` and answer `unknown_kind` without
+ * mutating any record, eliminating version-skew misattribution during upgrades.
+ */
+export function makeFreezeSessionSourceIpcHandler(
+  engine: BrainEngine,
+  defaultSource: string,
+  opts: { ipcConfig?: IpcPathConfig | null } = {},
+): FreezeSessionSourceIpcHandler {
+  return async (req) => {
+    const sessionId = typeof req.sessionId === 'string' && req.sessionId.trim() ? req.sessionId.trim() : null;
+    if (!sessionId || sessionId === 'unknown') {
+      return { ok: true, protocol: 2, sourceId: null };
+    }
+    try {
+      const rec = await freezeSessionSourceFromServe(engine, await serveCorpusDir(engine), sessionId, defaultSource, {
+        ...(opts.ipcConfig !== undefined ? { ipcConfig: opts.ipcConfig } : {}),
+        refuseAmbiguousServe: true,
+        tier4: true,
+      });
+      return { ok: true, protocol: 2, sourceId: rec?.source_id ?? null };
+    } catch (e) { // silent-read-ok: best-effort session source freeze; sweep/assign-corpus remains backstop
+      rethrowCapabilityRefusal(e);
+      return { ok: false, protocol: 2, error: e instanceof Error ? e.message : String(e) };
+    }
   };
 }

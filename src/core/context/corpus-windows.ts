@@ -941,9 +941,13 @@ export interface CorpusScanCursor {
   yieldFirst?: boolean;
 }
 
+const CORPUS_SCAN_CURSOR_CONFIG_KEY = 'sweep.corpus_scan_cursor';
+
 interface CorpusSweepState {
   cursors: Map<string, CorpusScanCursor>;
   notDream: Map<string, string>;
+  cursorsLoaded: boolean;
+  persistedJson: string;
 }
 
 const MAX_HELD_DREAM_CACHE = 10_000;
@@ -953,27 +957,98 @@ type EngineWithSweepState = BrainEngine & { [CORPUS_SWEEP_STATE]?: CorpusSweepSt
 function sweepStateFor(engine: BrainEngine): CorpusSweepState {
   const host = engine as EngineWithSweepState;
   if (!host[CORPUS_SWEEP_STATE]) {
-    host[CORPUS_SWEEP_STATE] = { cursors: new Map(), notDream: new Map() };
+    host[CORPUS_SWEEP_STATE] = { cursors: new Map(), notDream: new Map(), cursorsLoaded: false, persistedJson: '' };
   }
   return host[CORPUS_SWEEP_STATE];
+}
+
+function serializeScanCursors(cursors: Map<string, CorpusScanCursor>): string {
+  if (cursors.size === 0) return '';
+  const obj: Record<string, CorpusScanCursor> = {};
+  for (const key of [...cursors.keys()].sort()) {
+    const val = cursors.get(key);
+    if (val && (val.after || val.yieldFirst)) obj[key] = val;
+  }
+  return Object.keys(obj).length > 0 ? JSON.stringify(obj) : '';
+}
+
+async function loadCorpusScanCursors(engine: BrainEngine): Promise<Map<string, CorpusScanCursor>> {
+  const state = sweepStateFor(engine);
+  if (state.cursorsLoaded) return state.cursors;
+  state.cursorsLoaded = true;
+  try {
+    const raw = await engine.getConfig(CORPUS_SCAN_CURSOR_CONFIG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+          const rec = v as { after?: unknown; yieldFirst?: unknown };
+          const cur: CorpusScanCursor = {
+            ...(typeof rec.after === 'string' && rec.after ? { after: rec.after } : {}),
+            ...(rec.yieldFirst === true ? { yieldFirst: true } : {}),
+          };
+          if (cur.after || cur.yieldFirst) state.cursors.set(k, cur);
+        }
+        state.persistedJson = serializeScanCursors(state.cursors);
+      }
+    }
+  } catch (e) { // silent-read-ok: unreadable cursor config falls back to starting at front
+    rethrowCapabilityRefusal(e);
+  }
+  return state.cursors;
+}
+
+/** Persist non-empty scan cursors to config (and unset when drained) so standalone `sweep --once` makes progress across processes. */
+export async function persistCorpusScanCursors(engine: BrainEngine): Promise<void> {
+  const state = sweepStateFor(engine);
+  const nextJson = serializeScanCursors(state.cursors);
+  if (nextJson === state.persistedJson) return;
+  try {
+    if (nextJson) await engine.setConfig(CORPUS_SCAN_CURSOR_CONFIG_KEY, nextJson);
+    else await engine.unsetConfig(CORPUS_SCAN_CURSOR_CONFIG_KEY);
+    state.persistedJson = nextJson;
+  } catch (e) { // silent-read-ok: best-effort cursor persistence; in-memory cursor still advances this process
+    rethrowCapabilityRefusal(e);
+  }
 }
 
 /**
  * Per-engine, per-directory scan cursor used ONLY when a massive prefix of held
  * corpus files trips the pass budget before `batchLimit` extractable candidates
  * are found (#11486), so the next pass resumes past the scanned prefix instead
- * of re-scanning the same held files forever. Stored on the engine instance
- * (never process-global) and cleared once a full pass completes.
+ * of re-scanning the same held files forever. Persisted per brain in `config`
+ * while active so standalone `gbrain sweep --once` advances across processes,
+ * and unset once a full pass completes.
  */
 export function corpusScanCursorFor(engine: BrainEngine): Map<string, CorpusScanCursor> {
   return sweepStateFor(engine).cursors;
 }
 
+/** Mark `base` to yield its first candidate immediately on the next sweep after `i === 0` starved on budget. */
+export async function markCorpusCursorYieldFirst(engine: BrainEngine, base: string, after: string | undefined): Promise<void> {
+  corpusScanCursorFor(engine).set(base, { after, yieldFirst: true });
+  await persistCorpusScanCursors(engine);
+}
+
+/** Clear any `yieldFirst` flag on `base` once a candidate actually started extraction. */
+export async function clearCorpusCursorYieldFirst(engine: BrainEngine, base: string): Promise<void> {
+  const cur = corpusScanCursorFor(engine).get(base);
+  if (!cur?.yieldFirst) return;
+  if (cur.after) corpusScanCursorFor(engine).set(base, { after: cur.after });
+  else corpusScanCursorFor(engine).delete(base);
+  await persistCorpusScanCursors(engine);
+}
+
 /** Test seam: forget saved corpus scan cursors and dream-check cache on an engine. */
 export function _resetCorpusScanCursorForTests(engine: BrainEngine): void {
   const state = (engine as EngineWithSweepState)[CORPUS_SWEEP_STATE];
-  state?.cursors.clear();
-  state?.notDream.clear();
+  if (state) {
+    state.cursors.clear();
+    state.notDream.clear();
+    state.cursorsLoaded = false;
+    state.persistedJson = '';
+  }
 }
 
 export type CorpusPassCandidate = { base: string; name: string; location: 'spool' | 'legacy'; label: string };
@@ -1005,7 +1080,7 @@ export async function collectCorpusPassCandidates(
   } catch (e) { // silent-read-ok: fail open to main-loop resolveCorpusFileSource if snapshot read fails
     rethrowCapabilityRefusal(e);
   }
-  const cursors = corpusScanCursorFor(engine);
+  const cursors = await loadCorpusScanCursors(engine);
   for (const [base, location] of [[spoolDir, 'spool'], [dir, 'legacy']] as const) {
     let entries: string[];
     try { entries = await readdir(base); } catch { continue; } // silent-read-ok: absent spool or corpus dir skips cleanly
@@ -1042,6 +1117,7 @@ export async function collectCorpusPassCandidates(
       beforeFirstByBase.set(base, picked.beforeFirstCandidate ?? prevCursor?.after);
     }
   }
+  await persistCorpusScanCursors(engine);
   candidates.push(...deferred.slice(0, Math.max(0, batchLimit - candidates.length)));
   return { candidates, held, beforeFirstByBase };
 }
@@ -1052,9 +1128,11 @@ export async function retireCorpusCandidatesIfOff(
   applyCaptureGate: typeof import('./capture-consent.ts').applyCaptureGate,
   captureLaneForFile: typeof import('./capture-consent.ts').captureLaneForFile,
   skip: (reason: string, count?: number) => void,
+  overBudget: () => boolean = () => false,
 ): Promise<Set<string>> {
   const retired = new Set<string>();
   for (const { base, name, label } of items) {
+    if (overBudget()) break;
     const decision = gate[captureLaneForFile(name)];
     if (decision.action !== 'retire') continue;
     try {

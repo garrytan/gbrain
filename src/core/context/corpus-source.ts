@@ -233,14 +233,15 @@ export async function openSessionCorpus(
  * their `.progress` sidecar ([A6]) instead of splitting across two corpus files.
  */
 export function resolveSessionCorpusFilePath(spoolDir: string, sessionId: string, stamp: string): string {
-  if (stamp !== CORPUS_UNRESOLVED_STAMP) {
+  const stamped = join(spoolDir, sessionCorpusFileName(sessionId, stamp));
+  if (stamp !== CORPUS_UNRESOLVED_STAMP && !existsSync(stamped)) {
     const unresolved = join(spoolDir, sessionCorpusFileName(sessionId, CORPUS_UNRESOLVED_STAMP));
     if (existsSync(unresolved)) {
       const progressSource = readProgressSourceSync(unresolved);
       if (!progressSource || progressSource.id === stamp) return unresolved;
     }
   }
-  return join(spoolDir, sessionCorpusFileName(sessionId, stamp));
+  return stamped;
 }
 
 /**
@@ -439,7 +440,7 @@ export async function freezeSessionSourceFromServe(
   corpusDir: string,
   sessionId: string,
   serveSource: string,
-  opts: { ipcConfig?: IpcPathConfig | null; refuseAmbiguousServe?: boolean } = {},
+  opts: { ipcConfig?: IpcPathConfig | null; refuseAmbiguousServe?: boolean; tier4?: boolean } = {},
 ): Promise<SessionSourceRecord | null> {
   if (!sessionId || sessionId === 'unknown' || !isValidRealSource(serveSource)) return null;
   const spool = corpusSpoolDir(corpusDir);
@@ -452,9 +453,10 @@ export async function freezeSessionSourceFromServe(
   // never conflict with `.progress.source` (source_changed stranding).
   const progressSource = readProgressSourceSync(join(spool, sessionCorpusFileName(sessionId, CORPUS_UNRESOLVED_STAMP)));
   if (progressSource) {
+    if (opts.tier4 === false && progressSource.id !== serveSource) return existing;
     const prevRow = snapshot.byId.get(progressSource.id);
     if (prevRow && !prevRow.archived && prevRow.incarnation === progressSource.incarnation) {
-      return freezeSessionSource(corpusDir, sessionId, prevRow.id, 'engine', {
+      return freezeSessionSource(corpusDir, sessionId, prevRow.id, opts.tier4 === false ? 'serve' : 'engine', {
         onlyExisting: true,
         sourceIncarnation: prevRow.incarnation,
       });
@@ -462,7 +464,7 @@ export async function freezeSessionSourceFromServe(
     return existing;
   }
 
-  if (existing.cwd) {
+  if (opts.tier4 !== false && existing.cwd) {
     const match = await matchCwdInSnapshot(snapshot, existing.cwd, false);
     if (match) {
       if (match.archived) return existing;
